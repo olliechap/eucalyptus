@@ -23,6 +23,10 @@ euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 winit = { workspace = true, optional = true }
 
+[dev-dependencies]
+# tests/fp_environment.rs sets the FP control register and checks math's detector sees it.
+euc_math = { workspace = true }
+
 [lints.rust]
 unsafe_code = "allow"
 

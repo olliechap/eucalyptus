@@ -68,7 +68,7 @@ matrices, tolerance 1e-4); `perspective_maps_near_to_one_far_to_zero` (reverse Z
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `math.strict` is read when an app starts, and a debug assertion catches a changed floating
 point environment (flush-to-zero, rounding mode) on the sim thread.

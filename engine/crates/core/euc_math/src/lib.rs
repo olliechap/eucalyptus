@@ -9,10 +9,12 @@
 
 pub mod bits;
 pub mod det;
+pub mod fp;
 pub mod matrix;
 pub mod quant;
 
 pub use bits::{BitError, BitReader, BitWriter};
+pub use fp::{apply_settings, assert_fp_environment, fp_environment, FpProblem};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
 

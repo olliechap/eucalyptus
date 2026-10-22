@@ -274,6 +274,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 **Done**
 - 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 `Rng` streams.
 - `Vec4`, `Vec3A`, `Mat3` and `Mat4` with reverse-Z projections, `look_to_rh` and inverse; they match the renderer's numbers (REND-01 moves it over).
+- `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 
 **To do**
 - **P1 debt:** `range_u32` uses modulo (biased) instead of Lemire; streams not derived with SplitMix64; `HashRng`.

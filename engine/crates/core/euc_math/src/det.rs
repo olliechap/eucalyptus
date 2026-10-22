@@ -14,6 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static STRICT: AtomicBool = AtomicBool::new(false);
 
+/// Held by tests that switch strict mode, since it is process-wide.
+#[cfg(test)]
+pub(crate) static STRICT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Selects deterministic transcendentals process-wide. Call at boot, before simulation.
 pub fn set_strict(enabled: bool) {
     STRICT.store(enabled, Ordering::Relaxed);
@@ -235,6 +239,7 @@ mod tests {
 
     #[test]
     fn strict_switches_and_sums_are_order_fixed() {
+        let _strict = STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         set_strict(true);
         assert_eq!(sin(0.3).to_bits(), soft::sin(0.3).to_bits());
         set_strict(false);
