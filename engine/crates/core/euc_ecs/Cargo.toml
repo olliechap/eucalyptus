@@ -28,7 +28,8 @@ euc_verify = { workspace = true }
 serde_json = { workspace = true }
 
 [lints.rust]
-unsafe_code = "forbid"
+# `src/chunk.rs` allows it for 64-byte aligned column chunks (README section 7.3).
+unsafe_code = "deny"
 
 [lints.clippy]
 # Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.

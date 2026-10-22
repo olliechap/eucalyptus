@@ -1,14 +1,14 @@
 //! Archetype tables and sparse sets.
 //!
 //! Table components live in 16 KiB SoA chunks, each column with a changed and an added tick per
-//! row. Each chunk is a `Vec<T>`, so its alignment is
-//! `T`'s own; 64-byte chunk alignment needs an aligned allocator from `euc_memory`.
+//! row. Each chunk is a 64-byte aligned block from `euc_memory`, charged to the `Ecs` tag.
 //! Sparse components stay on a dense/sparse index and do not move an entity between tables.
 
 use std::any::{Any, TypeId};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::Entity;
+pub(crate) use crate::chunk::Chunk;
 
 pub(crate) const SPARSE_EMPTY: u32 = u32::MAX;
 
@@ -17,43 +17,6 @@ pub(crate) fn chunk_capacity<T>() -> usize {
     (16 * 1024usize)
         .checked_div(std::mem::size_of::<T>())
         .map_or(1024, |rows| rows.max(1))
-}
-
-/// Up to a column's chunk capacity of rows.
-pub(crate) struct Chunk<T> {
-    items: Vec<T>,
-}
-
-impl<T> Chunk<T> {
-    fn with_capacity(cap: usize) -> Self {
-        Self {
-            items: Vec::with_capacity(cap),
-        }
-    }
-
-    fn push(&mut self, value: T) {
-        self.items.push(value);
-    }
-
-    fn pop(&mut self) -> Option<T> {
-        self.items.pop()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    pub(crate) fn as_slice(&self) -> &[T] {
-        &self.items
-    }
-
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.items
-    }
 }
 
 pub(crate) struct TypedCol<T> {
@@ -123,6 +86,9 @@ pub(crate) trait Column: Any + Send + Sync {
     fn push_erased(&mut self, value: Box<dyn Any + Send + Sync>);
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync>;
     fn clone_empty(&self) -> Box<dyn Column>;
+    /// Where each chunk's first value lives.
+    #[cfg(test)]
+    fn chunk_addrs(&self) -> Vec<usize>;
 }
 
 impl<T: Send + Sync + 'static> Column for TypedCol<T> {
@@ -143,6 +109,11 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
 
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync> {
         Box::new(self.swap_remove(index))
+    }
+
+    #[cfg(test)]
+    fn chunk_addrs(&self) -> Vec<usize> {
+        self.chunks.iter().map(Chunk::addr).collect()
     }
 
     fn clone_empty(&self) -> Box<dyn Column> {
@@ -218,6 +189,14 @@ impl Archetype {
 
     fn slot_mut(&mut self, ty: TypeId) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| slot.ty == ty)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chunk_addrs(&self) -> Vec<usize> {
+        self.slots
+            .iter()
+            .flat_map(|slot| slot.column.chunk_addrs())
+            .collect()
     }
 
     /// The entities and every column, for a query.

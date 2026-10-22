@@ -7,8 +7,10 @@
 //! system at a time on the calling thread: the plan is what a parallel executor will run once
 //! systems take typed queries. `map_parallel` is the data-parallel path and runs on kernel jobs.
 
-#![forbid(unsafe_code)]
+// Only `chunk` (aligned column chunks) uses `unsafe`; it allows it locally.
+#![deny(unsafe_code)]
 
+mod chunk;
 mod query;
 mod storage;
 

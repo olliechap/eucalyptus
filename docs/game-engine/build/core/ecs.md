@@ -232,7 +232,7 @@ the executor, decides what may overlap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | ECS-02, MEM-02 | todo |
+| M1 | S | ECS-02, MEM-02 | review |
 
 **Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
 
