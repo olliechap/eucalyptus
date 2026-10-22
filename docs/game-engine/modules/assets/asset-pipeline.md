@@ -598,7 +598,7 @@ an `Importer` or `Processor` implementation, so replacing one never touches the 
 ### Definition of done (v1, P2)
 
 - [ ] Items 1–9, 12–14, 16–21 of "What to build" exist behind this API (farm, double-cook harness and dev packages may follow in v2).
-- [ ] The full P2 *Sky Pool Drop* content cooks for PC client, PC server and editor targets from a clean checkout with one command.
+- [ ] The P2 game's full content cooks for PC client, PC server and editor targets from a clean checkout with one command.
 - [ ] Re-running the cook with no changes executes zero steps (100% cache hits).
 - [ ] Hot reload meets the README budgets for textures, materials and meshes in the editor.
 - [ ] Two machines cooking the same revision produce identical artifact hashes.

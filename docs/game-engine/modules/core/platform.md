@@ -587,7 +587,7 @@ Licences: MIT, Apache-2.0, or BSD-3-Clause (`rustix`, Crashpad-as-reference). No
 - [ ] Blocking `PlatformFs` plus `write_atomic` (kill the process mid-save in a test; the previous file remains).
 - [ ] In-process crash hook copies annotations with no allocation. Out-of-process dump is allowed to land in v1.x if the handler binary slips; it is required before P2.
 - [ ] `unsafe` only inside backend modules; every block has a `// SAFETY:` comment.
-- [ ] P1 *Two-Up* never calls Win32, evdev, or AppKit outside this crate.
+- [ ] The P1 game never calls Win32, evdev, or AppKit outside this crate.
 
 v2 (P3) adds the raw-input thread at 8 kHz, gamepads and haptics, async `submit_reads`, shadow `DynLib`, and the out-of-process handler on all three desktops. First console backend is P5. v3 (P7) is every shipping platform, including handheld thermal profiles and `gpu_direct_io` where the OS has it.
 

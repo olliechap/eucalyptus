@@ -12,6 +12,23 @@ pushed.
   are noise from Tracy; `helper_that_fails` in `euc_verify` is an `#[ignore]`d fixture, not a real
   failure.
 
+## Update 2026-10-22: the build plan, M0 and part of M1
+
+- **The plan is `docs/game-engine/build/`.** Every module has a build spec that breaks its
+  remaining work into work packages (WPs) with a milestone (M0 guardrails, M1 v1 debts, then the
+  3D slice and multiplayer), a size, dependencies and a status. `cargo run -p xtask -- plan
+  --ready` lists what can start. An implementer sets a WP to `review`; a person marks it `done`.
+- **Done and merged (status `review`):** all of M0 (server-safe sim crates, determinism lints, the
+  determinism step in `xtask ci`, deterministic navigation containers, the ECS headless test) and
+  M1's MEM-02, KERN-02 to KERN-06, KERN-08, MATH-01, MATH-02, DIAG-01 to DIAG-03, TELE-01 and
+  BUILD-03. PRs #45 to #47 describe each package and the choices to check.
+- **CI is local.** The account has no GitHub Actions minutes, so `.github/workflows/engine.yml`
+  runs only from "Run workflow". `cargo run -p xtask -- ci` must pass before anything merges.
+- **Blocked on a person:** SET-02 needs the reference GPU. Later milestones wait on the zstd,
+  OpenUSD and DirectStorage licence decisions, console SDKs, and signing certificates.
+- **Next:** the rest of M1, starting with REFL-01 to REFL-03, ECS-02, ECS-03 and ECS-05 (typed
+  queries, then parallel waves), and REND-01 (move the renderer onto `euc_math` matrices).
+
 ## Getting going
 
 ```powershell

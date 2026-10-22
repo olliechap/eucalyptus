@@ -392,7 +392,7 @@ not vendor it into the workspace; flag the choice for human approval before adop
 v1 (P1)
 
 - [ ] `xtask check-deps` fails on an upward edge and on an unlisted peer edge, and passes on the real workspace.
-- [ ] `dev` and `headless` profiles build *Two-Up* (P1). `client-ship` exists as data and refuses `editor` / `tools`.
+- [ ] `dev` and `headless` profiles build the P1 game. `client-ship` exists as data and refuses `editor` / `tools`.
 - [ ] Pre-merge pipeline runs fmt, clippy, deny, affected check and the verify binary when present.
 - [ ] `xtask layer-map --json` and `xtask schema` (schema exporter may be a stub until reflection lands) have stable JSON.
 - [ ] `xtask hot-build` and `xtask check-hot-reload` exist; hot-reload lint tests cover `static` and thread-local.

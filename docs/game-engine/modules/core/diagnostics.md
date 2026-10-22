@@ -26,7 +26,7 @@
 
 **Done (phase 3 net metrics).** `MetricRegistry`, the metric catalogue: modules register `MetricDesc`s (static name, counter or gauge, unit, help); names must be `euc.<module>.<name>` in lower case, re-registering the same description is a no-op, a conflicting one is refused, and the catalogue holds at most 4,096. `snapshot(metrics, prefix)` joins the catalogue with the values in `Metrics`. Transport registers the fifteen `euc.net.transport.*` metrics (packets, bytes, losses, resends, malformed and rate-limited packets, refused handshakes, connections, mean RTT, jitter and loss, send and receive rates); this crate names none of them.
 
-**Still to do.** Histograms and per-thread shards in the registry, interned `MetricKey`s, the `CrashReport`'s `tail.txt` and attachments, `write_nonfatal`, and lookup by session for the engine tools, and the `math.*` and `mem.*` agent commands. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the *Two-Up* overlay are still to do.
+**Still to do.** Histograms and per-thread shards in the registry, interned `MetricKey`s, the `CrashReport`'s `tail.txt` and attachments, `write_nonfatal`, and lookup by session for the engine tools, and the `math.*` and `mem.*` agent commands. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the phase game's overlay are still to do.
 
 
 ## Purpose and scope
@@ -459,7 +459,7 @@ enough to write in P1.
 - [ ] Shipping frame-time tax ≤ 0.08 ms; dev overlay ≤ 0.25 ms.
 - [ ] `#![forbid(unsafe_code)]` on both crates.
 - [ ] No Tracy type, `tracing` subscriber type, or `hdrhistogram` type in the public API.
-- [ ] P1 *Two-Up* build runs with the overlay page and writes a local crash report when a test hook fires.
+- [ ] The P1 game's build runs with the overlay page and writes a local crash report when a test hook fires.
 
 v2 (P4) adds GPU spans from the native RHI, the full overlay pages, capture sessions as a CI artifact, and memory-tag budget rows. v3 (P7) adds the one-hour soak capture ring and automatic breach diffs for agents.
 

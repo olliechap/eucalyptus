@@ -27,7 +27,7 @@
             // chosen default: only the built-in file, lock, provenance and asset checks run.
             key: "collab.submit_checks",
             name: "Submit checks",
-            help: "Commands that must pass before a changelist is submitted, separated by semicolons, such as cargo test -p two_up. Each runs in the project folder without a shell.",
+            help: "Commands that must pass before a changelist is submitted, separated by semicolons, such as cargo test -p pokered. Each runs in the project folder without a shell.",
             section: "Version control",
             kind: Text,
             default: "",

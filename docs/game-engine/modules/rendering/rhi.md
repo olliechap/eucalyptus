@@ -673,7 +673,7 @@ Nothing open-source provides a console backend; those are in-house under platfor
 ### Definition of done (v1, P1)
 
 - [ ] All "What to build" items 1–4, 6–8, 10, 11, 13, 14, 17–19, 21–23 exist behind the API in this doc on the `wgpu` backend; item 15 exists with the vendor-neutral fallback provider only.
-- [ ] P1 *Two-Up* and the `egui` editor bootstrap render through `euc_rhi` only; no `wgpu` types outside `euc_rhi_wgpu`.
+- [ ] The P1 game and the `egui` editor bootstrap render through `euc_rhi` only; no `wgpu` types outside `euc_rhi_wgpu`.
 - [ ] `euc_rhi_cts` passes on wgpu (Vulkan, D3D12, Metal) and null backends.
 - [ ] Zero blocking PSO creations in the P1 game; fallback draws metric exported.
 - [ ] Validation layer catches the seeded-bug suite (see Testing) with ≥ 95% detection.
