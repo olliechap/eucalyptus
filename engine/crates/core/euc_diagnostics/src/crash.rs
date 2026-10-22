@@ -1,0 +1,245 @@
+//! The one crash report format: a JSON [`CrashReport`] in a folder per session,
+//! `<base>/crashes/<session>/report.json`. Diagnostics writes it; telemetry and the studio read
+//! it with [`CrashReport::read`] and [`by_session`]. Nothing else writes or parses crash files.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::LogRecord;
+
+/// What ended the process, or for [`CrashKind::Hang`], what was reported without ending it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrashKind {
+    Panic,
+    /// A POSIX signal number.
+    Signal(i32),
+    /// A Windows exception code.
+    Exception(u32),
+    Hang,
+}
+
+/// One crash.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CrashReport {
+    /// The build that crashed, as packaging stamps it (16 hex digits), or `dev`.
+    pub build_id: String,
+    pub session: String,
+    pub kind: CrashKind,
+    pub message: String,
+    pub thread: String,
+    /// Innermost first: symbol names, or addresses (`0x...`) to symbolicate.
+    pub frames: Vec<String>,
+    /// The last log lines before the crash.
+    pub tail: Vec<LogRecord>,
+    pub time_unix_ms: u64,
+}
+
+/// The build id and session this process writes into its reports.
+static IDENTITY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn identity() -> (String, String) {
+    let mut identity = IDENTITY.lock().unwrap_or_else(|p| p.into_inner());
+    identity
+        .get_or_insert_with(|| {
+            let build = option_env!("EUC_BUILD_ID").unwrap_or("dev").to_string();
+            // A number unlikely to repeat: the start time mixed with the process id.
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let session = euc_math::mix64(nanos ^ (u64::from(std::process::id()) << 32));
+            (build, session.to_string())
+        })
+        .clone()
+}
+
+/// Sets the build id and session this process's reports carry, replacing the defaults: the
+/// `EUC_BUILD_ID` the build was compiled with (or `dev`), and a number from the start time and
+/// process id. A game with telemetry passes its session id.
+pub fn set_crash_identity(build_id: impl Into<String>, session: impl Into<String>) {
+    *IDENTITY.lock().unwrap_or_else(|p| p.into_inner()) = Some((build_id.into(), session.into()));
+}
+
+/// This process's crash folder under `base`: `<base>/crashes/<session>/`.
+pub fn crash_dir(base: &Path) -> PathBuf {
+    base.join("crashes").join(identity().1)
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl CrashReport {
+    /// A report from this process and thread, now, with no log tail.
+    pub fn new(kind: CrashKind, message: impl Into<String>, frames: Vec<String>) -> Self {
+        let (build_id, session) = identity();
+        Self {
+            build_id,
+            session,
+            kind,
+            message: message.into(),
+            thread: std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_string(),
+            frames,
+            tail: Vec::new(),
+            time_unix_ms: now_unix_ms(),
+        }
+    }
+
+    /// Writes the report into `dir` as `report.json`, or `report-2.json` and on when a report
+    /// is already there, and returns its path.
+    pub fn write(&self, dir: &Path) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        let mut n = 1;
+        loop {
+            let name = if n == 1 {
+                "report.json".to_string()
+            } else {
+                format!("report-{n}.json")
+            };
+            let path = dir.join(name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    use std::io::Write;
+                    let mut file = file;
+                    file.write_all(json.as_bytes())?;
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
+/// Every report under `dir` (a `crashes` folder: one folder per session, or reports directly
+/// in it), with its path, oldest first. Files that are not reports are skipped.
+pub fn find_crash_reports(dir: &Path) -> io::Result<Vec<(PathBuf, CrashReport)>> {
+    let mut paths = Vec::new();
+    for entry in read_dir(dir)? {
+        if entry.is_dir() {
+            paths.extend(read_dir(&entry)?.into_iter().filter(|p| p.is_file()));
+        } else {
+            paths.push(entry);
+        }
+    }
+    let mut out: Vec<(PathBuf, CrashReport)> = paths
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| CrashReport::read(&p).ok().map(|r| (p, r)))
+        .collect();
+    out.sort_by(|a, b| (a.1.time_unix_ms, &a.0).cmp(&(b.1.time_unix_ms, &b.0)));
+    Ok(out)
+}
+
+fn read_dir(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut paths: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            paths.sort();
+            Ok(paths)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The reports under `dir` grouped by the session they name, sessions in order, each one's
+/// reports oldest first.
+pub fn by_session(dir: &Path) -> io::Result<Vec<(String, Vec<CrashReport>)>> {
+    let mut sessions: BTreeMap<String, Vec<CrashReport>> = BTreeMap::new();
+    for (_, report) in find_crash_reports(dir)? {
+        sessions
+            .entry(report.session.clone())
+            .or_default()
+            .push(report);
+    }
+    Ok(sessions.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LogLevel;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("euc_diag_crash_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn report(session: &str, time_unix_ms: u64) -> CrashReport {
+        CrashReport {
+            build_id: "00000000000000b1".into(),
+            session: session.into(),
+            kind: CrashKind::Signal(11),
+            message: "boom".into(),
+            thread: "euc-worker-0".into(),
+            frames: vec!["0x2010".into(), "main".into()],
+            tail: vec![LogRecord {
+                level: LogLevel::Warn,
+                message: "low memory".into(),
+            }],
+            time_unix_ms,
+        }
+    }
+
+    #[test]
+    fn crash_report_round_trip() {
+        let dir = temp("round_trip");
+        let report = report("7", 1_000);
+        let path = report.write(&dir).unwrap();
+        assert_eq!(path, dir.join("report.json"));
+        assert_eq!(CrashReport::read(&path).unwrap(), report);
+        assert_eq!(report.write(&dir).unwrap(), dir.join("report-2.json"));
+        std::fs::write(dir.join("notes.json"), "{}").unwrap();
+        assert!(CrashReport::read(&dir.join("notes.json")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn by_session_groups_reports() {
+        let base = temp("by_session");
+        let crashes = base.join("crashes");
+        report("2", 30).write(&crashes.join("2")).unwrap();
+        report("1", 20).write(&crashes.join("1")).unwrap();
+        report("1", 10).write(&crashes.join("1")).unwrap();
+        std::fs::write(crashes.join("1").join("notes.txt"), "not a report").unwrap();
+        let grouped = by_session(&crashes).unwrap();
+        let shape: Vec<(String, Vec<u64>)> = grouped
+            .iter()
+            .map(|(s, r)| (s.clone(), r.iter().map(|r| r.time_unix_ms).collect()))
+            .collect();
+        assert_eq!(shape, [("1".into(), vec![10, 20]), ("2".into(), vec![30])]);
+        assert!(by_session(&base.join("none")).unwrap().is_empty());
+
+        set_crash_identity("00000000000000b2", "42");
+        assert_eq!(crash_dir(&base), crashes.join("42"));
+        let written = CrashReport::new(CrashKind::Panic, "stopped", vec![]);
+        assert_eq!(
+            (written.build_id.as_str(), written.session.as_str()),
+            ("00000000000000b2", "42")
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

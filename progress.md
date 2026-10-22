@@ -115,7 +115,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
-| 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, local crash report | **P1 debt:** `CrashReport` schema and folder, `math.*`/`mem.*` adapters, the *Two-Up* overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
+| 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` adapters, the *Two-Up* overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, device simulation, overlay. **P6:** patch and DLC packages. **P7:** v3 |
@@ -172,7 +172,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Build and ops** | | | | | | |
 | 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
 | 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; *Sky Pool Drop* playtest archives in CI | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
-| 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Writes a local crash report with symbols (duplicates diagnostics) | **P1 debt:** read diagnostics' `CrashReport` instead, build id, crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
+| 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
 **Tally:** 30 ✅, 10 🟡, 1 🔴, 12 ⚪ (53 modules, counting the new Tilemaps).
 
@@ -342,12 +342,12 @@ Roadmap: P1 **v1** · P2 ↑ GPU profiling · P3 ↑ net metrics · P4 v2 · P5 
 **Done**
 - Tracing init, log ring that drops Debug first, `log_capture()` for the studio's output log.
 - Counters, gauges, histograms, `profile_scope!`, `euc_check!`/`euc_invariant!`, budget monitors, debug lines.
-- Local crash report and an allocation-free crash tail.
+- `CrashReport` (JSON: build id, session, kind, message, thread, frames, log tail, time) in `crashes/<session>/`, with `by_session`; an allocation-free crash tail.
 - `TracyProfiler`, the kernel's `ProfilerHooks`: jobs, waits, parks and frames in Tracy and `trace.json`.
 - `euc.kernel.latency.*` gauges from the kernel's latency markers (`publish_latency`).
 
 **To do**
-- **P1 debt:** the `CrashReport` schema and folder; `math.*` and `mem.*` adapters; measure the shipping tax; the *Two-Up* overlay (waits on the game).
+- **P1 debt:** `math.*` and `mem.*` adapters; measure the shipping tax; the *Two-Up* overlay (waits on the game).
 - **P2 debt:** GPU spans on the shared timeline (lighting and materials report pass timings through their own handles only).
 - **P3:** net metrics registry for transport's `euc.net.*`.
 - **P4 (v2):** overlay pages, capture sessions as CI artifacts, per-tag memory rows.
@@ -1037,10 +1037,10 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑ · P5 ↑ · P6 v2 live ops · P7 v3
 
 **Done**
-- `LocalReport` writes a local crash report with symbol names (45 lines; duplicates `euc_diagnostics::write_crash_report`). Nothing is sent.
+- Reads diagnostics' `CrashReport` (`find_reports`), with the build id and session from the report, and maps it to a `CrashUpload`; its own report type and text parser are gone.
 
 **To do**
-- **P1 debt:** remove `LocalReport` and read diagnostics' `CrashReport`; a build id in the report; a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).
+- **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).
 - **P3 (v1):** event registry and sink, consent, upload and ingest, symbolication, remote config, perf and session events.
 - **P6 (v2):** experiments, heatmaps, alerts, regression tasks.
 - **P7 (v3):** the same at flagship scale.

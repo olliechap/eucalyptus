@@ -11,15 +11,13 @@ ships = true
 
 [dependencies]
 ed25519-dalek = { workspace = true }
+# Diagnostics owns the crash report format and its reader (TELE-01).
+euc_diagnostics = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
-# Tests write crash reports with diagnostics' own writer and read them back here.
-euc_diagnostics = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

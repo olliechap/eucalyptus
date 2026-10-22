@@ -1,119 +1,31 @@
-//! Crash reports: reading the local reports diagnostics writes, the upload record, a
+//! Crash reports: finding the local reports diagnostics writes, the upload record, a
 //! symbolication stub keyed by build id, and the crash-free session figure.
 //!
-//! Diagnostics owns the local report (`euc_diagnostics::write_crash_report`); this module only
-//! reads it. The report is text: a header line, the message, `symbols:` and one frame per line.
-//! Diagnostics does not write a build id or a session id yet, so a `build: <hex>` or
-//! `session: <n>` line before `symbols:` is read when present, and otherwise the reader's build
-//! id and the file name stand in.
+//! Diagnostics owns the one crash format (`euc_diagnostics::CrashReport`, JSON in a folder per
+//! session) and its reader; this module only maps a report to an upload. The build id and
+//! session come from the report.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use euc_diagnostics::CrashReport;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{BuildId, SessionId};
 use crate::TelemetryError;
 
-/// The first line of a diagnostics crash report.
-pub const REPORT_HEADER: &str = "eucalyptus crash report";
 /// The longest message an upload carries, in bytes.
 pub const MAX_MESSAGE: usize = 1024;
 /// The recent span names an upload carries at most.
 pub const MAX_SPANS: usize = 50;
 
-/// A local crash report as diagnostics wrote it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CrashReport {
-    pub path: PathBuf,
-    pub message: String,
-    /// The frames in the order diagnostics wrote them, innermost first: symbol names, or raw
-    /// addresses (`0x...`) for symbolication.
-    pub frames: Vec<String>,
-    pub build_id: Option<BuildId>,
-    pub session: Option<SessionId>,
-}
-
-impl CrashReport {
-    /// Reads one report. Fails when the file is not a diagnostics crash report.
-    pub fn read(path: &Path) -> Result<CrashReport, TelemetryError> {
-        let text = std::fs::read_to_string(path).map_err(|e| TelemetryError::Io {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })?;
-        Self::parse(path, &text)
-    }
-
-    /// Reads a report's text.
-    pub fn parse(path: &Path, text: &str) -> Result<CrashReport, TelemetryError> {
-        let mut lines = text.lines();
-        if lines.next().map(str::trim) != Some(REPORT_HEADER) {
-            return Err(TelemetryError::NotACrashReport(path.display().to_string()));
-        }
-        let mut message = Vec::new();
-        let mut build_id = None;
-        let mut session = None;
-        let mut frames = Vec::new();
-        let mut in_symbols = false;
-        for line in lines {
-            if in_symbols {
-                let frame = line.trim();
-                if !frame.is_empty() {
-                    frames.push(frame.to_string());
-                }
-            } else if line.trim() == "symbols:" {
-                in_symbols = true;
-            } else if let Some(b) = line.strip_prefix("build: ") {
-                build_id = BuildId::parse(b);
-            } else if let Some(s) = line.strip_prefix("session: ") {
-                session = s.trim().parse().ok().map(SessionId);
-            } else {
-                message.push(line);
-            }
-        }
-        Ok(CrashReport {
-            path: path.to_path_buf(),
-            message: message.join("\n"),
-            frames,
-            build_id,
-            session,
-        })
-    }
-
-    /// The top frame, or an empty string.
-    pub fn top_frame(&self) -> &str {
-        self.frames.first().map(String::as_str).unwrap_or("")
-    }
-}
-
-/// Finds every diagnostics crash report in `dir` (not recursive), oldest name first. Files that
-/// are not reports are skipped. Reports without a build id get `build_id`, the build reading
-/// them, which is the build whose crash folder this is.
-pub fn find_reports(dir: &Path, build_id: BuildId) -> Result<Vec<CrashReport>, TelemetryError> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => {
-            return Err(TelemetryError::Io {
-                path: dir.display().to_string(),
-                message: e.to_string(),
-            })
-        }
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    paths.sort();
-    let mut out = Vec::new();
-    for path in paths {
-        if let Ok(mut report) = CrashReport::read(&path) {
-            report.build_id.get_or_insert(build_id);
-            out.push(report);
-        }
-    }
-    Ok(out)
+/// Finds every crash report under `dir` (a `crashes` folder, one folder per session), oldest
+/// first, with its path. Files that are not reports are skipped.
+pub fn find_reports(dir: &Path) -> Result<Vec<(PathBuf, CrashReport)>, TelemetryError> {
+    euc_diagnostics::find_crash_reports(dir).map_err(|e| TelemetryError::Io {
+        path: dir.display().to_string(),
+        message: e.to_string(),
+    })
 }
 
 /// What a crash upload carries. Built from a local report; the dump itself (platform's) is not
@@ -141,8 +53,8 @@ impl CrashUpload {
         }
         let skip = recent_spans.len().saturating_sub(MAX_SPANS);
         CrashUpload {
-            build_id: report.build_id.unwrap_or_default().to_string(),
-            session: report.session.map(|s| s.0),
+            build_id: report.build_id.clone(),
+            session: report.session.parse().ok(),
             gpu: gpu.to_string(),
             message,
             frames: report.frames.clone(),
@@ -314,6 +226,27 @@ mod tests {
         let s = index.symbolicate(&other);
         assert!(!s.symbolicated);
         assert_eq!(s.frames[0], "0x2010");
+    }
+
+    #[test]
+    fn fixture_report_found_with_build_id() {
+        let dir = std::env::temp_dir().join(format!("euc_tele_fixture_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut report = CrashReport::new(
+            euc_diagnostics::CrashKind::Exception(0xc000_0005),
+            "access violation",
+            vec!["0x1004".into()],
+        );
+        report.build_id = BuildId(0xb1).to_string();
+        report.session = "12".into();
+        let path = report.write(&dir.join("12")).unwrap();
+        let found = find_reports(&dir).unwrap();
+        assert_eq!(found, [(path, report.clone())]);
+        let upload = CrashUpload::from_report(&found[0].1, "gpu", &[]);
+        assert_eq!(BuildId::parse(&upload.build_id), Some(BuildId(0xb1)));
+        assert_eq!(upload.session, Some(12));
+        assert_eq!(upload.frames, ["0x1004"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

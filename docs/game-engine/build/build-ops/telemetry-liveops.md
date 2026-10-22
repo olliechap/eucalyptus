@@ -28,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | DIAG-02 | todo |
+| M1 | S | DIAG-02 | review |
 
 **Goal.** Telemetry reads crash reports through `euc_diagnostics::CrashReport` and `by_session`,
 and its own `CrashReport` type and text parser go away.

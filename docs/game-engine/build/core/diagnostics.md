@@ -46,7 +46,7 @@ has 3 begin/end pairs).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** One crash report format (JSON) in one folder per session, written by diagnostics and read by
 telemetry and the studio, replacing the text file and telemetry's own writer.

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod capture;
+mod crash;
 mod kernel;
 mod registry;
 
@@ -16,6 +17,9 @@ use euc_math::Vec3;
 use euc_memory::MemTag;
 
 pub use capture::{log_capture, CapturedRecord, LogCapture};
+pub use crash::{
+    by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
+};
 pub use kernel::{publish_latency, TracyProfiler, LATENCY_METRICS};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
@@ -87,7 +91,9 @@ impl Metrics {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum LogLevel {
     Debug,
     Info,
@@ -95,7 +101,7 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LogRecord {
     pub level: LogLevel,
     pub message: String,
@@ -265,9 +271,14 @@ impl CrashCapture {
         self.last.lock().expect("crash note").clone()
     }
 
-    pub fn write_report(&self, path: &std::path::Path, symbols: &[&str]) -> std::io::Result<()> {
+    /// Writes the last note as a panic report into `dir` and returns the report's path.
+    pub fn write_report(
+        &self,
+        dir: &std::path::Path,
+        symbols: &[&str],
+    ) -> std::io::Result<std::path::PathBuf> {
         let message = self.last().unwrap_or_else(|| "no note".to_string());
-        write_crash_report(path, &message, symbols)
+        write_crash_report(dir, &message, symbols)
     }
 }
 
@@ -316,24 +327,16 @@ impl Drop for ZoneGuard<'_> {
     }
 }
 
-/// Local crash report with the symbol names the caller captured.
-/// This does not upload anything and it does not compute a crash rate.
+/// Writes a panic [`CrashReport`] from this process and thread into `dir` (usually
+/// [`crash_dir`]) with the frames the caller captured, and returns its path. It does not upload
+/// anything and it does not compute a crash rate.
 pub fn write_crash_report(
-    path: &std::path::Path,
+    dir: &std::path::Path,
     message: &str,
     symbols: &[&str],
-) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let mut body = format!("eucalyptus crash report\n{message}\nsymbols:\n");
-    for symbol in symbols {
-        body.push_str(symbol);
-        body.push('\n');
-    }
-    std::fs::write(path, body)
+) -> std::io::Result<std::path::PathBuf> {
+    let frames = symbols.iter().map(|s| s.to_string()).collect();
+    CrashReport::new(CrashKind::Panic, message, frames).write(dir)
 }
 
 /// Copy a crash tail into `dst` with no allocation.
@@ -448,14 +451,16 @@ mod tests {
         assert!(crash.last().is_none());
         crash.note("studio closed the log");
         assert_eq!(crash.last().as_deref(), Some("studio closed the log"));
-        let path = std::env::temp_dir().join(format!("euc-crash-{}.txt", std::process::id()));
-        crash
-            .write_report(&path, &["euc_diagnostics::tests"])
+        let dir = std::env::temp_dir().join(format!("euc-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = crash
+            .write_report(&dir, &["euc_diagnostics::tests"])
             .unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("studio closed the log"));
-        assert!(text.contains("euc_diagnostics::tests"));
-        let _ = std::fs::remove_file(&path);
+        let report = CrashReport::read(&path).unwrap();
+        assert_eq!(report.message, "studio closed the log");
+        assert_eq!(report.frames, ["euc_diagnostics::tests"]);
+        assert_eq!(report.kind, CrashKind::Panic);
+        let _ = std::fs::remove_dir_all(&dir);
         let zones = ZoneLog::new();
         {
             let _zone = zones.begin("euc.frame");
