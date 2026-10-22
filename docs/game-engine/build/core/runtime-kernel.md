@@ -171,7 +171,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-04 | todo |
+| M1 | S | KERN-04 | review |
 
 **Goal.** `App` takes `kernel.workers`, `kernel.tick_rate`, `kernel.max_catchup_ticks`,
 `kernel.max_frame_dt`, `kernel.max_time_scale_nudge`, `kernel.deterministic` and

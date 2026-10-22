@@ -239,6 +239,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - `ProfilerHooks` trait on the job pool (jobs, waits, park and unpark, frame marks), free when none is installed.
 - Borrow-safe `JobSystem::scope` and `join`: scoped jobs borrow local data, the waiter helps, panics resume after every job ends.
 - Job modes (`JobSystem::with_mode`): `Deterministic` ends jobs in spawn order at any worker count, single-threaded or not; `Shuffle` runs them in a seeded random legal order.
+- `AppDesc::from_settings` reads the kernel's worker, tick, catch-up, frame-time, nudge and job-mode rows.
 - `AppStates<S>`: an app state stack over a game's own state enum, with entry and exit for one frame and run conditions.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
 - `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.

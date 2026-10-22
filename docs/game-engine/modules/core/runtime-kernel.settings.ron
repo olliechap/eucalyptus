@@ -17,6 +17,7 @@
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -83,6 +84,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -95,6 +97,7 @@
             unit: "ticks",
             scope: Game,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -107,6 +110,7 @@
             unit: "s",
             scope: Game,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -118,6 +122,7 @@
             default: 0.02,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

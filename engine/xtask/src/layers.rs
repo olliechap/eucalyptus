@@ -77,6 +77,8 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_kernel", "euc_memory"),
     // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
     ("euc_kernel", "euc_math"),
+    // `AppDesc::from_settings` reads the kernel rows from resolved settings (KERN-05).
+    ("euc_kernel", "euc_reflect"),
     ("euc_platform", "euc_reflect"),
     ("euc_ecs", "euc_kernel"),
     ("euc_ecs", "euc_memory"),

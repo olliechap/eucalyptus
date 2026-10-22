@@ -583,9 +583,13 @@ pub const DEFAULT_MAX_TIME_SCALE_NUDGE: f64 = 0.02;
 /// The largest nudge bound `kernel.max_time_scale_nudge` allows.
 pub const MAX_TIME_SCALE_NUDGE_LIMIT: f64 = 0.05;
 
-/// The most fixed ticks one [`TickClock::advance`] call produces. Time beyond this is dropped,
-/// so a long stall (a breakpoint, a slow load) cannot snowball into ever longer catch-up frames.
+/// The most fixed ticks one [`TickClock::advance`] call produces by default, the default of
+/// `kernel.max_catchup_ticks`. Time beyond this is dropped, so a long stall (a breakpoint, a slow
+/// load) cannot snowball into ever longer catch-up frames.
 pub const MAX_TICKS_PER_ADVANCE: u32 = 8;
+
+/// The largest catch-up bound `kernel.max_catchup_ticks` allows.
+pub const MAX_CATCHUP_TICKS_LIMIT: u32 = 16;
 
 #[derive(Clone, Debug)]
 pub struct TickClock {
@@ -595,6 +599,8 @@ pub struct TickClock {
     alpha: f32,
     time_scale: f64,
     max_nudge: f64,
+    max_catchup: u32,
+    max_frame_dt: f64,
     dropped: u64,
 }
 
@@ -608,8 +614,23 @@ impl TickClock {
             alpha: 0.0,
             time_scale: 1.0,
             max_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
+            max_catchup: MAX_TICKS_PER_ADVANCE,
+            max_frame_dt: f64::INFINITY,
             dropped: 0,
         })
+    }
+
+    /// Sets the most ticks one [`advance`](Self::advance) produces (1 to 16, the
+    /// `kernel.max_catchup_ticks` range).
+    pub fn set_max_catchup_ticks(&mut self, max: u32) {
+        self.max_catchup = max.clamp(1, MAX_CATCHUP_TICKS_LIMIT);
+    }
+
+    /// Sets the longest frame [`advance`](Self::advance) takes in, in seconds
+    /// (`kernel.max_frame_dt`). Frame time beyond it is dropped and counted. A new clock has no
+    /// bound; a value that is not positive removes it.
+    pub fn set_max_frame_dt(&mut self, max: f64) {
+        self.max_frame_dt = if max > 0.0 { max } else { f64::INFINITY };
     }
 
     /// The current tick plus the accumulator fraction (the render interpolation point).
@@ -679,10 +700,13 @@ impl TickClock {
         } else {
             0.0
         };
-        self.accumulator += dt * self.time_scale;
         let step = 1.0 / f64::from(self.rate);
+        if dt > self.max_frame_dt {
+            self.dropped += ((dt - self.max_frame_dt) * self.time_scale / step) as u64;
+        }
+        self.accumulator += dt.min(self.max_frame_dt) * self.time_scale;
         let mut produced = 0;
-        while self.accumulator >= step && produced < MAX_TICKS_PER_ADVANCE {
+        while self.accumulator >= step && produced < self.max_catchup {
             self.accumulator -= step;
             self.tick += 1;
             produced += 1;
@@ -948,10 +972,17 @@ impl AppMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AppDesc {
     pub mode: AppMode,
+    /// Worker threads. `None` uses the core count minus 2 (`kernel.workers` = 0).
     pub workers: Option<usize>,
     pub tick_rate: u32,
+    pub max_catchup_ticks: u32,
+    /// The longest frame the tick clock takes in, in seconds.
+    pub max_frame_dt: f64,
+    pub max_time_scale_nudge: f64,
+    pub job_mode: JobMode,
 }
 
 impl Default for AppDesc {
@@ -960,7 +991,96 @@ impl Default for AppDesc {
             mode: AppMode::Headless,
             workers: Some(0),
             tick_rate: 120,
+            max_catchup_ticks: MAX_TICKS_PER_ADVANCE,
+            max_frame_dt: 0.25,
+            max_time_scale_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
+            job_mode: JobMode::Normal,
         }
+    }
+}
+
+impl AppDesc {
+    /// A headless app's description from resolved settings: `kernel.workers`,
+    /// `kernel.tick_rate`, `kernel.max_catchup_ticks`, `kernel.max_frame_dt`,
+    /// `kernel.max_time_scale_nudge`, `kernel.deterministic` and `kernel.shuffle_seed`. A key
+    /// that is missing keeps its default; one of the wrong type or out of range is an error.
+    /// A shuffle seed above 0 picks the shuffle mode, which is a kind of deterministic mode.
+    pub fn from_settings(values: &euc_reflect::settings::Resolved) -> Result<Self, KernelError> {
+        use euc_reflect::settings::SettingValue;
+        fn int(
+            values: &euc_reflect::settings::Resolved,
+            key: &'static str,
+            range: std::ops::RangeInclusive<i64>,
+        ) -> Result<Option<i64>, KernelError> {
+            match values.get(key) {
+                None => Ok(None),
+                Some(SettingValue::Int(v)) if range.contains(v) => Ok(Some(*v)),
+                Some(value) => Err(KernelError::BadSetting {
+                    key,
+                    value: value.to_json().to_string(),
+                }),
+            }
+        }
+        fn float(
+            values: &euc_reflect::settings::Resolved,
+            key: &'static str,
+            range: std::ops::RangeInclusive<f64>,
+        ) -> Result<Option<f64>, KernelError> {
+            match values.get(key).map(|value| (value, value.as_f64())) {
+                None => Ok(None),
+                Some((_, Some(v))) if range.contains(&v) => Ok(Some(v)),
+                Some((value, _)) => Err(KernelError::BadSetting {
+                    key,
+                    value: value.to_json().to_string(),
+                }),
+            }
+        }
+        let mut desc = Self::default();
+        if let Some(workers) = int(values, "kernel.workers", 0..=256)? {
+            desc.workers = (workers > 0).then_some(workers as usize);
+        }
+        if let Some(hz) = int(values, "kernel.tick_rate", 0..=i64::from(u32::MAX))? {
+            desc.tick_rate = hz as u32;
+            check_rate(desc.tick_rate)?;
+        }
+        if let Some(max) = int(
+            values,
+            "kernel.max_catchup_ticks",
+            1..=i64::from(MAX_CATCHUP_TICKS_LIMIT),
+        )? {
+            desc.max_catchup_ticks = max as u32;
+        }
+        if let Some(max) = float(values, "kernel.max_frame_dt", 0.01..=1.0)? {
+            desc.max_frame_dt = max;
+        }
+        if let Some(max) = float(
+            values,
+            "kernel.max_time_scale_nudge",
+            0.0..=MAX_TIME_SCALE_NUDGE_LIMIT,
+        )? {
+            desc.max_time_scale_nudge = max;
+        }
+        let deterministic = match values.get("kernel.deterministic") {
+            None => false,
+            Some(SettingValue::Bool(on)) => *on,
+            Some(value) => {
+                return Err(KernelError::BadSetting {
+                    key: "kernel.deterministic",
+                    value: value.to_json().to_string(),
+                })
+            }
+        };
+        let seed = int(values, "kernel.shuffle_seed", 0..=i64::from(u32::MAX))?.unwrap_or(0);
+        desc.job_mode = if seed > 0 {
+            JobMode::Shuffle { seed: seed as u64 }
+        } else if deterministic {
+            JobMode::Deterministic {
+                single_thread: false,
+            }
+        } else {
+            JobMode::Normal
+        };
+        Ok(desc)
     }
 }
 
@@ -974,10 +1094,19 @@ pub struct App {
 
 impl App {
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
+        let workers = desc.workers.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .saturating_sub(2)
+        });
+        let mut clock = TickClock::new(desc.tick_rate)?;
+        clock.set_max_catchup_ticks(desc.max_catchup_ticks);
+        clock.set_max_frame_dt(desc.max_frame_dt);
+        clock.set_max_time_scale_nudge(desc.max_time_scale_nudge);
         Ok(Self {
             mode: desc.mode,
-            jobs: JobSystem::new(desc.workers.unwrap_or(0)),
-            clock: TickClock::new(desc.tick_rate)?,
+            jobs: JobSystem::with_mode(workers, desc.job_mode),
+            clock,
             frames: FrameLoop::new(),
             plugins: Vec::new(),
         })
@@ -1125,6 +1254,8 @@ pub enum KernelError {
         "plugin {plugin} needs a window, GPU or audio device, which a {mode:?} app does not have"
     )]
     PresentationInHeadless { plugin: &'static str, mode: AppMode },
+    #[error("setting {key} = {value} is the wrong type or out of range")]
+    BadSetting { key: &'static str, value: String },
 }
 
 #[cfg(test)]
@@ -1424,6 +1555,115 @@ mod tests {
         assert_eq!(clock.advance(1.0 / 64.0), 1);
         assert_eq!(clock.advance(f64::INFINITY), 0);
         assert_eq!(clock.advance(f64::NAN), 0);
+    }
+
+    /// Resolved kernel settings. `widen` replaces text in the kernel's settings file first, so
+    /// a test can let through a value the real catalogue would refuse.
+    fn kernel_settings_with(
+        widen: (&str, &str),
+        saved: &[(&str, euc_reflect::settings::SettingValue)],
+    ) -> euc_reflect::settings::Resolved {
+        use euc_reflect::settings::{Catalogue, ModuleSettings, Values};
+        let text = include_str!(
+            "../../../../../docs/game-engine/modules/core/runtime-kernel.settings.ron"
+        );
+        let module = ModuleSettings::from_ron(&text.replace(widen.0, widen.1)).unwrap();
+        let mut values = Values::new();
+        for (key, value) in saved {
+            values.set(*key, value.clone());
+        }
+        Catalogue::new(vec![module]).resolve(&values, None)
+    }
+
+    fn kernel_settings(
+        saved: &[(&str, euc_reflect::settings::SettingValue)],
+    ) -> euc_reflect::settings::Resolved {
+        kernel_settings_with(("kernel.", "kernel."), saved)
+    }
+
+    #[test]
+    fn app_desc_from_settings_uses_rows() {
+        use euc_reflect::settings::SettingValue::{Bool, Float, Int};
+        let defaults = AppDesc::from_settings(&kernel_settings(&[])).unwrap();
+        assert_eq!(
+            defaults.workers, None,
+            "0 workers means the core count minus 2"
+        );
+        assert_eq!(defaults.tick_rate, 120);
+        assert_eq!(defaults.max_catchup_ticks, 8);
+        assert_eq!(defaults.max_frame_dt, 0.25);
+        assert_eq!(defaults.max_time_scale_nudge, 0.02);
+        assert_eq!(defaults.job_mode, JobMode::Normal);
+
+        let desc = AppDesc::from_settings(&kernel_settings(&[
+            ("kernel.workers", Int(3)),
+            ("kernel.tick_rate", Int(60)),
+            ("kernel.max_catchup_ticks", Int(4)),
+            ("kernel.max_frame_dt", Float(0.5)),
+            ("kernel.max_time_scale_nudge", Float(0.0)),
+            ("kernel.deterministic", Bool(true)),
+        ]))
+        .unwrap();
+        assert_eq!(desc.workers, Some(3));
+        assert_eq!((desc.tick_rate, desc.max_catchup_ticks), (60, 4));
+        assert_eq!((desc.max_frame_dt, desc.max_time_scale_nudge), (0.5, 0.0));
+        assert_eq!(
+            desc.job_mode,
+            JobMode::Deterministic {
+                single_thread: false
+            }
+        );
+
+        let mut app = App::new(desc).unwrap();
+        assert_eq!(app.jobs().worker_count(), 3);
+        assert_eq!(app.jobs().mode(), desc.job_mode);
+        assert_eq!(app.clock().tick_rate(), 60);
+        // Half a second of frame time at 60 Hz is 30 ticks, of which four run.
+        assert_eq!(app.clock_mut().advance(2.0), 4);
+        assert_eq!(app.clock().dropped_ticks(), 120 - 4);
+        app.clock_mut().nudge_time_scale(1.5);
+        assert_eq!(
+            app.clock().time_scale(),
+            1.0,
+            "a zero nudge bound holds the scale"
+        );
+
+        let shuffled = AppDesc::from_settings(&kernel_settings(&[
+            ("kernel.deterministic", Bool(true)),
+            ("kernel.shuffle_seed", Int(42)),
+        ]))
+        .unwrap();
+        assert_eq!(shuffled.job_mode, JobMode::Shuffle { seed: 42 });
+    }
+
+    #[test]
+    fn app_desc_rejects_zero_tick_rate() {
+        use euc_reflect::settings::SettingValue::Int;
+        // Resolving puts an out-of-range saved value back to its default, so widen the row to
+        // reach `from_settings` with a 0 Hz tick rate.
+        let resolved = kernel_settings_with(
+            (
+                "kind: Int(min: 10, max: 240)",
+                "kind: Int(min: 0, max: 240)",
+            ),
+            &[("kernel.tick_rate", Int(0))],
+        );
+        assert_eq!(resolved.get("kernel.tick_rate"), Some(&Int(0)));
+        assert!(matches!(
+            AppDesc::from_settings(&resolved),
+            Err(KernelError::BadTickRate(0))
+        ));
+        let resolved = kernel_settings_with(
+            ("kind: Int(min: 1, max: 16)", "kind: Int(min: 0, max: 16)"),
+            &[("kernel.max_catchup_ticks", Int(0))],
+        );
+        assert!(matches!(
+            AppDesc::from_settings(&resolved),
+            Err(KernelError::BadSetting {
+                key: "kernel.max_catchup_ticks",
+                ..
+            })
+        ));
     }
 
     struct NamedPlugin(&'static str, &'static [&'static str]);
