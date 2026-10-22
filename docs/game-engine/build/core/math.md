@@ -90,7 +90,7 @@ README §7.3's unsafe list: if the register read needs `unsafe`, put it behind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Seeded value, gradient (Perlin) and simplex noise in 2D and 3D, plus fBm and domain warp,
 with golden outputs, for terrain, VFX, weather and procedural generation.
@@ -120,7 +120,7 @@ copied from elsewhere.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MATH-01 | todo |
+| M1 | M | MATH-01 | review |
 
 **Goal.** Catmull-Rom (centripetal) and cubic Bézier splines over `Vec3` and `WorldPos`, with an
 arc-length table and rotation-minimising frames, for camera rails, roads and lanes.

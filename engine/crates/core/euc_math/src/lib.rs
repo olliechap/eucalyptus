@@ -1,8 +1,8 @@
 //! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams derived with SplitMix64,
-//! a stateless hashing RNG, quantisers ([`quant`]), a bit writer and reader ([`bits`]) and
-//! deterministic transcendentals ([`det`]).
+//! a stateless hashing RNG, quantisers ([`quant`]), a bit writer and reader ([`bits`]),
+//! deterministic transcendentals ([`det`]), seeded noise ([`noise`]) and splines ([`spline`]).
 //!
-//! The full module (SIMD lanes, noise, splines, fixed point) is specified in the math module
+//! The full module (SIMD lanes, fixed point) is specified in the math module
 //! doc. This crate implements the public behaviour the rest of the engine calls.
 
 #![forbid(unsafe_code)]
@@ -11,12 +11,16 @@ pub mod bits;
 pub mod det;
 pub mod fp;
 pub mod matrix;
+pub mod noise;
 pub mod quant;
+pub mod spline;
 
 pub use bits::{BitError, BitReader, BitWriter};
 pub use fp::{apply_settings, assert_fp_environment, fp_environment, FpProblem};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
+pub use noise::Noise;
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
+pub use spline::{MathError, Spline, SplineKind};
 
 use std::ops::{Add, Mul, Range, Sub};
 

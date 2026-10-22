@@ -11,17 +11,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_ecs::{Component, Entity, SystemDesc, World, WorldDesc};
+use euc_ecs::{Component, Entity, Resource, SystemDesc, World, WorldDesc};
 use euc_reflect::{Reflect, TypeInfo, TypeKind, Value as RValue};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::kernel::SessionKernel;
+
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
 const MAX_SESSIONS: usize = 8;
 const MAX_ENTITIES: usize = 10_000;
-const MAX_STEP: u64 = 10_000;
+pub(crate) const MAX_STEP: u64 = 10_000;
 const MAX_SNAPSHOTS: usize = 16;
 
 /// A component type agents read and write by name, as JSON.
@@ -266,7 +268,7 @@ impl Component for Velocity {}
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn motion(world: &mut World) {
-    let dt = 1.0 / TICK_HZ as f32;
+    let dt = 1.0 / world.resource::<TickRate>().map_or(TICK_HZ, |rate| rate.0) as f32;
     for entity in world.entities_with_both::<Transform, Velocity>() {
         let Some(linear) = world
             .get::<Velocity>(entity)
@@ -286,11 +288,29 @@ fn vector(len: usize) -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": len, "maxItems": len })
 }
 
-struct Session {
-    world: World,
-    tick: u64,
+/// The session's tick rate in hertz, as a world resource, so a system's step is `1 / rate`
+/// seconds. `kernel_set_tick_rate` changes it; it starts at [`TICK_HZ`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickRate(pub u32);
+impl Resource for TickRate {}
+
+pub(crate) struct Session {
+    pub(crate) world: World,
+    pub(crate) tick: u64,
     snapshots: Vec<(String, u64, String)>,
     next_snapshot: u32,
+    pub(crate) kernel: SessionKernel,
+}
+
+impl Session {
+    /// Runs the world's systems for `ticks` fixed ticks, and the kernel's `Tick` phase with them.
+    pub(crate) fn step_ticks(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.kernel.app.step_ticks(1);
+            self.world.run_schedule();
+        }
+        self.tick += ticks;
+    }
 }
 
 /// The open sessions and the setup every new session gets. Shared by the session and ECS
@@ -352,6 +372,7 @@ impl Sessions {
 
     fn new_world(&self) -> World {
         let mut world = World::new(WorldDesc::default());
+        world.insert_resource(TickRate(TICK_HZ));
         for component in &self.components {
             (component.register)(&mut world, component.name);
         }
@@ -361,7 +382,7 @@ impl Sessions {
         world
     }
 
-    fn session(&mut self, id: &str) -> Result<&mut Session, ToolError> {
+    pub(crate) fn session(&mut self, id: &str) -> Result<&mut Session, ToolError> {
         if !self.open.contains_key(id) {
             let open: Vec<&str> = self.open.keys().map(String::as_str).collect();
             let hint = if open.is_empty() {
@@ -382,7 +403,7 @@ impl Sessions {
     }
 }
 
-fn lock(sessions: &SharedSessions) -> MutexGuard<'_, Sessions> {
+pub(crate) fn lock(sessions: &SharedSessions) -> MutexGuard<'_, Sessions> {
     sessions.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -411,7 +432,7 @@ fn parse_entity(world: &World, id: &str) -> Result<Entity, ToolError> {
 }
 
 /// FNV-1a over the world's RON snapshot. Equal hashes mean equal component state.
-fn state_hash(world: &World) -> Result<String, ToolError> {
+pub(crate) fn state_hash(world: &World) -> Result<String, ToolError> {
     let text = world
         .snapshot_ron()
         .map_err(|err| ToolError::failed(err.to_string()))?;
@@ -421,7 +442,7 @@ fn state_hash(world: &World) -> Result<String, ToolError> {
     Ok(format!("{hash:016x}"))
 }
 
-fn session_arg() -> Value {
+pub(crate) fn session_arg() -> Value {
     json!({ "type": "string", "description": "A session id from session_open, such as `s1`." })
 }
 
@@ -514,7 +535,9 @@ impl AgentSurface for SessionSurface {
                 }
                 let id = format!("s{}", sessions.next_id);
                 sessions.next_id += 1;
-                let world = sessions.new_world();
+                let mut world = sessions.new_world();
+                let kernel = SessionKernel::new(TICK_HZ)?;
+                world.set_job_system(Arc::clone(&kernel.jobs));
                 let systems: Vec<&str> = world.system_names().collect();
                 let out = json!({
                     "session": id,
@@ -530,6 +553,7 @@ impl AgentSurface for SessionSurface {
                         tick: 0,
                         snapshots: Vec::new(),
                         next_snapshot: 1,
+                        kernel,
                     },
                 );
                 out
@@ -538,10 +562,7 @@ impl AgentSurface for SessionSurface {
                 let id = args.required_str("session")?;
                 let ticks = args.u64("ticks").unwrap_or(1);
                 let session = sessions.session(id)?;
-                for _ in 0..ticks {
-                    session.world.run_schedule();
-                }
-                session.tick += ticks;
+                session.step_ticks(ticks);
                 json!({
                     "session": id,
                     "tick": session.tick,

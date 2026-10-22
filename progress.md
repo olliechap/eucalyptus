@@ -105,9 +105,9 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | # | Module | Crate(s) | Due by P2 | Status | Done | Still to do (phase) |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, scoped jobs and deterministic and shuffle modes, fixed tick clock, latency markers, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
+| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, scoped jobs and deterministic and shuffle modes, fixed tick clock, latency markers, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the `kernel_*` agent tools on headless sessions, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** frame pacing on the kernel loop, `kernel_top_jobs` and per-priority wait times. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
 | 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator, aligned blocks | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
-| 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
+| 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams, seeded value, Perlin and simplex noise with fBm and domain warp, Catmull-Rom and Bézier splines with arc length and rotation-minimising frames | **P1 debt:** OpenSimplex2, Worley noise and batch noise, Hermite and B-spline curves, closest point on a spline. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, typed queries, function systems, a 10,000-tick headless determinism test, parallel waves, lock-free entity reservation, reflected components, perf-gate benchmarks | **P1 debt:** iteration, spawn and snapshot speed (past their hard limits), Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** the Windows and out-of-process crash handlers, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `#[derive(Reflect)]` (`euc_reflect_macros`) with `TypeInfo` and a `TypeRegistry`, `EditorHint` field hints, RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1:** the studio's inspector reads `EditorHint` (SHELL-03). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
@@ -180,7 +180,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Shipped on three desktop OSes | Not met. The game is not written |
 | §6 targets met, P1 budgets green for 10 nightly runs | Not met. Nothing measured, no nightly run |
 | Crash-free sessions ≥ 99.5% across playtests | Not met. Telemetry does not compute a rate |
-| ECS, kernel, platform, RHI, input, audio, reflection at v1 per their Definitions of done | Partly met. Platform, RHI, input and audio are there; ECS (parallel waves), kernel (deterministic mode, profiler trait) and reflection (proc-macro derive) still have gaps |
+| ECS, kernel, platform, RHI, input, audio, reflection at v1 per their Definitions of done | Partly met. Platform, RHI, input and audio are there, and ECS parallel waves, the kernel's deterministic mode and profiler trait, and the reflection derive are built. ECS speed (the perf-gate limits), the Windows crash handler and the kernel's frame pacing still have gaps |
 | ≥ 80% of merged changes made by agents | Not reported |
 | A ring-rule tweak goes from the studio's Run to a shipped patch | Not met. No game |
 | Replays of all three rings in CI | Not met. No game |
@@ -238,10 +238,11 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
 - `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.
 - Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine.
+- Agent surface (`kernel_*` in `euc_engine_mcp`): each headless session's status, job stats, latency markers and plugins; pause, resume, step ticks or frames, tick rate and time scale (`session.manage`).
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
 
 **To do**
-- **P1 debt:** photon time and vendor low-latency hooks for the latency markers; agent surface; `#[plugin]`, `job!`.
+- **P1 debt:** photon time and vendor low-latency hooks for the latency markers; `kernel_top_jobs`, per-priority wait times and `kernel_invariants`; `#[plugin]`, `job!`.
 - **P2 debt:** the game window taking pause and step from the studio's Play; frame pacing with the kernel's frame loop under the client (the client's frame is the redraw, capped at 0.1 s); starter scenes for templates.
 - **P3:** network and render phases, `TickTime`, `nudge_time_scale`, latency priorities.
 - **P4 (v2):** work-stealing per-priority deques, borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, pacer with late input sampling, server tick loop, hybrid-core topology; more than one window or view.
@@ -270,11 +271,13 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 **Done**
 - 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 `Rng` streams.
 - `Vec4`, `Vec3A`, `Mat3` and `Mat4` with reverse-Z projections, `look_to_rh` and inverse; the renderer uses them (REND-01).
+- `Noise`: seeded value, Perlin and simplex noise in 2D and 3D, fBm and domain warp, from a lattice hash (no tables), pinned by golden values (MATH-03).
+- `Spline`: centripetal Catmull-Rom and cubic Bézier, a Gauss-Legendre arc-length table, `t_at_distance` and rotation-minimising frames, anchored at a `WorldPos` (MATH-04).
 - `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 
 **To do**
-- **P1 debt:** `range_u32` uses modulo (biased) instead of Lemire; streams not derived with SplitMix64; `HashRng`.
-- **P2 debt (v1 contents, P1–P3 window):** noise, splines, SIMD and SoA kernels, agent surface.
+- **P1 debt:** OpenSimplex2, Worley noise, `f64` noise inputs and the 8-wide batch API; Hermite and uniform B-spline curves, closed curves and closest point; the noise and spline benchmarks.
+- **P2 debt (v1 contents, P1–P3 window):** SIMD and SoA kernels, agent surface.
 - **P3:** strict (cross-platform deterministic) mode via `libm`, fixed point, network quantisers.
 - **P4 (v2):** `DAabb`, `f64` world; forked core types, correctly-rounded trig, intrinsic SoA kernels, fixed-point rollback types.
 - **P7 (v3):** determinism matrix across PC, consoles, ARM and WASM; wider SIMD.
