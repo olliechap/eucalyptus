@@ -73,7 +73,7 @@ pub fn by_session(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<Cra
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Diagnostics exposes memory reports and math strict mode as metrics and cvars, so agents and
 the overlay read them.

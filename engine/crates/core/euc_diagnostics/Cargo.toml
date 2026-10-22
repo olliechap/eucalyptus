@@ -12,6 +12,8 @@ ships = true
 [dependencies]
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
+# The `mem.*` and `math.*` cvars, read on memory's and math's behalf (DIAG-03).
+euc_reflect = { workspace = true }
 euc_math = { workspace = true }
 # The crash report is JSON (DIAG-02).
 serde = { workspace = true }

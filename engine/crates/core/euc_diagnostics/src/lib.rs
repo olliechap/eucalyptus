@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adapters;
 mod capture;
 mod crash;
 mod kernel;
@@ -16,6 +17,10 @@ use std::sync::Mutex;
 use euc_math::Vec3;
 use euc_memory::MemTag;
 
+pub use adapters::{
+    apply_cvars, publish_alloc, publish_math, publish_memory, MemorySetters, MATH_METRICS,
+    MEM_METRICS,
+};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
     by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
