@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.euc]
+side = "client"
+ships = true
+
 [dependencies]
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
@@ -16,3 +20,9 @@ thiserror = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# euc_post is a client crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

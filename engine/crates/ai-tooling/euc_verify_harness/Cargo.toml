@@ -9,6 +9,10 @@ publish.workspace = true
 # A dev-dependency of every crate (VER-D1). Crates below the ECS (euc_math, euc_memory,
 # euc_kernel, euc_ecs) take it with `default-features = false`, which leaves out the fixtures
 # that need the ECS.
+
+[package.metadata.euc]
+side = "tool"
+ships = false
 [features]
 default = ["fixtures"]
 fixtures = ["dep:euc_ecs", "dep:euc_math", "dep:serde"]
@@ -21,3 +25,9 @@ serde = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# euc_verify_harness is a tool crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

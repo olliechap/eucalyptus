@@ -1,7 +1,7 @@
 //! Contours to convex polygons: ear-clipping triangulation in exact integer grid coordinates,
 //! greedy merging into polygons of up to six vertices, shared vertices, and neighbour codes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use euc_nav::MAX_VERTS_PER_POLY;
 
@@ -130,7 +130,7 @@ fn merge(a: &[u16], b: &[u16], ea: usize, eb: usize) -> Vec<u16> {
 /// Builds the polygon mesh from simplified contours.
 pub(crate) fn build(contours: &[Contour], spec: &GridSpec) -> PolyMesh {
     let mut mesh = PolyMesh::default();
-    let mut weld: HashMap<(i32, i32), Vec<u16>> = HashMap::new();
+    let mut weld: BTreeMap<(i32, i32), Vec<u16>> = BTreeMap::new();
     let mut add_vert = |mesh: &mut PolyMesh, v: [i32; 3]| -> u16 {
         let list = weld.entry((v[0], v[2])).or_default();
         for &i in list.iter() {

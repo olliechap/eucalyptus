@@ -7,48 +7,7 @@ use crate::AudioError;
 /// The bank format this build reads.
 pub const BANK_VERSION: u16 = 1;
 
-const fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut i = 0;
-    while i < bytes.len() {
-        hash ^= bytes[i] as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-        i += 1;
-    }
-    hash
-}
-
-/// Stable id of a sound event, hashed from its name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-pub struct SoundEventId(pub u64);
-
-impl SoundEventId {
-    pub const fn from_name(name: &str) -> Self {
-        Self(fnv1a64(name.as_bytes()))
-    }
-}
-
-/// Id of a parameter (RTPC), hashed from its name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-pub struct ParamId(pub u32);
-
-impl ParamId {
-    pub const fn from_name(name: &str) -> Self {
-        let h = fnv1a64(name.as_bytes());
-        Self((h ^ (h >> 32)) as u32)
-    }
-}
-
-/// Id of a switch group or a switch value, hashed from its name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-pub struct SwitchId(pub u32);
-
-impl SwitchId {
-    pub const fn from_name(name: &str) -> Self {
-        let h = fnv1a64(name.as_bytes());
-        Self((h ^ (h >> 32)) as u32)
-    }
-}
+pub use euc_audio_types::{ParamId, SoundEventId, SwitchId};
 
 /// How much a voice matters when voices compete.
 #[derive(

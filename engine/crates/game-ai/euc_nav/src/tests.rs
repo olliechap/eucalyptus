@@ -536,6 +536,97 @@ fn crowd_agents_pass_without_overlap_and_arrive() {
     );
 }
 
+/// Runs four agents crossing a corridor for `ticks` steps on a deterministic queue and hashes
+/// their positions and velocities every tick.
+fn crowd_run_hash(ticks: u32) -> u64 {
+    let mut mesh = NavMesh::new();
+    let blocked: Vec<(usize, usize)> = (0..8)
+        .flat_map(|i| [(i, 0), (i, 1), (i, 6), (i, 7)])
+        .collect();
+    for x in 0..2 {
+        mesh.add_tile(Arc::new(grid_tile(x, 0, 8.0, 8, &blocked, &|_, _| 0)))
+            .unwrap();
+    }
+    let mut crowd = Crowd::new(CrowdConfig::default());
+    let mut requests = PathRequests::deterministic();
+    let params = CrowdAgentParams::default();
+    let mut ids = Vec::new();
+    for (from, to) in [(1.0, 15.0), (15.0, 1.0), (2.0, 14.0), (14.0, 2.5)] {
+        let id = crowd.add_agent(&mesh, wp(from, 0.0, 4.0), params).unwrap();
+        crowd
+            .set_target(id, MoveTarget::Point(wp(to, 0.0, 4.0)))
+            .unwrap();
+        ids.push(id);
+    }
+    let budget = PathBudget {
+        max_nodes_per_tick: 64,
+        ..PathBudget::default()
+    };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bits: u64| {
+        for byte in bits.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for _ in 0..ticks {
+        let stats = requests.update(&mesh, &budget);
+        assert_eq!(stats.elapsed, std::time::Duration::ZERO);
+        crowd.update(&mesh, &mut requests, 1.0 / 60.0);
+        for id in &ids {
+            let agent = crowd.agent(*id).unwrap();
+            let p = agent.position().0;
+            for c in [p.x, p.y, p.z] {
+                mix(c.to_bits());
+            }
+            let v = agent.velocity();
+            for c in [v.x, v.y, v.z] {
+                mix(u64::from(c.to_bits()));
+            }
+        }
+    }
+    hash
+}
+
+#[test]
+fn crowd_step_hash_stable() {
+    let a = crowd_run_hash(300);
+    assert_eq!(a, crowd_run_hash(300));
+    assert_ne!(a, crowd_run_hash(299), "the hash covers every tick");
+}
+
+#[test]
+fn time_budget_refused_in_deterministic_mode() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    // A zero time budget stops a normal queue before any work; a deterministic queue refuses
+    // it and runs on node counts alone.
+    let budget = PathBudget {
+        time_budget: Some(std::time::Duration::ZERO),
+        ..PathBudget::default()
+    };
+    let query = PathQuery::new(
+        1,
+        NavLayer(0),
+        wp(1.0, 0.0, 1.0),
+        PathGoal::Point(wp(7.0, 0.0, 7.0)),
+    );
+    let mut timed = PathRequests::new();
+    assert!(!timed.is_deterministic());
+    let ticket = timed.request(query.clone());
+    let stats = timed.update(&mesh, &budget);
+    assert!(stats.budget_hit && !stats.time_budget_refused);
+    assert_eq!(timed.poll(ticket), PathPoll::Pending);
+
+    let mut fixed = PathRequests::deterministic();
+    assert!(fixed.is_deterministic());
+    let ticket = fixed.request(query);
+    let stats = fixed.update(&mesh, &budget);
+    assert!(stats.time_budget_refused);
+    assert_eq!(stats.elapsed, std::time::Duration::ZERO);
+    assert!(matches!(fixed.poll(ticket), PathPoll::Done(r) if r.status == PathStatus::Complete));
+}
+
 #[test]
 fn crowd_traverses_links() {
     let mut mesh = NavMesh::new();

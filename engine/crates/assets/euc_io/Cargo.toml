@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.euc]
+side = "shared"
+ships = true
+
 [dependencies]
 euc_asset_db = { workspace = true }
 euc_memory = { workspace = true }
@@ -14,3 +18,10 @@ thiserror = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no unseeded RNG or default-hasher containers. IO owns real
+# time (request deadlines, aging and bandwidth limits run on the IO threads' wall clock, never
+# on the fixed tick), so the wall-clock lint does not apply.
+disallowed_methods = "allow"
+disallowed_types = "deny"

@@ -29,7 +29,7 @@ cargo run --release -p pokered -- --data C:\pokered-data   # play
 cargo test -p pokered                                      # with POKERED_DATA set
 cargo test -p pokered --test slice                         # bot plays the demo
 cargo run -p euc_editor                                     # the studio
-cargo run -p xtask -- ci                                    # fmt, clippy, all tests, checks
+cargo run -p xtask -- ci                                    # fmt, clippy, all tests, determinism, checks
 ```
 
 `PACK_FORMAT` is **3** (story layer). Packs made before this handoff are older (the user's Desktop pack is format 1) and must be re-imported. The importer is deterministic; the same clone gives the same pack. The old

@@ -28,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | — | todo |
+| M0 | M | — | review |
 
 **Goal.** `euc_platform` builds without `winit` or `gilrs` when its `window` and `gamepads` features
 are off, and the sim and network crates turn them off.

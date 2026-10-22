@@ -1,3 +1,6 @@
+// The perf-budget tests below time real work with the wall clock; nothing here runs on a tick.
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;

@@ -24,6 +24,8 @@
 
 **Done.** `bake_tile` bakes a tile from 3D triangles: it rasterises a span heightfield, filters by slope, step and clearance, erodes by the agent radius, and merges cells into convex polygons (or keeps one per cell) with portals and connected components. Tiles save and load as `.mnav` bytes and refuse bad or newer data. `NavMesh` answers `nearest_poly`, `find_path` (A* over polygons, then a funnel pass in 3D, returning a `PathCorridor`), `random_point` within reach, `may_reach` and `area_at`. The old 2D triangle API was removed; it had no callers.
 
+**Done (determinism).** Bakes, paths and crowd steps come out the same on every run: no navigation code iterates a default-hasher map or set (the crowd's neighbour grid, the tile index, the raycast and move-along-surface visit sets and the bake's vertex weld are `BTreeMap`/`BTreeSet`; the A* node index is a lookup-only map with a fixed hasher). `PathRequests::deterministic()` budgets on A* expansions alone: it never reads the clock and refuses a `PathBudget::time_budget` (`PathTickStats::time_budget_refused`). Tests: `bake_is_identical_twice`, `crowd_step_hash_stable`, `time_budget_refused_in_deterministic_mode`. (This status section is otherwise behind the code; a refresh is planned.)
+
 **Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, nav links, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, dynamic obstacles, area marking, lane graphs, and flight. No `nav.*` setting is read; they are all P3 or later.
 
 ## Purpose and scope

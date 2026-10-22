@@ -1,0 +1,567 @@
+//! `xtask check-server`: no `shared` or `server` crate may pull window, GPU, audio-device,
+//! gamepad or editor-UI code, or a `client` or `tool` workspace crate, into its normal
+//! dependency closure.
+//!
+//! It reads `cargo metadata` once and resolves features itself. A `shared` crate is checked as a
+//! server links it: with no features of its own, so a default feature that exists for clients
+//! (`euc_platform`'s `window` and `gamepads`, `euc_input`'s `devices`) is not counted, while every
+//! feature a dependency edge asks for is. A `server` crate is a server build, so it starts from
+//! its default features. An optional dependency is followed only when a feature turns it on. Dev and
+//! build dependencies never reach a server binary, so they are skipped. Target-specific
+//! dependencies are followed for every target, so a crate that is clean here is clean on every
+//! platform.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
+
+use serde_json::Value;
+
+/// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
+/// GPU, audio device, gamepad or editor UI code).
+pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
+
+/// Runs `cargo metadata` in the workspace and checks every shared and server crate.
+pub fn check_server(root: &Path) -> Result<usize, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("cargo metadata: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let json: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("cargo metadata output: {err}"))?;
+    check_metadata(&json)
+}
+
+/// Checks a parsed `cargo metadata` document. `Ok` carries the number of crates checked; `Err`
+/// lists one line per crate and forbidden package, with the path from the crate to it.
+pub fn check_metadata(json: &Value) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    let mut checked = 0;
+    for id in &meta.members {
+        let package = &meta.packages[id];
+        if !matches!(package.side.as_deref(), Some("shared" | "server")) {
+            continue;
+        }
+        checked += 1;
+        let roots = if package.side.as_deref() == Some("server") {
+            BTreeSet::from(["default".to_string()])
+        } else {
+            BTreeSet::new()
+        };
+        let parents = meta.closure(id, roots);
+        for found in parents.keys() {
+            if found == id {
+                continue;
+            }
+            let target = &meta.packages[found];
+            let reason = if FORBIDDEN.contains(&target.name.as_str()) {
+                "a forbidden package".to_string()
+            } else if meta.members.contains(found)
+                && matches!(target.side.as_deref(), Some("client" | "tool"))
+            {
+                format!("a {} crate", target.side.as_deref().unwrap_or_default())
+            } else {
+                continue;
+            };
+            errors.push(format!(
+                "{} ({}) links {}, {reason}: {}",
+                package.name,
+                package.side.as_deref().unwrap_or_default(),
+                target.name,
+                meta.path(&parents, found).join(" -> ")
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(checked)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+struct Package {
+    name: String,
+    side: Option<String>,
+    features: BTreeMap<String, Vec<String>>,
+    deps: Vec<DepDecl>,
+}
+
+/// One normal-dependency entry of a manifest.
+struct DepDecl {
+    /// The name features refer to it by: the rename if there is one.
+    key: String,
+    package: String,
+    optional: bool,
+    default_features: bool,
+    features: Vec<String>,
+}
+
+struct Metadata {
+    packages: BTreeMap<String, Package>,
+    /// Package id to (package name, extern name) to resolved package id.
+    resolved: BTreeMap<String, BTreeMap<(String, String), String>>,
+    members: Vec<String>,
+}
+
+impl Metadata {
+    fn parse(json: &Value) -> Result<Self, String> {
+        let mut packages = BTreeMap::new();
+        for package in array(json, "packages")? {
+            let id = string(package, "id")?;
+            let side = package
+                .pointer("/metadata/euc/side")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mut features = BTreeMap::new();
+            if let Some(table) = package.get("features").and_then(Value::as_object) {
+                for (name, entries) in table {
+                    let entries = entries
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    features.insert(name.clone(), entries);
+                }
+            }
+            let mut deps = Vec::new();
+            for dep in array(package, "dependencies")? {
+                // `null` is a normal dependency; "dev" and "build" never reach the binary.
+                if !dep.get("kind").is_none_or(Value::is_null) {
+                    continue;
+                }
+                let name = string(dep, "name")?;
+                let key = dep
+                    .get("rename")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| name.clone(), str::to_string);
+                deps.push(DepDecl {
+                    key,
+                    package: name,
+                    optional: dep.get("optional").and_then(Value::as_bool) == Some(true),
+                    default_features: dep.get("uses_default_features").and_then(Value::as_bool)
+                        != Some(false),
+                    features: dep
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                });
+            }
+            packages.insert(
+                id,
+                Package {
+                    name: string(package, "name")?,
+                    side,
+                    features,
+                    deps,
+                },
+            );
+        }
+        let mut resolved = BTreeMap::new();
+        let nodes = json
+            .get("resolve")
+            .and_then(|resolve| resolve.get("nodes"))
+            .and_then(Value::as_array)
+            .ok_or("cargo metadata has no resolve graph")?;
+        for node in nodes {
+            let id = string(node, "id")?;
+            let mut edges = BTreeMap::new();
+            for dep in array(node, "deps")? {
+                let pkg = string(dep, "pkg")?;
+                let normal = array(dep, "dep_kinds")?
+                    .iter()
+                    .any(|kind| kind.get("kind").is_none_or(Value::is_null));
+                let Some(target) = packages.get(&pkg).filter(|_| normal) else {
+                    continue;
+                };
+                edges.insert((target.name.clone(), string(dep, "name")?), pkg);
+            }
+            resolved.insert(id, edges);
+        }
+        let members = array(json, "workspace_members")?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        Ok(Self {
+            packages,
+            resolved,
+            members,
+        })
+    }
+
+    /// Every package a build of `root` with `features` links, each with the package that first
+    /// pulled it in.
+    fn closure(&self, root: &str, features: BTreeSet<String>) -> BTreeMap<String, Option<String>> {
+        let mut parents = BTreeMap::from([(root.to_string(), None)]);
+        let mut enabled: BTreeMap<String, BTreeSet<String>> =
+            BTreeMap::from([(root.to_string(), features)]);
+        let mut queue = VecDeque::from([root.to_string()]);
+        while let Some(id) = queue.pop_front() {
+            let Some(package) = self.packages.get(&id) else {
+                continue;
+            };
+            for (target, features) in self.active_edges(&id, package, &enabled[&id]) {
+                let first = !parents.contains_key(&target);
+                if first {
+                    parents.insert(target.clone(), Some(id.clone()));
+                }
+                let set = enabled.entry(target.clone()).or_default();
+                let before = set.len();
+                set.extend(features);
+                // A first visit, or new features that may turn on more optional dependencies.
+                if (first || set.len() != before) && !queue.contains(&target) {
+                    queue.push_back(target);
+                }
+            }
+        }
+        parents
+    }
+
+    /// The dependencies `package` links with `requested` features on, and the features it
+    /// asks each of them for.
+    fn active_edges(
+        &self,
+        id: &str,
+        package: &Package,
+        requested: &BTreeSet<String>,
+    ) -> Vec<(String, BTreeSet<String>)> {
+        let optional: BTreeSet<&str> = package
+            .deps
+            .iter()
+            .filter(|dep| dep.optional)
+            .map(|dep| dep.key.as_str())
+            .collect();
+        let explicit_dep_syntax = package
+            .features
+            .values()
+            .flatten()
+            .any(|entry| entry.starts_with("dep:"));
+        let mut seen = BTreeSet::new();
+        let mut on_deps = BTreeSet::new();
+        let mut dep_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut weak = Vec::new();
+        let mut stack: Vec<String> = requested.iter().cloned().collect();
+        while let Some(feature) = stack.pop() {
+            if !seen.insert(feature.clone()) {
+                continue;
+            }
+            let Some(entries) = package.features.get(&feature) else {
+                // An optional dependency's implicit feature, when no `dep:` entry hides it.
+                if !explicit_dep_syntax && optional.contains(feature.as_str()) {
+                    on_deps.insert(feature);
+                }
+                continue;
+            };
+            for entry in entries {
+                if let Some(dep) = entry.strip_prefix("dep:") {
+                    on_deps.insert(dep.to_string());
+                } else if let Some((dep, feat)) = entry.split_once("?/") {
+                    weak.push((dep.to_string(), feat.to_string()));
+                } else if let Some((dep, feat)) = entry.split_once('/') {
+                    if optional.contains(dep) {
+                        on_deps.insert(dep.to_string());
+                    }
+                    dep_features
+                        .entry(dep.to_string())
+                        .or_default()
+                        .insert(feat.to_string());
+                } else {
+                    stack.push(entry.clone());
+                }
+            }
+        }
+        for (dep, feat) in weak {
+            if on_deps.contains(&dep) || !optional.contains(dep.as_str()) {
+                dep_features.entry(dep).or_default().insert(feat);
+            }
+        }
+        let edges = self.resolved.get(id);
+        let mut out = Vec::new();
+        for dep in &package.deps {
+            if dep.optional && !on_deps.contains(&dep.key) {
+                continue;
+            }
+            let extern_name = dep.key.replace('-', "_");
+            let Some(target) = edges.and_then(|edges| {
+                edges
+                    .get(&(dep.package.clone(), extern_name))
+                    .or_else(|| edges.get(&(dep.package.clone(), dep.key.clone())))
+            }) else {
+                // Not in the resolve graph: no build of the workspace turns it on.
+                continue;
+            };
+            let mut features: BTreeSet<String> = dep.features.iter().cloned().collect();
+            if dep.default_features {
+                features.insert("default".to_string());
+            }
+            if let Some(extra) = dep_features.get(&dep.key) {
+                features.extend(extra.iter().cloned());
+            }
+            out.push((target.clone(), features));
+        }
+        out
+    }
+
+    /// Package names from the root to `id`.
+    fn path(&self, parents: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
+        let mut path = vec![self.packages[id].name.clone()];
+        let mut at = id.to_string();
+        while let Some(Some(parent)) = parents.get(&at) {
+            path.push(self.packages[parent].name.clone());
+            at = parent.clone();
+        }
+        path.reverse();
+        path
+    }
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("cargo metadata: no `{key}` array"))
+}
+
+fn string(value: &Value, key: &str) -> Result<String, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("cargo metadata: no `{key}` string"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A dependency entry: (package, optional, default features, features asked for).
+    type Dep<'a> = (&'a str, bool, bool, &'a [&'a str]);
+
+    struct Fixture {
+        packages: Vec<Value>,
+        nodes: Vec<Value>,
+        members: Vec<String>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                packages: Vec::new(),
+                nodes: Vec::new(),
+                members: Vec::new(),
+            }
+        }
+
+        fn add(
+            &mut self,
+            name: &str,
+            side: Option<&str>,
+            features: Value,
+            deps: &[Dep],
+            dev: &[&str],
+        ) -> &mut Self {
+            let mut entries: Vec<Value> = deps
+                .iter()
+                .map(|(dep, optional, default, feats)| {
+                    json!({"name": dep, "kind": null, "rename": null, "optional": optional,
+                           "uses_default_features": default, "features": feats, "target": null})
+                })
+                .collect();
+            entries.extend(dev.iter().map(|dep| {
+                json!({"name": dep, "kind": "dev", "rename": null, "optional": false,
+                       "uses_default_features": true, "features": [], "target": null})
+            }));
+            let mut metadata = json!(null);
+            if let Some(side) = side {
+                metadata = json!({"euc": {"side": side, "ships": true}});
+                self.members.push(format!("{name}#0.1.0"));
+            }
+            self.packages.push(json!({
+                "id": format!("{name}#0.1.0"), "name": name, "features": features,
+                "dependencies": entries, "metadata": metadata,
+            }));
+            let resolve_deps: Vec<Value> = deps
+                .iter()
+                .map(|(dep, ..)| (dep, json!(null)))
+                .chain(dev.iter().map(|dep| (dep, json!("dev"))))
+                .map(|(dep, kind)| {
+                    json!({"name": dep, "pkg": format!("{dep}#0.1.0"),
+                           "dep_kinds": [{"kind": kind, "target": null}]})
+                })
+                .collect();
+            self.nodes
+                .push(json!({"id": format!("{name}#0.1.0"), "deps": resolve_deps}));
+            self
+        }
+
+        fn json(&self) -> Value {
+            json!({"packages": self.packages, "resolve": {"nodes": self.nodes},
+                   "workspace_members": self.members})
+        }
+    }
+
+    /// A platform crate whose window support is an optional winit.
+    fn workspace(platform_default: bool, platform_features: &[&str]) -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_transport",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, platform_default, platform_features)],
+                &["euc_editor"],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["window"], "window": ["dep:winit"]}),
+                &[("winit", true, true, &[]), ("libloading", false, true, &[])],
+                &[],
+            )
+            .add(
+                "winit",
+                None,
+                json!({"default": []}),
+                &[("raw-window-handle", false, true, &[])],
+                &[],
+            )
+            .add("raw-window-handle", None, json!({}), &[], &[])
+            .add("libloading", None, json!({}), &[], &[])
+            .add(
+                "euc_editor",
+                Some("tool"),
+                json!({}),
+                &[("euc_platform", false, true, &["window"])],
+                &[],
+            );
+        fixture.json()
+    }
+
+    #[test]
+    fn a_shared_crate_that_reaches_winit_reports_the_path() {
+        // Transport takes platform's default features, which turn winit on.
+        let err = check_metadata(&workspace(true, &[])).unwrap_err();
+        assert_eq!(
+            err,
+            "euc_transport (shared) links winit, a forbidden package: euc_transport -> euc_platform -> winit"
+        );
+    }
+
+    #[test]
+    fn an_edge_that_asks_for_the_feature_turns_the_dependency_on() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["window"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"window": ["dep:winit"]}),
+                &[("winit", true, true, &[])],
+                &[],
+            )
+            .add("winit", None, json!({}), &[], &[]);
+        let err = check_metadata(&fixture.json()).unwrap_err();
+        assert!(err.contains("euc_sim -> euc_platform -> winit"), "{err}");
+    }
+
+    #[test]
+    fn a_clean_workspace_passes() {
+        // Default features are off on the shared edge, so platform's client-only `window`
+        // default is not counted; the tool crate turns `window` on only for itself, and the
+        // dev-dependency on it does not count.
+        assert_eq!(check_metadata(&workspace(false, &[])), Ok(2));
+    }
+
+    #[test]
+    fn a_shared_crate_that_links_a_client_crate_fails() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_mid", false, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_mid",
+                None,
+                json!({"default": ["draw"], "draw": ["euc_render/fast"]}),
+                &[("euc_render", true, false, &[])],
+                &[],
+            )
+            .add("euc_render", Some("client"), json!({"fast": []}), &[], &[]);
+        let err = check_metadata(&fixture.json()).unwrap_err();
+        assert_eq!(
+            err,
+            "euc_sim (shared) links euc_render, a client crate: euc_sim -> euc_mid -> euc_render"
+        );
+    }
+
+    #[test]
+    fn weak_and_implicit_features_follow_cargo() {
+        // A server crate is a server build, so its default features count.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_dedicated",
+                Some("server"),
+                json!({"default": ["serde"], "serde": ["winit?/serde"]}),
+                &[("winit", true, true, &[])],
+                &[],
+            )
+            .add("winit", None, json!({"serde": []}), &[], &[]);
+        // `winit?/serde` does not turn winit on.
+        assert_eq!(check_metadata(&fixture.json()), Ok(1));
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_dedicated",
+                Some("server"),
+                json!({"default": ["winit"]}),
+                &[("winit", true, true, &[])],
+                &[],
+            )
+            .add("winit", None, json!({}), &[], &[]);
+        // An optional dependency's implicit feature does.
+        assert_eq!(
+            check_metadata(&fixture.json()),
+            Err(
+                "euc_dedicated (server) links winit, a forbidden package: euc_dedicated -> winit"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn the_workspace_has_no_server_violations() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let checked = check_server(&root).unwrap();
+        assert!(checked > 20, "only {checked} shared crates");
+    }
+}

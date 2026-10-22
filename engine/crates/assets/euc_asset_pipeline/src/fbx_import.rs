@@ -6,7 +6,7 @@
 //! triangulated, one submesh per material, skin clusters become a skeleton, and every
 //! animation stack is baked to linear keys.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -271,7 +271,7 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
             },
             ..MeshIr::default()
         };
-        let mut seen: HashMap<Vec<u32>, u32> = HashMap::new();
+        let mut seen = crate::mesh::VertexIndex::default();
         for (material, corners) in by_material {
             let first_index = out.indices.len() as u32;
             for ix in corners {

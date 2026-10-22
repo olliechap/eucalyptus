@@ -1,0 +1,272 @@
+//! Crate sides: which build each workspace crate may be linked into, read from
+//! `[package.metadata.euc]` in its manifest.
+//!
+//! ```toml
+//! [package.metadata.euc]
+//! side = "shared"   # shared | server | client | tool
+//! ships = true      # false for the studio, tooling, verification and xtask
+//! ```
+//!
+//! `shared` crates may be linked by a dedicated server, so they and `server` crates must not
+//! depend on a `client` (presentation) or `tool` crate (README §7.1 rule 5). `check-server`
+//! walks the resolved graph for the external packages; this check covers the workspace edges.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::layers::{package_name, read, workspace_members};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Shared,
+    Server,
+    Client,
+    Tool,
+}
+
+impl Side {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "shared" => Some(Side::Shared),
+            "server" => Some(Side::Server),
+            "client" => Some(Side::Client),
+            "tool" => Some(Side::Tool),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Shared => "shared",
+            Side::Server => "server",
+            Side::Client => "client",
+            Side::Tool => "tool",
+        }
+    }
+
+    /// Shared and server crates end up in a dedicated server build.
+    pub fn server_safe(self) -> bool {
+        matches!(self, Side::Shared | Side::Server)
+    }
+}
+
+/// One workspace crate's `[package.metadata.euc]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrateSide {
+    pub side: Side,
+    pub ships: bool,
+}
+
+/// Fails a crate with no side, an unknown side or `ships` value, or a shared or server crate
+/// that depends on a client or tool crate.
+pub fn check_sides(root: &Path) -> Result<(), String> {
+    let manifests = workspace_manifests(root)?;
+    let errors = side_errors(&manifests);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn workspace_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let workspace = read(&root.join("Cargo.toml"))?;
+    let mut out = BTreeMap::new();
+    for member in workspace_members(&workspace) {
+        let text = read(&root.join(&member).join("Cargo.toml"))?;
+        let name = package_name(&text).ok_or_else(|| format!("{member} has no package name"))?;
+        out.insert(name, text);
+    }
+    Ok(out)
+}
+
+fn side_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
+    let (sides, mut errors) = read_sides(manifests);
+    for (name, text) in manifests {
+        let Some(from) = sides.get(name) else {
+            continue;
+        };
+        if !from.side.server_safe() {
+            continue;
+        }
+        for dep in normal_deps(text) {
+            let Some(to) = sides.get(&dep) else {
+                continue;
+            };
+            if !to.side.server_safe() {
+                errors.push(format!(
+                    "{name} is {} but depends on {dep}, which is {}; a server build would link it",
+                    from.side.name(),
+                    to.side.name()
+                ));
+            }
+        }
+    }
+    errors
+}
+
+fn read_sides(manifests: &BTreeMap<String, String>) -> (BTreeMap<String, CrateSide>, Vec<String>) {
+    let mut sides = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (name, text) in manifests {
+        match crate_side(text) {
+            Ok(side) => {
+                sides.insert(name.clone(), side);
+            }
+            Err(err) => errors.push(format!("{name}: {err}")),
+        }
+    }
+    (sides, errors)
+}
+
+/// The `[package.metadata.euc]` table of one manifest.
+fn crate_side(manifest: &str) -> Result<CrateSide, String> {
+    let mut in_table = false;
+    let mut side = None;
+    let mut ships = None;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_table = trimmed == "[package.metadata.euc]";
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let value = value.split('#').next().unwrap_or_default().trim();
+        match key.trim() {
+            "side" => {
+                let text = value.trim_matches('"');
+                side = Some(Side::parse(text).ok_or_else(|| {
+                    format!("side = {value} is not one of shared, server, client, tool")
+                })?);
+            }
+            "ships" => {
+                ships = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("ships = {value} is not true or false")),
+                });
+            }
+            _ => {}
+        }
+    }
+    let side = side.ok_or("no side in [package.metadata.euc]; add side = \"shared\" | \"server\" | \"client\" | \"tool\"")?;
+    let ships = ships.ok_or("no ships in [package.metadata.euc]; add ships = true or false")?;
+    Ok(CrateSide { side, ships })
+}
+
+/// Keys of `[dependencies]` and `[target.*.dependencies]`, optional ones included.
+/// Dev and build dependencies never reach a shipped binary, so they are not checked.
+fn normal_deps(manifest: &str) -> Vec<String> {
+    let mut deps = Vec::new();
+    let mut in_deps = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            let table = trimmed.trim_matches(['[', ']']);
+            in_deps = table == "dependencies"
+                || (table.starts_with("target.") && table.ends_with(".dependencies"));
+            continue;
+        }
+        if !in_deps || trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        if let Some((name, _)) = trimmed.split_once('=') {
+            deps.push(name.trim().to_string());
+        }
+    }
+    deps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(name: &str, side: Option<&str>, deps: &[&str]) -> (String, String) {
+        let mut text = format!("[package]\nname = \"{name}\"\n\n");
+        if let Some(side) = side {
+            text.push_str(&format!(
+                "[package.metadata.euc]\nside = \"{side}\"\nships = true\n\n"
+            ));
+        }
+        text.push_str("[dependencies]\n");
+        for dep in deps {
+            text.push_str(&format!("{dep} = {{ workspace = true }}\n"));
+        }
+        text.push_str("\n[dev-dependencies]\neuc_tool = { workspace = true }\n");
+        (name.to_string(), text)
+    }
+
+    fn check(manifests: &[(String, String)]) -> Vec<String> {
+        side_errors(&manifests.iter().cloned().collect())
+    }
+
+    #[test]
+    fn workspace_crates_all_have_sides() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        check_sides(&root).unwrap();
+        let (sides, errors) = read_sides(&workspace_manifests(&root).unwrap());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(sides["euc_ecs"].side, Side::Shared);
+        assert_eq!(sides["euc_rhi"].side, Side::Client);
+        assert!(!sides["xtask"].ships);
+    }
+
+    #[test]
+    fn a_crate_without_a_side_fails() {
+        let errors = check(&[manifest("euc_a", None, &[])]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("euc_a: no side"), "{errors:?}");
+    }
+
+    #[test]
+    fn an_unknown_side_fails() {
+        let errors = check(&[manifest("euc_a", Some("backend"), &[])]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("not one of shared"), "{errors:?}");
+        let (name, text) = manifest("euc_b", Some("shared"), &[]);
+        let text = text.replace("ships = true", "ships = maybe");
+        let errors = check(&[(name, text)]);
+        assert!(errors[0].contains("not true or false"), "{errors:?}");
+    }
+
+    #[test]
+    fn shared_to_client_edge_is_rejected() {
+        let errors = check(&[
+            manifest("euc_sim", Some("shared"), &["euc_render", "serde"]),
+            manifest("euc_render", Some("client"), &[]),
+            manifest("euc_tool", Some("tool"), &[]),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("euc_sim is shared but depends on euc_render, which is client"));
+        let errors = check(&[
+            manifest("euc_srv", Some("server"), &["euc_tool"]),
+            manifest("euc_tool", Some("tool"), &[]),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
+    fn client_to_shared_edge_is_accepted() {
+        let errors = check(&[
+            manifest("euc_sim", Some("shared"), &[]),
+            manifest("euc_render", Some("client"), &["euc_sim"]),
+            manifest("euc_tool", Some("tool"), &["euc_render", "euc_sim"]),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn dev_dependencies_do_not_count() {
+        // Every fixture has a dev-dependency on euc_tool.
+        let errors = check(&[
+            manifest("euc_sim", Some("shared"), &[]),
+            manifest("euc_tool", Some("tool"), &[]),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}

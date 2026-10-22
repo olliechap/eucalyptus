@@ -5,8 +5,19 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.euc]
+side = "tool"
+ships = false
+
 [dependencies]
 euc_knowledge = { workspace = true }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# xtask is a tool crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.euc]
+side = "shared"
+ships = true
+
 [dependencies]
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
@@ -12,5 +16,21 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
 
+[features]
+# Test-only: adds a deliberately non-deterministic system to the headless world in
+# tests/headless.rs, so xtask can show its determinism step fails. Never enable it in a build.
+determinism-fixture = []
+
+[dev-dependencies]
+blake3 = { workspace = true }
+euc_math = { workspace = true }
+euc_verify = { workspace = true }
+serde_json = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

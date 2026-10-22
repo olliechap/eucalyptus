@@ -36,7 +36,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | todo |
+| M0 | S | — | review |
 
 **Goal.** Every workspace crate says which side it belongs to and whether it ships, so checks can
 reason about server builds without a hand-kept list.
@@ -70,7 +70,7 @@ rejected, client → shared accepted.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | BUILD-01, PLAT-01 | todo |
+| M0 | M | BUILD-01, PLAT-01 | review |
 
 **Goal.** One command proves no `shared` or `server` crate pulls `winit`, `wgpu`, `cpal`, `gilrs`,
 `egui` or a `client` crate into its normal dependency closure, and `xtask ci` runs it.
@@ -125,7 +125,7 @@ their content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | BUILD-01, NAV-01 | todo |
+| M0 | M | BUILD-01, NAV-01 | review |
 
 **Goal.** Clippy fails a `shared` crate that reads the wall clock, uses an unseeded RNG or uses a
 `HashMap`/`HashSet` with the default hasher, so README rule 7 is checked instead of remembered.

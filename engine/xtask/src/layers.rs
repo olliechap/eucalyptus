@@ -18,6 +18,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_ecs", 0),
     // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
     ("euc_agent_surface", 0),
+    // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
+    ("euc_audio_types", 1),
     ("euc_asset_db", 1),
     ("euc_io", 1),
     ("euc_asset_pipeline", 1),
@@ -198,12 +200,12 @@ fn euc_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
 }
 
 /// Quoted entries of the workspace `members = [...]` array.
-fn workspace_members(manifest: &str) -> Vec<String> {
+pub(crate) fn workspace_members(manifest: &str) -> Vec<String> {
     let Some(start) = manifest.find("members") else {
         return Vec::new();
     };
@@ -219,7 +221,7 @@ fn workspace_members(manifest: &str) -> Vec<String> {
         .collect()
 }
 
-fn package_name(manifest: &str) -> Option<String> {
+pub(crate) fn package_name(manifest: &str) -> Option<String> {
     manifest
         .lines()
         .map(str::trim)

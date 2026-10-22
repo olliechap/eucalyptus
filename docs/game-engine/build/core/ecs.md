@@ -32,7 +32,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | todo |
+| M0 | S | — | review |
 
 **Goal.** A test proves a headless `World` on a kernel `App` runs 10,000 fixed ticks with no window,
 GPU or audio, and that two runs from the same seed give the same state hash.

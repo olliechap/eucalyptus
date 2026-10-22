@@ -1,11 +1,19 @@
 //! Mesh processing: generated normals and tangents, vertex deduplication, meshoptimizer
 //! vertex-cache and overdraw ordering, vertex-fetch ordering, and the cooked `MSH2` format.
 
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::hash::BuildHasherDefault;
 
 use crate::codec::{Reader, Writer};
 use crate::ir::{MeshIr, Submesh};
 use crate::AssetError;
+
+/// Vertex dedup lookups keyed by a vertex's bits. Lookup-only (never iterated) with fixed hash
+/// keys, so cooked bytes cannot depend on a run's hash seed.
+#[allow(clippy::disallowed_types)]
+pub(crate) type VertexIndex =
+    std::collections::HashMap<Vec<u32>, u32, BuildHasherDefault<DefaultHasher>>;
 
 /// The mesh processor's version. Bump it on any change to cooked mesh bytes.
 pub const MESH_PROCESSOR_VERSION: u32 = 1;
@@ -163,7 +171,7 @@ pub fn split_mirrored_vertices(uvs: &[[f32; 2]], indices: &mut [u32]) -> Vec<u32
         })
         .collect();
     let mut copies = Vec::new();
-    let mut copy_of: HashMap<u32, u32> = HashMap::new();
+    let mut copy_of: BTreeMap<u32, u32> = BTreeMap::new();
     for (tri, winding) in indices.as_chunks_mut::<3>().0.iter_mut().zip(windings) {
         if winding >= 0 {
             continue;
@@ -263,7 +271,7 @@ pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
     let acmr_before = acmr(&mesh.indices, vertices_in);
 
     // Deduplicate on the exact bits of every stream.
-    let mut first: HashMap<Vec<u32>, u32> = HashMap::new();
+    let mut first = VertexIndex::default();
     let mut dedup = vec![0u32; vertices_in];
     let mut key = Vec::new();
     for (v, slot) in dedup.iter_mut().enumerate() {

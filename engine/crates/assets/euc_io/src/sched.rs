@@ -7,7 +7,7 @@
 //! for `Critical` requests, and other requests wait while `io.max_in_flight_mb` of read bytes
 //! are still unclaimed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -630,7 +630,7 @@ fn deadline_key(deadline: Deadline, now: Instant) -> (u8, Instant) {
 struct ReadyQueue {
     promote: Duration,
     max_wait: Duration,
-    items: HashMap<u64, Queued>,
+    items: BTreeMap<u64, Queued>,
     levels: [BTreeSet<((u8, Instant), u64)>; 5],
     /// Requests with a deadline not yet promoted for it.
     by_deadline: BTreeSet<(Instant, u64)>,
@@ -644,7 +644,7 @@ impl ReadyQueue {
         Self {
             promote,
             max_wait,
-            items: HashMap::new(),
+            items: BTreeMap::new(),
             levels: Default::default(),
             by_deadline: BTreeSet::new(),
             by_age: BTreeSet::new(),

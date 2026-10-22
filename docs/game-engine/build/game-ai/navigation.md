@@ -28,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | todo |
+| M0 | S | — | review |
 
 **Goal.** Navigation gives the same paths, crowd steps and bakes on every run and machine, so bots
 in a deterministic replay do the same thing.

@@ -1,7 +1,7 @@
 //! Spatial queries: nearest polygon through the BV-tree, surface heights, raycasts along the
 //! mesh, constrained movement along the surface, wall segments and random reachable points.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use euc_math::{Rng, Vec3, WorldPos};
 
@@ -250,7 +250,7 @@ impl NavMesh {
         let centre = target * 0.5;
         let radius = dist_xz(Vec3::ZERO, target) * 0.5 + 0.001;
         let mut nodes: Vec<(PolyRef, usize)> = vec![(start, usize::MAX)];
-        let mut seen: HashSet<PolyRef> = HashSet::new();
+        let mut seen: BTreeSet<PolyRef> = BTreeSet::new();
         seen.insert(start);
         let mut best = (0usize, Vec3::ZERO, f32::INFINITY);
         let mut pts = [Vec3::ZERO; 6];
@@ -320,7 +320,7 @@ impl NavMesh {
     ) {
         out.clear();
         let mut queue = vec![start];
-        let mut seen: HashSet<PolyRef> = HashSet::new();
+        let mut seen: BTreeSet<PolyRef> = BTreeSet::new();
         seen.insert(start);
         let mut pts = [Vec3::ZERO; 6];
         let mut i = 0;

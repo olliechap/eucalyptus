@@ -157,6 +157,8 @@ impl AuditLog {
     }
 }
 
+/// Audit entries carry the wall-clock time a person reads them by; they are never sim state.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

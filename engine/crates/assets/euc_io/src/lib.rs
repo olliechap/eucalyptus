@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -366,14 +366,14 @@ pub struct MountInfo {
 /// resolutions are cached per id until a mount changes or [`Vfs::invalidate`] drops them.
 pub struct Vfs {
     mounts: RwLock<Vec<Mount>>,
-    resolved: RwLock<HashMap<AssetId, MountId>>,
+    resolved: RwLock<BTreeMap<AssetId, MountId>>,
 }
 
 impl Vfs {
     pub fn new() -> Self {
         Self {
             mounts: RwLock::new(Vec::new()),
-            resolved: RwLock::new(HashMap::new()),
+            resolved: RwLock::new(BTreeMap::new()),
         }
     }
 

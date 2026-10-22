@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 default-run = "pokered"
 
+[package.metadata.euc]
+side = "client"
+ships = true
+
 [dependencies]
 euc_asset_db = { workspace = true }
 euc_asset_pipeline = { workspace = true }
@@ -54,3 +58,9 @@ path = "src/bin/pokered-import.rs"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# pokered is a client crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

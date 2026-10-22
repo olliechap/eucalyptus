@@ -429,6 +429,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // A coarse speed check on wall time; not sim code.
     fn writing_a_million_ranged_values_is_quick() {
         let mut buf = vec![0u8; 1_000_000 * 10 / 8 + 8];
         let start = std::time::Instant::now();
