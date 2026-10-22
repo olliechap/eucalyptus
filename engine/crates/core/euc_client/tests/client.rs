@@ -348,6 +348,31 @@ fn client_pauses_and_steps_under_play() {
     run_until(&mut client, &mut game, &|_, ticks| ticks > held + 3, 0);
     assert!(!client.play_paused());
 
+    writeln!(studio, "eject").unwrap();
+    run_until(
+        &mut client,
+        &mut game,
+        &|client, _| client.play_ejected(),
+        0,
+    );
+    assert!(!client.play_paused(), "eject leaves the game running");
+    writeln!(studio, "possess").unwrap();
+    run_until(
+        &mut client,
+        &mut game,
+        &|client, _| !client.play_ejected(),
+        0,
+    );
+    let text = out.text();
+    assert!(
+        text.contains("{\"pie\":\"camera\",\"ejected\":true}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("{\"pie\":\"camera\",\"ejected\":false}"),
+        "{text}"
+    );
+
     writeln!(studio, "stop").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while frame(&mut client, &mut game).unwrap() {

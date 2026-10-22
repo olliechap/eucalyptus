@@ -1,9 +1,12 @@
-//! The studio's Play in a game's window: pause, resume, step and stop over the Play link.
+//! The studio's Play in a game's window: pause, resume, step, eject, possess and stop over the
+//! Play link.
 //!
 //! A client opened with [`ClientDesc::play`](crate::ClientDesc::play) reads the studio's
 //! commands at the start of each frame. The game asks [`Client::play_ticks`](crate::Client::play_ticks)
 //! how many of the fixed ticks it has due may run: all of them while running, none while paused,
 //! and exactly the ticks a step asks for. Frames go on while paused, so the window stays live.
+//! Eject and possess only flip [`Client::play_ejected`](crate::Client::play_ejected): the game
+//! owns its camera, so it draws from a free camera while that is true.
 
 use euc_kernel::pie::{PieCommand, PieLink, TickGate, MAX_TICKS_PER_PASS};
 
@@ -13,6 +16,8 @@ pub(crate) struct WindowPlay {
     gate: TickGate,
     ticks: u64,
     stopped: bool,
+    /// The studio ejected the window to a free camera.
+    ejected: bool,
     /// A step was running, so its end sends a status.
     stepping: bool,
 }
@@ -24,6 +29,7 @@ impl WindowPlay {
             gate: TickGate::new(paused),
             ticks: 0,
             stopped: false,
+            ejected: false,
             stepping: false,
         };
         play.status();
@@ -37,6 +43,13 @@ impl WindowPlay {
             match command {
                 PieCommand::Stop => self.stopped = true,
                 PieCommand::Status => report = true,
+                PieCommand::Eject | PieCommand::Possess => {
+                    let ejected = command == PieCommand::Eject;
+                    if ejected != self.ejected {
+                        self.ejected = ejected;
+                        self.link.camera(ejected);
+                    }
+                }
                 other => report |= self.gate.apply(other),
             }
         }
@@ -63,6 +76,10 @@ impl WindowPlay {
 
     pub(crate) fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    pub(crate) fn ejected(&self) -> bool {
+        self.ejected
     }
 
     pub(crate) fn ticks(&self) -> u64 {

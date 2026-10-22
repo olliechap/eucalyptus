@@ -227,6 +227,10 @@ pub enum PieCommand {
     Status,
     /// Say bye and exit.
     Stop,
+    /// Leave the player's camera for a free camera, with the game still running or paused.
+    Eject,
+    /// Back to the player's camera.
+    Possess,
 }
 
 impl PieCommand {
@@ -238,6 +242,8 @@ impl PieCommand {
             "resume" => PieCommand::Resume,
             "status" => PieCommand::Status,
             "stop" => PieCommand::Stop,
+            "eject" => PieCommand::Eject,
+            "possess" => PieCommand::Possess,
             "step" => {
                 let ticks = match words.next() {
                     Some(n) => n.parse().ok().filter(|n| *n > 0)?,
@@ -258,6 +264,8 @@ impl PieCommand {
             PieCommand::Step(n) => format!("step {n}"),
             PieCommand::Status => "status".into(),
             PieCommand::Stop => "stop".into(),
+            PieCommand::Eject => "eject".into(),
+            PieCommand::Possess => "possess".into(),
         }
     }
 }
@@ -273,6 +281,9 @@ pub struct Hello {
     pub pause: bool,
     /// It honours `step`.
     pub step: bool,
+    /// It honours `eject` and `possess`: its window can leave the player's camera for a free
+    /// one. Sent only when true, so older studios read the hello as before.
+    pub eject: bool,
     /// Where the player started: `player_start` or `camera`.
     pub start: String,
     /// The level it opened, or `None` when it played its own default.
@@ -292,6 +303,9 @@ impl Hello {
         json.bool("window", self.window);
         json.bool("pause", self.pause);
         json.bool("step", self.step);
+        if self.eject {
+            json.bool("eject", true);
+        }
         json.str("start", &self.start);
         match &self.level {
             Some(level) => json.str("level", level),
@@ -317,6 +331,14 @@ pub fn status_line(tick: Option<u64>, paused: bool, detail: Option<&str>) -> Str
     if let Some(detail) = detail.map(str::trim).filter(|d| d.starts_with('{')) {
         json.raw("detail", detail);
     }
+    json.finish()
+}
+
+/// A `camera` line: whether the window shows a free camera (`eject`) or the player's
+/// (`possess`), sent when that changes.
+pub fn camera_line(ejected: bool) -> String {
+    let mut json = JsonObject::new("camera");
+    json.bool("ejected", ejected);
     json.finish()
 }
 
@@ -480,6 +502,11 @@ impl PieLink {
         self.send(&status_line(tick, paused, detail));
     }
 
+    /// Sends a `camera` line.
+    pub fn camera(&self, ejected: bool) {
+        self.send(&camera_line(ejected));
+    }
+
     /// Sends a `bye` line. Call it just before exiting.
     pub fn bye(&self, code: i32, reason: &str) {
         self.send(&bye_line(code, reason));
@@ -534,7 +561,7 @@ impl TickGate {
                 self.paused = true;
                 self.steps = self.steps.saturating_add(n);
             }
-            PieCommand::Status | PieCommand::Stop => {}
+            PieCommand::Status | PieCommand::Stop | PieCommand::Eject | PieCommand::Possess => {}
         }
         *self != before
     }
@@ -611,6 +638,8 @@ mod tests {
             PieCommand::Step(12),
             PieCommand::Status,
             PieCommand::Stop,
+            PieCommand::Eject,
+            PieCommand::Possess,
         ] {
             assert_eq!(PieCommand::parse(&command.line()), Some(command));
         }
@@ -628,6 +657,7 @@ mod tests {
             window: false,
             pause: true,
             step: true,
+            eject: false,
             start: "player_start".into(),
             level: None,
             tick_hz: Some(60),
@@ -648,6 +678,17 @@ mod tests {
             status_line(None, false, Some("not json")),
             "@pie {\"pie\":\"status\",\"tick\":null,\"paused\":false}"
         );
+        assert_eq!(
+            camera_line(true),
+            "@pie {\"pie\":\"camera\",\"ejected\":true}"
+        );
+        let ejects = Hello {
+            eject: true,
+            ..hello.clone()
+        };
+        assert!(ejects
+            .line()
+            .contains(",\"step\":true,\"eject\":true,\"start\""));
         assert_eq!(
             bye_line(-1, "stopped"),
             "@pie {\"pie\":\"bye\",\"code\":-1,\"reason\":\"stopped\"}"
@@ -676,6 +717,7 @@ mod tests {
             window: false,
             pause: true,
             step: true,
+            eject: false,
             start: "player_start".into(),
             level: None,
             tick_hz: None,
