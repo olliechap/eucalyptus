@@ -78,6 +78,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |
+| `kernel` | `kernel_status`, `kernel_job_stats`, `kernel_latency`, `kernel_plugins`: a session's tick rate, frame, pause state, job pool, latency markers and plugins | `world.read` |
+| | `kernel_pause`, `kernel_resume`, `kernel_step_ticks`, `kernel_step_frames`, `kernel_set_tick_rate`, `kernel_set_time_scale`: pause or step a session by ticks or frames, and retime it | `session.manage` |
 | `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
@@ -87,7 +89,7 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | `editor` | `editor_status`: whether a person's studio is open on the project and lets agents drive it, and what they have open | `catalogue.read` |
 | | While a studio serves ([below](#drive-a-running-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
 
-Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second.
+Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second until `kernel_set_tick_rate` changes it. A paused session's `kernel_step_frames` runs frames with no ticks; `kernel_resume` lets frames tick.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
 to check. Until games register their own components, sessions have `Name`, `Transform` and
 `Velocity`, and a `motion` system that moves transforms by their velocity.

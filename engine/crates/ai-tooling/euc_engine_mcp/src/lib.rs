@@ -13,6 +13,7 @@
 //! | `asset` | list, inspect, preview (PNG image content) | `asset.read`, `capture` |
 //! | `session` | open, step, snapshot, restore, close headless worlds | `session.manage` |
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
+//! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -27,6 +28,7 @@
 mod assets;
 mod engine;
 mod games;
+mod kernel;
 mod mcp;
 mod sessions;
 mod settings;
@@ -40,10 +42,11 @@ use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 pub use assets::AssetSurface;
 pub use engine::EngineSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
+pub use kernel::KernelSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
-    Transform, Velocity, TICK_HZ,
+    TickRate, Transform, Velocity, TICK_HZ,
 };
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
@@ -57,7 +60,8 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(EngineSurface::new(root))?;
     registry.register(AssetSurface::new(root))?;
     registry.register(SessionSurface(sessions.clone()))?;
-    registry.register(EcsSurface(sessions))?;
+    registry.register(EcsSurface(sessions.clone()))?;
+    registry.register(KernelSurface(sessions))?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

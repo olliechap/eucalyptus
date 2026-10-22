@@ -281,7 +281,7 @@ impl<S: AppStateKind> AppStates<S> {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-06 | todo |
+| M1 | S | KERN-06 | review |
 
 **Goal.** Agents read job pool state, tick rate, latency markers and the plugin list, and pause or
 step a headless session, through `kernel.*` tools.
