@@ -674,13 +674,34 @@ pub trait EnginePlugin: Send + Sync {
     fn dependencies(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Whether the plugin opens a window, drives the GPU or plays through an audio device.
+    /// [`App::add_plugin`] refuses such a plugin when the app's mode does not present.
+    fn needs_presentation(&self) -> bool {
+        false
+    }
     fn build(&self, app: &mut App);
 }
 
+/// What an [`App`] runs as, and so whether it may present (window, GPU, audio device).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppMode {
+    /// A game client with a window.
+    Windowed,
+    /// The studio.
     Editor,
+    /// No window: agents, tools and offline runs.
     Headless,
+    /// A dedicated server.
+    Server,
+    /// Automated tests.
+    Test,
+}
+
+impl AppMode {
+    /// True for the modes that may open a window, a GPU device or an audio device.
+    pub fn presents(self) -> bool {
+        matches!(self, AppMode::Windowed | AppMode::Editor)
+    }
 }
 
 pub struct AppDesc {
@@ -718,10 +739,17 @@ impl App {
         })
     }
 
-    /// Add a plugin after its dependencies. Each plugin name may be added once.
+    /// Add a plugin after its dependencies. Each plugin name may be added once, and a plugin
+    /// that needs presentation is refused unless the mode [presents](AppMode::presents).
     pub fn add_plugin(&mut self, plugin: &dyn EnginePlugin) -> Result<(), KernelError> {
         if self.plugins.contains(&plugin.name()) {
             return Err(KernelError::DuplicatePlugin(plugin.name()));
+        }
+        if plugin.needs_presentation() && !self.mode.presents() {
+            return Err(KernelError::PresentationInHeadless {
+                plugin: plugin.name(),
+                mode: self.mode,
+            });
         }
         if let Some(missing) = plugin
             .dependencies()
@@ -848,6 +876,10 @@ pub enum KernelError {
         missing: &'static str,
         by: &'static str,
     },
+    #[error(
+        "plugin {plugin} needs a window, GPU or audio device, which a {mode:?} app does not have"
+    )]
+    PresentationInHeadless { plugin: &'static str, mode: AppMode },
 }
 
 #[cfg(test)]
@@ -972,6 +1004,58 @@ mod tests {
             app.frame_loop_mut()
                 .add_phase_callback(FramePhase::Tick, 0, self.0, |_| {});
         }
+    }
+
+    struct PresentingPlugin;
+    impl EnginePlugin for PresentingPlugin {
+        fn name(&self) -> &'static str {
+            "window"
+        }
+        fn needs_presentation(&self) -> bool {
+            true
+        }
+        fn build(&self, _app: &mut App) {}
+    }
+
+    fn app_in(mode: AppMode) -> App {
+        App::new(AppDesc {
+            mode,
+            ..AppDesc::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn server_app_refuses_presentation_plugin() {
+        for mode in [AppMode::Server, AppMode::Headless, AppMode::Test] {
+            let mut app = app_in(mode);
+            assert!(matches!(
+                app.add_plugin(&PresentingPlugin),
+                Err(KernelError::PresentationInHeadless { plugin: "window", mode: m }) if m == mode
+            ));
+            assert!(app.plugins().is_empty());
+        }
+    }
+
+    #[test]
+    fn headless_app_accepts_sim_plugin() {
+        for mode in [AppMode::Server, AppMode::Headless, AppMode::Test] {
+            let mut app = app_in(mode);
+            app.add_plugin(&NamedPlugin("sim", &[])).unwrap();
+            assert_eq!(app.plugins(), &["sim"]);
+        }
+    }
+
+    #[test]
+    fn windowed_app_accepts_presentation_plugin() {
+        for mode in [AppMode::Windowed, AppMode::Editor] {
+            assert!(mode.presents());
+            let mut app = app_in(mode);
+            app.add_plugin(&PresentingPlugin).unwrap();
+            app.add_plugin(&NamedPlugin("sim", &[])).unwrap();
+            assert_eq!(app.plugins(), &["window", "sim"]);
+        }
+        assert!(!AppMode::Server.presents());
     }
 
     #[test]

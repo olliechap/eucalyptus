@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | todo |
+| M0 | S | — | review |
 
 **Goal.** An `App` knows whether it may present (window, GPU, audio), and a server or test app refuses
 a plugin that needs presentation, so a dedicated server cannot pick one up by accident.
