@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Every reflected type can describe itself (kind, fields, field types, attributes) without a
 value, so the editor, agents, saves and replication can enumerate fields.

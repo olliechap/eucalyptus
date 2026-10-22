@@ -9,10 +9,12 @@
 
 mod loc;
 pub mod patch;
+mod registry;
 pub mod settings;
 
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
+pub use registry::{Attr, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO};
 
 use std::collections::BTreeMap;
 
@@ -229,12 +231,29 @@ pub trait Reflect: Sized {
     fn type_name(&self) -> &'static str;
     fn to_value(&self) -> Value;
     fn from_value(value: &Value) -> Result<Self, ReflectError>;
+
+    /// What the type is made of. A hand-written impl that does not override it is
+    /// [`TypeKind::Opaque`].
+    fn type_info() -> &'static TypeInfo {
+        &OPAQUE_INFO
+    }
+}
+
+/// The `type_info` of a primitive.
+macro_rules! primitive_info {
+    ($name:expr) => {
+        fn type_info() -> &'static TypeInfo {
+            static INFO: TypeInfo = TypeInfo::leaf($name, TypeKind::Primitive);
+            &INFO
+        }
+    };
 }
 
 impl Reflect for bool {
     fn type_name(&self) -> &'static str {
         "bool"
     }
+    primitive_info!("bool");
     fn to_value(&self) -> Value {
         Value::Bool(*self)
     }
@@ -250,6 +269,7 @@ impl Reflect for i32 {
     fn type_name(&self) -> &'static str {
         "i32"
     }
+    primitive_info!("i32");
     fn to_value(&self) -> Value {
         Value::I32(*self)
     }
@@ -265,6 +285,7 @@ impl Reflect for f32 {
     fn type_name(&self) -> &'static str {
         "f32"
     }
+    primitive_info!("f32");
     fn to_value(&self) -> Value {
         Value::F32(*self)
     }
@@ -280,6 +301,7 @@ impl Reflect for i64 {
     fn type_name(&self) -> &'static str {
         "i64"
     }
+    primitive_info!("i64");
     fn to_value(&self) -> Value {
         Value::I64(*self)
     }
@@ -296,6 +318,7 @@ impl Reflect for f64 {
     fn type_name(&self) -> &'static str {
         "f64"
     }
+    primitive_info!("f64");
     fn to_value(&self) -> Value {
         Value::F64(*self)
     }
@@ -312,6 +335,7 @@ impl Reflect for String {
     fn type_name(&self) -> &'static str {
         "String"
     }
+    primitive_info!("String");
     fn to_value(&self) -> Value {
         Value::Str(self.clone())
     }
@@ -319,6 +343,86 @@ impl Reflect for String {
         match value {
             Value::Str(v) => Ok(v.clone()),
             _ => Err(ReflectError::Binary("expected string".into())),
+        }
+    }
+}
+
+/// Unsigned integers are stored as `Value::I64`, which holds every value they can take.
+macro_rules! reflect_unsigned {
+    ($($ty:ident),+) => {
+        $(
+            impl Reflect for $ty {
+                fn type_name(&self) -> &'static str {
+                    stringify!($ty)
+                }
+                primitive_info!(stringify!($ty));
+                fn to_value(&self) -> Value {
+                    Value::I64(i64::from(*self))
+                }
+                fn from_value(value: &Value) -> Result<Self, ReflectError> {
+                    let wide = match value {
+                        Value::I64(v) => *v,
+                        Value::I32(v) => i64::from(*v),
+                        _ => return Err(ReflectError::Binary(concat!("expected ", stringify!($ty)).into())),
+                    };
+                    $ty::try_from(wide).map_err(|_| {
+                        ReflectError::Binary(format!(concat!("{} is out of range for ", stringify!($ty)), wide))
+                    })
+                }
+            }
+        )+
+    };
+}
+
+reflect_unsigned!(u8, u16, u32);
+
+impl<T: Reflect> Reflect for Vec<T> {
+    fn type_name(&self) -> &'static str {
+        "Vec"
+    }
+    fn type_info() -> &'static TypeInfo {
+        static INFO: TypeInfo = TypeInfo::leaf("Vec", TypeKind::List);
+        &INFO
+    }
+    fn to_value(&self) -> Value {
+        Value::List(self.iter().map(Reflect::to_value).collect())
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::List(items) => items.iter().map(T::from_value).collect(),
+            _ => Err(ReflectError::Binary("expected list".into())),
+        }
+    }
+}
+
+/// `Some(x)` is `Value::Enum { variant: "Some", payload: x }` and `None` has a `Unit` payload.
+impl<T: Reflect> Reflect for Option<T> {
+    fn type_name(&self) -> &'static str {
+        "Option"
+    }
+    fn type_info() -> &'static TypeInfo {
+        static INFO: TypeInfo = TypeInfo::leaf("Option", TypeKind::Option);
+        &INFO
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Some(value) => Value::Enum {
+                variant: "Some".into(),
+                payload: Box::new(value.to_value()),
+            },
+            None => Value::Enum {
+                variant: "None".into(),
+                payload: Box::new(Value::Unit),
+            },
+        }
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::Enum { variant, payload } if variant == "Some" => {
+                T::from_value(payload).map(Some)
+            }
+            Value::Enum { variant, .. } if variant == "None" => Ok(None),
+            _ => Err(ReflectError::Binary("expected Some or None".into())),
         }
     }
 }
