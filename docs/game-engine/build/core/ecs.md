@@ -197,7 +197,7 @@ third-party crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-03, KERN-03 | todo |
+| M1 | L | ECS-03, KERN-03 | review |
 
 **Goal.** `ExecutorMode::Parallel` runs every system in a wave at the same time on the kernel's job
 pool; `ExecutorMode::Deterministic` stays single-threaded and in fixed order.

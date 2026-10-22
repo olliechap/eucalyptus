@@ -27,7 +27,9 @@ pub use system::{
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use euc_memory::MemTag;
 use serde::de::DeserializeOwned;
@@ -99,7 +101,7 @@ pub struct ComponentId(pub u16);
 
 pub trait Component: Send + Sync + 'static {}
 pub trait Resource: Send + Sync + 'static {}
-pub trait Event: Send + 'static {}
+pub trait Event: Send + Sync + 'static {}
 
 /// Parent link. Despawning the parent despawns the child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +246,77 @@ enum Body {
     Boxed(Box<dyn system::RunSystem>),
 }
 
+/// A function system taken out of the world for one parallel wave.
+struct WaveSlot {
+    index: usize,
+    name: &'static str,
+    tick: u32,
+    body: Box<dyn system::RunSystem>,
+    nanos: u128,
+}
+
+/// Claims every slot's parameters from one pool split off `world`, then runs the calls at once
+/// on `jobs` (or in order without a pool) and waits for them all. Each call is a kernel job
+/// named after its system, so the kernel's profiler hooks time every system.
+fn run_prepared<'a>(
+    world: &'a mut World,
+    slots: &'a mut [WaveSlot],
+    jobs: Option<&euc_kernel::JobSystem>,
+) {
+    let mut pool = system::Pool::new(world);
+    let mut calls = Vec::with_capacity(slots.len());
+    for slot in slots.iter_mut() {
+        let WaveSlot {
+            name,
+            tick,
+            body,
+            nanos,
+            ..
+        } = slot;
+        let call = body
+            .prepare(&mut pool, *tick)
+            .expect("a parallel wave holds only function systems");
+        calls.push((*name, nanos, call));
+    }
+    let timed = |name: &'static str, nanos: &mut u128, call: Box<dyn FnOnce() + Send + 'a>| {
+        let start = euc_kernel::Stopwatch::start();
+        named_panic(name, call);
+        *nanos = start.elapsed().as_nanos();
+    };
+    match jobs {
+        Some(jobs) => jobs.scope(|scope| {
+            for (name, nanos, call) in calls {
+                let desc = euc_kernel::JobDesc {
+                    name,
+                    priority: euc_kernel::TaskPriority::Normal,
+                    tag: MemTag::Ecs,
+                };
+                scope.spawn(desc, move || timed(name, nanos, call));
+            }
+        }),
+        None => {
+            for (name, nanos, call) in calls {
+                timed(name, nanos, call);
+            }
+        }
+    }
+}
+
+/// Runs `f`; a panic inside it panics again with the system's name in front.
+fn named_panic<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a non-text panic".to_owned());
+            panic!("system {name} panicked: {message}");
+        }
+    }
+}
+
 /// What a schedule run applies at its sync point, in system order.
 enum SyncItem {
     Ops(Vec<WorldOp>),
@@ -272,8 +345,8 @@ struct SystemEntry {
 
 #[derive(Default)]
 struct EventQueues {
-    read: Vec<(TypeId, Box<dyn Any + Send>)>,
-    write: Vec<(TypeId, Box<dyn Any + Send>)>,
+    read: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
+    write: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
 }
 
 impl EventQueues {
@@ -334,6 +407,8 @@ pub struct World {
     /// read-only query can advance it through `&World`.
     change_tick: AtomicU64,
     executor: ExecutorMode,
+    /// The pool parallel waves run on; without one they run on the calling thread.
+    jobs: Option<Arc<euc_kernel::JobSystem>>,
     last_waves: Vec<Vec<&'static str>>,
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
@@ -363,6 +438,7 @@ impl World {
             codecs: Vec::new(),
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
+            jobs: None,
             last_waves: Vec::new(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
@@ -415,6 +491,12 @@ impl World {
 
     pub fn set_executor(&mut self, mode: ExecutorMode) {
         self.executor = mode;
+    }
+
+    /// The kernel job pool that [`ExecutorMode::Parallel`] runs each wave's function systems on
+    /// at once (ECS-04). Without one, a wave's systems run one after another on the caller.
+    pub fn set_job_system(&mut self, jobs: Arc<euc_kernel::JobSystem>) {
+        self.jobs = Some(jobs);
     }
 
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
@@ -1088,17 +1170,91 @@ impl World {
                     .collect()
             })
             .collect();
-        let mut sync = vec![SyncItem::Ops(std::mem::take(&mut self.deferred))];
-        for index in waves.into_iter().flatten() {
-            if self.invoke(index) {
-                sync.push(match self.systems[index].body {
-                    Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
-                    Body::Boxed(_) => SyncItem::Apply(index),
-                });
+        let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
+        let mut ran: Vec<(usize, SyncItem)> = Vec::new();
+        for wave in &waves {
+            let together = mode == ExecutorMode::Parallel
+                && wave.len() > 1
+                && wave.iter().all(|index| self.is_function_system(*index));
+            if together {
+                self.run_wave(wave, &mut ran);
+                continue;
+            }
+            for &index in wave {
+                if self.invoke(index) {
+                    let item = match self.systems[index].body {
+                        Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
+                        Body::Boxed(_) => SyncItem::Apply(index),
+                    };
+                    ran.push((index, item));
+                }
             }
         }
+        // The sync point applies in schedule order, however the waves packed and whatever ran
+        // at once, so both executor modes leave the same world.
+        let position = |index: usize| order.iter().position(|o| *o == index);
+        ran.sort_by_key(|(index, _)| position(*index));
+        let mut sync = vec![head];
+        sync.extend(ran.into_iter().map(|(_, item)| item));
         self.apply_sync(sync);
         self.flip_events();
+    }
+
+    /// A function system with declared access: one a parallel wave may run on a job.
+    fn is_function_system(&self, index: usize) -> bool {
+        let system = &self.systems[index];
+        matches!(system.body, Body::Boxed(_)) && system.access.is_some()
+    }
+
+    /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
+    /// in one wave because their access does not conflict, so one pool split off the world
+    /// hands each its own columns and resources, and they run with no `unsafe`.
+    fn run_wave(&mut self, wave: &[usize], ran: &mut Vec<(usize, SyncItem)>) {
+        let mut slots = Vec::with_capacity(wave.len());
+        for &index in wave {
+            if !self.allowed(index) {
+                continue;
+            }
+            // Ticks go out in wave order, as one after another would give them.
+            let tick = self.stamp_now();
+            self.advance_tick();
+            let body = std::mem::replace(
+                &mut self.systems[index].body,
+                Body::Legacy(Box::new(|_| {})),
+            );
+            let Body::Boxed(body) = body else {
+                unreachable!("a parallel wave holds only function systems");
+            };
+            slots.push(WaveSlot {
+                index,
+                name: self.systems[index].desc.name,
+                tick,
+                body,
+                nanos: 0,
+            });
+        }
+        for slot in &mut slots {
+            slot.body.update(self);
+        }
+        let jobs = self.jobs.clone();
+        run_prepared(self, &mut slots, jobs.as_deref());
+        for slot in slots {
+            let system = &mut self.systems[slot.index];
+            system.body = Body::Boxed(slot.body);
+            system.nanos = system.nanos.saturating_add(slot.nanos);
+            ran.push((slot.index, SyncItem::Apply(slot.index)));
+        }
+    }
+
+    /// Whether system `index`'s run condition lets it run.
+    fn allowed(&mut self, index: usize) -> bool {
+        let pred = self.systems[index].run_if.take();
+        let allow = match &pred {
+            Some(pred) => pred(self),
+            None => true,
+        };
+        self.systems[index].run_if = pred;
+        allow
     }
 
     /// The sync point: each system's buffered changes, in system order and then in the order
@@ -1129,13 +1285,7 @@ impl World {
 
     /// Runs system `index` unless its condition says no; true when it ran.
     fn invoke(&mut self, index: usize) -> bool {
-        let pred = self.systems[index].run_if.take();
-        let allow = match &pred {
-            Some(pred) => pred(self),
-            None => true,
-        };
-        self.systems[index].run_if = pred;
-        if !allow {
+        if !self.allowed(index) {
             return false;
         }
         let start = euc_kernel::Stopwatch::start();
@@ -1143,7 +1293,8 @@ impl World {
             &mut self.systems[index].body,
             Body::Legacy(Box::new(|_| {})),
         );
-        match &mut body {
+        let name = self.systems[index].desc.name;
+        named_panic(name, || match &mut body {
             Body::Legacy(func) => func(self),
             Body::Boxed(system) => {
                 // Each function system run writes at its own tick, so a later run's `Changed`
@@ -1152,7 +1303,7 @@ impl World {
                 self.advance_tick();
                 system.run(self, tick);
             }
-        }
+        });
         self.systems[index].body = body;
         self.systems[index].nanos = self.systems[index]
             .nanos

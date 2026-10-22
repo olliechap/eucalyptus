@@ -296,10 +296,11 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Systems declare reads and writes; `add_system_before`/`after`; the parallel mode plans conflict-free waves; `map_parallel` on kernel jobs.
 - Typed queries (ECS-02): `QueryState<D, F>` over `Entity`, `&T`, `&mut T`, `Option` and tuples, with `With`, `Without`, `Added` and `Changed`, cached archetype matches, sparse components, `get` and `for_each_chunk`, all without `unsafe`. Columns keep added and changed ticks; `entities_with` is deprecated.
 - Function systems (ECS-03): `add_fn_system` takes functions whose `Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter` and `Local` parameters declare their access; the planner reads it, conflicting parameters are refused, and commands apply in system order at the sync point.
+- Parallel waves (ECS-04): `ExecutorMode::Parallel` with `set_job_system` runs a wave's function systems at once on kernel jobs, without `unsafe`; both modes give the same snapshot.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 
 **To do**
-- **P1 debt:** running waves in parallel (ECS-04); hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
+- **P1 debt:** hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
 - **P3:** rollback-grade snapshots, with compression once the zstd licence is chosen; lock-free id reservation; per-job command buffers; `EntityGuid` and its index.
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.

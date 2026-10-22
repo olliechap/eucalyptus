@@ -64,7 +64,7 @@ impl EntityIndex<'_> {
 }
 
 impl<'w> Pool<'w> {
-    fn new(world: &'w mut World) -> Self {
+    pub(crate) fn new(world: &'w mut World) -> Self {
         let World {
             archetypes,
             sparse,
@@ -194,7 +194,8 @@ pub struct RunInfo {
 pub trait SystemParam {
     /// Kept between runs (a query's matches, a command buffer, a `Local`).
     type State: Send + 'static;
-    type Item<'w, 's>;
+    /// `Send`, so a parallel wave can hand a run's parameters to a kernel job (ECS-04).
+    type Item<'w, 's>: Send;
     fn init(world: &mut World) -> Self::State;
     fn access(access: &mut Access);
     /// Before the pool is made: refresh anything that reads the whole world.
@@ -572,6 +573,18 @@ tuple_param!(P0, P1, P2, P3, P4, P5, P6, P7, P8);
 pub(crate) trait RunSystem: Send {
     fn init(&mut self, world: &mut World);
     fn run(&mut self, world: &mut World, tick: u32);
+    /// A parallel wave's first step, for every system in the wave before any runs: refresh
+    /// what reads the whole world.
+    fn update(&mut self, _world: &World) {}
+    /// A parallel wave's second step: claim this run's parameters from the wave's shared pool
+    /// and return the call, to run on a job. `None` for a system that needs the whole world.
+    fn prepare<'a>(
+        &'a mut self,
+        _pool: &mut Pool<'a>,
+        _tick: u32,
+    ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+        None
+    }
     fn apply(&mut self, world: &mut World);
 }
 
@@ -698,17 +711,33 @@ macro_rules! function_system {
             }
 
             fn run(&mut self, world: &mut World, tick: u32) {
+                RunSystem::update(self, world);
+                let mut pool = Pool::new(world);
+                if let Some(call) = self.prepare(&mut pool, tick) {
+                    call();
+                }
+            }
+
+            fn update(&mut self, world: &World) {
                 let state = self.state.as_mut().expect("initialised when added");
                 <($($name,)*) as SystemParam>::update(state, world);
+            }
+
+            fn prepare<'a>(
+                &'a mut self,
+                pool: &mut Pool<'a>,
+                tick: u32,
+            ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+                let state = self.state.as_mut().expect("initialised when added");
                 let info = RunInfo { system: self.name, tick };
-                let mut pool = Pool::new(world);
-                let ($($name,)*) = <($($name,)*) as SystemParam>::fetch(state, &mut pool, &info);
+                let ($($name,)*) = <($($name,)*) as SystemParam>::fetch(state, pool, &info);
                 // Calls through `&mut Func` so the higher-ranked bound picks the item types.
                 #[allow(clippy::too_many_arguments)]
                 fn call<$($name),*>(mut func: impl FnMut($($name),*), $($name: $name),*) {
                     func($($name),*);
                 }
-                call(&mut self.func, $($name),*);
+                let func = &mut self.func;
+                Some(Box::new(move || call(func, $($name),*)))
             }
 
             fn apply(&mut self, world: &mut World) {
