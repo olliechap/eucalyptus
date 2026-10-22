@@ -24,7 +24,7 @@ use euc_rhi::{
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, ShaderStages,
 };
 
-use crate::math::Mat4;
+use crate::math::{Mat4, Mat4Ext};
 use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
 use crate::RenderError;
 

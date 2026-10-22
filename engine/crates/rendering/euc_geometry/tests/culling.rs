@@ -4,8 +4,8 @@
 use euc_geometry::{frustum_cull, select_lod, CullStats, CullStatsReader, CullingFeature, Plane};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    DebugView, FrameInput, GeometryId, InstanceDesc, Mat4, MaterialParams, MeshData, Renderer,
-    RendererDesc, View, ViewId,
+    DebugView, FrameInput, GeometryId, InstanceDesc, Mat4, Mat4Ext, MaterialParams, MeshData,
+    Renderer, RendererDesc, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -248,7 +248,7 @@ fn skinned_and_static_instances_draw_through_culling() {
     desc.material = red;
     let id = r.scene_mut().spawn(desc).unwrap();
     r.scene_mut()
-        .set_skin(id, &[Mat4::translation(Vec3::new(0.0, 0.6, 0.0))])
+        .set_skin(id, &[Mat4::from_translation(Vec3::new(0.0, 0.6, 0.0))])
         .unwrap();
     r.scene_mut()
         .spawn(InstanceDesc::new(static_geometry, at(1.0, 0.0, 0.0)))

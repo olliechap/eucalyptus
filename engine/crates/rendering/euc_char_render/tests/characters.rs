@@ -86,7 +86,7 @@ fn pose(angle: f32) -> [Transform; 2] {
 fn matrices(joints: &[Transform]) -> Vec<Mat4> {
     joints
         .iter()
-        .map(|t| Mat4::from_transform(t, Vec3::ZERO))
+        .map(|t| euc_renderer::math::instance_matrix(t, Vec3::ZERO))
         .collect()
 }
 
@@ -266,7 +266,7 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
         .set_pose(
             r.scene_mut(),
             id,
-            &[Mat4::translation(Vec3::new(1.3, 0.0, 0.0))],
+            &[Mat4::from_translation(Vec3::new(1.3, 0.0, 0.0))],
         )
         .unwrap();
     let image = r
@@ -354,7 +354,10 @@ fn each_view_draws_only_the_characters_in_its_frustum() {
     );
 
     // Its upper joint reaches 3 m left, into the view: the bounds follow the pose.
-    let reach = [Mat4::IDENTITY, Mat4::translation(Vec3::new(-3.0, 0.0, 0.0))];
+    let reach = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::new(-3.0, 0.0, 0.0)),
+    ];
     characters.set_pose(r.scene_mut(), aside, &reach).unwrap();
     assert!(characters.bounds(r.scene(), aside).unwrap().1 > aside_bounds.1 + 1.0);
     let image = r

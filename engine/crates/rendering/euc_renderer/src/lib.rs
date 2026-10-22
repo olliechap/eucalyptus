@@ -39,7 +39,7 @@ pub use graph::{
     InsertionPoint, PassBuilder, PassContext, PassExecutor, PassKind, RenderGraph, ResourcePool,
     TextureRead, TextureWrite,
 };
-pub use math::Mat4;
+pub use math::{Mat4, Mat4Ext};
 pub use mesh::{GeometryId, MeshData, MeshHandle, MeshPool, MeshRange, MAX_LODS};
 pub use preview::{
     draw_mesh, fit_unit_box, layout_text, mesh_shade, Camera2d, MeshCamera, MeshFrame, MeshLight,

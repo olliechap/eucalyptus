@@ -28,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MATH-01 | todo |
+| M1 | M | MATH-01 | review |
 
 **Goal.** The renderer, and every feature crate that uses `euc_renderer::math`, use `euc_math`'s
 `Mat4` and quaternion functions; `src/math.rs` keeps only renderer-specific helpers
