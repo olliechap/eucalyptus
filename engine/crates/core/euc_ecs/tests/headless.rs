@@ -8,6 +8,9 @@
 //! `determinism` (ignored by default; `xtask ci` runs it) steps two runs in lockstep through
 //! verification's determinism checker and names the first tick where they differ (VER-01).
 
+// The older entity lists stay covered until they are removed (ECS-02 deprecates them).
+#![allow(deprecated)]
+
 use std::sync::{Arc, Mutex};
 
 use euc_ecs::{Component, Entity, Resource, SystemDesc, World, WorldDesc};

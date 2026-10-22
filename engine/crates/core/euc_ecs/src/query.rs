@@ -1,0 +1,1210 @@
+//! Typed queries over archetype tables and sparse sets.
+//!
+//! A [`QueryState`] names the components it reads and writes in its type,
+//! `QueryState<(Entity, &Position, &mut Velocity), (With<Player>, Without<Dead>)>`, caches the
+//! archetypes that match and iterates their rows. Writes hand out `&mut T` without `unsafe`:
+//! each matched archetype is split off the world's table list in turn, each column is handed to
+//! the one query element that asked for it, and each row's element is split off the front of
+//! what is left of its column.
+//!
+//! [`Added`] and [`Changed`] compare a row's ticks with the tick the state last iterated at,
+//! using [`tick_changed`](crate::tick_changed). Each iteration runs at the world's current tick
+//! and moves the tick on, so the next iteration sees every write made after this one began,
+//! except the writes this one made itself.
+
+use std::any::TypeId;
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::storage::{Archetype, Chunk, Column, SparseSet, TypedCol, SPARSE_EMPTY};
+use crate::{tick_changed, Component, Entity, World, WorldId};
+
+/// Rows per [`ChunkView`] when a query reads no table column.
+const DEFAULT_CHUNK_ROWS: usize = 1024;
+
+/// What a query or system reads and writes, by component type.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    reads: Vec<(TypeId, &'static str)>,
+    writes: Vec<(TypeId, &'static str)>,
+    /// Types a filter reads the ticks of. They order systems but never conflict within a query.
+    filter_reads: Vec<(TypeId, &'static str)>,
+}
+
+impl Access {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read<T: 'static>(&mut self) {
+        self.reads
+            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+    }
+
+    pub fn write<T: 'static>(&mut self) {
+        self.writes
+            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+    }
+
+    pub fn filter_read<T: 'static>(&mut self) {
+        self.filter_reads
+            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+    }
+
+    /// Adds everything `other` reads and writes.
+    pub fn extend(&mut self, other: &Access) {
+        self.reads.extend_from_slice(&other.reads);
+        self.writes.extend_from_slice(&other.writes);
+        self.filter_reads.extend_from_slice(&other.filter_reads);
+    }
+
+    /// Type names read, in the order asked.
+    pub fn reads(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.reads.iter().map(|(_, name)| *name)
+    }
+
+    pub fn writes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.writes.iter().map(|(_, name)| *name)
+    }
+
+    pub fn writes_type(&self, ty: TypeId) -> bool {
+        self.writes.iter().any(|(id, _)| *id == ty)
+    }
+
+    pub fn reads_type(&self, ty: TypeId) -> bool {
+        self.reads
+            .iter()
+            .chain(&self.filter_reads)
+            .any(|(id, _)| *id == ty)
+    }
+
+    /// The first type one side writes and the other reads or writes.
+    pub fn conflict_with(&self, other: &Access) -> Option<&'static str> {
+        let hit = |writer: &Access, other: &Access| {
+            writer
+                .writes
+                .iter()
+                .find(|(ty, _)| other.writes_type(*ty) || other.reads_type(*ty))
+                .map(|(_, name)| *name)
+        };
+        hit(self, other).or_else(|| hit(other, self))
+    }
+
+    /// The first type asked for twice where one of the two is a write, with how.
+    pub(crate) fn self_conflict(&self) -> Option<String> {
+        for (index, (ty, name)) in self.writes.iter().enumerate() {
+            if self.writes[index + 1..]
+                .iter()
+                .any(|(other, _)| other == ty)
+            {
+                return Some(format!("&mut {name} twice"));
+            }
+            if self.reads.iter().any(|(other, _)| other == ty) {
+                return Some(format!("&{name} and &mut {name} together"));
+            }
+        }
+        None
+    }
+}
+
+/// What a matched archetype holds, for [`QueryData::matches`].
+#[doc(hidden)]
+pub struct ArchInfo<'a> {
+    signature: &'a [TypeId],
+    sparse: &'a [TypeId],
+}
+
+impl ArchInfo<'_> {
+    fn has(&self, ty: TypeId) -> bool {
+        self.signature.binary_search(&ty).is_ok()
+    }
+
+    fn is_sparse(&self, ty: TypeId) -> bool {
+        self.sparse.contains(&ty)
+    }
+
+    /// Holds `T` in a table, or `T` is sparse and any entity may hold it.
+    fn may_hold<T: 'static>(&self) -> bool {
+        let ty = TypeId::of::<T>();
+        self.is_sparse(ty) || self.has(ty)
+    }
+}
+
+enum ColRef<'w> {
+    Shared(&'w dyn Column),
+    Unique(&'w mut dyn Column),
+}
+
+/// One column handed to a query's elements: a table column when `index` is `None`, a sparse
+/// set's otherwise. The first element that writes takes the column; elements that read share
+/// it; everyone may read the ticks.
+#[doc(hidden)]
+pub struct Offer<'w> {
+    ty: TypeId,
+    index: Option<&'w [u32]>,
+    column: Option<ColRef<'w>>,
+    changed: &'w [AtomicU32],
+    added: &'w [u32],
+}
+
+impl<'w> Offer<'w> {
+    fn is<T: 'static>(&self, sparse: bool) -> bool {
+        self.ty == TypeId::of::<T>() && self.index.is_some() == sparse
+    }
+
+    fn shared<T: 'static>(&mut self) -> Option<&'w TypedCol<T>> {
+        let column: &'w dyn Column = match self.column.take()? {
+            ColRef::Shared(column) => column,
+            ColRef::Unique(column) => column,
+        };
+        self.column = Some(ColRef::Shared(column));
+        column.as_any().downcast_ref()
+    }
+
+    fn unique<T: 'static>(&mut self) -> Option<&'w mut TypedCol<T>> {
+        match self.column.take()? {
+            ColRef::Unique(column) => column.as_any_mut().downcast_mut(),
+            shared => {
+                self.column = Some(shared);
+                None
+            }
+        }
+    }
+}
+
+/// The data a query yields per row: [`Entity`], `&T`, `&mut T`, `Option` of any of them, and
+/// tuples of up to eight.
+pub trait QueryData {
+    type Item<'w>;
+    #[doc(hidden)]
+    type Fetch<'w>;
+    #[doc(hidden)]
+    fn access(access: &mut Access);
+    #[doc(hidden)]
+    fn matches(info: &ArchInfo) -> bool;
+    #[doc(hidden)]
+    fn init<'w>(sparse: &[TypeId]) -> Self::Fetch<'w>;
+    #[doc(hidden)]
+    fn offer<'w>(fetch: &mut Self::Fetch<'w>, offer: &mut Offer<'w>);
+    /// Forgets the last archetype's columns.
+    #[doc(hidden)]
+    fn reset_table(fetch: &mut Self::Fetch<'_>);
+    #[doc(hidden)]
+    fn has(fetch: &Self::Fetch<'_>, entity: Entity) -> bool;
+    /// `row`s come in increasing order within an archetype.
+    #[doc(hidden)]
+    fn fetch<'w>(
+        fetch: &mut Self::Fetch<'w>,
+        row: usize,
+        entity: Entity,
+        tick: u32,
+    ) -> Self::Item<'w>;
+    /// The smallest chunk of the table columns fetched.
+    #[doc(hidden)]
+    fn chunk_rows(fetch: &Self::Fetch<'_>) -> Option<usize>;
+}
+
+/// Query data that only reads, so [`QueryState::iter`] can take a shared world.
+pub trait ReadOnlyQueryData: QueryData {}
+
+/// A filter on the rows a query yields: [`With`], [`Without`], [`Added`], [`Changed`], and
+/// tuples of up to four, which all must pass.
+pub trait QueryFilter {
+    #[doc(hidden)]
+    type Fetch<'w>;
+    #[doc(hidden)]
+    fn access(access: &mut Access);
+    #[doc(hidden)]
+    fn matches(info: &ArchInfo) -> bool;
+    #[doc(hidden)]
+    fn init<'w>(sparse: &[TypeId]) -> Self::Fetch<'w>;
+    #[doc(hidden)]
+    fn offer<'w>(fetch: &mut Self::Fetch<'w>, offer: &Offer<'w>);
+    #[doc(hidden)]
+    fn reset_table(fetch: &mut Self::Fetch<'_>);
+    #[doc(hidden)]
+    fn keep(fetch: &Self::Fetch<'_>, row: usize, entity: Entity, since: u32) -> bool;
+}
+
+pub struct With<T>(PhantomData<T>);
+pub struct Without<T>(PhantomData<T>);
+/// Rows whose `T` was added since the query last iterated.
+pub struct Added<T>(PhantomData<T>);
+/// Rows whose `T` was added or written through `&mut` since the query last iterated.
+pub struct Changed<T>(PhantomData<T>);
+
+fn sparse_slot(index: &[u32], entity: Entity) -> Option<usize> {
+    match index.get(entity.index() as usize) {
+        Some(&slot) if slot != SPARSE_EMPTY => Some(slot as usize),
+        _ => None,
+    }
+}
+
+// ---------- Entity ----------
+
+impl QueryData for Entity {
+    type Item<'w> = Entity;
+    type Fetch<'w> = ();
+
+    fn access(_: &mut Access) {}
+
+    fn matches(_: &ArchInfo) -> bool {
+        true
+    }
+
+    fn init<'w>(_: &[TypeId]) -> Self::Fetch<'w> {}
+
+    fn offer<'w>(_: &mut (), _: &mut Offer<'w>) {}
+
+    fn reset_table(_: &mut ()) {}
+
+    fn has(_: &(), _: Entity) -> bool {
+        true
+    }
+
+    fn fetch<'w>(_: &mut Self::Fetch<'w>, _: usize, entity: Entity, _: u32) -> Self::Item<'w> {
+        entity
+    }
+
+    fn chunk_rows(_: &()) -> Option<usize> {
+        None
+    }
+}
+
+impl ReadOnlyQueryData for Entity {}
+
+// ---------- &T ----------
+
+#[doc(hidden)]
+pub struct RefFetch<'w, T> {
+    sparse: bool,
+    table: Option<&'w TypedCol<T>>,
+    set: Option<(&'w [u32], &'w TypedCol<T>)>,
+}
+
+impl<T: Component> QueryData for &T {
+    type Item<'w> = &'w T;
+    type Fetch<'w> = RefFetch<'w, T>;
+
+    fn access(access: &mut Access) {
+        access.read::<T>();
+    }
+
+    fn matches(info: &ArchInfo) -> bool {
+        info.may_hold::<T>()
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> RefFetch<'w, T> {
+        RefFetch {
+            sparse: sparse.contains(&TypeId::of::<T>()),
+            table: None,
+            set: None,
+        }
+    }
+
+    fn offer<'w>(fetch: &mut RefFetch<'w, T>, offer: &mut Offer<'w>) {
+        if !offer.is::<T>(fetch.sparse) {
+            return;
+        }
+        match offer.index {
+            Some(index) => fetch.set = offer.shared::<T>().map(|column| (index, column)),
+            None => fetch.table = offer.shared::<T>(),
+        }
+    }
+
+    fn reset_table(fetch: &mut RefFetch<'_, T>) {
+        fetch.table = None;
+    }
+
+    fn has(fetch: &RefFetch<'_, T>, entity: Entity) -> bool {
+        if fetch.sparse {
+            fetch
+                .set
+                .is_some_and(|(index, _)| sparse_slot(index, entity).is_some())
+        } else {
+            fetch.table.is_some()
+        }
+    }
+
+    fn fetch<'w>(
+        fetch: &mut Self::Fetch<'w>,
+        row: usize,
+        entity: Entity,
+        _: u32,
+    ) -> Self::Item<'w> {
+        if let Some((index, column)) = fetch.set {
+            return column.get(sparse_slot(index, entity).expect("checked by has"));
+        }
+        fetch.table.expect("checked by has").get(row)
+    }
+
+    fn chunk_rows(fetch: &RefFetch<'_, T>) -> Option<usize> {
+        fetch.table.map(TypedCol::cap)
+    }
+}
+
+impl<T: Component> ReadOnlyQueryData for &T {}
+
+// ---------- &mut T ----------
+
+/// Hands out `&'w mut T` for rows in increasing order from a chunked column: each row's element
+/// is split off the front of what is left.
+struct RowsMut<'w, T> {
+    chunks: &'w mut [Chunk<T>],
+    cur: &'w mut [T],
+    /// The row of `cur[0]`.
+    cur_row: usize,
+    /// The row of the first element of `chunks[0]`.
+    next_row: usize,
+    cap: usize,
+}
+
+impl<'w, T> RowsMut<'w, T> {
+    fn new(column: &'w mut TypedCol<T>) -> Self {
+        let cap = column.cap();
+        Self {
+            chunks: column.chunks_mut(),
+            cur: &mut [],
+            cur_row: 0,
+            next_row: 0,
+            cap,
+        }
+    }
+
+    fn take(&mut self, row: usize) -> &'w mut T {
+        loop {
+            if row >= self.cur_row && row - self.cur_row < self.cur.len() {
+                let cur = std::mem::take(&mut self.cur);
+                let (_, tail) = cur.split_at_mut(row - self.cur_row);
+                let (item, rest) = tail.split_first_mut().expect("a row in range");
+                self.cur = rest;
+                self.cur_row = row + 1;
+                return item;
+            }
+            let chunks = std::mem::take(&mut self.chunks);
+            let (chunk, rest) = chunks
+                .split_first_mut()
+                .expect("rows are fetched in order and inside the column");
+            self.chunks = rest;
+            self.cur_row = self.next_row;
+            self.next_row += chunk.len();
+            self.cur = chunk.as_mut_slice();
+        }
+    }
+}
+
+struct SparseMut<'w, T> {
+    index: &'w [u32],
+    /// By dense slot; each one is taken once.
+    items: Vec<Option<&'w mut T>>,
+    changed: &'w [AtomicU32],
+}
+
+#[doc(hidden)]
+pub struct MutFetch<'w, T> {
+    sparse: bool,
+    table: Option<(RowsMut<'w, T>, &'w [AtomicU32])>,
+    set: Option<SparseMut<'w, T>>,
+}
+
+impl<T: Component> QueryData for &mut T {
+    type Item<'w> = &'w mut T;
+    type Fetch<'w> = MutFetch<'w, T>;
+
+    fn access(access: &mut Access) {
+        access.write::<T>();
+    }
+
+    fn matches(info: &ArchInfo) -> bool {
+        info.may_hold::<T>()
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> MutFetch<'w, T> {
+        MutFetch {
+            sparse: sparse.contains(&TypeId::of::<T>()),
+            table: None,
+            set: None,
+        }
+    }
+
+    fn offer<'w>(fetch: &mut MutFetch<'w, T>, offer: &mut Offer<'w>) {
+        if !offer.is::<T>(fetch.sparse) {
+            return;
+        }
+        let changed = offer.changed;
+        let Some(column) = offer.unique::<T>() else {
+            return;
+        };
+        match offer.index {
+            // The slow path: sparse rows come in entity order, so collect the column once.
+            Some(index) => {
+                fetch.set = Some(SparseMut {
+                    index,
+                    items: column
+                        .chunks_mut()
+                        .iter_mut()
+                        .flat_map(|chunk| chunk.as_mut_slice().iter_mut().map(Some))
+                        .collect(),
+                    changed,
+                });
+            }
+            None => fetch.table = Some((RowsMut::new(column), changed)),
+        }
+    }
+
+    fn reset_table(fetch: &mut MutFetch<'_, T>) {
+        fetch.table = None;
+    }
+
+    fn has(fetch: &MutFetch<'_, T>, entity: Entity) -> bool {
+        if fetch.sparse {
+            fetch
+                .set
+                .as_ref()
+                .is_some_and(|set| sparse_slot(set.index, entity).is_some())
+        } else {
+            fetch.table.is_some()
+        }
+    }
+
+    fn fetch<'w>(
+        fetch: &mut Self::Fetch<'w>,
+        row: usize,
+        entity: Entity,
+        tick: u32,
+    ) -> Self::Item<'w> {
+        if let Some(set) = &mut fetch.set {
+            let slot = sparse_slot(set.index, entity).expect("checked by has");
+            set.changed[slot].store(tick, Ordering::Relaxed);
+            return set.items[slot].take().expect("each entity is fetched once");
+        }
+        let (rows, changed) = fetch.table.as_mut().expect("checked by has");
+        changed[row].store(tick, Ordering::Relaxed);
+        rows.take(row)
+    }
+
+    fn chunk_rows(fetch: &MutFetch<'_, T>) -> Option<usize> {
+        fetch.table.as_ref().map(|(rows, _)| rows.cap)
+    }
+}
+
+// ---------- Option ----------
+
+impl<D: QueryData> QueryData for Option<D> {
+    type Item<'w> = Option<D::Item<'w>>;
+    type Fetch<'w> = D::Fetch<'w>;
+
+    fn access(access: &mut Access) {
+        D::access(access);
+    }
+
+    fn matches(_: &ArchInfo) -> bool {
+        true
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> D::Fetch<'w> {
+        D::init(sparse)
+    }
+
+    fn offer<'w>(fetch: &mut D::Fetch<'w>, offer: &mut Offer<'w>) {
+        D::offer(fetch, offer);
+    }
+
+    fn reset_table(fetch: &mut D::Fetch<'_>) {
+        D::reset_table(fetch);
+    }
+
+    fn has(_: &D::Fetch<'_>, _: Entity) -> bool {
+        true
+    }
+
+    fn fetch<'w>(
+        fetch: &mut D::Fetch<'w>,
+        row: usize,
+        entity: Entity,
+        tick: u32,
+    ) -> Option<D::Item<'w>> {
+        D::has(fetch, entity).then(|| D::fetch(fetch, row, entity, tick))
+    }
+
+    fn chunk_rows(fetch: &D::Fetch<'_>) -> Option<usize> {
+        D::chunk_rows(fetch)
+    }
+}
+
+impl<D: ReadOnlyQueryData> ReadOnlyQueryData for Option<D> {}
+
+macro_rules! tuple_data {
+    ($($name:ident),+) => {
+        #[allow(non_snake_case)]
+        impl<$($name: QueryData),+> QueryData for ($($name,)+) {
+            type Item<'w> = ($($name::Item<'w>,)+);
+            type Fetch<'w> = ($($name::Fetch<'w>,)+);
+
+            fn access(access: &mut Access) {
+                $($name::access(access);)+
+            }
+
+            fn matches(info: &ArchInfo) -> bool {
+                true $(&& $name::matches(info))+
+            }
+
+            fn init<'w>(sparse: &[TypeId]) -> Self::Fetch<'w> {
+                ($($name::init(sparse),)+)
+            }
+
+            fn offer<'w>(fetch: &mut Self::Fetch<'w>, offer: &mut Offer<'w>) {
+                let ($($name,)+) = fetch;
+                $($name::offer($name, offer);)+
+            }
+
+            fn reset_table(fetch: &mut Self::Fetch<'_>) {
+                let ($($name,)+) = fetch;
+                $($name::reset_table($name);)+
+            }
+
+            fn has(fetch: &Self::Fetch<'_>, entity: Entity) -> bool {
+                let ($($name,)+) = fetch;
+                true $(&& $name::has($name, entity))+
+            }
+
+            fn fetch<'w>(
+                fetch: &mut Self::Fetch<'w>,
+                row: usize,
+                entity: Entity,
+                tick: u32,
+            ) -> Self::Item<'w> {
+                let ($($name,)+) = fetch;
+                ($($name::fetch($name, row, entity, tick),)+)
+            }
+
+            fn chunk_rows(fetch: &Self::Fetch<'_>) -> Option<usize> {
+                let ($($name,)+) = fetch;
+                [$($name::chunk_rows($name)),+].into_iter().flatten().min()
+            }
+        }
+
+        impl<$($name: ReadOnlyQueryData),+> ReadOnlyQueryData for ($($name,)+) {}
+    };
+}
+
+tuple_data!(A);
+tuple_data!(A, B);
+tuple_data!(A, B, C);
+tuple_data!(A, B, C, D);
+tuple_data!(A, B, C, D, E);
+tuple_data!(A, B, C, D, E, G);
+tuple_data!(A, B, C, D, E, G, H);
+tuple_data!(A, B, C, D, E, G, H, I);
+
+// ---------- filters ----------
+
+impl QueryFilter for () {
+    type Fetch<'w> = ();
+
+    fn access(_: &mut Access) {}
+
+    fn matches(_: &ArchInfo) -> bool {
+        true
+    }
+
+    fn init<'w>(_: &[TypeId]) -> Self::Fetch<'w> {}
+
+    fn offer<'w>(_: &mut (), _: &Offer<'w>) {}
+
+    fn reset_table(_: &mut ()) {}
+
+    fn keep(_: &(), _: usize, _: Entity, _: u32) -> bool {
+        true
+    }
+}
+
+#[doc(hidden)]
+pub struct PresenceFetch<'w> {
+    sparse: bool,
+    index: Option<&'w [u32]>,
+}
+
+impl PresenceFetch<'_> {
+    fn new<T: 'static>(sparse: &[TypeId]) -> Self {
+        Self {
+            sparse: sparse.contains(&TypeId::of::<T>()),
+            index: None,
+        }
+    }
+
+    /// Whether the entity holds `T`, for a sparse `T`; a table `T` was settled by matching.
+    fn holds(&self, entity: Entity) -> Option<bool> {
+        self.sparse.then(|| {
+            self.index
+                .and_then(|index| sparse_slot(index, entity))
+                .is_some()
+        })
+    }
+}
+
+impl<T: Component> QueryFilter for With<T> {
+    type Fetch<'w> = PresenceFetch<'w>;
+
+    fn access(_: &mut Access) {}
+
+    fn matches(info: &ArchInfo) -> bool {
+        info.may_hold::<T>()
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> PresenceFetch<'w> {
+        PresenceFetch::new::<T>(sparse)
+    }
+
+    fn offer<'w>(fetch: &mut PresenceFetch<'w>, offer: &Offer<'w>) {
+        if offer.is::<T>(true) {
+            fetch.index = offer.index;
+        }
+    }
+
+    fn reset_table(_: &mut PresenceFetch<'_>) {}
+
+    fn keep(fetch: &PresenceFetch<'_>, _: usize, entity: Entity, _: u32) -> bool {
+        fetch.holds(entity).unwrap_or(true)
+    }
+}
+
+impl<T: Component> QueryFilter for Without<T> {
+    type Fetch<'w> = PresenceFetch<'w>;
+
+    fn access(_: &mut Access) {}
+
+    fn matches(info: &ArchInfo) -> bool {
+        let ty = TypeId::of::<T>();
+        info.is_sparse(ty) || !info.has(ty)
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> PresenceFetch<'w> {
+        PresenceFetch::new::<T>(sparse)
+    }
+
+    fn offer<'w>(fetch: &mut PresenceFetch<'w>, offer: &Offer<'w>) {
+        if offer.is::<T>(true) {
+            fetch.index = offer.index;
+        }
+    }
+
+    fn reset_table(_: &mut PresenceFetch<'_>) {}
+
+    fn keep(fetch: &PresenceFetch<'_>, _: usize, entity: Entity, _: u32) -> bool {
+        !fetch.holds(entity).unwrap_or(false)
+    }
+}
+
+#[doc(hidden)]
+pub struct TickFetch<'w> {
+    sparse: bool,
+    /// The sparse index, for a sparse `T`.
+    index: Option<&'w [u32]>,
+    changed: &'w [AtomicU32],
+    added: &'w [u32],
+}
+
+impl<'w> TickFetch<'w> {
+    fn new<T: 'static>(sparse: &[TypeId]) -> Self {
+        Self {
+            sparse: sparse.contains(&TypeId::of::<T>()),
+            index: None,
+            changed: &[],
+            added: &[],
+        }
+    }
+
+    fn take<T: 'static>(&mut self, offer: &Offer<'w>) {
+        if offer.is::<T>(self.sparse) {
+            self.index = offer.index;
+            self.changed = offer.changed;
+            self.added = offer.added;
+        }
+    }
+
+    /// Where `entity`'s ticks are: its row, or its dense slot for a sparse `T`.
+    fn slot(&self, row: usize, entity: Entity) -> Option<usize> {
+        if self.sparse {
+            sparse_slot(self.index?, entity)
+        } else {
+            Some(row)
+        }
+    }
+}
+
+impl<T: Component> QueryFilter for Added<T> {
+    type Fetch<'w> = TickFetch<'w>;
+
+    fn access(access: &mut Access) {
+        access.filter_read::<T>();
+    }
+
+    fn matches(info: &ArchInfo) -> bool {
+        info.may_hold::<T>()
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> TickFetch<'w> {
+        TickFetch::new::<T>(sparse)
+    }
+
+    fn offer<'w>(fetch: &mut TickFetch<'w>, offer: &Offer<'w>) {
+        fetch.take::<T>(offer);
+    }
+
+    fn reset_table(fetch: &mut TickFetch<'_>) {
+        if !fetch.sparse {
+            fetch.added = &[];
+        }
+    }
+
+    fn keep(fetch: &TickFetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
+        fetch
+            .slot(row, entity)
+            .and_then(|slot| fetch.added.get(slot))
+            .is_some_and(|&stamp| tick_changed(stamp, since))
+    }
+}
+
+impl<T: Component> QueryFilter for Changed<T> {
+    type Fetch<'w> = TickFetch<'w>;
+
+    fn access(access: &mut Access) {
+        access.filter_read::<T>();
+    }
+
+    fn matches(info: &ArchInfo) -> bool {
+        info.may_hold::<T>()
+    }
+
+    fn init<'w>(sparse: &[TypeId]) -> TickFetch<'w> {
+        TickFetch::new::<T>(sparse)
+    }
+
+    fn offer<'w>(fetch: &mut TickFetch<'w>, offer: &Offer<'w>) {
+        fetch.take::<T>(offer);
+    }
+
+    fn reset_table(fetch: &mut TickFetch<'_>) {
+        if !fetch.sparse {
+            fetch.changed = &[];
+        }
+    }
+
+    fn keep(fetch: &TickFetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
+        fetch
+            .slot(row, entity)
+            .and_then(|slot| fetch.changed.get(slot))
+            .is_some_and(|stamp| tick_changed(stamp.load(Ordering::Relaxed), since))
+    }
+}
+
+macro_rules! tuple_filter {
+    ($($name:ident),+) => {
+        #[allow(non_snake_case)]
+        impl<$($name: QueryFilter),+> QueryFilter for ($($name,)+) {
+            type Fetch<'w> = ($($name::Fetch<'w>,)+);
+
+            fn access(access: &mut Access) {
+                $($name::access(access);)+
+            }
+
+            fn matches(info: &ArchInfo) -> bool {
+                true $(&& $name::matches(info))+
+            }
+
+            fn init<'w>(sparse: &[TypeId]) -> Self::Fetch<'w> {
+                ($($name::init(sparse),)+)
+            }
+
+            fn offer<'w>(fetch: &mut Self::Fetch<'w>, offer: &Offer<'w>) {
+                let ($($name,)+) = fetch;
+                $($name::offer($name, offer);)+
+            }
+
+            fn reset_table(fetch: &mut Self::Fetch<'_>) {
+                let ($($name,)+) = fetch;
+                $($name::reset_table($name);)+
+            }
+
+            fn keep(fetch: &Self::Fetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
+                let ($($name,)+) = fetch;
+                true $(&& $name::keep($name, row, entity, since))+
+            }
+        }
+    };
+}
+
+tuple_filter!(A);
+tuple_filter!(A, B);
+tuple_filter!(A, B, C);
+tuple_filter!(A, B, C, D);
+
+// ---------- state and iteration ----------
+
+/// A query's cached archetype matches and the tick it last iterated at.
+pub struct QueryState<D: QueryData, F: QueryFilter = ()> {
+    world: Option<WorldId>,
+    epoch: u64,
+    /// Archetypes checked so far.
+    seen: usize,
+    /// Sparse types known when the matches were made.
+    sparse_seen: usize,
+    /// Matching archetype indices, ascending.
+    matched: Vec<usize>,
+    last_run: u32,
+    access: Access,
+    _marker: PhantomData<fn() -> (D, F)>,
+}
+
+impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
+    /// Panics, naming the query and the type, when the query asks for `&mut T` twice or for
+    /// `&T` and `&mut T` together.
+    pub fn new(world: &World) -> Self {
+        let mut access = Access::new();
+        D::access(&mut access);
+        if let Some(conflict) = access.self_conflict() {
+            panic!("query {} asks for {conflict}", std::any::type_name::<D>());
+        }
+        F::access(&mut access);
+        let mut state = Self {
+            world: None,
+            epoch: 0,
+            seen: 0,
+            sparse_seen: 0,
+            matched: Vec::new(),
+            last_run: 0,
+            access,
+            _marker: PhantomData,
+        };
+        state.update(world);
+        state
+    }
+
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// The tick [`Added`] and [`Changed`] compare against: the tick the last iteration ran at,
+    /// 0 before the first.
+    pub fn last_run(&self) -> u32 {
+        self.last_run
+    }
+
+    pub fn set_last_run(&mut self, tick: u32) {
+        self.last_run = tick;
+    }
+
+    /// Matches archetypes created since the last call, or every archetype when the world or
+    /// its table layout changed.
+    fn update(&mut self, world: &World) {
+        let sparse = world.sparse_type_ids();
+        if self.world != Some(world.id())
+            || self.epoch != world.archetype_epoch()
+            || self.sparse_seen != sparse.len()
+        {
+            self.world = Some(world.id());
+            self.epoch = world.archetype_epoch();
+            self.sparse_seen = sparse.len();
+            self.seen = 0;
+            self.matched.clear();
+        }
+        let archetypes = world.archetype_tables();
+        for (index, archetype) in archetypes.iter().enumerate().skip(self.seen) {
+            let info = ArchInfo {
+                signature: &archetype.signature,
+                sparse,
+            };
+            if D::matches(&info) && F::matches(&info) {
+                self.matched.push(index);
+            }
+        }
+        self.seen = archetypes.len();
+    }
+
+    fn begin<'w>(
+        &'w mut self,
+        archs: Archs<'w>,
+        sparse: (Sparse<'w>, &[TypeId]),
+        tick: u32,
+    ) -> QueryIter<'w, D, F> {
+        let since = self.last_run;
+        self.last_run = tick;
+        QueryIter::new(&self.matched, archs, sparse, tick, since)
+    }
+
+    /// Every matching row, reading only.
+    pub fn iter<'w>(&'w mut self, world: &'w World) -> QueryIter<'w, D, F>
+    where
+        D: ReadOnlyQueryData,
+    {
+        self.update(world);
+        let tick = world.stamp_now();
+        world.advance_tick();
+        let (archetypes, sparse, types) = world.query_parts();
+        self.begin(
+            Archs::Shared(archetypes),
+            (Sparse::Shared(sparse), types),
+            tick,
+        )
+    }
+
+    /// Every matching row. A row fetched through `&mut T` is marked changed.
+    pub fn iter_mut<'w>(&'w mut self, world: &'w mut World) -> QueryIter<'w, D, F> {
+        self.update(world);
+        let tick = world.stamp_now();
+        world.advance_tick();
+        let (archetypes, sparse, types) = world.query_parts_mut();
+        self.begin(
+            Archs::Unique {
+                rest: archetypes,
+                offset: 0,
+            },
+            (Sparse::Unique(sparse), types),
+            tick,
+        )
+    }
+
+    /// One entity's row, when it matches.
+    pub fn get<'w>(&'w mut self, world: &'w World, entity: Entity) -> Option<D::Item<'w>>
+    where
+        D: ReadOnlyQueryData,
+    {
+        self.update(world);
+        let (archetype, row) = world.locate(entity)?;
+        let tick = world.stamp_now();
+        let since = self.last_run;
+        let (archetypes, sparse, types) = world.query_parts();
+        self.matched.binary_search(&archetype).ok()?;
+        let mut iter = QueryIter::<D, F>::new(
+            &[],
+            Archs::Shared(archetypes),
+            (Sparse::Shared(sparse), types),
+            tick,
+            since,
+        );
+        iter.enter(archetype);
+        iter.row(row)
+    }
+
+    /// One entity's row, when it matches, marking what it writes changed.
+    pub fn get_mut<'w>(&'w mut self, world: &'w mut World, entity: Entity) -> Option<D::Item<'w>> {
+        self.update(world);
+        let (archetype, row) = world.locate(entity)?;
+        let tick = world.stamp_now();
+        let since = self.last_run;
+        let (archetypes, sparse, types) = world.query_parts_mut();
+        self.matched.binary_search(&archetype).ok()?;
+        let mut iter = QueryIter::<D, F>::new(
+            &[],
+            Archs::Unique {
+                rest: archetypes,
+                offset: 0,
+            },
+            (Sparse::Unique(sparse), types),
+            tick,
+            since,
+        );
+        iter.enter(archetype);
+        iter.row(row)
+    }
+
+    /// Calls `f` once per chunk of every matching archetype: a run of rows no longer than the
+    /// smallest chunk of the table columns the query fetches, the unit of parallel work.
+    pub fn for_each_chunk<'w>(
+        &'w mut self,
+        world: &'w mut World,
+        mut f: impl FnMut(ChunkView<'_, 'w, D, F>),
+    ) {
+        let mut iter = self.iter_mut(world);
+        while let Some(&index) = iter.matched.next() {
+            iter.enter(index);
+            let rows = D::chunk_rows(&iter.data).unwrap_or(DEFAULT_CHUNK_ROWS);
+            while iter.row < iter.entities.len() {
+                let start = iter.row;
+                let end = (start + rows).min(iter.entities.len());
+                let entities = &iter.entities[start..end];
+                f(ChunkView {
+                    iter: &mut iter,
+                    end,
+                    entities,
+                });
+                iter.row = end;
+            }
+        }
+    }
+}
+
+enum Archs<'w> {
+    Shared(&'w [Archetype]),
+    /// The tables after `offset`; matched ones are split off in ascending order.
+    Unique {
+        rest: &'w mut [Archetype],
+        offset: usize,
+    },
+}
+
+enum Sparse<'w> {
+    Shared(&'w BTreeMap<TypeId, SparseSet>),
+    Unique(&'w mut BTreeMap<TypeId, SparseSet>),
+}
+
+/// The rows of a [`QueryState`] iteration.
+pub struct QueryIter<'w, D: QueryData, F: QueryFilter> {
+    archs: Archs<'w>,
+    matched: std::slice::Iter<'w, usize>,
+    entities: &'w [Entity],
+    row: usize,
+    data: D::Fetch<'w>,
+    filter: F::Fetch<'w>,
+    tick: u32,
+    since: u32,
+}
+
+impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
+    fn new(
+        matched: &'w [usize],
+        archs: Archs<'w>,
+        (sparse, sparse_types): (Sparse<'w>, &[TypeId]),
+        tick: u32,
+        since: u32,
+    ) -> Self {
+        let mut iter = Self {
+            archs,
+            matched: matched.iter(),
+            entities: &[],
+            row: 0,
+            data: D::init(sparse_types),
+            filter: F::init(sparse_types),
+            tick,
+            since,
+        };
+        match sparse {
+            Sparse::Shared(sets) => {
+                for (ty, set) in sets {
+                    let (index, column, changed, added) = set.parts();
+                    iter.offer(Offer {
+                        ty: *ty,
+                        index: Some(index),
+                        column: Some(ColRef::Shared(column)),
+                        changed,
+                        added,
+                    });
+                }
+            }
+            Sparse::Unique(sets) => {
+                for (ty, set) in sets.iter_mut() {
+                    let (index, column, changed, added) = set.parts_mut();
+                    iter.offer(Offer {
+                        ty: *ty,
+                        index: Some(index),
+                        column: Some(ColRef::Unique(column)),
+                        changed,
+                        added,
+                    });
+                }
+            }
+        }
+        iter
+    }
+
+    fn offer(&mut self, mut offer: Offer<'w>) {
+        D::offer(&mut self.data, &mut offer);
+        F::offer(&mut self.filter, &offer);
+    }
+
+    /// Moves to archetype `index` and hands its columns out.
+    fn enter(&mut self, index: usize) {
+        D::reset_table(&mut self.data);
+        F::reset_table(&mut self.filter);
+        self.row = 0;
+        match &mut self.archs {
+            Archs::Shared(archetypes) => {
+                let (entities, slots) = archetypes[index].parts();
+                self.entities = entities;
+                for slot in slots {
+                    self.offer(Offer {
+                        ty: slot.ty,
+                        index: None,
+                        column: Some(ColRef::Shared(&*slot.column)),
+                        changed: &slot.changed,
+                        added: &slot.added,
+                    });
+                }
+            }
+            Archs::Unique { rest, offset } => {
+                let tables = std::mem::take(rest);
+                let (_, tail) = tables.split_at_mut(index - *offset);
+                let (archetype, tail) = tail.split_first_mut().expect("a matched archetype");
+                *rest = tail;
+                *offset = index + 1;
+                let (entities, slots) = archetype.parts_mut();
+                self.entities = entities;
+                for slot in slots {
+                    self.offer(Offer {
+                        ty: slot.ty,
+                        index: None,
+                        column: Some(ColRef::Unique(&mut *slot.column)),
+                        changed: &slot.changed,
+                        added: &slot.added,
+                    });
+                }
+            }
+        }
+    }
+
+    fn row(&mut self, row: usize) -> Option<D::Item<'w>> {
+        let entity = *self.entities.get(row)?;
+        (D::has(&self.data, entity) && F::keep(&self.filter, row, entity, self.since))
+            .then(|| D::fetch(&mut self.data, row, entity, self.tick))
+    }
+
+    /// The next row before `end` in the current archetype that passes.
+    fn next_before(&mut self, end: usize) -> Option<D::Item<'w>> {
+        while self.row < end {
+            let row = self.row;
+            self.row += 1;
+            if let Some(item) = self.row(row) {
+                return Some(item);
+            }
+        }
+        None
+    }
+}
+
+impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, D, F> {
+    type Item = D::Item<'w>;
+
+    fn next(&mut self) -> Option<D::Item<'w>> {
+        loop {
+            if let Some(item) = self.next_before(self.entities.len()) {
+                return Some(item);
+            }
+            let &index = self.matched.next()?;
+            self.enter(index);
+        }
+    }
+}
+
+/// One chunk's rows in [`QueryState::for_each_chunk`]: iterate it for the rows that pass.
+pub struct ChunkView<'a, 'w, D: QueryData, F: QueryFilter> {
+    iter: &'a mut QueryIter<'w, D, F>,
+    end: usize,
+    entities: &'w [Entity],
+}
+
+impl<'w, D: QueryData, F: QueryFilter> ChunkView<'_, 'w, D, F> {
+    /// Every entity in the chunk, including rows a filter drops.
+    pub fn entities(&self) -> &'w [Entity] {
+        self.entities
+    }
+}
+
+impl<'w, D: QueryData, F: QueryFilter> Iterator for ChunkView<'_, 'w, D, F> {
+    type Item = D::Item<'w>;
+
+    fn next(&mut self) -> Option<D::Item<'w>> {
+        self.iter.next_before(self.end)
+    }
+}

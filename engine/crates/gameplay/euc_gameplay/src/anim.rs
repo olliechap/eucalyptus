@@ -100,6 +100,8 @@ fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {
     ids
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 pub(crate) fn root_motion(world: &mut World) {
     for pawn in sorted(world.entities_with::<RootMotionDelta>()) {
         let Some(delta) = world.get::<RootMotionDelta>(pawn).copied() else {
@@ -118,6 +120,8 @@ pub(crate) fn root_motion(world: &mut World) {
     }
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 pub(crate) fn anim_params(world: &mut World) {
     for pawn in sorted(world.entities_with::<AnimGraphInstance>()) {
         let Some(m) = world.get::<CharacterMovement>(pawn).cloned() else {

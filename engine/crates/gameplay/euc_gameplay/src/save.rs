@@ -348,6 +348,8 @@ impl SaveStorage for MemorySaveStorage {
 }
 
 /// Builds a [`SaveGame`] from every [`Persistent`] entity and every participant.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 pub fn capture_save(
     world: &World,
     participants: &[Arc<dyn SaveParticipant>],
@@ -389,6 +391,8 @@ pub fn capture_save(
 
 /// Applies a save to the live world. Entities are matched by [`Persistent::save_id`]; saved
 /// ids with no live entity are skipped and counted in the result.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 pub fn restore_save(
     world: &mut World,
     game: &SaveGame,

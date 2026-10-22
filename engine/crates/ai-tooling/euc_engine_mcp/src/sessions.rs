@@ -106,6 +106,8 @@ pub struct Velocity {
 }
 impl Component for Velocity {}
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn motion(world: &mut World) {
     let dt = 1.0 / TICK_HZ as f32;
     for entity in world.entities_with_both::<Transform, Velocity>() {

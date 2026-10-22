@@ -1,5 +1,7 @@
 // The perf-budget tests below time real work with the wall clock; nothing here runs on a tick.
 #![allow(clippy::disallowed_methods)]
+// The older entity lists stay covered until they are removed (ECS-02 deprecates them).
+#![allow(deprecated)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -705,4 +707,24 @@ fn measure_schedule(systems: usize) -> u128 {
 fn leak_name(index: usize) -> &'static str {
     let label = format!("sys{index}");
     Box::leak(label.into_boxed_str())
+}
+
+#[test]
+fn query_changed_across_tick_wraparound() {
+    let mut world = World::new(WorldDesc::default());
+    // Run up to the edge of the u32 tick, where stamps wrap past zero.
+    world.change_tick.store(u64::from(u32::MAX) - 1, Ordering::Relaxed);
+    let entity = world.spawn();
+    world.insert(entity, Hit(1)).unwrap();
+    let mut changed = world.query_filtered::<Entity, query::Changed<Hit>>();
+    changed.set_last_run(u32::MAX - 3);
+    assert_eq!(changed.iter(&world).collect::<Vec<_>>(), vec![entity]);
+    assert_eq!(changed.iter(&world).count(), 0, "nothing written since");
+    world.run_schedule();
+    world.run_schedule();
+    world.get_mut::<Hit>(entity).unwrap().0 = 2;
+    let stamp = world.component_stamp::<Hit>(entity).unwrap();
+    assert!(stamp < 4, "the stamp wrapped: {stamp}");
+    assert_eq!(changed.iter(&world).collect::<Vec<_>>(), vec![entity]);
+    assert_eq!(changed.iter(&world).count(), 0);
 }

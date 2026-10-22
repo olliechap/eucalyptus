@@ -1,10 +1,12 @@
 //! Archetype tables and sparse sets.
 //!
-//! Table components live in 16 KiB SoA chunks. Each chunk is a `Vec<T>`, so its alignment is
+//! Table components live in 16 KiB SoA chunks, each column with a changed and an added tick per
+//! row. Each chunk is a `Vec<T>`, so its alignment is
 //! `T`'s own; 64-byte chunk alignment needs an aligned allocator from `euc_memory`.
 //! Sparse components stay on a dense/sparse index and do not move an entity between tables.
 
 use std::any::{Any, TypeId};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::Entity;
 
@@ -17,8 +19,41 @@ pub(crate) fn chunk_capacity<T>() -> usize {
         .map_or(1024, |rows| rows.max(1))
 }
 
-struct Chunk<T> {
+/// Up to a column's chunk capacity of rows.
+pub(crate) struct Chunk<T> {
     items: Vec<T>,
+}
+
+impl<T> Chunk<T> {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            items: Vec::with_capacity(cap),
+        }
+    }
+
+    fn push(&mut self, value: T) {
+        self.items.push(value);
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub(crate) fn as_slice(&self) -> &[T] {
+        &self.items
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
+    }
 }
 
 pub(crate) struct TypedCol<T> {
@@ -38,37 +73,34 @@ impl<T> TypedCol<T> {
 
     pub(crate) fn get(&self, index: usize) -> &T {
         let cap = self.cap;
-        &self.chunks[index / cap].items[index % cap]
+        &self.chunks[index / cap].as_slice()[index % cap]
     }
 
     pub(crate) fn get_mut(&mut self, index: usize) -> &mut T {
         let cap = self.cap;
-        &mut self.chunks[index / cap].items[index % cap]
+        &mut self.chunks[index / cap].as_mut_slice()[index % cap]
+    }
+
+    /// Rows per chunk.
+    pub(crate) fn cap(&self) -> usize {
+        self.cap
+    }
+
+    pub(crate) fn chunks_mut(&mut self) -> &mut [Chunk<T>] {
+        &mut self.chunks
     }
 
     fn push(&mut self, value: T) {
         if self.len.is_multiple_of(self.cap) {
-            self.chunks.push(Chunk {
-                items: Vec::with_capacity(self.cap),
-            });
+            self.chunks.push(Chunk::with_capacity(self.cap));
         }
-        self.chunks.last_mut().expect("chunk").items.push(value);
+        self.chunks.last_mut().expect("chunk").push(value);
         self.len += 1;
     }
 
     fn pop(&mut self) -> T {
-        let value = self
-            .chunks
-            .last_mut()
-            .expect("chunk")
-            .items
-            .pop()
-            .expect("value");
-        if self
-            .chunks
-            .last()
-            .is_some_and(|chunk| chunk.items.is_empty())
-        {
+        let value = self.chunks.last_mut().expect("chunk").pop().expect("value");
+        if self.chunks.last().is_some_and(Chunk::is_empty) {
             self.chunks.pop();
         }
         self.len -= 1;
@@ -125,14 +157,25 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
 pub(crate) struct Part {
     pub ty: TypeId,
     pub value: Box<dyn Any + Send + Sync>,
+    /// The tick the value last changed.
     pub stamp: u32,
+    /// The tick the component was added to the entity.
+    pub added: u32,
+}
+
+/// One table column with its per-row ticks. Changed ticks are atomics so a query can mark a row
+/// changed while its filters read the same column's ticks.
+pub(crate) struct Slot {
+    pub ty: TypeId,
+    pub column: Box<dyn Column>,
+    pub changed: Vec<AtomicU32>,
+    pub added: Vec<u32>,
 }
 
 pub(crate) struct Archetype {
     pub signature: Vec<TypeId>,
     pub entities: Vec<Entity>,
-    columns: Vec<(TypeId, Box<dyn Column>)>,
-    changed: Vec<(TypeId, Vec<u32>)>,
+    slots: Vec<Slot>,
 }
 
 impl Archetype {
@@ -140,8 +183,7 @@ impl Archetype {
         Self {
             signature: Vec::new(),
             entities: Vec::new(),
-            columns: Vec::new(),
-            changed: Vec::new(),
+            slots: Vec::new(),
         }
     }
 
@@ -149,8 +191,7 @@ impl Archetype {
         Self {
             signature,
             entities: Vec::new(),
-            columns: Vec::new(),
-            changed: Vec::new(),
+            slots: Vec::new(),
         }
     }
 
@@ -159,33 +200,44 @@ impl Archetype {
     }
 
     pub(crate) fn add_column(&mut self, ty: TypeId, column: Box<dyn Column>) {
-        self.columns.push((ty, column));
-        self.changed.push((ty, Vec::new()));
+        self.slots.push(Slot {
+            ty,
+            column,
+            changed: Vec::new(),
+            added: Vec::new(),
+        });
     }
 
     pub(crate) fn prototype(&self, ty: TypeId) -> Option<Box<dyn Column>> {
-        self.columns
-            .iter()
-            .find(|(id, _)| *id == ty)
-            .map(|(_, column)| column.clone_empty())
+        self.slot(ty).map(|slot| slot.column.clone_empty())
+    }
+
+    fn slot(&self, ty: TypeId) -> Option<&Slot> {
+        self.slots.iter().find(|slot| slot.ty == ty)
+    }
+
+    fn slot_mut(&mut self, ty: TypeId) -> Option<&mut Slot> {
+        self.slots.iter_mut().find(|slot| slot.ty == ty)
+    }
+
+    /// The entities and every column, for a query.
+    pub(crate) fn parts(&self) -> (&[Entity], &[Slot]) {
+        (&self.entities, &self.slots)
+    }
+
+    /// The entities and every column, for a query that writes.
+    pub(crate) fn parts_mut(&mut self) -> (&[Entity], &mut [Slot]) {
+        (&self.entities, &mut self.slots)
     }
 
     pub(crate) fn push_parts(&mut self, entity: Entity, parts: Vec<Part>) -> u32 {
         let row = self.entities.len() as u32;
         self.entities.push(entity);
         for part in parts {
-            let column = self
-                .columns
-                .iter_mut()
-                .find(|(ty, _)| *ty == part.ty)
-                .expect("column");
-            column.1.push_erased(part.value);
-            let ticks = self
-                .changed
-                .iter_mut()
-                .find(|(ty, _)| *ty == part.ty)
-                .expect("ticks");
-            ticks.1.push(part.stamp);
+            let slot = self.slot_mut(part.ty).expect("column");
+            slot.column.push_erased(part.value);
+            slot.changed.push(AtomicU32::new(part.stamp));
+            slot.added.push(part.added);
         }
         row
     }
@@ -198,32 +250,28 @@ impl Archetype {
             None
         };
         self.entities.swap_remove(row);
-        let mut parts = Vec::with_capacity(self.columns.len());
-        for index in 0..self.columns.len() {
-            let ty = self.columns[index].0;
-            let value = self.columns[index].1.swap_remove_erased(row);
-            let stamp = self.changed[index].1.swap_remove(row);
-            parts.push(Part { ty, value, stamp });
+        let mut parts = Vec::with_capacity(self.slots.len());
+        for slot in &mut self.slots {
+            parts.push(Part {
+                ty: slot.ty,
+                value: slot.column.swap_remove_erased(row),
+                stamp: slot.changed.swap_remove(row).into_inner(),
+                added: slot.added.swap_remove(row),
+            });
         }
         (swapped, parts)
     }
 
     fn typed<T: 'static>(&self) -> Option<&TypedCol<T>> {
-        let ty = TypeId::of::<T>();
-        self.columns
-            .iter()
-            .find(|(id, _)| *id == ty)?
-            .1
+        self.slot(TypeId::of::<T>())?
+            .column
             .as_any()
             .downcast_ref::<TypedCol<T>>()
     }
 
     fn typed_mut<T: 'static>(&mut self) -> Option<&mut TypedCol<T>> {
-        let ty = TypeId::of::<T>();
-        self.columns
-            .iter_mut()
-            .find(|(id, _)| *id == ty)?
-            .1
+        self.slot_mut(TypeId::of::<T>())?
+            .column
             .as_any_mut()
             .downcast_mut::<TypedCol<T>>()
     }
@@ -243,24 +291,16 @@ impl Archetype {
     }
 
     pub(crate) fn stamp<T: 'static>(&self, row: usize) -> Option<u32> {
-        let ty = TypeId::of::<T>();
-        self.changed
-            .iter()
-            .find(|(id, _)| *id == ty)?
-            .1
-            .get(row)
-            .copied()
+        let tick = self.slot(TypeId::of::<T>())?.changed.get(row)?;
+        Some(tick.load(Ordering::Relaxed))
     }
 
     pub(crate) fn set_stamp<T: 'static>(&mut self, row: usize, stamp: u32) {
-        let ty = TypeId::of::<T>();
-        if let Some(slot) = self
-            .changed
-            .iter_mut()
-            .find(|(id, _)| *id == ty)
-            .and_then(|(_, ticks)| ticks.get_mut(row))
+        if let Some(tick) = self
+            .slot_mut(TypeId::of::<T>())
+            .and_then(|slot| slot.changed.get_mut(row))
         {
-            *slot = stamp;
+            *tick.get_mut() = stamp;
         }
     }
 
@@ -278,7 +318,8 @@ pub(crate) struct SparseSet {
     sparse: Vec<u32>,
     dense: Vec<u32>,
     column: Box<dyn Column>,
-    changed: Vec<u32>,
+    changed: Vec<AtomicU32>,
+    added: Vec<u32>,
 }
 
 impl SparseSet {
@@ -288,6 +329,7 @@ impl SparseSet {
             dense: Vec::new(),
             column,
             changed: Vec::new(),
+            added: Vec::new(),
         }
     }
 
@@ -322,15 +364,27 @@ impl SparseSet {
 
     pub(crate) fn stamp(&self, entity_index: u32) -> Option<u32> {
         let slot = self.slot(entity_index)?;
-        self.changed.get(slot).copied()
+        self.changed
+            .get(slot)
+            .map(|tick| tick.load(Ordering::Relaxed))
     }
 
     pub(crate) fn set_stamp(&mut self, entity_index: u32, stamp: u32) {
         if let Some(slot) = self.slot(entity_index) {
             if let Some(tick) = self.changed.get_mut(slot) {
-                *tick = stamp;
+                *tick.get_mut() = stamp;
             }
         }
+    }
+
+    /// The sparse index (entity index to dense slot, [`SPARSE_EMPTY`] when absent), the column
+    /// and the ticks, for a query.
+    pub(crate) fn parts(&self) -> (&[u32], &dyn Column, &[AtomicU32], &[u32]) {
+        (&self.sparse, &*self.column, &self.changed, &self.added)
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&[u32], &mut dyn Column, &[AtomicU32], &[u32]) {
+        (&self.sparse, &mut *self.column, &self.changed, &self.added)
     }
 
     pub(crate) fn insert<T: Send + Sync + 'static>(
@@ -344,7 +398,7 @@ impl SparseSet {
                 *column.get_mut(slot) = value;
             }
             if let Some(tick) = self.changed.get_mut(slot) {
-                *tick = stamp;
+                *tick.get_mut() = stamp;
             }
             return;
         }
@@ -356,7 +410,8 @@ impl SparseSet {
         self.sparse[entity_index_usize] = dense;
         self.dense.push(entity_index);
         self.column.push_erased(Box::new(value));
-        self.changed.push(stamp);
+        self.changed.push(AtomicU32::new(stamp));
+        self.added.push(stamp);
     }
 
     pub(crate) fn remove(&mut self, entity_index: u32) {
@@ -366,6 +421,7 @@ impl SparseSet {
         let last = self.dense.len() - 1;
         let _ = self.column.swap_remove_erased(slot);
         self.changed.swap_remove(slot);
+        self.added.swap_remove(slot);
         if slot != last {
             let moved = self.dense[last];
             self.dense[slot] = moved;
@@ -384,6 +440,7 @@ impl SparseSet {
         self.sparse.clear();
         self.dense.clear();
         self.changed.clear();
+        self.added.clear();
         self.column = empty;
     }
 }

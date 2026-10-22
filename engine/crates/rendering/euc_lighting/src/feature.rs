@@ -894,6 +894,8 @@ impl RenderFeature for LightingFeature {
         Ok(())
     }
 
+    // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+    #[allow(deprecated)]
     fn extract(&mut self, world: &World, _scene: &mut GpuScene) {
         let mut ecs = Vec::new();
         for e in world.entities_with::<PointLight>() {

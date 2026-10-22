@@ -105,6 +105,8 @@ fn tick_dt(world: &World) -> f32 {
         .map_or(1.0 / 60.0, |p| p.desc().tick_dt())
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn controllers(world: &mut World) {
     let mut fed = Vec::new();
     for c in sorted(world.entities_with::<PlayerController>()) {
@@ -169,6 +171,8 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
     }
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn movement(world: &mut World) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
@@ -249,6 +253,8 @@ fn checkpoints(world: &mut World) {
     }
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn respawn(world: &mut World) {
     let rules = world
         .resource::<RespawnRules>()
@@ -303,6 +309,8 @@ fn respawn(world: &mut World) {
     }
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn camera(world: &mut World) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;

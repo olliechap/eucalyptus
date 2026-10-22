@@ -72,7 +72,7 @@ not direct `spawn` inside iteration.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-01 | todo |
+| M1 | L | ECS-01 | review |
 
 **Goal.** Systems and tests iterate components with compile-time typed queries over archetype chunks
 instead of `entities_with` plus per-entity lookups.

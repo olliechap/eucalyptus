@@ -1,6 +1,7 @@
 //! Archetype ECS for Eucalyptus.
 //!
-//! Table components live in chunked columns. Sparse components use a sparse set.
+//! Table components live in chunked columns. Sparse components use a sparse set. Typed
+//! [`QueryState`]s iterate both.
 //! Schedules run in registration order, or as a plan of conflict-free waves built from each
 //! system's declared reads and writes. Systems take `&mut World`, so the waves still run one
 //! system at a time on the calling thread: the plan is what a parallel executor will run once
@@ -8,11 +9,17 @@
 
 #![forbid(unsafe_code)]
 
+mod query;
 mod storage;
+
+pub use query::{
+    Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
+    ReadOnlyQueryData, With, Without,
+};
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use euc_memory::MemTag;
 use serde::de::DeserializeOwned;
@@ -293,10 +300,14 @@ pub struct World {
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
-    change_tick: u64,
+    /// Advances once per `Tick` schedule run and once per query iteration. Atomic so a
+    /// read-only query can advance it through `&World`.
+    change_tick: AtomicU64,
     executor: ExecutorMode,
     last_waves: Vec<Vec<&'static str>>,
     tag: MemTag,
+    /// Bumped when the table list is rebuilt, so cached query matches start again.
+    archetype_epoch: u64,
 }
 
 impl World {
@@ -320,10 +331,11 @@ impl World {
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
-            change_tick: 1,
+            change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
             last_waves: Vec::new(),
             tag: MemTag::Ecs,
+            archetype_epoch: 0,
         };
         world.archetypes.push(Archetype::empty());
         world.by_sig.insert(Vec::new(), 0);
@@ -556,7 +568,12 @@ impl World {
     }
 
     pub fn change_tick(&self) -> u64 {
-        self.change_tick
+        self.change_tick.load(Ordering::Relaxed)
+    }
+
+    /// Moves the change tick on by one and returns the tick it was at.
+    pub(crate) fn advance_tick(&self) -> u64 {
+        self.change_tick.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn changed<T: Component>(&self, entity: Entity, since: u64) -> bool {
@@ -581,7 +598,29 @@ impl World {
         self.events.copied()
     }
 
+    /// A typed query over this world. See [`QueryState`].
+    pub fn query<D: QueryData>(&mut self) -> QueryState<D, ()> {
+        QueryState::new(self)
+    }
+
+    pub fn query_filtered<D: QueryData, F: QueryFilter>(&mut self) -> QueryState<D, F> {
+        QueryState::new(self)
+    }
+
+    #[deprecated(note = "use `world.query::<Entity>()` with `With<T>`")]
     pub fn entities_with<T: Component>(&self) -> Vec<Entity> {
+        self.entities_holding::<T>()
+    }
+
+    #[deprecated(note = "use `world.query::<Entity>()` with `(With<A>, With<B>)`")]
+    pub fn entities_with_both<A: Component, B: Component>(&self) -> Vec<Entity> {
+        self.entities_holding::<A>()
+            .into_iter()
+            .filter(|entity| self.get::<B>(*entity).is_some())
+            .collect()
+    }
+
+    fn entities_holding<T: Component>(&self) -> Vec<Entity> {
         let mut out = Vec::new();
         if self.is_sparse::<T>() {
             if let Some(set) = self.sparse.get(&TypeId::of::<T>()) {
@@ -604,13 +643,6 @@ impl World {
             out.extend(arch.entities.iter().copied());
         }
         out
-    }
-
-    pub fn entities_with_both<A: Component, B: Component>(&self) -> Vec<Entity> {
-        self.entities_with::<A>()
-            .into_iter()
-            .filter(|entity| self.get::<B>(*entity).is_some())
-            .collect()
     }
 
     pub fn insert_resource<R: Resource>(&mut self, resource: R) {
@@ -724,7 +756,7 @@ impl World {
 
     pub fn run_label(&mut self, label: ScheduleLabel) {
         if label == ScheduleLabel::Tick {
-            self.change_tick = self.change_tick.saturating_add(1);
+            self.advance_tick();
         }
         let mode = self.executor;
         self.execute(label, mode);
@@ -742,7 +774,7 @@ impl World {
         F: Fn(T) -> T + Send + Sync + 'static,
     {
         let values: Vec<(Entity, T)> = self
-            .entities_with::<T>()
+            .entities_holding::<T>()
             .into_iter()
             .filter_map(|entity| self.get::<T>(entity).cloned().map(|value| (entity, value)))
             .collect();
@@ -842,7 +874,7 @@ impl World {
         bytes.extend_from_slice(b"MSNP");
         bytes.extend_from_slice(&1u16.to_le_bytes());
         bytes.extend_from_slice(&self.schema_hash().to_le_bytes());
-        bytes.extend_from_slice(&self.change_tick.to_le_bytes());
+        bytes.extend_from_slice(&self.change_tick().to_le_bytes());
         bytes.extend_from_slice(&(self.alive_count() as u32).to_le_bytes());
         let payload = ron.as_bytes();
         bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -1135,10 +1167,12 @@ impl World {
                 row: loc.row,
             });
         }
+        let now = self.stamp_now();
         parts.push(Part {
             ty,
             value: Box::new(value),
-            stamp: self.stamp_now(),
+            stamp: now,
+            added: now,
         });
         let new_id = self.ensure_with::<T>(signature);
         self.note_edge(loc.archetype, new_id as u32);
@@ -1264,6 +1298,41 @@ impl World {
         self.sparse_types.contains(&TypeId::of::<T>())
     }
 
+    pub(crate) fn sparse_type_ids(&self) -> &[TypeId] {
+        &self.sparse_types
+    }
+
+    pub(crate) fn archetype_epoch(&self) -> u64 {
+        self.archetype_epoch
+    }
+
+    pub(crate) fn archetype_tables(&self) -> &[Archetype] {
+        &self.archetypes
+    }
+
+    pub(crate) fn query_parts(&self) -> (&[Archetype], &BTreeMap<TypeId, SparseSet>, &[TypeId]) {
+        (&self.archetypes, &self.sparse, &self.sparse_types)
+    }
+
+    pub(crate) fn query_parts_mut(
+        &mut self,
+    ) -> (
+        &mut [Archetype],
+        &mut BTreeMap<TypeId, SparseSet>,
+        &[TypeId],
+    ) {
+        (&mut self.archetypes, &mut self.sparse, &self.sparse_types)
+    }
+
+    /// A live entity's archetype and row.
+    pub(crate) fn locate(&self, entity: Entity) -> Option<(usize, usize)> {
+        if !self.is_alive(entity) {
+            return None;
+        }
+        let loc = self.loc(entity)?;
+        Some((loc.archetype as usize, loc.row as usize))
+    }
+
     fn loc(&self, entity: Entity) -> Option<Location> {
         self.location.get(entity.index as usize).copied().flatten()
     }
@@ -1309,8 +1378,8 @@ impl World {
         self.archetypes[loc.archetype as usize].stamp::<T>(loc.row as usize)
     }
 
-    fn stamp_now(&self) -> u32 {
-        let tick = self.change_tick as u32;
+    pub(crate) fn stamp_now(&self) -> u32 {
+        let tick = self.change_tick() as u32;
         if tick == 0 {
             1
         } else {
@@ -1385,6 +1454,7 @@ impl World {
             .filter_map(|(index, alive)| if *alive { None } else { Some(index as u32) })
             .collect();
         self.archetypes.clear();
+        self.archetype_epoch += 1;
         self.archetypes.push(Archetype::empty());
         self.by_sig.clear();
         self.by_sig.insert(Vec::new(), 0);

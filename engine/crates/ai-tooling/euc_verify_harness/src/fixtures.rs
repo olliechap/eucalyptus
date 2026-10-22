@@ -50,6 +50,8 @@ pub const COMPONENTS: [&str; 3] = ["Position", "Velocity", "Mass"];
 
 /// A headless world with `desc.entities` entities placed and weighted from `seed`, and a
 /// `fixtures.drift` system. The same seed and description give the same world every time.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 pub fn seeded_world(seed: u64, desc: &SyntheticWorldDesc) -> World {
     let mut world = World::new(WorldDesc::default());
     world.register_reflected::<Position>(COMPONENTS[0]);
