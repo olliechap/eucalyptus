@@ -106,7 +106,7 @@ impl JobSystem { pub fn set_profiler(&self, hooks: std::sync::Arc<dyn ProfilerHo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | — | todo |
+| M1 | L | — | review |
 
 **Goal.** Callers can spawn jobs that borrow local data, with every job finished before `scope`
 returns; ECS parallel waves (ECS-04) run on it.

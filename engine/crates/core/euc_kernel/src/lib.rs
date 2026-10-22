@@ -6,9 +6,12 @@
 //! [`pie`] is the game's side of Play in the studio: the `--pie` flags, the control channel
 //! over stdin and stdout, and a gate for pause and step.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod pie;
+mod scope;
+
+pub use scope::Scope;
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -271,6 +274,10 @@ impl JobSystem {
     }
 
     pub fn spawn(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle {
+        self.submit(desc, Box::new(job))
+    }
+
+    fn submit(&self, desc: JobDesc, run: Box<dyn FnOnce() + Send>) -> JobHandle {
         self.shared.submitted.fetch_add(1, Ordering::Relaxed);
         let completion = Arc::new(Completion {
             name: desc.name,
@@ -278,7 +285,7 @@ impl JobSystem {
             cv: Condvar::new(),
         });
         let job = Job {
-            run: Box::new(job),
+            run,
             priority: desc.priority,
             completion: Arc::clone(&completion),
         };

@@ -14,7 +14,9 @@ euc_memory = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: `scope` erases a job's lifetime in one audited block (README §7.3 lists
+# the kernel among the crates that may use `unsafe`).
+unsafe_code = "deny"
 
 [lints.clippy]
 # This crate owns real time (clocks, timers, network and profiling timestamps), so the
