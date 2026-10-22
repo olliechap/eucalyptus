@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 default-run = "pokered"
 
+[package.metadata.euc]
+side = "client"
+ships = true
+
 [dependencies]
 euc_asset_db = { workspace = true }
 euc_asset_pipeline = { workspace = true }

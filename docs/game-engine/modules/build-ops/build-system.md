@@ -24,6 +24,8 @@
 
 **Done.** The Cargo workspace, `xtask check-deps` (layers and peers hard-coded in `xtask`, `[dependencies]` only), `engine/deny.toml`, and `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, `cargo deny` for licences and sources). `euc_build` only names the required checks and policy files.
 
+**Done (crate sides and the server check).** Every workspace crate declares `[package.metadata.euc]` `side` (`shared`, `server`, `client` or `tool`) and `ships`. `check-deps` also fails a crate with no side or a bad value, and a `shared` or `server` crate that depends on a `client` or `tool` crate. `xtask check-server` (also in `xtask ci`) reads `cargo metadata` once, resolves features the way Cargo does (a shared crate as a server links it, a server crate from its defaults; optional, weak and implicit features; dev and build edges skipped; every target) and fails a shared or server crate whose normal closure reaches `winit`, `wgpu`, `cpal`, `gilrs`, `egui` or a client or tool crate, printing the path.
+
 **Still to do.** The RON layer map checked against `cargo metadata`, profiles, `CiPipeline` and `CiReport`, the affected-crate selector, sccache, codegen and hot-build drivers, cook and verify steps, advisories and `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope

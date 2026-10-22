@@ -1,10 +1,13 @@
 mod layers;
 mod plan;
+mod server;
+mod sides;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("check-deps") => check_deps(),
+        Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(),
         Some("check-plan") => check_plan(),
@@ -14,6 +17,7 @@ fn main() {
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
+            eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!("       cargo run -p xtask -- ci");
             eprintln!("       cargo run -p xtask -- check-plan");
@@ -28,10 +32,36 @@ fn main() {
 }
 
 fn check_deps() {
-    match layers::check_layers(&workspace_root()) {
-        Ok(()) => println!("layer check ok"),
+    let root = workspace_root();
+    let checks = [
+        ("layer check", layers::check_layers(&root)),
+        ("side check", sides::check_sides(&root)),
+    ];
+    let mut failed = false;
+    for (name, result) in checks {
+        match result {
+            Ok(()) => println!("{name} ok"),
+            Err(err) => {
+                eprintln!("{err}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+}
+
+/// Fails when a shared or server crate links window, GPU, audio-device or gamepad code, or a
+/// client or tool crate (README §7.1 rule 5).
+fn check_server() {
+    match server::check_server(&workspace_root()) {
+        Ok(checked) => println!(
+            "server check ok: {checked} shared and server crates link no presentation code"
+        ),
         Err(err) => {
             eprintln!("{err}");
+            eprintln!("server check failed: shared and server crates must build without presentation code");
             std::process::exit(1);
         }
     }
@@ -65,6 +95,8 @@ fn ci() {
     }
     println!("== layer check");
     check_deps();
+    println!("== server check");
+    check_server();
     println!("== settings check");
     check_settings(None);
     println!("== build plan check");

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.euc]
+side = "client"
+ships = true
+
 [dependencies]
 euc_reflect = { workspace = true }
 wgpu = { workspace = true }
