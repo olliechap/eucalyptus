@@ -18,6 +18,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_ecs", 0),
     // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
     ("euc_agent_surface", 0),
+    // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
+    ("euc_audio_types", 1),
     ("euc_asset_db", 1),
     ("euc_io", 1),
     ("euc_asset_pipeline", 1),

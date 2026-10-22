@@ -29,7 +29,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | todo |
+| M0 | S | — | review |
 
 **Goal.** `euc_audio_types` holds `SoundEventId`, `ParamId`, `SwitchId` and `GameplayLoudness`, with
 no mixer or device code, so gameplay and servers name sounds without linking the mixer.

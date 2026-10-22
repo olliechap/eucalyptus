@@ -46,6 +46,7 @@ pub use engine::{
     AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo,
     STANDARD_BUSES, STEAL_FADE_MS,
 };
+pub use euc_audio_types::{GameplayLoudness, LoudnessKind};
 pub use event::{
     AttenuationCurve, AttenuationShape, ContainerNode, InstanceLimits, ParamBinding, ParamDesc,
     ParamId, ParamTarget, SoundBank, SoundCone, SoundEvent, SoundEventId, SpatialMode, StealPolicy,
