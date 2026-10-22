@@ -52,16 +52,6 @@ pub fn column_chunk_capacity<T>() -> usize {
     storage::chunk_capacity::<T>()
 }
 
-/// Hard limits from the ECS spec, in nanoseconds, for the console-baseline machine.
-/// Debug `cargo test` does not assert these. The ignored `perf_hard_limits` test does, in release.
-pub mod perf_budget {
-    pub const LINEAR_1M_NS: u128 = 600_000;
-    pub const PARALLEL_1M_NS: u128 = 120_000;
-    pub const SPAWN_100K_NS: u128 = 6_000_000;
-    pub const DESPAWN_100K_NS: u128 = 4_000_000;
-    pub const SCHEDULE_500_NS: u128 = 1_000_000;
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Entity {
     index: u32,

@@ -1,0 +1,452 @@
+//! The module spec's performance budgets as perf-gate benchmarks (ECS-08).
+//!
+//! Each `bench_*` test is ignored; the perf gate runs them in release with `--ignored bench_`
+//! and judges the samples `euc_verify_harness::bench` logs against `verify/baselines/` and the
+//! spec's hard limits. Nothing here asserts a time (README rule 11). The standard fixtures from
+//! item 19 of the spec (simple entities, characters, high churn) also run in a smoke mode at
+//! 10,000 entities inside `cargo test`, so they keep building and working.
+//!
+//! Not measured yet: `bench_change_ticks` (there is no untracked mutable path to compare with)
+//! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
+
+use euc_ecs::{Commands, Component, Entity, ExecutorMode, QueryState, Res, World, WorldDesc};
+use euc_kernel::{JobSystem, Stopwatch};
+use euc_math::{Rng, StreamId};
+use euc_verify_harness::bench::{measure, record, sample_count};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const SMOKE: usize = 10_000;
+
+// ---------- fixtures ----------
+
+/// 32 bytes, as the iteration budget asks.
+#[derive(Clone, Copy, Default)]
+struct A([u64; 4]);
+impl Component for A {}
+
+#[derive(Clone, Copy, Default)]
+struct B([u64; 4]);
+impl Component for B {}
+
+/// A table component that entities gain and lose.
+#[derive(Clone, Copy)]
+struct Moved(#[allow(dead_code)] u32);
+impl Component for Moved {}
+
+/// A sparse tag.
+#[derive(Clone, Copy)]
+struct Tag;
+impl Component for Tag {}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Pos([f32; 3]);
+impl Component for Pos {}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Vel([f32; 3]);
+impl Component for Vel {}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Health(i32, i32);
+impl Component for Health {}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Facing(f32);
+impl Component for Facing {}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Team(u8);
+impl Component for Team {}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Anim(u16, f32);
+impl Component for Anim {}
+
+/// `count` simple entities with `A` and `B`.
+fn simple(count: usize) -> World {
+    let mut world = World::new(WorldDesc::default());
+    for index in 0..count {
+        let entity = world.spawn();
+        world.insert(entity, A([index as u64; 4])).unwrap();
+        world.insert(entity, B::default()).unwrap();
+    }
+    world
+}
+
+/// A world whose six character components snapshot by name.
+fn character_world() -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflected::<Pos>("Pos");
+    world.register_reflected::<Vel>("Vel");
+    world.register_reflected::<Health>("Health");
+    world.register_reflected::<Facing>("Facing");
+    world.register_reflected::<Team>("Team");
+    world.register_reflected::<Anim>("Anim");
+    world
+}
+
+fn character(world: &mut World, entity: Entity, index: usize) {
+    let f = index as f32;
+    world.insert(entity, Pos([f, 0.0, -f])).unwrap();
+    world.insert(entity, Vel([1.0, 0.0, 0.5])).unwrap();
+    world.insert(entity, Health(100, 100)).unwrap();
+    world.insert(entity, Facing(f * 0.01)).unwrap();
+    world.insert(entity, Team((index % 4) as u8)).unwrap();
+    world
+        .insert(entity, Anim((index % 32) as u16, 0.0))
+        .unwrap();
+}
+
+/// `count` characters with six components each.
+fn characters(count: usize) -> World {
+    let mut world = character_world();
+    for index in 0..count {
+        let entity = world.spawn();
+        character(&mut world, entity, index);
+    }
+    world
+}
+
+/// How many entities `churn` replaces each run.
+struct ChurnRate(usize);
+impl euc_ecs::Resource for ChurnRate {}
+
+/// High churn: each run despawns the oldest `ChurnRate` entities and spawns as many through
+/// commands.
+fn churn(rate: Res<ChurnRate>, live: euc_ecs::Query<Entity>, mut commands: Commands) {
+    for entity in live.iter().take(rate.0) {
+        commands.despawn(entity);
+        let spawned = commands.spawn();
+        commands.insert(spawned, A::default());
+    }
+}
+
+fn churning(count: usize) -> World {
+    let mut world = simple(count);
+    world.insert_resource(ChurnRate(count / 10));
+    world.add_fn_system(churn).unwrap();
+    world
+}
+
+// ---------- measured bodies, sized so the smoke test can run them small ----------
+
+fn iterate(world: &mut World, query: &mut QueryState<(&'static A, &'static mut B)>) -> u64 {
+    let mut sum = 0u64;
+    for (a, b) in query.iter_mut(world) {
+        b.0[0] = a.0[0].wrapping_add(1);
+        sum = sum.wrapping_add(b.0[0]);
+    }
+    sum
+}
+
+/// Spawns `count` entities with five components through one system's commands.
+fn spawn_batch(count: usize) -> World {
+    struct Count(usize);
+    impl euc_ecs::Resource for Count {}
+    fn spawner(count: Res<Count>, mut commands: Commands) {
+        for index in 0..count.0 {
+            commands.spawn_with(move |world, entity| {
+                let f = index as f32;
+                world.insert(entity, Pos([f, 0.0, 0.0])).unwrap();
+                world.insert(entity, Vel::default()).unwrap();
+                world.insert(entity, Health(1, 1)).unwrap();
+                world.insert(entity, Facing(f)).unwrap();
+                world.insert(entity, Team(1)).unwrap();
+            });
+        }
+    }
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(Count(count));
+    world.add_fn_system(spawner).unwrap();
+    world.run_schedule();
+    world
+}
+
+/// Samples of `run` on a fresh `setup()` each, in ms; setup is not timed.
+fn timed<S>(bench: &str, mut setup: impl FnMut() -> S, mut run: impl FnMut(&mut S)) {
+    let mut samples = Vec::new();
+    for warm in std::iter::once(true).chain(std::iter::repeat_n(false, sample_count())) {
+        let mut state = setup();
+        let clock = Stopwatch::start();
+        run(&mut state);
+        let ms = clock.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(&mut state);
+        if !warm {
+            samples.push(ms);
+        }
+    }
+    record(bench, "ms", &samples);
+}
+
+/// Samples of one op, in ns: `ops` operations per timed run of `run`.
+fn per_op(bench: &str, ops: usize, mut run: impl FnMut()) {
+    run();
+    let samples: Vec<f64> = (0..sample_count())
+        .map(|_| {
+            let clock = Stopwatch::start();
+            run();
+            clock.elapsed().as_secs_f64() * 1e9 / ops as f64
+        })
+        .collect();
+    record(bench, "ns", &samples);
+}
+
+fn toggle_moved(world: &mut World, entities: &[Entity]) {
+    for (index, entity) in entities.iter().enumerate() {
+        world.insert(*entity, Moved(index as u32)).unwrap();
+    }
+    for entity in entities {
+        world.remove::<Moved>(*entity).unwrap();
+    }
+}
+
+fn toggle_tag(world: &mut World, entities: &[Entity]) {
+    for entity in entities {
+        world.insert(*entity, Tag).unwrap();
+    }
+    for entity in entities {
+        world.remove::<Tag>(*entity).unwrap();
+    }
+}
+
+fn sparse_world(count: usize) -> (World, Vec<Entity>) {
+    let mut world = simple(count);
+    world.register_component::<Tag>("Tag", true);
+    let entities = world.entities().collect();
+    (world, entities)
+}
+
+/// Entities of `world` in a seeded random order, for cache-cold gets.
+fn shuffled(world: &World, take: usize) -> Vec<Entity> {
+    let mut entities: Vec<Entity> = world.entities().collect();
+    let mut rng = Rng::stream(19, StreamId(3));
+    for i in (1..entities.len()).rev() {
+        let j = (rng.f32() * (i + 1) as f32) as usize % (i + 1);
+        entities.swap(i, j);
+    }
+    entities.truncate(take);
+    entities
+}
+
+fn random_gets(world: &World, order: &[Entity]) -> u64 {
+    order
+        .iter()
+        .filter_map(|entity| world.get::<A>(*entity))
+        .fold(0u64, |sum, a| sum.wrapping_add(a.0[0]))
+}
+
+fn schedule_world(systems: usize) -> World {
+    let mut world = World::new(WorldDesc::default());
+    for index in 0..systems {
+        let name: &'static str = Box::leak(format!("bench.empty{index}").into_boxed_str());
+        world.add_system(name, |_| {});
+    }
+    world.set_executor(ExecutorMode::Parallel);
+    world
+}
+
+/// The rows a rollback restores: the predicted columns of 2,000 characters, as RON.
+fn predicted_columns(count: usize) -> (World, Vec<String>) {
+    let world = characters(count);
+    let columns = vec![
+        world.snapshot_column::<Pos>("Pos").unwrap(),
+        world.snapshot_column::<Vel>("Vel").unwrap(),
+        world.snapshot_column::<Facing>("Facing").unwrap(),
+        world.snapshot_column::<Anim>("Anim").unwrap(),
+    ];
+    (world, columns)
+}
+
+fn restore_predicted(world: &mut World, columns: &[String]) {
+    world.restore_column::<Pos>(&columns[0]).unwrap();
+    world.restore_column::<Vel>(&columns[1]).unwrap();
+    world.restore_column::<Facing>(&columns[2]).unwrap();
+    world.restore_column::<Anim>(&columns[3]).unwrap();
+}
+
+// ---------- the parallel iteration fixture ----------
+
+macro_rules! shards {
+    ($($a:ident $b:ident $system:ident),*) => {
+        $(
+            #[derive(Clone, Copy, Default)]
+            struct $a([u64; 4]);
+            impl Component for $a {}
+            #[derive(Clone, Copy, Default)]
+            struct $b([u64; 4]);
+            impl Component for $b {}
+            fn $system(mut q: euc_ecs::Query<(&$a, &mut $b)>) {
+                for (a, b) in q.iter_mut() {
+                    b.0[0] = a.0[0].wrapping_add(1);
+                }
+            }
+        )*
+
+        /// `count` entities in 14 shards, each with its own component pair and system, so one
+        /// parallel wave iterates them on 14 workers at once.
+        fn sharded(count: usize, jobs: Arc<JobSystem>) -> World {
+            let mut world = World::new(WorldDesc::default());
+            let mut shard = 0usize;
+            let per = count.div_ceil(14);
+            $(
+                for index in 0..per.min(count.saturating_sub(shard * per)) {
+                    let entity = world.spawn();
+                    world.insert(entity, $a([index as u64; 4])).unwrap();
+                    world.insert(entity, $b::default()).unwrap();
+                }
+                world.add_fn_system($system).unwrap();
+                shard += 1;
+            )*
+            let _ = shard;
+            world.set_executor(ExecutorMode::Parallel);
+            world.set_job_system(jobs);
+            world
+        }
+    };
+}
+
+shards!(
+    A0 B0 s0, A1 B1 s1, A2 B2 s2, A3 B3 s3, A4 B4 s4, A5 B5 s5, A6 B6 s6,
+    A7 B7 s7, A8 B8 s8, A9 B9 s9, A10 B10 s10, A11 B11 s11, A12 B12 s12, A13 B13 s13
+);
+
+// ---------- smoke ----------
+
+#[test]
+fn fixtures_run_in_smoke_mode() {
+    let mut world = simple(SMOKE);
+    let mut query = world.query::<(&A, &mut B)>();
+    assert_ne!(iterate(&mut world, &mut query), 0);
+
+    let mut world = sharded(SMOKE, Arc::new(JobSystem::new(2)));
+    world.run_schedule();
+    assert_eq!(world.last_plan().len(), 1, "every shard in one wave");
+    assert_eq!(world.alive_count(), SMOKE);
+
+    let mut world = spawn_batch(SMOKE);
+    assert_eq!(world.alive_count(), SMOKE);
+    let entities: Vec<Entity> = world.entities().collect();
+    for entity in entities {
+        world.despawn(entity).unwrap();
+    }
+    assert_eq!(world.alive_count(), 0);
+
+    let mut world = simple(SMOKE);
+    let entities: Vec<Entity> = world.entities().collect();
+    toggle_moved(&mut world, &entities);
+    let (mut world, entities) = sparse_world(SMOKE);
+    toggle_tag(&mut world, &entities);
+
+    let world = simple(SMOKE);
+    let order = shuffled(&world, SMOKE);
+    assert_eq!(order.len(), SMOKE);
+    assert_ne!(random_gets(&world, &order), 0);
+
+    let mut world = schedule_world(500);
+    world.run_schedule();
+
+    let world = characters(SMOKE);
+    assert!(!world.snapshot_binary().unwrap().is_empty());
+    let (mut world, columns) = predicted_columns(2_000);
+    restore_predicted(&mut world, &columns);
+
+    let mut world = churning(SMOKE);
+    world.run_fixed_ticks(3);
+    assert_eq!(world.alive_count(), SMOKE, "churn replaces what it removes");
+}
+
+// ---------- benchmarks ----------
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_iter_simple() {
+    let mut world = simple(1_000_000);
+    let mut query = world.query::<(&A, &mut B)>();
+    measure("euc_ecs::bench_iter_simple", || {
+        iterate(&mut world, &mut query)
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_par_iter_simple() {
+    let mut world = sharded(1_000_000, Arc::new(JobSystem::new(14)));
+    measure("euc_ecs::bench_par_iter_simple", || world.run_schedule());
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_spawn_batch() {
+    measure("euc_ecs::bench_spawn_batch", || spawn_batch(100_000));
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_despawn_batch() {
+    timed(
+        "euc_ecs::bench_despawn_batch",
+        || {
+            let world = spawn_batch(100_000);
+            let entities: Vec<Entity> = world.entities().collect();
+            (world, entities)
+        },
+        |(world, entities)| {
+            for entity in entities.iter() {
+                world.despawn(*entity).unwrap();
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_archetype_move() {
+    let mut world = simple(100_000);
+    let entities: Vec<Entity> = world.entities().collect();
+    per_op("euc_ecs::bench_archetype_move", entities.len() * 2, || {
+        toggle_moved(&mut world, &entities)
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_sparse_toggle() {
+    let (mut world, entities) = sparse_world(100_000);
+    per_op("euc_ecs::bench_sparse_toggle", entities.len() * 2, || {
+        toggle_tag(&mut world, &entities)
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_random_get() {
+    let world = simple(1_000_000);
+    let order = shuffled(&world, 100_000);
+    per_op("euc_ecs::bench_random_get", order.len(), || {
+        std::hint::black_box(random_gets(&world, &order));
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_schedule_500_systems() {
+    let mut world = schedule_world(500);
+    // The spec's row is per system per run.
+    per_op("euc_ecs::bench_schedule_500_systems", 500, || {
+        world.run_schedule()
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_snapshot() {
+    let world = characters(100_000);
+    measure("euc_ecs::bench_snapshot", || {
+        world.snapshot_binary().unwrap()
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_restore() {
+    let (mut world, columns) = predicted_columns(2_000);
+    measure("euc_ecs::bench_rollback_restore", || {
+        restore_predicted(&mut world, &columns)
+    });
+}

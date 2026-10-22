@@ -310,7 +310,7 @@ impl World {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | todo |
+| M1 | M | ECS-04 | review |
 
 **Goal.** The module spec's hard-limit budgets are measured by `euc_verify` perf gates, replacing the
 ignored timing tests.
