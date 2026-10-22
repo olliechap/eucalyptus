@@ -7,12 +7,65 @@
 
 #![forbid(unsafe_code)]
 
+// The derive names this crate as `::euc_reflect`, which must resolve inside it too.
+extern crate self as euc_reflect;
+
 mod loc;
 pub mod patch;
+mod registry;
 pub mod settings;
 
+/// `#[derive(Reflect)]`: see `euc_reflect_macros` for the attributes.
+///
+/// ```
+/// use euc_reflect::Reflect;
+///
+/// #[derive(Reflect)]
+/// struct Volume {
+///     #[reflect(attr(unit = "dB"))]
+///     gain: f32,
+/// }
+/// assert_eq!(Volume::type_info().fields[0].attr("unit"), Some(Some("dB")));
+/// ```
+///
+/// An unknown attribute is an error that names it and the field:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Volume {
+///     #[reflect(clamp)]
+///     gain: f32,
+/// }
+/// ```
+///
+/// So is a range whose minimum is above its maximum:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Volume {
+///     #[reflect(hint(range(min = 10, max = 0)))]
+///     gain: f32,
+/// }
+/// ```
+///
+/// A skipped field is rebuilt with `Default`, so its type must have one:
+///
+/// ```compile_fail
+/// struct Handle(u32);
+///
+/// #[derive(euc_reflect::Reflect)]
+/// struct Sound {
+///     gain: f32,
+///     #[reflect(skip)]
+///     handle: Handle,
+/// }
+/// ```
+pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
+pub use registry::{
+    Attr, EditorHint, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO,
+};
 
 use std::collections::BTreeMap;
 
@@ -143,14 +196,7 @@ pub fn json_schema(type_name: &str, fields: &[FieldSchema]) -> serde_json::Value
     let properties: serde_json::Map<String, serde_json::Value> = fields
         .iter()
         .map(|field| {
-            let json_ty = match field.ty {
-                "f32" | "f64" => "number",
-                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
-                    "integer"
-                }
-                "bool" => "boolean",
-                _ => "string",
-            };
+            let json_ty = registry::json_type(field.ty);
             (
                 field.name.to_string(),
                 serde_json::json!({ "type": json_ty }),
@@ -229,12 +275,29 @@ pub trait Reflect: Sized {
     fn type_name(&self) -> &'static str;
     fn to_value(&self) -> Value;
     fn from_value(value: &Value) -> Result<Self, ReflectError>;
+
+    /// What the type is made of. A hand-written impl that does not override it is
+    /// [`TypeKind::Opaque`].
+    fn type_info() -> &'static TypeInfo {
+        &OPAQUE_INFO
+    }
+}
+
+/// The `type_info` of a primitive.
+macro_rules! primitive_info {
+    ($name:expr) => {
+        fn type_info() -> &'static TypeInfo {
+            static INFO: TypeInfo = TypeInfo::leaf($name, TypeKind::Primitive);
+            &INFO
+        }
+    };
 }
 
 impl Reflect for bool {
     fn type_name(&self) -> &'static str {
         "bool"
     }
+    primitive_info!("bool");
     fn to_value(&self) -> Value {
         Value::Bool(*self)
     }
@@ -250,6 +313,7 @@ impl Reflect for i32 {
     fn type_name(&self) -> &'static str {
         "i32"
     }
+    primitive_info!("i32");
     fn to_value(&self) -> Value {
         Value::I32(*self)
     }
@@ -265,6 +329,7 @@ impl Reflect for f32 {
     fn type_name(&self) -> &'static str {
         "f32"
     }
+    primitive_info!("f32");
     fn to_value(&self) -> Value {
         Value::F32(*self)
     }
@@ -280,6 +345,7 @@ impl Reflect for i64 {
     fn type_name(&self) -> &'static str {
         "i64"
     }
+    primitive_info!("i64");
     fn to_value(&self) -> Value {
         Value::I64(*self)
     }
@@ -296,6 +362,7 @@ impl Reflect for f64 {
     fn type_name(&self) -> &'static str {
         "f64"
     }
+    primitive_info!("f64");
     fn to_value(&self) -> Value {
         Value::F64(*self)
     }
@@ -312,6 +379,7 @@ impl Reflect for String {
     fn type_name(&self) -> &'static str {
         "String"
     }
+    primitive_info!("String");
     fn to_value(&self) -> Value {
         Value::Str(self.clone())
     }
@@ -323,7 +391,135 @@ impl Reflect for String {
     }
 }
 
+/// Unsigned integers are stored as `Value::I64`, which holds every value they can take.
+macro_rules! reflect_unsigned {
+    ($($ty:ident),+) => {
+        $(
+            impl Reflect for $ty {
+                fn type_name(&self) -> &'static str {
+                    stringify!($ty)
+                }
+                primitive_info!(stringify!($ty));
+                fn to_value(&self) -> Value {
+                    Value::I64(i64::from(*self))
+                }
+                fn from_value(value: &Value) -> Result<Self, ReflectError> {
+                    let wide = match value {
+                        Value::I64(v) => *v,
+                        Value::I32(v) => i64::from(*v),
+                        _ => return Err(ReflectError::Binary(concat!("expected ", stringify!($ty)).into())),
+                    };
+                    $ty::try_from(wide).map_err(|_| {
+                        ReflectError::Binary(format!(concat!("{} is out of range for ", stringify!($ty)), wide))
+                    })
+                }
+            }
+        )+
+    };
+}
+
+reflect_unsigned!(u8, u16, u32);
+
+impl<T: Reflect> Reflect for Vec<T> {
+    fn type_name(&self) -> &'static str {
+        "Vec"
+    }
+    fn type_info() -> &'static TypeInfo {
+        static INFO: TypeInfo = TypeInfo::leaf("Vec", TypeKind::List);
+        &INFO
+    }
+    fn to_value(&self) -> Value {
+        Value::List(self.iter().map(Reflect::to_value).collect())
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::List(items) => items.iter().map(T::from_value).collect(),
+            _ => Err(ReflectError::Binary("expected list".into())),
+        }
+    }
+}
+
+/// `Some(x)` is `Value::Enum { variant: "Some", payload: x }` and `None` has a `Unit` payload.
+impl<T: Reflect> Reflect for Option<T> {
+    fn type_name(&self) -> &'static str {
+        "Option"
+    }
+    fn type_info() -> &'static TypeInfo {
+        static INFO: TypeInfo = TypeInfo::leaf("Option", TypeKind::Option);
+        &INFO
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Some(value) => Value::Enum {
+                variant: "Some".into(),
+                payload: Box::new(value.to_value()),
+            },
+            None => Value::Enum {
+                variant: "None".into(),
+                payload: Box::new(Value::Unit),
+            },
+        }
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::Enum { variant, payload } if variant == "Some" => {
+                T::from_value(payload).map(Some)
+            }
+            Value::Enum { variant, .. } if variant == "None" => Ok(None),
+            _ => Err(ReflectError::Binary("expected Some or None".into())),
+        }
+    }
+}
+
+/// What `#[derive(Reflect)]` expands to calls. Not for other code.
+#[doc(hidden)]
+pub mod __derive {
+    use crate::{ReflectError, Value};
+
+    pub fn struct_fields<'a>(
+        value: &'a Value,
+        type_name: &str,
+    ) -> Result<&'a [(String, Value)], ReflectError> {
+        match value {
+            Value::Struct { fields, .. } => Ok(fields),
+            other => Err(ReflectError::Binary(format!(
+                "{type_name} is a struct, not {}",
+                other.kind_name()
+            ))),
+        }
+    }
+
+    pub fn enum_parts<'a>(
+        value: &'a Value,
+        type_name: &str,
+    ) -> Result<(&'a str, &'a Value), ReflectError> {
+        match value {
+            Value::Enum { variant, payload } => Ok((variant, payload)),
+            other => Err(ReflectError::Binary(format!(
+                "{type_name} is an enum, not {}",
+                other.kind_name()
+            ))),
+        }
+    }
+
+    pub fn field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value)
+    }
+
+    pub fn missing(name: &str) -> ReflectError {
+        ReflectError::Missing { name: name.into() }
+    }
+
+    pub fn unknown_variant(type_name: &str, variant: &str) -> ReflectError {
+        ReflectError::Binary(format!("{type_name} has no variant {variant}"))
+    }
+}
+
 /// Implements [`Reflect`] for a struct whose fields already implement it.
+#[deprecated(note = "use #[derive(Reflect)]")]
 #[macro_export]
 macro_rules! derive_reflect {
     ($ty:ident { $($field:ident),+ $(,)? }) => {
@@ -611,11 +807,42 @@ mod tests {
         );
     }
 
+    #[derive(Reflect)]
     struct Gain {
         value: f32,
         muted: bool,
     }
-    crate::derive_reflect!(Gain { value, muted });
+
+    struct OldGain {
+        value: f32,
+        muted: bool,
+    }
+    #[allow(deprecated)]
+    mod old_gain {
+        crate::derive_reflect!(OldGain { value, muted });
+        use super::OldGain;
+    }
+
+    #[test]
+    fn derive_and_old_macro_write_the_same_bytes() {
+        let new = Gain {
+            value: 0.25,
+            muted: true,
+        };
+        let old = OldGain {
+            value: 0.25,
+            muted: true,
+        };
+        // The same layout apart from the type's name.
+        let Value::Struct { fields, .. } = old.to_value() else {
+            panic!("a struct");
+        };
+        let old = Value::Struct {
+            name: "Gain".into(),
+            fields,
+        };
+        assert_eq!(to_binary(&new.to_value()), to_binary(&old));
+    }
 
     #[test]
     fn reflect_and_binary_round_trip() {

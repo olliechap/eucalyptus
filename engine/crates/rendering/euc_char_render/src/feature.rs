@@ -35,9 +35,10 @@ use euc_renderer::mesh::RangeAllocator;
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
-    Mat4, MaterialId, MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph,
-    ResourceUse, UseKind, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO,
-    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
+    Mat4, Mat4Ext, MaterialId, MeshData, PassKind, PrepareContext, RenderError, RenderFeature,
+    RenderGraph, ResourceUse, UseKind, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
+    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
+    SHADOW_DEPTH,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -702,13 +703,13 @@ fn sphere_in_frustum(planes: &[[f32; 4]; 6], (center, radius): (Vec3, f32)) -> b
 }
 
 fn mat4_from_rows(rows: &[f32; 12]) -> Mat4 {
-    let mut m = Mat4::IDENTITY;
+    let mut cols = Mat4::IDENTITY.to_cols_array();
     for r in 0..3 {
-        for c in 0..4 {
-            m.cols[c][r] = rows[r * 4 + c];
+        for (c, col) in cols.iter_mut().enumerate() {
+            col[r] = rows[r * 4 + c];
         }
     }
-    m
+    Mat4::from_cols_array(cols)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1059,10 +1060,7 @@ impl RenderFeature for CharacterFeature {
             return;
         }
         // Cull to the view's frustum, with the jitter its uniforms carry.
-        let planes = view
-            .jitter_matrix()
-            .mul(&view.view_proj(ctx.scene.origin()))
-            .frustum_planes();
+        let planes = (view.jitter_matrix() * view.view_proj(ctx.scene.origin())).frustum_planes();
         let draws: Vec<(u32, Draw)> = self
             .draws
             .iter()
@@ -1213,7 +1211,7 @@ mod tests {
         ];
         let matrices: Vec<Mat4> = pose
             .iter()
-            .map(|t| Mat4::from_transform(t, Vec3::ZERO))
+            .map(|t| euc_renderer::math::instance_matrix(t, Vec3::ZERO))
             .collect();
         let weights = [
             [1.0, 0.0, 0.0, 0.0],

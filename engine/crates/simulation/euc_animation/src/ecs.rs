@@ -136,6 +136,8 @@ pub fn placement_of(world: &World, entity: Entity) -> Placement {
         })
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn evaluate_system(world: &mut World) {
     let config = world.resource::<AnimConfig>().copied().unwrap_or_default();
     let dt = world
@@ -274,6 +276,8 @@ fn evaluate_system(world: &mut World) {
     world.insert_resource(stats);
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn palette_system(world: &mut World) {
     let camera = world
         .resource::<PaletteCamera>()

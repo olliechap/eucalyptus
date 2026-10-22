@@ -369,6 +369,7 @@ pub fn pick_shadowed<T>(
 mod tests {
     use super::*;
     use euc_math::DVec3;
+    use euc_renderer::Mat4Ext;
 
     fn at(x: f64, y: f64, z: f64) -> WorldPos {
         WorldPos(DVec3::new(x, y, z))
@@ -417,7 +418,7 @@ mod tests {
             for d in [near, splits[i]] {
                 for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                     let p = eye + fwd * d + right * (sx * tx * d) + up * (sy * ty * d);
-                    let c = cascade.view_proj.project_point(p);
+                    let c = cascade.view_proj.clip_point(p);
                     assert!(c[0].abs() <= 1.0 && c[1].abs() <= 1.0, "cascade {i} {c:?}");
                     assert!(c[2] > 0.0 && c[2] < 1.0, "cascade {i} depth {c:?}");
                 }
@@ -443,7 +444,7 @@ mod tests {
         for (i, axis) in CUBE_AXES.iter().enumerate() {
             let p = Vec3::new(0.0, 3.0, 0.0) + *axis * 5.0 + Vec3::new(0.1, 0.05, -0.07);
             assert_eq!(cube_face(p - Vec3::new(0.0, 3.0, 0.0)), i);
-            let c = faces[i].view_proj.project_point(p);
+            let c = faces[i].view_proj.clip_point(p);
             assert!(
                 (c[0] / c[3]).abs() < 0.1 && (c[1] / c[3]).abs() < 0.1,
                 "face {i}"
@@ -458,11 +459,11 @@ mod tests {
             10.0,
             512,
         );
-        let below = spot.view_proj.project_point(Vec3::new(0.0, 0.0, 0.0));
+        let below = spot.view_proj.clip_point(Vec3::new(0.0, 0.0, 0.0));
         assert!((below[0] / below[3]).abs() < 1e-4);
         let edge = spot
             .view_proj
-            .project_point(Vec3::new(5.0 * 0.5f32.tan() * 0.99, 0.0, 0.0));
+            .clip_point(Vec3::new(5.0 * 0.5f32.tan() * 0.99, 0.0, 0.0));
         assert!((edge[0] / edge[3]).abs() < 1.0);
     }
 

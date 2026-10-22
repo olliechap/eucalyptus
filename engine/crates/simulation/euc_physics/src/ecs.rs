@@ -270,6 +270,8 @@ struct BodyInput {
     transform: WorldTransform,
 }
 
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn sync_in(world: &mut World) {
     let mut ids: Vec<Entity> = world.entities_with::<Collider>();
     ids.extend(world.entities_with::<RigidBody>());

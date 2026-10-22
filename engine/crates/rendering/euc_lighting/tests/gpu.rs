@@ -10,8 +10,8 @@ use euc_lighting::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
-    FrameInput, GeometryId, InstanceDesc, MaterialParams, MeshData, Renderer, RendererDesc, View,
-    ViewId,
+    FrameInput, GeometryId, InstanceDesc, Mat4Ext, MaterialParams, MeshData, Renderer,
+    RendererDesc, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -135,7 +135,7 @@ fn world_at(view: &View, x: u32, y: u32, d: f32) -> Vec3 {
 
 /// The pixel a world point lands on.
 fn pixel_of(view: &View, p: Vec3) -> (u32, u32) {
-    let clip = view.view_proj(WorldPos::ORIGIN).project_point(p);
+    let clip = view.view_proj(WorldPos::ORIGIN).clip_point(p);
     let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
     let px = ((x * 0.5 + 0.5) * view.width as f32) as u32;
     let py = ((0.5 - y * 0.5) * view.height as f32) as u32;

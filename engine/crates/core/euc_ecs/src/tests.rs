@@ -1,5 +1,7 @@
 // The perf-budget tests below time real work with the wall clock; nothing here runs on a tick.
 #![allow(clippy::disallowed_methods)]
+// The older entity lists stay covered until they are removed (ECS-02 deprecates them).
+#![allow(deprecated)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -705,4 +707,62 @@ fn measure_schedule(systems: usize) -> u128 {
 fn leak_name(index: usize) -> &'static str {
     let label = format!("sys{index}");
     Box::leak(label.into_boxed_str())
+}
+
+#[test]
+fn query_changed_across_tick_wraparound() {
+    let mut world = World::new(WorldDesc::default());
+    // Run up to the edge of the u32 tick, where stamps wrap past zero.
+    world
+        .change_tick
+        .store(u64::from(u32::MAX) - 1, Ordering::Relaxed);
+    let entity = world.spawn();
+    world.insert(entity, Hit(1)).unwrap();
+    let mut changed = world.query_filtered::<Entity, query::Changed<Hit>>();
+    changed.set_last_run(u32::MAX - 3);
+    assert_eq!(changed.iter(&world).collect::<Vec<_>>(), vec![entity]);
+    assert_eq!(changed.iter(&world).count(), 0, "nothing written since");
+    world.run_schedule();
+    world.run_schedule();
+    world.get_mut::<Hit>(entity).unwrap().0 = 2;
+    let stamp = world.component_stamp::<Hit>(entity).unwrap();
+    assert!(stamp < 4, "the stamp wrapped: {stamp}");
+    assert_eq!(changed.iter(&world).collect::<Vec<_>>(), vec![entity]);
+    assert_eq!(changed.iter(&world).count(), 0);
+}
+
+#[test]
+fn chunk_columns_are_64_byte_aligned() {
+    #[derive(Clone, Copy)]
+    struct Small(u8);
+    impl Component for Small {}
+    #[derive(Clone, Copy)]
+    struct Wide([u32; 3]);
+    impl Component for Wide {}
+
+    let mut world = World::new(WorldDesc::default());
+    for i in 0..3_000u32 {
+        let entity = world.spawn();
+        world.insert(entity, Small(i as u8)).unwrap();
+        // Three archetypes: {Small}, {Small, Wide}, {Small, Wide, Position}.
+        if i % 3 > 0 {
+            world.insert(entity, Wide([i; 3])).unwrap();
+        }
+        if i % 3 == 2 {
+            world.insert(entity, Position(i as f32)).unwrap();
+        }
+    }
+    let mut checked = 0;
+    for archetype in &world.archetypes[1..] {
+        for addr in archetype.chunk_addrs() {
+            assert_eq!(addr % 64, 0, "chunk at {addr:#x}");
+            checked += 1;
+        }
+    }
+    // 1,000 rows fit one chunk of each column: one, two and three columns.
+    assert_eq!(checked, 6);
+    let mut query = world.query::<(&Small, &Wide)>();
+    assert!(query
+        .iter(&world)
+        .all(|(small, wide)| wide.0[0] as u8 == small.0));
 }

@@ -72,7 +72,7 @@ not direct `spawn` inside iteration.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-01 | todo |
+| M1 | L | ECS-01 | review |
 
 **Goal.** Systems and tests iterate components with compile-time typed queries over archetype chunks
 instead of `entities_with` plus per-entity lookups.
@@ -140,7 +140,7 @@ change only).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-02 | todo |
+| M1 | L | ECS-02 | review |
 
 **Goal.** A system is a plain function whose parameters declare its access, and the planner reads
 access from those parameters instead of hand-written `reads`/`writes` strings.
@@ -232,7 +232,7 @@ the executor, decides what may overlap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | ECS-02, MEM-02 | todo |
+| M1 | S | ECS-02, MEM-02 | review |
 
 **Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
 

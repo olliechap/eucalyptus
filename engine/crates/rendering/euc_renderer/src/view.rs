@@ -8,7 +8,7 @@
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_rhi::Texture;
 
-use crate::math::{look_rotation, Mat4};
+use crate::math::{look_rotation, Mat4, Mat4Ext};
 
 /// Identifies a view across frames; history textures and previous matrices key on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -138,22 +138,22 @@ impl View {
     pub fn projection_matrix(&self) -> Mat4 {
         match self.projection {
             Projection::Perspective { fov_y, near, far } => {
-                Mat4::perspective_reverse_z(fov_y, self.aspect(), near, far)
+                crate::math::perspective_reverse_z(fov_y, self.aspect(), near, far)
             }
             Projection::Orthographic { height, near, far } => {
-                Mat4::orthographic_reverse_z(height, self.aspect(), near, far)
+                crate::math::orthographic_reverse_z(height, self.aspect(), near, far)
             }
         }
     }
 
     /// View from world space, with world positions measured from `origin`.
     pub fn view_matrix(&self, origin: WorldPos) -> Mat4 {
-        Mat4::view(self.position.relative_to(origin), self.rotation)
+        crate::math::view_matrix(self.position.relative_to(origin), self.rotation)
     }
 
     /// Clip from world space (relative to `origin`).
     pub fn view_proj(&self, origin: WorldPos) -> Mat4 {
-        self.projection_matrix().mul(&self.view_matrix(origin))
+        self.projection_matrix() * self.view_matrix(origin)
     }
 
     /// Clip-space shift for [`Self::jitter`]: left-multiplying a clip-from-world matrix by it moves
@@ -161,8 +161,8 @@ impl View {
     pub fn jitter_matrix(&self) -> Mat4 {
         let mut m = Mat4::IDENTITY;
         // clip.x += jx_ndc * clip.w, clip.y += jy_ndc * clip.w (pixel +y is NDC -y).
-        m.cols[3][0] = 2.0 * self.jitter[0] / self.width.max(1) as f32;
-        m.cols[3][1] = -2.0 * self.jitter[1] / self.height.max(1) as f32;
+        m.cols[3].x = 2.0 * self.jitter[0] / self.width.max(1) as f32;
+        m.cols[3].y = -2.0 * self.jitter[1] / self.height.max(1) as f32;
         m
     }
 
@@ -219,9 +219,9 @@ impl ViewUniforms {
     ) -> Self {
         let view_m = view.view_matrix(origin);
         let jitter = view.jitter_matrix();
-        let proj = jitter.mul(&view.projection_matrix());
-        let view_proj = proj.mul(&view_m);
-        let prev_view_proj = prev_view_proj.map(|m| jitter.mul(&m));
+        let proj = jitter * view.projection_matrix();
+        let view_proj = proj * view_m;
+        let prev_view_proj = prev_view_proj.map(|m| jitter * m);
         let (near, far, perspective) = match view.projection {
             Projection::Perspective { near, far, .. } => (near, far.unwrap_or(0.0), 1.0),
             Projection::Orthographic { near, far, .. } => (near, far, 0.0),
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(uniforms.camera_pos[..3], [0.0, 0.0, 0.0]);
         assert_eq!(uniforms.info, [2, 3, 0, 0]);
         // A point 10 m ahead projects to the centre of the screen.
-        let clip = uniforms.view_proj.project_point(Vec3::new(0.0, 0.0, -10.0));
+        let clip = uniforms.view_proj.clip_point(Vec3::new(0.0, 0.0, -10.0));
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         assert_eq!(uniforms.prev_view_proj, uniforms.view_proj);
     }
@@ -323,7 +323,7 @@ mod tests {
             0.0,
             0,
         );
-        let clip = still.view_proj.project_point(Vec3::new(0.0, 0.0, -10.0));
+        let clip = still.view_proj.clip_point(Vec3::new(0.0, 0.0, -10.0));
         // Pixel offset of a point on the axis: +0.25 px right, -0.5 px down (so up).
         let px = clip[0] / clip[3] * 32.0;
         let py = -clip[1] / clip[3] * 16.0;

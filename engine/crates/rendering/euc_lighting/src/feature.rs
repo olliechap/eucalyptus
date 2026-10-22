@@ -31,7 +31,7 @@ use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, GraphTexture, GraphTextureDesc,
-    InsertionPoint, Mat4, PassKind, PrepareContext, Projection, QualityTier, RenderError,
+    InsertionPoint, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier, RenderError,
     RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
     ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION,
     GBUFFER_NORMAL, SCENE_HDR,
@@ -725,7 +725,7 @@ impl Uniform {
     }
 
     fn mat(&mut self, m: &Mat4) {
-        for c in m.cols {
+        for c in m.to_cols_array() {
             self.f(c);
         }
     }
@@ -894,6 +894,8 @@ impl RenderFeature for LightingFeature {
         Ok(())
     }
 
+    // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+    #[allow(deprecated)]
     fn extract(&mut self, world: &World, _scene: &mut GpuScene) {
         let mut ecs = Vec::new();
         for e in world.entities_with::<PointLight>() {

@@ -13,6 +13,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_memory", 0),
     ("euc_platform", 0),
     ("euc_reflect", 0),
+    ("euc_reflect_macros", 0),
     ("euc_kernel", 0),
     ("euc_diagnostics", 0),
     ("euc_ecs", 0),
@@ -85,6 +86,8 @@ const PEERS: &[(&str, &str)] = &[
     // `AppDesc::from_settings` reads the kernel rows from resolved settings (KERN-05).
     ("euc_kernel", "euc_reflect"),
     ("euc_platform", "euc_reflect"),
+    // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
+    ("euc_reflect", "euc_reflect_macros"),
     ("euc_ecs", "euc_kernel"),
     ("euc_ecs", "euc_memory"),
     ("euc_geometry", "euc_renderer"),

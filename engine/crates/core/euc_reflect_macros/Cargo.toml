@@ -1,0 +1,28 @@
+[package]
+name = "euc_reflect_macros"
+description = "#[derive(Reflect)] for euc_reflect."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# The derive runs in the compiler, never on a server's fixed tick, so the determinism lints in
+# clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

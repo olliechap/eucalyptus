@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Every reflected type can describe itself (kind, fields, field types, attributes) without a
 value, so the editor, agents, saves and replication can enumerate fields.
@@ -67,7 +67,7 @@ impl TypeRegistry { pub fn register<T: Reflect>(&mut self); pub fn get(&self, na
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-01 | todo |
+| M1 | L | REFL-01 | review |
 
 **Goal.** `#[derive(Reflect)]` works for structs with named fields, tuple structs, unit structs and
 enums with any variant shape, generates `TypeInfo`, and carries field attributes through.
@@ -113,7 +113,7 @@ skip on a non-Default field).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | REFL-02 | todo |
+| M1 | S | REFL-02 | review |
 
 **Goal.** Fields carry typed editor hints (range, step, unit, tooltip, hidden, read-only) that the
 studio's inspector and the JSON schema use. This is the P2 debt.

@@ -112,9 +112,9 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, scoped jobs and deterministic and shuffle modes, fixed tick clock, latency markers, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
 | 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator, aligned blocks | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
 | 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
-| 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
+| 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, typed queries, function systems, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
-| 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
+| 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `#[derive(Reflect)]` (`euc_reflect_macros`) with `TypeInfo` and a `TypeRegistry`, `EditorHint` field hints, RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1:** the studio's inspector reads `EditorHint` (SHELL-03). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
@@ -276,7 +276,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 
 **Done**
 - 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 `Rng` streams.
-- `Vec4`, `Vec3A`, `Mat3` and `Mat4` with reverse-Z projections, `look_to_rh` and inverse; they match the renderer's numbers (REND-01 moves it over).
+- `Vec4`, `Vec3A`, `Mat3` and `Mat4` with reverse-Z projections, `look_to_rh` and inverse; the renderer uses them (REND-01).
 - `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 
 **To do**
@@ -291,13 +291,15 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
-- Archetype tables (16 KB chunks), sparse sets, generational entities, resources, change ticks, deferred commands, double-buffered events, seven schedules, `ChildOf` cascade.
+- Archetype tables (16 KB chunks, 64-byte aligned on memory's `AlignedBlock`, ECS-05), sparse sets, generational entities, resources, change ticks, deferred commands, double-buffered events, seven schedules, `ChildOf` cascade.
 - RON snapshots and an uncompressed `MSNP` binary snapshot; system graph on the agent surface.
 - Systems declare reads and writes; `add_system_before`/`after`; the parallel mode plans conflict-free waves; `map_parallel` on kernel jobs.
+- Typed queries (ECS-02): `QueryState<D, F>` over `Entity`, `&T`, `&mut T`, `Option` and tuples, with `With`, `Without`, `Added` and `Changed`, cached archetype matches, sparse components, `get` and `for_each_chunk`, all without `unsafe`. Columns keep added and changed ticks; `entities_with` is deprecated.
+- Function systems (ECS-03): `add_fn_system` takes functions whose `Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter` and `Local` parameters declare their access; the planner reads it, conflicting parameters are refused, and commands apply in system order at the sync point.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 
 **To do**
-- **P1 debt:** running waves in parallel (systems take `&mut World`, so each wave runs one system at a time until typed queries exist); 64-byte chunk alignment (ECS-05, on memory's `AlignedBlock`); hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
+- **P1 debt:** running waves in parallel (ECS-04); hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
 - **P3:** rollback-grade snapshots, with compression once the zstd licence is chosen; lock-free id reservation; per-job command buffers; `EntityGuid` and its index.
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.
@@ -325,12 +327,14 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
-- `derive_reflect!` (a declarative macro), RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
+- `#[derive(Reflect)]` in `euc_reflect_macros` for structs, tuple and unit structs and enums, with `skip`, `default`, `rename`, opaque `attr(...)` and `hint(...)` attributes (REFL-02, REFL-03). `derive_reflect!` stays as a deprecated alias.
+- `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` describe a type without a value; `TypeRegistry` lists types in name order (REFL-01). `u8`, `u16`, `u32`, `Vec<T>` and `Option<T>` implement `Reflect`.
+- `EditorHint` (range, step, unit, tooltip, hidden, read-only) on fields, and `TypeInfo::json_schema` with `minimum`, `maximum`, `description` and `readOnly` (REFL-03).
+- RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
 - `Value` with `I64`, `F64`, `Enum`; the `patch` module (diff, apply, invert, to and from JSON), used for editor undo.
 
 **To do**
-- **P1 debt:** a proc-macro `#[derive(Reflect)]` (the only proc-macro crate in the tree is the verify harness's).
-- **P2 debt:** `EditorHint` on field attributes (no `EditorHint` in the code; the studio's inspector reads settings schemas instead).
+- **P1:** the studio's inspector reads `EditorHint` (SHELL-03; it reads settings schemas today).
 - **P3:** replication attributes (`#[replicated]`/`#[net]` as opaque `Attr`s), `#[script_api]` and function reflection.
 - **P4 (v2):** migrations, `LocKey`, in-house text codecs, registry re-seal on hot reload.
 - **P5–P7 (v3):** schema packages for WASM mods, compile-fail tests for field-id reuse.
@@ -485,6 +489,7 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - Main, shadow, capture and editor views with reverse-Z; camera-relative origin.
 - `GpuScene` with change-only uploads; `MeshPool` with LODs and tangents.
 - `RenderFeature` with declared resource uses and automatic ordering; deferred 3D path with a thin G-buffer; debug views; 2D camera and sprite batch.
+- Matrices are `euc_math::Mat4` (REND-01); `euc_renderer::math` keeps the reverse-Z projections, the view and instance matrices, `look_rotation` and the `Mat4Ext` GPU helpers.
 
 **To do**
 - **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.

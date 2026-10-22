@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `derive_reflect!`, RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches.
+**Done.** `#[derive(Reflect)]` in `euc_reflect_macros` (named, tuple and unit structs and enums; `skip`, `default`, `rename`, opaque `attr(...)` and typed `hint(...)` field attributes; `Reflect` bounds on type parameters), with `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` from REFL-01 and a `TypeRegistry` in name order. `EditorHint` covers range, step, unit, tooltip, hidden and read-only, and `TypeInfo::json_schema` writes the range as `minimum` and `maximum`. `u8`, `u16` and `u32` are stored as `I64`; `Vec<T>` is a list and `Option<T>` an enum of `Some` and `None`. The older `derive_reflect!` is a deprecated alias. RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches.
 
-**Still to do.** A proc-macro derive, migrations, `LocKey`, `#[script_api]` and function reflection, and the rest of this spec.
+**Still to do.** The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
 
 
 ## Purpose and scope

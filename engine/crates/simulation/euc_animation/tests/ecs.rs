@@ -255,6 +255,8 @@ struct SeenAfter(u64);
 impl euc_ecs::Resource for SeenAfter {}
 
 #[test]
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn feet_stay_on_a_narrow_beam_through_physics() {
     let mut world = World::new(WorldDesc::default());
     world.set_executor(ExecutorMode::Deterministic);

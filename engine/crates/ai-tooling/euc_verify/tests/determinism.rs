@@ -16,6 +16,8 @@ impl Component for Heat {}
 
 /// Ten entities cooling toward 1.0. With more than one worker, entity 3 picks up a rounding
 /// difference at tick 37, as a reduction summed in thread order would.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
 fn heat_world(workers: usize) -> World {
     let mut world = World::new(WorldDesc::default());
     world.register_reflected::<Heat>("Heat");

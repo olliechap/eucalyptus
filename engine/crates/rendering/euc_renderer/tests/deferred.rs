@@ -240,7 +240,7 @@ fn skinned_meshes_follow_their_joint_palette() {
     assert_eq!(pixel(&image, SIZE - 4, SIZE / 2)[..3], [0, 0, 0]);
     // Moving the joint 1.2 m right moves the drawn box with it.
     r.scene_mut()
-        .set_skin(id, &[Mat4::translation(Vec3::new(1.2, 0.0, 0.0))])
+        .set_skin(id, &[Mat4::from_translation(Vec3::new(1.2, 0.0, 0.0))])
         .unwrap();
     let image = capture(&mut r, &views);
     assert_eq!(pixel(&image, SIZE / 2 - 8, SIZE / 2)[..3], [0, 0, 0]);
