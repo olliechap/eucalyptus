@@ -12,6 +12,14 @@ pub mod settings;
 
 pub use modules::{load_modules, ModuleSpec, MODULES_DIR};
 
+/// The engine repository this crate was built from: an engine clone, or cargo's checkout of the
+/// engine as a git dependency. Its `docs/` and `engine/content/` are the engine's specs and sample
+/// content, so tools and tests in other repositories (the studio) read them from here. A shipped
+/// program must not: the folder is where the build happened, not where the program runs.
+pub fn engine_checkout() -> &'static std::path::Path {
+    std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.."))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
     pub crate_name: String,
@@ -82,6 +90,13 @@ impl KnowledgeIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_checkout_holds_the_docs_and_content() {
+        let root = engine_checkout();
+        assert!(root.join(MODULES_DIR).is_dir(), "{}", root.display());
+        assert!(root.join("engine/content").is_dir());
+    }
 
     #[test]
     fn search_and_context_pack() {
