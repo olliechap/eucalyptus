@@ -1,0 +1,216 @@
+# Animation build spec (`euc_animation`)
+
+| | |
+|---|---|
+| Module spec | [simulation/animation.md](../../modules/simulation/animation.md) |
+| Crates | `euc_animation` (L3) |
+| Level now | v1 (P2 skeletal playback and graphs) |
+| Next level | v1 gaps (M1), montages, aim and cooking for the 3D slice (P3a), net state (P3b), mounts (P4), motion matching (P5), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 6,309 lines, 24 tests. `Skeleton`, `AnimClip` (step, linear, cubic; compressed clips), `Pose`,
+  `SkinningPalette`, `AnimGraph` (RON; clips, blend spaces, layered and additive blends, state
+  machines, eased parameters), pure `AnimGraphInstance::evaluate`, speed-synced in-place playback,
+  root motion, notifies, `TwoBoneIk`, `FootIk` with sole clamp and support line, `AnimationPlugin`
+  after physics. Hashes match across worker counts.
+- **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
+  graph hot reload, `AnimNetState`, motion matching, FABRIK, look-at, hand and full-body IK, physical
+  animation, facial weights, LOD rates, warp targets, root-motion yaw, batched foot probes, re-entry
+  reset of nested machines, debug views, spans, the agent surface, `Reflect` on runtime types.
+  Settings: 10 keys, 3 live.
+
+## Work packages
+
+### ANIM-01 Root-motion yaw, batched foot probes and nested re-entry
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** Gameplay applies root-motion yaw as well as translation; foot probes go out as one batch per
+tick (grouped by filter); a state can mark its nested machine `reset_on_enter`.
+
+**Read first.** `src/ecs.rs`, `src/instance.rs`; `euc_gameplay::anim`.
+
+**Tests.** `root_motion_yaw_turns_capsule`, `foot_probes_batched_match_single`,
+`nested_machine_resets_when_flagged`; hashes across worker counts unchanged.
+
+**Done when.** `cargo test -p euc_animation -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** `reset_on_enter` defaults to the current behaviour.
+
+### ANIM-02 Reflection, spans, debug views and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | REFL-02 | todo |
+
+**Goal.** Runtime types derive `Reflect` (inspector and agents can read graph state), evaluation has
+`euc.animation.*` spans, debug draw shows skeletons and IK goals, and `anim.*` tools read and set
+parameters and dump a pose.
+
+**Tests.** Contract tests; `graph_state_reflects`.
+
+**Done when.** `cargo test -p euc_animation -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** No allocation added to `evaluate`.
+
+### ANIM-03 Montages and slot nodes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** One-shot montages (attack, reload, hit react) play in slot nodes over the graph with blend
+in and out, sections and notifies, started by gameplay.
+
+**Tests.** `montage_blends_in_and_out`, `montage_section_jump`, `montage_notifies_fire_once`; determinism.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** Montage state is part of the evaluated state (for net sync later).
+
+### ANIM-04 Aim offsets, look-at and hand IK
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | ANIM-05 | todo |
+
+**Goal.** Aim offsets (2D additive blend by pitch and yaw), look-at for heads and hand IK that keeps
+the off hand on a weapon socket.
+
+**Tests.** `aim_offset_at_zero_is_identity`, `hand_ik_reaches_socket_within_1mm`, `look_at_respects_limits`.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** IK raycasts stay outside the job.
+
+### ANIM-05 Sockets and the retarget map
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** `Skeleton` has named sockets (weapon, hand, head) with offsets, and a retarget map so clips
+from one biped play on another.
+
+**Tests.** `socket_world_transform`, `retargeted_clip_matches_on_same_proportions`.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** Retargeting is cook-time where possible.
+
+### ANIM-06 Clip and graph cooking with hot reload
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | APIPE-04 | todo |
+
+**Goal.** Clip and graph cook processors, a `.mclip` format with notifies stored in the clip, and
+graph hot reload in the editor. Keep the pipeline's range quantisation; ACL needs a person's
+decision on a C++ binding before it is added.
+
+**Tests.** Error against uncompressed ≤ 0.5 mm per joint on the fixture; golden `.mclip`;
+random-bytes robustness; `graph_hot_reload_keeps_state`.
+
+**Done when.** `cargo test -p euc_animation -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Cook deterministic.
+
+### ANIM-07 LOD update rates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Goal.** Far or unseen characters evaluate at lower rates (every 2nd or 4th tick, interpolated), and
+bots fill a match without the animation budget blowing.
+
+**Tests.** `lod_rate_interpolates`; the PhaseOnly precursor bench row.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** Server evaluation stays at full rate for hit-relevant bones.
+
+### ANIM-08 Animation net state
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ANIM-03, REPL-02 | todo |
+
+**Goal.** `AnimNetState` (state ids, phases, set and eased parameter values, montage) replicates, and
+a client restores it after a correction without visible pops.
+
+**Tests.** The reconcile integration test; size per character within budget.
+
+**Done when.** `cargo test -p euc_animation -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** Restore is exact (same hash as the server at that tick).
+
+### ANIM-09 Mounts, warp targets and FABRIK
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ANIM-04 | todo |
+
+**Scope.** Mount and dismount, rider lean, warp targets for vaults and doors, FABRIK chains.
+
+**Spec.** Evolution path v1 (P4).
+
+### ANIM-10 Motion matching
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | ANIM-06 | todo |
+
+**Scope.** Motion database, query and hysteresis. Gate: query budget; no switch for gains under 10%.
+
+**Spec.** Task slicing step 9.
+
+### ANIM-11 Crowd PhaseOnly LOD
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-07 | todo |
+
+**Scope.** PhaseOnly evaluation for crowds, paired with character rendering's animation textures.
+
+**Spec.** Task slicing step 8.
+
+### ANIM-12 Physical blend and facial weights
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-12, CHAR-04 | todo |
+
+**Scope.** Blending between animated and ragdoll poses; facial weights and a viseme map for lipsync.
+
+**Spec.** Task slicing steps 10 and 11.
+
+### ANIM-13 150-player server graphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ANIM-08 | todo |
+
+**Scope.** Server graphs for 150 players at 60 Hz within budget.
+
+**Spec.** Evolution path v2.
+
+### ANIM-14 v3: learned projection and 2,000 pedestrians
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | ANIM-10, ANIM-11 | todo |
+
+**Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians, a 128 Hz server row.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. `evaluate` is pure and allocation-free; hashes match across worker counts.
+2. Raycasts for IK are gathered outside evaluation jobs.
+3. Game-specific graphs and clips are game content.

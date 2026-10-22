@@ -1,0 +1,207 @@
+# Input build spec (`euc_input`)
+
+| | |
+|---|---|
+| Module spec | [gameplay/input.md](../../modules/gameplay/input.md) |
+| Crates | `euc_input` (L2) |
+| Level now | v1 with the P3 `InputFrame` codec and recorder |
+| Next level | frames each tick and late latch (M1), aim, gyro and glyphs for the 3D slice (P3a), the netcode handshake (P3b), vehicle controls (P4), accessibility (P5), v2 (P6), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 6,571 lines, 39 tests: actions, triggers, modifiers, contexts, dead zones and curves, rebinding,
+  haptics, `DeviceManager`, raw recording and replay, `InputFrame` with a delta codec and
+  redundancy, `InputSchema` hash, `.mrec` v2 recorder and diff, `InputPlugin`.
+- PLAT-01 adds the `devices` feature so servers build `euc_input` without winit or gilrs.
+- **Missing:** assembling `InputFrame`s from the action map each tick and the
+  `InputFrameComponent`, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
+  an envelope per motor, adaptive triggers, accessibility, glyphs, late latch, latency markers.
+  Settings: 45 keys, 13 live.
+
+## Work packages
+
+### INPUT-01 Build an `InputFrame` every tick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** The action map produces one `InputFrame` per fixed tick per player, stored on an
+`InputFrameComponent`, with press and release edges past three spilling into the next frame, so
+gameplay, recordings and netcode read one source.
+
+**Read first.** `src/frame.rs`, `src/map.rs`, `src/runtime.rs`; module spec "InputFrame" section.
+
+**Tests.** `edges_past_three_spill_to_next_frame`, `frame_matches_actions` (property test over random
+event streams), recording of frames equals recording of raw events replayed.
+
+**Done when.** `cargo test -p euc_input -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Gameplay can read the frame without the device feature.
+
+### INPUT-02 Late latch and latency markers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | KERN-06, INPUT-01 | todo |
+
+**Goal.** View angles are re-sampled in the kernel's late-latch slot just before render, and input
+events carry the latency markers KERN-06 measures.
+
+**Tests.** The late-latch test (angle sampled after the sim tick reaches the view); markers in order.
+
+**Done when.** `cargo test -p euc_input -p euc_kernel`; `cargo run -p xtask -- ci`.
+
+**Review.** Late latch changes only the view, never simulation input.
+
+### INPUT-03 Agent surface and debug overlay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | INPUT-01 | todo |
+
+**Goal.** `input.*` tools (list actions and bindings, inject actions, start and diff recordings) and a
+debug overlay page with live action values.
+
+**Tests.** Contract tests.
+
+**Done when.** `cargo test -p euc_input -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Injected input carries the `SYNTHESIZED` flag.
+
+### INPUT-04 Mouse sensitivity in cm/360
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Goal.** Look sensitivity in cm/360 with a DPI setting, raw mouse deltas, and the conversion player
+settings already has (`cm_from_degrees_per_count`).
+
+**Tests.** `cm360_turns_exactly_once` (counts per turn).
+
+**Done when.** `cargo test -p euc_input -p euc_settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No acceleration unless the player turns it on.
+
+### INPUT-05 Aim assist framework
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | INPUT-01 | todo |
+
+**Goal.** A controller aim assist pipeline (slowdown, magnetism, target selection through a game
+callback) whose output is the frame's `AimAssistDelta`, with audit hooks for the server.
+
+**Tests.** `assist_off_gives_zero_delta`, `assist_bounded_by_limits`, audit record matches delta.
+
+**Done when.** `cargo test -p euc_input -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Assist never applies to mouse input; bounds match the codec's ±0.05 rad.
+
+### INPUT-06 Gyro and flick stick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | PLAT-05 | todo |
+
+**Goal.** Gyro aiming with calibration and a flick-stick mode for pads that report motion.
+
+**Tests.** Calibration unit tests; flick-stick turns to the stick angle.
+
+**Done when.** `cargo test -p euc_input -p euc_platform`; `cargo run -p xtask -- ci`.
+
+**Review.** Off by default.
+
+### INPUT-07 Haptic assets and adaptive triggers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** `HapticEffect` as an asset with an envelope per motor and platform fallbacks, and adaptive
+trigger effects where platforms expose them.
+
+**Tests.** Asset round trip; fallback from four motors to two.
+
+**Done when.** `cargo test -p euc_input`; `cargo run -p xtask -- ci`.
+
+**Review.** The vibration scale still stops everything at 0.
+
+### INPUT-08 Input glyphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Goal.** A glyph lookup from action to the current device's button image, updating when the last
+device kind changes, for HUD prompts.
+
+**Tests.** `glyph_follows_last_device`.
+
+**Done when.** `cargo test -p euc_input -p euc_ui`; `cargo run -p xtask -- ci`.
+
+**Review.** Glyph art is game or engine content with a licence recorded.
+
+### INPUT-09 Netcode handshake and codec adapters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | INPUT-01 | todo |
+
+**Goal.** The `InputSchema` hash goes into the transport handshake's layout hash, and a mismatch
+refuses the connection with a clear reason.
+
+**Tests.** `schema_mismatch_refuses_connect` over loopback.
+
+**Done when.** `cargo test -p euc_input -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** No transport dependency in `euc_input`; the game client joins the two.
+
+### INPUT-10 Vehicle and mount controls
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VEH-02 | todo |
+
+**Scope.** Vehicle and mount contexts, analogue throttle and brake curves, enter and exit.
+
+**Spec.** Evolution path v1 (P4).
+
+### INPUT-11 Accessibility layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | INPUT-08 | todo |
+
+**Scope.** Hold-to-toggle, repeated-press alternatives, one-handed presets, timing assists.
+
+**Spec.** Task slicing step 12.
+
+### INPUT-12 Split-screen and audit at 150
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | INPUT-05 | todo |
+
+**Scope.** Split-screen players, late latch everywhere, aim-assist audit at 150 participants.
+
+**Spec.** Evolution path v2.
+
+### INPUT-13 v3: batch decode and calibration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | INPUT-12 | todo |
+
+**Scope.** SIMD batch decode on servers, audit with detection models, latency rig in local gates,
+per-player calibration.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.
+2. Malformed input is an error, never a panic.
+3. Servers build without device code.

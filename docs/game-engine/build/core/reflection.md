@@ -1,0 +1,198 @@
+# Reflection build spec (`euc_reflect`)
+
+| | |
+|---|---|
+| Module spec | [core/reflection.md](../../modules/core/reflection.md) |
+| Crates | `euc_reflect` (L0); `euc_reflect_macros` is specified, not built |
+| Level now | v1 partial |
+| Next level | type registry and `#[derive(Reflect)]` (M1), replication attributes (P3b), migrations and `LocKey` (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `src/lib.rs` (674 lines): `trait Reflect { type_name, to_value, from_value }` with impls for
+  primitives; `Value` (including `I64`, `F64`, `Enum`, `Struct { name, fields }`); the declarative
+  `derive_reflect!` macro (structs with named fields only; used once in the workspace); binary codec
+  that rejects hostile input; RON and JSON; `CVarRegistry`; `json_schema`.
+- `src/patch.rs` (958 lines): `Patch`, diff, apply, invert; editor undo uses it.
+- `src/settings.rs` (1,554 lines): the module settings catalogue types the studio and xtask read.
+- `src/loc.rs`: a `LocKey` stub.
+- **Missing:** a type registry (`TypeInfo` with fields and attributes), a proc-macro derive, enum and
+  tuple-struct support, field attributes (`EditorHint`, `#[save]`, `#[replicated]`), migrations,
+  `#[script_api]`, function reflection. Settings: 2 keys, none live.
+
+## Work packages
+
+### REFL-01 Type registry
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Every reflected type can describe itself (kind, fields, field types, attributes) without a
+value, so the editor, agents, saves and replication can enumerate fields.
+
+**Read first.** Module spec [Public API sketch](../../modules/core/reflection.md#public-api-sketch)
+(`TypeInfo`, `FieldInfo`, `Attr`), task slicing step 1.
+
+**Change.** New `src/registry.rs`; `Reflect` gains an associated function with a default so existing
+impls compile.
+
+**API.**
+
+```rust
+pub enum TypeKind { Primitive, Struct, TupleStruct, Enum, List, Map, Option }
+pub struct FieldInfo { pub name: &'static str, pub type_name: &'static str, pub attrs: &'static [Attr] }
+pub struct VariantInfo { pub name: &'static str, pub fields: &'static [FieldInfo] }
+pub struct TypeInfo { pub name: &'static str, pub kind: TypeKind, pub fields: &'static [FieldInfo], pub variants: &'static [VariantInfo], pub attrs: &'static [Attr] }
+pub struct Attr { pub key: &'static str, pub value: Option<&'static str> } // opaque: modules interpret their own keys
+pub trait Reflect: Sized {
+    fn type_name(&self) -> &'static str;
+    fn to_value(&self) -> Value;
+    fn from_value(value: &Value) -> Result<Self, ReflectError>;
+    fn type_info() -> &'static TypeInfo where Self: Sized { &OPAQUE_INFO } // default
+}
+pub struct TypeRegistry { /* BTreeMap<&'static str, &'static TypeInfo> */ }
+impl TypeRegistry { pub fn register<T: Reflect>(&mut self); pub fn get(&self, name: &str) -> Option<&'static TypeInfo>; pub fn iter(&self) -> impl Iterator<Item = &'static TypeInfo>; }
+```
+
+**Tests.** `registry_lists_registered_types_in_name_order`, `primitive_type_info`,
+`duplicate_registration_is_idempotent`.
+
+**Done when.** `cargo test -p euc_reflect`; `cargo build --workspace`; `cargo run -p xtask -- ci`.
+
+**Review.** Ordering by name (`BTreeMap`), so dumps are stable across links (task slicing step 2 gate).
+
+### REFL-02 `#[derive(Reflect)]`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | L | REFL-01 | todo |
+
+**Goal.** `#[derive(Reflect)]` works for structs with named fields, tuple structs, unit structs and
+enums with any variant shape, generates `TypeInfo`, and carries field attributes through.
+
+**Read first.** Module spec task slicing step 2; `derive_reflect!` in `src/lib.rs`;
+`euc_verify_harness_macros` for the workspace's proc-macro conventions.
+
+**Change.** New crate `engine/crates/core/euc_reflect_macros` (`proc-macro = true`) using `syn` 2,
+`quote` and `proc-macro2` (MIT or Apache-2.0) added to `[workspace.dependencies]`. Add it to
+`engine/Cargo.toml` members, to `LAYERS` at 0, and `("euc_reflect", "euc_reflect_macros")` to
+`PEERS` (both specs name the crate). `euc_reflect` re-exports the derive.
+
+**API.**
+
+```rust
+#[derive(Reflect)]
+#[reflect(attr(save))]                      // type attribute, any key=value
+struct Health {
+    #[reflect(attr(range = "0..=1000"), attr(unit = "hp"))] current: u32,
+    #[reflect(skip)] cached: f32,            // must be Default
+    #[reflect(default)] regen: f32,          // missing in input → Default
+    #[reflect(rename = "max")] maximum: u32,
+}
+```
+
+**Steps.**
+1. Structs, then tuple and unit structs, then enums (`Value::Enum { variant, fields }`).
+2. Generic types get `T: Reflect` bounds on every type parameter.
+3. Compile errors name the field and the attribute (agents read them): use `syn::Error::new_spanned`.
+4. Replace the one `derive_reflect!` use and keep the macro as a deprecated alias for one release.
+
+**Tests.** In `euc_reflect/tests/derive.rs`: round trips for each shape; `skip_uses_default`;
+`default_fills_missing`; `rename_changes_value_name`; `type_info_lists_fields_and_attrs`;
+`generic_struct_round_trip`. Compile-fail cases as doc tests with `compile_fail` (unknown attribute,
+skip on a non-Default field).
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`; `cargo deny check licenses` if installed.
+
+**Review.** Value layout for existing types unchanged (binary goldens still match).
+
+### REFL-03 Editor hints
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | REFL-02 | todo |
+
+**Goal.** Fields carry typed editor hints (range, step, unit, tooltip, hidden, read-only) that the
+studio's inspector and the JSON schema use. This is the P2 debt.
+
+**API.** `pub enum EditorHint { Range { min: f64, max: f64 }, Step(f64), Unit(&'static str), Tooltip(&'static str), Hidden, ReadOnly }`
+and `impl FieldInfo { pub fn hints(&self) -> impl Iterator<Item = EditorHint> + '_; }` parsed from
+`#[reflect(hint(...))]`.
+
+**Tests.** `hints_parsed_from_attributes`, `json_schema_has_minimum_and_maximum`.
+
+**Done when.** `cargo test -p euc_reflect`; `cargo run -p xtask -- ci`.
+
+**Review.** The studio's inspector change is SHELL-03's, not this WP's.
+
+### REFL-04 Replication attributes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REFL-02 | todo |
+
+**Goal.** Confirm the opaque `Attr` path carries `#[replicated]` and per-field quantiser profiles to
+the replication registry without a second parser.
+
+**Read first.** Module spec [Evolution path](../../modules/core/reflection.md#evolution-path) v1.x;
+replication spec's `#[replicated]` section; REPL-02.
+
+**Tests.** A fixture type with replication attributes appears in `TypeInfo` with the exact keys
+REPL-02 reads.
+
+**Done when.** `cargo test -p euc_reflect -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** Reflection stays ignorant of what the keys mean.
+
+### REFL-05 Migrations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REFL-02 | todo |
+
+**Scope.** Versioned types (`#[reflect(version = 3)]`) with registered migration functions from each
+older version, applied when saves, scenes and cooked assets load; the v1 → v3 fixture from the spec.
+
+**Spec.** Task slicing step 5.
+
+### REFL-06 `LocKey` hashes and the collision check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-02 | todo |
+
+**Scope.** `LocKey` as a `const`-hashed newtype, a collision check over every key in the workspace in
+`xtask`, golden hashes for known ids.
+
+**Spec.** Task slicing step 11.
+
+### REFL-07 `#[script_api]` and function reflection
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REFL-02 | todo |
+
+**Scope.** `FnInfo` for annotated functions, listed by the registry, consumed by scripting's bindgen.
+
+**Spec.** Task slicing step 12; scripting spec.
+
+### REFL-08 Schema packages for mods
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | REFL-05 | todo |
+
+**Scope.** Schema packages with stable `$id`s outside the engine binary for WASM mods; compile-fail
+tests for field-id reuse; optional generated codecs for replication.
+
+**Spec.** [Evolution path](../../modules/core/reflection.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. Decoding untrusted bytes never panics and never allocates without a bound.
+2. Registry and schema output order is stable (sorted), so goldens do not churn.
+3. Attributes are opaque to this crate; the module that owns a key interprets it.
+4. No serde type in a public signature.

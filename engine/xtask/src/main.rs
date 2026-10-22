@@ -1,4 +1,5 @@
 mod layers;
+mod plan;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -6,6 +7,8 @@ fn main() {
         Some("check-deps") => check_deps(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(),
+        Some("check-plan") => check_plan(),
+        Some("plan") => show_plan(args.next()),
         Some("package") => package(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
@@ -13,6 +16,8 @@ fn main() {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!("       cargo run -p xtask -- ci");
+            eprintln!("       cargo run -p xtask -- check-plan");
+            eprintln!("       cargo run -p xtask -- plan [--ready | --json]");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
@@ -62,6 +67,8 @@ fn ci() {
     check_deps();
     println!("== settings check");
     check_settings(None);
+    println!("== build plan check");
+    check_plan();
     println!("== cargo deny");
     if cargo_quiet(&["deny", "--version"]) {
         if !cargo(&["deny", "check", "licenses", "sources"]) {
@@ -131,6 +138,53 @@ fn check_settings(module: Option<String>) {
     } else {
         eprintln!("{} settings problems", problems.len());
         std::process::exit(1);
+    }
+}
+
+/// Reads the work packages in `docs/game-engine/build/` and exits non-zero on any problem.
+fn check_plan() {
+    let packages = load_plan();
+    let problems = plan::check(&packages);
+    if problems.is_empty() {
+        println!("build plan ok: {} work packages", packages.len());
+    } else {
+        for problem in &problems {
+            eprintln!("{problem}");
+        }
+        eprintln!("{} build plan problems", problems.len());
+        std::process::exit(1);
+    }
+}
+
+/// Prints the build plan: a summary by milestone, the packages ready to start (`--ready`), or the
+/// whole plan as JSON for the Gantt chart (`--json`).
+fn show_plan(flag: Option<String>) {
+    let packages = load_plan();
+    match flag.as_deref() {
+        None => print!("{}", plan::summary(&packages)),
+        Some("--ready") => {
+            for wp in plan::ready(&packages) {
+                println!(
+                    "{:<10} {:<4} {:<3} {}  ({})",
+                    wp.id, wp.milestone, wp.size, wp.title, wp.spec
+                );
+            }
+        }
+        Some("--json") => println!("{}", plan::to_json(&packages)),
+        Some(other) => {
+            eprintln!("unknown option {other}; use --ready or --json");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn load_plan() -> Vec<plan::WorkPackage> {
+    match plan::load(&workspace_root().join("..")) {
+        Ok(packages) => packages,
+        Err(err) => {
+            eprintln!("could not read the build plan: {err}");
+            std::process::exit(1);
+        }
     }
 }
 

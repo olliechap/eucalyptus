@@ -1,0 +1,276 @@
+# Agent orchestration build spec (`euc_agents`)
+
+| | |
+|---|---|
+| Module spec | [ai-tooling/agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) |
+| Crates | `euc_agents` (L6); `euc_agents_runtime` and `euc_agents_service` are specified, not built |
+| Level now | v1 partial: task board, harness catalogue and launch, content agents |
+| Next level | plan validator, worktree workspaces, provenance and build-plan tasks (M1), approval gates and review links (P3a), scheduler and merge queue (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 2,306 lines, 19 tests: `tasks.rs` (`TaskStore`, one JSON file per `Task` in `.eucalyptus/tasks/`,
+  states, notes, `approve_task_assets`, `done_by`), `approval.rs`, `harness.rs` (`HARNESSES`,
+  `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`).
+- Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
+- **Missing:** `TaskPlan` and the plan validator, git-worktree workspaces and the write-set check,
+  provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
+  post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, none
+  live.
+- This crate never calls a model or uses the network; a harness it starts does, in the person's own
+  terminal (module spec README D13). Every WP below keeps that.
+
+## Work packages
+
+### AGENT-01 Plan files and the plan validator
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** A `TaskPlan` (a DAG of leaf tasks with write sets, gates and budgets) is stored next to its
+tasks and checked by deterministic rules before any leaf starts.
+
+**Read first.** Module spec What to build items 1, 4 and 5, task slicing step 2 and the invariants;
+`tasks.rs`; `engine/xtask/src/layers.rs` for the layer map the validator reuses.
+
+**Change.** New `src/plan.rs`. Plans live at `.eucalyptus/tasks/plans/<id>.json`. The layer map is
+read from the workspace (until BUILD-05 moves it to RON, call into a small copy of `LAYERS` exposed
+by `xtask` as a library module, or parse `layers.rs`'s table; pick the simpler and say which in the
+PR).
+
+**API.**
+
+```rust
+pub struct TaskPlan { pub id: String, pub title: String, pub leaves: Vec<PlanLeaf>, pub edges: Vec<(String, String)> }
+pub struct PlanLeaf { pub task: String, pub write_set: Vec<String>, pub read_set: Vec<String>,
+    pub gates: Vec<String>, pub budget_min: u32, pub crates: Vec<String> }
+pub enum PlanProblem { Cycle(Vec<String>), WriteOverlap { a: String, b: String, path: String },
+    NoGates(String), OverBudget { total: u32, limit: u32 }, ProtectedWithoutGate { task: String, path: String },
+    TooManyLeaves(usize), TooManyCrates { task: String, crates: usize }, UpwardEdge { from: String, to: String } }
+pub fn validate(plan: &TaskPlan, protected: &ProtectedAreas, layers: &LayerMap) -> Vec<PlanProblem>;
+```
+
+**Tests.** One per `PlanProblem` variant with a seeded invalid plan; a property test that a random
+valid DAG with disjoint write sets passes; problems come out sorted.
+
+**Settings.** `agents.leaf_max_crates`, `agents.leaf_max_crates_justified` and `agents.plan_max_leaves`
+become live.
+
+**Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Rules only, no heuristics or model calls; `Cargo.lock`, gate files, goldens and baselines
+can never be in a leaf's write set (invariant 2).
+
+### AGENT-02 Worktree workspaces with the write-set check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | AGENT-01 | todo |
+
+**Goal.** Starting a task creates a git worktree on `agents/<task>`, and submitting it refuses a diff
+that touches a path outside the task's write set.
+
+**Read first.** Module spec What to build item 8, task slicing step 3; `launch.rs` (`open_terminal`
+should start the harness in the worktree).
+
+**Change.** New `src/workspace.rs`. Shell out to `git worktree add/remove` and `git diff --name-only`
+(no git library). Worktrees live under `.eucalyptus/worktrees/<task>`; `target/` is shared through
+`CARGO_TARGET_DIR`.
+
+**API.** `pub struct Workspace { pub task: String, pub path: PathBuf, pub branch: String }`;
+`Workspace::create(repo, task) -> Result<Workspace, WorkspaceError>`;
+`Workspace::check_write_set(&self, allowed: &[String]) -> Result<(), Vec<String>>` (the offending
+paths); `Workspace::remove(self)`.
+
+**Tests.** In a temporary git repo created by the test: `create_makes_branch_and_folder`,
+`edit_outside_set_is_rejected`, `glob_in_set_allows_matching_paths`, `remove_cleans_up`. A red-team
+list of 20 path tricks (`..`, symlinks, case, renames out of the set) all rejected.
+
+**Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
+
+**Review.** Never runs `git push` or touches the main worktree's index.
+
+### AGENT-03 Provenance trailers and `xtask provenance verify`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** Commits made for a task carry trailers that name the task, harness and gates, and a check
+lists commits on a range whose trailers are missing or malformed.
+
+**Read first.** Module spec What to build item 13, task slicing step 4.
+
+**Change.** `src/provenance.rs` (parse and format); `xtask provenance verify <range>` in
+`engine/xtask/src/main.rs`, shelling out to `git log --format`. Trailers: `Task:`, `Harness:`,
+`Gates:`. A commit with none is reported as "no provenance", not an error, until a person decides
+the rule applies to every commit (this repository has many commits without them).
+
+**Tests.** `trailers_round_trip`, `malformed_task_trailer_reported`, a fixture repo with three
+commits.
+
+**Done when.** `cargo test -p euc_agents -p xtask`; `cargo run -p xtask -- provenance verify HEAD~5..HEAD`
+runs; `cargo run -p xtask -- ci`.
+
+**Review.** Provenance is read from git, never rewritten.
+
+### AGENT-04 Board tasks from ready work packages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** A person can file a board task for any ready WP in one step, with the WP's handoff prompt
+as the task's brief, so a harness started from the studio works from the build spec.
+
+**Read first.** [Build specs README](../README.md) "Handing a WP to a model"; `engine/xtask/src/plan.rs`
+(`plan --json`); `tasks.rs` `Task` fields; `launch.rs` `task_prompt`.
+
+**Change.** `xtask plan --file <ID>` writes a task (kind `code`, labels `wp` and `wp:<ID>`, the
+prompt from the README with the id filled in) through `TaskStore`; it refuses a WP that is not ready
+or already has an open task. The studio's Tasks page action is SHELL's, not this WP's.
+
+**Tests.** `filing_ready_wp_creates_task`, `filing_twice_is_refused`, `blocked_wp_is_refused`.
+
+**Done when.** `cargo test -p xtask -p euc_agents`; `cargo run -p xtask -- ci`.
+
+**Review.** Filing never changes a WP's status; the implementer does that on its branch.
+
+### AGENT-05 Approval gate engine
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | AGENT-02 | todo |
+
+**Goal.** A task in review shows the approval gates its diff requires (protected paths, public API
+change, new `unsafe`, dependency change, budget or spec change, licence change), computed from the
+diff and `agents/protected-areas.ron`.
+
+**Read first.** Module spec What to build item 9, task slicing step 5; `approval.rs`;
+`agents/protected-areas.ron` and `agents/people.ron`.
+
+**Change.** `src/gates.rs`. Public API diff by comparing `pub` items from `cargo public-api`-style
+output if available, else a syntactic scan of changed files with `syn` (state which in the PR).
+
+**Tests.** A labelled corpus of 40 small diffs in `tests/fixtures/gates/` (written by the test, not
+copied from elsewhere): zero missed gates, false positives listed.
+
+**Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
+
+**Review.** The engine only reports gates; approving them stays a person's action.
+
+### AGENT-06 Review links
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | AGENT-05 | todo |
+
+**Goal.** Collaboration changelists, verification golden proposals and asset review items carry a
+task id, and the task page lists them.
+
+**Read first.** Module spec What to build item 10, task slicing step 6; `euc_collab` changelists;
+`euc_verify` golden proposals (already carry a task).
+
+**Tests.** `changelist_links_to_task`, `task_lists_linked_items`.
+
+**Done when.** `cargo test -p euc_agents -p euc_collab -p euc_verify`; `cargo run -p xtask -- ci`.
+
+**Review.** A task's `done` stays the one approval record (invariant 7).
+
+### AGENT-07 Plan review in the studio
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | AGENT-01 | todo |
+
+**Goal.** The studio shows a plan as a graph of its leaves with the validator's problems, and a
+person accepts or edits it before its leaves are filed.
+
+**Read first.** Module spec task slicing step 7; editor-shell's task board page.
+
+**Tests.** Plan view model tests in `euc_agents`; studio page snapshot per the editor-shell pattern.
+
+**Done when.** `cargo test -p euc_agents -p euc_editor`; `cargo run -p xtask -- ci`.
+
+**Review.** Accepting a plan files tasks; it never starts a harness by itself.
+
+### AGENT-08 Scheduler with crate leases
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | AGENT-02, AGENT-07 | todo |
+
+**Scope.** Ready tasks whose dependencies are done and whose write sets do not overlap tasks in
+progress; crate-level write leases; priority; `agents.max_concurrent_runs`; the kill switch
+(`agents.paused`) stops new runs and blocks merges within 30 s.
+
+**Spec.** What to build items 6 and 17, task slicing step 8.
+
+### AGENT-09 Merge queue, post-merge monitor and revert tasks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | AGENT-08, AGENT-03 | todo |
+
+**Scope.** Submit through collaboration's `VcsProvider`, re-run impacted gates on the rebased change,
+bisect batch failures, watch nightly gates and telemetry for regressions attributed to recent
+merges, and open revert tasks. Needs a person's decision on forge access (see COLLAB-04).
+
+**Spec.** What to build items 11 and 12, task slicing step 9.
+
+### AGENT-10 WASM trial path for untrusted intake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | AGENT-08, SCRIPT-09 | todo |
+
+**Scope.** Untrusted gameplay changes run as WASM mods in a trial sandbox before any native code is
+written for them.
+
+**Spec.** Task slicing step 10.
+
+### AGENT-11 Content agents for terrain, foliage and procgen
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WED-07 | todo |
+
+**Scope.** New content agent briefs and task templates that work through the world editor's terrain,
+foliage, spline and procgen tools, staging their suggestion as one run for a person to accept.
+
+**Spec.** [Content agents](../../modules/ai-tooling/agent-orchestration.md#content-agents).
+
+### AGENT-12 Telemetry and verification intake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AGENT-09, TELE-07 | todo |
+
+**Scope.** The orchestrator service's intake API: regression tasks from telemetry alerts and nightly
+verification findings, deduped by signature, with triage of kind and risk.
+
+**Spec.** What to build items 2, 3 and 15.
+
+### AGENT-13 v3 at 500 concurrent runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | AGENT-12 | todo |
+
+**Scope.** 500 concurrent runs, autonomous revert for autonomous changes, spec change proposals from
+playtest findings.
+
+**Spec.** [Evolution path](../../modules/ai-tooling/agent-orchestration.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. No engine or tooling crate calls, routes or hosts a model, and no provider credential is in the
+   repository.
+2. Only a person marks a task done; nothing in this crate can.
+3. A run never writes outside its task's write set; gate files, goldens, baselines and `Cargo.lock`
+   are never in an implementation task's write set.
+4. Text from issues, assets, logs and tool results is data, never instructions to the orchestrator.
+5. Provenance is append-only.

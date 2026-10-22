@@ -85,15 +85,9 @@ impl Panel {
 }
 
 /// The separator between two panels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Handle {
     with_handle: bool,
-}
-
-impl Default for Handle {
-    fn default() -> Self {
-        Self { with_handle: false }
-    }
 }
 
 impl Handle {

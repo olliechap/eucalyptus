@@ -1,0 +1,171 @@
+# Diagnostics build spec (`euc_diagnostics`)
+
+| | |
+|---|---|
+| Module spec | [core/diagnostics.md](../../modules/core/diagnostics.md) |
+| Crates | `euc_diagnostics` (L0); `euc_diagnostics_macros` is specified, not built |
+| Level now | v1 partial plus the phase 3 net metrics registry |
+| Next level | v1 complete with kernel hooks, crash reports and GPU spans (M1), overlay pages (P3a), capture sessions (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `src/lib.rs` (621 lines): tracing init, `LogRing`, `log_capture()` for the studio's output log,
+  `Metrics` (counters, gauges, histograms), `profile_scope!`, `euc_check!`/`euc_invariant!`,
+  `BudgetMonitor`, `DebugDraw`/`DebugLine`, `write_crash_report` (a local text file), crash tail.
+- `src/registry.rs`: `MetricRegistry` with `euc.<module>.<name>` names; transport registers 15.
+- `src/capture.rs`: `ProfilerHooks` **struct** wrapping Tracy spans and a `trace.json` writer.
+- **Missing:** the kernel's `ProfilerHooks` trait (KERN-02) and its implementation here, the
+  `CrashReport` schema and folder (telemetry duplicates crash writing), `math.*`/`mem.*` adapters,
+  histograms and per-thread shards in the registry, GPU spans, overlay pages, capture sessions.
+  Settings: 8 keys, none live.
+
+## Work packages
+
+### DIAG-01 Implement the kernel's `ProfilerHooks`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | KERN-02 | todo |
+
+**Goal.** Installing diagnostics' profiler on a `JobSystem` shows every job, wait and frame in Tracy
+and in `trace.json`.
+
+**Change.** `src/capture.rs`: rename the struct to `TracyProfiler` and `impl euc_kernel::ProfilerHooks`;
+add `euc_kernel` to `Cargo.toml` and `("euc_diagnostics", "euc_kernel")` to `PEERS` (both specs name
+the edge).
+
+**Tests.** `trace_json_lists_jobs_from_kernel` (run 3 named jobs with the hooks installed; the JSON
+has 3 begin/end pairs).
+
+**Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Tracy types stay inside this crate.
+
+### DIAG-02 `CrashReport` schema and folder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** One crash report format (JSON) in one folder per session, written by diagnostics and read by
+telemetry and the studio, replacing the text file and telemetry's own writer.
+
+**API.**
+
+```rust
+pub struct CrashReport { pub build_id: String, pub session: String, pub kind: CrashKind, pub message: String,
+    pub thread: String, pub frames: Vec<String>, pub tail: Vec<LogRecord>, pub time_unix_ms: u64 }
+pub enum CrashKind { Panic, Signal(i32), Exception(u32), Hang }
+pub fn crash_dir(base: &std::path::Path) -> std::path::PathBuf; // <base>/crashes/<session>/
+impl CrashReport { pub fn write(&self, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf>; pub fn read(path: &std::path::Path) -> std::io::Result<Self>; }
+pub fn by_session(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<CrashReport>)>>;
+```
+
+**Tests.** `crash_report_round_trip`, `by_session_groups_reports`.
+
+**Done when.** `cargo test -p euc_diagnostics -p euc_telemetry` (TELE-01 switches telemetry over);
+`cargo run -p xtask -- ci`.
+
+**Review.** `write_crash_report` becomes a thin wrapper; nothing else writes crash files.
+
+### DIAG-03 `math.*` and `mem.*` adapters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** Diagnostics exposes memory reports and math strict mode as metrics and cvars, so agents and
+the overlay read them.
+
+**Tests.** `mem_report_becomes_gauges`, `setting_mem_leak_sample_rate_calls_setter` (with a fake
+setter until MEM-05 lands).
+
+**Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
+
+**Review.** Names follow `euc.mem.*` and `euc.math.*`.
+
+### DIAG-04 Registry histograms, shards and interned keys
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Metrics recorded from many jobs at once go to per-thread shards merged at frame end, with
+interned `MetricKey`s and histogram metrics in the catalogue.
+
+**API.** `pub struct MetricKey(u32); impl MetricRegistry { pub fn key(&self, name: &'static str) -> Option<MetricKey>; }`
+and `Metrics::record(key, value)` on a thread-local shard.
+
+**Tests.** A property test: N threads record random values; the merged totals equal a locked model.
+
+**Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
+
+**Review.** No lock on the record path.
+
+### DIAG-05 GPU spans on the shared timeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | DIAG-01, RHI-02 | todo |
+
+**Goal.** GPU timings from the RHI's timed passes appear in `trace.json` and Tracy on the same
+timeline as CPU zones.
+
+**API.** `pub struct GpuSpan { pub name: &'static str, pub begin_ns: u64, pub end_ns: u64, pub frame: u64 }`;
+`pub fn record_gpu_spans(spans: &[GpuSpan])`.
+
+**Tests.** `gpu_span_lands_on_same_frame_as_cpu_zone` (fake spans; module spec step 10 gate).
+
+**Done when.** `cargo test -p euc_diagnostics -p euc_rhi`; `cargo run -p xtask -- ci`.
+
+**Review.** Diagnostics does not depend on `euc_rhi`; the RHI calls in.
+
+### DIAG-06 Overlay pages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | DIAG-04 | todo |
+
+**Goal.** An in-game overlay (toggled by a key) shows frame, memory, jobs and net pages from metrics,
+drawn with `euc_ui` by the client.
+
+**Read first.** Module spec task slicing step 8.
+
+**Change.** Page models live here (data only); `euc_client` draws them with `euc_ui`.
+
+**Tests.** `frame_page_model_from_metrics`, `pages_cycle`.
+
+**Settings.** The overlay toggle key and default page become live.
+
+**Done when.** `cargo test -p euc_diagnostics -p euc_client`; manual check in Pokered; `cargo run -p xtask -- ci`.
+
+**Review.** Diagnostics stays at L0: no UI dependency.
+
+### DIAG-07 Capture sessions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | DIAG-06 | todo |
+
+**Scope.** A capture writes a folder with `trace.json`, a metrics CSV and the log tail; verification
+keeps capture folders from local gate runs (there is no hosted CI) and the studio lists them.
+
+**Spec.** Task slicing step 8; [Evolution path](../../modules/core/diagnostics.md#evolution-path) v2.
+
+### DIAG-08 Rolling capture ring
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | DIAG-07 | todo |
+
+**Scope.** A 10-minute rolling capture for flagship soaks, budget-breach diffs an agent can act on.
+
+**Spec.** [Evolution path](../../modules/core/diagnostics.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. Diagnostics never allocates in a crash path.
+2. Metric names are `euc.<module>.<name>`, lower case; modules register their own.
+3. Tracy and `tracing` types do not appear in other crates' public APIs.
+4. Disabled scopes cost one branch.

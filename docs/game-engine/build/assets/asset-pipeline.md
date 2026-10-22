@@ -1,0 +1,229 @@
+# Asset pipeline build spec (`euc_asset_pipeline`)
+
+| | |
+|---|---|
+| Module spec | [assets/asset-pipeline.md](../../modules/assets/asset-pipeline.md) |
+| Crates | `euc_asset_pipeline` (L1, with the `eucalyptus-cook` binary); `euc_asset_import` and `euc_ddc` are specified, not built |
+| Level now | v1 |
+| Next level | v1 complete (M1), formats the 3D slice needs (P3a), shared DDC and cook farm (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 10,985 lines, 40 tests. `gltf_import.rs`, `fbx_import.rs` (ufbx in a worker process),
+  `texture.rs` (mips, BC7 mode 6, BC5, RGBA16F), `mesh.rs` (meshoptimizer, `MSH2`), `anim.rs`
+  (resampled, range-quantised clips), `ddc.rs` (local cache in `.eucalyptus/ddc/v1`), `cook.rs`
+  (`Cooker`, targets `editor`/`pc-client`/`pc-server`, release and playtest cooks, licence reports),
+  `content.rs` (`Content` loads from `content/` or `content.mpak`), `hot_reload.rs`, `raster.rs`
+  (CPU preview renderer), `bin/eucalyptus-cook.rs`.
+- **Missing:** BC6H, partitioned BC7 modes, ASTC, JPEG, KTX2, OBJ, USD and Alembic (licences open),
+  FBX textures and morph targets, meshlets, audio encoding, uploading cooked blocks to the GPU
+  (`Content` decodes BC to RGBA8 on the CPU), streaming by distance, shared DDC, cook farm,
+  determinism double-cook, fuzzing, the agent surface. Settings: 8 keys, 3 live
+  (`cook.max_memory_gb`, `cook.execution`, `cook.verify_sample_pct` are not read).
+
+## Work packages
+
+### APIPE-01 Upload cooked texture blocks to the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | RHI-03 | todo |
+
+**Goal.** Cooked BC7, BC5 and RGBA16F textures go to the GPU as they are, instead of being decoded to
+RGBA8 on the CPU at load.
+
+**Read first.** `content.rs` texture path; `texture.rs` output formats; RHI-03's compressed formats.
+
+**Change.** `content.rs` returns the cooked block format and data; the renderer's texture upload
+(find it in `euc_renderer`) creates the matching RHI format. Keep CPU decode as the fallback when the
+adapter lacks BC support (`RhiCaps`).
+
+**Tests.** `content_returns_cooked_bc7_blocks` (package fixture); a GPU test on the headless device
+that a BC7 texture samples within 2/255 of the CPU-decoded reference.
+
+**Done when.** `cargo test -p euc_asset_pipeline -p euc_renderer`; Pokered still runs;
+`cargo run -p xtask -- ci`.
+
+**Review.** No format conversion on the hot load path when the GPU supports the format.
+
+### APIPE-02 JPEG, KTX2 and OBJ import
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Free asset packs in these common formats import without conversion by hand.
+
+**Change.** New `src/image_import.rs` (JPEG via the `image` crate's `jpeg` feature, which is
+MIT/Apache; KTX2 via `ktx2`, Apache-2.0, reading BCn and uncompressed levels only) and `src/obj_import.rs`
+(hand-written: positions, normals, UVs, groups as submeshes, `mtllib` diffuse colour and texture).
+Size limits checked before allocation, as the PNG path does.
+
+**Tests.** Fixtures written by the tests themselves (no third-party files): `jpeg_decodes_fixture`,
+`ktx2_bc7_levels_round_trip`, `obj_with_groups_makes_submeshes`, `obj_rejects_out_of_range_index`,
+plus a random-bytes robustness test per importer (10,000 cases, no panic).
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`; `cargo deny check licenses` if installed.
+
+**Review.** New dependencies wrapped here only.
+
+### APIPE-03 Importer robustness runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | APIPE-02 | todo |
+
+**Goal.** Every importer has a mutation-based robustness test (bit flips and truncations of a valid
+fixture) that runs in `cargo test` at a small size and longer under `euc-verify`.
+
+**Tests.** One per importer: glTF, GLB, FBX worker input, PNG, EXR, WAV, JPEG, KTX2, OBJ. Zero panics;
+no allocation over 64 MiB per input.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Seeds are fixed and printed on failure.
+
+### APIPE-04 Read the remaining cook settings and add the agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `cook.max_memory_gb`, `cook.execution` and `cook.verify_sample_pct` take effect, and agents
+run cooks and read cache stats through `asset.cook`, `asset.cache_stats` and `asset.validate` tools.
+
+**Tests.** `cook_respects_memory_cap` (admission control holds a job when the estimate exceeds the
+cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
+
+**Settings.** The three keys get `live: true`.
+
+**Done when.** `cargo test -p euc_asset_pipeline -p euc_engine_mcp`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Mutating tools need `asset.write`.
+
+### APIPE-05 FBX textures and morph targets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** FBX characters import with their textures and blend shapes, which character rendering's
+blendshapes (CHAR-04) need.
+
+**Change.** `fbx_import.rs` and the worker protocol; `ir.rs` gains `MorphTargetIr { name, deltas }` on
+`MeshIr` if it lacks one; `mesh.rs` cooks morph deltas (snorm16 position and normal deltas).
+
+**Tests.** A generated fixture with two morph targets; `morph_deltas_survive_cook` within
+quantisation tolerance; `fbx_textures_become_assets`.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Worker protocol stays versioned; old caches miss rather than misread.
+
+### APIPE-06 BC6H for HDR textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | APIPE-01 | todo |
+
+**Goal.** HDR sources (sky, probes, emissive) cook to BC6H unsigned instead of RGBA16F, an 8x memory
+saving.
+
+**Tests.** `bc6h_round_trip_error_bound` (measured log-space error on generated HDR gradients, bound
+recorded in the test); format golden.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Encoder deterministic across runs (same bytes twice).
+
+### APIPE-07 Meshlets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Cooked meshes carry meshlets (≤ 64 vertices, ≤ 124 triangles) with bounds and normal cones,
+for geometry's cluster culling (GEOM-02).
+
+**Change.** `mesh.rs` via meshoptimizer's meshlet builder; `MSH2` gains an optional meshlet section
+(version bump, old files still load).
+
+**Tests.** `meshlets_cover_every_triangle_once`, `meshlet_limits_hold`, `old_msh2_still_loads`.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Cache key includes the meshlet settings.
+
+### APIPE-08 Audio encoding
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | AUD-01 | todo |
+
+**Goal.** Long sounds and music cook to a compressed format the audio engine streams (AUD-01), so
+packages stop shipping PCM.
+
+**Read first.** Module spec's audio processor; audio engine spec's codec section.
+
+**Steps.** Use Ogg Vorbis if an encoder with an allowed licence exists as a Rust crate; otherwise
+QOA (public-domain spec, hand-written encoder). Record the choice and licence in the PR and the
+module spec's decision log.
+
+**Tests.** `encoded_audio_snr_above_threshold`, `short_sounds_stay_pcm` (under the configured length).
+
+**Done when.** `cargo test -p euc_asset_pipeline -p euc_audio`; `cargo run -p xtask -- ci`.
+
+**Review.** Licence checked; a person approves the codec choice.
+
+### APIPE-09 Shared DDC and the double-cook harness
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | APIPE-04 | todo |
+
+**Scope.** `ddc.shared_url` read and write to a shared cache (object store or a folder share), the
+determinism double-cook job that catches a non-deterministic processor, `CookCtx` restrictions.
+
+**Spec.** Task slicing steps 7 and 11.
+
+### APIPE-10 Cook farm
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | APIPE-09 | todo |
+
+**Scope.** Coordinator and worker mode for `eucalyptus-cook`, admission control across machines,
+fault injection tests.
+
+**Spec.** Task slicing step 12.
+
+### APIPE-11 ASTC and terrain and heightmap import
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | APIPE-06 | todo |
+
+**Scope.** ASTC targets for consoles and mobile, heightmap import (16-bit PNG and RAW) for terrain.
+
+**Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v2.
+
+### APIPE-12 v3 cache service and predictive cooking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | APIPE-10 | todo |
+
+**Scope.** In-house cache service with release pinning and replication; pre-cooking what agents are
+about to need from task plans.
+
+**Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. A cook is deterministic: same sources, settings and versions give the same bytes.
+2. Importers check sizes before they allocate and never panic on hostile input.
+3. Release cooks refuse unapproved generated or third-party assets and missing licences.
+4. USD, Alembic and zstd are not dependencies until a person decides their licences.
+5. No third-party files are committed as test fixtures; tests generate their own.

@@ -1,0 +1,118 @@
+# Voxel build spec (`euc_voxel`)
+
+| | |
+|---|---|
+| Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
+| Crates | `euc_voxel` (L3) |
+| Level now | v1 |
+| Next level | shared vertices, atlas and LODs for *Pokered* (M1), v2 when a game edits voxels at run time |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `HeightField` (`from_fn`, `from_cells`, `from_alpha`), `heightfield_mesh` (greedy tops, merged
+  walls, closed bottoms), `UvMap`, `pixel_material`/`pixel_instance`, `ObliqueBox`, `sprite_mesh`,
+  `SpriteFrames`, `upload`/`VoxelGeometry`, `append`. *Pokered*'s voxel view uses it.
+- **Missing** (two are Open rows in *Pokered*'s `docs/engine-improvements.md`): shared vertices and
+  merging across heights (a route is about 256,000 unshared vertices), LODs, a texture atlas so maps
+  share a material, tile animation in 3D, other facades, run-time edits, a bake processor, the agent
+  surface. `voxel.merge_faces` and `voxel.figure_depth` are not read.
+
+v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
+
+## Work packages
+
+### VOX-01 Shared vertices
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** `heightfield_mesh` emits indexed meshes with vertices shared between faces of the same
+plane and UV continuity, cutting a route's vertex count by about four.
+
+**Read first.** `src/mesh.rs`; *Pokered*'s `src/voxel.rs` (how it builds route meshes); the Open row.
+
+**Tests.** Existing watertight and volume tests pass; `shared_mesh_has_fewer_vertices` (ratio checked
+on a generated field); `uvs_unchanged_by_sharing` (every face samples the same texels).
+
+**Settings.** `voxel.merge_faces` live (off keeps the old output).
+
+**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** Output deterministic and sorted.
+
+### VOX-02 Texture atlas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Several images pack into one atlas with padding, and `UvMap` places a field in its atlas
+rectangle, so a map and its neighbours share one material and draw in fewer calls.
+
+**API.** `pub struct Atlas { .. } impl Atlas { pub fn pack(images: &[PixelImage]) -> Result<(Atlas, Vec<UvMap>), VoxelError>; }`
+
+**Tests.** `atlas_rects_do_not_overlap`, `padding_prevents_bleed` (nearest sampling at rect edges).
+
+**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** Atlas size within the device's max texture size; error otherwise.
+
+### VOX-03 Distance LODs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | VOX-01 | todo |
+
+**Goal.** Far areas use a coarser mesh (2x2 and 4x4 pixel blocks with the dominant height and an
+averaged texel), registered with the renderer's mesh LODs.
+
+**Tests.** `lod_mesh_is_watertight`, `lod_vertex_ratio`.
+
+**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** After VOX-01 to VOX-03, *Pokered* switches over and its voxel row becomes Done.
+
+### VOX-04 Animated tiles in 3D and figure depth
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | VOX-02 | todo |
+
+**Goal.** Animated tiles (water, flowers) animate in the 3D view by updating their atlas rectangles,
+and `voxel.figure_depth` sets sprite figure depth.
+
+**Tests.** `animated_tile_updates_texels`; settings test.
+
+**Settings.** `voxel.figure_depth` live.
+
+**Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
+
+**Review.** Updates only the changed rectangles.
+
+### VOX-05 Run-time edits and chunked rebuilds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | VOX-03 | todo |
+
+**Scope.** Chunked height fields that rebuild only edited chunks within a frame budget.
+
+**Spec.** Evolution path v2.
+
+### VOX-06 Bake processor and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VOX-05, APIPE-04 | todo |
+
+**Scope.** An asset-pipeline processor that bakes voxel meshes, and `voxel.*` tools.
+
+**Spec.** Evolution path v2.
+
+## Module rules for implementers
+
+1. The engine never names a game's tiles or art; inputs are images and height functions.
+2. Meshes are watertight when the field is closed.
+3. *Pokered* content stays in the player's pack; tests generate their images.

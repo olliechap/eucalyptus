@@ -1,0 +1,206 @@
+# Materials and shaders build spec (`euc_materials`)
+
+| | |
+|---|---|
+| Module spec | [rendering/materials-shaders.md](../../modules/rendering/materials-shaders.md) |
+| Crates | `euc_materials` (L3); `euc_shader_compiler` is specified, not built |
+| Level now | v1 with the P3 PSO manifest and prewarm |
+| Next level | v1 gaps (M1), visibility-buffer resolve and domains for the 3D slice (P3a), Slang and terrain domain (P4), layered BSDF (P5) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- Material graph to WGSL (naga-validated), node library for a PBR surface, errors naming node and
+  pin, RON `Material`/`MaterialInstance` (four-deep chains), 256-byte parameter blocks,
+  standard opaque/masked/translucent material, `MaterialFeature` into the G-buffer, permutation
+  budgets, PSO manifest and `.mpso` blobs, `PsoPrewarmer`, `PsoCook`, the `euc-materials` binary,
+  hot reload with last-good fallback, uber fallback while compiling. 7 of 8 settings live.
+- **Missing:** Slang and the compiler service, bindless parameters, visibility-buffer classify and
+  resolve, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
+  particle domains, layered BSDFs, masked shadows, a G-buffer occlusion channel and UV set 1,
+  per-entity overrides, run-time removal, the agent surface.
+
+## Work packages
+
+### MAT-01 Masked shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** Shadow depth passes use the masked permutation for masked materials, so foliage and fences
+cast cut-out shadows.
+
+**Tests.** A shadow golden with a masked quad; permutation count stays within budget.
+
+**Done when.** `cargo test -p euc_materials -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** Opaque shadow cost unchanged.
+
+### MAT-02 Occlusion channel and second UV set
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** glTF occlusion textures and UV set 1 are used: the G-buffer gains a material AO channel
+that lighting multiplies with GTAO.
+
+**Read first.** Module spec G-buffer layout; lighting's resolve.
+
+**Change.** A G-buffer layout change is a module spec change first (update the layout table in the
+same PR, flagged for a person's review).
+
+**Tests.** `gltf_occlusion_reaches_gbuffer`; lighting golden with material AO.
+
+**Done when.** `cargo test -p euc_materials -p euc_renderer -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** G-buffer size and bandwidth recorded in the PR.
+
+### MAT-04 Run-time removal and per-entity overrides
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Materials and instances can be removed at run time (their parameter blocks and bind groups
+freed), and an entity can override a few parameters (tint, emissive) in the GPU scene without its
+own instance.
+
+**Tests.** `removed_instance_frees_block`, `override_changes_one_entity_only`.
+
+**Done when.** `cargo test -p euc_materials -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** No use-after-free of bind groups (deferred destruction).
+
+### MAT-05 Material agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `mat.*` tools: list materials and instances, read and set parameters, compile a graph and
+return errors by node and pin, report permutation counts.
+
+**Tests.** Contract tests per tool.
+
+**Done when.** `cargo test -p euc_materials -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Writes need the asset write permission.
+
+### MAT-03 Visibility-buffer classify and resolve
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | — | todo |
+
+**Goal.** Each material compiles a resolve shader that reads the visibility buffer's ids,
+reconstructs attributes and derivatives, and writes the G-buffer, for REND-06's bins.
+
+**Read first.** Module spec visibility-buffer section; REND-06's goal.
+
+**Tests.** Resolve output matches `MaterialFeature`'s G-buffer within tolerance on the shared test
+scene.
+
+**Done when.** `cargo test -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** One code path generates both the raster and resolve variants from the graph.
+
+### MAT-06 Prewarm gate on the 3D slice
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | RHI-05 | todo |
+
+**Goal.** Zero uber-fallback frames after warm-up in the P3a game, checked by a test that plays a
+recording and counts fallback draws.
+
+**Tests.** `no_fallback_frames_after_warmup` on a headless recording.
+
+**Done when.** `cargo test -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** The game's materials are in its PSO payload.
+
+### MAT-07 Decal and particle domains
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
+domains, which VFX's decals and lit particles use.
+
+**Tests.** A golden per domain; `decal_writes_only_selected_channels`.
+
+**Done when.** `cargo test -p euc_materials -p euc_vfx`; `cargo run -p xtask -- ci`.
+
+**Review.** Permutation budgets updated in the settings file.
+
+### MAT-08 Bindless parameters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-12 | todo |
+
+**Scope.** Parameters and textures through the bindless heap, ending one bind group per instance.
+
+**Spec.** Still to do; Evolution path v1.
+
+### MAT-09 Slang and the compiler service
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | MAT-08 | todo |
+
+**Scope.** `euc_shader_compiler` with Slang codegen, an out-of-process content-hash cache, SPIR-V,
+DXIL and MetalLib targets. Check Slang's licence before adding it.
+
+**Spec.** Task slicing steps 3 and 5.
+
+### MAT-10 Terrain, volume, post and UI domains
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | MAT-07 | todo |
+
+**Scope.** The remaining domains, one at a time, terrain first for TERR-05.
+
+**Spec.** Task slicing step 8.
+
+### MAT-11 Layered BSDF and character shading models
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | MAT-09 | todo |
+
+**Scope.** Layered BSDF flattened to at most four slabs; registering shading models (skin, eyes, hair,
+cloth) with a G-buffer id.
+
+**Spec.** Task slicing step 9.
+
+### MAT-12 Competitive cost gates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | MAT-11 | todo |
+
+**Scope.** Cost gates held at competitive budgets for every material in a shipped game.
+
+**Spec.** Evolution path v2.
+
+### MAT-13 v3: hit lighting everywhere
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | MAT-12 | todo |
+
+**Scope.** A hit-lighting permutation on every surface, a permutation reducer driven by bot telemetry,
+1,000-material reload budget.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. A failed compile keeps the last good pipeline; no panic, no black frame.
+2. Permutation budgets fail the cook; nobody raises a budget without a person's review.
+3. Errors name the graph node and pin, or the include and line.

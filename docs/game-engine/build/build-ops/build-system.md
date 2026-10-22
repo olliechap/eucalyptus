@@ -1,0 +1,318 @@
+# Build system build spec (`euc_build`, `xtask`)
+
+| | |
+|---|---|
+| Module spec | [build-ops/build-system.md](../../modules/build-ops/build-system.md) |
+| Crates | `euc_build` (L6), `xtask` (outside the layers) |
+| Level now | v1 partial: workspace, `check-deps`, `check-settings`, `check-plan`, `xtask ci`, `deny.toml` |
+| Next level | crate sides, the server check and determinism lints (M0), layer map as data, edition 2024, profiles and the CI graph (M1), hot builds (P3a), shared cache and remote execution (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `euc_build` is 23 lines: `required_checks()` and `policy_files()` name the checks; nothing runs
+  from it.
+- `xtask` (945 lines): `check-deps` with `LAYERS` and `PEERS` hard-coded in `layers.rs` (normal
+  `[dependencies]` only), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
+  (fmt, clippy with `-D warnings`, tests, layers, settings, plan, `cargo deny` if installed),
+  `package`, `repro`, `budgets-sync`.
+- `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
+  up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
+- The workspace is on edition 2021 with no `[workspace.lints]` and no `clippy.toml`.
+- Nothing checks that sim and server crates stay free of window, GPU and audio code (README §7.1
+  rule 5). `euc_platform` pulls `winit` and `gilrs` into every crate above it (PLAT-01 fixes the
+  crate; BUILD-02 adds the check).
+- Clock reads and hash containers in sim crates (counted on `7ae8947`): `euc_ecs` 5 clock reads
+  and 9 hash-container uses, `euc_nav` 1 and 10, `euc_nav_build` 0 and 2, `euc_script` 3 and 0,
+  `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
+  audio read the clock by design.
+- **Missing:** profiles, the CI graph as data, `CiReport`, affected-crate checks, sccache wiring,
+  hot builds and codegen hooks, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
+  none live.
+
+## Work packages
+
+### BUILD-01 Crate sides in Cargo metadata
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M0 | S | — | todo |
+
+**Goal.** Every workspace crate says which side it belongs to and whether it ships, so checks can
+reason about server builds without a hand-kept list.
+
+**Read first.** README §7.1 rule 5; the direction review's R3 row; `engine/xtask/src/layers.rs`
+(`euc_manifests`, `package_name`).
+
+**Change.** Each `engine/crates/**/Cargo.toml` and `engine/games/*/Cargo.toml` gets
+
+```toml
+[package.metadata.euc]
+side = "shared"   # shared | server | client | tool
+ships = true      # false for editor, tooling, verification and xtask-only crates
+```
+
+`shared` means it may be linked by a dedicated server (sim, gameplay, networking, assets at
+runtime); `client` means presentation (RHI, renderer, audio device, UI, client); `tool` means the
+studio, cook, MCP, verification and build crates. A new `xtask` module `sides.rs` reads them and
+`check-deps` fails a crate with no `side`, an unknown value, or a `shared`/`server` crate that
+depends on a `client` or `tool` crate.
+
+**Tests.** `xtask` unit tests on fixture manifests: missing side, bad value, shared → client edge
+rejected, client → shared accepted.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Sides follow the module specs' crate lists; where a crate's side is unclear (for example
+`euc_input`, which has both a sim part and a device part), the PR lists it with the reason chosen.
+
+### BUILD-02 `xtask check-server`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M0 | M | BUILD-01, PLAT-01 | todo |
+
+**Goal.** One command proves no `shared` or `server` crate pulls `winit`, `wgpu`, `cpal`, `gilrs`,
+`egui` or a `client` crate into its normal dependency closure, and `xtask ci` runs it.
+
+**Read first.** BUILD-01; PLAT-01's **Done when**; `cargo metadata --format-version 1` (the `resolve`
+graph and `dep_kinds`).
+
+**Change.** `engine/xtask/src/server.rs`: run `cargo metadata` once, walk each `shared`/`server`
+crate's normal dependencies (skip dev and build edges, honour the features each edge enables), and
+report the path from the crate to each forbidden package. Add `check-server` to the usage text and
+to `ci()` after the layer check. The forbidden list lives in one constant with a comment naming
+README §7.1 rule 5.
+
+**Tests.** A fixture `cargo metadata` JSON (written by the test) with a shared → winit path reports
+the full path; a clean fixture passes.
+
+**Done when.** `cargo run -p xtask -- check-server` passes on the workspace (after PLAT-01, since every
+offending path known on `7ae8947` runs through `euc_platform`'s `winit` and `gilrs`); `cargo test -p xtask`; `cargo run -p xtask -- ci`.
+
+**Review.** No allow list of known violations; if a crate still fails, the fix belongs in that crate
+or this WP waits.
+
+### BUILD-03 Refresh the docs that describe removed games as present
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** No doc says *Two-Up* or *Sky Pool Drop* is in the repository, playable, gated or waiting on
+a task, while history (what those phases proved, decision logs) stays.
+
+**Read first.** AGENTS.md (the games were removed in October 2026); `HANDOFF.md`;
+`docs/game-engine/progress.md`.
+
+**Steps.**
+1. `grep -rn "Sky Pool Drop\|Two-Up\|task 20[0-9]" docs/ engine/crates --include=*.md`.
+2. Sort each hit into *history* (keep) or *present-tense claim* (rewrite). Known claims: the roadmap
+   README saying Sky Pool Drop is playable; the Implementation status of navigation, asset database
+   (task 202) and verification (bot and screenshot gates, task 201 goldens); module definitions of
+   done that name *Two-Up* as the game that proves them (reword to "the phase game", keeping the
+   targets).
+3. Rewrite claims to match the code, and list every changed line in the PR.
+
+**Tests.** None (docs). `cargo run -p xtask -- check-settings` still passes (it reads READMEs).
+
+**Done when.** The grep in step 1 shows only history; `cargo run -p xtask -- ci`.
+
+**Review.** No Open section marked Decided; no `docs/game/` file touched; roadmap phase plans keep
+their content.
+
+### BUILD-04 Determinism lints
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M0 | M | BUILD-01, NAV-01 | todo |
+
+**Goal.** Clippy fails a `shared` crate that reads the wall clock, uses an unseeded RNG or uses a
+`HashMap`/`HashSet` with the default hasher, so README rule 7 is checked instead of remembered.
+
+**Read first.** [Rules for every work package](../README.md#rules-for-every-work-package) rule 7;
+"Where the code stands" above for the current counts; NAV-01.
+
+**Change.**
+- `engine/clippy.toml`: `disallowed-methods` for `std::time::Instant::now`,
+  `std::time::SystemTime::now` and `rand::thread_rng`; `disallowed-types` for
+  `std::collections::HashMap`, `std::collections::HashSet` and
+  `std::collections::hash_map::RandomState`, each with a `reason`.
+- Crates whose side is `client` or `tool`, and the kernel, platform, diagnostics, transport and
+  audio (which own real time), add `#![allow(clippy::disallowed_methods, clippy::disallowed_types)]`
+  at the crate root with a comment saying why.
+- In the remaining shared crates, replace each use: clock reads go through `euc_kernel` time or a
+  diagnostics scope (`euc_script`'s `host.rs`, `euc_ecs` `lib.rs`); hash containers become
+  `BTreeMap`/`BTreeSet` where iterated, or keep a fixed hasher with a local `#[allow]` and a reason
+  where only looked up. Tests may allow the lint in their own module.
+- `engine/Cargo.toml` gains `[workspace.lints.clippy]` with `disallowed_methods = "deny"` and
+  `disallowed_types = "deny"`, and every crate sets `lints.workspace = true`, so the lints fail even
+  without `-D warnings`. A crate-root `#![allow]` still overrides them where allowed above.
+
+**Tests.** The existing tests pass unchanged; a fixture crate under `engine/xtask/tests/` that calls
+`Instant::now` fails clippy.
+
+**Done when.** `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Every `#[allow]` has a reason; no behaviour change in sim crates beyond iteration order
+(state hashes from ECS-01 unchanged or explained).
+
+### BUILD-05 Layer map as data
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | BUILD-01 | todo |
+
+**Goal.** `LAYERS` and `PEERS` move from `layers.rs` to `engine/layers.ron`, read by `xtask`,
+`euc_knowledge` and agent orchestration's plan validator, so the map has one source.
+
+**Tests.** `xtask` layer tests read the RON; a round-trip test proves the RON equals the old table.
+
+**Done when.** `cargo test -p xtask -p euc_knowledge`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** `engine/layers.ron` is added to `agents/protected-areas.ron` in the same PR, marked for a
+person's approval.
+
+### BUILD-06 Edition 2024
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | L | BUILD-04 | todo |
+
+**Goal.** The workspace builds on edition 2024 with no behaviour change.
+
+**Steps.** `cargo fix --edition` crate by crate in layer order, one commit per group; fix
+`unsafe extern`, `gen` keyword, RPIT capture and `if let` scope changes by hand; set
+`edition = "2024"` in `[workspace.package]`.
+
+**Done when.** `cargo test`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** No public API change; tail-expression drop order changes reviewed in `unsafe` and lock
+code.
+
+### BUILD-07 Build profiles and a build-time baseline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | BUILD-01 | todo |
+
+**Goal.** `client-ship` and `server-ship` profiles exist as RON, `xtask build --profile <name>` turns
+one into a Cargo invocation, and a baseline records clean and incremental build times on the
+reference machine.
+
+**Read first.** Module spec Profiles and task slicing step 3.
+
+**Change.** `euc_build/src/profile.rs` (load, check shipping rules: never `editor` or `tools`;
+`server-ship` never links a `client` crate), `xtask build`. Optional sccache when `build.sccache` is
+on and `sccache` is on `PATH`.
+
+**Tests.** Golden Cargo argument lists per profile; `server_ship_with_client_crate_refused`.
+
+**Settings.** `build.jobs`, `build.sccache` live.
+
+**Done when.** `cargo test -p euc_build -p xtask`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The build-time numbers go in `verify/baselines/` as a separate commit for a person to
+approve.
+
+### BUILD-08 CI graph as data and `CiReport`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** `xtask ci` reads its steps from `engine/ci/pre-merge.ron` and writes a `CiReport` JSON, and
+`xtask ci --affected` runs tests only for crates a change reaches.
+
+**Read first.** Module spec task slicing step 5; `euc_verify`'s suite selection (reuse it by
+execing `euc-verify`, not by depending on it: invariant 4).
+
+**API.** `pub enum CiStep { Cargo(Vec<String>), Xtask(Vec<String>), Verify(Vec<String>), Package }`;
+`pub struct CiReport { pub steps: Vec<CiStepResult>, pub ok: bool }`.
+
+**Tests.** A fixture pipeline with a failing step stops the run and records it.
+
+**Settings.** `build.affected_tests`, `build.pre_merge_timeout_min` live.
+
+**Done when.** `cargo test -p euc_build -p xtask`; `cargo run -p xtask -- ci` gives the same steps as
+before; `cargo run -p xtask -- check-settings`.
+
+**Review.** The GitHub workflow calls `xtask ci` rather than repeating its steps.
+
+### BUILD-09 Hot builds and codegen hooks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | BUILD-08, SCRIPT-01 | todo |
+
+**Scope.** The hot-build driver for scripting's plugin crates, `check-hot-reload` lints, codegen
+stubs that exec missing tools with a clear error.
+
+**Spec.** Task slicing step 6.
+
+### BUILD-10 Shared cache and warm snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | BUILD-07 | todo |
+
+**Scope.** A shared sccache or cache folder for agents and cook workers; warm snapshots so a new
+worktree starts with a built target.
+
+**Spec.** Task slicing step 8; [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v2.
+
+### BUILD-11 Remote execution for rustc
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | BUILD-10 | todo |
+
+**Scope.** Remote execution behind `build.remote_exec`, one action kind (rustc) first, with
+bit-identical outputs against local on a 20-crate sample.
+
+**Spec.** Task slicing step 9.
+
+### BUILD-12 Forge status hook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | BUILD-08 | blocked: decision (credentials and status writes to the forge) |
+
+**Scope.** Post `CiReport` results as pull-request statuses when a person runs the checks locally.
+A person decides how credentials are held; the studio's network rule (AGENTS.md) applies.
+
+**Spec.** Task slicing step 7.
+
+### BUILD-13 Release matrix as pipeline data
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | BUILD-08 | todo |
+
+**Scope.** PC and future console targets as pipeline data; supply-chain checks on `cargo vet`
+imports.
+
+**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3.
+
+### BUILD-14 v3 hermetic builds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | BUILD-11 | todo |
+
+**Scope.** Hermetic REAPI for link and cook-worker actions.
+
+**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
+2. No normal dependency from a lower layer to a higher one; the only upward edge allowed is a
+   dev-dependency on `euc_verify_harness`.
+3. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`; it execs them.
+4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
+5. A new third-party dependency is a proposal until a person records the licence check (and a
+   `cargo vet` audit once vet is set up).
