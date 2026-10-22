@@ -25,7 +25,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** One set of matrix and 4-vector types for the engine, so the renderer and others stop keeping
 their own.
@@ -68,7 +68,7 @@ matrices, tolerance 1e-4); `perspective_maps_near_to_one_far_to_zero` (reverse Z
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `math.strict` is read when an app starts, and a debug assertion catches a changed floating
 point environment (flush-to-zero, rounding mode) on the sim thread.

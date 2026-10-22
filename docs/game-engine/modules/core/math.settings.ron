@@ -17,6 +17,7 @@
             cost: [Cpu],
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

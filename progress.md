@@ -109,9 +109,9 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | # | Module | Crate(s) | Due by P2 | Status | Done | Still to do (phase) |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool, fixed tick clock, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** `ProfilerHooks` trait, deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
-| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling, the aligned allocator ECS needs. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
-| 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** matrices, `Vec4`, `Vec3A`, unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
+| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks and scoped jobs, fixed tick clock, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
+| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator, aligned blocks | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
+| 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
@@ -236,13 +236,16 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 
 **Done**
 - Priority job pool with four FIFO lanes; `JobHandle::wait` helps while waiting; panics reach the waiter.
+- `ProfilerHooks` trait on the job pool (jobs, waits, park and unpark, frame marks), free when none is installed.
+- Borrow-safe `JobSystem::scope` and `join`: scoped jobs borrow local data, the waiter helps, panics resume after every job ends.
+- `AppStates<S>`: an app state stack over a game's own state enum, with entry and exit for one frame and run conditions.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
 - `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.
 - Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine.
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
 
 **To do**
-- **P1 debt:** the `ProfilerHooks` trait (diagnostics has a separate struct today); deterministic mode and latency markers from the v1 contents; agent surface; `#[plugin]`, `job!`.
+- **P1 debt:** diagnostics implementing the kernel's `ProfilerHooks` (DIAG-01; it has a separate struct today); deterministic mode and latency markers from the v1 contents; agent surface; `#[plugin]`, `job!`.
 - **P2 debt:** the game window taking pause and step from the studio's Play; frame pacing with the kernel's frame loop under the client (the client's frame is the redraw, capped at 0.1 s); starter scenes for templates.
 - **P3:** network and render phases, `TickTime`, `nudge_time_scale`, latency priorities.
 - **P4 (v2):** work-stealing per-priority deques, borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, pacer with late input sampling, server tick loop, hybrid-core topology; more than one window or view.
@@ -256,9 +259,10 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - `Arena` with fixed capacity and correct over-alignment; `Pool`; `FrameArena`.
 - Tagged budgets that work before `MemorySystem::init`.
 - `CountingAllocator` (opt-in `GlobalAlloc`, not installed by the crate).
+- `AlignedBlock`: tagged, zeroed, over-aligned blocks (64 B to page size) for ECS chunks.
 
 **To do**
-- **P1 debt:** a wrapped mimalloc-class global backend with large-allocation headers; `VirtualRange` frame arenas (virtual-memory commits); pressure, guards and leak sampling; an aligned allocator (ECS needs it for 64-byte chunks).
+- **P1 debt:** a wrapped mimalloc-class global backend with large-allocation headers; `VirtualRange` frame arenas (virtual-memory commits); pressure, guards and leak sampling.
 - **P4 (v2):** forked backend with per-tag segments, VM bump allocator, magazine pools, per-cell arenas for streaming, per-subsystem budgets.
 - **P5:** console page providers; large pages on servers.
 - **P6–P7 (v3):** predictive pressure from world partition, per-crate budgets in CI, unified CPU/GPU budget view.
@@ -269,9 +273,11 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 
 **Done**
 - 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 `Rng` streams.
+- `Vec4`, `Vec3A`, `Mat3` and `Mat4` with reverse-Z projections, `look_to_rh` and inverse; they match the renderer's numbers (REND-01 moves it over).
+- `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 
 **To do**
-- **P1 debt:** matrices, `Vec4`, `Vec3A` (none exist in the crate); `range_u32` uses modulo (biased) instead of Lemire; streams not derived with SplitMix64; `HashRng`.
+- **P1 debt:** `range_u32` uses modulo (biased) instead of Lemire; streams not derived with SplitMix64; `HashRng`.
 - **P2 debt (v1 contents, P1–P3 window):** noise, splines, SIMD and SoA kernels, agent surface.
 - **P3:** strict (cross-platform deterministic) mode via `libm`, fixed point, network quantisers.
 - **P4 (v2):** `DAabb`, `f64` world; forked core types, correctly-rounded trig, intrinsic SoA kernels, fixed-point rollback types.
@@ -288,7 +294,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 
 **To do**
-- **P1 debt:** running waves in parallel (systems take `&mut World`, so each wave runs one system at a time until typed queries exist); 64-byte chunk alignment (needs memory's aligned allocator); hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
+- **P1 debt:** running waves in parallel (systems take `&mut World`, so each wave runs one system at a time until typed queries exist); 64-byte chunk alignment (ECS-05, on memory's `AlignedBlock`); hard-limit benches proven on the console-baseline machine (ignored today); Miri (not published for toolchain 1.99.0).
 - **P3:** rollback-grade snapshots, with compression once the zstd licence is chosen; lock-free id reservation; per-job command buffers; `EntityGuid` and its index.
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.

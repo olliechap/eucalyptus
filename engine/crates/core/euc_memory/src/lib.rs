@@ -1,13 +1,15 @@
-//! Milestone 1 slice of `euc_memory`: tags, a bump arena, a pool, and budget reports.
+//! Milestone 1 slice of `euc_memory`: tags, a bump arena, a pool, over-aligned blocks and
+//! budget reports.
 //!
 //! The global allocator and virtual-memory commits from the memory spec are not in this
-//! skeleton. Callers allocate through [`Arena`] and [`Pool`] and record reservations on
-//! [`MemorySystem`].
+//! skeleton. Callers allocate through [`Arena`], [`Pool`] and [`AlignedBlock`] and record
+//! reservations on [`MemorySystem`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -49,6 +51,11 @@ pub enum MemoryError {
         available: usize,
     },
     BadHandle,
+    /// A zero size, or an alignment that is not a power of two.
+    BadLayout {
+        size: usize,
+        align: usize,
+    },
 }
 
 impl std::fmt::Display for MemoryError {
@@ -65,6 +72,9 @@ impl std::fmt::Display for MemoryError {
                 )
             }
             Self::BadHandle => write!(f, "stale pool handle"),
+            Self::BadLayout { size, align } => {
+                write!(f, "cannot allocate {size} bytes aligned to {align}")
+            }
         }
     }
 }
@@ -344,6 +354,11 @@ impl MemorySystem {
         *used = used.saturating_sub(bytes);
     }
 
+    /// Bytes reserved for `tag` now, with or without a budget.
+    pub fn reserved_bytes(tag: MemTag) -> u64 {
+        Self::state().reserved[usize::from(tag.0)]
+    }
+
     pub fn report() -> BudgetReport {
         let state = Self::state();
         let tags = state
@@ -375,6 +390,87 @@ impl MemorySystem {
             }
         }
         level
+    }
+}
+
+/// A zeroed heap block with a chosen alignment, charged to a tag on [`MemorySystem`]. Dropping
+/// it frees the block and releases the charge. ECS chunks use it for 64-byte alignment.
+pub struct AlignedBlock {
+    ptr: NonNull<u8>,
+    layout: Layout,
+    tag: MemTag,
+}
+
+// SAFETY: the block owns its allocation outright, like a `Box<[u8]>`: no other value aliases
+// `ptr`, and the allocator may free from any thread, so moving the owner to another thread is
+// sound.
+unsafe impl Send for AlignedBlock {}
+// SAFETY: `&AlignedBlock` only reads `ptr`, `len` and `tag`; it never reads or writes the
+// bytes. Writing through `as_ptr` is the caller's own `unsafe`, which must synchronise like any
+// other shared raw pointer.
+unsafe impl Sync for AlignedBlock {}
+
+impl AlignedBlock {
+    /// `size` zeroed bytes at an address that is a multiple of `align`. Refuses a zero size, an
+    /// alignment that is not a power of two, a layout too large to describe, and a charge over
+    /// `tag`'s hard budget.
+    pub fn new_zeroed(size: usize, align: usize, tag: MemTag) -> Result<Self, MemoryError> {
+        let layout = Layout::from_size_align(size, align)
+            .ok()
+            .filter(|layout| layout.size() > 0)
+            .ok_or(MemoryError::BadLayout { size, align })?;
+        MemorySystem::try_reserve(tag, size as u64)?;
+        // SAFETY: `layout` has a non-zero size, checked above.
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        let Some(ptr) = NonNull::new(ptr) else {
+            MemorySystem::release(tag, size as u64);
+            return Err(MemoryError::OutOfMemory {
+                tag: tag.name(),
+                needed: size,
+                available: 0,
+            });
+        };
+        Ok(Self { ptr, layout, tag })
+    }
+
+    /// The first byte. Valid for [`len`](Self::len) bytes until the block drops.
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+
+    pub fn len(&self) -> usize {
+        self.layout.size()
+    }
+
+    /// Always false: an empty block is refused.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    pub fn align(&self) -> usize {
+        self.layout.align()
+    }
+
+    pub fn tag(&self) -> MemTag {
+        self.tag
+    }
+}
+
+impl Drop for AlignedBlock {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` came from `alloc_zeroed` with this `layout` and is freed only here.
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
+        MemorySystem::release(self.tag, self.layout.size() as u64);
+    }
+}
+
+impl std::fmt::Debug for AlignedBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlignedBlock")
+            .field("len", &self.len())
+            .field("align", &self.align())
+            .field("tag", &self.tag)
+            .finish()
     }
 }
 
@@ -476,6 +572,13 @@ unsafe impl GlobalAlloc for CountingAllocator {
 mod tests {
     use super::*;
 
+    /// Held by tests that read reservations, since `MemorySystem::init` clears every tag.
+    static BUDGETS: Mutex<()> = Mutex::new(());
+
+    fn budgets() -> MutexGuard<'static, ()> {
+        BUDGETS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn arena_allocates_resets_and_tracks_high_water() {
         let mut arena = Arena::with_reserve(MemTag::Ecs, 256).unwrap();
@@ -526,6 +629,7 @@ mod tests {
 
     #[test]
     fn budgets_report_soft_and_hard_pressure() {
+        let _budgets = budgets();
         MemorySystem::init(vec![MemoryBudget {
             tag: MemTag::Editor,
             soft_bytes: 10,
@@ -540,6 +644,59 @@ mod tests {
         assert!(!report.tags[0].over_hard);
         MemorySystem::release(MemTag::Editor, 12);
         assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
+    }
+
+    #[test]
+    fn aligned_block_alignment_64_and_4096() {
+        for align in [64, 4096] {
+            let block = AlignedBlock::new_zeroed(100, align, MemTag(201)).unwrap();
+            assert_eq!(block.as_ptr() as usize % align, 0, "align {align}");
+            assert_eq!((block.len(), block.align()), (100, align));
+            // SAFETY: the block owns `len` initialised (zeroed) bytes and nothing else uses them.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(block.as_ptr(), block.len()) };
+            assert!(bytes.iter().all(|b| *b == 0));
+            bytes[99] = 7;
+            assert_eq!(bytes[99], 7);
+        }
+    }
+
+    #[test]
+    fn aligned_block_charges_tag() {
+        let _budgets = budgets();
+        let tag = MemTag(202);
+        let before = MemorySystem::reserved_bytes(tag);
+        let block = AlignedBlock::new_zeroed(16 * 1024, 64, tag).unwrap();
+        assert_eq!(MemorySystem::reserved_bytes(tag), before + 16 * 1024);
+        assert_eq!(block.tag(), tag);
+        drop(block);
+        assert_eq!(MemorySystem::reserved_bytes(tag), before);
+
+        MemorySystem::init(vec![MemoryBudget {
+            tag,
+            soft_bytes: 512,
+            hard_bytes: 1024,
+        }]);
+        let refused = AlignedBlock::new_zeroed(2048, 64, tag).unwrap_err();
+        assert!(
+            matches!(refused, MemoryError::OutOfMemory { .. }),
+            "{refused}"
+        );
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+        MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    fn zero_size_rejected() {
+        let err = AlignedBlock::new_zeroed(0, 64, MemTag::Ecs).unwrap_err();
+        assert_eq!(err, MemoryError::BadLayout { size: 0, align: 64 });
+        let err = AlignedBlock::new_zeroed(64, 48, MemTag::Ecs).unwrap_err();
+        assert_eq!(
+            err,
+            MemoryError::BadLayout {
+                size: 64,
+                align: 48
+            }
+        );
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub enum KernelError { /* existing */ PresentationInHeadless { plugin: &'static 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** The kernel calls an installed profiler on job begin and end, wait begin and end, park and
 unpark, and frame boundaries, at zero cost when none is installed.
@@ -106,7 +106,7 @@ impl JobSystem { pub fn set_profiler(&self, hooks: std::sync::Arc<dyn ProfilerHo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | — | todo |
+| M1 | L | — | review |
 
 **Goal.** Callers can spawn jobs that borrow local data, with every job finished before `scope`
 returns; ECS parallel waves (ECS-04) run on it.
@@ -249,7 +249,7 @@ Pokered in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-01 | todo |
+| M1 | S | KERN-01 | review |
 
 **Goal.** Games share a small state stack (boot, menu, loading, play, pause and game-defined states)
 with run conditions, instead of each game writing its own.

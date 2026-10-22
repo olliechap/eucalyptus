@@ -74,6 +74,10 @@ pub struct ClientDesc {
     /// a 2D one, or 2D menus over its world ([`ClientDesc::two_d_with_world`]). `forward2d`
     /// always has the canvas.
     pub canvas: bool,
+    /// Strict float mode (`math.strict`): the engine's own deterministic transcendentals on
+    /// every platform. A game that saves `math.strict: true` in its `config/math.ron` sets this
+    /// to match; the client applies it once, before the game starts.
+    pub strict_math: bool,
 }
 
 impl ClientDesc {
@@ -94,6 +98,7 @@ impl ClientDesc {
             content: None,
             pipeline: PipelineKind::Deferred,
             canvas: false,
+            strict_math: false,
         }
     }
 
@@ -268,6 +273,9 @@ impl Client {
         window: Option<WindowParts>,
     ) -> Result<Self, String> {
         let program = desc.program;
+        // `math.strict` needs a restart, so it is applied once, here, before any simulation.
+        euc_math::apply_settings(desc.strict_math);
+        euc_math::assert_fp_environment();
         let mut renderer = Renderer::new(
             device,
             RendererDesc {
@@ -357,6 +365,9 @@ impl Client {
     /// to [`Client::time`]. A display mode the player did not keep goes back when its countdown
     /// runs out. Screenshot runs, which step on the game's own clock, leave it out.
     pub fn begin_frame(&mut self) -> f32 {
+        // The game steps its world on this thread; a debug build checks nothing (a driver or a
+        // plugin) changed its floating-point environment since the last frame.
+        euc_math::assert_fp_environment();
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(MAX_FRAME_S);
         self.last = now;

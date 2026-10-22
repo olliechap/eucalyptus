@@ -366,6 +366,54 @@ mod tests {
         assert!(close(in_view.x, 0.0) && close(in_view.y, 0.0) && in_view.z < 0.0);
     }
 
+    /// `euc_math`'s matrices (MATH-01) give the same numbers as this module's, so REND-01 can
+    /// switch to them without changing a frame.
+    #[test]
+    fn euc_math_matrices_match_the_renderer_conventions() {
+        fn same(ours: &Mat4, theirs: &euc_math::Mat4) {
+            for (c, (ours, theirs)) in ours.cols.iter().zip(theirs.to_cols_array()).enumerate() {
+                for (r, (a, b)) in ours.iter().zip(theirs).enumerate() {
+                    assert!(
+                        (a - b).abs() <= 1e-5 * a.abs().max(1.0),
+                        "({r}, {c}): {a} {b}"
+                    );
+                }
+            }
+        }
+        same(
+            &Mat4::perspective_reverse_z(1.2, 16.0 / 9.0, 0.1, None),
+            &euc_math::Mat4::perspective_rh_reverse_z(1.2, 16.0 / 9.0, 0.1),
+        );
+        let (height, aspect) = (20.0, 1.5);
+        let (h, w) = (height * 0.5, height * 0.5 * aspect);
+        same(
+            &Mat4::orthographic_reverse_z(height, aspect, 0.5, 300.0),
+            &euc_math::Mat4::orthographic_rh(-w, w, -h, h, 0.5, 300.0),
+        );
+        let transform = Transform {
+            translation: Vec3::new(3.0, -1.0, 7.5),
+            rotation: Quat::from_axis_angle(Vec3::new(0.3, 1.0, -0.2), 0.8),
+            scale: Vec3::new(2.0, 0.5, 1.25),
+        };
+        same(
+            &Mat4::from_transform(&transform, Vec3::ZERO),
+            &euc_math::Mat4::from_transform(&transform),
+        );
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        let rotation = look_rotation(eye, Vec3::ZERO, Vec3::Y);
+        let view = Mat4::view(eye, rotation);
+        let look = euc_math::Mat4::look_to_rh(
+            eye,
+            rotation.rotate(Vec3::FORWARD),
+            rotation.rotate(Vec3::UP),
+        );
+        same(&view, &look);
+        let vp = Mat4::perspective_reverse_z(1.2, 1.5, 0.1, Some(50.0)).mul(&view);
+        let theirs = euc_math::Mat4::from_cols_array(vp.cols);
+        same(&vp.inverse().unwrap(), &theirs.inverse().unwrap());
+        same(&vp.transpose(), &theirs.transpose());
+    }
+
     #[test]
     fn inverse_and_planes_agree_with_projection() {
         let view = Mat4::view(
