@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_voxel` |
 | Depends on | [renderer](renderer.md) (peer: `MeshData`, the mesh pool, `GpuScene::set_geometry`), [materials-shaders](materials-shaders.md) (peer: the pixel material is a material graph) |
-| Used by | Games that show pixel art in 3D; the first is the *Pokered* side game's voxel view in `engine/games/pokered` |
+| Used by | Games that show pixel art in 3D; the first is the *Pokered* side game's voxel view in its own repository (`eucalyptus-pokered`) |
 | Phase first needed | Built ahead of need for the *Pokered* side game; v2 when a game edits voxels at run time |
 | Status | Design |
 

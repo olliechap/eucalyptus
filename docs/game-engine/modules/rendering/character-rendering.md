@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_char_render` |
 | Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md) (shadow terms, GI, `lit_hdr`), [physics](../simulation/physics.md) (`ClothSim` positions), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
-| Used by | [world-editor](../editor/world-editor.md) (character preview), [verification](../ai-tooling/verification.md) (golden characters) |
+| Used by | world-editor (studio) (character preview), [verification](../ai-tooling/verification.md) (golden characters) |
 | Phase first needed | P2 (hero mesh on the skinned path), v1 by P3 (the deck's cast with a LOD chain), v2 skin/hair/crowds by P5, 150-participant LOD by P6, v3 by P7 |
 | Status | Design |
 
@@ -335,7 +335,7 @@ The runtime is in-house from P2. Embree is cook-only.
 - **Shading-model slots** agreed with materials (five ids) and a strand `MaterialDomain::Custom`.
 - **Hero content**: one player body, one face with 52 blendshapes, one groom under 30k strands, eye and teeth materials, a wrinkle set.
 - **Crowd content**: one pedestrian archetype with 64 variants, a 2k-triangle crowd mesh, an animation-texture atlas of walk/idle/talk (each ≤ 2 s), an impostor atlas.
-- **Preview panel** in [world-editor](../editor/world-editor.md): LOD force, profile sliders, groom stats. Uses the agent surface, no second renderer.
+- **Preview panel** in world-editor (studio): LOD force, profile sliders, groom stats. Uses the agent surface, no second renderer.
 - **Golden captures**: front and rim-light frames of the hero, and a 32-pedestrian street, stored in [verification](../ai-tooling/verification.md) `GoldenStore`.
 - **Competitive config**: `r.char.competitive` packaged with the P6 game mode, SSS and strands off.
 - rustdoc on public types and a crate `AGENT.md` listing the LOD table and the no-allocation rule.

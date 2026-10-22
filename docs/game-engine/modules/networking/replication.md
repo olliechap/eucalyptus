@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_replication`, `euc_replication_macros` (`#[replicated]` attribute and `#[rpc]`), `euc_replication_mesh` (server meshing: shard links, handoff, gateway; feature `server`, needed from P7) |
 | Depends on | [transport](transport.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [asset-database](../assets/asset-database.md) (`AssetId`, `ContentHash`), [world-partition](../world/world-partition.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), [editor-shell](../editor/editor-shell.md) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
+| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), editor-shell (studio) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 (server meshing) by P7 |
 | Status | Design |
 
@@ -670,7 +670,7 @@ NetClassDesc(
 | [time-weather](../world/time-weather.md) | `EnvironmentSnapshot` as an always-relevant replicated resource, `LightningStrike` events | Replication of resources (singleton entities) |
 | [online-services](online-services.md) | Session id, the shard region config (P7) and the replay upload destination, as config defined here (no crate edge to L5) | `ReplayManifest`, per-session bandwidth stats, replicated positions for the voice SFU; `ShardMap` stays in `euc_replication_mesh` |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Per-client bandwidth, staleness, budget saturation aggregates as `Metrics` |
-| [editor-shell](../editor/editor-shell.md) | — | Multi-client PIE over loopback; replication inspector panel data |
+| editor-shell (studio) | — | Multi-client PIE over loopback; replication inspector panel data |
 | [verification](../ai-tooling/verification.md) | — (bots connect through transport) | Desync detector, interest and bandwidth counters, 150-participant fixtures, bandwidth gates |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `net.repl.*` commands |
 

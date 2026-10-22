@@ -55,8 +55,8 @@ through one uniform, reflectable model.
 - Network replication of components: [replication](../networking/replication.md).
 - Prediction rollback buffers: [prediction-lag-compensation](../networking/prediction-lag-compensation.md).
 - Spatial indexing (what is near X): [world-partition](../world/world-partition.md) and [physics](../simulation/physics.md).
-- Prefab and level-instance authoring: [world-editor](../editor/world-editor.md), [world-partition](../world/world-partition.md).
-- Undo/redo transactions: [editor-shell](../editor/editor-shell.md) (built on ECS change tracking plus `euc_reflect` patches).
+- Prefab and level-instance authoring: world-editor (studio), [world-partition](../world/world-partition.md).
+- Undo/redo transactions: editor-shell (studio) (built on ECS change tracking plus `euc_reflect` patches).
 
 ## What to build
 
@@ -79,7 +79,7 @@ through one uniform, reflectable model.
 17. **Diagnostics**: per-system timing spans, archetype/entity counts metrics, system graph export (DOT/JSON), conflict explanations.
 18. **Agent surface**: query entities, read/write components through reflection, spawn from templates, step schedules, dump the system graph.
 19. **Benchmarks and test fixtures**: standard synthetic worlds (1M simple entities, 100k complex characters, high-churn) used by perf gates.
-20. **`EntityGuid`**: a reflected `EntityGuid(u64)` component, assigned once when an entity is placed or first saved and never reused. A per-world index maps `EntityGuid → Entity` for loaded entities. [world-partition](../world/world-partition.md) persists it in cell source files and patch logs, [world-editor](../editor/world-editor.md) uses it for picking and selection, and saves reference it. Uniqueness inside a world is checked at cook time.
+20. **`EntityGuid`**: a reflected `EntityGuid(u64)` component, assigned once when an entity is placed or first saved and never reused. A per-world index maps `EntityGuid → Entity` for loaded entities. [world-partition](../world/world-partition.md) persists it in cell source files and patch logs, world-editor (studio) uses it for picking and selection, and saves reference it. Uniqueness inside a world is checked at cook time.
 
 ## How it works
 
@@ -421,7 +421,7 @@ fn integrate_velocity(
 | [renderer](../rendering/renderer.md), [audio-engine](../audio/audio-engine.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `Extract` schedule with read-only main-world access |
 | [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`); `EntityGuid` for cell source files and patch logs |
 | [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
-| [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo; `EntityGuid` and `entity_by_guid` for picking and selection |
+| editor-shell (studio), world-editor (studio) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo; `EntityGuid` and `entity_by_guid` for picking and selection |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | ECS commands and queries (see Agent surface) |
 | [verification](../ai-tooling/verification.md) | — | Deterministic mode, snapshot hashing for golden/determinism tests, benchmark worlds |
 
@@ -474,7 +474,7 @@ v2 design; the API sketch above is designed so either path fits behind it.
 - **Macros crate** (`euc_ecs_macros`): `Component`, `Resource`, `Bundle`, `Event`, `SystemSet`, `ScheduleLabel` derives with good compile errors (agents read them).
 - **Standard plugin** (`EcsPlugin`) adding core schedules, transform hierarchy hooks, and diagnostics.
 - **Benchmark worlds**: `bench_worlds` module generating the standard synthetic worlds deterministically from a seed.
-- **Editor tooling**: entity inspector (via reflection), archetype browser, system graph viewer with conflict highlighting, per-system timing panel ([editor-shell](../editor/editor-shell.md) panels using the agent surface data).
+- **Editor tooling**: entity inspector (via reflection), archetype browser, system graph viewer with conflict highlighting, per-system timing panel (editor-shell (studio) panels using the agent surface data).
 - **Debug overlay**: live entity/archetype counts and top-10 slowest systems ([diagnostics](diagnostics.md)).
 - **Docs**: rustdoc on every public item with an example; `AGENT.md` in the crate summarising invariants below.
 - **CI gates**: unit + property + loom + Miri (on `unsafe` modules) + perf benches against baselines.

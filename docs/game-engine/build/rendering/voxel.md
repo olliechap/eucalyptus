@@ -38,7 +38,7 @@ on a generated field); `uvs_unchanged_by_sharing` (every face samples the same t
 
 **Settings.** `voxel.merge_faces` live (off keeps the old output).
 
-**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** Output deterministic and sorted.
 
@@ -55,7 +55,7 @@ rectangle, so a map and its neighbours share one material and draw in fewer call
 
 **Tests.** `atlas_rects_do_not_overlap`, `padding_prevents_bleed` (nearest sampling at rect edges).
 
-**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** Atlas size within the device's max texture size; error otherwise.
 
@@ -70,7 +70,7 @@ averaged texel), registered with the renderer's mesh LODs.
 
 **Tests.** `lod_mesh_is_watertight`, `lod_vertex_ratio`.
 
-**Done when.** `cargo test -p euc_voxel`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** After VOX-01 to VOX-03, *Pokered* switches over and its voxel row becomes Done.
 

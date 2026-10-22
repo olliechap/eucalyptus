@@ -17,7 +17,7 @@
 | Layer | L2 Engine services (`euc_audio`); `euc_audio_world` adapter sub-crate at L3 |
 | Crate(s) | `euc_audio` (mixer, voices, DSP, spatialisation, events, music; `cook` module behind `tools` for encoders, bank builder, acoustic bake), `euc_audio_types` (server-safe: `SoundEventId`, `GameplayLoudness` event, parameter ids; no mixer), `euc_audio_world` (L3 adapter: ECS sync, `AcousticQuery` over physics and world-partition) |
 | Depends on | core/* (kernel, memory, math, ecs, platform, reflection, diagnostics), assets/* (asset-pipeline processors, io-streaming, asset-database); `euc_audio_world` additionally on [physics](../simulation/physics.md), [world-partition](../world/world-partition.md) and [environment](../rendering/environment.md) (`euc_env_water`, for `Underwater`) |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [online-services](../networking/online-services.md) (voice playback, microphone PCM), [vfx](../rendering/vfx.md) (sound cue ids), [behavior](../game-ai/behavior.md) (`euc_audio_types` only: `GameplayLoudness`), [editor-shell](../editor/editor-shell.md). Via data through gameplay, no crate edge: [vehicles](../simulation/vehicles.md), [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [online-services](../networking/online-services.md) (voice playback, microphone PCM), [vfx](../rendering/vfx.md) (sound cue ids), [behavior](../game-ai/behavior.md) (`euc_audio_types` only: `GameplayLoudness`), editor-shell (studio). Via data through gameplay, no crate edge: [vehicles](../simulation/vehicles.md), [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md) |
 | Phase first needed | P1 (v1 mixer, events, 2D), competitive-cue bar by P3, v2 acoustics and adaptive music by P5, v3 by P7 |
 | Status | Design |
 
@@ -73,7 +73,7 @@ audible), and gameplay sounds (shots, footsteps, hit markers) must reach the spe
 - Physics ray casting itself: [physics](../simulation/physics.md) `SceneQuery`.
 - Hearing perception for NPC brains: [behavior](../game-ai/behavior.md) builds its `Stimulus` from our `GameplayLoudness` events, the one NPC-hearing output (not mixed audio).
 - Audio asset import infrastructure: [asset-pipeline](../assets/asset-pipeline.md) (we register processors).
-- Graph editor UI for DSP and event graphs: [graph-tools](../editor/graph-tools.md).
+- Graph editor UI for DSP and event graphs: graph-tools (studio).
 
 ## What to build
 
@@ -380,7 +380,7 @@ pub enum AudioError {
 | [online-services](../networking/online-services.md) | — (it pushes decoded voice PCM through `push_voice`) | `push_voice`, voice emitters with proximity/radio modes, microphone PCM captured through platform `AudioDevice` |
 | [ui-runtime](../gameplay/ui-runtime.md) | — (games post UI sound events and forward caption keys) | `CaptionCue` (caption key and direction), which games forward as `CaptionEvent` |
 | [player-settings](../gameplay/player-settings.md) | — (via data: gameplay passes the speech-language setting to `set_dialogue_locale` and volumes as cvars) | — |
-| [graph-tools](../editor/graph-tools.md) | — (L6 depends on us) | Event and DSP graph assets its `GraphModel` adapters wrap |
+| graph-tools (studio) | — (L6 depends on us) | Event and DSP graph assets its `GraphModel` adapters wrap |
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | RT load, underruns, voices |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `audio.*` commands |
 
@@ -434,7 +434,7 @@ A regression that pushes the 256-frame callback over 4.5 ms, or the game side ov
 - **HRTF set**: one MIT-licensed KEMAR (or equivalent) SOFA file, cooked to the 128-tap grid. Licence file sits next to the asset. Personalised HRTF is v3 and out of the P1 budget.
 - **Offline renderer**: the mixer run on a calling thread with a fixed sample clock, used by golden tests and `audio.capture`. It does not open a device.
 - **`VoicePcm` push**, the shape [online-services](../networking/online-services.md) asked for: samples, speaker entity, `WorldPos`, 48 kHz. `AudioEngine::push_voice` copies into a preallocated ring. P6.
-- **Graph editor** for `.msnd` and DSP: [graph-tools](../editor/graph-tools.md), not this crate. Its L6 adapters map our graph assets to `GraphModel`.
+- **Graph editor** for `.msnd` and DSP: graph-tools (studio), not this crate. Its L6 adapters map our graph assets to `GraphModel`.
 - **Acoustic bake** (P5 High tier): a cook processor writing the per-cell probe blob named in Data formats. GPU acoustics are v3.
 - **Server CI check**: `cargo build -p euc_dedicated --no-default-features` links `euc_audio_types` and does not link `euc_audio`.
 - **Docs**: rustdoc on `DspNode` stating the RT rules; `AGENT.md` with the invariants below.

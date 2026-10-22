@@ -58,7 +58,7 @@ default features.
 - `cargo tree -p euc_transport -e normal -i winit` and `-i gilrs` print nothing.
 - `cargo tree -p euc_ecs -e normal`, `-p euc_physics`, `-p euc_nav` show none of `winit`, `gilrs`,
   `wgpu`, `cpal`.
-- `cargo build --workspace`, `cargo test --workspace`, `cargo run -p pokered -- --help` still work.
+- `cargo build --workspace` and `cargo test --workspace` still work.
 - `cargo run -p xtask -- ci`.
 
 **Review.** No `#[cfg(feature)]` that hides a whole subsystem a client needs; features gate only the

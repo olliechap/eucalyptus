@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_tilemap` |
 | Depends on | Nothing in the engine (serde and RON only) |
-| Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first is the *Pokered* side game in `engine/games/pokered` |
+| Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first is the *Pokered* side game in its own repository (`eucalyptus-pokered`) |
 | Phase first needed | P1 (v1: 2D games; built for *Pokered*), v2 when a 2D game needs streamed maps |
 | Status | Design |
 
@@ -24,7 +24,7 @@
 
 **Done.** v1 is built in `euc_tilemap`. `TileSet` cuts an image into equal tiles, gives each tile flags the game defines, and lists `TileAnimation`s (a tile drawn as a cycle of other tiles); it is a versioned RON asset that `validate` checks on load. `Metatiles` group tiles into larger stamps (the 2x2 or 4x4 blocks many 2D games store maps in). `TileLayer` is a rectangle of tiles, built directly or by `from_metatiles`, with `get` and `set`. `TilePattern` repeats a small grid forever, for the border around a map; `Metatiles::pattern` makes one from a block. `TileLayer::visible` and `TilePattern::visible` list the tiles a pixel rectangle sees, with animation applied and their pixel positions, and `TileSet::source_rect` says where each tile is in the image, so a game hands them to the renderer's canvas. *Pokered* draws every one of its maps, their connected neighbours and their borders with it.
 
-**Still to do.** Several layers per map with draw order and parallax, object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond flags, a chunked layer for maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the [world editor](../editor/world-editor.md). `tile.animate` is not read yet.
+**Still to do.** Several layers per map with draw order and parallax, object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond flags, a chunked layer for maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor. `tile.animate` is not read yet.
 
 ## Purpose and scope
 

@@ -209,13 +209,18 @@ mod tests {
     }
 
     #[test]
-    fn status_counts_modules_and_finds_the_game() {
+    fn status_counts_modules_and_lists_the_games() {
         let status = call("engine_status", json!({})).unwrap();
         assert!(status["modules"]["total"].as_u64().unwrap() >= 50);
         assert!(status["modules"]["started"].as_u64().unwrap() > 0);
-        // Every game folder is listed, so a new game does not break this test.
-        let games = status["games"].as_array().unwrap();
-        assert!(games.contains(&json!("pokered")), "{games:?}");
+        // Every game folder is listed; the engine repository itself may hold none.
+        let games: Vec<String> = status["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|game| game.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(games, surface().games());
     }
 
     #[test]

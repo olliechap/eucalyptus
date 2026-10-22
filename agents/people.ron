@@ -1,4 +1,4 @@
-// Roles: who may approve what. Read by the studio (engine/crates/editor/euc_editor/src/people.rs)
+// Roles: who may approve what. Read by the studio (in its own repository, `eucalyptus-studio`)
 // and named by agent orchestration's approval gates
 // (docs/game-engine/modules/ai-tooling/agent-orchestration.md).
 //

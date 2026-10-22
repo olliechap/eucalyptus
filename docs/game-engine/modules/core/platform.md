@@ -472,7 +472,7 @@ No network messages. Datagram bytes, if the transport request below is accepted,
 | [transport](../networking/transport.md) | — | `NetSubmit`: `open_udp` with `UdpOptions`, `submit_datagrams`, `poll_datagrams`, GSO/GRO segment size; `spawn_thread` for its IO threads. Not a protocol |
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `SystemSettings` (locale, reduced motion, text scale, high contrast) |
 | [post-upscaling](../rendering/post-upscaling.md) | — | `PowerState` and `ThermalState` for the frame cap and dynamic resolution |
-| [editor-shell](../editor/editor-shell.md) | — | Multi-window, DPI, file drop, IME |
+| editor-shell (studio) | — | Multi-window, DPI, file drop, IME |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | Minidump path. They upload it |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | — | `write_atomic` and `KnownDir::Saves` (save storage, platform container and cloud sync) |
 | [online-services](../networking/online-services.md) | — | `PlatformServices`: sign-in token, achievement unlock, entitlement check, presence text |

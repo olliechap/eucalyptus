@@ -2,20 +2,21 @@
 
 | | |
 |---|---|
-| Snapshot | 2026-10-20, `main` after the phase-3 merges (this file and `HANDOFF.md` are the handoff snapshot; Pokered plays from the title to Brock) |
-| Sources | Each module spec's **Implementation status** and **Evolution path** in `docs/game-engine/modules/`, the roadmap in `docs/game-engine/roadmap/`, `engine/README.md`, and the code in `engine/crates/` |
-| Current work | Phase 3: networking foundations, navigation v1, telemetry v1 and the client-side phase-3 rows are merged. Next are replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, and the rest of navigation v1. The Pokered demo is playable to Brock. |
+| Snapshot | 2026-10-20, `main` after the phase-3 merges; rows are updated as build-plan work packages land. On 2026-10-22 the studio (the editor modules) and the Pokered game moved to their own repositories |
+| Sources | Each module spec's **Implementation status** and **Evolution path** in `docs/game-engine/modules/`, the build plan in `docs/game-engine/build/`, the roadmap in `docs/game-engine/roadmap/`, `engine/README.md`, and the code in `engine/crates/` |
+| Current work | The build plan's milestones (`docs/game-engine/build/README.md`): M0 guardrails are in review, M1 (finish v1) is under way. `cargo run -p xtask -- plan` prints the live counts |
 
 ## Where the project stands
 
 - **The engine is the Eucalyptus Engine;** its crates use the `euc_` prefix (they were `mer_`, from the Meridian codename).
 - **Phases 1 and 2 have no game any more.** *Two-Up* and *Sky Pool Drop* were removed in October 2026. Their phases still set module levels, and every module due by P2 is built to its P2 row except the debts listed in the module table; phase gates that needed those games (shipping them, their goldens and budgets) no longer apply.
-- **The game in the repo is *Pokered*,** a reimplementation of the pret/pokered disassembly that reads a data pack each player makes from their own clone (never committed). It plays from the title screen through the story to Brock and the Boulder Badge, with data-driven map scripts and flags, trainer sight and approach, Pokémon Centers, Marts, PC storage, field items, options, naming, a trainer card, every move effect, evolution, the party, the Pokédex, chip music and sound, a voxel 3D view and a widescreen 2D view.
-- **Building it added engine modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer in `euc_audio`.
+- **No game lives in this repository.** *Pokered*, a reimplementation of the pret/pokered disassembly, moved to its own repository (`eucalyptus-pokered`) in October 2026. It plays from the title screen to Brock and the Boulder Badge and is still the engine's main consumer.
+- **The studio lives in its own repository** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration modules (rows 43 to 46 below) went with it. The engine keeps what the studio builds on: the agent surface, the task board, the engine MCP server and its studio link, the Play protocol (`euc_kernel::pie`) and the settings files.
+- **Building Pokered added engine modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer in `euc_audio`.
 - **Phase 3 is partly built:** the transport, math, input, kernel and diagnostics foundations, navigation v1 (partial), telemetry v1, the mission HUD, session-locked settings, the competitive audio cue bar and the competitive post-processing profile are merged. Replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, character rendering v1 and parts of navigation v1 are not built; see the phase 3 status below.
-- **The local CI passes on Windows** (format, clippy, every test, the layer and settings checks).
+- **The local CI passes** (`cargo run -p xtask -- ci`: format, clippy, every test, determinism, the layer, server, settings and plan checks).
 
-## Phase 3 status (handoff)
+## Phase 3 status
 
 | Area | State | What is left |
 |---|---|---|
@@ -29,7 +30,6 @@
 | Prediction and lag compensation | **not started** | Prediction, reconcile, interpolation, hitscan rewind (`.../prediction-lag-compensation.md`) |
 | Anti-cheat | **not started** | Server validation (`.../anti-cheat.md`) |
 | Online services | **not started** | Servers, private sessions, accounts (`.../online-services.md`) |
-| Studio multi-client Play | **not started** | Depends on replication; Play already passes data paths and launch arguments |
 | Verification and packaging | **partial:** transport tests; no net soak; no server images | Net soak, bots, 150-player soak, server images |
 
 The summary table below records the phase 1–2 audit. For the phase 3 areas above, use this section; it supersedes that table's status column for those rows.
@@ -92,11 +92,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Prediction and lag compensation | — | v1 (next): prediction, reconcile, interpolation, hitscan rewind | ↑ vehicles | ↑ | v2: 128 Hz | v3: shard handoff |
 | Anti-cheat | — | v1 (after): server validation | ↑ | ↑ | v2: detection, integrity | v3: mesh-wide cases |
 | Online services | — | v1 (after): servers, private sessions, accounts | ↑ race drop-in | ↑ | v2: fleet scale, voice, parties | v3: persistence |
-| **Editor** | | | | | | |
-| Editor shell | v1: studio, docking, undo, Play with launch options, agents | ↑ multi-client Play (after networking) | ↑ | v2: retained UI | ↑ replays | v3: review at scale |
-| World editor | v1: levels, gizmos, placement, prefabs | ↑ | v2: partition-aware, terrain tools | ↑ city tools | ↑ | v3: district dressing |
-| Graph tools | v1: material, animation and script graphs | ↑ VFX graphs | ↑ procgen graphs | v2: behaviour graphs, merge UI | ↑ | v3: graph-to-code |
-| Collaboration | v1: Git and LFS, changelists, locks | ↑ | ↑ one file per actor | v2: live multi-user | ↑ | v3: team scale |
+| **Editor** | The studio's modules (editor shell, world editor, graph tools, collaboration) moved to the studio's repository in October 2026 | | | | | |
 | **AI tooling and build** | | | | | | |
 | Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ plans, worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
@@ -161,20 +157,17 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 41 | Anti-cheat | — | — | ⚪ | Not started | **P3 (v1):** server validation. **P6 (v2):** detection, integrity. **P7:** v3 |
 | 42 | Online services | — | — | ⚪ | Not started | **P3 (v1):** servers, private sessions, accounts. **P4:** race drop-in. **P6 (v2):** fleet scale, voice, parties. **P7:** persistence |
 | **Editor** | | | | | | |
-| 43 | Editor shell | `euc_editor`, `euc_editor_core` | v1 | ✅ | The studio: task board, review, Goldens, docked World page, inspector, output log, cvars, undo with authors, Play (Standalone and Simulate), serving `editor_*` tools to agents | **P2:** Play in the viewport, pause and step in the game window, `editor_inspect`/layout/capture/problems tools, crash journal replay, entity edits as commands. **P3:** multi-client PIE. **P5 (v2):** retained UI, accessibility, localisation. **P6:** replays. **P7:** v3 |
-| 44 | World editor | `euc_editor_world` | v1 | ✅ | Levels as one file per actor, GPU viewport, picking, f64 gizmos, snapping, placement and painting, outliner, prefabs, lighting preview, agent tools | **P2:** build the crane as a level (exit criterion), nested prefabs, a prefab document, the ruler. **P4 (v2):** world index, region loading, minimap, terrain, foliage, splines, procgen. **P5:** city tools. **P7:** v3 |
-| 45 | Graph tools | `euc_editor_graph`, `euc_editor_graph_domains` | v1 | ✅ | One graph document for materials, animation and scripts; undoable commands; diff; auto-layout; previews; comment-preserving saves; agent tools | **P2–P4 (v1):** better layout, real clips in the animation preview, script stepping, `merge3`, debug values, golden corpus, usability study. **P3:** VFX graphs. **P4:** procgen graphs. **P5 (v2):** behaviour graphs, three-way merge UI, live debugging |
-| 46 | Collaboration | `euc_collab`, `euc_collab_vcs` | v1 | ✅ | Git and LFS backend, changelists, hard locks, pre-submit checks, provenance trailers, the studio's Changes page | **P2–P4:** shelving, forge calls (pull requests, merge queue), review comments, `collab_*` agent tools, check override by role. **P4:** one file per actor, whole-cell locks. **P5 (v2):** live multi-user sessions, Perforce-class backend. **P7:** v3 |
+| 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
 | 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since *Sky Pool Drop* went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
 | 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
-| 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; on-demand playtest archives (`playtest.yml`, by hand) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
+| 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up (the on-demand playtest workflow moved to the Pokered repository) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
-**Tally:** 30 ✅, 10 🟡, 1 🔴, 12 ⚪ (53 modules, counting the new Tilemaps).
+**Tally:** 26 ✅, 10 🟡, 1 🔴, 12 ⚪ (49 modules in this repository, counting the new Tilemaps; the 4 editor modules moved to the studio's repository).
 
 ---
 
@@ -886,74 +879,7 @@ Roadmap: P1–P2 — · P3 **v1** servers, private sessions · P4 ↑ race drop-
 
 ### Editor
 
-#### 43. Editor shell: `euc_editor`, `euc_editor_core` (L6)
-
-Roadmap: P1 S launcher, log, inspector, agent Run and Launch · P2 **v1** · P3 ↑ multi-client PIE · P4 ↑ · P5 v2 retained UI · P6 ↑ · P7 v3
-
-**Done**
-- The studio: sidebar, pages (Home, Tasks, Review, Changes, Agents, Engine, World, Story, Content, Graphs, Reports, Goldens, Builds, Live), `Ctrl K` search, themes, roles and protected areas.
-- New game flow; Goldens page with FLIP heatmaps and person-only approval.
-- Shell core: commands, per-document undo with authors, staged agent work, journal, selection, keymaps, layouts, panels.
-- Docked World page (viewport, outliner, schema-driven inspector, content, output log, cvars, history).
-- Play v1: Standalone and Simulate as a separate process over stdin and stdout, with pause, step, stop and status.
-- Serving `editor_*` tools to agents through the file mailbox, with staged runs for a person to accept.
-
-**To do**
-- **P2:** `editor_inspect`, `editor_layout_get`/`set`, `editor_panel_capture`, `editor_problems`; journal replay after a crash; entity and asset-data edits as commands; Play drawn in the viewport (`editor.pie.windowed`); pause and step in the game's window (needs the client loop on the kernel's `TickGate`); camera start in the game; eject and possess; keep changes at Stop; separate Play saves; Play from a packaged studio; other workspaces and floating windows; keymap presets; onboarding; performance HUD.
-- **P3:** listen and dedicated server PIE modes with network conditions.
-- **P5 (v2):** retained UI on `euc_ui_core`, localisation, high contrast and screen reader, problem auto-fixes.
-- **P6:** replays in Play.
-- **P7 (v3):** review at scale, remote editor sessions.
-
-#### 44. World editor: `euc_editor_world` (L6)
-
-Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 v2 partition-aware, terrain tools · P5 ↑ city tools · P6 ↑ · P7 v3
-
-**Done**
-- Levels as one file per actor under `cells/`; open, edit, save, revert, new.
-- GPU viewport (lit, unlit, wireframe, colliders, shadows, lamps); fly, orbit, pan; ID-buffer picking with a physics-ray fallback.
-- f64 move, rotate and scale gizmos with snapping, surface snap and typed values; placement, painting, arrays, drop, align, distribute.
-- Outliner with folders, search filters, hide, lock, isolate, virtualised rows; prefabs with in-place edit and patch overrides; time-of-day lighting preview.
-- Agent tools: find, place, transform, align, capture, measure, validate.
-
-**To do**
-- **P2:** building the crane as an editor level (P2 exit criterion; it is a RON scene today); a prefab document with its own undo; Apply across instances outside the open level; nested prefabs; the ruler in the studio; live view mode and night preview (wait on session settings).
-- **P4 (v2):** world index, region loading, minimap, terrain, foliage and spline tools, procgen controls, vertex snap, bookmarks, several viewports, orthographic views.
-- **P5:** city tools.
-- **P6–P7 (v3):** budget heatmaps, district-scale agent dressing.
-
-#### 45. Graph tools: `euc_editor_graph`, `euc_editor_graph_domains` (L6)
-
-Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 ↑ procgen graphs · P5 v2 · P6 ↑ · P7 v3
-
-**Done**
-- One `GraphDoc` for every domain; typed pins with cached compatibility; stable node ids; comments, reroutes, subgraphs; edits as undoable `graph.*` commands.
-- Diff and apply by node id with property tests; copy and paste; layered and stress auto-layout with a golden.
-- Material (renderer preview), animation (bone-line biped) and visual-script adapters.
-- Comment-preserving saves; the Graphs page (canvas, minimap, palette ranked by use, problems, changes).
-- `editor_cmd_graph_*` agent tools; Explain and Generate file tasks; proposals applied only by a person.
-
-**To do**
-- **P2–P4 (v1):** network-simplex layering and Brandes-Köpf coordinates; selection layout; a skinned test character and real clips in the animation preview; stepping through a running script; `graph.merge3`, `graph.preview.capture`, `graph.debug.values`; the generate benchmark (8 of 10 prompts), usability study, golden graph corpus, budget benchmarks.
-- **P3:** VFX graph domain.
-- **P4:** procgen graphs.
-- **P5 (v2):** behaviour domain, three-way merge UI, live debugging, in-house canvas.
-- **P7 (v3):** cross-domain paste, graph-to-code.
-
-#### 46. Collaboration: `euc_collab`, `euc_collab_vcs` (L6)
-
-Roadmap: P1 S Git · P2 **v1** VCS, locks · P3 ↑ · P4 ↑ one file per actor · P5 v2 real-time multi-user · P6 ↑ · P7 v3
-
-**Done**
-- `VcsProvider` trait, changelists in `.meridian/changelists/`, hard-lock policy, lock records, provenance trailers, pre-submit checks, per-file state.
-- `GitBackend`: status, diff, log, stage, discard, commit with trailers, branches, sync, push; LFS tracking and locks (server or local fallback).
-- Agent changelists need trailers and a person's approval; the Changes page; save guard for locked files.
-
-**To do**
-- **P2–P4:** shelving; forge calls (pull requests, merge queue, events); review comments; `collab_status`, `collab_lock` and other agent tools; override of failed checks by role; sparse checkout.
-- **P4:** whole-cell locks (`collab.lock_whole_cells`) once world partition has cells.
-- **P5 (v2):** live sessions (sequenced ops, presence, soft locks, claims); a Perforce-class backend if a person approves its licence.
-- **P7 (v3):** flagship team scale.
+The editor modules (43 to 46: editor shell, world editor, graph tools, collaboration) moved to the studio's repository with the studio in October 2026. Their specs, build specs and status are kept there.
 
 ### AI tooling
 
@@ -1035,7 +961,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `Packager::pack` per OS (including a macOS `.app`); deterministic zips; fail-closed verify, extract and install checks.
 - Code signing hooks (`signtool`, `codesign` with notarisation) when configured; licence notices from `cargo metadata`.
 - `ChunkStore`, `PatchPlan`; `StoreUploader` with Sideload, SteamPipe and FirstPartyDepot; first-launch PSO warm-up.
-- `playtest.yml` builds dev-signed playtest archives with cooked content, run by hand.
+- Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved to the Pokered repository with the game.
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; round trip through io's `.mpak` Merkle roots; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.

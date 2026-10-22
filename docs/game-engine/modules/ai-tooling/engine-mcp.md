@@ -16,7 +16,7 @@
 | Layer | L6 Tooling (the `euc_agent_surface` sub-crate sits at L0, README §7.1 rule 6, EMCP-D1) |
 | Crate(s) | `euc_agent_surface` (trait, descriptor types, registry, audit), `euc_engine_mcp` (MCP server, engine surfaces, sessions, the `eucalyptus-mcp` binary), `euc_engine_mcp_client` (typed Rust client), `euc_knowledge` (module catalogue reader; spec, symbol and decision search) |
 | Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) and [renderer](../rendering/renderer.md) (the `asset_*` tools and the CPU mesh preview); [agent-orchestration](agent-orchestration.md) (task store, harness catalogue); the module catalogue (`euc_knowledge`, internal) |
-| Used by | [verification](verification.md) (sessions, catalogue export for `DocFreshness`), [editor-shell](../editor/editor-shell.md) (the studio's agent pages, module map and tool playground; it registers `editor.*` through `AgentSurface`, so there is no edge back), external MCP clients and agent harnesses |
+| Used by | [verification](verification.md) (sessions, catalogue export for `DocFreshness`), editor-shell (studio) (the studio's agent pages, module map and tool playground; it registers `editor.*` through `AgentSurface`, so there is no edge back), external MCP clients and agent harnesses |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -64,7 +64,7 @@ session, inspect the colliders involved, apply a fix, and prove it with a state 
 - What each module's commands do: the owning module's doc and `agent_surface.rs`.
 - JSON Schema generation itself: [reflection](../core/reflection.md) (`SchemaExport`).
 - Source-code edits: agents edit files in their workspace ([agent-orchestration](agent-orchestration.md)); MCP never writes source.
-- Editor UI for approvals and chat: [editor-shell](../editor/editor-shell.md).
+- Editor UI for approvals and chat: editor-shell (studio).
 
 ## What to build
 
@@ -86,7 +86,7 @@ session, inspect the colliders involved, apply a fix, and prove it with a state 
 16. **Contract test generator**: every tool must ship examples; the generator turns them into tests run by verification (`surface-contract` gate).
 17. **Editor automation bridge**: the editor registers its own `editor.*` surface at startup; this module provides the main-thread marshalling and UI-idle wait helpers it needs.
 18. **Spec, symbol and decision search (`euc_knowledge`)**: lexical search over spec sections, public symbols and design-decision rows, and the module catalogue reader (`load_modules`) that `engine_modules`, `engine_module` and the studio use. No embeddings or reranker (README D13).
-19. **Operator console**: an editor panel (built by [editor-shell](../editor/editor-shell.md)) listing sessions, live calls, denials and audit tail, using this module's own `mcp.*` surface.
+19. **Operator console**: an editor panel (built by editor-shell (studio)) listing sessions, live calls, denials and audit tail, using this module's own `mcp.*` surface.
 
 ## How it works
 
@@ -156,7 +156,7 @@ Headless paused:
 
 ### Serving a running studio
 
-A person's open studio serves its editor surface ([editor-shell](../editor/editor-shell.md#serving-agents-from-the-studio)) only while they turn on `editor.agent.serve` (Agents > Let agents drive this studio). The studio opens no port, so it and `eucalyptus-mcp` meet in files under `<project>/.eucalyptus/studio/` (EMCP-D12):
+A person's open studio serves its editor surface (editor-shell (studio)) only while they turn on `editor.agent.serve` (Agents > Let agents drive this studio). The studio opens no port, so it and `eucalyptus-mcp` meet in files under `<project>/.eucalyptus/studio/` (EMCP-D12):
 
 | File | Written by | Holds |
 |---|---|---|
@@ -545,11 +545,11 @@ impl AgentSurface for PhysicsSurface {
 | [transport](../networking/transport.md) | `NetConditioner` profiles for `Networked` sessions | — |
 | [renderer](../rendering/renderer.md) | `View`, offscreen `FrameContext` capture via `render.*` tools | — |
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetQuery` (via `asset.*` tools) | The `asset.*` namespace's first tools (`asset_list`, `asset_inspect`, `asset_preview`), served here until asset-database registers its own surface |
-| [editor-shell](../editor/editor-shell.md) | Editor registers `editor.*` surface; main-thread marshalling hook | Typed client for the studio's agent pages; operator console data (`mcp.*`) |
+| editor-shell (studio) | Editor registers `editor.*` surface; main-thread marshalling hook | Typed client for the studio's agent pages; operator console data (`mcp.*`) |
 | [agent-orchestration](agent-orchestration.md) | `TaskStore` (the `tasks_*` tools), `HARNESSES` (`eucalyptus-mcp setup`), capability tokens (issuer, planned), run IDs as `CallerId`, tool profiles chosen per task | Audit ranges referenced by `ChangeProvenance`, as data |
 | [verification](verification.md) | — | `HeadlessSession`, typed client, contract-test generator, call-log replay, `catalogue.json` export for the `DocFreshness` gate |
 | [asset-pipeline](../assets/asset-pipeline.md) | Mesh and image decoding for `asset_inspect` | `session.capture_frame` previews of imported, harness-made assets |
-| [collaboration](../editor/collaboration.md) | `ParticipantKind` for caller display | `Permission` and `AuditEntry` (from `euc_agent_surface`); audit records when agents touch a shared session |
+| collaboration (studio) | `ParticipantKind` for caller display | `Permission` and `AuditEntry` (from `euc_agent_surface`); audit records when agents touch a shared session |
 
 **Interface requests**
 
@@ -612,7 +612,7 @@ let `cargo-deny` enforce it.
 - **Session host service**: a daemon per agent host that owns warm pools, enforces cgroup CPU/memory limits on child processes, and reports capacity to the orchestrator.
 - **Token issuer**: lives in [agent-orchestration](agent-orchestration.md); this module ships the verifier and a dev-mode issuer for local use.
 - **Tool profiles**: initial set (`core_debug`, `gameplay_debug`, `render_debug`, `netcode`, `content`, `perf`, `editor_assist`).
-- **Editor panels**: operator console and per-call inspector ([editor-shell](../editor/editor-shell.md) builds them from `mcp.*` tools).
+- **Editor panels**: operator console and per-call inspector (editor-shell (studio) builds them from `mcp.*` tools).
 - **Docs**: "Writing an agent surface" guide with three worked examples; rustdoc on every public item; `AGENT.md` in each crate generated from its doc's Agent surface table.
 - **External client config**: a checked-in MCP client config so off-the-shelf agent tools can connect to a local editor or headless session.
 - **CI gates**: surface contract tests, schema version check, audit chain verification, perf benches.

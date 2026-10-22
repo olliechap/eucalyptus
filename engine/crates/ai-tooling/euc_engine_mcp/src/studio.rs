@@ -346,7 +346,7 @@ fn plain_id(id: &str) -> bool {
 
 fn not_serving() -> ToolError {
     ToolError::failed(
-        "No studio is serving this project. Ask the person to open the studio (`cargo run -p euc_editor`) and turn on Agents > Let agents drive this studio, then call editor_status.",
+        "No studio is serving this project. Ask the person to open the studio on this project and turn on Agents > Let agents drive this studio, then call editor_status.",
     )
 }
 
@@ -973,7 +973,7 @@ impl StudioSurface {
             None => json!({
                 "studio": "not_serving",
                 "read_only": read_only,
-                "next": "No studio is serving this project. Ask the person to open the studio (`cargo run -p euc_editor`) and turn on Agents > Let agents drive this studio. Its editor_* tools appear here while it serves.",
+                "next": "No studio is serving this project. Ask the person to open the studio on this project and turn on Agents > Let agents drive this studio. Its editor_* tools appear here while it serves.",
             }),
         }
     }

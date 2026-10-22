@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_vfx` (runtime: GPU simulation, rendering, spawning), `euc_vfx_graph` (graph model and compiler to GPU/CPU modules; used by runtime cook and editor) |
 | Depends on | [renderer](renderer.md), [materials-shaders](materials-shaders.md), [geometry](geometry.md) (mesh particles), [lighting-gi](lighting-gi.md) (froxel lights, `RadianceCache`, `PointLight`), [environment](environment.md) (`WaterQuery`, `WaterInteraction`, `media_density_target`), [animation](../simulation/animation.md) (peer: notifies, socket transforms), [world-partition](../world/world-partition.md) (peer: `OriginShift`), [physics](../simulation/physics.md) (collision queries via trait), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `SoundEventId`), core/*, assets/* |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (weapons, abilities, and the client-side bridges), [graph-tools](../editor/graph-tools.md). Via the gameplay bridge, no crate edge: [destruction](../simulation/destruction.md), [vehicles](../simulation/vehicles.md) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (weapons, abilities, and the client-side bridges), graph-tools (studio). Via the gameplay bridge, no crate edge: [destruction](../simulation/destruction.md), [vehicles](../simulation/vehicles.md) |
 | Phase first needed | P1 (stub: 2D particles), v1 by P2 (GPU particles, decals), impacts and weapon FX by P3, weather particles by P4, v2 by P5 (hero explosions, fire, smoke), v3 by P7 |
 | Status | Design |
 
@@ -59,12 +59,12 @@ rebuilt from its replicated cosmetic events.
 - Fog and media integration: [environment](environment.md) (we write density into its media volume).
 - Lighting of particles: shading uses [lighting-gi](lighting-gi.md) froxel lights and radiance cache.
 - Material and shader compilation: [materials-shaders](materials-shaders.md).
-- Graph editing UI and the `GraphModel` adapter: [graph-tools](../editor/graph-tools.md) (L6; this crate has no editor edge).
+- Graph editing UI and the `GraphModel` adapter: graph-tools (studio) (L6; this crate has no editor edge).
 - Sounds for impacts: [audio-engine](../audio/audio-engine.md) (impact table entries reference `SoundEvent`s that gameplay plays).
 
 ## What to build
 
-1. **VFX graph model** (`euc_vfx_graph`): emitters with stages (Spawn, Init, Update, Render), modules as typed nodes, parameters (user, system, emitter, particle), data interfaces (curves, textures, skeletal mesh surface, spline, water, wind); [graph-tools](../editor/graph-tools.md) wraps it in its VFX adapter.
+1. **VFX graph model** (`euc_vfx_graph`): emitters with stages (Spawn, Init, Update, Render), modules as typed nodes, parameters (user, system, emitter, particle), data interfaces (curves, textures, skeletal mesh surface, spline, water, wind); graph-tools (studio) wraps it in its VFX adapter.
 2. **Graph compiler**: emits Slang compute kernels per emitter stage (fused modules, dead-attribute stripping) through [materials-shaders](materials-shaders.md) `ShaderCompiler`; CPU fallback compiles to a Rust interpreter bytecode for tiny systems.
 3. **Particle data layout**: SoA attribute buffers per emitter, pooled in a global GPU particle heap (bindless), with alive/dead lists and indirect dispatch args.
 4. **GPU simulation runtime**: per-frame spawn → init → update → compaction → sort (where needed) → indirect render, all as render-graph compute passes on async compute.
@@ -336,7 +336,7 @@ from [audio-engine](../audio/audio-engine.md)'s server-safe `euc_audio_types` (n
 | [terrain-foliage](../world/terrain-foliage.md) | — (no crate edge) | Persistent mark stamps through the renderer's VT stamp queue; terrain stores them |
 | [post-upscaling](post-upscaling.md) | — | Reactive mask contribution, heavy-frame hints for DRS |
 | [audio-engine](../audio/audio-engine.md) | `SoundEventId` type only | Sound cue IDs in `ImpactResult` (caller plays them) |
-| [graph-tools](../editor/graph-tools.md) | — | `VfxSystem`, `Emitter`, `VfxModule` and the `euc_vfx_graph` model for its VFX adapter |
+| graph-tools (studio) | — | `VfxSystem`, `Emitter`, `VfxModule` and the `euc_vfx_graph` model for its VFX adapter |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vfx.*` commands |
 
 **Interface requests**
@@ -390,7 +390,7 @@ runtime is in-house from v1. Third-party code is limited to importing volumes.
 - **Starter content**: weapon pack (muzzle flashes for 10 weapon classes, tracers, shell ejects),
   impact pack covering all `SurfaceType`s × 8 impact kinds, explosions (grenade, vehicle, RPG),
   smoke grenade, fire, blood, rain, snow, dust, leaves, water splashes, tyre smoke.
-- **Editor**: VFX graph editor via [graph-tools](../editor/graph-tools.md), emitter preview
+- **Editor**: VFX graph editor via graph-tools (studio), emitter preview
   viewport with timeline scrub and seed control, budget overlay, impact table editor
   (matrix of kinds × surfaces with missing-entry highlighting), decal placement tool.
 - **Test scenes**: `bench_150_firefight` (bot-driven), `bench_explosion_hero`, `bench_tracers`,

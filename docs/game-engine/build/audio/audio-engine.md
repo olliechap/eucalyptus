@@ -64,7 +64,7 @@ Update *Pokered*'s imports. Add the crate to `LAYERS`, the workspace and the mod
 
 **Tests.** Every moved test passes; *Pokered*'s tests pass.
 
-**Done when.** `cargo test -p euc_audio -p euc_audio_chip`; `cargo test -p pokered`;
+**Done when.** `cargo test -p euc_audio -p euc_audio_chip`;
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change: chip render goldens identical.

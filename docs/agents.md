@@ -20,8 +20,7 @@ flowchart LR
 
 ## Quick start with Claude Code
 
-This repository ships `.mcp.json`, so Claude Code finds the server on its own. The quickest way
-in is the studio: file a task and press **Run** ([below](#start-from-the-studio)). By hand:
+This repository ships `.mcp.json`, so Claude Code finds the server on its own.
 
 1. Build the server once. The first build compiles the engine and takes a few minutes; later
    starts take about a second.
@@ -87,7 +86,7 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | `games` | `games_questions`, `games_plan`: the new-game questions, and a dry run of what an answer set makes | `catalogue.read` |
 | | `games_create`: make the game, its settings and its starter tasks; refuses a folder that exists | `asset.write` |
 | `editor` | `editor_status`: whether a person's studio is open on the project and lets agents drive it, and what they have open | `catalogue.read` |
-| | While a studio serves ([below](#drive-a-running-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
+| | While a studio serves ([below](#with-the-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
 
 Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second until `kernel_set_tick_rate` changes it. A paused session's `kernel_step_frames` runs frames with no ticks; `kernel_resume` lets frames tick.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
@@ -123,10 +122,8 @@ and its history to the model.
 
 `.eucalyptus/` is git-ignored. A team that wants a shared board can commit `.eucalyptus/tasks/`.
 
-In the [studio](studio.md), Home files tasks, Tasks is the board, where **Run** starts an agent
-on a task, and Review lists everything waiting for a person. The Agents page shows each harness,
-every tool call, and a playground that runs any tool as `studio` with the same checks an agent
-gets.
+The studio (the desktop editor, in its own repository) shows the same board: it files tasks, starts
+an agent on one with **Run**, and lists everything waiting for a person.
 
 ### Fields agents fill in
 
@@ -140,14 +137,14 @@ shows them on the card and in the task's detail, and uses them to group, rank an
 | `write_set` | list of paths | The files the work changes, relative to the project root; globs allowed. Set it before you move to `review`: the studio groups Changes by it and checks it against protected areas |
 | `checks` | list (`tasks_update` only) | The gates and tests you ran: `{name, outcome, detail?, link?}`, where `outcome` is `pass`, `fail`, `pending` or `skipped` and `link` is a report path or URL. A check with an existing name replaces it. The studio shows them as the task's evidence |
 | `attachments` | list | Replays, captures, reports or URLs that go with the task |
-| `milestone` | text | The roadmap milestone, such as `P1 M2` |
+| `milestone` | text | The build-plan milestone, such as `M1` or `P3a` |
 | `area` | text | A place in the world: region, district, cell or level |
 | `chapter` | text | A place in the story: chapter or mission |
 | `risk` | `autonomous`, `review_required`, `human_required` | `human_required` when a named person must approve: protected areas, security, live changes |
 | `approvers` | list | Roles from `agents/people.ron`, or people's names, who may approve it. Empty means any person |
 | `spec_refs` | list | Spec sections the work answers to, such as `docs/game-engine/modules/core/kernel.md#ticks` |
 | `depends_on` | list of task ids | Tasks that must be done first |
-| `game` | text | The game under `engine/games/`, such as `pokered` |
+| `game` | text | The game under `engine/games/`, by its folder name |
 | `labels` | list | Free labels |
 | `priority` | `low`, `normal`, `high`, `urgent` | How soon; `normal` when left out |
 | `origin` | text | Where the task came from: a person, a milestone, a telemetry alert, a finding |
@@ -159,23 +156,23 @@ A typical hand-in:
 {
   "id": 7,
   "state": "review",
-  "note": "Sleep now counts down from 1-7 turns. Run the slice test to check.",
-  "write_set": ["engine/games/pokered/src/battle.rs", "engine/games/pokered/README.md"],
+  "note": "Typed queries skip empty tables now. Run the ECS tests to check.",
+  "write_set": ["engine/crates/core/euc_ecs/src/query.rs", "docs/game-engine/modules/core/ecs.md"],
   "checks": [
-    { "name": "cargo test -p pokered", "outcome": "pass" },
-    { "name": "golden: battle screen", "outcome": "pending", "link": ".eucalyptus/captures/battle.png" }
+    { "name": "cargo test -p euc_ecs", "outcome": "pass" },
+    { "name": "golden: box preview", "outcome": "pending", "link": ".eucalyptus/captures/box.png" }
   ]
 }
 ```
 
-A person decides each file of the change in the studio (accept or reject, with a note) and
+A person reviews the change (in the studio, each file is accepted or rejected with a note) and
 approves the task. Those decisions, and the runs the studio starts with **Run**, are recorded on
 the task as `decisions` and `runs`; agents read them with `tasks_get`.
 
 A screenshot gate fails with "no golden" until a person approves its goldens. Propose a run's
 shots on your task with `cargo run -p euc_verify --bin euc-verify -- golden propose-shots --gate
 <gate> --dir <shots folder> --task T-<id> --by <your harness id>`, and say so in your hand-in. A
-person looks at them on the studio's Goldens page and approves them after marking the task done.
+person looks at them (on the studio's Goldens page) and approves them after marking the task done.
 Agents cannot approve a golden.
 
 ### Listing tasks
@@ -195,64 +192,21 @@ The result has `count` (rows in this page), `total` (rows that match), `next_off
 state, number of notes, last update and its game, milestone, area, chapter and assignee when set.
 Read one task in full with `tasks_get`.
 
-## Start from the studio
+## With the studio
 
-**Run** on a task opens a terminal at the project with a harness working on that task. **Launch**
-on the Agents page opens one with a harness and no task. The harness runs the model under your own
-account, in a window you can watch and type into; the engine still never calls a model.
+The studio, the desktop editor built on this engine, lives in its own repository. It reads the
+same task board and starts harnesses on tasks with **Run**, in a terminal at the project. While a
+person lets it, it also serves its commands to agents: it and the agent's `eucalyptus-mcp` meet
+in files under `.eucalyptus/studio/`
+([engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md#serving-a-running-studio)), and the
+studio's `editor_*` tools appear beside the engine's. Every change an agent makes there is staged
+for the person to accept or reject; an agent cannot accept its own work.
 
-Run uses Claude Code, or else the first command-line harness that is installed and set up (Codex
-CLI, then Gemini CLI). Cursor and VS Code have no command line, so open them yourself.
-
-Each start writes a short script to `.eucalyptus/launch/` and hands it to the terminal. The
-script builds the server, so the harness finds it ready, then starts the harness, for example
-`claude "Work on Eucalyptus task 5."`, and leaves a shell open in the project when the harness
-exits.
-
-| System | Terminal |
-|---|---|
-| macOS | Terminal |
-| Windows | A new console window, through `cmd /c start` |
-| Linux | `$TERMINAL` if set, else the first found of `xdg-terminal-exec`, `x-terminal-emulator`, Ptyxis, GNOME Terminal, Console, Konsole, Xfce Terminal, MATE Terminal, Ghostty, kitty, Alacritty, WezTerm, foot and xterm |
-
-## Drive a running studio
-
-An agent can work in the studio you have open: read the open level, place and move things, and
-leave its changes staged for you to accept or reject. The studio opens no network port and calls
-no model. It and the agent's `eucalyptus-mcp` meet in files under `.eucalyptus/studio/`
-([engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md#serving-a-running-studio)).
-
-1. Open the studio (`cargo run -p euc_editor` from `engine/`) and open a level in **World**.
-2. On **Agents**, turn on **Let agents drive this studio** (the `editor.agent.serve` setting).
-   It says how many tools it serves, which agents are connected, and their recent calls.
-3. Start your harness on the project as usual, or press **Run** on a task. Its `eucalyptus-mcp`
-   lists the studio's `editor_*` tools beside the engine's. A harness that was already running
-   is told the tool list changed (`notifications/tools/list_changed`); if it does not show them,
-   reconnect the server (in Claude Code, `/mcp`).
-4. Ask for something in the level, such as "Put two crates beside the lamp." The agent calls
-   `editor_status`, reads with `editor_cmd_world_editor_find`, and changes things with
-   `editor_invoke`. Each change is the agent's and is staged: you see it in the level, a toast
-   says so, and History lists it as one group for the agent's run.
-5. Accept or reject the group in History. An agent cannot accept its own work.
-6. **Stop serving** on Agents, or turning the setting off, takes the tools away at once.
-
-Every studio call is in the audit log under the agent's name, like any other call.
 `editor_status` answers with or without a studio, and says what to do next when none is serving.
 A call waits up to `mcp.studio_call_timeout_ms` (30 s) for the studio; if the studio did not take
-it by then, it did not run. Only one studio serves a project at a time. Play comes through as well:
-`editor_cmd_pie_start` with `{"mode": "simulate_only"}` runs the game with no window, after
-saving the open level as Play does for you, and `editor_cmd_pie_status`, `_pause`, `_resume`,
-`_step` and `_stop` follow and control it. Commands added later are served as soon as the
-studio registers them.
-
-### Content agents
-
-Agents > **Content agents** files a task for a placement, dressing or lighting suggestion: type
-what you want, and the task carries your ask, the open level, your selection and a brief that
-tells the agent how to work through the studio. **File and run** also starts a harness on it.
-The agent stages its suggestion as one run, `task-<id>`, and moves the task to review with the
-group's id. Without a task, the MCP prompts `placement`, `dressing` and `lighting` give the same
-brief; in Claude Code, `/mcp__eucalyptus__lighting "warm evening light in the square"`.
+it by then, it did not run. Only one studio serves a project at a time. The MCP prompts
+`placement`, `dressing` and `lighting` give an agent the brief for a content suggestion made
+through the studio.
 
 ## Permissions
 
@@ -351,9 +305,6 @@ Rules that keep tools easy for models:
 
 ## Not built yet
 
-- **Studio pages and panels.** Agents drive the studio's commands, history, selection and
-  staged review. Inspecting panels, layouts, panel captures and the problems list are still to
-  do.
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.
 - **Scale and trust features from the spec:** capability tokens, signed audit segments,
   `euc://` resources for large results, tool profiles, and an HTTP transport. See

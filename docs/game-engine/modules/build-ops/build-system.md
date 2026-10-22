@@ -16,7 +16,7 @@
 | Layer | L5 Product and services |
 | Crate(s) | `euc_build` (policy, profiles, layer map, CI graph, codegen driver), `xtask` (workspace-root binary, thin CLI over `euc_build`) |
 | Depends on | None at runtime. The `tools` feature shells out to [asset-pipeline](../assets/asset-pipeline.md) (`xtask cook`) and [verification](../ai-tooling/verification.md) (gate runner). It reads [reflection](../core/reflection.md) schema files. No Cargo edge to L6. |
-| Used by | [packaging-deployment](packaging-deployment.md), [engine-mcp](../ai-tooling/engine-mcp.md) (its `euc_knowledge` catalogue reads the layer map and schema files), [agent-orchestration](../ai-tooling/agent-orchestration.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [asset-pipeline](../assets/asset-pipeline.md), every crate (workspace policy and CI) |
+| Used by | [packaging-deployment](packaging-deployment.md), [engine-mcp](../ai-tooling/engine-mcp.md) (its `euc_knowledge` catalogue reads the layer map and schema files), [agent-orchestration](../ai-tooling/agent-orchestration.md), collaboration (studio), [scripting](../gameplay/scripting.md), [asset-pipeline](../assets/asset-pipeline.md), every crate (workspace policy and CI) |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -317,7 +317,7 @@ pub enum BuildError {
 | [verification](../ai-tooling/verification.md) | Gate runner binary, `GateReport` files | Pipeline steps that exec it with a trigger and changed paths; runner class labels |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | — (exec its `euc_knowledge` indexer) | `xtask layer-map --json`, `xtask schema`, CI hook that runs `xtask index` on merge to `main` |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | Commit trailers to check (format owned there) | Allow-listed `XtaskCommand`s, `CiPipeline` definitions, `BuildProfile`, warm snapshots, layer map |
-| [collaboration](../editor/collaboration.md) | Pull-request open and merge events from the forge webhook (data; `VcsProvider` is L6, so no crate edge) | CI start on those events; `CiReport` attached to the change |
+| collaboration (studio) | Pull-request open and merge events from the forge webhook (data; `VcsProvider` is L6, so no crate edge) | CI start on those events; `CiReport` attached to the change |
 | [scripting](../gameplay/scripting.md) | Gameplay crate paths, fingerprint rules | `xtask hot-build`, `xtask codegen` (bindgen step), `xtask check-hot-reload` |
 | [reflection](../core/reflection.md) | Schema and cvar export CLIs | `xtask schema` ordering and output directory |
 | [packaging-deployment](packaging-deployment.md) | — | `BuildProfile` name, target triple, `CiReport` of the release pipeline, build ID; `CiStep::Package` execs its CLI |
@@ -328,7 +328,7 @@ pub enum BuildError {
 - [asset-pipeline](../assets/asset-pipeline.md): a stable cook CLI (a `euc_asset_pipeline` binary, planned) with `--target`, `--scope smoke|changed|full` and a JSON report that includes ship-blocker validation rows. `xtask cook` will not grow its own cook types.
 - [verification](../ai-tooling/verification.md): the gate runner accepts `--trigger` and `--changed-file` and returns a non-zero exit plus a `GateReport` path. Already sketched there as `GateRunner::run`; this module needs the CLI shape.
 - [engine-mcp](../ai-tooling/engine-mcp.md): `xtask index` must exec a real subcommand of the `euc_knowledge` indexer so this module only execs it. The catalogue's request for `layer-map --json` and a post-merge hook is accepted here.
-- [collaboration](../editor/collaboration.md): resolved. CI starts from the forge's webhook payload (item 16), because this L5 crate cannot use the L6 `VcsProvider`. That trait now has `open_change`, `enqueue_merge` and `events` for orchestration.
+- collaboration (studio): resolved. CI starts from the forge's webhook payload (item 16), because this L5 crate cannot use the L6 `VcsProvider`. That trait now has `open_change`, `enqueue_merge` and `events` for orchestration.
 - [reflection](../core/reflection.md): `xtask schema` needs the cvar registry export the module catalogue uses (`{name, type, default, range, doc, crate}`). Owned by reflection; this module only runs it.
 
 

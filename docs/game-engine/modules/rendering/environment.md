@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_env_render` (GPU rendering, `client`), `euc_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `euc_env_render_cook` (ocean spectra, river flow maps, cloud noise bake; `tools`) |
 | Depends on | [renderer](renderer.md), [lighting-gi](lighting-gi.md), [materials-shaders](materials-shaders.md), [time-weather](../world/time-weather.md), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), [terrain-foliage](../world/terrain-foliage.md) (cook: heightfield), [asset-pipeline](../assets/asset-pipeline.md) (cook processors), core/* |
-| Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `euc_env_water`), [post-upscaling](post-upscaling.md), [world-editor](../editor/world-editor.md) |
+| Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `euc_env_water`), [post-upscaling](post-upscaling.md), world-editor (studio) |
 | Phase first needed | P2 (stub sky, height fog, wind from time-weather's stub `WindField`), v1 by P4 (sky, clouds, fog, dust), v2 by P5 (water for the Drink, rain), v3 by P7 |
 | Status | Design |
 
@@ -422,7 +422,7 @@ in-house from v1, with third-party code limited to CPU FFT and cook-time noise.
   material gets fog, aerial perspective, wetness and snow without per-material work.
 - **Cook processors**: flow maps from river splines + terrain, shore distance fields, cloud
   noise sets, star catalogue import.
-- **Editor UI** ([world-editor](../editor/world-editor.md)): sky/atmosphere panel with presets,
+- **Editor UI** (world-editor (studio)): sky/atmosphere panel with presets,
   time-of-day scrubber (drives a preview override of `WorldClock`), weather preview selector,
   water body spline tool with live flow-map preview, fog volume gizmos, ocean spectrum editor
   with live preview, debug view menu.

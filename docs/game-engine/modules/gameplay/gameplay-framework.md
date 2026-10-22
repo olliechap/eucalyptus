@@ -16,7 +16,7 @@
 | Layer | L4 Gameplay |
 | Crate(s) | `euc_gameplay` (sub-crates: `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save`; planned: `euc_gameplay_camera` for camera rigs, spectator and replay viewer, and photo mode) |
 | Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [math](../core/math.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [platform](../core/platform.md) (`PlatformFs::write_atomic` for saves), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [input](input.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [population](../game-ai/population.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md) (`WindField` sampling), [environment](../rendering/environment.md) (`WaterQuery` from `euc_env_water` only), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md); [audio-engine](../audio/audio-engine.md) through the server-safe `euc_audio_types` only (`SoundEventId`, `GameplayLoudness`); [vfx](../rendering/vfx.md) `SpawnVfx` events behind the `client` feature only |
-| Used by | [scripting](scripting.md), [ui-runtime](ui-runtime.md) (via ECS data), [narrative-cinematics](narrative-cinematics.md), [anti-cheat](../networking/anti-cheat.md), [online-services](../networking/online-services.md) (data contracts), [editor-shell](../editor/editor-shell.md), [verification](../ai-tooling/verification.md) |
+| Used by | [scripting](scripting.md), [ui-runtime](ui-runtime.md) (via ECS data), [narrative-cinematics](narrative-cinematics.md), [anti-cheat](../networking/anti-cheat.md), [online-services](../networking/online-services.md) (data contracts), editor-shell (studio), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -546,7 +546,7 @@ All definitions are `euc_reflect` types authored as RON assets (or in the editor
 | `TagRegistry` (`tags.ron`) | Hierarchical tag list | Stable `TagId` assignment sorted by name; adding tags never renumbers existing ones (append + redirect table) |
 | `AttributeSetDef` | Attribute IDs, defaults, clamps | Fixed layout for compact replication |
 | `GameplayEffect` (`.effect`) | See API | Curves via `euc_math::Spline` |
-| `Ability` (`.ability`) | See API; task graph | Visual editing via [graph-tools](../editor/graph-tools.md) |
+| `Ability` (`.ability`) | See API; task graph | Visual editing via graph-tools (studio) |
 | `WeaponDef` (`.weapon`), `RecoilPattern` (`.recoil`), `AttachmentDef` | Stats, delivery, patterns | Recoil authored in a pattern editor |
 | `Item` (`.item`), `InventoryLayout`, `LootTable` (`.loot`) | Items, slots, weighted entries | Loot tables reference items by `ItemId` |
 | `DamageProfile`, falloff curves, `HitZone` map per skeleton | Damage data | Hit zones keyed by physics collider tags |

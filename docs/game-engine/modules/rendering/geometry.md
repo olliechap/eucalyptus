@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_geometry` (runtime: GPU scene geometry, culling, rasterisation, streaming), `euc_geometry_build` (cook-time cluster builder, registered as an asset-pipeline processor; feature `tools`) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)); peers [animation](../simulation/animation.md) (`SkinningPalette`), [destruction](../simulation/destruction.md) (implements its `FractureRenderSink`), [world-partition](../world/world-partition.md) (cells, `HlodSet`) |
-| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [vfx](vfx.md) (mesh particles), [world-editor](../editor/world-editor.md) |
+| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [vfx](vfx.md) (mesh particles), world-editor (studio) |
 | Phase first needed | P2 (v1 meshlets + GPU culling), v2 virtualised geometry by P4, v3 by P7 |
 | Status | Design |
 
