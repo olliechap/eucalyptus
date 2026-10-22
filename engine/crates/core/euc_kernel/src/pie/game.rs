@@ -111,6 +111,9 @@ pub struct PieGame {
     pub opens_level: bool,
     /// Its window takes pause and step from the studio ([`PieGame::run_with_play_window`]).
     pub window_pauses: bool,
+    /// Its window leaves the player's camera for a free one on the studio's eject, and comes
+    /// back on possess ([`crate::pie::PieCommand::Eject`]).
+    pub window_ejects: bool,
 }
 
 impl PieGame {
@@ -125,6 +128,7 @@ impl PieGame {
             camera_start: false,
             opens_level: false,
             window_pauses: false,
+            window_ejects: false,
         }
     }
 
@@ -160,6 +164,11 @@ impl PieGame {
 
     pub fn window_pauses(mut self, yes: bool) -> Self {
         self.window_pauses = yes;
+        self
+    }
+
+    pub fn window_ejects(mut self, yes: bool) -> Self {
+        self.window_ejects = yes;
         self
     }
 
@@ -199,6 +208,7 @@ impl PieGame {
             window,
             pause: pauses,
             step: pauses,
+            eject: window && self.window_ejects,
             start: if camera && self.camera_start {
                 args.start.as_str().into()
             } else {
@@ -256,6 +266,7 @@ impl PieGame {
     ) -> Result<(), String> {
         let game = Self {
             window_pauses: true,
+            window_ejects: false,
             ..self.clone()
         };
         let link = PieLink::connect(&game.hello(args, true));
@@ -375,7 +386,14 @@ pub fn watch_for_stop(link: PieLink, name: &str) {
                 }
                 Some(PieCommand::Status) => link.status(None, false, None),
                 // The hello said the window takes neither.
-                Some(PieCommand::Pause | PieCommand::Resume | PieCommand::Step(_)) | None => {}
+                Some(
+                    PieCommand::Pause
+                    | PieCommand::Resume
+                    | PieCommand::Step(_)
+                    | PieCommand::Eject
+                    | PieCommand::Possess,
+                )
+                | None => {}
             }
         });
     if let Err(e) = spawned {
@@ -437,6 +455,12 @@ mod tests {
         assert!(pausing.window && pausing.pause && pausing.step);
         assert_eq!(pausing.tick_hz, Some(60));
         assert_eq!(pausing.note, "One scene.");
+        assert!(!pausing.eject);
+
+        // A window that ejects says so; Simulate has no camera to leave.
+        let ejecting = game.clone().window_pauses(true).window_ejects(true);
+        assert!(ejecting.hello(&PieArgs::default(), true).eject);
+        assert!(!ejecting.hello(&PieArgs::default(), false).eject);
 
         // A game with no window simulates in Standalone, and one that can start at the camera
         // and open the level says it did.

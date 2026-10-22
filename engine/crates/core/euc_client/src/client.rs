@@ -447,6 +447,13 @@ impl Client {
         self.play.as_ref().map(WindowPlay::ticks)
     }
 
+    /// Whether the studio's Play ejected the window to a free camera. The game owns its camera:
+    /// while this is true it draws from a free camera and leaves the player's where it was,
+    /// and goes back to the player's when the studio possesses again. False outside Play.
+    pub fn play_ejected(&self) -> bool {
+        self.play.as_ref().is_some_and(WindowPlay::ejected)
+    }
+
     /// Whether the studio's Play asked the window to close.
     pub fn play_stopped(&self) -> bool {
         self.play.as_ref().is_some_and(WindowPlay::stopped)
