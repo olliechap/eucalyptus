@@ -75,6 +75,8 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_diagnostics", "euc_memory"),
     ("euc_diagnostics", "euc_math"),
     ("euc_kernel", "euc_memory"),
+    // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
+    ("euc_kernel", "euc_math"),
     ("euc_platform", "euc_reflect"),
     ("euc_ecs", "euc_kernel"),
     ("euc_ecs", "euc_memory"),

@@ -143,7 +143,7 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-03 | todo |
+| M1 | M | KERN-03 | review |
 
 **Goal.** A job system can run jobs in one fixed order, single-threaded or not, or in a seeded random
 legal order to flush out order bugs.

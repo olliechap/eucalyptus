@@ -18,6 +18,7 @@ mod states;
 pub use scope::Scope;
 pub use states::{AppStateKind, AppStates};
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use euc_math::{Rng, StreamId};
 use euc_memory::MemTag;
 use thiserror::Error;
 
@@ -41,6 +43,23 @@ pub struct JobDesc {
     pub name: &'static str,
     pub priority: TaskPriority,
     pub tag: MemTag,
+}
+
+/// How a [`JobSystem`] orders its jobs (module spec item 16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobMode {
+    /// Workers take jobs as they come, most urgent lane first.
+    #[default]
+    Normal,
+    /// Jobs end in one order that depends only on the order the caller spawned them, at any
+    /// worker count. Jobs run one at a time in spawn order, priorities ignored, and a job
+    /// spawned from inside a job runs there and then. `single_thread` runs every job on the
+    /// thread that spawns it, with no workers.
+    Deterministic { single_thread: bool },
+    /// Jobs wait in one queue and run on the threads that wait for them, in an order drawn
+    /// from `seed`: any legal order, the same one for the same seed. It has no workers, and
+    /// a job nobody waits for runs when the job system drops.
+    Shuffle { seed: u64 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,10 +198,7 @@ impl JobHandle {
                 Status::Panicked => panic!("job `{}` panicked", self.completion.name),
                 Status::Pending => {}
             }
-            // Bind first so the queue lock is released before the job runs.
-            let job = lock(&self.shared.queue).pop();
-            if let Some(job) = job {
-                job.run(&self.shared);
+            if self.shared.help() {
                 continue;
             }
             let status = lock(&self.completion.status);
@@ -227,26 +243,76 @@ impl Job {
 }
 
 /// One FIFO lane per [`TaskPriority`]. Workers always take from the most urgent lane first.
+/// The ordered modes use only the `Normal` lane.
 #[derive(Default)]
 struct Queue {
     lanes: [VecDeque<Job>; 4],
+    /// [`JobMode::Shuffle`] draws each next job from here.
+    shuffle: Option<Rng>,
     shutdown: bool,
 }
 
 impl Queue {
     fn pop(&mut self) -> Option<Job> {
+        if let Some(rng) = &mut self.shuffle {
+            let lane = &mut self.lanes[TaskPriority::Normal as usize];
+            let len = u32::try_from(lane.len()).unwrap_or(u32::MAX);
+            let index = rng.range_u32(0..len) as usize;
+            return lane.remove(index);
+        }
         self.lanes.iter_mut().find_map(VecDeque::pop_front)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lanes.iter().all(VecDeque::is_empty)
     }
 }
 
 #[derive(Default)]
 struct Shared {
+    mode: JobMode,
     queue: Mutex<Queue>,
     work: Condvar,
+    /// In [`JobMode::Deterministic`], held by the one thread running jobs.
+    turn: Mutex<()>,
     submitted: AtomicU64,
     completed: AtomicU64,
     panicked: AtomicU64,
     profiler: Profiler,
+}
+
+thread_local! {
+    /// The address of the job system whose turn this thread holds, or 0.
+    static TURN: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Shared {
+    fn key(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
+    fn holds_turn(&self) -> bool {
+        TURN.get() == self.key()
+    }
+
+    /// Runs the next queued job on this thread, if there is one. In deterministic mode the job
+    /// runs under the turn, so only one runs at a time and they leave the queue in spawn order.
+    fn help(&self) -> bool {
+        if !matches!(self.mode, JobMode::Deterministic { .. }) || self.holds_turn() {
+            return self.run_next();
+        }
+        let _turn = lock(&self.turn);
+        let outer = TURN.replace(self.key());
+        let ran = self.run_next();
+        TURN.set(outer);
+        ran
+    }
+
+    fn run_next(&self) -> bool {
+        // Bind first so the queue lock is released before the job runs.
+        let job = lock(&self.queue).pop();
+        job.map(|job| job.run(self)).is_some()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -261,7 +327,36 @@ pub struct JobSystem {
 
 impl JobSystem {
     pub fn new(workers: usize) -> Self {
-        let shared = Arc::new(Shared::default());
+        Self::with_mode(workers, JobMode::Normal)
+    }
+
+    /// A pool ordered by `mode`. The single-threaded deterministic mode and the shuffle mode
+    /// start no workers, whatever `workers` says.
+    pub fn with_mode(workers: usize, mode: JobMode) -> Self {
+        let workers = match mode {
+            JobMode::Normal
+            | JobMode::Deterministic {
+                single_thread: false,
+            } => workers,
+            JobMode::Deterministic {
+                single_thread: true,
+            }
+            | JobMode::Shuffle { .. } => 0,
+        };
+        let shuffle = match mode {
+            JobMode::Shuffle { seed } => {
+                Some(Rng::stream(seed, StreamId::from_name("euc.kernel.shuffle")))
+            }
+            _ => None,
+        };
+        let shared = Arc::new(Shared {
+            mode,
+            queue: Mutex::new(Queue {
+                shuffle,
+                ..Queue::default()
+            }),
+            ..Shared::default()
+        });
         let workers = (0..workers)
             .map(|index| {
                 let shared = Arc::clone(&shared);
@@ -276,6 +371,10 @@ impl JobSystem {
 
     pub fn worker_count(&self) -> usize {
         self.workers.len()
+    }
+
+    pub fn mode(&self) -> JobMode {
+        self.shared.mode
     }
 
     pub fn spawn(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle {
@@ -294,10 +393,18 @@ impl JobSystem {
             priority: desc.priority,
             completion: Arc::clone(&completion),
         };
-        if self.workers.is_empty() {
+        let (inline, lane) = match self.shared.mode {
+            JobMode::Normal => (self.workers.is_empty(), desc.priority),
+            JobMode::Deterministic { .. } => (
+                self.workers.is_empty() || self.shared.holds_turn(),
+                TaskPriority::Normal,
+            ),
+            JobMode::Shuffle { .. } => (false, TaskPriority::Normal),
+        };
+        if inline {
             job.run(&self.shared);
         } else {
-            lock(&self.shared.queue).lanes[desc.priority as usize].push_back(job);
+            lock(&self.shared.queue).lanes[lane as usize].push_back(job);
             self.shared.work.notify_one();
         }
         JobHandle {
@@ -393,14 +500,11 @@ impl JobSystem {
 
 fn worker_loop(shared: &Shared) {
     loop {
-        let job = {
+        {
             let mut queue = lock(&shared.queue);
-            loop {
-                if let Some(job) = queue.pop() {
-                    break Some(job);
-                }
+            while queue.is_empty() {
                 if queue.shutdown {
-                    break None;
+                    return;
                 }
                 let hooks = shared.profiler.get();
                 if let Some(hooks) = &hooks {
@@ -414,11 +518,9 @@ fn worker_loop(shared: &Shared) {
                     hooks.unpark();
                 }
             }
-        };
-        match job {
-            Some(job) => job.run(shared),
-            None => return,
         }
+        // Another thread may take the job first; then this one looks again.
+        shared.help();
     }
 }
 
@@ -427,6 +529,8 @@ impl Drop for JobSystem {
     fn drop(&mut self) {
         lock(&self.shared.queue).shutdown = true;
         self.shared.work.notify_all();
+        // With no workers (shuffle mode) the queue drains here.
+        while self.shared.help() {}
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -1164,6 +1268,135 @@ mod tests {
         });
         outer.wait();
         assert!(outer.is_done());
+    }
+
+    /// Spawns 24 jobs at mixed priorities, each spawning and waiting on three more, and returns
+    /// the job ids in the order the jobs ended.
+    fn completion_order(jobs: JobSystem) -> Vec<u32> {
+        let jobs = Arc::new(jobs);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let priorities = [
+            TaskPriority::Background,
+            TaskPriority::Normal,
+            TaskPriority::Critical,
+            TaskPriority::High,
+        ];
+        let handles: Vec<JobHandle> = (0..24u32)
+            .map(|id| {
+                let (pool, order) = (Arc::clone(&jobs), Arc::clone(&order));
+                jobs.spawn(desc(priorities[id as usize % 4]), move || {
+                    let children: Vec<JobHandle> = (1..=3)
+                        .map(|k| {
+                            let order = Arc::clone(&order);
+                            pool.spawn(desc(TaskPriority::Normal), move || {
+                                lock(&order).push(id * 10 + k);
+                            })
+                        })
+                        .collect();
+                    children.iter().for_each(JobHandle::wait);
+                    lock(&order).push(id * 10);
+                })
+            })
+            .collect();
+        handles.iter().for_each(JobHandle::wait);
+        let order = lock(&order).clone();
+        order
+    }
+
+    #[test]
+    fn deterministic_mode_same_order_any_worker_count() {
+        let mode = JobMode::Deterministic {
+            single_thread: false,
+        };
+        let one = completion_order(JobSystem::with_mode(1, mode));
+        assert_eq!(one.len(), 24 * 4);
+        for _ in 0..10 {
+            let pool = JobSystem::with_mode(8, mode);
+            assert_eq!(pool.worker_count(), 8);
+            assert_eq!(pool.mode(), mode);
+            assert_eq!(completion_order(pool), one);
+        }
+        let single = JobSystem::with_mode(
+            8,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        );
+        assert_eq!(single.worker_count(), 0);
+        assert_eq!(completion_order(single), one);
+    }
+
+    #[test]
+    fn shuffle_same_seed_same_order() {
+        let first = completion_order(JobSystem::with_mode(8, JobMode::Shuffle { seed: 7 }));
+        let again = completion_order(JobSystem::with_mode(8, JobMode::Shuffle { seed: 7 }));
+        assert_eq!(first, again);
+        let mut sorted = first.clone();
+        sorted.sort_unstable();
+        let mut expected: Vec<u32> = (0..24)
+            .flat_map(|id| (0..4).map(move |k| id * 10 + k))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(sorted, expected, "every job ran once");
+    }
+
+    #[test]
+    fn shuffle_different_seed_different_order() {
+        let ordered = completion_order(JobSystem::with_mode(
+            1,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        ));
+        let a = completion_order(JobSystem::with_mode(0, JobMode::Shuffle { seed: 1 }));
+        let b = completion_order(JobSystem::with_mode(0, JobMode::Shuffle { seed: 2 }));
+        assert_ne!(a, b);
+        assert_ne!(a, ordered);
+        // Each parent still ends after its own children: the order is shuffled but legal.
+        for order in [&a, &b] {
+            for id in 0..24 {
+                let at = |v: u32| order.iter().position(|&x| x == v).unwrap();
+                assert!((1..=3).all(|k| at(id * 10 + k) < at(id * 10)));
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_runs_unwaited_jobs_on_drop() {
+        let ran = Arc::new(AtomicU64::new(0));
+        let jobs = JobSystem::with_mode(4, JobMode::Shuffle { seed: 3 });
+        for _ in 0..5 {
+            let ran = Arc::clone(&ran);
+            jobs.spawn(desc(TaskPriority::Normal), move || {
+                ran.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(ran.load(Ordering::Relaxed), 0, "nothing ran before a wait");
+        drop(jobs);
+        assert_eq!(ran.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn scopes_work_in_every_mode() {
+        for mode in [
+            JobMode::Normal,
+            JobMode::Deterministic {
+                single_thread: false,
+            },
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+            JobMode::Shuffle { seed: 9 },
+        ] {
+            let jobs = JobSystem::with_mode(4, mode);
+            let mut sums = [0u64; 4];
+            jobs.scope(|scope| {
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    scope.spawn(desc(TaskPriority::Normal), move || *sum = i as u64 + 1);
+                }
+            });
+            assert_eq!(sums, [1, 2, 3, 4], "{mode:?}");
+        }
     }
 
     #[test]
