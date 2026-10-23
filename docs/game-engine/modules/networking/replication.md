@@ -41,7 +41,7 @@ many servers with entity handoff.
 It is designed for two extremes from one codebase: 150 participants and ~60k replicated entities
 in one session on the 11 km × 11 km Zone frame within 64 KB/s per client (README §2.4), and a
 persistent 200+ km² online world sharded across dozens of servers. Tick rates follow the
-[roadmap](../../roadmap/README.md): 16 clients at 60 Hz in P3; in P6, 150 participants at 60 Hz
+[roadmap](../../archive/roadmap/README.md): 16 clients at 60 Hz in P3; in P6, 150 participants at 60 Hz
 (≤ 12 ms server CPU per tick) with 128 Hz only for sessions of 48 or fewer (≤ 6 ms);
 150 participants at 128 Hz (densest pockets, ≤ 6 ms) from P7.
 

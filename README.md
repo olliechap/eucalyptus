@@ -41,7 +41,7 @@ engine/
 ├── content/                  small engine sample content used by tests and tools
 └── xtask/                    workspace checks: layers, server safety, settings, build plan, ci
 docs/
-├── game-engine/              the design: architecture, module specs, build plan, roadmap
+├── game-engine/              the design: architecture, module specs, build plan
 └── agents.md                 driving the engine from an agent harness over MCP
 verify/                       verification gates and perf baselines
 agents/                       who may approve what, and protected paths
@@ -56,8 +56,8 @@ agents/                       who may approve what, and protected paths
 - [`docs/game-engine/build/`](docs/game-engine/build/README.md): the build plan. Each module's
   remaining work is broken into work packages with a milestone, size and dependencies.
   `cargo run -p xtask -- plan --ready` lists what can start now.
-- [`docs/game-engine/roadmap/`](docs/game-engine/roadmap/README.md): the seven phases and the level
-  each module reaches in each.
+- [`docs/game-engine/archive/roadmap/`](docs/game-engine/archive/roadmap/README.md): the earlier phase
+  roadmap, archived. The build plan replaced it; its phase levels and gates are still cited.
 - [`docs/game-engine/settings.md`](docs/game-engine/settings.md): how every module declares its
   settings in a `.settings.ron` file beside its spec.
 

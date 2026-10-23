@@ -551,7 +551,7 @@ Invariants exposed as `diag.invariants`: the seven items in Implementing with AI
 | v2 | P4 | Overlay pages, capture sessions as CI artifacts, per-tag memory budget rows, symbolicated leak diffs | One-hour flagship soak needs a rolling capture that does not fill the disk |
 | v3 | P5–P7 | Rolling 10-minute capture ring, breach diffs an agent can apply without a human opening Tracy, shipping overlay limited to the frame page | — (10-year target) |
 
-Roadmap alignment: [roadmap](../../roadmap/README.md) §4 marks v1 at P1, GPU profiling at P2,
+Roadmap alignment: [roadmap](../../archive/roadmap/README.md) §4 marks v1 at P1, GPU profiling at P2,
 net metrics at P3, v2 at P4, v3 at P7. Net metrics are names and monitors registered by the
 networking crates; this crate only supplies the registry.
 

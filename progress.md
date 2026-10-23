@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Snapshot | 2026-10-20, `main` after the phase-3 merges; rows are updated as build-plan work packages land. On 2026-10-22 the studio (the editor modules) and the Pokered game moved to their own repositories |
-| Sources | Each module spec's **Implementation status** and **Evolution path** in `docs/game-engine/modules/`, the build plan in `docs/game-engine/build/`, the roadmap in `docs/game-engine/roadmap/`, `engine/README.md`, and the code in `engine/crates/` |
+| Sources | Each module spec's **Implementation status** and **Evolution path** in `docs/game-engine/modules/`, the build plan in `docs/game-engine/build/`, the roadmap in `docs/game-engine/archive/roadmap/`, `engine/README.md`, and the code in `engine/crates/` |
 | Current work | The build plan's milestones (`docs/game-engine/build/README.md`): M0 guardrails are in review, M1 (finish v1) is under way. `cargo run -p xtask -- plan` prints the live counts |
 
 ## Where the project stands

@@ -14,8 +14,8 @@ Eucalyptus is the design for a modular game engine written in Rust, planned for 
 years out) in which AI agents write almost all of the engine and game code. Humans set direction,
 review, approve, and play. This document is the top-level plan: vision, targets, principles,
 architecture, crate layout, dependency rules, cross-cutting concerns, and an index of every
-module spec. The phased plan of games we build along the way lives in the
-[roadmap](roadmap/README.md).
+module spec. What to build next, and in what order, is the [build plan](build/README.md); the
+earlier phase [roadmap](archive/roadmap/README.md) is archived.
 
 Status: **Design**. Each module doc has an implementation status that says what this repo has built and what is still to do.
 
@@ -620,18 +620,21 @@ engine.
 
 ## 11. Roadmap
 
-The phased plan lives in [roadmap/README.md](roadmap/README.md). Each phase ships a playable
-slice of Aus Vegas and pulls a defined set of modules to a defined maturity:
+**The order of work is the build plan, [build/README.md](build/README.md):** milestones M0 and M1, then
+P3a, P3b and P4 to P7, each broken into work packages per module. The phases below come from the
+earlier roadmap, now archived in [archive/roadmap/](archive/roadmap/README.md); the build plan's
+milestones still use their module levels and gates. Each phase was planned as a playable slice of
+Aus Vegas that pulls a defined set of modules to a defined maturity:
 
 | Phase | Slice | Plan | Main modules exercised |
 |---|---|---|---|
-| P1 | *Two-Up*: Ange Kovac's ring, in 2D | [phase-1-two-up.md](roadmap/phase-1-two-up.md) | Core, platform, basic RHI, input, audio, agent loop end to end |
-| P2 | *Sky Pool Drop*: the Skeleton Row crane | [phase-2-sky-pool.md](roadmap/phase-2-sky-pool.md) | Asset pipeline, renderer, physics, animation, UI, editor shell v1 |
-| P3 | *Night Shift*: the *Spanner* deck (16-client netcode gate) | [phase-3-night-shift.md](roadmap/phase-3-night-shift.md) | Transport, replication, prediction and lag compensation, weapons, bots |
-| P4 | *Scrub Derby*: emu racing on the streamed fringe | [phase-4-scrub-derby.md](roadmap/phase-4-scrub-derby.md) | World partition, streaming, terrain, vehicles, time and weather |
-| P5 | *Aus Vegas*: the single-player open city | [phase-5-aus-vegas.md](roadmap/phase-5-aus-vegas.md) | Narrative, behaviour, population (1,000 pedestrians / 400 vehicles), character rendering, GI, destruction |
-| P6 | *Open City Sessions*: shared races and Count Night (150-participant gate at 60 Hz; 128 Hz for sessions of 48 or fewer) | [phase-6-open-sessions.md](roadmap/phase-6-open-sessions.md) | Netcode at scale, online services, anti-cheat, telemetry |
-| P7 | *Aus Vegas Online*: the same city, persistent | [phase-7-aus-vegas-online.md](roadmap/phase-7-aus-vegas-online.md) | Everything at full maturity, server meshing, 150 participants at 128 Hz in the densest pockets, 2,000 pedestrians / 800 vehicles |
+| P1 | *Two-Up*: Ange Kovac's ring, in 2D | [phase-1-two-up.md](archive/roadmap/phase-1-two-up.md) | Core, platform, basic RHI, input, audio, agent loop end to end |
+| P2 | *Sky Pool Drop*: the Skeleton Row crane | [phase-2-sky-pool.md](archive/roadmap/phase-2-sky-pool.md) | Asset pipeline, renderer, physics, animation, UI, editor shell v1 |
+| P3 | *Night Shift*: the *Spanner* deck (16-client netcode gate) | [phase-3-night-shift.md](archive/roadmap/phase-3-night-shift.md) | Transport, replication, prediction and lag compensation, weapons, bots |
+| P4 | *Scrub Derby*: emu racing on the streamed fringe | [phase-4-scrub-derby.md](archive/roadmap/phase-4-scrub-derby.md) | World partition, streaming, terrain, vehicles, time and weather |
+| P5 | *Aus Vegas*: the single-player open city | [phase-5-aus-vegas.md](archive/roadmap/phase-5-aus-vegas.md) | Narrative, behaviour, population (1,000 pedestrians / 400 vehicles), character rendering, GI, destruction |
+| P6 | *Open City Sessions*: shared races and Count Night (150-participant gate at 60 Hz; 128 Hz for sessions of 48 or fewer) | [phase-6-open-sessions.md](archive/roadmap/phase-6-open-sessions.md) | Netcode at scale, online services, anti-cheat, telemetry |
+| P7 | *Aus Vegas Online*: the same city, persistent | [phase-7-aus-vegas-online.md](archive/roadmap/phase-7-aus-vegas-online.md) | Everything at full maturity, server meshing, 150 participants at 128 Hz in the densest pockets, 2,000 pedestrians / 800 vehicles |
 
 ## 12. Decision log
 

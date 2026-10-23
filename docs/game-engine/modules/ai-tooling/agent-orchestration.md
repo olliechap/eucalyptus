@@ -67,7 +67,7 @@ Its outputs are tasks and commits, and its quality bar is the [verification](ver
 ## What to build
 
 1. **Task model**: `Task`, `TaskKind`, `TaskState`, `TaskPlan` (DAG), `RiskClass`, `TaskBudget`, write set and read set, acceptance spec; one JSON file per task with its notes and state history (AGT-D5).
-2. **Intake adapters**: the studio's task composer, CLI (`xtask agent new`), issue tracker import, roadmap milestone import (from `docs/game-engine/roadmap/`), telemetry regression feed, verification nightly findings, `DocFreshness` reports. Each normalises to a `TaskRequest`.
+2. **Intake adapters**: the studio's task composer, CLI (`xtask agent new`), issue tracker import, roadmap milestone import (from `docs/game-engine/archive/roadmap/`), telemetry regression feed, verification nightly findings, `DocFreshness` reports. Each normalises to a `TaskRequest`.
 3. **Triage**: dedupe against open tasks by signature, classify kind and risk, attach spec references, and ask for clarification when intent is underspecified.
 4. **Plan files**: a `TaskPlan` written by a person or by an agent in its harness (`agents.propose_split`), stored next to its tasks.
 5. **Plan validator**: static checks on every plan (crate layer rules, write-set overlap, every leaf has gates, budgets sum within request budget, no leaf touches protected areas without an approval gate).

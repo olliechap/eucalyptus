@@ -1,5 +1,9 @@
 # Phase 7: *Aus Vegas Online* (the same game, persistent)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -54,7 +58,7 @@ This is the same game, still there tomorrow. P5 is Aus Vegas alone. P6 is one ra
 
 **Out of scope**: a new map, a second playable protagonist, a shrinking zone, and any activity the wiki does not describe. WASM mods are the scripting module's v3 capability for private servers; they are an engine feature, not a wiki mode, and they cannot turn off civilian safety or the glaze rule.
 
-**Who makes it**: The city is the one P5 already approved. Agents generate only what a live week adds, and any tier B piece (Drink stages 2 and 3, Second Swing, Build the City Back) if it is still unbuilt. A person approves that the addition is still this city: no new district, no glass on a funded deck, no unsigned PA line. The [asset database](../modules/assets/asset-database.md) holds provenance for that variation. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks it into the same world. [Online services](../modules/networking/online-services.md) stores the donga, the scars and the board records. Replication's `ShardHandoff` moves you. A person still signs voice and the civilian rule.
+**Who makes it**: The city is the one P5 already approved. Agents generate only what a live week adds, and any tier B piece (Drink stages 2 and 3, Second Swing, Build the City Back) if it is still unbuilt. A person approves that the addition is still this city: no new district, no glass on a funded deck, no unsigned PA line. The [asset database](../../modules/assets/asset-database.md) holds provenance for that variation. The [asset pipeline](../../modules/assets/asset-pipeline.md) cooks it into the same world. [Online services](../../modules/networking/online-services.md) stores the donga, the scars and the board records. Replication's `ShardHandoff` moves you. A person still signs voice and the civilian rule.
 
 ## 3. Engine modules and maturity
 
@@ -62,25 +66,25 @@ Every module reaches **v3** in P7 per its doc's evolution path. Highlights:
 
 | Area | Modules | P7 requirement |
 |---|---|---|
-| Foundation | [Runtime kernel](../modules/core/runtime-kernel.md), [memory](../modules/core/memory.md), [math](../modules/core/math.md), [ECS](../modules/core/ecs.md), [platform](../modules/core/platform.md), [reflection](../modules/core/reflection.md), [diagnostics](../modules/core/diagnostics.md) | The flagship entity and memory budgets; all platforms; flagship soak green |
-| Content and streaming | [Asset pipeline](../modules/assets/asset-pipeline.md), [IO and streaming](../modules/assets/io-streaming.md), [asset database](../modules/assets/asset-database.md) | Full-city cook under the main doc's warm-cache budget; streaming across the Zone at the high-speed gate and in the plane; provenance on every asset |
-| World | [World partition](../modules/world/world-partition.md), [terrain and foliage](../modules/world/terrain-foliage.md), [procedural generation](../modules/world/procedural-generation.md), [time and weather](../modules/world/time-weather.md) | The Zone, chapter build-out as data, Drink stages the release includes, server-side partition for meshing |
-| Rendering | [RHI](../modules/rendering/rhi.md), [renderer](../modules/rendering/renderer.md), [geometry](../modules/rendering/geometry.md), [materials and shaders](../modules/rendering/materials-shaders.md), [character rendering](../modules/rendering/character-rendering.md), [lighting and GI](../modules/rendering/lighting-gi.md), [environment rendering](../modules/rendering/environment.md), [post and upscaling](../modules/rendering/post-upscaling.md), [VFX](../modules/rendering/vfx.md) | The main doc's rendering targets, on this city: the Drag at night, the bare Teeth, Drink stage 1, crowd budgets at v3 (2,000 / 800) |
-| Simulation | [Physics](../modules/simulation/physics.md), [vehicles](../modules/simulation/vehicles.md), [destruction](../modules/simulation/destruction.md), [animation](../modules/simulation/animation.md) | The Flying Doc plane; persistent destruction inside a session; the emu mount and the tier A vehicles at v3 |
-| Audio | [Audio engine](../modules/audio/audio-engine.md) | The PA, Red Dirt FM, the city's emitters, spatial voice |
-| Game AI | [Navigation](../modules/game-ai/navigation.md), [behaviour](../modules/game-ai/behavior.md), [population](../modules/game-ai/population.md) | The v3 population budgets; Redline heat; civilian safety held with other players present |
-| Gameplay | [Input](../modules/gameplay/input.md), [gameplay framework](../modules/gameplay/gameplay-framework.md), [scripting](../modules/gameplay/scripting.md), [UI runtime](../modules/gameplay/ui-runtime.md), [player settings](../modules/gameplay/player-settings.md), [narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | The single-player chapters and the persistent profile; pager, phone, Count Night; machine settings stay on the device when the profile roams; WASM mods sandboxed on private servers |
-| Networking | [Transport](../modules/networking/transport.md), [replication](../modules/networking/replication.md), [prediction and lag compensation](../modules/networking/prediction-lag-compensation.md), [anti-cheat](../modules/networking/anti-cheat.md), [online services](../modules/networking/online-services.md) | Server meshing with a seamless handoff across the Zone; persistent toys, scars and properties; 150 participants at 128 Hz in the densest pockets |
+| Foundation | [Runtime kernel](../../modules/core/runtime-kernel.md), [memory](../../modules/core/memory.md), [math](../../modules/core/math.md), [ECS](../../modules/core/ecs.md), [platform](../../modules/core/platform.md), [reflection](../../modules/core/reflection.md), [diagnostics](../../modules/core/diagnostics.md) | The flagship entity and memory budgets; all platforms; flagship soak green |
+| Content and streaming | [Asset pipeline](../../modules/assets/asset-pipeline.md), [IO and streaming](../../modules/assets/io-streaming.md), [asset database](../../modules/assets/asset-database.md) | Full-city cook under the main doc's warm-cache budget; streaming across the Zone at the high-speed gate and in the plane; provenance on every asset |
+| World | [World partition](../../modules/world/world-partition.md), [terrain and foliage](../../modules/world/terrain-foliage.md), [procedural generation](../../modules/world/procedural-generation.md), [time and weather](../../modules/world/time-weather.md) | The Zone, chapter build-out as data, Drink stages the release includes, server-side partition for meshing |
+| Rendering | [RHI](../../modules/rendering/rhi.md), [renderer](../../modules/rendering/renderer.md), [geometry](../../modules/rendering/geometry.md), [materials and shaders](../../modules/rendering/materials-shaders.md), [character rendering](../../modules/rendering/character-rendering.md), [lighting and GI](../../modules/rendering/lighting-gi.md), [environment rendering](../../modules/rendering/environment.md), [post and upscaling](../../modules/rendering/post-upscaling.md), [VFX](../../modules/rendering/vfx.md) | The main doc's rendering targets, on this city: the Drag at night, the bare Teeth, Drink stage 1, crowd budgets at v3 (2,000 / 800) |
+| Simulation | [Physics](../../modules/simulation/physics.md), [vehicles](../../modules/simulation/vehicles.md), [destruction](../../modules/simulation/destruction.md), [animation](../../modules/simulation/animation.md) | The Flying Doc plane; persistent destruction inside a session; the emu mount and the tier A vehicles at v3 |
+| Audio | [Audio engine](../../modules/audio/audio-engine.md) | The PA, Red Dirt FM, the city's emitters, spatial voice |
+| Game AI | [Navigation](../../modules/game-ai/navigation.md), [behaviour](../../modules/game-ai/behavior.md), [population](../../modules/game-ai/population.md) | The v3 population budgets; Redline heat; civilian safety held with other players present |
+| Gameplay | [Input](../../modules/gameplay/input.md), [gameplay framework](../../modules/gameplay/gameplay-framework.md), [scripting](../../modules/gameplay/scripting.md), [UI runtime](../../modules/gameplay/ui-runtime.md), [player settings](../../modules/gameplay/player-settings.md), [narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | The single-player chapters and the persistent profile; pager, phone, Count Night; machine settings stay on the device when the profile roams; WASM mods sandboxed on private servers |
+| Networking | [Transport](../../modules/networking/transport.md), [replication](../../modules/networking/replication.md), [prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md), [anti-cheat](../../modules/networking/anti-cheat.md), [online services](../../modules/networking/online-services.md) | Server meshing with a seamless handoff across the Zone; persistent toys, scars and properties; 150 participants at 128 Hz in the densest pockets |
 | Editor | Editor shell, world editor, graph tools, collaboration (studio) | The city team and their agents on one world |
-| AI tooling | [Agent orchestration](../modules/ai-tooling/agent-orchestration.md), [engine MCP](../modules/ai-tooling/engine-mcp.md), [verification](../modules/ai-tooling/verification.md) | Parallel agents across districts; bots that play the chapters, the races and a meshed session |
-| Build and ops | [Build system](../modules/build-ops/build-system.md), [packaging and deployment](../modules/build-ops/packaging-deployment.md), [telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | Certification on every platform; live patches; telemetry that files regressions with a replay |
+| AI tooling | [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md), [engine MCP](../../modules/ai-tooling/engine-mcp.md), [verification](../../modules/ai-tooling/verification.md) | Parallel agents across districts; bots that play the chapters, the races and a meshed session |
+| Build and ops | [Build system](../../modules/build-ops/build-system.md), [packaging and deployment](../../modules/build-ops/packaging-deployment.md), [telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) | Certification on every platform; live patches; telemetry that files regressions with a replay |
 
 ### 3.1 New capabilities first proven in P7
 
-- **Server meshing**: one persistent session spans many servers; a ute with a passenger crosses the boundary without a lost or duplicated entity ([replication](../modules/networking/replication.md) `ShardHandoff`, [world partition](../modules/world/world-partition.md)).
-- **The plane**, with streaming look-ahead along the Swing Field routes ([vehicles](../modules/simulation/vehicles.md), [IO and streaming](../modules/assets/io-streaming.md)). Glasshouse airspace is a no-fly zone in *Open City*, as the wiki locks it.
-- **Persistence**: the donga and the other beds, the ute's scar ladder, board records ([online services](../modules/networking/online-services.md)).
-- **Private-server mods**: WASM, sandboxed, unable to disable civilian safety or the glaze rule ([scripting](../modules/gameplay/scripting.md)).
+- **Server meshing**: one persistent session spans many servers; a ute with a passenger crosses the boundary without a lost or duplicated entity ([replication](../../modules/networking/replication.md) `ShardHandoff`, [world partition](../../modules/world/world-partition.md)).
+- **The plane**, with streaming look-ahead along the Swing Field routes ([vehicles](../../modules/simulation/vehicles.md), [IO and streaming](../../modules/assets/io-streaming.md)). Glasshouse airspace is a no-fly zone in *Open City*, as the wiki locks it.
+- **Persistence**: the donga and the other beds, the ute's scar ladder, board records ([online services](../../modules/networking/online-services.md)).
+- **Private-server mods**: WASM, sandboxed, unable to disable civilian safety or the glaze rule ([scripting](../../modules/gameplay/scripting.md)).
 
 ## 4. Milestones
 
@@ -97,7 +101,7 @@ Every module reaches **v3** in P7 per its doc's evolution path. Highlights:
 
 **Humans**: the same creative ownership as P5, plus online and live-ops leads. Humans own the voice, the feel, the civilian rule, and every live change.
 
-**Agents**, coordinated by [agent orchestration](../modules/ai-tooling/agent-orchestration.md)
+**Agents**, coordinated by [agent orchestration](../../modules/ai-tooling/agent-orchestration.md)
 
 - *District agents* keep the P5 city consistent under mesh. A person approves any generated change to a finished district. There is no art director's department. Agents propose the change; one person accepts it.
 - *Online agents* build handoff and persistence. The network lead reviews protocol changes.

@@ -1,5 +1,9 @@
 # Phase 3: *Night Shift* (the *Spanner* deck)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -42,7 +46,7 @@
 
 **Out of scope**: *Back-Seat Roster* and the rest of Conti Jobs, the open city, driving, heat beyond what this deck needs to end the scene, consoles, persistence beyond the mission result. Civilians under the deck are never a target.
 
-**Who makes it**: Agents generate the deck, the apron, Troy, the covered faces of the cell, Conti, Frost, the Cruiser as a prop, the spanner, the UI and the impact sounds. One person approves the batch, and a person signs the voice of the naming beat. The Brochure voice is not in this slice; Conti's line is, and it is not an agent improvisation that ships unsigned. Agents write the source in their own harness, and the [asset database](../modules/assets/asset-database.md) records its provenance. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks it. [Character rendering](../modules/rendering/character-rendering.md) draws the cast. The [audio engine](../modules/audio/audio-engine.md) plays the slab and the spanner. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) runs the apron beat.
+**Who makes it**: Agents generate the deck, the apron, Troy, the covered faces of the cell, Conti, Frost, the Cruiser as a prop, the spanner, the UI and the impact sounds. One person approves the batch, and a person signs the voice of the naming beat. The Brochure voice is not in this slice; Conti's line is, and it is not an agent improvisation that ships unsigned. Agents write the source in their own harness, and the [asset database](../../modules/assets/asset-database.md) records its provenance. The [asset pipeline](../../modules/assets/asset-pipeline.md) cooks it. [Character rendering](../../modules/rendering/character-rendering.md) draws the cast. The [audio engine](../../modules/audio/audio-engine.md) plays the slab and the spanner. [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) runs the apron beat.
 
 ## 3. Engine modules and maturity
 
@@ -50,36 +54,36 @@ Everything from P2 carries forward. New or hardened in P3:
 
 | Module | Level | What P3 needs |
 |---|---|---|
-| [Runtime kernel](../modules/core/runtime-kernel.md) | ↑ | Latency-critical priorities for input and network jobs; one-frame-in-flight competitive mode |
-| [Math](../modules/core/math.md) | ↑ | Cross-platform deterministic float mode, quantised vectors and quaternions |
-| [ECS](../modules/core/ecs.md) | ↑ | Rollback-grade snapshots of predicted columns |
-| [Platform](../modules/core/platform.md) | ↑ | Raw high-poll mouse input, high-resolution timestamps on every input event |
-| [Reflection](../modules/core/reflection.md) | ↑ | Replication attributes (quantisation, priority, owner-only) |
-| [RHI](../modules/rendering/rhi.md) | ↑ | Low-latency present, frame-pacing markers |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | ↑ | Full PSO precompile; zero runtime shader compiles during the mission |
-| [Character rendering](../modules/rendering/character-rendering.md) | v1 | Troy, the cell, Conti and Frost, with a LOD chain and readable silhouettes on the deck |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | ↑ | Competitive preset: no frame generation, minimal motion blur, low-latency TAA |
-| [VFX](../modules/rendering/vfx.md) | ↑ | Spanner impact, muzzle flash and tracers for the soak guns, impacts by surface |
-| [Physics](../modules/simulation/physics.md) | ↑ | `RewindBuffer`, batched queries, CCD for projectiles, determinism mode |
-| [Animation](../modules/simulation/animation.md) | ↑ | Animation network sync (state + phase), aim offsets |
-| [Audio engine](../modules/audio/audio-engine.md) | ↑ | The spanner, footsteps on open slab, the apron |
-| [Navigation](../modules/game-ai/navigation.md) | v1 | Tiled navmesh, path queries, off-mesh links for the deck's mantles and ladders |
-| [Behaviour](../modules/game-ai/behavior.md) | v1 | The cell, plus combat bots that fill the soak: perception, cover, difficulty tiers |
-| [Input](../modules/gameplay/input.md) | ↑ | Timestamped `InputFrame`, aim assist framework (controller), input recording for bots |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | The spanner and the six slice guns, damage, prediction keys, the mission's fail and retry |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | HUD, mission objectives, a session browser for the closed deck |
-| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Look in cm/360, aim-assist tiers, upscaler and frame cap, competitive locks visible, subtitles, profile roam without graphics |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | The apron beat: Conti names you, with the Cruiser as a ride beat |
-| [Transport](../modules/networking/transport.md) | v1 | Reliable/unreliable channels, encryption, bit packing, `NetConditioner`, server socket batching |
-| [Replication](../modules/networking/replication.md) | v1 | Component replication, relevancy at 16 clients with priority, delta compression, RPCs, replay log |
-| [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | v1 | Prediction and reconciliation for pawns and the spanner, interpolation buffers, server rewind ≤ 250 ms, hit claims and verdicts, clock sync |
-| [Anti-cheat](../modules/networking/anti-cheat.md) | v1 | Server validation of movement and hits; the client does not decide the cell's fate |
-| [Online services](../modules/networking/online-services.md) | v1 | Dedicated server allocation, private sessions, parties, accounts, region ping beacons |
+| [Runtime kernel](../../modules/core/runtime-kernel.md) | ↑ | Latency-critical priorities for input and network jobs; one-frame-in-flight competitive mode |
+| [Math](../../modules/core/math.md) | ↑ | Cross-platform deterministic float mode, quantised vectors and quaternions |
+| [ECS](../../modules/core/ecs.md) | ↑ | Rollback-grade snapshots of predicted columns |
+| [Platform](../../modules/core/platform.md) | ↑ | Raw high-poll mouse input, high-resolution timestamps on every input event |
+| [Reflection](../../modules/core/reflection.md) | ↑ | Replication attributes (quantisation, priority, owner-only) |
+| [RHI](../../modules/rendering/rhi.md) | ↑ | Low-latency present, frame-pacing markers |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | ↑ | Full PSO precompile; zero runtime shader compiles during the mission |
+| [Character rendering](../../modules/rendering/character-rendering.md) | v1 | Troy, the cell, Conti and Frost, with a LOD chain and readable silhouettes on the deck |
+| [Post and upscaling](../../modules/rendering/post-upscaling.md) | ↑ | Competitive preset: no frame generation, minimal motion blur, low-latency TAA |
+| [VFX](../../modules/rendering/vfx.md) | ↑ | Spanner impact, muzzle flash and tracers for the soak guns, impacts by surface |
+| [Physics](../../modules/simulation/physics.md) | ↑ | `RewindBuffer`, batched queries, CCD for projectiles, determinism mode |
+| [Animation](../../modules/simulation/animation.md) | ↑ | Animation network sync (state + phase), aim offsets |
+| [Audio engine](../../modules/audio/audio-engine.md) | ↑ | The spanner, footsteps on open slab, the apron |
+| [Navigation](../../modules/game-ai/navigation.md) | v1 | Tiled navmesh, path queries, off-mesh links for the deck's mantles and ladders |
+| [Behaviour](../../modules/game-ai/behavior.md) | v1 | The cell, plus combat bots that fill the soak: perception, cover, difficulty tiers |
+| [Input](../../modules/gameplay/input.md) | ↑ | Timestamped `InputFrame`, aim assist framework (controller), input recording for bots |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | ↑ | The spanner and the six slice guns, damage, prediction keys, the mission's fail and retry |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | ↑ | HUD, mission objectives, a session browser for the closed deck |
+| [Player settings](../../modules/gameplay/player-settings.md) | ↑ | Look in cm/360, aim-assist tiers, upscaler and frame cap, competitive locks visible, subtitles, profile roam without graphics |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | ↑ | The apron beat: Conti names you, with the Cruiser as a ride beat |
+| [Transport](../../modules/networking/transport.md) | v1 | Reliable/unreliable channels, encryption, bit packing, `NetConditioner`, server socket batching |
+| [Replication](../../modules/networking/replication.md) | v1 | Component replication, relevancy at 16 clients with priority, delta compression, RPCs, replay log |
+| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | v1 | Prediction and reconciliation for pawns and the spanner, interpolation buffers, server rewind ≤ 250 ms, hit claims and verdicts, clock sync |
+| [Anti-cheat](../../modules/networking/anti-cheat.md) | v1 | Server validation of movement and hits; the client does not decide the cell's fate |
+| [Online services](../../modules/networking/online-services.md) | v1 | Dedicated server allocation, private sessions, parties, accounts, region ping beacons |
 | Editor shell | ↑ | Multi-client PIE with simulated latency/loss per client; net debug overlays |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | ↑ | Multi-world sessions (server + N clients), net stats, hit-registration traces |
-| [Verification](../modules/ai-tooling/verification.md) | ↑ | Playtest bots, 16-client net soaks under conditioners, hit-registration tests, server tick gates |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Dedicated server container images |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | v1 | Crash and hang reports, perf and network telemetry, mission analytics, remote config |
+| [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | ↑ | Multi-world sessions (server + N clients), net stats, hit-registration traces |
+| [Verification](../../modules/ai-tooling/verification.md) | ↑ | Playtest bots, 16-client net soaks under conditioners, hit-registration tests, server tick gates |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | ↑ | Dedicated server container images |
+| [Telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) | v1 | Crash and hang reports, perf and network telemetry, mission analytics, remote config |
 
 ## 4. Milestones
 
@@ -107,7 +111,7 @@ Everything from P2 carries forward. New or hardened in P3:
 
 **Example agent-sized tasks**
 
-- "Implement `LagCompensator` per [prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) using physics `RewindBuffer`; add tests at 50/150/250 ms RTT for a spanner hit on the deck."
+- "Implement `LagCompensator` per [prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) using physics `RewindBuffer`; add tests at 50/150/250 ms RTT for a spanner hit on the deck."
 - "Keep 16-client downstream ≤ 24 KB/s per client in the deck soak."
 - "Script *Spanner* so Pat falling and Conti's empty-handed naming are server-authoritative beats, with a mission-runner bot."
 

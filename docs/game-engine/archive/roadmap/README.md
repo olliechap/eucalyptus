@@ -1,5 +1,9 @@
 # Eucalyptus roadmap: seven slices of Aus Vegas, one engine
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -29,10 +33,10 @@ This doc is the overview. Each phase has its own plan:
 
 Where they stand: *Two-Up*, the P1 game, was never written, and *Sky Pool Drop*, the P2 game, was playable but never shipped. Both were removed from the repository in October 2026; their plans stay as the record of what each phase brings, and [the P2 plan](phase-2-sky-pool.md#engine-call-surface) says which of its module rows the engine met. No game lives in the engine repository now: *Pokered*, a reimplementation of the pret/pokered disassembly that plays from each player's own data pack, has its own repository. P3 to P7 have no game yet.
 
-**The order of work is the build plan,** [`../build/README.md`](../build/README.md): milestones M0 (guardrails) and M1 (finish v1), then P3a, P3b and P4 to P7, each broken into work packages. This roadmap stays the definition of what each phase brings; the build plan says what to build next.
+**The order of work is the build plan,** [`../build/README.md`](../../build/README.md): milestones M0 (guardrails) and M1 (finish v1), then P3a, P3b and P4 to P7, each broken into work packages. This roadmap stays the definition of what each phase brings; the build plan says what to build next.
 
 Names of slices are the wiki's names. The engine architecture, module list and budgets are in the
-[main project doc](../README.md). Aus Vegas itself is described in a wiki kept outside this repository.
+[main project doc](../../README.md). Aus Vegas itself is described in a wiki kept outside this repository.
 
 ## 1. Phase map
 
@@ -102,63 +106,63 @@ the concrete features behind every cell.
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| [Runtime kernel](../modules/core/runtime-kernel.md) | **v1** | ↑ | ↑ latency priorities | v2 | ↑ | ↑ | v3 |
-| [Memory](../modules/core/memory.md) | **v1** | ↑ | ↑ | v2 budgets per subsystem | ↑ | ↑ | v3 |
-| [Math](../modules/core/math.md) | **v1** | ↑ 3D | ↑ determinism, quantisation | v2 `f64` world | ↑ | ↑ | v3 |
-| [ECS](../modules/core/ecs.md) | **v1** | ↑ | ↑ rollback snapshots | v2 | ↑ | ↑ | v3 |
-| [Platform](../modules/core/platform.md) | **v1** desktop | ↑ gamepads | ↑ raw high-poll input | ↑ | ↑ first console | ↑ | v3 all platforms |
-| [Reflection](../modules/core/reflection.md) | **v1** | ↑ editor hints | ↑ replication attributes | v2 | ↑ | ↑ | v3 |
-| [Diagnostics](../modules/core/diagnostics.md) | **v1** | ↑ GPU profiling | ↑ net metrics | v2 | ↑ | ↑ | v3 |
-| [Asset pipeline](../modules/assets/asset-pipeline.md) | S loose files | **v1** | ↑ | v2 cook farm, DDC | ↑ | ↑ | v3 |
-| [IO and streaming](../modules/assets/io-streaming.md) | S sync loads | **v1** async | ↑ packages | v2 deadline streaming | ↑ | ↑ | v3 |
-| [Asset database](../modules/assets/asset-database.md) | S | **v1** generated-asset provenance | ↑ | ↑ generated props, foliage | v2 provenance at scale | ↑ | v3 |
+| [Runtime kernel](../../modules/core/runtime-kernel.md) | **v1** | ↑ | ↑ latency priorities | v2 | ↑ | ↑ | v3 |
+| [Memory](../../modules/core/memory.md) | **v1** | ↑ | ↑ | v2 budgets per subsystem | ↑ | ↑ | v3 |
+| [Math](../../modules/core/math.md) | **v1** | ↑ 3D | ↑ determinism, quantisation | v2 `f64` world | ↑ | ↑ | v3 |
+| [ECS](../../modules/core/ecs.md) | **v1** | ↑ | ↑ rollback snapshots | v2 | ↑ | ↑ | v3 |
+| [Platform](../../modules/core/platform.md) | **v1** desktop | ↑ gamepads | ↑ raw high-poll input | ↑ | ↑ first console | ↑ | v3 all platforms |
+| [Reflection](../../modules/core/reflection.md) | **v1** | ↑ editor hints | ↑ replication attributes | v2 | ↑ | ↑ | v3 |
+| [Diagnostics](../../modules/core/diagnostics.md) | **v1** | ↑ GPU profiling | ↑ net metrics | v2 | ↑ | ↑ | v3 |
+| [Asset pipeline](../../modules/assets/asset-pipeline.md) | S loose files | **v1** | ↑ | v2 cook farm, DDC | ↑ | ↑ | v3 |
+| [IO and streaming](../../modules/assets/io-streaming.md) | S sync loads | **v1** async | ↑ packages | v2 deadline streaming | ↑ | ↑ | v3 |
+| [Asset database](../../modules/assets/asset-database.md) | S | **v1** generated-asset provenance | ↑ | ↑ generated props, foliage | v2 provenance at scale | ↑ | v3 |
 
 ### World and rendering
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| [World partition](../modules/world/world-partition.md) | — | — | — | **v1** | v2 interiors, data layers | ↑ server interest grid | v3 |
-| [Terrain and foliage](../modules/world/terrain-foliage.md) | — | — | — | **v1** | ↑ | v2 Zone frame | v3 |
-| [Procedural generation](../modules/world/procedural-generation.md) | — | — | — | **v1** terrain, roads | v2 city, buildings | ↑ | v3 |
-| [Time and weather](../modules/world/time-weather.md) | — | S wind field | (unchanged) | **v1** | ↑ | ↑ networked | v3 |
-| [RHI](../modules/rendering/rhi.md) | **v1** `wgpu` | ↑ | ↑ low-latency present | v2 native backends, bindless | ↑ ray tracing | ↑ | v3 consoles |
-| [Renderer](../modules/rendering/renderer.md) | S 2D passes | **v1** render graph | ↑ | v2 GPU scene, virtual texturing | ↑ | ↑ | v3 |
-| [Geometry](../modules/rendering/geometry.md) | — | **v1** instancing, culling | ↑ | v2 virtualised geometry | ↑ | ↑ | v3 |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | S sprite shaders | **v1** material graph | ↑ PSO precompile | ↑ terrain domain | v2 layered BSDF | ↑ | v3 |
-| [Character rendering](../modules/rendering/character-rendering.md) | — | S Troy | **v1** the deck's cast | ↑ | v2 skin, hair, crowds | ↑ 150-participant LOD | v3 |
-| [Lighting and GI](../modules/rendering/lighting-gi.md) | — | **v1** direct + shadows + screen-space GI | ↑ | ↑ real-time GI, virtual shadow maps | v2 RT GI, night city | ↑ | v3 |
-| [Environment rendering](../modules/rendering/environment.md) | — | S sky | ↑ | **v1** atmosphere, clouds, dust | v2 the Drink, rain | ↑ | v3 |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | S simple glow | **v1** TAA, tonemap | ↑ competitive mode | v2 upscalers, dynamic resolution | ↑ | ↑ | v3 |
-| [VFX](../modules/rendering/vfx.md) | S 2D particles | **v1** | ↑ impacts, tracers | ↑ dust, spray | v2 explosions, fire | ↑ | v3 |
+| [World partition](../../modules/world/world-partition.md) | — | — | — | **v1** | v2 interiors, data layers | ↑ server interest grid | v3 |
+| [Terrain and foliage](../../modules/world/terrain-foliage.md) | — | — | — | **v1** | ↑ | v2 Zone frame | v3 |
+| [Procedural generation](../../modules/world/procedural-generation.md) | — | — | — | **v1** terrain, roads | v2 city, buildings | ↑ | v3 |
+| [Time and weather](../../modules/world/time-weather.md) | — | S wind field | (unchanged) | **v1** | ↑ | ↑ networked | v3 |
+| [RHI](../../modules/rendering/rhi.md) | **v1** `wgpu` | ↑ | ↑ low-latency present | v2 native backends, bindless | ↑ ray tracing | ↑ | v3 consoles |
+| [Renderer](../../modules/rendering/renderer.md) | S 2D passes | **v1** render graph | ↑ | v2 GPU scene, virtual texturing | ↑ | ↑ | v3 |
+| [Geometry](../../modules/rendering/geometry.md) | — | **v1** instancing, culling | ↑ | v2 virtualised geometry | ↑ | ↑ | v3 |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | S sprite shaders | **v1** material graph | ↑ PSO precompile | ↑ terrain domain | v2 layered BSDF | ↑ | v3 |
+| [Character rendering](../../modules/rendering/character-rendering.md) | — | S Troy | **v1** the deck's cast | ↑ | v2 skin, hair, crowds | ↑ 150-participant LOD | v3 |
+| [Lighting and GI](../../modules/rendering/lighting-gi.md) | — | **v1** direct + shadows + screen-space GI | ↑ | ↑ real-time GI, virtual shadow maps | v2 RT GI, night city | ↑ | v3 |
+| [Environment rendering](../../modules/rendering/environment.md) | — | S sky | ↑ | **v1** atmosphere, clouds, dust | v2 the Drink, rain | ↑ | v3 |
+| [Post and upscaling](../../modules/rendering/post-upscaling.md) | S simple glow | **v1** TAA, tonemap | ↑ competitive mode | v2 upscalers, dynamic resolution | ↑ | ↑ | v3 |
+| [VFX](../../modules/rendering/vfx.md) | S 2D particles | **v1** | ↑ impacts, tracers | ↑ dust, spray | v2 explosions, fire | ↑ | v3 |
 
 ### Simulation, audio and game AI
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| [Physics](../modules/simulation/physics.md) | S planar collisions | **v1** | ↑ rewind, batched queries, determinism | v2 large world, CCD | ↑ cloth, ragdolls | ↑ | v3 |
-| [Vehicles](../modules/simulation/vehicles.md) | — | — | — | **v1** ute, bike, emu mount | ↑ tier A list, tinnies | v2 networked in a session | v3 the plane |
-| [Destruction](../modules/simulation/destruction.md) | — | — | — | — | **v1** | v2 networked | v3 |
-| [Animation](../modules/simulation/animation.md) | — | **v1** | ↑ net sync, aim offsets | ↑ driving | v2 motion matching, crowd LOD | ↑ | v3 |
-| [Audio engine](../modules/audio/audio-engine.md) | **v1** | ↑ 3D | ↑ gunshot readability | ↑ vehicles, propagation | v2 acoustics, adaptive music | ↑ voice playback | v3 |
-| [Navigation](../modules/game-ai/navigation.md) | — | S | **v1** bots | ↑ lane graph | v2 crowds, dynamic tiles | ↑ | v3 |
-| [Behaviour](../modules/game-ai/behavior.md) | — | S | **v1** combat bots | ↑ | v2 perception, squads, LLM intent | ↑ | v3 |
-| [Population](../modules/game-ai/population.md) | — | — | — | **v1** haul-road traffic | v2 pedestrians, Redline, schedules | (unchanged) | v3 |
+| [Physics](../../modules/simulation/physics.md) | S planar collisions | **v1** | ↑ rewind, batched queries, determinism | v2 large world, CCD | ↑ cloth, ragdolls | ↑ | v3 |
+| [Vehicles](../../modules/simulation/vehicles.md) | — | — | — | **v1** ute, bike, emu mount | ↑ tier A list, tinnies | v2 networked in a session | v3 the plane |
+| [Destruction](../../modules/simulation/destruction.md) | — | — | — | — | **v1** | v2 networked | v3 |
+| [Animation](../../modules/simulation/animation.md) | — | **v1** | ↑ net sync, aim offsets | ↑ driving | v2 motion matching, crowd LOD | ↑ | v3 |
+| [Audio engine](../../modules/audio/audio-engine.md) | **v1** | ↑ 3D | ↑ gunshot readability | ↑ vehicles, propagation | v2 acoustics, adaptive music | ↑ voice playback | v3 |
+| [Navigation](../../modules/game-ai/navigation.md) | — | S | **v1** bots | ↑ lane graph | v2 crowds, dynamic tiles | ↑ | v3 |
+| [Behaviour](../../modules/game-ai/behavior.md) | — | S | **v1** combat bots | ↑ | v2 perception, squads, LLM intent | ↑ | v3 |
+| [Population](../../modules/game-ai/population.md) | — | — | — | **v1** haul-road traffic | v2 pedestrians, Redline, schedules | (unchanged) | v3 |
 
 ### Gameplay and networking
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| [Input](../modules/gameplay/input.md) | **v1** | ↑ contexts, gamepad | ↑ timestamped `InputFrame`, aim assist | ↑ vehicle controls | ↑ | v2 competitive tuning | v3 |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules, replays, photo mode | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
-| [Scripting](../modules/gameplay/scripting.md) | S Rust hot reload | **v1** visual scripting | ↑ | ↑ | v2 WASM sandbox | ↑ | v3 mods |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | S text, the pot | **v1** menus, HUD | ↑ mission HUD | ↑ the fringe map | v2 localisation, accessibility | ↑ | v3 |
-| [Player settings](../modules/gameplay/player-settings.md) | — | **v1** display, presets, controls | ↑ locks, look units, roam | ↑ distance, foliage | ↑ accessibility, HDR, console | ↑ voice, telemetry | v3 |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | ↑ the apron beat | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
-| [Transport](../modules/networking/transport.md) | — | — | **v1** | ↑ | ↑ | v2 | v3 |
-| [Replication](../modules/networking/replication.md) | — | — | **v1** | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
-| [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | — | — | **v1** | ↑ vehicles | ↑ | v2 128 Hz | v3 |
-| [Anti-cheat](../modules/networking/anti-cheat.md) | — | — | **v1** server validation | ↑ | ↑ | v2 detection, integrity | v3 |
-| [Online services](../modules/networking/online-services.md) | — | — | **v1** servers, private sessions | ↑ race drop-in | ↑ | v2 fleet scale, voice, parties | v3 persistence |
+| [Input](../../modules/gameplay/input.md) | **v1** | ↑ contexts, gamepad | ↑ timestamped `InputFrame`, aim assist | ↑ vehicle controls | ↑ | v2 competitive tuning | v3 |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules, replays, photo mode | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
+| [Scripting](../../modules/gameplay/scripting.md) | S Rust hot reload | **v1** visual scripting | ↑ | ↑ | v2 WASM sandbox | ↑ | v3 mods |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | S text, the pot | **v1** menus, HUD | ↑ mission HUD | ↑ the fringe map | v2 localisation, accessibility | ↑ | v3 |
+| [Player settings](../../modules/gameplay/player-settings.md) | — | **v1** display, presets, controls | ↑ locks, look units, roam | ↑ distance, foliage | ↑ accessibility, HDR, console | ↑ voice, telemetry | v3 |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | ↑ the apron beat | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
+| [Transport](../../modules/networking/transport.md) | — | — | **v1** | ↑ | ↑ | v2 | v3 |
+| [Replication](../../modules/networking/replication.md) | — | — | **v1** | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
+| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | — | — | **v1** | ↑ vehicles | ↑ | v2 128 Hz | v3 |
+| [Anti-cheat](../../modules/networking/anti-cheat.md) | — | — | **v1** server validation | ↑ | ↑ | v2 detection, integrity | v3 |
+| [Online services](../../modules/networking/online-services.md) | — | — | **v1** servers, private sessions | ↑ race drop-in | ↑ | v2 fleet scale, voice, parties | v3 persistence |
 
 ### Editor, AI tooling and build-ops
 
@@ -168,17 +172,17 @@ the concrete features behind every cell.
 | World editor | — | **v1** | ↑ | v2 partition-aware, terrain tools | ↑ city tools | ↑ | v3 |
 | Graph tools | — | **v1** | ↑ | ↑ procgen graphs | v2 | ↑ | v3 |
 | Collaboration | S Git | **v1** VCS, locks | ↑ | ↑ one file per actor | v2 real-time multi-user | ↑ | v3 |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | **v1** task board | ↑ content tasks | ↑ | v2 | ↑ | ↑ live-ops tasks | v3 |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | **v1** module catalogue, spec search | ↑ editor automation | ↑ multi-world | v2 | ↑ | ↑ | v3 |
-| [Verification](../modules/ai-tooling/verification.md) | **v1** | ↑ golden images | ↑ bots, net soak | v2 streaming gates | ↑ | ↑ 150-player soak | v3 |
-| [Build system](../modules/build-ops/build-system.md) | **v1** | ↑ | ↑ | v2 distributed builds | ↑ | ↑ | v3 |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S desktop zip | **v1** PC store | ↑ server images | ↑ patching | ↑ consoles | v2 live patches, DLC | v3 |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S reads local crash reports | ↑ | **v1** uploads | ↑ | ↑ | v2 live ops | v3 |
+| [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | **v1** task board | ↑ content tasks | ↑ | v2 | ↑ | ↑ live-ops tasks | v3 |
+| [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | **v1** module catalogue, spec search | ↑ editor automation | ↑ multi-world | v2 | ↑ | ↑ | v3 |
+| [Verification](../../modules/ai-tooling/verification.md) | **v1** | ↑ golden images | ↑ bots, net soak | v2 streaming gates | ↑ | ↑ 150-player soak | v3 |
+| [Build system](../../modules/build-ops/build-system.md) | **v1** | ↑ | ↑ | v2 distributed builds | ↑ | ↑ | v3 |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | S desktop zip | **v1** PC store | ↑ server images | ↑ patching | ↑ consoles | v2 live patches, DLC | v3 |
+| [Telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) | S reads local crash reports | ↑ | **v1** uploads | ↑ | ↑ | v2 live ops | v3 |
 
 ## 5. Gates between phases
 
 A phase ends only when its game ships (to players or a closed audience, as the phase defines) and
-every gate below passes. Gates are automated in [verification](../modules/ai-tooling/verification.md)
+every gate below passes. Gates are automated in [verification](../../modules/ai-tooling/verification.md)
 wherever possible; the rest are human sign-offs.
 
 ### 5.1 Gates every phase must pass
@@ -217,7 +221,7 @@ The same working model applies to all phases; each phase doc adds specifics.
    features the phase needs, and write the slice notes in `games/<phase-slug>/DESIGN.md`. The
    wiki wins where this roadmap and the wiki disagree about Aus Vegas.
 2. **Plan.** An agent in a developer's harness splits the phase into milestones and agent-sized
-   tasks on the [agent orchestration](../modules/ai-tooling/agent-orchestration.md) task board,
+   tasks on the [agent orchestration](../../modules/ai-tooling/agent-orchestration.md) task board,
    each linked to spec sections and acceptance tests. Humans approve the plan.
 3. **Build engine and game together.** Engine tasks and slice tasks run in parallel; game code
    lives in `games/<phase-slug>/` as plugin crates and never forks engine crates. P5 and P7 share
