@@ -1030,3 +1030,54 @@ fn jpeg_ktx2_and_obj_cook() {
         );
     }
 }
+
+#[test]
+fn content_returns_cooked_bc7_blocks() {
+    use crate::content::{Content, ContentSource};
+    use crate::Pixels;
+    let project = Project::new("blocks");
+    let texels: Vec<u8> = (0..8 * 8)
+        .flat_map(|i| [(i * 4) as u8, 255 - (i * 3) as u8, (i * 7) as u8, 255])
+        .collect();
+    project.write("textures/wall.png", &encode_png(8, 8, &texels).unwrap());
+    project.write("textures/wall_n.png", &encode_png(8, 8, &texels).unwrap());
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let out = project.0.join("out");
+    cooker
+        .cook(
+            &mut db,
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let package = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
+    for (path, format) in [
+        ("textures/wall.png", TextureFormat::Bc7Srgb),
+        ("textures/wall_n.png", TextureFormat::Bc5),
+    ] {
+        let cooked = package.cooked_texture(path).unwrap();
+        assert_eq!(cooked.format, format, "{path}");
+        assert_eq!((cooked.width, cooked.height), (8, 8));
+        // 8x8, 4x4, 2x2 and 1x1: four 4x4 blocks, then one block each.
+        let sizes: Vec<usize> = cooked.mips.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [64, 16, 16, 16], "{path}");
+        // The blocks are what the image decodes from.
+        let Pixels::Rgba8(decoded) = package.texture(path).unwrap().pixels else {
+            panic!("8-bit");
+        };
+        assert_eq!(cooked.level_rgba8(0).unwrap(), decoded, "{path}");
+    }
+
+    // A folder image is not cooked: one level of 8-bit texels.
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let image = folder.cooked_texture("textures/wall.png").unwrap();
+    assert_eq!(image.format, TextureFormat::Rgba8Srgb);
+    assert_eq!(image.mips, [texels]);
+    assert_eq!(
+        folder.cooked_texture("textures/wall_n.png").unwrap().format,
+        TextureFormat::Rgba8
+    );
+    assert!(package.cooked_texture("missing.png").is_err());
+}

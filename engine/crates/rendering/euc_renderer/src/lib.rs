@@ -19,6 +19,7 @@ pub mod renderer;
 pub mod scene;
 pub mod settings;
 pub mod shaders;
+pub mod texture;
 pub mod view;
 
 pub use canvas::{
@@ -54,6 +55,7 @@ pub use scene::{
     MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, MATERIAL_FLAG_FEATURE_DRAWN,
 };
 pub use settings::RendererSettings;
+pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 
 use euc_rhi::{Buffer, RhiError};
@@ -71,6 +73,8 @@ pub enum RenderError {
     UnknownHandle(String),
     #[error("bad mesh data: {0}")]
     BadMesh(String),
+    #[error("bad texture data: {0}")]
+    BadTexture(String),
     #[error("feature {0} is already registered")]
     DuplicateFeature(String),
     /// Features whose [`RenderFeature::uses`] contradict each other: each pair says which

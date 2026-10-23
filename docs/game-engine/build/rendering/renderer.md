@@ -17,6 +17,8 @@
   (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
 - Extraction copies into an owned `RenderWorld` (`render_world.rs`, REND-03); `prepare` and
   `build` read only that, so the `World` can move on or be dropped before the frame renders.
+- `texture.rs` (`upload_cooked_texture`, APIPE-01): cooked BC7, BC5, RGBA16F and RGBA8 mips go to
+  the GPU as they are, decoded on the CPU only without BC support.
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d` and translucency, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, parallel

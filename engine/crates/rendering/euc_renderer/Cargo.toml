@@ -10,6 +10,7 @@ side = "client"
 ships = true
 
 [dependencies]
+euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
@@ -17,7 +18,6 @@ euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-euc_asset_pipeline = { workspace = true }
 euc_io = { workspace = true }
 
 [lints.rust]

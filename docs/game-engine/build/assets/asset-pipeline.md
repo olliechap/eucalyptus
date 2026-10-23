@@ -18,9 +18,10 @@
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
   (APIPE-02, review), `bin/eucalyptus-cook.rs`.
 - **Missing:** BC6H, partitioned BC7 modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
-  FBX textures and morph targets, meshlets, audio encoding, uploading cooked blocks to the GPU
-  (`Content` decodes BC to RGBA8 on the CPU), streaming by distance, shared DDC, cook farm,
+  FBX textures and morph targets, meshlets, audio encoding, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing. Settings: 8 keys, 6 live.
+- APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
+  `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
   single-allocation cap; a long ignored run is proposed as the nightly `gate.import_robustness`.
 - APIPE-04 (review): `MemoryGate` holds cook steps under `cook.max_memory_gb`; `cook.verify_sample_pct`
@@ -33,7 +34,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | RHI-03 | todo |
+| M1 | M | RHI-03 | review |
 
 **Goal.** Cooked BC7, BC5 and RGBA16F textures go to the GPU as they are, instead of being decoded to
 RGBA8 on the CPU at load.

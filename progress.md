@@ -113,7 +113,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `#[derive(Reflect)]` (`euc_reflect_macros`) with `TypeInfo` and a `TypeRegistry`, `EditorHint` field hints, RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1:** the studio's inspector reads `EditorHint` (SHELL-03). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, a metric registry with interned keys and per-thread shards, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, GPU spans on the same timeline, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** render features moving to `Device::timed_pass` so their passes show as GPU spans. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
-| 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), OBJ, PNG, JPEG, EXR, KTX2, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
+| 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), OBJ, PNG, JPEG, EXR, KTX2, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks; cooked blocks to the GPU as they are | **P2–P3 (v1):** BC6H, partitioned BC7, FBX textures and morphs, meshlets, audio encoding. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets, signed packages; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence). **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
 | 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks, on-disk index cache | **P2–P4 (v1):** `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
@@ -378,10 +378,11 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.
+- `Content::cooked_texture` and the renderer's `upload_cooked_texture`: BC7, BC5 and RGBA16F reach the GPU as cooked, CPU decode only without BC support (APIPE-01, review).
 - Cook memory cap (`cook.max_memory_gb`), double-cook sampling (`cook.verify_sample_pct`), `cook.execution` read (no farm yet); `asset_cook`, `asset_cache_stats`, `asset_validate` agent tools (APIPE-04, review).
 
 **To do**
-- **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; FBX textures and morph targets; meshlets; audio encoding; reports; fuzz jobs; uploading cooked compressed blocks to the GPU instead of decoding to RGBA8 on the CPU.
+- **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; FBX textures and morph targets; meshlets; audio encoding; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.
 - **P4 (v2):** shared DDC (REAPI), cook farm, double-cook determinism sandbox, GPU processors, RDO encoding, streaming glTF import; streaming mips and mesh levels by distance (with IO).
 - **P5:** ASTC for consoles.
 - **P6–P7 (v3):** in-house cache service, predictive pre-cook.
@@ -510,6 +511,7 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - `RenderFeature` with declared resource uses and automatic ordering; deferred 3D path with a thin G-buffer; debug views; 2D camera and sprite batch.
 - Matrices are `euc_math::Mat4` (REND-01); `euc_renderer::math` keeps the reverse-Z projections, the view and instance matrices, `look_rotation` and the `Mat4Ext` GPU helpers.
 - Extraction into an owned `RenderWorld`: only `extract` sees the ECS `World`; `prepare` and `build` read the render world (REND-03).
+- `upload_cooked_texture`: cooked BC7, BC5 and RGBA16F mips go to the GPU as they are (APIPE-01).
 
 **To do**
 - **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.
