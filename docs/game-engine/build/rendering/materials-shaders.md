@@ -15,12 +15,13 @@
   standard opaque/masked/translucent material, `MaterialFeature` into the G-buffer, permutation
   budgets, PSO manifest and `.mpso` blobs, `PsoPrewarmer`, `PsoCook`, the `euc-materials` binary,
   hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
-  materials in lighting's shadow maps (MAT-01, review). 7 of 8 settings live.
+  materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
+  `mat_*` agent tools (MAT-05, review). 7 of 8 settings live.
 - **Missing:** Slang and the compiler service, bindless parameters, visibility-buffer classify and
   resolve, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
   particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, a G-buffer
   occlusion channel and UV set 1,
-  per-entity overrides, run-time removal, the agent surface.
+  per-entity overrides, run-time removal, the session commands of the agent surface.
 
 ## Work packages
 
@@ -79,7 +80,7 @@ own instance.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `mat.*` tools: list materials and instances, read and set parameters, compile a graph and
 return errors by node and pin, report permutation counts.

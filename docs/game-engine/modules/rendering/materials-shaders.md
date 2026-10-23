@@ -40,6 +40,7 @@
 - While an instance's pipelines compile, the renderer's default material draws it with fallback parameters (`mat.uber_fallback`).
 - `r.mat.debug_bins` colours the G-buffer by material module.
 - GPU timestamps time the material pass where the adapter writes them inside encoders.
+- `MaterialLibrary` holds materials, instances and includes without a device: it resolves instance chains (with the same `resolve_chain` the runtime uses), checks parameters, compiles a graph per permutation and reports permutation and pipeline counts as the PSO cook makes them. The engine MCP server's `mat_*` tools read it from the standard materials and a project's `content/materials/`: `mat_list`, `mat_get`, `mat_compile` (errors by node and pin, or include and line, with cost) and `mat_permutation_report` need `asset.read`; `mat_set_parameter` and `mat_create_instance` write instance files and need `asset.write` (MAT-05, review). The `mat.pipelines`, `mat.prewarm` and `mat.uber_frames` commands, which need a running session, are not built.
 
 **Still to do.**
 
@@ -52,7 +53,7 @@
 - An occlusion channel in the G-buffer, so glTF occlusion textures can be used. UV set 1 is not read.
 - Per-entity parameter overrides in the GPU scene.
 - Removing a material or instance at run time.
-- The `mat.*` agent surface and the editor's graph view.
+- The session commands of the agent surface (`mat.pipelines`, `mat.prewarm`, `mat.uber_frames`) and the editor's graph view.
 
 ## Purpose and scope
 
