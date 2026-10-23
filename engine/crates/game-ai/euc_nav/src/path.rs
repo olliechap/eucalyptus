@@ -116,6 +116,8 @@ enum End {
     Goal(u32, Vec3),
     Partial(u32),
     Failed(PathFailure),
+    /// Every open node costs more than the bounded query's limit.
+    OverCost,
 }
 
 /// A* node lookup on the hot path. It is only looked up, never iterated, and its hasher has
@@ -137,6 +139,8 @@ pub(crate) struct Search {
     open: BinaryHeap<Open>,
     best: (u32, f32),
     max_cost: Option<f32>,
+    /// Bounded cost queries only: stop once the cheapest open node's estimate is above this.
+    f_limit: Option<f32>,
     end: Option<End>,
     pub(crate) expanded: usize,
 }
@@ -151,26 +155,79 @@ impl Search {
         filter: &QueryFilter,
         max_cost: Option<f32>,
     ) -> Result<Self, PathFailure> {
+        let mut search = Self::empty();
+        search.reset(mesh, layer, start, goal, extents, filter, max_cost)?;
+        Ok(search)
+    }
+
+    /// A search with no start, holding nothing yet; [`Search::reset`] starts it.
+    pub(crate) fn empty() -> Self {
+        Self {
+            frame: WorldPos::ORIGIN,
+            layer: NavLayer(0),
+            filter: QueryFilter::default(),
+            h_scale: 1.0,
+            goals: Goals::Polys(Vec::new()),
+            heuristic_goal: Vec3::ZERO,
+            nodes: Vec::new(),
+            index: NodeIndex::default(),
+            open: BinaryHeap::new(),
+            best: (0, f32::INFINITY),
+            max_cost: None,
+            f_limit: None,
+            end: None,
+            expanded: 0,
+        }
+    }
+
+    /// Starts a new search, keeping the buffers of the last one so a reused search does not
+    /// allocate once they have grown.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reset(
+        &mut self,
+        mesh: &NavMesh,
+        layer: NavLayer,
+        start: WorldPos,
+        goal: &PathGoal,
+        extents: Vec3,
+        filter: &QueryFilter,
+        max_cost: Option<f32>,
+    ) -> Result<(), PathFailure> {
+        self.nodes.clear();
+        self.index.clear();
+        self.open.clear();
+        self.end = Some(End::Failed(PathFailure::NoStartPoly));
+        self.expanded = 0;
+        self.f_limit = None;
         let (sp, spos) = mesh
             .nearest_poly(layer, start, extents, filter)
             .ok_or(PathFailure::NoStartPoly)?;
         let frame = spos;
         let snap = |p: WorldPos, ext: Vec3| mesh.nearest_poly(layer, p, ext, filter);
+        let mut list = match std::mem::replace(&mut self.goals, Goals::Polys(Vec::new())) {
+            Goals::Polys(mut list) => {
+                list.clear();
+                list
+            }
+            Goals::Radius { .. } => Vec::new(),
+        };
         let goals = match goal {
             PathGoal::Point(p) => {
                 let (gp, gpos) = snap(*p, extents).ok_or(PathFailure::NoGoalPoly)?;
-                Goals::Polys(vec![(gp, gpos.relative_to(frame))])
+                list.push((gp, gpos.relative_to(frame)));
+                Goals::Polys(list)
             }
             PathGoal::AnyOf(points) => {
-                let snapped: Vec<(PolyRef, Vec3)> = points
-                    .iter()
-                    .filter_map(|p| snap(*p, extents))
-                    .map(|(r, p)| (r, p.relative_to(frame)))
-                    .collect();
-                if snapped.is_empty() {
+                list.extend(
+                    points
+                        .iter()
+                        .filter_map(|p| snap(*p, extents))
+                        .map(|(r, p)| (r, p.relative_to(frame))),
+                );
+                if list.is_empty() {
                     return Err(PathFailure::NoGoalPoly);
                 }
-                Goals::Polys(snapped)
+                Goals::Polys(list)
             }
             PathGoal::WithinRadius { center, radius_m } => {
                 let r = if radius_m.is_finite() {
@@ -188,35 +245,25 @@ impl Search {
         };
         let heuristic_goal = match &goals {
             Goals::Polys(list) => {
-                let reachable: Vec<_> = list
-                    .iter()
-                    .filter(|(r, _)| mesh.may_reach(sp, *r))
-                    .collect();
-                if reachable.is_empty() {
+                let Some(first) = list.iter().find(|(r, _)| mesh.may_reach(sp, *r)) else {
+                    self.goals = goals;
                     return Err(PathFailure::Unreachable);
-                }
-                reachable[0].1
+                };
+                first.1
             }
             Goals::Radius { center, .. } => *center,
         };
-        let mut search = Self {
-            frame,
-            layer,
-            filter: *filter,
-            h_scale: filter.heuristic_scale(),
-            goals,
-            heuristic_goal,
-            nodes: Vec::new(),
-            index: NodeIndex::default(),
-            open: BinaryHeap::new(),
-            best: (0, f32::INFINITY),
-            max_cost: max_cost.filter(|c| c.is_finite() && *c > 0.0),
-            end: None,
-            expanded: 0,
-        };
-        let h = search.heuristic(Vec3::ZERO);
-        search.best = (0, h);
-        search.nodes.push(Node {
+        self.frame = frame;
+        self.layer = layer;
+        self.filter = *filter;
+        self.h_scale = filter.heuristic_scale();
+        self.goals = goals;
+        self.heuristic_goal = heuristic_goal;
+        self.max_cost = max_cost.filter(|c| c.is_finite() && *c > 0.0);
+        self.end = None;
+        let h = self.heuristic(Vec3::ZERO);
+        self.best = (0, h);
+        self.nodes.push(Node {
             poly: sp,
             parent: u32::MAX,
             via: None,
@@ -224,9 +271,9 @@ impl Search {
             g: 0.0,
             closed: false,
         });
-        search.index.insert(sp, 0);
-        search.open.push(Open { f: h, node: 0 });
-        Ok(search)
+        self.index.insert(sp, 0);
+        self.open.push(Open { f: h, node: 0 });
+        Ok(())
     }
 
     fn heuristic(&self, p: Vec3) -> f32 {
@@ -261,7 +308,7 @@ impl Search {
     pub(crate) fn step(&mut self, mesh: &NavMesh, max_nodes: usize) -> usize {
         let mut ran = 0;
         while self.end.is_none() && ran < max_nodes.max(1) {
-            let Some(Open { node, .. }) = self.open.pop() else {
+            let Some(Open { f, node }) = self.open.pop() else {
                 self.end = Some(if self.best.0 != 0 {
                     End::Partial(self.best.0)
                 } else {
@@ -284,12 +331,37 @@ impl Search {
                 self.end = Some(End::Goal(node, goal));
                 break;
             }
+            // The heuristic never overestimates, so no path through this node, or any node
+            // still open, comes in under the limit.
+            if self.f_limit.is_some_and(|limit| f > limit) {
+                self.end = Some(End::OverCost);
+                break;
+            }
             self.nodes[n].closed = true;
             ran += 1;
             self.expanded += 1;
             self.expand(mesh, node);
         }
         ran
+    }
+
+    /// Ends the search if the next open node is a goal, without expanding anything, so a
+    /// search that spent exactly its node limit still sees the goal it reached.
+    fn settle(&mut self, mesh: &NavMesh) {
+        while self.end.is_none() {
+            let Some(&Open { node, .. }) = self.open.peek() else {
+                return;
+            };
+            if self.nodes[node as usize].closed {
+                self.open.pop();
+                continue;
+            }
+            if let Some(goal) = self.goal_of(mesh, self.nodes[node as usize].poly) {
+                self.open.pop();
+                self.end = Some(End::Goal(node, goal));
+            }
+            return;
+        }
     }
 
     fn expand(&mut self, mesh: &NavMesh, node: u32) {
@@ -335,12 +407,20 @@ impl Search {
                 }
             };
             let mut g = g0 + step;
+            let mut at_goal = false;
             if let Goals::Polys(list) = &self.goals {
                 if let Some((_, gp)) = list.iter().find(|(r, _)| *r == c.to) {
                     g += (*gp - entry).length() * self.filter.cost(to_area);
+                    at_goal = true;
                 }
             }
-            let h = self.heuristic(entry);
+            // A goal polygon's g already runs to the goal. Bounded queries give it no
+            // heuristic, so its estimate is exact and the cost limit never cuts it off.
+            let h = if at_goal && self.f_limit.is_some() {
+                0.0
+            } else {
+                self.heuristic(entry)
+            };
             let idx = match self.index.get(&c.to) {
                 Some(&i) => {
                     if g >= self.nodes[i as usize].g {
@@ -384,7 +464,7 @@ impl Search {
     /// The corridor, its cost and whether it is partial, once the search is done.
     pub(crate) fn finish(&self, mesh: &NavMesh) -> Result<(PathCorridor, f32, bool), PathFailure> {
         let (node, end_pos, partial) = match self.end {
-            None => return Err(PathFailure::BudgetExceeded),
+            None | Some(End::OverCost) => return Err(PathFailure::BudgetExceeded),
             Some(End::Failed(f)) => return Err(f),
             Some(End::Goal(n, p)) => (n, p, false),
             Some(End::Partial(n)) => {
@@ -468,6 +548,115 @@ impl Search {
             cost,
             partial,
         ))
+    }
+}
+
+/// Limits for a bounded path cost query ([`PathCostQuery::run`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathCostLimits {
+    /// Most polygons the search expands (at least one).
+    pub max_nodes: usize,
+    /// The highest cost worth knowing; a path that costs more is over the limit.
+    pub max_cost: f32,
+}
+
+/// Why a bounded path cost query gave no cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathCostStop {
+    /// It expanded `max_nodes` polygons without reaching the goal.
+    NodeLimit,
+    /// Every path to the goal costs more than `max_cost`.
+    CostLimit,
+    /// No path: no polygon near either end, or the goal is unreachable.
+    Failed(PathFailure),
+}
+
+/// The answer to a bounded path cost query.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathCost {
+    /// The cost of the cheapest path, in metres weighted by area cost, or why there is none.
+    pub cost: Result<f32, PathCostStop>,
+    /// Polygons the search expanded, whatever the outcome.
+    pub expanded: usize,
+}
+
+/// A path cost query for many short questions, such as behaviour's position queries. It runs
+/// the same A* search as [`NavMesh::find_path`] but stops at a node limit and a cost limit,
+/// and builds no corridor. The query keeps its search buffers, so reusing one does not
+/// allocate once they have grown.
+///
+/// The cost is the cheapest over the polygon graph, the same measure as
+/// [`NavMesh::find_path_to`]'s cost. That search may also replace a path over the cheapest
+/// area with the straight line when the goal is in plain sight, so its cost can be lower.
+#[derive(Clone, Debug)]
+pub struct PathCostQuery {
+    search: Search,
+}
+
+impl Default for PathCostQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PathCostQuery {
+    pub fn new() -> Self {
+        Self {
+            search: Search::empty(),
+        }
+    }
+
+    /// The cost from `from` to `to`, each snapped to the mesh within `extents`, within
+    /// `limits`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        mesh: &NavMesh,
+        layer: NavLayer,
+        from: WorldPos,
+        to: WorldPos,
+        extents: Vec3,
+        filter: &QueryFilter,
+        limits: PathCostLimits,
+    ) -> PathCost {
+        let search = &mut self.search;
+        let goal = PathGoal::Point(to);
+        if let Err(f) = search.reset(mesh, layer, from, &goal, extents, filter, None) {
+            return PathCost {
+                cost: Err(PathCostStop::Failed(f)),
+                expanded: 0,
+            };
+        }
+        let max_cost = if limits.max_cost.is_nan() {
+            0.0
+        } else {
+            limits.max_cost.max(0.0)
+        };
+        search.f_limit = Some(max_cost);
+        search.step(mesh, limits.max_nodes);
+        search.settle(mesh);
+        let cost = match search.end {
+            None => Err(PathCostStop::NodeLimit),
+            Some(End::OverCost) => Err(PathCostStop::CostLimit),
+            Some(End::Failed(f)) => Err(PathCostStop::Failed(f)),
+            Some(End::Partial(_)) => Err(PathCostStop::Failed(PathFailure::Unreachable)),
+            Some(End::Goal(n, p)) => {
+                let node = &search.nodes[n as usize];
+                let mut cost = node.g;
+                if n == 0 {
+                    cost += p.length() * search.filter.cost(mesh.area_at(node.poly));
+                }
+                if cost > max_cost {
+                    Err(PathCostStop::CostLimit)
+                } else {
+                    Ok(cost)
+                }
+            }
+        };
+        PathCost {
+            cost,
+            expanded: search.expanded,
+        }
     }
 }
 

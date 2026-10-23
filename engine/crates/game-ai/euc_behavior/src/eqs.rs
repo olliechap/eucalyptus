@@ -6,14 +6,16 @@
 //! (`ai.eqs_evals_per_tick`) and a big query spreads over ticks. Everything it reads comes in
 //! through [`EqsEnv`] (navmesh, physics snapshot, cover) and [`EqsContexts`] (where the querier
 //! and its target are, as the brain perceives them), and candidates are visited in a fixed order,
-//! so a query gives the same answer on every machine.
+//! so a query gives the same answer on every machine. A path cost test runs navigation's bounded
+//! cost query and spends one evaluation for each polygon it expands, so no query can run an
+//! unbounded search inside the decide budget.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::Resource;
 use euc_math::{Vec3, WorldPos};
-use euc_nav::{NavLayer, NavMesh, QueryFilter as NavFilter};
+use euc_nav::{NavLayer, NavMesh, PathCostLimits, PathCostQuery, QueryFilter as NavFilter};
 use euc_physics::{QueryFilter, Ray, SceneQuery};
 use euc_reflect::settings::{Resolved, SettingValue};
 use euc_reflect::CVarRegistry;
@@ -27,6 +29,9 @@ pub const EQS_MAX_CANDIDATES: u32 = 256;
 pub const EQS_MAX_TESTS: usize = 16;
 /// Most evaluations one query spends in one slice.
 pub const EQS_SLICE: u32 = 64;
+/// Most navmesh polygons one path cost test expands; a candidate further away counts as having
+/// no path. Each expansion costs one evaluation on top of the test's own.
+pub const EQS_PATH_MAX_NODES: usize = 64;
 
 /// A point a query measures from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +68,9 @@ pub enum EqsTest {
     Distance { to: EqsContext },
     /// 1 when a ray from the context's eye to the candidate's eye is clear, else 0.
     LineOfSight { from: EqsContext, eye_m: f32 },
-    /// Metres of navmesh path from the querier; infinite when there is none.
+    /// Cost of the navmesh path from the querier: metres through polygon edges, weighted by
+    /// area cost. Infinite when there is none within [`EQS_PATH_MAX_NODES`] polygons, or when
+    /// a filter's `max` rules it out.
     PathCost,
     /// 1 when the candidate is inside the context's view cone, else 0.
     InFacingCone { of: EqsContext, half_angle_deg: f32 },
@@ -282,6 +289,7 @@ pub struct EqsRun {
     cands: Vec<Cand>,
     stage: Stage,
     evaluations: u32,
+    paths: PathCostQuery,
 }
 
 /// Spreads `count` points over a ring, by the golden angle so any prefix is even too.
@@ -311,6 +319,7 @@ impl EqsRun {
             cands: Vec::new(),
             stage: Stage::Snap { next: 0 },
             evaluations: 0,
+            paths: PathCostQuery::new(),
         }
     }
 
@@ -379,6 +388,28 @@ impl EqsRun {
         }
     }
 
+    /// A path cost test's value, and the polygons it expanded. A filter's `max` bounds the
+    /// search, since a dearer path is dropped anyway.
+    fn path_cost(&mut self, env: &EqsEnv<'_>, mode: &EqsMode, pos: WorldPos) -> (f32, u32) {
+        let max_cost = match *mode {
+            EqsMode::Filter { max, .. } if max.is_finite() => max,
+            _ => f32::INFINITY,
+        };
+        let got = self.paths.run(
+            env.mesh,
+            env.layer,
+            self.ctx.querier,
+            pos,
+            env.extents,
+            env.nav_filter,
+            PathCostLimits {
+                max_nodes: EQS_PATH_MAX_NODES,
+                max_cost,
+            },
+        );
+        (got.cost.unwrap_or(f32::INFINITY), got.expanded as u32)
+    }
+
     fn eval(&self, env: &EqsEnv<'_>, test: &EqsTest, c: &Cand) -> f32 {
         let ctx = &self.ctx;
         match *test {
@@ -411,10 +442,8 @@ impl EqsRun {
                     1.0
                 }
             }
-            EqsTest::PathCost => env
-                .mesh
-                .find_path(env.layer, ctx.querier, c.pos, env.extents, env.nav_filter)
-                .map_or(f32::INFINITY, |p| p.length_m() as f32),
+            // Run through `path_cost`, which needs the reused search.
+            EqsTest::PathCost => f32::NAN,
             EqsTest::InFacingCone { of, half_angle_deg } => {
                 let Some(p) = ctx.pos(of) else {
                     return f32::NAN;
@@ -443,7 +472,8 @@ impl EqsRun {
     }
 
     /// Spends up to `budget` evaluations. Returns how many it spent, and the result once the
-    /// query is done.
+    /// query is done. A path cost test started below the budget may finish above it, by at most
+    /// [`EQS_PATH_MAX_NODES`]; the scheduler takes that out of the next tick.
     pub fn step(&mut self, env: &EqsEnv<'_>, budget: u32) -> (u32, Option<EqsResult>) {
         if !self.generated {
             self.generate(env);
@@ -491,8 +521,13 @@ impl EqsRun {
                         };
                         continue;
                     }
-                    let def = &self.query.tests[test];
-                    let v = self.eval(env, &def.test, &self.cands[next]);
+                    let query = self.query.clone();
+                    let def = &query.tests[test];
+                    let (v, nodes) = if def.test == EqsTest::PathCost {
+                        self.path_cost(env, &def.mode, self.cands[next].pos)
+                    } else {
+                        (self.eval(env, &def.test, &self.cands[next]), 0)
+                    };
                     let c = &mut self.cands[next];
                     c.values.push(v);
                     if let EqsMode::Filter { min, max } = def.mode {
@@ -500,7 +535,7 @@ impl EqsRun {
                             c.alive = false;
                         }
                     }
-                    spent += 1;
+                    spent += 1 + nodes;
                     self.stage = Stage::Test {
                         test,
                         next: next + 1,
@@ -634,6 +669,8 @@ pub struct EqsScheduler {
     next: u32,
     /// Evaluations spent in the last [`EqsScheduler::tick`].
     pub spent_last_tick: u32,
+    /// Evaluations a path cost test spent past the last tick's budget, taken from the next.
+    over: u32,
 }
 
 impl Default for EqsScheduler {
@@ -643,6 +680,7 @@ impl Default for EqsScheduler {
             runs: BTreeMap::new(),
             next: 0,
             spent_last_tick: 0,
+            over: 0,
         }
     }
 }
@@ -685,10 +723,15 @@ impl EqsScheduler {
     }
 
     /// Spends up to the budget on the queries in flight, oldest first, at most [`EQS_SLICE`]
-    /// evaluations a turn so one big query cannot starve the rest. Returns the queries that
+    /// evaluations a turn so one big query cannot starve the rest. A path cost test may end a
+    /// tick over the budget by up to [`EQS_PATH_MAX_NODES`]; the next tick spends that much
+    /// less, so the spend never runs ahead of the budget over time. Returns the queries that
     /// finished.
     pub fn tick(&mut self, env: &EqsEnv<'_>) -> Vec<(EqsTicket, EqsResult)> {
-        let mut left = self.evals_per_tick;
+        let budget = self.evals_per_tick;
+        let mut left = budget.saturating_sub(self.over);
+        self.over -= budget - left;
+        let mut spent_total = 0;
         let mut done = Vec::new();
         while left > 0 && !self.runs.is_empty() {
             let mut progressed = false;
@@ -701,7 +744,9 @@ impl EqsScheduler {
                     continue;
                 };
                 let (spent, result) = run.step(env, left.min(EQS_SLICE));
-                left -= spent;
+                spent_total += spent;
+                self.over += spent.saturating_sub(left);
+                left = left.saturating_sub(spent);
                 progressed |= spent > 0;
                 if let Some(r) = result {
                     self.runs.remove(&t);
@@ -713,7 +758,7 @@ impl EqsScheduler {
                 break;
             }
         }
-        self.spent_last_tick = self.evals_per_tick - left;
+        self.spent_last_tick = spent_total;
         done
     }
 }

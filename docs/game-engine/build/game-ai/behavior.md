@@ -14,7 +14,10 @@
   `blackboard.rs` (BEH-02), `tree.rs` (BEH-03), `hsm.rs`, `asset.rs` and `runtime.rs` (BEH-08),
   `perception.rs` (BEH-05), `actions.rs` and `tasks.rs` (BEH-04); the bot controller is
   `euc_gameplay/src/bots.rs` and the arena test `euc_gameplay_weapons/tests/arena.rs`.
-- **Missing:** cover and EQS, squads and combat, the debugger. Settings: the scheduler's three keys
+- Bounded path cost in position queries (BEH-18, review): the `PathCost` test runs
+  `PathCostQuery` with a node limit and counts its expansions against the budget.
+- Cover and EQS (BEH-06), squads and combat (BEH-07) and the debugger (BEH-09) are in review.
+- **Missing:** threat maps, the studio's debugger panel, brains that request paths. Settings: the scheduler's three keys
   and `ai.perception_rays_per_tick` are live.
 
 The 3D slice's bots are the largest new piece of work in P3a. They use the same gameplay path as
@@ -257,7 +260,7 @@ on-device backend, replay recording. Gate: red-team suite, latency gate, a perso
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | NAV-12, BEH-06 | todo |
+| P3a | S | NAV-12, BEH-06 | review |
 
 **Goal.** The EQS `PathCost` test uses navigation's bounded cost query, and counts the nodes it
 expands against `ai.eqs_evals_per_tick`, so one query cannot run an unbounded search inside the

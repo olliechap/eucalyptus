@@ -277,11 +277,14 @@ fn scheduler_slices_match_a_whole_run() {
         .map(|(n, c)| sched.submit(lib.get(n).unwrap(), *c))
         .collect();
     let mut results = Vec::new();
-    let mut ticks = 0;
+    let (mut ticks, mut spent) = (0, 0);
     while sched.pending() > 0 {
         results.extend(sched.tick(&s.env()));
-        assert!(sched.spent_last_tick <= 50);
+        // A path cost test can end a tick over budget; the next tick pays it back.
+        assert!(sched.spent_last_tick <= 50 + EQS_PATH_MAX_NODES as u32);
         ticks += 1;
+        spent += sched.spent_last_tick;
+        assert!(spent <= ticks * 50 + EQS_PATH_MAX_NODES as u32);
         assert!(ticks < 1000);
     }
     assert!(ticks > 3, "a 50-evaluation budget took only {ticks} ticks");
@@ -429,4 +432,85 @@ fn bench_eqs_flank() {
     euc_verify_harness::bench::measure("euc_behavior::bench_eqs_flank", || {
         EqsRun::run(q.clone(), c, &env).evaluations
     });
+}
+
+/// A target behind a shut door: the rooms still count as connected, so every path cost test
+/// searches, and the node limit and the budget bound what it spends.
+#[test]
+fn unreachable_targets_stay_within_the_budget() {
+    use euc_nav::{GateId, NavLink, NavLinkKind};
+    let mut map = test_maps::arena();
+    // Wall off the north-west corner (its doorway and its open east side), then join it to
+    // the arena with a door.
+    let g = &mut map.input.geometry;
+    g.add_box(Vec3::new(4.8, 0.0, 16.8), Vec3::new(7.2, 3.0, 17.2));
+    g.add_box(Vec3::new(11.8, 0.0, 16.8), Vec3::new(12.2, 3.0, 24.0));
+    let config = NavBuildConfig {
+        voxel_size_m: 0.2,
+        tile_size_m: 16.0,
+        ..NavBuildConfig::default()
+    };
+    let mut mesh = bake_level(
+        &map.input,
+        WorldPos::ORIGIN,
+        &AgentProfile::default(),
+        &config,
+    )
+    .unwrap()
+    .into_mesh()
+    .unwrap();
+    let f = NavFilter::default();
+    let (inside, outside) = (wp(6.0, 20.0), wp(6.0, 14.0));
+    let (a, _) = mesh
+        .nearest_poly(NavLayer(0), outside, EXTENTS, &f)
+        .unwrap();
+    let (b, _) = mesh.nearest_poly(NavLayer(0), inside, EXTENTS, &f).unwrap();
+    assert!(!mesh.may_reach(a, b), "the doorway is not closed");
+    let mut door = NavLink::new(NavLinkKind::Door, wp(6.0, 15.5), wp(6.0, 18.5), true);
+    door.gate = Some(GateId(1));
+    mesh.add_link(NavLayer(0), door).unwrap();
+    mesh.set_gate_open(GateId(1), false);
+    assert!(mesh.may_reach(a, b));
+
+    let s = Scene::new();
+    let env = EqsEnv {
+        mesh: &mesh,
+        ..s.env()
+    };
+    let query = Arc::new(
+        EqsQueryDef::from_ron(
+            "(name: \"room\", generator: Ring(around: Target, min_m: 0.5, max_m: 3.0, count: 12), \
+             tests: [(test: PathCost, mode: Score(weight: -1.0))])",
+        )
+        .unwrap(),
+    );
+    let c = ctx(wp(30.0, 4.0), inside);
+    let whole = EqsRun::run(query.clone(), c, &env);
+    let n = whole.candidates.len() as u32;
+    assert!(n >= 8, "{n} candidates");
+    for cand in &whole.candidates {
+        assert_eq!(cand.values[0], f32::INFINITY, "{cand:?}");
+    }
+    // Twelve snaps and a test per candidate, plus the polygons each search expanded: the
+    // spend counts the navmesh work, and no search ran past the node limit.
+    assert!(whole.evaluations > 12 + n, "{}", whole.evaluations);
+    assert!(whole.evaluations <= 12 + n * (1 + EQS_PATH_MAX_NODES as u32));
+
+    let mut sched = EqsScheduler::default();
+    sched.evals_per_tick = 40;
+    let t = sched.submit(query, c);
+    let (mut ticks, mut spent, mut got) = (0, 0, None);
+    while sched.pending() > 0 {
+        for (k, r) in sched.tick(&env) {
+            assert_eq!(k, t);
+            got = Some(r);
+        }
+        assert!(sched.spent_last_tick <= 40 + EQS_PATH_MAX_NODES as u32);
+        ticks += 1;
+        spent += sched.spent_last_tick;
+        assert!(spent <= ticks * 40 + EQS_PATH_MAX_NODES as u32);
+        assert!(ticks < 1000);
+    }
+    assert_eq!(spent, whole.evaluations);
+    assert_eq!(got.unwrap(), whole);
 }

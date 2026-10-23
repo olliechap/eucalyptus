@@ -736,6 +736,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - Build, query and crowd settings are live; crowd LOD by viewer distance; `nav_bake`, `nav_find_path`, `nav_dump_tiles` and `nav_validate` engine tools (NAV-03, review).
 - Auto mantle links, ladder links from ladders and tagged colliders, gated doors, link costs and pace from the agent profile, traversal events in order (NAV-04, review).
 - Moving obstacles and runtime area marks in the tile cache, budgeted rebuilds on jobs swapped in whole batches, corridors mended in place (NAV-05, review).
+- Bounded path cost queries with node and cost limits and an exact expansion count, for behaviour's position queries (NAV-12, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
@@ -755,9 +756,13 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Hierarchical state machines and the versioned brain asset; the `ai.decide` system (BEH-08, review).
 - Perception: sight with budgeted batched rays, hearing from loudness events and stimuli, awareness and memory, information hiding (BEH-05, review). The perceive bench is over its budget on the CI machine.
 - Bots and NPC brains drive pawns through the player's controller input; the arena test has a bot walk to a point and shoot a target (BEH-04, review).
+- Cover points cooked from the navmesh and sliced position queries with the cover, flank and retreat library (BEH-06, review).
+- Squads with attack tokens, combat trees, recoil compensation, and difficulty tiers that change only reaction and aim error; a ten-minute bot soak (BEH-07, review).
+- Brain traces, inspection, debug draw and the `ai_*` engine tools (BEH-09, review).
+- Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, review).
 
 **To do**
-- **P3 (v1):** cover and EQS, squads and attack tokens, combat bots, debugger, a faster perceive.
+- **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.
 - **P5 (v2):** utility sets, GOAP, smart objects, threat maps, AI LOD, the on-device intent layer through `euc_inference` (needs a person's approval).
 - **P6:** server bot fill for sessions of 48 or fewer at 128 Hz.
 - **P7 (v3):** bot fill at 150 players, persistent NPC memory.

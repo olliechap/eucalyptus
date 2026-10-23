@@ -41,7 +41,7 @@ pub use debug::{
 pub use eqs::{
     EqsCandidate, EqsContext, EqsContexts, EqsEnv, EqsGenerator, EqsLibrary, EqsMode, EqsQueryDef,
     EqsResult, EqsRun, EqsScheduler, EqsTest, EqsTestDef, EqsTicket, EQS_MAX_CANDIDATES,
-    EQS_MAX_TESTS, EQS_SLICE,
+    EQS_MAX_TESTS, EQS_PATH_MAX_NODES, EQS_SLICE,
 };
 pub use hsm::{Hsm, HsmDef, StateDef, TransitionDef, WhenDef};
 pub use perception::{
