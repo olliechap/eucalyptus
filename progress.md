@@ -94,7 +94,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Online services | — | v1 (after): servers, private sessions, accounts | ↑ race drop-in | ↑ | v2: fleet scale, voice, parties | v3: persistence |
 | **Editor** | The studio's modules (editor shell, world editor, graph tools, collaboration) moved to the studio's repository in October 2026 | | | | | |
 | **AI tooling and build** | | | | | | |
-| Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ plans, worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
+| Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
 | Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots and net soak open | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
 | Build system | v1 (partial): workspace, layer check, CI | ↑ affected-crate selection, sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
@@ -159,7 +159,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Editor** | | | | | | |
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
-| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
+| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator | **P1 debt:** git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
@@ -926,9 +926,10 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Golden proposals tied to tasks; content agents for placement, dressing and lighting.
 - `Task:`, `Harness:` and `Gates:` commit trailers, checked over a range by `xtask provenance verify`.
 - `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
+- Plan files in `.eucalyptus/tasks/plans/` and the deterministic plan validator: cycles, write-set overlap, gates, budgets, protected areas, never-written paths, leaf and crate limits, layer rules (AGENT-01, review).
 
 **To do**
-- **P1 debt (v1 contents):** plans and the deterministic plan validator; git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
+- **P1 debt (v1 contents):** git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
 - **P4:** content agents for terrain, foliage, splines and procgen; **v2:** harness plans and test-first by default, merge-queue bisect.
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.

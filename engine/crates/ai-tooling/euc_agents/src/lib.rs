@@ -17,6 +17,9 @@
 //! - [`read_trailers`]: the `Task:`, `Harness:` and `Gates:` trailers a commit made for a task
 //!   carries, which `xtask provenance verify` checks over a range.
 //!
+//! - [`TaskPlan`] and [`validate`]: a request split into leaf tasks, stored in
+//!   [`PlanStore::DIR`], and the fixed rules it must pass before any leaf starts.
+//!
 //! This crate does not open a socket and does not call a model. A harness it starts in a
 //! terminal calls the model, in the person's own window and account.
 
@@ -26,6 +29,7 @@ mod approval;
 mod content;
 mod harness;
 mod launch;
+mod plan;
 mod provenance;
 mod tasks;
 
@@ -38,6 +42,10 @@ pub use harness::{
     SERVER_NAME, SERVER_PROGRAM,
 };
 pub use launch::{open_terminal, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS};
+pub use plan::{
+    patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
+    PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,
+};
 pub use provenance::{read_trailers, CommitProvenance, TaskTrailers, TRAILER_KEYS};
 pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
