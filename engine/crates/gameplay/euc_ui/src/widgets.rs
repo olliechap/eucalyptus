@@ -155,7 +155,9 @@ impl Widget for Toggle {
         cx.background();
         let mark = cx.style.font_size * cx.scale;
         let area = cx.content;
-        cx.label(&self.label, area, TextAlign::Start, false);
+        // The label keeps clear of the box, which takes the last two marks of the width.
+        let text = Rect::new(area.x, area.y, (area.w - mark * 2.0).max(0.0), area.h);
+        cx.label(&self.label, text, TextAlign::Start, false);
         let r = Rect::new(
             area.right() - mark,
             area.y + (area.h - mark) * 0.5,

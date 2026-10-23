@@ -17,7 +17,7 @@ pub const SAMPLE_MENU_BUTTONS: [&str; 4] = ["play", "options", "subtitles", "qui
 
 const MENU_STYLE: &str = r#"
 Screen { align-items: center; justify-content: center; }
-Panel { background: #202833; padding: 10; gap: 6; corner-radius: 6; width: 180; }
+Panel { background: #202833; padding: 10; gap: 6; corner-radius: 6; min-width: 180; }
 Text { color: #f0f0f0; font-size: 18; }
 Button { background: #3a4656; color: #ffffff; corner-radius: 4; font-size: 14; }
 Button:focus { border-color: #ffd24a; }
