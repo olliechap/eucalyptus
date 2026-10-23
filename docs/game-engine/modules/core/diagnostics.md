@@ -26,7 +26,9 @@
 
 **Done (phase 3 net metrics).** `MetricRegistry`, the metric catalogue: modules register `MetricDesc`s (static name, counter or gauge, unit, help); names must be `euc.<module>.<name>` in lower case, re-registering the same description is a no-op, a conflicting one is refused, and the catalogue holds at most 4,096. `snapshot(metrics, prefix)` joins the catalogue with the values in `Metrics`. Transport registers the fifteen `euc.net.transport.*` metrics (packets, bytes, losses, resends, malformed and rate-limited packets, refused handshakes, connections, mean RTT, jitter and loss, send and receive rates); this crate names none of them.
 
-**Still to do.** Histograms and per-thread shards in the registry, interned `MetricKey`s, the `CrashReport`'s `tail.txt` and attachments, `write_nonfatal`, and lookup by session for the engine tools, and the `math.*` and `mem.*` agent commands. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the phase game's overlay are still to do.
+**Done (DIAG-04).** The registry has histogram metrics (`MetricDesc::histogram`) and interned keys: `MetricRegistry::key(name)` returns a `MetricKey`, its index in the catalogue. `Metrics::record(key, value)` adds a sample to the calling thread's own shard with relaxed atomics and no lock after that thread's first record; `Metrics::merge` sums every shard at frame end into the count, sum and five-bucket histogram that `Metrics::recorded(key)` and `snapshot` read.
+
+**Still to do.** Calling `Metrics::merge` from the kernel's frame end, the `CrashReport`'s `tail.txt` and attachments, `write_nonfatal`, and lookup by session for the engine tools, and the `math.*` and `mem.*` agent commands. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the phase game's overlay are still to do.
 
 
 ## Purpose and scope

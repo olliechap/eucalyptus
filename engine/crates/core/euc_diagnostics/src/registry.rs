@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use crate::Metrics;
+use crate::{MetricKey, Metrics, Recorded};
 
 /// The most metrics one registry holds.
 pub const MAX_METRICS: usize = 4096;
@@ -20,6 +20,8 @@ pub enum MetricKind {
     Counter,
     /// The last value set; read with [`Metrics::gauge`].
     Gauge,
+    /// Samples recorded with [`Metrics::record`] and bucketed; read with [`Metrics::recorded`].
+    Histogram,
 }
 
 /// One registered metric.
@@ -46,6 +48,15 @@ impl MetricDesc {
         Self {
             name,
             kind: MetricKind::Gauge,
+            unit,
+            help,
+        }
+    }
+
+    pub const fn histogram(name: &'static str, unit: &'static str, help: &'static str) -> Self {
+        Self {
+            name,
+            kind: MetricKind::Histogram,
             unit,
             help,
         }
@@ -102,7 +113,11 @@ pub struct MetricRow {
     pub name: &'static str,
     pub kind: MetricKind,
     pub unit: &'static str,
+    /// A counter's count (named increments plus recorded samples' sum), a gauge's value, or a
+    /// histogram's number of samples.
     pub value: f64,
+    /// The merged samples of a histogram, or of a counter that was recorded by key.
+    pub recorded: Option<Recorded>,
 }
 
 /// The catalogue of registered metrics.
@@ -142,6 +157,20 @@ impl MetricRegistry {
         descs.iter().try_for_each(|d| self.register(*d))
     }
 
+    /// The interned key of a registered metric, for [`Metrics::record`]. Keys stay valid for
+    /// the registry's life: metrics are never unregistered.
+    pub fn key(&self, name: &'static str) -> Option<MetricKey> {
+        let descs = self.descs.lock().unwrap_or_else(|p| p.into_inner());
+        let index = descs.iter().position(|d| d.name == name)?;
+        u32::try_from(index).ok().map(MetricKey)
+    }
+
+    /// The metric a key names.
+    pub fn desc(&self, key: MetricKey) -> Option<MetricDesc> {
+        let descs = self.descs.lock().unwrap_or_else(|p| p.into_inner());
+        descs.get(key.index()).copied()
+    }
+
     pub fn get(&self, name: &str) -> Option<MetricDesc> {
         let descs = self.descs.lock().unwrap_or_else(|p| p.into_inner());
         descs.iter().find(|d| d.name == name).copied()
@@ -168,17 +197,29 @@ impl MetricRegistry {
     }
 
     /// The current value of every registered metric under `prefix`, read from `metrics`.
+    /// Recorded samples count as of the last [`Metrics::merge`].
     pub fn snapshot(&self, metrics: &Metrics, prefix: &str) -> Vec<MetricRow> {
         self.list(prefix)
             .into_iter()
-            .map(|d| MetricRow {
-                name: d.name,
-                kind: d.kind,
-                unit: d.unit,
-                value: match d.kind {
-                    MetricKind::Counter => metrics.get(d.name) as f64,
+            .map(|d| {
+                let recorded = self
+                    .key(d.name)
+                    .map(|key| metrics.recorded(key))
+                    .filter(|r| r.count > 0 || d.kind == MetricKind::Histogram);
+                let value = match d.kind {
+                    MetricKind::Counter => {
+                        metrics.get(d.name) as f64 + recorded.as_ref().map_or(0.0, |r| r.sum)
+                    }
                     MetricKind::Gauge => metrics.gauge(d.name) as f64,
-                },
+                    MetricKind::Histogram => recorded.as_ref().map_or(0.0, |r| r.count as f64),
+                };
+                MetricRow {
+                    name: d.name,
+                    kind: d.kind,
+                    unit: d.unit,
+                    value,
+                    recorded,
+                }
             })
             .collect()
     }
@@ -229,6 +270,28 @@ mod tests {
         assert_eq!(rows[0].name, "euc.net.transport.connections");
         assert_eq!(rows[0].value, 2.0);
         assert_eq!(rows[1].value, 3.0);
+
+        registry
+            .register(MetricDesc::histogram("euc.net.transport.rtt_us", "us", ""))
+            .unwrap();
+        let rtt = registry.key("euc.net.transport.rtt_us").unwrap();
+        assert_eq!(registry.desc(rtt).unwrap().kind, MetricKind::Histogram);
+        metrics.record(rtt, 3.0);
+        metrics.record(rtt, 30.0);
+        metrics.record(registry.key(SENT.name).unwrap(), 2.0);
+        metrics.merge();
+        let rows = registry.snapshot(&metrics, "euc.net.");
+        let row = rows
+            .iter()
+            .find(|r| r.name == "euc.net.transport.rtt_us")
+            .unwrap();
+        assert_eq!(row.value, 2.0);
+        assert_eq!(
+            row.recorded.as_ref().unwrap().histogram.counts(),
+            &[0, 1, 0, 1, 0]
+        );
+        let sent = rows.iter().find(|r| r.name == SENT.name).unwrap();
+        assert_eq!(sent.value, 5.0, "named increments plus recorded samples");
     }
 
     #[test]
