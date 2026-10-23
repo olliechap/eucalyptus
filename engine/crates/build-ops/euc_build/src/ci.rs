@@ -31,6 +31,17 @@ pub enum CiStep {
     Package(Vec<String>),
 }
 
+impl PipelineStep {
+    /// How long the step may run: its own `timeout_min`, else `settings.step_timeout_min` for a
+    /// verify or package step, else no limit.
+    pub fn time_limit(&self, settings: &CiSettings) -> Option<std::time::Duration> {
+        self.timeout_min
+            .or(matches!(self.step, CiStep::Verify(_) | CiStep::Package(_))
+                .then_some(settings.step_timeout_min))
+            .map(|min| std::time::Duration::from_secs(u64::from(min) * 60))
+    }
+}
+
 /// A named step and when it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineStep {
@@ -339,6 +350,54 @@ mod tests {
         assert_eq!(failed.message.as_deref(), Some("2 warnings"));
         let json: CiReport = serde_json::from_str(&report.to_json()).unwrap();
         assert_eq!(json, report);
+    }
+
+    #[test]
+    fn a_pipeline_with_a_package_step_packs_after_its_checks() {
+        // A game repository's pipeline: test, then a sideload pack of the game with a dev key.
+        let pipeline = CiPipeline::from_ron(
+            r#"(id: "game.release", steps: [
+                (name: "test", step: Cargo(["test"])),
+                (name: "sideload", step: Package(["--game", "my_game", "--out", "target/pkg",
+                    "--key", "../keys/dev.key", "--store", "sideload"])),
+            ])"#,
+        )
+        .unwrap();
+        let package = &pipeline.steps[1];
+        assert_eq!(
+            package.step,
+            CiStep::Package(
+                [
+                    "--game",
+                    "my_game",
+                    "--out",
+                    "target/pkg",
+                    "--key",
+                    "../keys/dev.key",
+                    "--store",
+                    "sideload"
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        let settings = CiSettings::default();
+        assert_eq!(
+            package.time_limit(&settings),
+            Some(std::time::Duration::from_secs(15 * 60)),
+            "a package step gets build.pre_merge_timeout_min"
+        );
+        assert_eq!(pipeline.steps[0].time_limit(&settings), None);
+        let mut ran = Vec::new();
+        let report = run_pipeline(&pipeline, &mut |s| {
+            ran.push(s.name.clone());
+            match s.name.as_str() {
+                "test" => StepOutcome::failed("1 test failed", 5),
+                _ => StepOutcome::passed(5),
+            }
+        });
+        assert_eq!(ran, ["test"], "a failed test never packs");
+        assert_eq!(report.failed_step().unwrap().name, "test");
     }
 
     #[test]

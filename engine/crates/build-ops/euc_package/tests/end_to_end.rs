@@ -483,3 +483,47 @@ fn the_first_launch_check_reads_only_a_payload_that_matches_the_manifest() {
     assert!(PsoWarmup::checked_install(&dir, &cache).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn manifest_records_mpak_root() {
+    let dir = temp_dir("roots");
+    let signer = key(KeyKind::Dev, "e2e-roots");
+    let image = pack(&dir.join("pack"), &signer);
+    let roots = &image.manifest.mpak_roots;
+    let paths: Vec<&str> = roots.iter().map(|r| r.path.as_str()).collect();
+    let mpaks: Vec<&str> = image
+        .manifest
+        .mpaks
+        .iter()
+        .map(|m| m.path.as_str())
+        .collect();
+    assert_eq!(paths, mpaks, "one root per mpak, in the same order");
+    for root in roots {
+        let reader =
+            euc_io::PackageReader::open(&image.dir.join(&root.path), euc_io::VerifyMode::Never)
+                .unwrap();
+        assert_eq!(root.root.0, reader.header().merkle_root);
+        assert!(root.signed, "packing signs every staged mpak");
+    }
+    assert_eq!(image.manifest.format, euc_package::MANIFEST_FORMAT);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tampered_mpak_block_fails_verify_install() {
+    let dir = temp_dir("tamper-mpak");
+    let signer = key(KeyKind::Dev, "e2e-tamper-mpak");
+    let image = pack(&dir.join("pack"), &signer);
+    let trusted = [signer.public_key()];
+    verify_install(&image.dir, &trusted, VerifyPolicy::DEV).unwrap();
+    let path = image.dir.join("content/base.mpak");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x40;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        verify_install(&image.dir, &trusted, VerifyPolicy::DEV),
+        Err(PackageError::FileMismatch(path)) if path == "content/base.mpak"
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

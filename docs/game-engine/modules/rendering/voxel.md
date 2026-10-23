@@ -85,7 +85,7 @@ pub fn upload(renderer: &mut Renderer, mesh: &MeshData) -> Result<VoxelGeometry,
 
 ## Integration points
 
-Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and GPU scene the meshes go to, and to [materials-shaders](materials-shaders.md), whose material graph the pixel material is. Both are listed in `xtask/src/layers.rs`.
+Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and GPU scene the meshes go to, and to [materials-shaders](materials-shaders.md), whose material graph the pixel material is. Both are listed in `engine/layers.ron`.
 
 ## Evolution path
 

@@ -133,9 +133,9 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
 3. **No game content in the engine.** No game's text, graphics, maps, music or tables, not even in
    tests; tests generate what they need. A game built from third-party data has its players make a
    data pack from their own copy; that content never enters any repository.
-4. **Layers.** A crate depends only on lower layers, or on a same-layer peer listed in `PEERS` in
-   `engine/xtask/src/layers.rs` with both module specs naming the edge. A new crate gets a row in
-   `LAYERS` and in `engine/Cargo.toml`.
+4. **Layers.** A crate depends only on lower layers, or on a same-layer peer listed in `peers` in
+   `engine/layers.ron` with both module specs naming the edge. A new crate gets a row in its
+   `layers` and in `engine/Cargo.toml`.
 5. **Settings.** A new setting goes in the module's `<module>.settings.ron` beside its spec, never in a
    page or a constant of its own. It gets `live: true` only in the WP that makes the engine read it.
    `cargo run -p xtask -- check-settings` must pass.

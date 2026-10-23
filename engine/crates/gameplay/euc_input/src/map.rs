@@ -314,7 +314,7 @@ impl ActionMap {
             .unwrap_or(ActionValueKind::Button)
     }
 
-    fn ordered_contexts(&self, player: PlayerSlot) -> Vec<(u64, &InputContext)> {
+    pub(crate) fn ordered_contexts(&self, player: PlayerSlot) -> Vec<(u64, &InputContext)> {
         let mut out = self.shared.ordered();
         if let Some(stack) = self.player_stacks.get(&player) {
             out.extend(stack.ordered());

@@ -1,150 +1,38 @@
-//! Layer rules for the `euc_*` crates.
+//! Layer rules for the `euc_*` crates, from the layer map in `engine/layers.ron`.
 //!
-//! A crate may depend on crates in lower layers. Same-layer edges must be listed in [`PEERS`].
-//! Every `euc_*` workspace member must have a layer here, so a new crate cannot skip the check.
+//! A crate may depend on crates in lower layers. Same-layer edges must be listed in its `peers`.
+//! Every `euc_*` workspace member must have a layer there, so a new crate cannot skip the check.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// Layer of every `euc_*` crate (see `docs/game-engine/README.md` §5).
-const LAYERS: &[(&str, u8)] = &[
-    ("euc_math", 0),
-    ("euc_memory", 0),
-    ("euc_platform", 0),
-    ("euc_reflect", 0),
-    ("euc_reflect_macros", 0),
-    ("euc_kernel", 0),
-    ("euc_diagnostics", 0),
-    ("euc_ecs", 0),
-    // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
-    ("euc_agent_surface", 0),
-    // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
-    ("euc_audio_types", 1),
-    ("euc_asset_db", 1),
-    ("euc_io", 1),
-    ("euc_asset_pipeline", 1),
-    ("euc_rhi", 2),
-    ("euc_audio", 2),
-    ("euc_audio_chip", 2),
-    ("euc_input", 2),
-    ("euc_physics", 2),
-    ("euc_transport", 2),
-    ("euc_renderer", 3),
-    ("euc_materials", 3),
-    ("euc_post", 3),
-    ("euc_vfx", 3),
-    ("euc_geometry", 3),
-    ("euc_char_render", 3),
-    ("euc_lighting", 3),
-    ("euc_env_render", 3),
-    ("euc_voxel", 3),
-    ("euc_animation", 3),
-    ("euc_nav", 3),
-    ("euc_nav_build", 3),
-    ("euc_behavior", 3),
-    ("euc_weather", 3),
-    ("euc_tilemap", 3),
-    ("euc_ui", 4),
-    ("euc_ui_core", 4),
-    ("euc_settings", 4),
-    ("euc_gameplay", 4),
-    ("euc_gameplay_grid", 4),
-    ("euc_script", 4),
-    ("euc_narrative", 4),
-    ("euc_telemetry", 5),
-    ("euc_build", 5),
-    ("euc_package", 5),
-    // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
-    // first-launch warm-up (runtime-kernel spec, "Game client").
-    ("euc_client", 5),
-    ("euc_agents", 6),
-    ("euc_engine_mcp", 6),
-    ("euc_knowledge", 6),
-    ("euc_verify", 6),
-    // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
-    ("euc_verify_harness", 6),
-    ("euc_verify_harness_macros", 6),
-];
+use euc_agents::LayerMap;
 
-/// Same-layer edges the specs name. Each one must be in use.
-const PEERS: &[(&str, &str)] = &[
-    ("euc_diagnostics", "euc_memory"),
-    ("euc_diagnostics", "euc_math"),
-    // Kernel latency markers as metrics, and the kernel's profiler hooks (kernel spec: diagnostics
-    // depends on the kernel, never the other way).
-    ("euc_diagnostics", "euc_kernel"),
-    // Memory's and math's cvars, which neither can register itself (diagnostics spec, DIAG-D10).
-    ("euc_diagnostics", "euc_reflect"),
-    ("euc_kernel", "euc_memory"),
-    // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
-    ("euc_kernel", "euc_math"),
-    // `AppDesc::from_settings` reads the kernel rows from resolved settings (KERN-05).
-    ("euc_kernel", "euc_reflect"),
-    ("euc_platform", "euc_reflect"),
-    // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
-    ("euc_reflect", "euc_reflect_macros"),
-    ("euc_ecs", "euc_kernel"),
-    ("euc_ecs", "euc_memory"),
-    // Components that derive `Reflect` are read and written by name (ECS-07).
-    ("euc_ecs", "euc_reflect"),
-    ("euc_geometry", "euc_renderer"),
-    ("euc_lighting", "euc_renderer"),
-    ("euc_post", "euc_renderer"),
-    ("euc_materials", "euc_renderer"),
-    ("euc_char_render", "euc_renderer"),
-    ("euc_vfx", "euc_renderer"),
-    ("euc_asset_pipeline", "euc_asset_db"),
-    ("euc_asset_pipeline", "euc_io"),
-    ("euc_io", "euc_asset_db"),
-    ("euc_env_render", "euc_weather"),
-    ("euc_env_render", "euc_renderer"),
-    ("euc_env_render", "euc_lighting"),
-    // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
-    // spec, Integration points).
-    ("euc_voxel", "euc_renderer"),
-    ("euc_voxel", "euc_materials"),
-    // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
-    // spec, Crate(s)).
-    ("euc_nav_build", "euc_nav"),
-    // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
-    // spec, Dependencies).
-    ("euc_settings", "euc_ui"),
-    // The game UI builds on the shared tree, layout, styling and text (UI-03).
-    ("euc_ui", "euc_ui_core"),
-    // The chip synth loads its songs into the mixer as media (AUD-03).
-    ("euc_audio_chip", "euc_audio"),
-    // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
-    // and packaging-deployment specs).
-    ("euc_client", "euc_package"),
-    // The game client forwards player settings' commits to telemetry (telemetry-liveops build
-    // spec, TELE-02).
-    ("euc_client", "euc_telemetry"),
-    ("euc_engine_mcp", "euc_agents"),
-    ("euc_engine_mcp", "euc_knowledge"),
-    // Verification reads specs and settings through the engine MCP module's knowledge crate.
-    ("euc_verify", "euc_knowledge"),
-    // Flake quarantine files its follow-up task on the board (VER-02).
-    ("euc_verify", "euc_agents"),
-    // The harness re-exports its own attribute macro.
-    ("euc_verify_harness", "euc_verify_harness_macros"),
-];
-
+/// Checks the workspace at `root` (the `engine/` folder) against its layer map.
 pub fn check_layers(root: &Path) -> Result<(), String> {
-    let layers: BTreeMap<&str, u8> = LAYERS.iter().copied().collect();
+    let map =
+        LayerMap::load(&root.join("..")).map_err(|err| format!("read the layer map: {err}"))?;
+    check_layers_with(root, &map)
+}
+
+fn check_layers_with(root: &Path, map: &LayerMap) -> Result<(), String> {
+    let layers: BTreeMap<&str, u8> = map.layers.iter().map(|(n, l)| (n.as_str(), *l)).collect();
     let manifests = euc_manifests(root)?;
     let mut errors = Vec::new();
     let mut used_peers = Vec::new();
     for name in manifests.keys() {
         if !layers.contains_key(name.as_str()) {
             errors.push(format!(
-                "{name} has no layer; add it to LAYERS in xtask/src/layers.rs"
+                "{name} has no layer; add it to `layers` in engine/layers.ron"
             ));
         }
     }
-    for (name, _) in LAYERS {
+    for name in layers.keys() {
         if !manifests.contains_key(*name) {
-            errors.push(format!("{name} is in LAYERS but not in the workspace"));
+            errors.push(format!(
+                "{name} is in engine/layers.ron but not in the workspace"
+            ));
         }
     }
     for (name, text) in &manifests {
@@ -156,23 +44,23 @@ pub fn check_layers(root: &Path) -> Result<(), String> {
                 errors.push(format!("{name} depends on {dep}, which has no layer"));
                 continue;
             };
-            let peer = PEERS.iter().find(|(a, b)| a == name && *b == dep.as_str());
+            let peer = map.peers.iter().find(|(a, b)| a == name && b == &dep);
             match (to < from, peer) {
                 (true, None) => {}
                 (true, Some(_)) => errors.push(format!(
                     "{name} -> {dep} is listed as a peer but points down a layer"
                 )),
-                (false, Some(edge)) => used_peers.push(*edge),
+                (false, Some(edge)) => used_peers.push(edge),
                 (false, None) => errors.push(format!(
                     "{name} (L{from}) depends on {dep} (L{to}) without a downward or peer edge"
                 )),
             }
         }
     }
-    for edge in PEERS {
-        if !used_peers.contains(edge) {
+    for edge in &map.peers {
+        if !used_peers.contains(&edge) {
             errors.push(format!(
-                "peer edge {} -> {} is unused; remove it from PEERS",
+                "peer edge {} -> {} is unused; remove it from engine/layers.ron",
                 edge.0, edge.1
             ));
         }
@@ -256,6 +144,32 @@ mod tests {
     fn workspace_crates_only_depend_downward() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         check_layers(&root).unwrap();
+    }
+
+    #[test]
+    fn the_layer_map_round_trips() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let map = LayerMap::load(&root).unwrap();
+        assert_eq!(map.layers.get("euc_math"), Some(&0));
+        assert_eq!(map.layers.get("euc_nav_build"), Some(&3));
+        assert!(map
+            .peers
+            .contains(&("euc_nav_build".into(), "euc_nav".into())));
+        assert_eq!(LayerMap::from_ron(&map.to_ron()).unwrap(), map);
+    }
+
+    #[test]
+    fn a_missing_layer_and_an_unused_peer_are_refused() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut map = LayerMap::load(&root.join("..")).unwrap();
+        map.layers.remove("euc_voxel");
+        map.peers.insert(("euc_math".into(), "euc_memory".into()));
+        let err = check_layers_with(&root, &map).unwrap_err();
+        assert!(err.contains("euc_voxel has no layer"), "{err}");
+        assert!(
+            err.contains("peer edge euc_math -> euc_memory is unused"),
+            "{err}"
+        );
     }
 
     #[test]

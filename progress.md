@@ -163,7 +163,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions, capability tokens and a signed audit chain; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
-| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** RON layer map checked against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
+| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** checking the RON layer map (BUILD-05, review) against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
 | 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up (the on-demand playtest workflow moved out with the games) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
@@ -765,9 +765,10 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - `HapticsPlayer` with prioritised effects, `HapticCue`, `LowWarning`; `DeviceManager`.
 - Bit-identical recording and replay; `InputPlugin` in the kernel's input phase.
 - `InputFrameAssembler`: one `InputFrame` per player per tick from the action map, edges past three spilling into the next frame, `InputFrameComponent`, and gameplay's `intent_from_frame` (INPUT-01, review).
+- `input` agent tools: actions, contexts, schema, action values, injection as `SYNTHESIZED` frames through `InjectedFrames`, frame recordings and diffs, and the `InputOverlay` debug page (INPUT-03, review).
 
 **To do**
-- **P1 debt:** `InputFrame` with a prototype codec and the agent surface (P1 v1 contents).
+- **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.
 - **P3:** bit-packed network frames, sub-tick timing, aim assist with server audit, gyro and flick stick, mouse cm/360 and DPI, late latch, latency markers, `HapticEffect` as an asset with per-motor envelopes, adaptive triggers.
 - **P4:** vehicle and mount controls.
 - **P5:** accessibility options, input glyphs.
@@ -990,13 +991,13 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
-- Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
+- Cargo workspace; `xtask check-deps` (layers and peers from `engine/layers.ron`, shared with the plan validator; BUILD-05, review), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
 - `euc_build` names the required checks.
 - `xtask ci` runs `engine/ci/pre-merge.ron` through `euc_build::run_pipeline`, stops at the first failure and writes a `CiReport`; `ci --affected` tests only the crates a change reaches (BUILD-08, review).
 
 **To do**
-- **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
+- **P1 debt:** the layer map checked against `cargo metadata`; profiles; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
 - **P2:** cook and verify steps in CI; `CiStep::Package`.
 - **P4 (v2):** remote execution, shared remote cache, warm snapshots.
 - **P7 (v3):** hermetic REAPI, release matrix.
@@ -1010,10 +1011,12 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `Packager::pack` per OS (including a macOS `.app`); deterministic zips; fail-closed verify, extract and install checks.
 - Code signing hooks (`signtool`, `codesign` with notarisation) when configured; licence notices from `cargo metadata`.
 - `ChunkStore`, `PatchPlan`; `StoreUploader` with Sideload, SteamPipe and FirstPartyDepot; first-launch PSO warm-up.
+- Manifest format 2 records each `.mpak`'s Merkle root; `verify_install` checks mpaks through their roots and signatures (PKG-01, review).
+- A pipeline `Package` step and `xtask ci --pipeline`; `package_pack` and `package_verify` agent tools signed with a per-run dev key (PKG-02, review).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 
 **To do**
-- **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; round trip through io's `.mpak` Merkle roots; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.
+- **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.
 - **P3:** server images.
 - **P4:** delta applicator and patching.
 - **P5:** console targets, certification reports, mod packer.

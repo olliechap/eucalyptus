@@ -17,7 +17,7 @@ pub const MANIFEST_FILE: &str = "manifest.mpman";
 /// File name of the detached manifest signature at the package root.
 pub const SIGNATURE_FILE: &str = "manifest.sig";
 /// Manifest layout version. Readers refuse other values.
-pub const MANIFEST_FORMAT: u32 = 1;
+pub const MANIFEST_FORMAT: u32 = 2;
 /// The pinned content-defined chunking algorithm (`fastcdc` crate, `v2020` module).
 pub const CDC_ALGORITHM: &str = "fastcdc-v2020";
 
@@ -168,6 +168,15 @@ pub struct PackagedFile {
     pub chunks: Vec<ChunkRef>,
 }
 
+/// A `.mpak`'s Merkle root over its blocks, as io-streaming wrote it, and whether packaging
+/// signed it. `verify_install` checks the package through this root (manifest format 2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MpakRoot {
+    pub path: String,
+    pub root: Digest,
+    pub signed: bool,
+}
+
 /// A `.mpak` package and where it mounts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MpakEntry {
@@ -232,6 +241,9 @@ pub struct PackageManifest {
     /// Every file of the image except the manifest and its signature, sorted by path.
     pub files: Vec<PackagedFile>,
     pub mpaks: Vec<MpakEntry>,
+    /// Each `.mpak`'s Merkle root, by path. Format 1 manifests have none.
+    #[serde(default)]
+    pub mpak_roots: Vec<MpakRoot>,
     /// The cooked runtime registry (`.mreg`), when the cook made one.
     pub registry: Option<Digest>,
     pub pso_payload: Option<PsoPayloadRef>,
@@ -262,7 +274,7 @@ impl PackageManifest {
             std::str::from_utf8(bytes).map_err(|err| PackageError::format(MANIFEST_FILE, err))?;
         let manifest: Self =
             ron::from_str(text).map_err(|err| PackageError::format(MANIFEST_FILE, err))?;
-        if manifest.format != MANIFEST_FORMAT {
+        if !(1..=MANIFEST_FORMAT).contains(&manifest.format) {
             return Err(PackageError::format(
                 MANIFEST_FILE,
                 format!("format {} is not {MANIFEST_FORMAT}", manifest.format),
@@ -351,6 +363,16 @@ impl PackageManifest {
         for mpak in &self.mpaks {
             if role_of(&mpak.path, FileRole::Package)?.hash != mpak.hash {
                 return invalid(format!("{}: hash differs from its file", mpak.path));
+            }
+        }
+        for pair in self.mpak_roots.windows(2) {
+            if pair[0].path >= pair[1].path {
+                return invalid("mpak roots are not sorted and unique".into());
+            }
+        }
+        for root in &self.mpak_roots {
+            if !self.mpaks.iter().any(|mpak| mpak.path == root.path) {
+                return invalid(format!("{}: a Merkle root for no listed mpak", root.path));
             }
         }
         if let Some(registry) = self.registry {
@@ -460,6 +482,7 @@ pub(crate) mod tests {
                 mount_priority: MpakEntry::BASE_PRIORITY,
                 entitlement: None,
             }],
+            mpak_roots: Vec::new(),
             registry: None,
             pso_payload: Some(PsoPayloadRef {
                 dir: "pso".into(),
@@ -544,5 +567,43 @@ pub(crate) mod tests {
         assert!(ChunkParams::from_avg_kib(1024).is_err());
         let id = BuildId(42);
         assert_eq!(BuildId::from_hex(&id.to_hex()), Some(id));
+    }
+
+    #[test]
+    fn old_manifest_still_verifies() {
+        // A format 1 manifest, written before the Merkle roots, has no `mpak_roots` field.
+        let mut manifest = sample();
+        manifest.format = 1;
+        let text = manifest.to_ron().unwrap();
+        let text: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("mpak_roots:"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!text.contains("mpak_roots"));
+        let hash = Digest::of(text.as_bytes());
+        let zero = format!("{HASH_FIELD}{}\"", "0".repeat(64));
+        assert!(text.contains(&zero));
+        let sealed = text.replacen(&zero, &format!("{HASH_FIELD}{}\"", hash.to_hex()), 1);
+        let read = PackageManifest::from_bytes(sealed.as_bytes()).unwrap();
+        assert_eq!(read.format, 1);
+        assert!(read.mpak_roots.is_empty());
+        let newer = sealed.replacen(
+            "format: 1,",
+            &format!("format: {},", MANIFEST_FORMAT + 1),
+            1,
+        );
+        assert!(PackageManifest::from_bytes(newer.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_root_for_no_listed_mpak_is_refused() {
+        let mut manifest = sample();
+        manifest.mpak_roots.push(MpakRoot {
+            path: "content/missing.mpak".into(),
+            root: Digest::ZERO,
+            signed: false,
+        });
+        assert!(manifest.validate().is_err());
     }
 }

@@ -43,8 +43,8 @@ mod tool;
 
 pub use digest::Digest;
 pub use manifest::{
-    BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, NoticesRef, PackageManifest, PackagedFile,
-    PsoPayloadRef, MANIFEST_FILE, SIGNATURE_FILE,
+    BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageManifest,
+    PackagedFile, PsoPayloadRef, MANIFEST_FILE, MANIFEST_FORMAT, SIGNATURE_FILE,
 };
 pub use sign::{KeyKind, PublicKey};
 pub use target::{Arch, PcOs, PcStore, PlatformTarget};

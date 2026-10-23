@@ -41,6 +41,7 @@ mod error;
 mod frame;
 mod frame_record;
 mod haptics;
+mod inject;
 mod map;
 mod modifier;
 mod rebind;
@@ -67,6 +68,7 @@ pub use haptics::{
     HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
     HapticsSink, LowWarning,
 };
+pub use inject::{InjectedFrames, InputOverlay};
 pub use map::{ActionMap, PlayerSlot, STICK_PRESS};
 pub use modifier::{
     AxisCurve, DeadZone, DeadZoneKind, InputTuning, Modifier, ResponseCurve, StickPreview,

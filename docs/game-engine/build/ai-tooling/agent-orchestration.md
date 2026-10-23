@@ -16,7 +16,7 @@
   `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
   `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
   the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
-  from `xtask/src/layers.rs`, `ProtectedAreas`; AGENT-01 review).
+  from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
 - **Missing:** git-worktree workspaces and the write-set check,
   the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
