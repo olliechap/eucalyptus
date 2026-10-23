@@ -9,13 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use euc_asset_db::AssetId;
 
 use crate::residency::{ResidencyManager, StreamCategory};
+use crate::sim::{ReadBackend, VfsBackend};
 use crate::{IoError, Vfs};
 
 /// How urgent a request is. Ordered: `Critical` is highest.
@@ -337,6 +338,7 @@ struct Shared {
     state: Mutex<SchedState>,
     work: Condvar,
     vfs: Arc<Vfs>,
+    backend: RwLock<Arc<dyn ReadBackend>>,
     residency: Arc<ResidencyManager>,
     config: IoConfig,
     stats: Counters,
@@ -378,6 +380,7 @@ impl Io {
             }),
             work: Condvar::new(),
             vfs,
+            backend: RwLock::new(Arc::new(VfsBackend)),
             residency,
             config,
             stats: Counters::default(),
@@ -392,6 +395,17 @@ impl Io {
             })
             .collect();
         Self { shared, threads }
+    }
+
+    /// Reads through `backend` from now on, such as a [`crate::SimulatedBackend`]. Reads in
+    /// flight finish on the old one.
+    pub fn with_backend(self, backend: Box<dyn ReadBackend>) -> Self {
+        *self
+            .shared
+            .backend
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::from(backend);
+        self
     }
 
     pub fn vfs(&self) -> &Arc<Vfs> {
@@ -520,7 +534,13 @@ fn io_thread(shared: &Shared) {
                 cell.status = RequestStatus::InFlight;
             }
         }
-        let result = read(&shared.vfs, &item.request.source);
+        let backend = Arc::clone(
+            &shared
+                .backend
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        );
+        let result = backend.read(&shared.vfs, &item.request.source);
         let now = Instant::now();
         let mut state = shared.lock();
         state.in_flight -= 1;
@@ -569,26 +589,6 @@ fn io_thread(shared: &Shared) {
         drop(cell);
         drop(state);
         shared.work.notify_all();
-    }
-}
-
-fn read(vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError> {
-    match source {
-        IoSource::Asset { id, level } => vfs.read_asset(*id, *level),
-        IoSource::AssetRange { id, offset, len } => vfs.read_asset_range(*id, *offset, *len),
-        IoSource::Path { path, offset, len } => {
-            let bytes = vfs.read(path)?;
-            let start = (*offset).min(bytes.len() as u64) as usize;
-            let end = match len {
-                Some(len) => offset.saturating_add(*len).min(bytes.len() as u64) as usize,
-                None => bytes.len(),
-            };
-            if start == 0 && end == bytes.len() {
-                Ok(bytes)
-            } else {
-                Ok(bytes[start..end].to_vec())
-            }
-        }
     }
 }
 

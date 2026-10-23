@@ -20,6 +20,7 @@
 
 #![deny(unsafe_code)]
 
+mod capture;
 mod chip;
 mod cue;
 mod engine;
@@ -35,6 +36,7 @@ mod device;
 use euc_reflect::settings::SettingValue;
 use thiserror::Error;
 
+pub use capture::{capture, encode_wav16, Capture, MAX_CAPTURE_FRAMES};
 pub use chip::{lfsr_step, pulse_hz, ChipChannel, ChipSynth, CHIP_CLOCK_HZ};
 pub use cue::{
     capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,
@@ -43,7 +45,7 @@ pub use cue::{
     SPEED_OF_SOUND_FROM_M,
 };
 pub use engine::{
-    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo,
+    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo, VoiceInfo,
     STANDARD_BUSES, STEAL_FADE_MS,
 };
 pub use euc_audio_types::{GameplayLoudness, LoudnessKind};

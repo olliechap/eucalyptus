@@ -29,7 +29,6 @@ pub mod anim;
 pub mod camera;
 mod checkpoint;
 mod error;
-pub mod grid;
 pub mod harness;
 mod intent;
 mod movement;

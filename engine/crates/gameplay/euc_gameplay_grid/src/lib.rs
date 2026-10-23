@@ -5,6 +5,11 @@
 //! [`GridMover`] runs on the fixed tick: hand it the direction held this tick (from input, a
 //! script or a bot) and it reports what happened as [`GridEvent`]s. [`Wander`] picks directions
 //! for a pawn that strolls around a home cell, from a seeded stream so it replays the same.
+//!
+//! This is genre code for tile games, so it lives beside the gameplay framework rather than in
+//! it (RFC-002).
+
+#![forbid(unsafe_code)]
 
 use euc_math::{Rng, StreamId};
 use serde::{Deserialize, Serialize};

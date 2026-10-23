@@ -47,6 +47,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_ui", 4),
     ("euc_settings", 4),
     ("euc_gameplay", 4),
+    ("euc_gameplay_grid", 4),
     ("euc_script", 4),
     ("euc_narrative", 4),
     ("euc_telemetry", 5),

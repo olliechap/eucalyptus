@@ -78,6 +78,9 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `asset_cache_stats`, `asset_validate`: the derived-data cache's size, and the validation rules for a trigger | `asset.read` |
 | `gameplay` | `gameplay_validate_assets`: check `.move.ron` and `.scenario.ron` files under `content/` | `asset.read` |
 | | `gameplay_run_scenario`: run a movement scenario headless on the standard course; pass or fail per expectation and a trace hash | `session.manage` |
+| `audio` | `audio_list`, `audio_stats`: banks, events, buses, voices and voice counts of the server's headless audio engine | `world.read` |
+| | `audio_load_bank`, `audio_post`, `audio_mix`: load a bank with its WAVs, post an event, advance the mix | `world.write` |
+| | `audio_capture`: record the mix to WAV in `.eucalyptus/captures/audio/` | `capture` |
 | `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |

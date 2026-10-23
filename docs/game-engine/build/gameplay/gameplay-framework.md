@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
-| Crates | `euc_gameplay` (L4); `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
+| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4); `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
 | Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
 | Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -14,8 +14,8 @@
   pawns and possession, `GameMode`, `MoveIntent`, `CharacterMovement` (walk to ladder),
   riding moving bodies, `MovementParams` from RON, root motion and animation parameters, third- and
   first-person cameras, checkpoints, respawn, versioned `SaveGame`, the scripted-input harness.
-- `src/grid.rs` (775 lines) is top-down tile movement for 2D games. RFC-002 flags it as genre code in
-  the core framework.
+- `euc_gameplay_grid` (GAME-01, review) holds top-down tile movement for 2D games (`GridMover`,
+  `Wander`), moved out of `euc_gameplay` so the core framework has no genre code (RFC-002).
 - **Missing:** tags and attributes, effects and abilities, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
@@ -29,7 +29,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `grid.rs` moves to `euc_gameplay_grid` (L4), following the module's sub-crate pattern, so the
 core framework has no genre code (RFC-002 "when touched" item).

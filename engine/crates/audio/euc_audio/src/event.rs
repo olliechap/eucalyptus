@@ -382,6 +382,37 @@ impl SoundBank {
         Ok(bank)
     }
 
+    /// Every media name the bank's events play, sorted.
+    pub fn media(&self) -> std::collections::BTreeSet<String> {
+        fn walk(node: &ContainerNode, out: &mut std::collections::BTreeSet<String>) {
+            match node {
+                ContainerNode::Sample { media, .. } => {
+                    out.insert(media.clone());
+                }
+                ContainerNode::Random { children, .. }
+                | ContainerNode::Sequence { children }
+                | ContainerNode::Layer { children } => {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+                ContainerNode::Switch { cases, default, .. } => {
+                    for (_, child) in cases {
+                        walk(child, out);
+                    }
+                    if let Some(child) = default {
+                        walk(child, out);
+                    }
+                }
+            }
+        }
+        let mut out = std::collections::BTreeSet::new();
+        for event in &self.events {
+            walk(&event.root, &mut out);
+        }
+        out
+    }
+
     pub fn to_ron(&self) -> Result<String, AudioError> {
         euc_reflect::to_ron(self)
             .map_err(|err| AudioError::BankLoad(self.name.clone(), err.to_string()))

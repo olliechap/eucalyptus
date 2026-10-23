@@ -21,7 +21,9 @@
   without the mixer, but there is no server-safe types crate yet.
 - **Missing:** `euc_audio_types`, compressed decoding (ADPCM, Opus) and streaming, `euc_audio_world`
   and a real `AcousticQuery`, vehicle loops, music state, reverb zones and baked acoustics, voice
-  chat, the agent surface and capture. Settings: 24 keys, 20 live.
+  chat. Settings: 24 keys, 20 live.
+- AUD-04 (review): `capture.rs` (`capture`, `encode_wav16`), `AudioEngine::voices`, and engine-mcp's
+  `audio_*` tools over a headless engine.
 
 ## Work packages
 
@@ -72,7 +74,7 @@ Add the crate to `LAYERS`, the workspace and the module spec's crate list.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `audio.*` tools (list voices and buses, post an event, read stats) and `audio.capture`,
 which records the mix to WAV in headless runs.

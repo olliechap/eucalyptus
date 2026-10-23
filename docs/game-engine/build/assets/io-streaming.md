@@ -16,9 +16,13 @@
   with per-category budgets and pressure.
 - **Missing:** compression (zstd licence open), GPU decompression and DirectStorage (licence open),
   io_uring/IOCP adapters, package signing, patch and DLC packages, read coalescing, prefetch
-  bandwidth limits, the device simulator, the overlay, streaming by distance. Settings: 19 keys,
+  bandwidth limits, the overlay, streaming by distance. Settings: 19 keys,
   13 live (`io.coalesce_gap_kb`, `io.prefetch_bandwidth_pct`, `io.gpu_decompress`,
   `io.simulate_device` and `io.overlay` among the unread).
+- IO-01 (review): `sim.rs` has the `ReadBackend` seam (`Io::with_backend`), `SimulatedDevice` with
+  the five `io.simulate_device` presets and `SimulatedBackend` on a logical `SimClock`.
+  `io.simulate_device` is session scope, which the settings check never lets be live, so it stays
+  without `live: true` though presets are read by value.
 
 ## Work packages
 
@@ -26,7 +30,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** A simulated device with latency, throughput and queue depth makes scheduler and streaming
 tests deterministic without real disks.

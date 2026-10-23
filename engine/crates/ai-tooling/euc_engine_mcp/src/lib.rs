@@ -20,6 +20,7 @@
 //! | `vfx` | effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, debug-view captures of an effect on this machine's GPU | `asset.read`, `world.read`, `world.write`, `capture` |
 //! | `post` | a profile's post stack; post's exposure, pass timings and a stage capture for a built-in scene on this machine's GPU | `world.read`, `capture` |
 //! | `gameplay` | check movement params and scenario assets; run a movement scenario headless on the standard course | `asset.read`, `session.manage` |
+//! | `audio` | a headless audio engine: load banks, post events, buses and voices, stats, record the mix to WAV | `world.read`, `world.write`, `capture` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -32,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 mod assets;
+mod audio;
 mod engine;
 mod gameplay;
 mod games;
@@ -52,6 +54,7 @@ use std::path::Path;
 use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
 pub use assets::AssetSurface;
+pub use audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use engine::EngineSurface;
 pub use gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
@@ -85,6 +88,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;
     registry.register(GameplaySurface::new(root))?;
+    registry.register(AudioSurface::new(root))?;
     registry.register(PostSurface)?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;

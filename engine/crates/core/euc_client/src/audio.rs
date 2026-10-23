@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use euc_asset_pipeline::Content;
-use euc_audio::{AudioConfig, AudioEngine, ContainerNode, SoundBank};
+use euc_audio::{AudioConfig, AudioEngine, SoundBank};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
 /// mutes on focus loss as the player's settings say; the game posts its events on `engine`.
@@ -83,36 +83,7 @@ impl Audio {
 
 /// Every media name the bank's events play, sorted.
 pub fn bank_media(bank: &SoundBank) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for event in &bank.events {
-        media_of(&event.root, &mut out);
-    }
-    out
-}
-
-fn media_of(node: &ContainerNode, out: &mut BTreeSet<String>) {
-    match node {
-        ContainerNode::Sample { media, .. } => {
-            out.insert(media.clone());
-        }
-        ContainerNode::Random { children, .. }
-        | ContainerNode::Sequence { children }
-        | ContainerNode::Layer { children } => {
-            for child in children {
-                media_of(child, out);
-            }
-        }
-        ContainerNode::Switch { cases, default, .. } => {
-            for (_, child) in cases {
-                media_of(child, out);
-            }
-            if let Some(child) = default {
-                media_of(child, out);
-            }
-        }
-        #[allow(unreachable_patterns)]
-        _ => {}
-    }
+    bank.media()
 }
 
 #[cfg(test)]

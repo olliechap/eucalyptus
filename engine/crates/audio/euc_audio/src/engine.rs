@@ -81,6 +81,21 @@ pub struct AudioStats {
     pub occlusion_rays: u64,
 }
 
+/// One voice, as [`AudioEngine::voices`] reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoiceInfo {
+    pub instance: EventInstance,
+    /// The event that started it; `None` for media played directly.
+    pub event: Option<String>,
+    pub media: Option<String>,
+    pub bus: BusId,
+    /// Mixed on the audio thread now, rather than tracked as virtual.
+    pub real: bool,
+    pub priority: VoicePriority,
+    pub gain: f32,
+    pub looping: bool,
+}
+
 /// Mixer-side settings the engine applies. See [`AudioEngine::apply_settings`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MixSettings {
@@ -446,6 +461,45 @@ impl AudioEngine {
 
     pub fn buses(&self) -> &[Bus] {
         &self.buses
+    }
+
+    /// A bus's name: a standard bus's, or the one it was added with.
+    pub fn bus_name(&self, bus: BusId) -> Option<&str> {
+        self.bus_state.get(bus.0 as usize).map(|b| b.name.as_str())
+    }
+
+    /// The names of every loaded event, sorted.
+    pub fn event_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.events.values().map(|e| e.event.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    /// Every voice not yet finished, real and virtual, for tools.
+    pub fn voices(&self) -> Vec<VoiceInfo> {
+        let media_name = |id: MediaId| {
+            self.media_names
+                .iter()
+                .find(|(_, m)| **m == id)
+                .map(|(name, _)| name.clone())
+        };
+        self.voices
+            .iter()
+            .filter(|v| !v.finished)
+            .map(|v| VoiceInfo {
+                instance: EventInstance(v.instance),
+                event: v
+                    .event
+                    .and_then(|id| self.events.get(&id))
+                    .map(|e| e.event.name.clone()),
+                media: media_name(v.media),
+                bus: v.bus,
+                real: v.rt.is_some(),
+                priority: v.priority,
+                gain: v.gain,
+                looping: v.looping,
+            })
+            .collect()
     }
 
     fn push_bus(&mut self, name: &str, parent: Option<BusId>, volume_db: f32) -> BusId {

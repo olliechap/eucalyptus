@@ -23,6 +23,7 @@ pub mod package;
 mod residency;
 mod sched;
 mod settings;
+mod sim;
 
 pub use package::{
     PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, VerifyMode,
@@ -33,6 +34,7 @@ pub use sched::{
     RequestStatus,
 };
 pub use settings::{IoSettings, AUTO_QUEUE_DEPTH};
+pub use sim::{ReadBackend, SimClock, SimStats, SimulatedBackend, SimulatedDevice, VfsBackend};
 
 /// Mount priorities from the spec's mount stack. Higher wins.
 pub mod priority {
