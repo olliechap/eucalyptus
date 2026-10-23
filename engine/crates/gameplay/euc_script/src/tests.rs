@@ -714,3 +714,40 @@ fn every_core_kind_has_a_signature_with_its_default_params() {
         }
     }
 }
+
+#[test]
+fn graph_level_error_has_no_node() {
+    let mut g = ScriptGraph::new(API);
+    g.graph_version = GRAPH_VERSION + 1;
+    g.add_variable("speed", PinType::Exec, None);
+    let api = ScriptApi::new(API);
+    let diags = GraphCompiler::diagnostics(&g, &api);
+    let version = diags.iter().find(|d| d.message.contains("newer")).unwrap();
+    assert_eq!(version.site(), DiagnosticSite::Graph);
+    assert_eq!((version.node, version.pin.as_ref()), (None, None));
+    assert!(
+        version.to_string().starts_with("error: graph:"),
+        "{version}"
+    );
+    let variable = diags.iter().find(|d| d.message.contains("Exec")).unwrap();
+    assert_eq!(variable.site(), DiagnosticSite::Variable("speed".into()));
+    assert!(variable.node.is_none());
+}
+
+#[test]
+fn interpret_in_pie_picks_the_backend() {
+    let off = ScriptSettings::from_settings(|key| {
+        (key == INTERPRET_IN_PIE_KEY).then_some(SettingValue::Bool(false))
+    });
+    assert!(!off.interpret_in_pie);
+    assert_eq!(off.graph_backend(true), GraphBackend::Compiled);
+    let on = ScriptSettings::default();
+    assert_eq!(on.graph_backend(true), GraphBackend::Interpreter);
+    assert_eq!(on.graph_backend(false), GraphBackend::Compiled);
+    let mut host = ScriptHost::with_settings(off);
+    host.set_in_play(true);
+    assert_eq!(
+        host.graph_backend(),
+        (GraphBackend::Compiled, GraphBackend::Interpreter)
+    );
+}

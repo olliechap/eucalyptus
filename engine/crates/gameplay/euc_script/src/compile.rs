@@ -18,14 +18,38 @@ pub enum Severity {
     Warning,
 }
 
+/// What a diagnostic is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticSite {
+    /// The whole graph, such as its version. No node is named.
+    Graph,
+    /// One of the graph's variables, by name.
+    Variable(String),
+    Node(NodeId),
+    Pin(NodeId, PinId),
+}
+
 /// One finding of the type checker, pointing at a node and pin when it has one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphDiagnostic {
-    /// `None` for problems with the whole graph, such as its version.
+    /// `None` for problems with the whole graph or one of its variables.
     pub node: Option<NodeId>,
     pub pin: Option<PinId>,
+    /// The variable a problem is with, when it is with one.
+    pub variable: Option<String>,
     pub severity: Severity,
     pub message: String,
+}
+
+impl GraphDiagnostic {
+    pub fn site(&self) -> DiagnosticSite {
+        match (&self.node, &self.pin, &self.variable) {
+            (Some(node), Some(pin), _) => DiagnosticSite::Pin(*node, pin.clone()),
+            (Some(node), None, _) => DiagnosticSite::Node(*node),
+            (None, _, Some(name)) => DiagnosticSite::Variable(name.clone()),
+            (None, _, None) => DiagnosticSite::Graph,
+        }
+    }
 }
 
 impl std::fmt::Display for GraphDiagnostic {
@@ -34,12 +58,15 @@ impl std::fmt::Display for GraphDiagnostic {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-        match (&self.node, &self.pin) {
-            (Some(node), Some(pin)) => {
+        match self.site() {
+            DiagnosticSite::Pin(node, pin) => {
                 write!(f, "{level}: node {} pin {pin}: {}", node.0, self.message)
             }
-            (Some(node), None) => write!(f, "{level}: node {}: {}", node.0, self.message),
-            _ => write!(f, "{level}: {}", self.message),
+            DiagnosticSite::Node(node) => write!(f, "{level}: node {}: {}", node.0, self.message),
+            DiagnosticSite::Variable(name) => {
+                write!(f, "{level}: variable {name}: {}", self.message)
+            }
+            DiagnosticSite::Graph => write!(f, "{level}: graph: {}", self.message),
         }
     }
 }
@@ -118,7 +145,18 @@ impl Analysis {
         self.diags.push(GraphDiagnostic {
             node,
             pin: pin.map(PinId::from),
+            variable: None,
             severity,
+            message: message.into(),
+        });
+    }
+
+    fn variable_error(&mut self, name: &str, message: impl Into<String>) {
+        self.diags.push(GraphDiagnostic {
+            node: None,
+            pin: None,
+            variable: Some(name.to_string()),
+            severity: Severity::Error,
             message: message.into(),
         });
     }
@@ -166,22 +204,20 @@ impl Analysis {
         let mut seen = BTreeSet::new();
         for var in &graph.variables {
             if !seen.insert(var.name.as_str()) {
-                self.error(
-                    None,
-                    None,
+                self.variable_error(
+                    &var.name,
                     format!("variable {} is declared twice", var.name),
                 );
             }
             if var.name.is_empty() {
-                self.error(None, None, "a variable has no name");
+                self.variable_error(&var.name, "a variable has no name");
             }
             if var.ty == PinType::Exec {
-                self.error(None, None, format!("variable {} cannot be Exec", var.name));
+                self.variable_error(&var.name, format!("variable {} cannot be Exec", var.name));
             } else if let Some(default) = &var.default {
                 if default.to_value(var.ty).is_none() {
-                    self.error(
-                        None,
-                        None,
+                    self.variable_error(
+                        &var.name,
                         format!("variable {} default is not a {}", var.name, var.ty.name()),
                     );
                 }
