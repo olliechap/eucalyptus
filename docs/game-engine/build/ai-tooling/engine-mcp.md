@@ -20,10 +20,12 @@
   index no tool serves yet.
 - `euc_agent_surface/src/token.rs` and `euc_engine_mcp/src/token.rs`: ed25519 capability tokens,
   the registry's scope, expiry and quota checks, and the per-run dev issuer (MCP-02, review).
-- **Missing:** hash-chained signed audit segments, the kernel
+- `euc_agent_surface/src/audit.rs`: hash-chained JSON Lines segments with signed seals,
+  `AuditLog::verify`, and `eucalyptus-mcp audit-verify` (MCP-03, review).
+- **Missing:** audit export to the provenance index, the kernel
   `AgentSync` phase, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
   `euc://` resources, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client,
-  streamable HTTP, search tools. Settings: 21 keys, 7 live.
+  streamable HTTP, search tools. Settings: 21 keys, 11 live.
 
 ## Work packages
 
@@ -91,7 +93,7 @@ the repository). Quotas per token from `mcp.quota_*`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** The audit log is written in segments, each entry chained by hash to the one before and each
 closed segment signed, so a deleted or edited entry is detected (EMCP-D5).

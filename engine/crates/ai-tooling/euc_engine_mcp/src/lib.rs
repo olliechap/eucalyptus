@@ -82,14 +82,15 @@ pub use sessions::{
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use tasks::TaskSurface;
-pub use token::{DevIssuer, TokenSettings};
+pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
 pub use ui::{UiSurface, UI_SCREENS};
 pub use vfx::VfxSurface;
 
 /// Every engine surface for the project at `root`. Calls are audited to
-/// `<root>/.eucalyptus/audit.jsonl`.
+/// `<root>/.eucalyptus/audit.jsonl`, in segments sized by the project's `mcp.audit_*` values.
 pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
-    let mut registry = Registry::new(grants).with_audit(AuditLog::for_project(root));
+    let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
+    let mut registry = Registry::new(grants).with_audit(audit);
     let sessions = Sessions::sandbox();
     registry.register(EngineSurface::new(root))?;
     registry.register(AssetSurface::new(root))?;

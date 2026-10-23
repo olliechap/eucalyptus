@@ -177,15 +177,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Signs tokens. The issuer holds the secret key; this crate never does.
-pub trait TokenSigner {
+/// Makes ed25519 signatures: an issuer's for tokens, a server's for audit seals. The key holder
+/// implements it; this crate never holds a secret key.
+pub trait Signer {
     fn public_key(&self) -> [u8; 32];
     /// An ed25519 signature over `message`.
     fn sign(&self, message: &[u8]) -> [u8; 64];
 }
 
 /// Signs `claims` and returns the token text.
-pub fn issue(claims: &TokenClaims, signer: &dyn TokenSigner) -> String {
+pub fn issue(claims: &TokenClaims, signer: &dyn Signer) -> String {
     let body = claims.to_bytes();
     let signature = signer.sign(&signed_message(&body));
     let mut raw = body;

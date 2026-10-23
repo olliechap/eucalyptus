@@ -30,10 +30,13 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
-pub use audit::{AuditEntry, AuditLog, Outcome};
+pub use audit::{
+    AuditEntry, AuditLog, AuditSettings, ChainProblem, ChainReport, Outcome, SegmentHeader,
+    SegmentSeal,
+};
 pub use registry::{NamespaceInfo, Registry, RegistryError};
 pub use schema::validate;
-pub use token::{issue, Quotas, TokenClaims, TokenError, TokenSigner, TokenVerifier};
+pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenVerifier};
 
 /// What a tool needs before it may run. Scopes are coarse so a person can reason about them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

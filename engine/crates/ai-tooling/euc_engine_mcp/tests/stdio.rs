@@ -84,9 +84,9 @@ fn a_harness_session_over_stdio() {
         child.wait().unwrap().success(),
         "the server exits when stdin closes"
     );
-    let audit = std::fs::read_to_string(root.join(".eucalyptus/audit.jsonl")).unwrap();
+    // The live segment's header line is not an entry.
     assert_eq!(
-        audit.lines().count(),
+        euc_agent_surface::AuditLog::for_project(&root).count(),
         2,
         "tasks_create and the prompt's tasks_get"
     );

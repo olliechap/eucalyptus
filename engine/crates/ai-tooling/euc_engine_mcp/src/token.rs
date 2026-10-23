@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::Signer as _;
-use euc_agent_surface::{issue, Grants, Quotas, TokenClaims, TokenSigner, TokenVerifier};
+use euc_agent_surface::{issue, AuditSettings, Grants, Quotas, Signer, TokenClaims, TokenVerifier};
 use euc_reflect::settings::{SettingValue, Values};
 
 /// Token lifetime and quotas from the project's saved values (`config/engine-mcp.ron`). Unset
@@ -68,7 +68,42 @@ impl TokenSettings {
     }
 }
 
-/// Signs tokens with a key made for one server run.
+/// The audit log's segment size and age, history and flush interval from the project's saved
+/// values (`config/engine-mcp.ron`). Unset keys keep the spec's defaults.
+pub fn audit_settings(values: &Values) -> AuditSettings {
+    let int = |key: &str, min: u64, max: u64| {
+        values
+            .get(key)
+            .and_then(SettingValue::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|v| (v.max(0.0) as u64).clamp(min, max))
+    };
+    let mut out = AuditSettings::default();
+    if let Some(mb) = int("mcp.audit_segment_mb", 1, 1024) {
+        out.segment_bytes = mb << 20;
+    }
+    if let Some(s) = int("mcp.audit_segment_s", 60, 86_400) {
+        out.segment_ms = s * 1000;
+    }
+    if let Some(n) = int("mcp.audit_keep_segments", 1, 100_000) {
+        out.keep_segments = n as usize;
+    }
+    if let Some(ms) = int("mcp.audit_fsync_ms", 10, 5000) {
+        out.fsync_ms = ms;
+    }
+    out
+}
+
+/// [`audit_settings`] from `config/engine-mcp.ron` under the project root.
+pub fn load_audit_settings(root: &Path) -> AuditSettings {
+    fs::read_to_string(root.join(crate::studio::LinkSettings::CONFIG_PATH))
+        .ok()
+        .and_then(|text| Values::from_ron(&text).ok())
+        .map(|values| audit_settings(&values))
+        .unwrap_or_default()
+}
+
+/// Signs tokens, or audit seals, with a key made for one server run.
 pub struct DevIssuer {
     key: ed25519_dalek::SigningKey,
 }
@@ -115,7 +150,7 @@ impl DevIssuer {
     }
 }
 
-impl TokenSigner for DevIssuer {
+impl Signer for DevIssuer {
     fn public_key(&self) -> [u8; 32] {
         self.key.verifying_key().to_bytes()
     }
@@ -145,6 +180,13 @@ mod tests {
             TokenSettings::load(Path::new("/nonexistent")),
             TokenSettings::default()
         );
+        let audit = audit_settings(
+            &Values::from_ron(r#"{"mcp.audit_segment_mb": 2, "mcp.audit_keep_segments": 0}"#)
+                .unwrap(),
+        );
+        assert_eq!(audit.segment_bytes, 2 << 20);
+        assert_eq!(audit.keep_segments, 1, "clamped to the setting's minimum");
+        assert_eq!(audit.segment_ms, 3_600_000);
     }
 
     #[test]

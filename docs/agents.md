@@ -267,10 +267,16 @@ says why, and one audit line with the token's id. `--read-only` still applies on
 ## The audit log
 
 Every call, allowed or not, adds one line to `.eucalyptus/audit.jsonl`: the time, the client,
-the tool, the arguments, the outcome and the duration. At 4 MiB the file moves to
-`audit.1.jsonl`, older segments move up one, and the oldest past `audit.7.jsonl` is dropped, so
-about 32 MiB of history stays readable. The studio reads back across every segment. It is a
-record, not tamper evidence; hash chaining and signed segments are still to do.
+the tool, the arguments, the outcome, the duration, the token id when there is one, and `seq`
+and `prev`, the hash of the line before it. Each segment starts with a `segment` header line.
+When it reaches `mcp.audit_segment_mb` (64) or `mcp.audit_segment_s` (an hour), the server ends it
+with a `seal` line (the hash of everything before it, signed with a key the server makes for
+the run and prints at start) and moves it to `audit.1.jsonl`. Older segments move up one, and
+the oldest past `mcp.audit_keep_segments` (168) is dropped. The studio reads back across every
+segment. `eucalyptus-mcp audit-verify [--key HEX]` checks the chain and the seals: an edited,
+added or removed line, a missing segment, or a rewritten closed segment is reported. Deleting
+the newest lines of the live segment is only found once it is sealed. Files from before
+chaining read as legacy segments.
 
 ## Without an agent
 
