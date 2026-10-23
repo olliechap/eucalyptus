@@ -45,18 +45,19 @@ pub struct AdapterFacts {
 /// PCI vendor ids.
 pub const VENDOR_APPLE: u32 = 0x106b;
 
-/// The most the timed pass allows: the canned pass's 1080p frame within 2 ms allows Ultra,
-/// within 5 ms High, within 15 ms Medium, and anything slower Low.
+/// The most the timed pass allows: the canned pass's 1080p frame within 3 ms allows Ultra,
+/// within 8 ms High, within 20 ms Medium, and anything slower Low.
 ///
-/// The pass is about 4 GFLOP of arithmetic per frame, so the bands are first estimates from
-/// GPU throughput (a 2026 mid-range card near 1 to 2 ms, an older integrated part over 15 ms,
-/// the CPU rasteriser lavapipe on four cores about 220 ms). They are calibrated on the
-/// reference GPU with the first-launch hitch gate.
+/// Calibrated on the reference GPU (SET-02, 2026-10-23): an NVIDIA GeForce RTX 4070 Laptop
+/// GPU on driver 566.24 (Vulkan) runs it in 5.15 to 5.22 ms over five runs, so the reference
+/// sits in High with half again of headroom for a hot or throttled run. Ultra asks for about
+/// 1.7 times the reference's speed (a desktop card a class or two above), and Medium reaches
+/// to four times slower. lavapipe on four cores takes about 270 ms.
 pub fn timed_tier(pass_us: u32) -> Tier {
     match pass_us {
-        0..=2_000 => Tier::Ultra,
-        2_001..=5_000 => Tier::High,
-        5_001..=15_000 => Tier::Medium,
+        0..=3_000 => Tier::Ultra,
+        3_001..=8_000 => Tier::High,
+        8_001..=20_000 => Tier::Medium,
         _ => Tier::Low,
     }
 }
@@ -186,6 +187,10 @@ mod tests {
         };
         assert_eq!(timed_tier(900), Tier::Ultra);
         assert_eq!(timed_tier(4_000), Tier::High);
+        // The reference GPU's median (SET-02).
+        assert_eq!(timed_tier(5_196), Tier::High);
+        assert_eq!(timed_tier(8_001), Tier::Medium);
+        assert_eq!(timed_tier(20_001), Tier::Low);
         assert_eq!(timed_tier(12_000), Tier::Medium);
         assert_eq!(timed_tier(224_000), Tier::Low);
         // A fast big card keeps Ultra; a slow one is lowered by its time.

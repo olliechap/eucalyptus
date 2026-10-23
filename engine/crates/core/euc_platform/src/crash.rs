@@ -22,8 +22,10 @@ use std::sync::OnceLock;
 use crate::PlatformError;
 
 /// Return addresses kept per report.
+#[cfg(unix)]
 const MAX_FRAMES: usize = 64;
 /// The most a signal report holds; the rest of a long thread name or stack is cut.
+#[cfg(unix)]
 const SCRATCH_BYTES: usize = 8 * 1024;
 /// Report file names tried in turn, as diagnostics names them.
 const REPORT_NAMES: usize = 8;
