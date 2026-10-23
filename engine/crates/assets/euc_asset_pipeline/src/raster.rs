@@ -38,7 +38,7 @@ pub fn decode_png_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     })
 }
 
-fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
+pub(crate) fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
     if width == 0 || height == 0 || width.saturating_mul(height) > MAX_IMAGE_PIXELS {
         return Err(AssetError::Texture(format!(
             "{width}x{height} is empty or larger than {MAX_IMAGE_PIXELS} pixels"

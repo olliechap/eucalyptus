@@ -32,8 +32,8 @@ use crate::mesh::{encode_cooked_mesh, optimize_mesh, MESH_PROCESSOR_VERSION};
 use crate::settings::{CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_exr, decode_png_texture, decode_wav, gltf_import, is_exr, scan_assets, AssetError,
-    AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
+    decode_ktx2, decode_texture, decode_wav, gltf_import, is_ktx2, scan_assets, AssetError,
+    AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION,
 };
 
 /// Version of the cook step itself (record layout, scene and material formats, the metrics
@@ -329,6 +329,9 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
         AssetFormat::Fbx => Some((types::SCENE, "fbx", FBX_IMPORTER_VERSION)),
         AssetFormat::Png => Some((types::TEXTURE, "png", IMAGE_IMPORTER_VERSION)),
         AssetFormat::Exr => Some((types::TEXTURE, "exr", IMAGE_IMPORTER_VERSION)),
+        AssetFormat::Jpeg => Some((types::TEXTURE, "jpeg", IMAGE_IMPORTER_VERSION)),
+        AssetFormat::Ktx2 => Some((types::TEXTURE, "ktx2", IMAGE_IMPORTER_VERSION)),
+        AssetFormat::Obj => Some((types::SCENE, "obj", OBJ_IMPORTER_VERSION)),
         AssetFormat::Wav => Some((types::AUDIO, "wav", AUDIO_IMPORTER_VERSION)),
         AssetFormat::Ron => Some((types::DATA, "ron", DATA_IMPORTER_VERSION)),
         _ => None,
@@ -1045,7 +1048,11 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     read_files.push((rel.to_string(), ContentHash::of(&bytes)));
                     Ok(bytes)
                 };
-                gltf_import::import_gltf_scene(&job.path, &job.bytes, &mut read)?
+                if job.importer.name == "obj" {
+                    crate::import_obj(&job.path, &job.bytes, &mut read)?
+                } else {
+                    gltf_import::import_gltf_scene(&job.path, &job.bytes, &mut read)?
+                }
             };
             out.warnings.extend(scene.warnings.iter().cloned());
             for path in &scene.references {
@@ -1082,12 +1089,31 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
             outputs = process_scene(ctx, job.id, &scene, &mut out.warnings)?;
         }
+        types::TEXTURE if is_ktx2(&job.bytes) => {
+            // A KTX2's levels are already made: they are kept, compressed or not.
+            let mut cooked = decode_ktx2(&job.bytes)?;
+            cooked.name = stem(&job.path);
+            // The format says colour or linear; a name or setting can still mark a normal map.
+            if texture_usage(&job.path, Some(&job.importer)) == TextureUsage::Normal {
+                cooked.usage = TextureUsage::Normal;
+            }
+            metrics.push((
+                metrics::TEXTURE_PX.into(),
+                f64::from(cooked.width.max(cooked.height)),
+            ));
+            metrics.push((metrics::WIDTH.into(), f64::from(cooked.width)));
+            metrics.push((metrics::HEIGHT.into(), f64::from(cooked.height)));
+            if ctx.target.textures {
+                outputs.push(Output::main(
+                    job.id,
+                    types::TEXTURE,
+                    &cooked.name,
+                    cooked.encode(),
+                ));
+            }
+        }
         types::TEXTURE => {
-            let mut texture = if is_exr(&job.bytes) {
-                decode_exr(&job.bytes)?
-            } else {
-                decode_png_texture(&job.bytes)?
-            };
+            let mut texture = decode_texture(&job.bytes)?;
             texture.name = stem(&job.path);
             metrics.push((
                 metrics::TEXTURE_PX.into(),

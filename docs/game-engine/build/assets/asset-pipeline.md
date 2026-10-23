@@ -15,8 +15,9 @@
   (resampled, range-quantised clips), `ddc.rs` (local cache in `.eucalyptus/ddc/v1`), `cook.rs`
   (`Cooker`, targets `editor`/`pc-client`/`pc-server`, release and playtest cooks, licence reports),
   `content.rs` (`Content` loads from `content/` or `content.mpak`), `hot_reload.rs`, `raster.rs`
-  (CPU preview renderer), `bin/eucalyptus-cook.rs`.
-- **Missing:** BC6H, partitioned BC7 modes, ASTC, JPEG, KTX2, OBJ, USD and Alembic (licences open),
+  (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
+  (APIPE-02, review), `bin/eucalyptus-cook.rs`.
+- **Missing:** BC6H, partitioned BC7 modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, uploading cooked blocks to the GPU
   (`Content` decodes BC to RGBA8 on the CPU), streaming by distance, shared DDC, cook farm,
   the determinism sandbox, fuzzing. Settings: 8 keys, 6 live.
@@ -53,7 +54,7 @@ that a BC7 texture samples within 2/255 of the CPU-decoded reference.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Free asset packs in these common formats import without conversion by hand.
 

@@ -41,8 +41,8 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_exr, decode_png_texture, decode_wav, f16_to_f32, import_gltf_scene,
-    is_exr, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr, TextureIr,
+    decode_cooked_mesh, decode_texture, decode_wav, f16_to_f32, import_gltf_scene, import_obj,
+    AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr, TextureIr,
     TextureUsage,
 };
 
@@ -301,11 +301,7 @@ impl Content {
         match self.locate(path, &[types::TEXTURE], "texture")? {
             Found::Folder => {
                 let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
-                let mut texture = if is_exr(&bytes) {
-                    decode_exr(&bytes)?
-                } else {
-                    decode_png_texture(&bytes)?
-                };
+                let mut texture = decode_texture(&bytes)?;
                 texture.name = stem(path);
                 if matches!(texture.pixels, Pixels::Rgba8(_)) {
                     let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
@@ -474,8 +470,14 @@ impl Content {
     /// Imports a source scene, reading its buffers and images through the IO service.
     fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         let bytes = self.fetch_path(path, StreamCategory::World, scope)?;
-        if AssetFormat::of(Path::new(path)) == Some(AssetFormat::Fbx) {
+        let format = AssetFormat::of(Path::new(path));
+        if format == Some(AssetFormat::Fbx) {
             return FbxWorker::find()?.import(&bytes);
+        }
+        if format == Some(AssetFormat::Obj) {
+            return import_obj(path, &bytes, &mut |rel: &str| {
+                self.fetch_path(rel, StreamCategory::Geometry, scope)
+            });
         }
         import_gltf_scene(path, &bytes, &mut |rel: &str| {
             self.fetch_path(rel, StreamCategory::Geometry, scope)
@@ -578,7 +580,7 @@ enum Found {
 
 /// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float
 /// for RGBA16F.
-fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
+pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
     let (pixels, srgb) = match cooked.format {
         TextureFormat::Rgba16F => (
             Pixels::RgbaF32(
