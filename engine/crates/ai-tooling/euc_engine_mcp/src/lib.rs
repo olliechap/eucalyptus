@@ -68,12 +68,13 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     Ok(registry)
 }
 
-/// What `eucalyptus-mcp` serves: every engine surface, and the `editor` namespace that reaches a
-/// person's running studio. The studio's own playground uses [`engine_registry`], so the studio
+/// What `eucalyptus-mcp` serves: every engine surface, and the `editor` and `collab` namespaces
+/// that reach a person's running studio. The studio's own playground uses [`engine_registry`], so the studio
 /// never calls itself through its mailbox.
 pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
     let mut registry = engine_registry(root, grants.clone())?;
-    registry.register(StudioSurface::new(root, grants))?;
+    registry.register(StudioSurface::new(root, grants.clone()))?;
+    registry.register(StudioSurface::collab(root, grants))?;
     registry.refresh();
     Ok(registry)
 }
