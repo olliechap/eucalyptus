@@ -1,0 +1,16 @@
+// The engine's neutral cover query: the nearest free cover point within 20 m that shields the
+// querier from its target and is a short walk away. Games ship their own queries as data.
+(
+    name: "cover_from_threat",
+    generator: Cover(around: Querier, radius_m: 20.0),
+    tests: [
+        // Cover that faces the threat within about 45 degrees.
+        (test: CoverFrom(of: Target), mode: Filter(min: 0.7, max: 1.0)),
+        // Out of the target's sight at standing eye height.
+        (test: LineOfSight(from: Target, eye_m: 1.5), mode: Filter(min: 0.0, max: 0.0)),
+        (test: PathCost, mode: Filter(min: 0.0, max: 30.0)),
+        // Nearer is better, and squarer cover a little better still.
+        (test: PathCost, mode: Score(weight: -1.0)),
+        (test: CoverFrom(of: Target), mode: Score(weight: 0.25)),
+    ],
+)

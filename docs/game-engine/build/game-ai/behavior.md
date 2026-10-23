@@ -109,7 +109,7 @@ and memory, and an information-hiding view so bots only act on what they could p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-05, NAV-04 | todo |
+| P3a | L | BEH-05, NAV-04 | review |
 
 **Goal.** A cover cook processor and `CoverIndex`, plus an EQS runtime (generate, filter, score) with
 a small library (cover from threat, flank point, retreat).
