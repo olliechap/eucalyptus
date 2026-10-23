@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod credits;
 mod db;
 mod graph;
 mod id;
@@ -24,6 +25,7 @@ mod search;
 mod sources;
 mod validate;
 
+pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, NewAsset,
     SubAssetIdPolicy, ValidationIssue, WriteTxn,

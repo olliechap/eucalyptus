@@ -18,7 +18,8 @@
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
 - **Missing:** the on-disk index cache (the index is rebuilt from `.meta` files on every open),
-  `.mreg`, placeholders by asset id, semantic search, the agent surface, a generated `CREDITS.md`.
+  `.mreg`, placeholders by asset id, semantic search, the agent surface. `credits.rs` and
+  `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, review).
   Settings: 4 keys, 2 live.
 
 ## Work packages
@@ -82,7 +83,7 @@ cooks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `eucalyptus-cook provenance credits` writes a game's `CREDITS.md` from the database
 (third-party authors, licences, source pages), replacing the hand-written file.
