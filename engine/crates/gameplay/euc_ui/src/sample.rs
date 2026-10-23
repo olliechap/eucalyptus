@@ -3,6 +3,7 @@
 //! agent tools open them.
 
 use crate::hud::{Compass, Meter, Prompt};
+use crate::text::BitmapFontDesc;
 use crate::tree::{ScreenLayer, UiNodeId, UiRootDesc, UiTree};
 use crate::widgets::{Button, Panel, Text, TextSource, Toggle};
 use crate::UiError;
@@ -86,4 +87,47 @@ pub fn sample_hud(font: Vec<u8>, width: u32, height: u32) -> Result<UiTree, UiEr
     let status = ui.insert(screen, Text::new(raw("Checkpoint reached")))?;
     ui.set_id(status, "status");
     Ok(ui)
+}
+
+/// The cell size of [`sample_bitmap_font`].
+pub const SAMPLE_GLYPH: u32 = 8;
+
+/// Whether texel `x`, `y` of [`sample_bitmap_font`]'s glyph for `ch` is inked: a pattern made
+/// from the character's code inside a one-texel margin, so each glyph differs. Space is blank.
+pub fn sample_glyph_ink(ch: char, x: u32, y: u32) -> bool {
+    let code = ch as u32;
+    ch != ' '
+        && (1..7).contains(&x)
+        && (1..7).contains(&y)
+        && (code * 31 + x * 7 + y * 13).is_multiple_of(3)
+}
+
+/// A generated 8x8 bitmap font covering ASCII from space to `~`, 16 cells a row, white ink on
+/// transparent texels. Tests and samples use it so no font from a pack is ever committed.
+pub fn sample_bitmap_font() -> (BitmapFontDesc, Vec<u8>) {
+    let columns = 16;
+    let chars: Vec<char> = (' '..='~').collect();
+    let rows = (chars.len() as u32).div_ceil(columns);
+    let (width, height) = (columns * SAMPLE_GLYPH, rows * SAMPLE_GLYPH);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for (i, ch) in chars.iter().enumerate() {
+        let (cx, cy) = (i as u32 % columns, i as u32 / columns);
+        for y in 0..SAMPLE_GLYPH {
+            for x in 0..SAMPLE_GLYPH {
+                if sample_glyph_ink(*ch, x, y) {
+                    let at =
+                        (((cy * SAMPLE_GLYPH + y) * width + cx * SAMPLE_GLYPH + x) * 4) as usize;
+                    rgba[at..at + 4].copy_from_slice(&[255; 4]);
+                }
+            }
+        }
+    }
+    let desc = BitmapFontDesc {
+        glyph_w: SAMPLE_GLYPH,
+        glyph_h: SAMPLE_GLYPH,
+        columns,
+        first_char: ' ',
+        map: Vec::new(),
+    };
+    (desc, rgba)
 }

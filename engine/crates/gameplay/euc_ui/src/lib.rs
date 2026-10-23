@@ -115,14 +115,17 @@ pub use mission::{
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
-pub use sample::{sample_hud, sample_menu, SAMPLE_HEIGHT, SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH};
+pub use sample::{
+    sample_bitmap_font, sample_glyph_ink, sample_hud, sample_menu, SAMPLE_GLYPH, SAMPLE_HEIGHT,
+    SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH,
+};
 pub use style::{
     Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
     StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
 };
 pub use text::{
-    AtlasGlyph, AtlasPage, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine, TextSystem,
-    ATLAS_PAGE,
+    AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
+    TextSystem, ATLAS_PAGE,
 };
 pub use tree::{
     nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,

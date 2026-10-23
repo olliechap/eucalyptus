@@ -15,7 +15,9 @@
   `UiFeature` on the GPU (matched to the CPU `Canvas`), the mission HUD (crosshair, hit markers,
   damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`, the sample menu and
   HUD with GPU goldens, `UiDriver` (keys through the input bridge) behind the `ui_*` agent tools.
-- **Missing:** bitmap-font text in the widget tree, the `euc_ui_core` split, style inheritance, box shadows, `em`
+- Bitmap fonts picked by `font-family`, at whole-pixel scale, sharing `euc_math::GlyphGrid` with
+  the canvas `BitmapFont`.
+- **Missing:** the `euc_ui_core` split, style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
@@ -27,7 +29,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A style can pick a bitmap font (a grid of fixed-size glyphs from an image) for text widgets,
 drawn with nearest sampling at whole-pixel scale, so a pixel-art game's Settings screen matches the
