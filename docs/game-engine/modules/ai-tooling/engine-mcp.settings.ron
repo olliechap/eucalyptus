@@ -168,6 +168,7 @@
             scope: Project,
             phase: 1,
             spec: "Permissions and tokens",
+            live: true,
         ),
         (
             // The spec names a calls-per-minute quota with no value. 600 is the chosen default.
@@ -181,6 +182,7 @@
             scope: Project,
             phase: 1,
             spec: "Call lifecycle",
+            live: true,
         ),
         (
             // The spec names a capture quota with no value. 2048 MB is the chosen default.
@@ -194,6 +196,7 @@
             scope: Project,
             phase: 1,
             spec: "Call lifecycle",
+            live: true,
         ),
         (
             // The spec names a session CPU quota with no value. 3600 CPU-seconds is the chosen
@@ -208,6 +211,7 @@
             scope: Project,
             phase: 1,
             spec: "Call lifecycle",
+            live: true,
         ),
         (
             key: "mcp.audit_segment_mb",

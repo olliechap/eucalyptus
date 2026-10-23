@@ -13,6 +13,7 @@ ships = true
 euc_asset_db = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
+ed25519-dalek = { workspace = true }
 xxhash-rust = { workspace = true }
 thiserror = { workspace = true }
 

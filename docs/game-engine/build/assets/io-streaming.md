@@ -11,11 +11,13 @@
 ## Where the code stands
 
 - `lib.rs` (728 lines), `package.rs` (1,083), `residency.rs`, `sched.rs`, `settings.rs`; 21 tests.
+  `signing.rs`: `sign_package`, `PackageSigner`, `VerifyingKey` and `Vfs::mount_package_verified`
+  (IO-03, review).
 - `Io`: worker-thread reads, five priorities, deadlines, aging, critical reserve, cancellation.
   `.mpak` v1 with xxh3 block hashes and a blake3 Merkle root. `Vfs` mount stack. `ResidencyManager`
   with per-category budgets and pressure.
 - **Missing:** compression (zstd licence open), GPU decompression and DirectStorage (licence open),
-  io_uring/IOCP adapters, package signing, patch and DLC packages, read coalescing, prefetch
+  io_uring/IOCP adapters, patch and DLC packages, read coalescing, prefetch
   bandwidth limits, the overlay, streaming by distance. Settings: 19 keys,
   13 live (`io.coalesce_gap_kb`, `io.prefetch_bandwidth_pct`, `io.gpu_decompress`,
   `io.simulate_device` and `io.overlay` among the unread).
@@ -69,7 +71,7 @@ never take more than `io.prefetch_bandwidth_pct` of measured throughput.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A `.mpak`'s Merkle root is signed with ed25519 at cook time and checked at mount, so a
 tampered package refuses to mount.

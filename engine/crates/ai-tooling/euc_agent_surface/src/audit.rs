@@ -31,6 +31,9 @@ pub struct AuditEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub duration_us: u64,
+    /// The capability token the call ran under, as hex, when the server needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// Arguments larger than this are recorded by size only.
@@ -52,6 +55,7 @@ impl AuditEntry {
             outcome: Outcome::Ok,
             error: None,
             duration_us: 0,
+            token: None,
         }
     }
 }

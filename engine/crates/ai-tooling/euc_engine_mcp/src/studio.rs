@@ -168,9 +168,14 @@ impl ErrorFile {
                 hint: hint.clone(),
                 ..Self::default()
             },
-            ToolError::Failed(message) => Self {
+            ToolError::Failed(message) | ToolError::Unauthorized(message) => Self {
                 code: error.code().into(),
                 message: message.clone(),
+                ..Self::default()
+            },
+            ToolError::QuotaExceeded { .. } => Self {
+                code: error.code().into(),
+                message: error.to_string(),
                 ..Self::default()
             },
         }
@@ -191,6 +196,7 @@ impl ErrorFile {
                 None => ToolError::failed(format!("`{}` was refused", self.name)),
             },
             "not_found" => ToolError::not_found(self.message, self.hint),
+            "unauthorized" => ToolError::Unauthorized(self.message),
             _ => ToolError::Failed(self.message),
         }
     }

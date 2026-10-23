@@ -4,9 +4,10 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use crate::token::Authority;
 use crate::{
     validate, AgentSurface, Args, AuditEntry, AuditLog, CallContext, Grants, Outcome, Permission,
-    ToolDesc, ToolError, ToolOutput,
+    TokenClaims, TokenError, TokenVerifier, ToolDesc, ToolError, ToolOutput,
 };
 
 /// Why a surface could not be registered.
@@ -50,6 +51,10 @@ pub struct Registry {
     entries: Vec<Entry>,
     grants: Grants,
     audit: Option<AuditLog>,
+    /// Set when calls need a capability token.
+    authority: Option<Authority>,
+    /// Unix milliseconds, for token expiry and quotas.
+    clock: fn() -> u64,
 }
 
 impl Registry {
@@ -63,7 +68,53 @@ impl Registry {
             }],
             grants,
             audit: None,
+            authority: None,
+            clock: crate::audit::unix_ms,
         }
+    }
+
+    /// Run calls only under a capability token signed by `verifier`'s issuer
+    /// ([`Registry::present_token`]). A call then needs the scope in both the grants and the
+    /// token, and the token's quotas apply.
+    pub fn with_token_verifier(mut self, verifier: TokenVerifier) -> Self {
+        self.authority = Some(Authority::new(verifier));
+        self
+    }
+
+    /// Reads time from `clock` (Unix milliseconds) instead of the system clock, for tests.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Takes the caller's capability token for later calls. A token whose signature does not
+    /// check is kept as the reason later calls are refused. Without a verifier this does
+    /// nothing and returns [`TokenError::Missing`].
+    pub fn present_token(&mut self, token: &str) -> Result<TokenClaims, TokenError> {
+        match self.authority.as_mut() {
+            Some(authority) => authority.present(token).cloned(),
+            None => Err(TokenError::Missing),
+        }
+    }
+
+    /// The claims of the token calls run under, when there is a valid one.
+    pub fn token(&self) -> Option<&TokenClaims> {
+        self.authority.as_ref()?.token.as_ref().ok()
+    }
+
+    /// True when calls need a capability token.
+    pub fn needs_token(&self) -> bool {
+        self.authority.is_some()
+    }
+
+    /// True when a caller may use a tool with `permission`: the grants allow it and, when
+    /// tokens are needed, so does the token.
+    pub fn permits(&self, permission: Permission) -> bool {
+        self.grants.allows(permission)
+            && self
+                .authority
+                .as_ref()
+                .is_none_or(|authority| authority.allows(permission))
     }
 
     /// Write every call to `audit`.
@@ -149,7 +200,7 @@ impl Registry {
     pub fn allowed_tools(&self) -> Vec<&ToolDesc> {
         self.tools()
             .into_iter()
-            .filter(|tool| self.grants.allows(tool.permission))
+            .filter(|tool| self.permits(tool.permission))
             .collect()
     }
 
@@ -183,13 +234,20 @@ impl Registry {
         let started = Instant::now();
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
-        let result = self.dispatch(name, args, ctx);
+        let (result, admitted) = self.dispatch(name, args, ctx);
+        let duration_us = started.elapsed().as_micros() as u64;
+        if let (Some(authority), Some(permission)) = (self.authority.as_mut(), admitted) {
+            authority.record(permission, duration_us, result.as_ref().ok());
+        }
         if let Some(audit) = &self.audit {
             let mut entry = AuditEntry::new(&ctx.client, name, args);
-            entry.duration_us = started.elapsed().as_micros() as u64;
+            entry.duration_us = duration_us;
+            entry.token = self.authority.as_ref().and_then(Authority::token_id);
             if let Err(error) = &result {
                 entry.outcome = match error {
-                    ToolError::PermissionDenied { .. } => Outcome::Denied,
+                    ToolError::PermissionDenied { .. }
+                    | ToolError::Unauthorized(_)
+                    | ToolError::QuotaExceeded { .. } => Outcome::Denied,
                     _ => Outcome::Error,
                 };
                 entry.error = Some(error.to_string());
@@ -204,12 +262,28 @@ impl Registry {
         result
     }
 
+    /// Runs the call, and names the permission it was admitted under, if it was.
     fn dispatch(
         &mut self,
         name: &str,
         args: &Value,
         ctx: &CallContext,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> (Result<ToolOutput, ToolError>, Option<Permission>) {
+        match self.admit(name, args) {
+            Ok((index, permission)) => {
+                let result = match self.entries[index].surface.as_mut() {
+                    Some(surface) => surface.call(name, Args(args), ctx),
+                    None => self.discover(name, Args(args)),
+                };
+                (result, Some(permission))
+            }
+            Err(error) => (Err(error), None),
+        }
+    }
+
+    /// Checks a call before it runs: the tool exists, the grants and token allow it, it is
+    /// within the token's quotas, and its arguments match the schema.
+    fn admit(&mut self, name: &str, args: &Value) -> Result<(usize, Permission), ToolError> {
         let Some((index, tool)) = self.entries.iter().enumerate().find_map(|(index, entry)| {
             entry
                 .tools
@@ -222,17 +296,18 @@ impl Registry {
                 hint: self.unknown_tool_hint(name),
             });
         };
-        if !self.grants.allows(tool.permission) {
+        let permission = tool.permission;
+        if !self.grants.allows(permission) {
             return Err(ToolError::PermissionDenied {
                 tool: name.into(),
-                permission: tool.permission,
+                permission,
             });
         }
         validate(&tool.input, args)?;
-        match self.entries[index].surface.as_mut() {
-            Some(surface) => surface.call(name, Args(args), ctx),
-            None => self.discover(name, Args(args)),
+        if let Some(authority) = self.authority.as_mut() {
+            authority.admit(name, permission, (self.clock)())?;
         }
+        Ok((index, permission))
     }
 
     fn unknown_tool_hint(&self, name: &str) -> String {
@@ -303,7 +378,7 @@ impl Registry {
             "title": tool.title,
             "summary": tool.summary,
             "permission": tool.permission.as_str(),
-            "allowed": self.grants.allows(tool.permission),
+            "allowed": self.permits(tool.permission),
             "input": tool.input,
         })
     }

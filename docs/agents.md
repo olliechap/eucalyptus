@@ -247,6 +247,23 @@ memory and never touch the project.
 
 Paths are relative to the project root and cannot leave it.
 
+### Capability tokens
+
+A server started for a task runs every call under a capability token, so the run gets only that
+task's scopes for a short time:
+
+```bash
+eucalyptus-mcp serve --task MCP-02 --grant catalogue.read,asset.read,capture
+```
+
+The server makes a signing key for the run (kept in memory, never written), issues one token for
+the task with those scopes (default: everything the server grants), and refuses calls once it
+expires (`mcp.token_ttl_s`, an hour) or uses up a quota: `mcp.quota_calls_per_min` calls a
+minute, `mcp.quota_capture_mb` of images, and `mcp.quota_session_cpu_s` of session time. A token
+from another issuer works with `--token-key HEX --token TOKEN`, or without `--token` when the
+client sends it in `initialize`'s `_meta` as `eucalyptus/token`. A refusal is a tool error that
+says why, and one audit line with the token's id. `--read-only` still applies on top of a token.
+
 ## The audit log
 
 Every call, allowed or not, adds one line to `.eucalyptus/audit.jsonl`: the time, the client,

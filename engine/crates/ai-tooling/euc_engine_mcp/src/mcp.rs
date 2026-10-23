@@ -180,6 +180,16 @@ impl McpServer {
         if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
             self.client = client_name(name);
         }
+        if let Some(token) = params
+            .pointer("/_meta/eucalyptus~1token")
+            .and_then(Value::as_str)
+        {
+            if self.registry.needs_token() {
+                if let Err(error) = self.registry.present_token(token) {
+                    eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
+                }
+            }
+        }
         self.initialized = true;
         let asked = params.get("protocolVersion").and_then(Value::as_str);
         self.protocol = PROTOCOL_VERSIONS
@@ -499,6 +509,43 @@ mod tests {
     fn call(server: &mut McpServer, message: Value) -> Value {
         let line = server.handle_line(&message.to_string()).expect("a reply");
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn a_token_in_initialize_meta_authorises_calls() {
+        let issuer = crate::DevIssuer::generate().unwrap();
+        let (token, _) = issuer
+            .issue(
+                "MCP-02",
+                "claude-code",
+                Grants::only([Permission::Capture]),
+                crate::TokenSettings::default(),
+            )
+            .unwrap();
+        let mut registry =
+            Registry::new(Grants::read_only()).with_token_verifier(issuer.verifier());
+        registry.register(Probe).unwrap();
+        let mut server = McpServer::new(registry);
+        let image = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "probe_image" } });
+        let refused = call(&mut server, image.clone());
+        assert_eq!(refused["result"]["isError"], true, "no token yet");
+        call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "clientInfo": { "name": "claude-code" },
+                "_meta": { "eucalyptus/token": token }
+            }}),
+        );
+        assert_eq!(call(&mut server, image)["result"]["isError"], false);
+        let listed = call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+        );
+        assert_eq!(
+            listed["result"]["tools"].as_array().unwrap().len(),
+            1,
+            "only the token's scope"
+        );
     }
 
     #[test]
