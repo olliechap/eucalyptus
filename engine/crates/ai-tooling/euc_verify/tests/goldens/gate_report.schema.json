@@ -30,6 +30,46 @@
       "minLength": 64,
       "type": "string"
     },
+    "quarantined": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "finding": {
+            "type": "string"
+          },
+          "flakes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gate": {
+            "type": "string"
+          },
+          "since_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "task": {
+            "type": "string"
+          },
+          "tests": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "gate",
+          "since_ms",
+          "finding",
+          "task",
+          "flakes",
+          "tests"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "results": {
       "items": {
         "additionalProperties": false,
@@ -277,7 +317,8 @@
     "results",
     "verdict",
     "hash",
-    "signature"
+    "signature",
+    "quarantined"
   ],
   "type": "object"
 }

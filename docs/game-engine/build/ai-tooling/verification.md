@@ -18,8 +18,11 @@
   approval. Plan every gate change below as a separate, reviewed commit.
 - The module spec's status records the P2 game's bot and screenshot gates as history (BUILD-03); no game has gates now.
   The game and its gates are gone from the repository (BUILD-03 rewrites the status).
+- VER-02 (review): flake quarantine on the main line with a follow-up task on the board, shown in
+  every report (the report schema golden gained `quarantined`), and pruning of run folders past
+  `verify.repro_retention_days`.
 - **Missing:** `euc_verify_bots`, the net soak driver, fuzz and mutation workers, hidden variants,
-  flake quarantine, finding retention, a determinism gate in `xtask ci`. Settings: 40 keys, 9 live.
+  a command to lift a quarantine. Settings: 40 keys, 12 live.
 
 ## Work packages
 
@@ -53,7 +56,7 @@ feature) makes the step fail with a divergence report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A test that fails then passes on retry `verify.quarantine_after` times within
 `verify.quarantine_window_days` is quarantined with a finding and a task, and repro bundles older

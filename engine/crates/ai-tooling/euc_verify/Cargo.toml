@@ -16,6 +16,7 @@ path = "src/bin/euc-verify.rs"
 
 [dependencies]
 euc_agent_surface = { workspace = true }
+euc_agents = { workspace = true }
 euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
 euc_knowledge = { workspace = true }

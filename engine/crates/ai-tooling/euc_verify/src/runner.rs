@@ -28,6 +28,9 @@ use crate::perf::{
     judge_benches, load_baselines, read_bench_log, runner_class, PerfVerdict, BENCH_LOG_ENV,
     PERF_SAMPLES_ENV, REFERENCE_CLASS,
 };
+use crate::quarantine::{
+    judge_flake, prune_runs, Flake, FlakeLedger, FlakeOutcome, FollowUpBoard, NoBoard, FLAKES_FILE,
+};
 use crate::report::{BuildRef, GateOutcome, GateReport, GateResult, REPORT_SCHEMA};
 use crate::settings::VerifySettings;
 use crate::shots::{compare_shots, machine_gpu_class, shot_comparator};
@@ -61,6 +64,9 @@ pub struct GateRunner {
     settings: VerifySettings,
     runs_dir: PathBuf,
     findings: Option<Mutex<FindingStore>>,
+    board: Box<dyn FollowUpBoard>,
+    flakes_file: PathBuf,
+    clock: fn() -> u64,
 }
 
 impl GateRunner {
@@ -71,7 +77,33 @@ impl GateRunner {
             settings,
             runs_dir: project_root.join(RUNS_DIR),
             findings: None,
+            board: Box::new(NoBoard),
+            flakes_file: project_root.join(FLAKES_FILE),
+            clock: unix_ms,
         }
+    }
+
+    /// Files quarantine follow-up tasks on `board`. Without one, nothing is quarantined.
+    pub fn with_board(mut self, board: impl FollowUpBoard + 'static) -> Self {
+        self.board = Box::new(board);
+        self
+    }
+
+    /// Counts flakes in `path` rather than [`FLAKES_FILE`].
+    pub fn with_flakes_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.flakes_file = path.into();
+        self
+    }
+
+    /// Reads the time for flake windows and retention from `clock`, in Unix milliseconds.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Every gate under quarantine now.
+    pub fn quarantined(&self) -> Result<Vec<crate::quarantine::Quarantine>, VerifyError> {
+        Ok(FlakeLedger::load(&self.flakes_file)?.quarantines())
     }
 
     /// Files a finding for every failure, flake and failed test into `store`.
@@ -101,17 +133,36 @@ impl GateRunner {
     /// Runs every gate of `suite` and writes the report into a new run folder. A gate that
     /// cannot start fails; it is never skipped silently.
     pub fn run(&self, suite: &TestSuite, build: &BuildRef) -> Result<GateReport, VerifyError> {
-        let started_ms = unix_ms();
+        let started_ms = (self.clock)();
+        {
+            let store = self
+                .findings
+                .as_ref()
+                .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner));
+            prune_runs(
+                &self.runs_dir,
+                store.as_deref(),
+                self.settings.repro_retention_days,
+                started_ms,
+            )?;
+        }
         let run_id = format!("R-{started_ms}");
         let dir = self.runs_dir.join(&run_id);
         fs::create_dir_all(&dir).map_err(|err| VerifyError::io(&dir, err))?;
+        let mut ledger = FlakeLedger::load(&self.flakes_file)?;
         let mut results = Vec::new();
         for id in &suite.gates {
             let gate = self.registry.get(id)?;
             let (mut result, drafts) = self.run_gate(gate, suite, &dir);
             result.findings = self.file_findings(gate, &result, &dir, build, drafts)?;
+            if result.outcome == GateOutcome::Flaky {
+                self.count_flake(&mut ledger, gate, suite, &dir, &mut result)?;
+            } else if let Some(q) = ledger.quarantined(gate.id.as_str()) {
+                result.detail = join_detail(&result.detail, &format!("quarantined ({})", q.task));
+            }
             results.push(result);
         }
+        ledger.save(&self.flakes_file)?;
         let mut report = GateReport {
             schema: REPORT_SCHEMA.into(),
             run_id,
@@ -123,10 +174,62 @@ impl GateRunner {
             results,
             hash: String::new(),
             signature: None,
+            quarantined: ledger.quarantines(),
         };
         report.seal();
         report.write(&dir)?;
         Ok(report)
+    }
+
+    /// Counts a flaky gate's flake and notes the quarantine it is under, or goes under.
+    fn count_flake(
+        &self,
+        ledger: &mut FlakeLedger,
+        gate: &Gate,
+        suite: &TestSuite,
+        dir: &Path,
+        result: &mut GateResult,
+    ) -> Result<(), VerifyError> {
+        let first = fs::read_to_string(dir.join(format!("{}.log", gate.id))).unwrap_or_default();
+        let tests: Vec<String> = parse_test_failures(&first)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        let store = self
+            .findings
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner));
+        let outcome = judge_flake(
+            ledger,
+            store.as_deref(),
+            &*self.board,
+            Flake {
+                gate: gate.id.as_str(),
+                finding: result.findings.first().map(String::as_str),
+                tests: &tests,
+                own_change: suite.change.is_some(),
+                may_quarantine: gate.flake_policy.quarantine,
+                now_ms: (self.clock)(),
+                quarantine_after: self.settings.quarantine_after,
+                window_days: self.settings.quarantine_window_days,
+            },
+        )?;
+        let note = match outcome {
+            FlakeOutcome::NotCounted => {
+                "not counted toward quarantine: a change's own suite".into()
+            }
+            FlakeOutcome::Counted { flakes, of } if gate.flake_policy.quarantine => {
+                format!("{flakes} of {of} flakes toward quarantine")
+            }
+            FlakeOutcome::Counted { flakes, .. } => format!("{flakes} flakes in the window"),
+            FlakeOutcome::StillQuarantined(q) => format!("quarantined ({})", q.task),
+            FlakeOutcome::Quarantined(q) => format!("quarantined now ({})", q.task),
+            FlakeOutcome::NoTask { flakes } => {
+                format!("{flakes} flakes, but no follow-up task was filed, so not quarantined")
+            }
+        };
+        result.detail = join_detail(&result.detail, &note);
+        Ok(())
     }
 
     /// The program and arguments a gate runs in `suite`, or why it is skipped.
@@ -641,6 +744,14 @@ fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
         .unwrap_or(false)
+}
+
+fn join_detail(detail: &str, note: &str) -> String {
+    if detail.is_empty() {
+        note.to_string()
+    } else {
+        format!("{detail}; {note}")
+    }
 }
 
 fn rerun(command: &[String], expected_runtime_s: u64) -> ReproBundle {

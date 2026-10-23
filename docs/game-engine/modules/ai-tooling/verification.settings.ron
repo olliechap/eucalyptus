@@ -90,6 +90,7 @@
             unit: "flakes",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -102,6 +103,7 @@
             unit: "days",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -488,6 +490,7 @@
             unit: "days",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Everything needed to be fully operational",
         ),
     ],

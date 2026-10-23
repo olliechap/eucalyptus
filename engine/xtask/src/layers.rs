@@ -124,6 +124,8 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_engine_mcp", "euc_knowledge"),
     // Verification reads specs and settings through the engine MCP module's knowledge crate.
     ("euc_verify", "euc_knowledge"),
+    // Flake quarantine files its follow-up task on the board (VER-02).
+    ("euc_verify", "euc_agents"),
     // The harness re-exports its own attribute macro.
     ("euc_verify_harness", "euc_verify_harness_macros"),
 ];

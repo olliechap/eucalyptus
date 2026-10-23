@@ -15,6 +15,9 @@ pub const IMAGE_P99_MAX: &str = "verify.golden.image_p99_max";
 pub const DETERMINISM_SMOKE_TICKS: &str = "verify.determinism_smoke_ticks";
 pub const SCENARIO_STEP_TICKS: &str = "verify.scenario_step_ticks";
 pub const FINDING_LOG_LINES: &str = "verify.finding_log_lines";
+pub const QUARANTINE_AFTER: &str = "verify.quarantine_after";
+pub const QUARANTINE_WINDOW_DAYS: &str = "verify.quarantine_window_days";
+pub const REPRO_RETENTION_DAYS: &str = "verify.repro_retention_days";
 
 /// The settings verification reads, with the spec's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +40,12 @@ pub struct VerifySettings {
     pub scenario_step_ticks: u64,
     /// Log lines kept with a finding.
     pub finding_log_lines: usize,
+    /// Flakes within the window that quarantine a gate.
+    pub quarantine_after: u32,
+    /// Days flakes are counted over.
+    pub quarantine_window_days: u32,
+    /// Days run folders, with the logs and artefacts findings point at, are kept.
+    pub repro_retention_days: u32,
 }
 
 impl Default for VerifySettings {
@@ -51,6 +60,9 @@ impl Default for VerifySettings {
             determinism_smoke_ticks: 1000,
             scenario_step_ticks: 60,
             finding_log_lines: 200,
+            quarantine_after: 3,
+            quarantine_window_days: 7,
+            repro_retention_days: 90,
         }
     }
 }
@@ -76,6 +88,10 @@ impl VerifySettings {
             determinism_smoke_ticks: whole(DETERMINISM_SMOKE_TICKS, d.determinism_smoke_ticks),
             scenario_step_ticks: whole(SCENARIO_STEP_TICKS, d.scenario_step_ticks).max(1),
             finding_log_lines: whole(FINDING_LOG_LINES, d.finding_log_lines as u64) as usize,
+            quarantine_after: whole(QUARANTINE_AFTER, d.quarantine_after.into()).max(1) as u32,
+            quarantine_window_days: whole(QUARANTINE_WINDOW_DAYS, d.quarantine_window_days.into())
+                .max(1) as u32,
+            repro_retention_days: whole(REPRO_RETENTION_DAYS, d.repro_retention_days.into()) as u32,
         }
     }
 

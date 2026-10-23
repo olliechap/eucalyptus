@@ -36,6 +36,7 @@ pub mod golden;
 pub mod graph;
 pub mod image;
 pub mod perf;
+pub mod quarantine;
 pub mod report;
 pub mod repro;
 pub mod runner;

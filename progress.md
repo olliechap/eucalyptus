@@ -968,10 +968,11 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `euc-verify`.
 - Findings and repro bundles; `GoldenStore` with FLIP-like compare and heatmaps, person-only approval; determinism checker; perf baselines with Mann-Whitney verdicts; `xtask budgets-sync`.
 - `xtask determinism` in `xtask ci`: the ECS headless world twice in lockstep for `verify.determinism_smoke_ticks` ticks, then a non-deterministic fixture that must be caught; `gate.determinism` proposed for the qa-lead.
+- Flake quarantine on the main line with a follow-up task, shown in every report; run folders pruned after `verify.repro_retention_days` (VER-02, review).
 - No game has gates now: the P2 game's bot and screenshot gates went with it in October 2026.
 
 **To do**
-- **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
+- **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; gates opting into quarantine; goldens per extra GPU class.
 - **P1:** replay goldens for a P1 game (waits on the game).
 - **P3:** `euc_verify_bots` (scripted and explorer bots, detectors), the net soak driver, 16-client soak, hit-registration scenarios, fuzz and mutation workers, hidden variants.
 - **P4 (v2):** streaming gates (300 km/h drive, hitches, memory slope), visual-bug classifier.

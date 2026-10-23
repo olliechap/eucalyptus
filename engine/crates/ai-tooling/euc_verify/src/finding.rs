@@ -416,6 +416,14 @@ impl FindingStore {
         Ok(finding)
     }
 
+    /// Writes back a finding read from this store.
+    pub fn update(&self, finding: &Finding) -> Result<(), VerifyError> {
+        if !valid_id(&finding.id) {
+            return Err(VerifyError::UnknownFinding(finding.id.clone()));
+        }
+        self.write(finding)
+    }
+
     fn write(&self, finding: &Finding) -> Result<(), VerifyError> {
         let path = self.dir.join(format!("{}.json", finding.id));
         let text = serde_json::to_string_pretty(finding).unwrap_or_default();
