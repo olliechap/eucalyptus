@@ -109,11 +109,11 @@
         // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
         // spec, Crate(s)).
         ("euc_nav_build", "euc_nav"),
-        // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
-        // spec, Dependencies).
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),
+        // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
+        // spec, Dependencies).
         ("euc_settings", "euc_ui"),
         // The game UI builds on the shared tree, layout, styling and text (UI-03).
         ("euc_ui", "euc_ui_core"),
