@@ -16,7 +16,7 @@ pub enum GameplayError {
     #[error("scenario: {0}")]
     InvalidScenario(String),
     #[error("camera params: {0}")]
-    InvalidCamera(String),
+    InvalidCamera(#[from] euc_gameplay_camera::CameraError),
     #[error("install euc_physics::PhysicsPlugin before GameplayPlugin")]
     PhysicsMissing,
     #[error("physics: {0}")]

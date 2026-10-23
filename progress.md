@@ -811,6 +811,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `CharacterMovement` capsule: walk, sprint, crouch, slide, jump and fall with coyote time and buffer, vault and mantle, climb with stamina (hang when empty), ladders; `External` mode.
 - Riding kinematic bodies; data-driven `MovementParams` from `.move.ron` with cvars; root motion input.
 - Third-person camera rig, checkpoints and respawn, checked saves, greybox traversal harness.
+- Cameras in `euc_gameplay_camera`, with an over-the-shoulder aiming rig (zoom, shoulder swap, collision) that games opt into; the crate is a peer of `euc_gameplay`, which re-exports it (GAME-12, review).
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).

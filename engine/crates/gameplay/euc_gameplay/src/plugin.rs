@@ -353,6 +353,7 @@ fn camera(world: &mut World) {
             intent.look_yaw,
             intent.look_pitch,
             crouched,
+            intent.actions.aim,
             dt,
         );
         let _ = world.insert(e, rig);
