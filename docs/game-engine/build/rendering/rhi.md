@@ -18,8 +18,8 @@
   behind the `egui` feature. RFC-002 flags them as studio code in the RHI.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, the on-disk
   pipeline cache (`rhi.pso_cache_path`), separate compute and copy queues, a staging ring, GPU
-  breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is parsed but not
-  applied. Settings: 11 keys, 1 live.
+  breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
+  Settings: 11 keys, 2 live.
 
 ## Work packages
 
@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** The setting changes the swapchain's present mode, falling back to what the surface offers.
 
