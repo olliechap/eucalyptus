@@ -756,9 +756,13 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Hierarchical state machines and the versioned brain asset; the `ai.decide` system (BEH-08, review).
 - Perception: sight with budgeted batched rays, hearing from loudness events and stimuli, awareness and memory, information hiding (BEH-05, review). The perceive bench is over its budget on the CI machine.
 - Bots and NPC brains drive pawns through the player's controller input; the arena test has a bot walk to a point and shoot a target (BEH-04, review).
+- Cover points cooked from the navmesh and sliced position queries with the cover, flank and retreat library (BEH-06, review).
+- Squads with attack tokens, combat trees, recoil compensation, and difficulty tiers that change only reaction and aim error; a ten-minute bot soak (BEH-07, review).
+- Brain traces, inspection, debug draw and the `ai_*` engine tools (BEH-09, review).
+- Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, review).
 
 **To do**
-- **P3 (v1):** cover and EQS, squads and attack tokens, combat bots, debugger, a faster perceive.
+- **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.
 - **P5 (v2):** utility sets, GOAP, smart objects, threat maps, AI LOD, the on-device intent layer through `euc_inference` (needs a person's approval).
 - **P6:** server bot fill for sessions of 48 or fewer at 128 Hz.
 - **P7 (v3):** bot fill at 150 players, persistent NPC memory.
