@@ -369,6 +369,43 @@ impl BodyMove {
     }
 }
 
+/// A projectile for [`SceneQuery::sweep_projectiles`]: a ball (or a point, radius 0) that moves
+/// `velocity * dt` from `from` this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projectile {
+    pub from: WorldPos,
+    pub velocity: Vec3,
+    pub radius: f32,
+    pub dt: f32,
+}
+
+impl Projectile {
+    /// Where it ends the tick if nothing stops it.
+    pub fn to(&self) -> WorldPos {
+        self.from.offset(self.velocity * self.dt)
+    }
+}
+
+thread_local! {
+    /// Morton keys and input indices, reused between batches so a warm batch does not allocate.
+    static PROJECTILE_ORDER: std::cell::RefCell<Vec<(u64, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Interleaves the low 21 bits of each coordinate, so nearby points get nearby keys.
+fn morton3(x: u32, y: u32, z: u32) -> u64 {
+    fn spread(v: u32) -> u64 {
+        let mut v = u64::from(v) & 0x1f_ffff;
+        v = (v | v << 32) & 0x001f_0000_0000_ffff;
+        v = (v | v << 16) & 0x001f_0000_ff00_00ff;
+        v = (v | v << 8) & 0x100f_00f0_0f00_f00f;
+        v = (v | v << 4) & 0x10c3_0c30_c30c_30c3;
+        v = (v | v << 2) & 0x1249_2492_4924_9249;
+        v
+    }
+    spread(x) | spread(y) << 1 | spread(z) << 2
+}
+
 /// An immutable view of every collider at one tick. Cheap to clone; safe to share across jobs.
 #[derive(Clone)]
 pub struct SceneQuery {
@@ -561,6 +598,83 @@ impl SceneQuery {
         {
             *slot = value.flatten();
         }
+    }
+
+    /// Sweeps every projectile along its whole move this tick and reports its first hit, or
+    /// `None`. A ray (radius 0) or ball cast covers the full segment, so a thin wall stops a
+    /// projectile at any speed. `out` is cleared and filled in input order; internally the batch
+    /// runs in Morton order of the start points, for locality in the trees. Bad input (non-finite
+    /// values, negative radius or dt) gives `None`. After the first batch of a size on a thread,
+    /// this allocates nothing beyond `out`'s own growth.
+    pub fn sweep_projectiles(
+        &self,
+        batch: &[Projectile],
+        filter: &QueryFilter,
+        out: &mut Vec<Option<SweepHit>>,
+    ) {
+        out.clear();
+        out.resize(batch.len(), None);
+        PROJECTILE_ORDER.with(|order| {
+            let mut order = order.borrow_mut();
+            order.clear();
+            for (i, p) in batch.iter().enumerate() {
+                let local = p.from.relative_to(self.origin);
+                let cell = |v: f32| {
+                    if v.is_finite() {
+                        (v.clamp(-1_048_576.0, 1_048_575.0) + 1_048_576.0) as u32
+                    } else {
+                        0
+                    }
+                };
+                order.push((
+                    morton3(cell(local.x), cell(local.y), cell(local.z)),
+                    i as u32,
+                ));
+            }
+            order.sort_unstable();
+            for &(_, i) in order.iter() {
+                out[i as usize] = self.sweep_projectile(&batch[i as usize], filter);
+            }
+        });
+    }
+
+    /// One projectile of [`Self::sweep_projectiles`].
+    pub fn sweep_projectile(&self, p: &Projectile, filter: &QueryFilter) -> Option<SweepHit> {
+        let step = p.velocity * p.dt;
+        let dist = step.length();
+        let ok = p.radius.is_finite()
+            && p.radius >= 0.0
+            && p.dt.is_finite()
+            && p.dt >= 0.0
+            && dist.is_finite();
+        if !ok || dist <= 0.0 {
+            return None;
+        }
+        let dir = step * (1.0 / dist);
+        if p.radius == 0.0 {
+            let hit = self.raycast(&Ray::new(p.from, dir, dist), filter)?;
+            return Some(SweepHit {
+                position: hit.position,
+                normal: hit.normal,
+                distance: hit.distance,
+                body: hit.body,
+                collider: hit.collider,
+                entity: hit.entity,
+                material: hit.material,
+                user_tag: hit.user_tag,
+                penetrating: hit.distance <= 0.0,
+            });
+        }
+        let ball = rapier3d::parry::shape::Ball::new(p.radius);
+        let start = pose(p.from.relative_to(self.origin), Quat::IDENTITY);
+        self.sweep_local(
+            &ball,
+            &start,
+            v3(dir),
+            dist,
+            filter,
+            SweepOptions::default(),
+        )
     }
 
     /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit.

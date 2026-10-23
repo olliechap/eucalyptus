@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
-| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4); `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
+| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07); `euc_gameplay_abilities`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
 | Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
 | Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -128,7 +128,7 @@ health, with death, downed and kill events, hit zones mapped from physics collid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-06, PHYS-03 | todo |
+| P3a | M | GAME-06, PHYS-03 | review |
 
 **Goal.** `euc_gameplay_weapons` with a weapon data asset, fire modes, hitscan traces through the
 query snapshot, ammo and reload, and fire events for VFX and audio.
@@ -143,7 +143,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | todo |
+| P3a | M | GAME-07 | review |
 
 **Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
 
@@ -157,7 +157,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | todo |
+| P3a | M | GAME-07 | review |
 
 **Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
 sweeps on animation notifies (the slice's melee weapon).
