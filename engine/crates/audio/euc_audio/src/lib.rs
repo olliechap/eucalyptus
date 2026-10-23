@@ -7,9 +7,8 @@
 //! device callback (feature `device`), on the calling thread for headless use, or wherever the
 //! caller puts it ([`AudioEngine::with_renderer`]).
 //!
-//! Retro games can make their sound on a Game Boy-style chip ([`ChipSynth`]) from chip-tune
-//! songs ([`ChipSong`]): [`render_song`] plays a song into PCM with its loop point, and
-//! [`AudioEngine::load_chip_song`] loads it as looping media the mixer plays like any other.
+//! Retro games make their sound on a Game Boy-style chip in `euc_audio_chip`, which loads its
+//! songs through [`AudioEngine::load_media_looped`] like any other media.
 //!
 //! For competitive cues: a spherical-head HRTF for a voice budget on headphones,
 //! distance bands that pick an event's samples by range, duck rules capped at 3 dB in a
@@ -21,13 +20,11 @@
 #![deny(unsafe_code)]
 
 mod capture;
-mod chip;
 mod cue;
 mod engine;
 mod event;
 mod ring;
 mod rt;
-mod sequencer;
 mod spatial;
 
 #[cfg(feature = "device")]
@@ -37,7 +34,6 @@ use euc_reflect::settings::SettingValue;
 use thiserror::Error;
 
 pub use capture::{capture, encode_wav16, Capture, MAX_CAPTURE_FRAMES};
-pub use chip::{lfsr_step, pulse_hz, ChipChannel, ChipSynth, CHIP_CLOCK_HZ};
 pub use cue::{
     capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,
     AcousticRay, DistanceBands, DuckRule, HrtfParams, LatencyMarker, OcclusionResult,
@@ -55,10 +51,6 @@ pub use event::{
     SwitchId, VoicePriority, BANK_VERSION,
 };
 pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
-pub use sequencer::{
-    note_frequency, render_song, ChipEvent, ChipPlayer, ChipSong, ChipSongError, ChipTrack,
-    RenderedSong, CHIP_SONG_VERSION, FRAME_CLOCKS, NOTE_TABLE, TEMPO_ONE_FRAME,
-};
 pub use spatial::{
     apparent_spread_deg, doppler_pitch, pan, ChannelGains, EmitterPose, ListenerPose,
     OutputProfile, MAX_CHANNELS, SPEED_OF_SOUND_M_S,

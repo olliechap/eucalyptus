@@ -12,7 +12,7 @@
 - **Phases 1 and 2 have no game any more.** The P1 and P2 games were removed in October 2026. Their phases still set module levels, and every module due by P2 is built to its P2 row except the debts listed in the module table; phase gates that needed those games (shipping them, their goldens and budgets) no longer apply.
 - **No game lives in this repository.** Games live in their own repositories. The phase games are generic: each phase's plan says what its game must exercise, and the game is chosen when the phase is built.
 - **The studio lives in its own repository** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration modules (rows 43 to 46 below) went with it. The engine keeps what the studio builds on: the agent surface, the task board, the engine MCP server and its studio link, the Play protocol (`euc_kernel::pie`) and the settings files.
-- **A 2D game built on the engine added modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer in `euc_audio`.
+- **A 2D game built on the engine added modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer (now `euc_audio_chip`).
 - **Phase 3 is partly built:** the transport, math, input, kernel and diagnostics foundations, navigation v1 (partial), telemetry v1, the mission HUD, session-locked settings, the competitive audio cue bar and the competitive post-processing profile are merged. Replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, character rendering v1 and parts of navigation v1 are not built; see the phase 3 status below. Phase 3 is built in two halves: P3a, the single-player slice, then P3b, the same slice online.
 - **The local CI passes** (`cargo run -p xtask -- ci`: format, clippy, every test, determinism, the layer, server, settings and plan checks).
 
@@ -138,7 +138,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
 | 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
-| 28 | Audio engine | `euc_audio` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
+| 28 | Audio engine | `euc_audio`, `euc_audio_chip` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
 | 29 | Navigation | `euc_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
 | 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
@@ -683,7 +683,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 
 ### Audio
 
-#### 28. Audio engine: `euc_audio` (L2)
+#### 28. Audio engine: `euc_audio`, `euc_audio_chip` (L2)
 
 Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles, propagation · P5 v2 acoustics, adaptive music · P6 ↑ voice playback · P7 v3
 
@@ -693,6 +693,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - Voice management with stealing and virtual voices; parameters driving events and buses; `post_at_tick`.
 - Allocation-free mixer on a cpal device thread or headless; mono, night mode, focus mute, bus volumes.
 - WAV capture of the mix off the real-time thread; `audio_*` agent tools over a headless engine (AUD-04, review).
+- The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, review).
 
 **To do**
 - **P2 debt (v1.x):** streaming decode and media decoding (callers hand in PCM today); bank import through the asset pipeline; `snd.debug_view`; raised device-thread priority; Miri or loom on the lock-free queue.

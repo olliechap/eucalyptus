@@ -26,6 +26,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_asset_pipeline", 1),
     ("euc_rhi", 2),
     ("euc_audio", 2),
+    ("euc_audio_chip", 2),
     ("euc_input", 2),
     ("euc_physics", 2),
     ("euc_transport", 2),
@@ -111,6 +112,8 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_settings", "euc_ui"),
     // The game UI builds on the shared tree, layout, styling and text (UI-03).
     ("euc_ui", "euc_ui_core"),
+    // The chip synth loads its songs into the mixer as media (AUD-03).
+    ("euc_audio_chip", "euc_audio"),
     // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
     // and packaging-deployment specs).
     ("euc_client", "euc_package"),
