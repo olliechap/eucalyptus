@@ -3,12 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
-    load_audit_settings, serve_registry, DevIssuer, McpServer, StudioWatch, TokenSettings,
+    http_bind, load_audit_settings, serve_registry, DevIssuer, HttpServer, McpServer, StudioWatch,
+    TokenSettings, HTTP_PATH,
 };
 
 const USAGE: &str = "\
@@ -16,6 +18,9 @@ eucalyptus-mcp: the Eucalyptus engine's tools for agents
 
 Usage:
   eucalyptus-mcp serve [--root DIR] [--read-only] [TOKEN]   Serve MCP over stdio. Harnesses run this.
+      [--http [ADDR]]                                       Serve streamable HTTP at ADDR/mcp instead
+                                                            (default: mcp.http_bind). Loopback only
+                                                            unless TOKEN is required.
   eucalyptus-mcp tools [--root DIR] [--read-only] [TOKEN]   List the tools.
   eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
   eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
@@ -58,8 +63,13 @@ fn main() -> ExitCode {
         key: take_value(&mut args, "--token-key").or(audit_key),
         token: take_value(&mut args, "--token"),
     };
+    // `--http` with an address after it, or alone for `mcp.http_bind`.
+    let http = args.iter().position(|arg| arg == "--http").map(|at| {
+        args.remove(at);
+        (at < args.len() && !args[at].starts_with('-')).then(|| args.remove(at))
+    });
     let result = match args.first().map(String::as_str) {
-        Some("serve") => serve(&root, grants, &auth),
+        Some("serve") => serve(&root, grants, &auth, http),
         Some("tools") => tools(&root, grants, &auth),
         Some("call") => call(&root, grants, &auth, args.get(1), args.get(2)),
         Some("setup") => setup(&root, args.get(1)),
@@ -87,11 +97,34 @@ struct TokenArgs {
     token: Option<String>,
 }
 
-/// The served registry, with a token verifier and token when the arguments ask for one.
-fn registry(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Registry, String> {
-    let mut registry = serve_registry(root, grants.clone()).map_err(|err| err.to_string())?;
-    // Seals the audit segments this run closes, with a key that lives only as long as the run.
-    if let Some(audit) = registry.audit().cloned() {
+/// How each served registry is made: the same audit sealer for the whole run, and the token
+/// mode the arguments ask for.
+struct Maker {
+    root: PathBuf,
+    grants: Grants,
+    sealer: Arc<DevIssuer>,
+    mode: TokenMode,
+}
+
+enum TokenMode {
+    /// The server's grants alone.
+    Open,
+    /// A key made for this run; each registry gets a token for `task` with `scopes`.
+    Task {
+        issuer: DevIssuer,
+        task: String,
+        scopes: Grants,
+    },
+    /// Tokens from the issuer with this key, given with `--token` or sent by the client.
+    Key {
+        verifier: TokenVerifier,
+        token: Option<String>,
+    },
+}
+
+impl Maker {
+    fn new(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Self, String> {
+        // Seals the audit segments this run closes, with a key that lives only as long as the run.
         let sealer = DevIssuer::generate()?;
         let key: String = sealer
             .verifier()
@@ -100,49 +133,86 @@ fn registry(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Registry, S
             .map(|b| format!("{b:02x}"))
             .collect();
         eprintln!("eucalyptus-mcp: audit segments sealed with key {key}");
-        registry = registry.with_audit(audit.with_signer(std::sync::Arc::new(sealer)));
-    }
-    match (&auth.task, &auth.key) {
-        (None, None) => {
-            if auth.token.is_some() || auth.grant.is_some() {
-                return Err("--token needs --token-key, and --grant needs --task".into());
+        let mode = match (&auth.task, &auth.key) {
+            (None, None) => {
+                if auth.token.is_some() || auth.grant.is_some() {
+                    return Err("--token needs --token-key, and --grant needs --task".into());
+                }
+                TokenMode::Open
             }
-            Ok(registry)
+            (Some(_), Some(_)) => return Err("use --task or --token-key, not both".into()),
+            (Some(task), None) => TokenMode::Task {
+                issuer: DevIssuer::generate()?,
+                task: task.clone(),
+                scopes: match &auth.grant {
+                    Some(list) => parse_scopes(list)?,
+                    None => grants.clone(),
+                },
+            },
+            (None, Some(key)) => TokenMode::Key {
+                verifier: TokenVerifier::from_hex(key)
+                    .ok_or("--token-key needs a 64-digit hex ed25519 public key")?,
+                token: auth.token.clone(),
+            },
+        };
+        Ok(Self {
+            root: root.to_path_buf(),
+            grants,
+            sealer: Arc::new(sealer),
+            mode,
+        })
+    }
+
+    /// Whether registries need a capability token.
+    fn token_required(&self) -> bool {
+        !matches!(self.mode, TokenMode::Open)
+    }
+
+    /// A served registry, with a token verifier and token when the arguments ask for one.
+    fn make(&self) -> Result<Registry, String> {
+        let mut registry =
+            serve_registry(&self.root, self.grants.clone()).map_err(|err| err.to_string())?;
+        if let Some(audit) = registry.audit().cloned() {
+            registry = registry.with_audit(audit.with_signer(self.sealer.clone()));
         }
-        (Some(_), Some(_)) => Err("use --task or --token-key, not both".into()),
-        (Some(task), None) => {
-            let scopes = match &auth.grant {
-                Some(list) => parse_scopes(list)?,
-                None => grants,
-            };
-            let issuer = DevIssuer::generate()?;
-            let settings = TokenSettings::load(root);
-            let (token, claims) = issuer.issue(task, "eucalyptus-mcp", scopes, settings)?;
-            let mut registry = registry.with_token_verifier(issuer.verifier());
-            registry
-                .present_token(&token)
-                .map_err(|err| err.to_string())?;
-            let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
-            eprintln!(
-                "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
-                claims.id_hex(),
-                scopes.join(", "),
-                settings.ttl_s
-            );
-            Ok(registry)
-        }
-        (None, Some(key)) => {
-            let verifier = TokenVerifier::from_hex(key)
-                .ok_or("--token-key needs a 64-digit hex ed25519 public key")?;
-            let mut registry = registry.with_token_verifier(verifier);
-            if let Some(token) = &auth.token {
+        match &self.mode {
+            TokenMode::Open => Ok(registry),
+            TokenMode::Task {
+                issuer,
+                task,
+                scopes,
+            } => {
+                let settings = TokenSettings::load(&self.root);
+                let (token, claims) =
+                    issuer.issue(task, "eucalyptus-mcp", scopes.clone(), settings)?;
+                let mut registry = registry.with_token_verifier(issuer.verifier());
                 registry
-                    .present_token(token)
+                    .present_token(&token)
                     .map_err(|err| err.to_string())?;
+                let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
+                eprintln!(
+                    "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
+                    claims.id_hex(),
+                    scopes.join(", "),
+                    settings.ttl_s
+                );
+                Ok(registry)
             }
-            Ok(registry)
+            TokenMode::Key { verifier, token } => {
+                let mut registry = registry.with_token_verifier(verifier.clone());
+                if let Some(token) = token {
+                    registry
+                        .present_token(token)
+                        .map_err(|err| err.to_string())?;
+                }
+                Ok(registry)
+            }
         }
     }
+}
+
+fn registry(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Registry, String> {
+    Maker::new(root, grants, auth)?.make()
 }
 
 fn parse_scopes(list: &str) -> Result<Grants, String> {
@@ -161,7 +231,26 @@ fn parse_scopes(list: &str) -> Result<Grants, String> {
     Ok(Grants::only(scopes))
 }
 
-fn serve(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<(), String> {
+fn serve(
+    root: &Path,
+    grants: Grants,
+    auth: &TokenArgs,
+    http: Option<Option<String>>,
+) -> Result<(), String> {
+    if let Some(bind) = http {
+        let bind = bind.or_else(|| http_bind(root)).ok_or(
+            "--http needs an address: pass --http 127.0.0.1:PORT or set mcp.http_bind in config/engine-mcp.ron",
+        )?;
+        let maker = Maker::new(root, grants, auth)?;
+        let token_required = maker.token_required();
+        let mut server = HttpServer::bind(&bind, token_required, move || maker.make())?;
+        let addr = server.local_addr().map_err(|err| err.to_string())?;
+        eprintln!(
+            "eucalyptus-mcp: serving {} over HTTP at http://{addr}{HTTP_PATH}",
+            root.display()
+        );
+        return server.serve().map_err(|err| format!("http: {err}"));
+    }
     let read_only = !grants.allows(Permission::EditorDrive);
     let registry = registry(root, grants, auth)?;
     eprintln!(

@@ -66,6 +66,13 @@ cargo run --quiet --manifest-path engine/Cargo.toml -p euc_engine_mcp --bin euca
 Codex starts servers with a 10 second timeout by default, so its snippet raises
 `startup_timeout_sec` for the first build.
 
+A client that prefers MCP's streamable HTTP, or several clients sharing one server, can use
+`eucalyptus-mcp serve --http 127.0.0.1:7860` (or set `mcp.http_bind` in
+`config/engine-mcp.ron` and pass `--http` alone). The endpoint is `http://127.0.0.1:7860/mcp`,
+and each client that initializes gets its own session. The server listens only on loopback
+unless it requires a capability token (`--task` or `--token-key`), and it has no TLS: reach it
+from another machine through a tunnel you set up.
+
 ## What agents can do
 
 | Namespace | Tools | Permission |
@@ -358,6 +365,6 @@ Rules that keep tools easy for models:
 ## Not built yet
 
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.
-- **Scale and trust features from the spec:** capability tokens, signed audit segments,
-  `euc://` resources for large results, tool profiles, and an HTTP transport. See
+- **Scale and trust features from the spec:** `euc://` resources for large results, tool
+  profiles, and server-sent events over HTTP. See
   [engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md).

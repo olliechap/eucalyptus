@@ -25,10 +25,12 @@
 - `euc_agent_surface_macros` (`#[agent_tool]`) and `euc_agent_surface/src/reflect.rs`
   (`input_schema`, `args_from_json`, `unsupported_fields`); `ToolDesc::version`; the `engine_*`
   tools ported (MCP-01, review).
+- `euc_engine_mcp/src/http.rs`: streamable HTTP at `/mcp` with sessions, `eucalyptus-mcp serve
+  --http`, `mcp.http_bind` live (MCP-04, review).
 - **Missing:** audit export to the provenance index, the kernel
   `AgentSync` phase, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
   `euc://` resources, the other surfaces on `#[agent_tool]`, versioned schemas sent to clients, contract tests, the typed client,
-  streamable HTTP, search tools. Settings: 21 keys, 11 live.
+  server-sent events over HTTP, search tools. Settings: 21 keys, 12 live.
 
 ## Work packages
 
@@ -117,7 +119,7 @@ closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MCP-02 | todo |
+| M1 | M | MCP-02 | review |
 
 **Goal.** `eucalyptus-mcp --http` serves the same registry over MCP streamable HTTP on loopback, so
 harnesses that prefer HTTP and several clients at once can connect.
