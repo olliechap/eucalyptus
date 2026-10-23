@@ -15,6 +15,7 @@
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
 //! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
+//! | `light` | a session's lights, a tier's shadow and GI settings, lighting pass timings on this machine's GPU | `world.read` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -30,6 +31,7 @@ mod assets;
 mod engine;
 mod games;
 mod kernel;
+mod lighting;
 mod mcp;
 mod physics;
 mod sessions;
@@ -45,6 +47,7 @@ pub use assets::AssetSurface;
 pub use engine::EngineSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use kernel::KernelSurface;
+pub use lighting::LightSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use physics::PhysicsSurface;
 pub use sessions::{
@@ -65,7 +68,8 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(SessionSurface(sessions.clone()))?;
     registry.register(EcsSurface(sessions.clone()))?;
     registry.register(KernelSurface(sessions.clone()))?;
-    registry.register(PhysicsSurface(sessions))?;
+    registry.register(PhysicsSurface(sessions.clone()))?;
+    registry.register(LightSurface(sessions))?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

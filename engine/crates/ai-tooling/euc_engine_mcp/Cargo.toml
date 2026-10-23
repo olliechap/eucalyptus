@@ -26,6 +26,8 @@ euc_asset_db = { workspace = true }
 euc_asset_pipeline = { workspace = true }
 euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
+euc_lighting = { workspace = true }
+euc_rhi = { workspace = true }
 euc_math = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

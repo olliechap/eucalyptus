@@ -624,7 +624,7 @@ impl ShadowJob {
                 let mut bound = false;
                 for d in draws.iter().filter(|d| d.skinned == skinned) {
                     if !bound {
-                        ctx.encoder.set_pipeline(self.pipelines.depth[bin]);
+                        ctx.encoder.set_pipeline(self.pipelines.shadow[bin]);
                         ctx.encoder.bind_transient(
                             0,
                             &BindGroupDesc::sequential(
