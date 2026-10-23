@@ -6,7 +6,7 @@ use euc_lighting::shadow::{cascade_splits, select_cascade, split_near};
 use euc_lighting::units::{brdf_cos, distance_attenuation, luminance, SurfaceParams};
 use euc_lighting::{
     assign_lights, AoMethod, ClusterView, GiMethod, LightDesc, LightingDebug, LightingFeature,
-    LightingHandle, LightingSettings, SkyLight, LINEAR_DEPTH, LIT_HDR,
+    LightingHandle, LightingSettings, ShadowBias, SkyLight, LINEAR_DEPTH, LIT_HDR,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
@@ -253,6 +253,88 @@ fn a_box_casts_a_sun_shadow_on_the_floor() {
     assert!(stats.shadow_draws > 0);
     let timings = s.lighting.pass_timings(s.r.device());
     eprintln!("lighting pass timings (ms): {timings:?}");
+}
+
+/// A box on the floor under a sun `elevation_deg` above the horizon, shadowing with `bias` (or
+/// not at all). Returns the open floor's mean luminance, away from the box and its shadow, and
+/// the floor's luminance just behind the box over that beside it.
+fn grazing_sun(elevation_deg: f32, bias: Option<ShadowBias>) -> Option<(f32, usize, f32)> {
+    let mut s = Scene::new()?;
+    s.floor();
+    s.add_box(Vec3::new(0.0, 0.0, -2.0), Vec3::ONE, 0.5, 1.0);
+    let e = elevation_deg.to_radians();
+    // Light travels towards +Z, low over the floor: the box's shadow stretches towards +Z.
+    let sun = LightDesc::directional(Vec3::new(0.0, -e.sin(), e.cos()), 20_000.0);
+    let sun = match bias {
+        Some(bias) => sun.with_bias(bias),
+        None => sun.with_shadows(false),
+    };
+    s.lighting.set_light(1, sun);
+    s.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [30.0; 3],
+        lower_hemisphere_color: [10.0; 3],
+    });
+    let view = camera(at(0.0, 8.0, 4.0), at(0.0, 0.0, 0.0));
+    let frame = s.render(&view, 1);
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let d = frame.depth(x, y);
+            if d <= 0.0 {
+                continue;
+            }
+            let p = world_at(&view, x, y, d);
+            // Open floor: beside the box's long shadow or in front of the box.
+            if p.y.abs() < 0.05 && (p.x.abs() > 1.0 || p.z < -3.0) {
+                sum += luminance(frame.hdr(x, y));
+                count += 1;
+            }
+        }
+    }
+    let lum = |p: Vec3| {
+        let (x, y) = pixel_of(&view, p);
+        luminance(frame.hdr(x, y))
+    };
+    let contrast = lum(Vec3::new(0.0, 0.0, -1.2)) / lum(Vec3::new(2.5, 0.0, -1.2)).max(1e-6);
+    Some((sum / count.max(1) as f32, count, contrast))
+}
+
+#[test]
+fn grazing_sun_shadow_has_no_acne_and_keeps_contact() {
+    let unbiased = ShadowBias {
+        constant: 0.0,
+        normal: 0.0,
+    };
+    for elevation in [4.0, 12.0, 30.0] {
+        let Some((open, count, contrast)) = grazing_sun(elevation, Some(unbiased)) else {
+            return;
+        };
+        let (unshadowed, _, _) = grazing_sun(elevation, None).unwrap();
+        let (defaults, _, default_contrast) =
+            grazing_sun(elevation, Some(ShadowBias::default())).unwrap();
+        eprintln!(
+            "sun at {elevation}°: open floor {open} unbiased, {defaults} default bias, \
+             {unshadowed} unshadowed; contrast {contrast} unbiased, {default_contrast} default"
+        );
+        assert!(count > 1000, "only {count} open floor pixels");
+        // Slope-scaled raster bias alone keeps the open floor lit; without it half the floor
+        // shadowed itself at every one of these angles.
+        assert!(
+            open > unshadowed * 0.98,
+            "{elevation}°: acne, {open} of {unshadowed}"
+        );
+        assert!(
+            rel(defaults, unshadowed) < 0.005,
+            "{elevation}°: {defaults} of {unshadowed}"
+        );
+        // The box still shadows the floor right behind it: no peter-panning gap at contact.
+        assert!(
+            contrast < 0.2,
+            "{elevation}°: contact shadow is {contrast} of lit floor"
+        );
+        assert!(default_contrast < 0.2, "{elevation}°: {default_contrast}");
+    }
 }
 
 #[test]

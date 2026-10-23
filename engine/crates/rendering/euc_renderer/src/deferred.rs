@@ -281,13 +281,22 @@ fn vertex_layout(skinned: bool) -> VertexBufferLayout {
     }
 }
 
+/// Slope-scaled raster depth bias of shadow pipelines: depth offset per unit of depth slope
+/// across a texel. Grazing surfaces get the most.
+pub const SHADOW_SLOPE_BIAS: f32 = 2.0;
+
+/// Constant raster depth bias of shadow pipelines, in the depth format's smallest steps.
+pub const SHADOW_CONSTANT_BIAS: i32 = 0;
+
 /// Pipelines that draw the GPU scene through the indirect draw buffers.
 #[derive(Clone, Copy, Debug)]
 pub struct ScenePipelines {
     /// `[static, skinned]` G-buffer pipelines.
     pub gbuffer: [PipelineHandle; 2],
-    /// Depth only, for shadow views.
+    /// Depth only, for the depth prepass.
     pub depth: [PipelineHandle; 2],
+    /// Depth only with slope-scaled raster bias ([`SHADOW_SLOPE_BIAS`]), for shadow views.
+    pub shadow: [PipelineHandle; 2],
     /// Additive fragment counting into [`OVERDRAW`].
     pub overdraw: [PipelineHandle; 2],
     /// Group 2: the visible list.
@@ -381,6 +390,31 @@ impl ScenePipelines {
                 CullMode::None,
             )?,
         ];
+        // Reverse-Z: a negative bias pushes caster depth away from the light, more where the
+        // surface is steep to the light, so a lit surface does not shadow itself.
+        let shadow_depth = depth.map(|state| DepthState {
+            bias: -SHADOW_CONSTANT_BIAS,
+            bias_slope_scale: -SHADOW_SLOPE_BIAS,
+            ..state
+        });
+        let shadow = [
+            make(
+                "renderer.shadow",
+                false,
+                None,
+                Vec::new(),
+                shadow_depth,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.shadow",
+                true,
+                None,
+                Vec::new(),
+                shadow_depth,
+                CullMode::None,
+            )?,
+        ];
         let additive = vec![ColorTarget::blended(
             Format::Rgba16Float,
             BlendMode::Additive,
@@ -406,6 +440,7 @@ impl ScenePipelines {
         Ok(Self {
             gbuffer,
             depth: depth_only,
+            shadow,
             overdraw,
             draw_layout,
             view_layout,
@@ -812,7 +847,7 @@ impl RenderFeature for DeferredFeature {
                     }
                     Box::new(move |ctx| {
                         if ctx.begin_render_pass() {
-                            draw.record(ctx, pipelines.depth);
+                            draw.record(ctx, pipelines.shadow);
                             ctx.end_render_pass();
                         }
                     })

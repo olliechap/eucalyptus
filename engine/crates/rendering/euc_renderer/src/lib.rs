@@ -28,7 +28,8 @@ pub use deferred::{
     gbuffer_uses, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
     SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
     DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
+    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_CONSTANT_BIAS,
+    SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 pub use feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,

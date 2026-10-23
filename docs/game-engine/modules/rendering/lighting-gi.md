@@ -35,16 +35,16 @@ renderer. GPU timestamps per pass through `LightingHandle::pass_timings`. GPU te
 cover point light falloff against the CPU BRDF, sun, spot and point shadows, cascade choice by
 distance, AO in a corner, 300 lights in froxels against the CPU, SSGI bounce from an emissive
 wall, and a baked sky's SH irradiance with a file round trip. All 15 lighting settings the
-code reads are live.
+code reads are live. Shadow casters draw through the renderer's `ScenePipelines::shadow` pipelines, which add slope-scaled raster depth bias (`SHADOW_SLOPE_BIAS` 2.0, `SHADOW_CONSTANT_BIAS` 0) on top of the receiver bias: a sun 4° above the horizon leaves no acne on open floor even with receiver bias off, and contact shadows stay (`grazing_sun_shadow_has_no_acne_and_keeps_contact`). The engine MCP server has `light_list` (a session's light entities), `light_get_settings` (a tier's shadow and GI settings with both biases) and `light_pass_timings` (a built-in scene through the feature on this machine's GPU).
 
 **Still to do.** Virtual shadow maps, contact shadows, ray-traced shadows, cached static shadow
-pages and the `r.shadow.method` `baked` option (lightmaps); slope-scaled raster bias. The SDF
+pages and the `r.shadow.method` `baked` option (lightmaps). The SDF
 and HWRT GI paths, surface and radiance caches, ReSTIR DI and GI, and the path-traced
 reference. Reflections: SSR and traced reflections; specular comes from probes or the sky only.
 Area, IES and emissive-mesh lights; night-city light aggregation. Half-resolution GTAO and the
 SVGF variance guide. Probe relighting at runtime, probe placement tools, and the separate
-`euc_lighting_bake` crate (the baker lives in `euc_lighting`). The `light.*` agent surface and
-editor panels. Shadowed directional lights beyond the first, and more than four directional
+`euc_lighting_bake` crate (the baker lives in `euc_lighting`). The rest of the `light.*` agent surface (`set_settings`, `set_tier`, `capture`, `debug_view`,
+`explain_pixel`, `bake`, `golden_compare`, invariants) and editor panels. Shadowed directional lights beyond the first, and more than four directional
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
