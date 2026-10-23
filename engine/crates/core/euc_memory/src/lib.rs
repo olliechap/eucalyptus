@@ -5,11 +5,12 @@
 //! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space and
 //! commits it as it grows, under [`FrameArena::virtual_backed`]. Callers allocate through [`Arena`], [`Pool`] and
 //! [`AlignedBlock`] and record reservations on [`MemorySystem`]. [`LeakTracker`] samples live
-//! allocations by call site and diffs them between marks.
+//! allocations by call site and diffs them between marks when the `leak-sampling` feature is on.
 
 mod arena;
 mod budget;
 mod global;
+#[cfg_attr(not(feature = "leak-sampling"), path = "leak_stub.rs")]
 mod leak;
 mod pool;
 mod r#virtual;

@@ -30,7 +30,8 @@ euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
 euc_diagnostics = { workspace = true }
-euc_memory = { workspace = true }
+# The mem_leak_* tools need the sampler (MEM-05).
+euc_memory = { workspace = true, features = ["leak-sampling"] }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
 euc_behavior = { workspace = true }

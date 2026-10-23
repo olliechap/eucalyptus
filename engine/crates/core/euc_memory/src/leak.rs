@@ -1,4 +1,5 @@
-//! Leak sampling (MEM-05).
+//! Leak sampling (MEM-05), built with the `leak-sampling` feature, which only tools builds
+//! turn on.
 //!
 //! With a sample rate N above 0, [`EucAllocator`](crate::EucAllocator) records one in N
 //! allocations on each thread, and every allocation of [`LARGE_ALLOCATION`] bytes or more, into
@@ -357,6 +358,9 @@ pub struct LeakStats {
 pub struct LeakTracker;
 
 impl LeakTracker {
+    /// Whether this build has the sampler (the `leak-sampling` feature).
+    pub const BUILT: bool = true;
+
     /// Samples one in `rate` allocations from now on (`mem.leak_sample_rate`); 0 stops
     /// sampling and clears the samples taken, so frees stop looking for them.
     pub fn set_sample_rate(rate: u32) {
