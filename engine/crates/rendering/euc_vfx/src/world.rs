@@ -16,6 +16,32 @@ pub const PARTICLE_BYTES: u64 = 48;
 pub const BYTES_PER_PARTICLE: u64 = PARTICLE_BYTES + 4;
 /// Most emitter instances alive at once.
 pub const MAX_RECORDS: u32 = 4096;
+/// Fixed steps an effect outside every view keeps simulating before it sleeps (one second at
+/// 60 Hz), so an effect the camera turns away from and back to does not visibly pause.
+pub const OFFSCREEN_GRACE_STEPS: u32 = 60;
+
+/// A view's frustum as six planes `[a, b, c, d]` relative to `origin` (inside when
+/// `a·x + b·y + c·z + d ≥ 0`), as `euc_renderer::Mat4Ext::frustum_planes` gives them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewFrustum {
+    pub origin: WorldPos,
+    pub planes: [[f32; 4]; 6],
+}
+
+impl ViewFrustum {
+    /// Whether any part of the box from `min` to `max` can be inside. Conservative: a box near
+    /// a frustum corner may pass without being seen.
+    pub fn sees_box(&self, min: WorldPos, max: WorldPos) -> bool {
+        let (lo, hi) = (min.relative_to(self.origin), max.relative_to(self.origin));
+        self.planes.iter().all(|p| {
+            // The box corner furthest along the plane's normal.
+            let x = if p[0] >= 0.0 { hi.x } else { lo.x };
+            let y = if p[1] >= 0.0 { hi.y } else { lo.y };
+            let z = if p[2] >= 0.0 { hi.z } else { lo.z };
+            p[0] * x + p[1] * y + p[2] * z + p[3] >= 0.0
+        })
+    }
+}
 
 /// A loaded effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +179,10 @@ pub struct VfxStats {
     pub category_particles: [u32; 7],
     /// Fixed steps simulated since start.
     pub steps: u64,
+    /// Running effects outside every view at the last step, which are not drawn.
+    pub offscreen: u32,
+    /// Offscreen effects past [`OFFSCREEN_GRACE_STEPS`], which are not simulated either.
+    pub asleep: u32,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -196,6 +226,8 @@ pub struct StepJob {
     pub key: [u32; 2],
     /// Particles spawned before this step, which numbers this step's particles.
     pub serial: u32,
+    /// Whether the effect is inside a view, so its particles are drawn.
+    pub drawn: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +250,8 @@ struct Instance {
     start: Option<u64>,
     stopped: bool,
     runs: Vec<Run>,
+    /// Steps in a row the effect has been outside every view.
+    unseen: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -238,6 +272,7 @@ pub struct VfxWorld {
     free_records: Vec<u32>,
     category_use: [u64; 7],
     camera: WorldPos,
+    views: Vec<ViewFrustum>,
     step: u64,
     culled: u64,
     last_jobs: Vec<StepJob>,
@@ -264,6 +299,7 @@ impl VfxWorld {
             free_records: (0..MAX_RECORDS).rev().collect(),
             category_use: [0; 7],
             camera: WorldPos::ORIGIN,
+            views: Vec::new(),
             step: 0,
             culled: 0,
             last_jobs: Vec::new(),
@@ -327,6 +363,12 @@ impl VfxWorld {
             .collect()
     }
 
+    /// The views effects are drawn in. An effect outside all of them is not drawn, and after
+    /// [`OFFSCREEN_GRACE_STEPS`] not simulated; with no views every effect counts as seen.
+    pub fn set_views(&mut self, views: Vec<ViewFrustum>) {
+        self.views = views;
+    }
+
     /// Where significance is measured from: the main camera.
     pub fn set_camera(&mut self, position: WorldPos) {
         self.camera = position;
@@ -358,6 +400,7 @@ impl VfxWorld {
             start: None,
             stopped: false,
             runs: Vec::new(),
+            unseen: 0,
         };
         let slot = &mut self.slots[index as usize];
         slot.ended = None;
@@ -436,10 +479,12 @@ impl VfxWorld {
 
     pub fn stats(&self) -> VfxStats {
         let live = self.slots.iter().filter_map(|s| s.live.as_ref());
-        let (mut running, mut lod1) = (0, 0);
+        let (mut running, mut lod1, mut offscreen, mut asleep) = (0, 0, 0, 0);
         for instance in live {
             running += 1;
             lod1 += (instance.lod == 1) as u32;
+            offscreen += (instance.unseen > 0) as u32;
+            asleep += (instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
         }
         VfxStats {
             running,
@@ -449,6 +494,8 @@ impl VfxWorld {
             pages_total: self.pages.capacity(),
             category_particles: self.category_use.map(|v| v.min(u32::MAX as u64) as u32),
             steps: self.step,
+            offscreen,
+            asleep,
         }
     }
 
@@ -514,6 +561,20 @@ impl VfxWorld {
                 continue;
             };
             let system = &self.systems[instance.spawn.system.0 as usize];
+            let seen = self.views.is_empty()
+                || system.emitters.iter().any(|emitter| {
+                    let (min, max) = emitter.local_bounds();
+                    let at = instance.spawn.position;
+                    let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
+                    let (min, max) = (offset(min), offset(max));
+                    self.views.iter().any(|view| view.sees_box(min, max))
+                });
+            instance.unseen = if seen {
+                0
+            } else {
+                instance.unseen.saturating_add(1)
+            };
+            let asleep = instance.unseen > OFFSCREEN_GRACE_STEPS;
             let params = self.param_base[instance.spawn.system.0 as usize];
             let start = *instance.start.get_or_insert(self.step);
             let step = (self.step - start).min(u32::MAX as u64) as u32;
@@ -525,7 +586,7 @@ impl VfxWorld {
                 } else {
                     emitter.spawn_count(step, scale)
                 };
-                if spawn > 0 {
+                if spawn > 0 && !asleep {
                     run.last_spawn = Some(step);
                 }
                 let spawning =
@@ -534,6 +595,11 @@ impl VfxWorld {
                     .last_spawn
                     .is_some_and(|last| step <= last + emitter.max_life_steps + 1);
                 done &= !spawning && !alive;
+                // A sleeping effect keeps its particles as they are and spawns nothing; its
+                // schedule runs on, so a burst that ends offscreen ends on time.
+                if asleep {
+                    continue;
+                }
                 jobs.push(StepJob {
                     record: run.record,
                     base: run.page_first * PAGE_PARTICLES,
@@ -545,6 +611,7 @@ impl VfxWorld {
                     rotation: instance.spawn.rotation,
                     key: run.key,
                     serial: run.serial,
+                    drawn: seen,
                 });
                 run.fresh = false;
                 run.serial = run.serial.wrapping_add(spawn);
@@ -724,6 +791,51 @@ mod tests {
 
     fn at(x: f64) -> WorldPos {
         WorldPos(DVec3::new(x, 0.0, 0.0))
+    }
+
+    #[test]
+    fn offscreen_effects_skip_drawing_then_sleep_after_the_grace_time() {
+        let text = "(version: 1, name: \"loop\", category: Ambient, bounds_m: 1.0, emitters: [\
+            (name: \"e\", max_particles: 64, modules: [SpawnRate(per_second: 60.0), \
+            Lifetime(min_s: 0.5, max_s: 0.5), ShapeSphere(radius_m: 0.1)])])";
+        let (mut world, system) = world_with(VfxSettings::default(), text);
+        world
+            .spawn(SpawnVfx::new(system, at(-10.0), VfxSeed(1)))
+            .unwrap();
+        // A view that sees only x >= 0.
+        let accept = [0.0, 0.0, 0.0, 1.0];
+        let right = ViewFrustum {
+            origin: WorldPos::ORIGIN,
+            planes: [[1.0, 0.0, 0.0, 0.0], accept, accept, accept, accept, accept],
+        };
+        // With no views every effect counts as seen.
+        assert!(world.plan_step()[0].drawn);
+        world.set_views(vec![right]);
+        // Outside the view: still simulated through the grace time, but not drawn.
+        for _ in 0..OFFSCREEN_GRACE_STEPS {
+            let jobs = world.plan_step();
+            assert_eq!(jobs.len(), 1);
+            assert!(!jobs[0].drawn);
+        }
+        assert_eq!((world.stats().offscreen, world.stats().asleep), (1, 0));
+        let serial = world.last_jobs()[0].serial;
+        // Past it, the effect sleeps: no jobs, so nothing spawns or moves.
+        assert!(world.plan_step().is_empty());
+        assert!(world.plan_step().is_empty());
+        assert_eq!((world.stats().offscreen, world.stats().asleep), (1, 1));
+        // Moved into view, it wakes and its spawn numbering carries on from where it slept.
+        let id = VfxInstanceId {
+            index: 0,
+            generation: 0,
+        };
+        world.set_transform(id, at(5.0), Quat::IDENTITY);
+        let jobs = world.plan_step();
+        assert!(jobs[0].drawn);
+        assert_eq!(jobs[0].serial, serial + 1);
+        assert_eq!(world.stats().offscreen, 0);
+        // A box straddling the plane is seen.
+        assert!(right.sees_box(at(-1.0), at(1.0)));
+        assert!(!right.sees_box(at(-2.0), at(-1.0)));
     }
 
     #[test]
