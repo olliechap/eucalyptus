@@ -799,6 +799,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).
+- Controller actions (fire, aim, reload, use, melee) in the one `ControllerInput`, and `PawnCommand` for bots and NPC brains through the same path (GAME-04, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).

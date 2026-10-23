@@ -53,7 +53,8 @@ pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
 pub use error::GameplayError;
-pub use intent::{intent_from_actions, intent_from_frame, IntentBindings, MoveIntent};
+pub use intent::{intent_from_actions, intent_from_frame, IntentBindings, MoveIntent, PawnActions,
+    PawnCommand, look_angles};
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,
     RootMotion, WallGrip,

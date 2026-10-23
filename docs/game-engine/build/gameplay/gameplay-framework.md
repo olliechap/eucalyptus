@@ -83,7 +83,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** `ControllerKind::NpcBrain` and `Bot` controllers take actions (fire, reload, use) as well as
 `MoveIntent` through one `ControllerInput`, so behaviour drives pawns exactly as players do.
