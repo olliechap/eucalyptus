@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/ui-runtime.md](../../modules/gameplay/ui-runtime.md) |
-| Crates | `euc_ui` (L4); `euc_ui_core` is specified, not split out yet |
+| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text) |
 | Level now | v1 with the P3 mission HUD and the menu cursor |
 | Next level | bitmap fonts, text input and the core split (M1), styling and world-space UI for the 3D slice (P3a), session browser (P3b), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -17,7 +17,9 @@
   HUD with GPU goldens, `UiDriver` (keys through the input bridge) behind the `ui_*` agent tools.
 - Bitmap fonts picked by `font-family`, at whole-pixel scale, sharing `euc_math::GlyphGrid` with
   the canvas `BitmapFont`.
-- **Missing:** the `euc_ui_core` split, style inheritance, box shadows, `em`
+- `euc_ui_core` (tree, signals, layout, styling, text, draw list, widget trait) with no renderer
+  dependency; `euc_ui` re-exports it.
+- **Missing:** style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
@@ -70,7 +72,7 @@ input events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Tree, signals, layout, styling and text move to `euc_ui_core` with no renderer or game
 dependency, so the editor can use it later (editor-shell v2).

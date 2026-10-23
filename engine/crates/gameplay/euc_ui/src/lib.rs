@@ -72,23 +72,21 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
-mod draw;
 mod driver;
 mod feature;
-mod geom;
 mod gpu;
 mod hud;
-mod loc;
 mod menu;
 mod mission;
 mod name_entry;
-mod raster;
-mod reactive;
 mod sample;
-mod style;
-mod text;
-mod tree;
 mod widgets;
+
+// The tree, signals, layout, styling and text are `euc_ui_core`'s; these names keep the
+// `crate::` paths the rest of the crate uses.
+use euc_ui_core::{draw, geom, loc, raster, reactive, style, text, tree};
+
+pub use euc_ui_core::UiError;
 
 pub use bridge::{
     menu_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY, UI_ACCEPT, UI_BACK,
@@ -97,6 +95,7 @@ pub use bridge::{
 pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
 pub use driver::{UiDriver, UiKey, UiNodeInfo};
 pub use euc_reflect::LocKey;
+pub use euc_ui_core::{hud_data, widget};
 pub use feature::UiFeature;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
@@ -141,25 +140,6 @@ pub use widgets::{
 pub const SCALE_KEY: &str = "ui.scale";
 /// The layout debug view setting.
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
-
-/// Errors at the crate boundary.
-#[derive(thiserror::Error, Debug, Clone, PartialEq)]
-pub enum UiError {
-    #[error("string table: {0}")]
-    Strings(String),
-    #[error("no string table for locale {0}")]
-    UnknownLocale(String),
-    #[error("font: {0}")]
-    Font(String),
-    #[error("style sheet: {0}")]
-    Style(String),
-    #[error("layout: {0}")]
-    Layout(String),
-    #[error("the node was removed")]
-    DeadNode,
-    #[error("{0} cannot hold children")]
-    NotAContainer(&'static str),
-}
 
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
