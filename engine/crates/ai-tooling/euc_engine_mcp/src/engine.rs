@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+    agent_tool, AgentSurface, Args, CallContext, ToolDesc, ToolError, ToolOutput,
 };
 use euc_agents::{TaskState, TaskStore};
 use euc_knowledge::{load_modules, ModuleSpec, MODULES_DIR};
+use euc_reflect::Reflect;
 use serde_json::{json, Value};
 
 /// Engine status and the module catalogue, read from the specs in `docs/game-engine/modules/`.
@@ -74,6 +75,81 @@ impl EngineSurface {
     }
 }
 
+#[derive(Reflect)]
+struct StatusArgs {}
+
+#[derive(Reflect)]
+struct ModulesArgs {
+    /// Only this group, such as `core` or `rendering`.
+    group: Option<String>,
+    /// Only modules that have (true) or have not (false) been started.
+    started: Option<bool>,
+}
+
+#[derive(Reflect)]
+struct ModuleArgs {
+    /// The module name from engine_modules, such as `ecs` or `engine-mcp`.
+    name: String,
+}
+
+impl EngineSurface {
+    /// Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.
+    #[agent_tool(name = "engine_status", title = "Engine status", permission = CatalogueRead, version = 1)]
+    fn engine_status(&self, _: StatusArgs) -> Result<Value, ToolError> {
+        Ok(self.status())
+    }
+
+    /// Lists the engine modules from their specs: group, layer, crates, whether work has started, and the first thing still to do.
+    #[agent_tool(name = "engine_modules", title = "List engine modules", permission = CatalogueRead, version = 1)]
+    fn engine_modules(&self, args: ModulesArgs) -> Result<Value, ToolError> {
+        let modules: Vec<Value> = self
+            .modules()?
+            .iter()
+            .filter(|spec| args.group.as_ref().is_none_or(|group| &spec.group == group))
+            .filter(|spec| args.started.is_none_or(|started| spec.started() == started))
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "title": spec.title,
+                    "group": spec.group,
+                    "layer": spec.layer,
+                    "crates": spec.crates,
+                    "started": spec.started(),
+                    "next": first_sentence(&spec.todo)
+                })
+            })
+            .collect();
+        Ok(json!({ "count": modules.len(), "modules": modules }))
+    }
+
+    /// Returns one module's spec summary: crates, phase, the full done and still-to-do status, its sections, and the spec path to read for detail.
+    #[agent_tool(name = "engine_module", title = "Read a module", permission = CatalogueRead, version = 1)]
+    fn engine_module(&self, args: ModuleArgs) -> Result<Value, ToolError> {
+        let name = args.name;
+        let modules = self.modules()?;
+        let Some(spec) = modules.iter().find(|spec| spec.name == name) else {
+            let names: Vec<&str> = modules.iter().map(|spec| spec.name.as_str()).collect();
+            return Err(ToolError::not_found(
+                format!("module `{name}`"),
+                format!("Modules: {}.", names.join(", ")),
+            ));
+        };
+        Ok(json!({
+            "name": spec.name,
+            "title": spec.title,
+            "group": spec.group,
+            "layer": spec.layer,
+            "crates": spec.crates,
+            "phase": spec.phase,
+            "started": spec.started(),
+            "done": spec.done,
+            "todo": spec.todo,
+            "sections": spec.sections,
+            "path": spec.path.to_string_lossy().replace('\\', "/")
+        }))
+    }
+}
+
 impl AgentSurface for EngineSurface {
     fn namespace(&self) -> &'static str {
         "engine"
@@ -85,40 +161,9 @@ impl AgentSurface for EngineSurface {
 
     fn tools(&self) -> Vec<ToolDesc> {
         vec![
-            ToolDesc::new(
-                "engine_status",
-                "Engine status",
-                "Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.",
-                Permission::CatalogueRead,
-            ),
-            ToolDesc::new(
-                "engine_modules",
-                "List engine modules",
-                "Lists the engine modules from their specs: group, layer, crates, whether work has started, and the first thing still to do.",
-                Permission::CatalogueRead,
-            )
-            .input(json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "Only this group, such as `core` or `rendering`." },
-                    "started": { "type": "boolean", "description": "Only modules that have (true) or have not (false) been started." }
-                },
-                "additionalProperties": false
-            })),
-            ToolDesc::new(
-                "engine_module",
-                "Read a module",
-                "Returns one module's spec summary: crates, phase, the full done and still-to-do status, its sections, and the spec path to read for detail.",
-                Permission::CatalogueRead,
-            )
-            .input(json!({
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "description": "The module name from engine_modules, such as `ecs` or `engine-mcp`." }
-                },
-                "required": ["name"],
-                "additionalProperties": false
-            })),
+            Self::engine_status_tool(),
+            Self::engine_modules_tool(),
+            Self::engine_module_tool(),
         ]
     }
 
@@ -126,57 +171,12 @@ impl AgentSurface for EngineSurface {
         &mut self,
         tool: &str,
         args: Args<'_>,
-        _: &CallContext,
+        ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         match tool {
-            "engine_status" => Ok(self.status().into()),
-            "engine_modules" => {
-                let group = args.str("group");
-                let started = args.bool("started");
-                let modules: Vec<Value> = self
-                    .modules()?
-                    .iter()
-                    .filter(|spec| group.is_none_or(|group| spec.group == group))
-                    .filter(|spec| started.is_none_or(|started| spec.started() == started))
-                    .map(|spec| {
-                        json!({
-                            "name": spec.name,
-                            "title": spec.title,
-                            "group": spec.group,
-                            "layer": spec.layer,
-                            "crates": spec.crates,
-                            "started": spec.started(),
-                            "next": first_sentence(&spec.todo)
-                        })
-                    })
-                    .collect();
-                Ok(json!({ "count": modules.len(), "modules": modules }).into())
-            }
-            "engine_module" => {
-                let name = args.required_str("name")?;
-                let modules = self.modules()?;
-                let Some(spec) = modules.iter().find(|spec| spec.name == name) else {
-                    let names: Vec<&str> = modules.iter().map(|spec| spec.name.as_str()).collect();
-                    return Err(ToolError::not_found(
-                        format!("module `{name}`"),
-                        format!("Modules: {}.", names.join(", ")),
-                    ));
-                };
-                Ok(json!({
-                    "name": spec.name,
-                    "title": spec.title,
-                    "group": spec.group,
-                    "layer": spec.layer,
-                    "crates": spec.crates,
-                    "phase": spec.phase,
-                    "started": spec.started(),
-                    "done": spec.done,
-                    "todo": spec.todo,
-                    "sections": spec.sections,
-                    "path": spec.path.to_string_lossy().replace('\\', "/")
-                })
-                .into())
-            }
+            "engine_status" => self.engine_status_call(args, ctx),
+            "engine_modules" => self.engine_modules_call(args, ctx),
+            "engine_module" => self.engine_module_call(args, ctx),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
     }
@@ -240,6 +240,56 @@ mod tests {
         assert!(ecs["sections"].as_array().unwrap().len() > 5);
         let missing = call("engine_module", json!({ "name": "warp-drive" })).unwrap_err();
         assert!(missing.to_string().contains("Modules: "));
+    }
+
+    /// The descriptions and schemas the tools had when they were written by hand.
+    #[test]
+    fn generated_descriptions_match_the_hand_written_ones() {
+        use euc_agent_surface::{unsupported_fields, Permission};
+        let by_hand = [
+            ToolDesc::new(
+                "engine_status",
+                "Engine status",
+                "Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.",
+                Permission::CatalogueRead,
+            ),
+            ToolDesc::new(
+                "engine_modules",
+                "List engine modules",
+                "Lists the engine modules from their specs: group, layer, crates, whether work has started, and the first thing still to do.",
+                Permission::CatalogueRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "group": { "type": "string", "description": "Only this group, such as `core` or `rendering`." },
+                    "started": { "type": "boolean", "description": "Only modules that have (true) or have not (false) been started." }
+                },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "engine_module",
+                "Read a module",
+                "Returns one module's spec summary: crates, phase, the full done and still-to-do status, its sections, and the spec path to read for detail.",
+                Permission::CatalogueRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The module name from engine_modules, such as `ecs` or `engine-mcp`." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            })),
+        ];
+        assert_eq!(surface().tools(), by_hand);
+        for info in [
+            StatusArgs::type_info(),
+            ModulesArgs::type_info(),
+            ModuleArgs::type_info(),
+        ] {
+            assert!(unsupported_fields(info).is_empty(), "{}", info.name);
+        }
     }
 
     #[test]

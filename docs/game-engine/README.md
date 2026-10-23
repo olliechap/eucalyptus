@@ -337,7 +337,7 @@ engine/
 │   ├── editor/   (in the studio's repository: euc_editor + euc_editor_macros, euc_editor_world + euc_editor_world_tools,
 │   │              euc_editor_graph + euc_editor_graph_domains, euc_collab + euc_collab_server,
 │   │              euc_collab_vcs)
-│   ├── ai-tooling/(euc_agent_surface (L0), euc_agents, euc_engine_mcp + euc_knowledge,
+│   ├── ai-tooling/(euc_agent_surface (L0) + euc_agent_surface_macros, euc_agents, euc_engine_mcp + euc_knowledge,
 │   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots)
 │   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)

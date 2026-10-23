@@ -13,6 +13,8 @@ ships = true
 [dependencies]
 blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
+euc_agent_surface_macros = { workspace = true }
+euc_reflect = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

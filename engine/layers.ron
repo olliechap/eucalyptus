@@ -17,6 +17,7 @@
         "euc_ecs": 0,
         // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
         "euc_agent_surface": 0,
+        "euc_agent_surface_macros": 0,
         // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
         "euc_audio_types": 1,
         "euc_asset_db": 1,
@@ -80,6 +81,10 @@
         ("euc_platform", "euc_reflect"),
         // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
         ("euc_reflect", "euc_reflect_macros"),
+        // `#[agent_tool]`: the attribute, and tool input schemas from reflected argument types
+        // (engine-mcp build spec, MCP-01).
+        ("euc_agent_surface", "euc_agent_surface_macros"),
+        ("euc_agent_surface", "euc_reflect"),
         ("euc_ecs", "euc_kernel"),
         ("euc_ecs", "euc_memory"),
         // Components that derive `Reflect` are read and written by name (ECS-07).

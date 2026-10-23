@@ -22,10 +22,16 @@
   the registry's scope, expiry and quota checks, and the per-run dev issuer (MCP-02, review).
 - `euc_agent_surface/src/audit.rs`: hash-chained JSON Lines segments with signed seals,
   `AuditLog::verify`, and `eucalyptus-mcp audit-verify` (MCP-03, review).
-- **Missing:** audit export to the provenance index, the kernel
-  `AgentSync` phase, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
-  `euc://` resources, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client,
-  streamable HTTP, search tools. Settings: 21 keys, 11 live.
+- `euc_agent_surface_macros` (`#[agent_tool]`) and `euc_agent_surface/src/reflect.rs`
+  (`input_schema`, `args_from_json`, `unsupported_fields`); `ToolDesc::version`; the `engine_*`
+  tools ported (MCP-01, review).
+- `euc_engine_mcp/src/http.rs`: streamable HTTP at `/mcp` with sessions, `eucalyptus-mcp serve
+  --http`, `mcp.http_bind` live (MCP-04, review).
+- `euc_engine_mcp/src/sync_lane.rs`: `SyncLane`, `SyncHandle`, `SyncTicket`, drained at the
+  kernel's new `FramePhase::AgentSync` within `mcp.sync_budget_us` (MCP-05, review).
+- **Missing:** audit export to the provenance index, a live-world surface on the sync lane, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
+  `euc://` resources, the other surfaces on `#[agent_tool]`, versioned schemas sent to clients, contract tests, the typed client,
+  server-sent events over HTTP, search tools. Settings: 21 keys, 12 live.
 
 ## Work packages
 
@@ -33,7 +39,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-02 | todo |
+| M1 | L | REFL-02 | review |
 
 **Goal.** A module declares a tool as an annotated function; the macro generates its `ToolDesc`
 (schema from the argument type's `Reflect` info, description from the doc comment, the permission
@@ -114,7 +120,7 @@ closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MCP-02 | todo |
+| M1 | M | MCP-02 | review |
 
 **Goal.** `eucalyptus-mcp --http` serves the same registry over MCP streamable HTTP on loopback, so
 harnesses that prefer HTTP and several clients at once can connect.
@@ -136,7 +142,7 @@ harnesses that prefer HTTP and several clients at once can connect.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-09 | todo |
+| M1 | M | KERN-09 | review |
 
 **Goal.** Tool calls that touch a live world run at the kernel's `AgentSync` phase within
 `mcp.sync_budget_us`, instead of on the server's thread or the studio's own frame code.

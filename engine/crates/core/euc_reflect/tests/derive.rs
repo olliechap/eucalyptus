@@ -14,6 +14,8 @@ struct Health {
     current: u32,
     #[reflect(skip)]
     cached: f32,
+    /// Hit points back per second,
+    /// while out of combat.
     #[reflect(default)]
     regen: f32,
     #[reflect(rename = "max")]
@@ -144,6 +146,12 @@ fn type_info_lists_fields_and_attrs() {
             key: "save",
             value: None
         }]
+    );
+    let docs: Vec<&str> = info.fields.iter().map(|f| f.doc).collect();
+    assert_eq!(
+        docs,
+        ["", "Hit points back per second, while out of combat.", ""],
+        "doc comments, lines joined"
     );
     let names: Vec<&str> = info.fields.iter().map(|f| f.name).collect();
     assert_eq!(

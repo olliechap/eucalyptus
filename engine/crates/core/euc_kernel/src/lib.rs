@@ -867,6 +867,11 @@ pub struct FrameTime {
 /// The network phases bracket simulation: `NetReceive` drains transport before the first tick
 /// (inputs and snapshots are fresh for simulation), `PostTick` runs once after the frame's
 /// ticks (replication builds packets there), and `NetSend` flushes transport after it.
+///
+/// `AgentSync` comes after the frame's ticks and sends and before `Extract`: the engine MCP's
+/// sync lane runs agents' queued world-touching calls there, with the world at a tick boundary
+/// and within a time budget (engine-mcp EMCP-D2). It is off the network path, so a slow call
+/// never delays a send.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum FramePhase {
     PumpOs,
@@ -875,18 +880,20 @@ pub enum FramePhase {
     Tick,
     PostTick,
     NetSend,
+    AgentSync,
     Extract,
     Present,
 }
 
 impl FramePhase {
-    pub const ALL: [FramePhase; 8] = [
+    pub const ALL: [FramePhase; 9] = [
         FramePhase::PumpOs,
         FramePhase::InputSample,
         FramePhase::NetReceive,
         FramePhase::Tick,
         FramePhase::PostTick,
         FramePhase::NetSend,
+        FramePhase::AgentSync,
         FramePhase::Extract,
         FramePhase::Present,
     ];
@@ -899,7 +906,10 @@ impl FramePhase {
                 TaskPriority::Critical
             }
             FramePhase::Tick | FramePhase::PostTick => TaskPriority::High,
-            FramePhase::PumpOs | FramePhase::Extract | FramePhase::Present => TaskPriority::Normal,
+            FramePhase::PumpOs
+            | FramePhase::AgentSync
+            | FramePhase::Extract
+            | FramePhase::Present => TaskPriority::Normal,
         }
     }
 
@@ -1297,8 +1307,9 @@ impl App {
     }
 
     /// Run `n` fixed ticks of a server or headless networked loop. Each tick runs
-    /// `NetReceive`, `Tick`, `PostTick` and `NetSend` in that order, so inputs received before
-    /// the tick are simulated and its results are sent straight after.
+    /// `NetReceive`, `Tick`, `PostTick`, `NetSend` and `AgentSync` in that order, so inputs
+    /// received before the tick are simulated, its results are sent straight after, and agents'
+    /// calls see the world between ticks.
     pub fn step_net_ticks(&mut self, n: u32) {
         self.frames.ran.clear();
         for _ in 0..n {
@@ -1313,6 +1324,7 @@ impl App {
                 FramePhase::Tick,
                 FramePhase::PostTick,
                 FramePhase::NetSend,
+                FramePhase::AgentSync,
             ] {
                 self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
             }
@@ -1955,6 +1967,7 @@ mod tests {
                 FramePhase::Tick,
                 FramePhase::PostTick,
                 FramePhase::NetSend,
+                FramePhase::AgentSync,
                 FramePhase::Extract,
                 FramePhase::Present,
             ]
@@ -1962,7 +1975,7 @@ mod tests {
         lock(&seen).clear();
         app.step_net_ticks(2);
         assert_eq!(app.clock().tick(), Tick(4));
-        assert_eq!(lock(&seen).len(), 8);
+        assert_eq!(lock(&seen).len(), 10);
         assert_eq!(lock(&seen)[0], FramePhase::NetReceive);
         assert_eq!(lock(&seen)[3], FramePhase::NetSend);
         assert!(FramePhase::NetReceive.is_latency_critical());

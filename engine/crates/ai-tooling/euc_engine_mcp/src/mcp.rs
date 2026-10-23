@@ -57,6 +57,16 @@ impl McpServer {
         &self.registry
     }
 
+    /// Presents a token the transport carried, such as an HTTP `Authorization` header, when
+    /// the registry needs one. A refused token is logged; calls then fail as unauthorised.
+    pub fn present_token(&mut self, token: &str) {
+        if self.registry.needs_token() {
+            if let Err(error) = self.registry.present_token(token) {
+                eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
+            }
+        }
+    }
+
     /// The client's name from `initialize`, such as `claude-code`.
     pub fn client(&self) -> &str {
         &self.client

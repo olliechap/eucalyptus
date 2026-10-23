@@ -11,6 +11,10 @@
 //! speak. Nothing in this crate knows about a protocol, a model, or the network, so a new
 //! harness or protocol is an adapter over the same registry.
 //!
+//! A tool can be declared as a function with [`agent_tool`], which writes its [`ToolDesc`]: the
+//! description from the doc comment and the input schema from the argument type's reflection
+//! ([`input_schema`]).
+//!
 //! Tool names are `<namespace>_<verb>` in lower case (`asset_inspect`). That shape is a
 //! valid tool name for every model API, including those that reject dots.
 //!
@@ -20,6 +24,7 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod reflect;
 mod registry;
 mod schema;
 pub mod token;
@@ -34,7 +39,181 @@ pub use audit::{
     AuditEntry, AuditLog, AuditSettings, ChainProblem, ChainReport, Outcome, SegmentHeader,
     SegmentSeal,
 };
+pub use euc_agent_surface_macros::agent_tool;
+pub use reflect::{args_from_json, input_schema, unsupported_fields};
 pub use registry::{NamespaceInfo, Registry, RegistryError};
+
+/// `#[agent_tool]` mistakes, each a compile error (MCP-01). The macro's own tests check that
+/// each message names the problem.
+///
+/// A tool that works: the scaffold every case below shares.
+///
+/// ```
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> {
+///     Ok(serde_json::json!({ "limit": args.limit }))
+/// }
+/// let desc = demo_list_tool();
+/// assert_eq!(desc.name, "demo_list");
+/// assert_eq!(desc.summary, "Lists demos.");
+/// let out = demo_list_call(Args(&serde_json::json!({ "limit": 3 })), &CallContext::new("doc")).unwrap();
+/// assert_eq!(out.value["limit"], 3);
+/// ```
+///
+/// No doc comment.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// An argument type that is not reflected.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// struct Plain;
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: Plain) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// An unknown permission.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = Everything, version = 1)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// A name that is not `<namespace>_<verb>`.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "DemoList", permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// No name.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// Version 0.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 0)]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// An unknown option.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1, colour = "red")]
+/// fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// An `async` function.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// async fn demo_list(args: DemoArgs) -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// No argument type.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// fn demo_list() -> Result<serde_json::Value, ToolError> { todo!() }
+/// ```
+///
+/// A return type that is not a `Result`.
+///
+/// ```compile_fail
+/// # use euc_agent_surface::{agent_tool, Args, CallContext, ToolError};
+/// # #[derive(euc_reflect::Reflect)]
+/// # struct DemoArgs {
+/// #     /// How many.
+/// #     limit: Option<u32>,
+/// # }
+/// /// Lists demos.
+/// #[agent_tool(name = "demo_list", permission = CatalogueRead, version = 1)]
+/// fn demo_list(args: DemoArgs) -> serde_json::Value { todo!() }
+/// ```
+#[cfg(doctest)]
+pub mod agent_tool_mistakes {}
+
+/// What `#[agent_tool]`'s expansion names. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use euc_reflect::Reflect;
+}
 pub use schema::validate;
 pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenVerifier};
 
@@ -184,6 +363,8 @@ pub struct ToolDesc {
     /// JSON Schema of the arguments (an object schema; see [`validate`] for the keywords).
     pub input: Value,
     pub permission: Permission,
+    /// The tool's contract version, raised when its arguments or result change incompatibly.
+    pub version: u32,
 }
 
 impl ToolDesc {
@@ -200,7 +381,13 @@ impl ToolDesc {
             summary,
             input: serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             permission,
+            version: 1,
         }
+    }
+
+    pub fn version(mut self, version: u32) -> Self {
+        self.version = version;
+        self
     }
 
     pub fn input(mut self, schema: Value) -> Self {

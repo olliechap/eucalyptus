@@ -160,7 +160,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
 | 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator, git-worktree task workspaces with the write-set check | **P1 debt:** approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
-| 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions, capability tokens and a signed audit chain; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
+| 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio and streamable HTTP with permissions, capability tokens, a signed audit chain and the `#[agent_tool]` macro; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
 | 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** checking the RON layer map (BUILD-05, review) against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
@@ -236,7 +236,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Latency markers: input sample, sim start and end, render submit and present per frame, marked by the client and the frame loop and published as `euc.kernel.latency.*` gauges.
 - `AppStates<S>`: an app state stack over a game's own state enum, with entry and exit for one frame and run conditions.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
-- `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.
+- `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks; an `AgentSync` phase after `NetSend` for agents' world calls (MCP-05, review).
 - Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine. Windows take pause, step, eject and possess (`Client::play_ticks`, `Client::play_ejected`).
 - Agent surface (`kernel_*` in `euc_engine_mcp`): each headless session's status, job stats, latency markers and plugins; pause, resume, step ticks or frames, tick rate and time scale (`session.manage`).
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
@@ -335,6 +335,7 @@ Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4
 - `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` describe a type without a value; `TypeRegistry` lists types in name order (REFL-01). `u8`, `u16`, `u32`, `Vec<T>` and `Option<T>` implement `Reflect`.
 - `EditorHint` (range, step, unit, tooltip, hidden, read-only) on fields, and `TypeInfo::json_schema` with `minimum`, `maximum`, `description` and `readOnly` (REFL-03).
 - RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
+- `FieldInfo::doc` from field doc comments, for agent tool schemas (MCP-01, review).
 - `Value` with `I64`, `F64`, `Enum`; the `patch` module (diff, apply, invert, to and from JSON), used for editor undo.
 
 **To do**
@@ -963,10 +964,13 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - Namespaces: `engine_*`, `asset_*` (with PNG preview), `session_*`/`ecs_*` headless sessions, `tasks_*`, `settings_*`, `games_*`, and studio `editor_*` tools while a studio serves.
 - New-game generation through `euc_knowledge::new_game`.
 - Hash-chained audit segments with ed25519 seals, rolled by size and age, and `eucalyptus-mcp audit-verify` (MCP-03, review).
+- The sync lane: `SyncLane` queues agents' world-touching calls and drains them at the kernel's `AgentSync` phase within `mcp.sync_budget_us`, at least one a frame; abandoned calls never run (MCP-05, review).
+- Streamable HTTP at `/mcp` (`serve --http`, `mcp.http_bind`): a session and registry per client, loopback unless a token is required (MCP-04, review).
+- `#[agent_tool]`: a tool as a doc-commented function, its schema from the argument type's reflection; `engine_*` ported with schemas unchanged (MCP-01, review).
 - ed25519 capability tokens with scopes, expiry and per-token quotas; `eucalyptus-mcp serve --task` issues one per run with a key it never stores (MCP-02, review).
 
 **To do**
-- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; streamable HTTP; `Process` sessions; game plugins in sessions; input injection; `run_until`; the kernel `AgentSync` phase; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
+- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; `Process` sessions; game plugins in sessions; input injection; `run_until`; a live-world surface on the sync lane; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
 - **P2:** asset edits as commands (agents edit actors and graphs only today); PIE worlds served as sessions.
 - **P3:** `Networked` sessions (one server and N clients).
 - **P4 (v2):** `ProcessGpu` sessions, warm pools, tool profiles, state subscriptions.
