@@ -1,8 +1,8 @@
 //! Gameplay framework v1: players and pawns, character movement, checkpoints and saves.
 //!
 //! - [`PlayerController`] links a player to the [`Pawn`] it possesses. Its [`ControllerInput`]
-//!   holds one plain [`MoveIntent`] per tick, from [`intent_from_actions`] (the `euc_input`
-//!   adapter), a bot, a replay or a test script.
+//!   holds one plain [`MoveIntent`] per tick, from [`intent_from_actions`] or the tick's
+//!   `InputFrame` ([`intent_from_frame`], the `euc_input` adapters), a bot, a replay or a test script.
 //! - [`CharacterMovement`] is a kinematic controller over `euc_physics` scene queries. Modes:
 //!   walk, sprint, crouch, slide, jump and fall (with coyote time and a jump buffer), vault and
 //!   mantle, climb (stamina, hang when empty, over the top edge) and ladder.
@@ -43,7 +43,7 @@ pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
 pub use error::GameplayError;
-pub use intent::{intent_from_actions, IntentBindings, MoveIntent};
+pub use intent::{intent_from_actions, intent_from_frame, IntentBindings, MoveIntent};
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,
     RootMotion, WallGrip,

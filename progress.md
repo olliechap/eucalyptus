@@ -753,6 +753,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - Dead zones and response curves from settings; rebinding with conflicts, presets and binding profiles.
 - `HapticsPlayer` with prioritised effects, `HapticCue`, `LowWarning`; `DeviceManager`.
 - Bit-identical recording and replay; `InputPlugin` in the kernel's input phase.
+- `InputFrameAssembler`: one `InputFrame` per player per tick from the action map, edges past three spilling into the next frame, `InputFrameComponent`, and gameplay's `intent_from_frame` (INPUT-01, review).
 
 **To do**
 - **P1 debt:** `InputFrame` with a prototype codec and the agent surface (P1 v1 contents).
