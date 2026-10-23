@@ -79,6 +79,7 @@
             unit: "crates",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Tasks and plans",
         ),
         (
@@ -91,6 +92,7 @@
             unit: "crates",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Tasks and plans",
         ),
         (
@@ -103,6 +105,7 @@
             unit: "tasks",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Known traps for agents",
         ),
         (

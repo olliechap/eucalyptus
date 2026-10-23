@@ -1,3 +1,4 @@
+mod affected;
 mod determinism;
 mod filing;
 mod layers;
@@ -12,7 +13,7 @@ fn main() {
         Some("check-deps") => check_deps(),
         Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
-        Some("ci") => ci(),
+        Some("ci") => ci(args.collect()),
         Some("determinism") => check_determinism(),
         Some("check-plan") => check_plan(),
         Some("plan") => show_plan(args.collect()),
@@ -24,7 +25,7 @@ fn main() {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
-            eprintln!("       cargo run -p xtask -- ci");
+            eprintln!("       cargo run -p xtask -- ci [--affected [--base <ref>]]");
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- plan [--ready | --json | --file <ID>]");
@@ -87,63 +88,160 @@ fn check_determinism() {
     }
 }
 
-/// Runs the engine workflow's checks in its order and stops at the first that fails, so a
-/// change can be checked on this machine when CI cannot run. cargo-deny runs when it is
-/// installed; without it the licence and source check is skipped and says so.
-fn ci() {
-    let steps: [(&str, &[&str]); 3] = [
-        ("format", &["fmt", "--all", "--", "--check"]),
-        (
-            "clippy",
-            &[
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
-        ("test", &["test"]),
-    ];
-    for (name, args) in steps {
-        println!("== {name}");
-        if !cargo(args) {
-            eprintln!("ci: {name} failed");
+/// Runs the pre-merge pipeline, `ci/pre-merge.ron`, in its order and stops at the first step
+/// that fails, so a change can be checked on this machine when CI cannot run. A step that needs
+/// a cargo tool that is not installed (cargo-deny) is skipped and says so. With `--affected` and
+/// `build.affected_tests` on, tests run only for the crates the change since `--base` (default
+/// `origin/main`) reaches. The report is written to `target/ci/report.json`.
+fn ci(args: Vec<String>) {
+    use euc_build::{run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, PRE_MERGE};
+
+    let root = workspace_root();
+    let pipeline = match CiPipeline::load(&root, PRE_MERGE) {
+        Ok(pipeline) => pipeline,
+        Err(err) => {
+            eprintln!("ci: {err}");
             std::process::exit(1);
+        }
+    };
+    let settings = CiSettings::load(&root.join(".."));
+    let mut affected_flag = false;
+    let mut base = "origin/main".to_string();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--affected" => affected_flag = true,
+            "--base" => base = args.next().unwrap_or(base),
+            other => {
+                eprintln!("ci: unknown argument {other}");
+                std::process::exit(2);
+            }
         }
     }
-    println!("== determinism");
-    check_determinism();
-    println!("== layer check");
-    check_deps();
-    println!("== server check");
-    check_server();
-    println!("== settings check");
-    check_settings(None);
-    println!("== build plan check");
-    check_plan();
-    println!("== cargo deny");
-    if cargo_quiet(&["deny", "--version"]) {
-        if !cargo(&["deny", "check", "licenses", "sources"]) {
-            eprintln!("ci: cargo deny failed");
-            std::process::exit(1);
+    let affected = if affected_flag && settings.affected_tests {
+        match affected::select(&root, &base) {
+            Ok(Some(set)) => {
+                println!("affected crates since {base}: {}", set.len());
+                Some(set)
+            }
+            Ok(None) => {
+                println!("a change outside the crates reaches everything: testing all crates");
+                None
+            }
+            Err(err) => {
+                println!("could not tell what changed ({err}): testing all crates");
+                None
+            }
         }
     } else {
-        println!("cargo-deny is not installed, so licences and sources were not checked");
-        println!("(cargo install cargo-deny --locked)");
+        if affected_flag {
+            println!("build.affected_tests is off: testing all crates");
+        }
+        None
+    };
+    let exe = std::env::current_exe().unwrap_or_else(|_| "xtask".into());
+    let report = run_pipeline(&pipeline, &mut |step| {
+        println!("== {}", step.name);
+        if let Some(tool) = &step.requires {
+            if !cargo_quiet(&[tool, "--version"]) {
+                println!(
+                    "cargo-{tool} is not installed, so {} was not run",
+                    step.name
+                );
+                println!("(cargo install cargo-{tool} --locked)");
+                return StepOutcome::skipped(format!("cargo-{tool} is not installed"));
+            }
+        }
+        let started = std::time::Instant::now();
+        let limit = step
+            .timeout_min
+            .or(matches!(step.step, CiStep::Verify(_) | CiStep::Package(_))
+                .then_some(settings.step_timeout_min))
+            .map(|min| std::time::Duration::from_secs(u64::from(min) * 60));
+        let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut command = match &step.step {
+            CiStep::Cargo(cargo_args) => {
+                let mut cargo_args = cargo_args.clone();
+                if let (true, Some(crates)) = (step.affected, &affected) {
+                    if crates.is_empty() {
+                        return StepOutcome::skipped("no crate changed");
+                    }
+                    let rest = cargo_args.split_off(cargo_args.len().min(1));
+                    for name in crates {
+                        cargo_args.extend(["-p".to_string(), name.clone()]);
+                    }
+                    cargo_args.extend(rest);
+                }
+                let mut command = std::process::Command::new(&cargo_bin);
+                command.args(cargo_args);
+                command
+            }
+            CiStep::Xtask(xtask_args) => {
+                let mut command = std::process::Command::new(&exe);
+                command.args(xtask_args);
+                command
+            }
+            CiStep::Verify(verify_args) => {
+                let mut command = std::process::Command::new(&cargo_bin);
+                command
+                    .args(["run", "-q", "-p", "euc_verify", "--bin", "euc-verify", "--"])
+                    .args(verify_args);
+                command
+            }
+            CiStep::Package(package_args) => {
+                let mut command = std::process::Command::new(&exe);
+                command.arg("package").args(package_args);
+                command
+            }
+        };
+        command.current_dir(&root);
+        let elapsed = |started: std::time::Instant| started.elapsed().as_millis() as u64;
+        match run_with_limit(&mut command, limit) {
+            Ok(true) => StepOutcome::passed(elapsed(started)),
+            Ok(false) => StepOutcome::failed("exited with an error", elapsed(started)),
+            Err(err) => StepOutcome::failed(err, elapsed(started)),
+        }
+    });
+    let path = root.join(euc_build::REPORT_PATH);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(err) = std::fs::write(&path, report.to_json()) {
+        eprintln!("ci: could not write {}: {err}", path.display());
+    }
+    if let Some(failed) = report.failed_step() {
+        eprintln!("ci: {} failed", failed.name);
+        std::process::exit(1);
     }
     println!("ci ok");
 }
 
-/// Runs cargo with these arguments in the workspace and says whether it succeeded.
-fn cargo(args: &[&str]) -> bool {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    std::process::Command::new(cargo)
-        .args(args)
-        .current_dir(workspace_root())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Runs `command` to the end, or stops it at `limit`. True when it succeeded.
+fn run_with_limit(
+    command: &mut std::process::Command,
+    limit: Option<std::time::Duration>,
+) -> Result<bool, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let Some(limit) = limit else {
+        return child
+            .wait()
+            .map(|status| status.success())
+            .map_err(|e| e.to_string());
+    };
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(status.success());
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("stopped after {} min", limit.as_secs() / 60));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 fn cargo_quiet(args: &[&str]) -> bool {

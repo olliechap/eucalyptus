@@ -19,8 +19,10 @@ pub mod ddc;
 mod fbx_import;
 mod gltf_import;
 pub mod hot_reload;
+mod image_import;
 pub mod ir;
 mod mesh;
+mod obj_import;
 pub mod placeholder;
 mod raster;
 mod settings;
@@ -42,6 +44,9 @@ pub use fbx_import::{
 };
 pub use gltf_import::{encode_base64, import_gltf_scene, make_glb, GLTF_IMPORTER_VERSION};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
+pub use image_import::{
+    decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
+};
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
 };
@@ -49,6 +54,7 @@ pub use mesh::{
     acmr, decode_cooked_mesh, encode_cooked_mesh, generate_normals, generate_tangents,
     optimize_mesh, MeshStats, MESH_PROCESSOR_VERSION,
 };
+pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS, OBJ_IMPORTER_VERSION};
 pub use placeholder::{
     placeholder_material, placeholder_mesh, placeholder_scene, placeholder_sound,
     placeholder_texture, PlaceholderKind,
@@ -302,7 +308,8 @@ impl SourceLoader {
     ) -> Result<(AssetId, ImportedMesh), AssetError> {
         let bytes = vfs.read(path)?;
         let mut extra = Vec::new();
-        let scene = if AssetFormat::of(Path::new(path)) == Some(AssetFormat::Fbx) {
+        let format = AssetFormat::of(Path::new(path));
+        let scene = if format == Some(AssetFormat::Fbx) {
             FbxWorker::find()?.import(&bytes)?
         } else {
             let mut read = |relative: &str| -> Result<Vec<u8>, AssetError> {
@@ -310,7 +317,11 @@ impl SourceLoader {
                 extra.extend_from_slice(&data);
                 Ok(data)
             };
-            import_gltf_scene(path, &bytes, &mut read)?
+            if format == Some(AssetFormat::Obj) {
+                import_obj(path, &bytes, &mut read)?
+            } else {
+                import_gltf_scene(path, &bytes, &mut read)?
+            }
         };
         let mesh = ImportedMesh::from_scene(&scene)?;
         let id = self.db.assign_path(path);
@@ -353,8 +364,8 @@ impl AssetKind {
         AssetKind::Data,
     ];
 
-    /// The kind for a file this pipeline imports: `.png`, `.exr`, `.wav`, `.gltf`, `.glb`,
-    /// `.fbx` or `.ron`. Other
+    /// The kind for a file this pipeline imports: `.png`, `.jpg`, `.exr`, `.ktx2`, `.wav`,
+    /// `.gltf`, `.glb`, `.fbx`, `.obj` or `.ron`. Other
     /// formats a project lists, such as quests or terrain tiles, have an [`AssetFormat`] but no
     /// import kind, so code that imports by kind never meets them.
     pub fn of(path: &Path) -> Option<Self> {
@@ -402,6 +413,12 @@ pub enum AssetFormat {
     NetCapture,
     /// `.mrec`: an input recording that replays a session (input).
     InputRecording,
+    /// `.jpg` or `.jpeg`
+    Jpeg,
+    /// `.ktx2`: a KTX2 texture with BCn or uncompressed levels.
+    Ktx2,
+    /// `.obj`: a Wavefront OBJ mesh, with its `.mtl` materials.
+    Obj,
     /// `.zst`: zstd-compressed data, such as a world cell's terrain tile (terrain-foliage).
     Compressed,
     /// `.mfi`: one world cell's foliage instances (world-editor).
@@ -415,7 +432,7 @@ pub enum AssetFormat {
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 17] = [
+    pub const ALL: [AssetFormat; 20] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -428,6 +445,9 @@ impl AssetFormat {
         AssetFormat::Sequence,
         AssetFormat::NetCapture,
         AssetFormat::InputRecording,
+        AssetFormat::Jpeg,
+        AssetFormat::Ktx2,
+        AssetFormat::Obj,
         AssetFormat::Compressed,
         AssetFormat::Foliage,
         AssetFormat::WorldIndex,
@@ -438,6 +458,9 @@ impl AssetFormat {
     /// The format for a file's extension, ignoring case.
     pub fn of(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
+        if ext.eq_ignore_ascii_case("jpeg") {
+            return Some(AssetFormat::Jpeg);
+        }
         Self::ALL
             .into_iter()
             .find(|format| format.extension().eq_ignore_ascii_case(ext))
@@ -458,6 +481,9 @@ impl AssetFormat {
             AssetFormat::Sequence => "mseq",
             AssetFormat::NetCapture => "mnetcap",
             AssetFormat::InputRecording => "mrec",
+            AssetFormat::Jpeg => "jpg",
+            AssetFormat::Ktx2 => "ktx2",
+            AssetFormat::Obj => "obj",
             AssetFormat::Compressed => "zst",
             AssetFormat::Foliage => "mfi",
             AssetFormat::WorldIndex => "mwi",
@@ -469,9 +495,13 @@ impl AssetFormat {
     /// The import kind. Formats this pipeline does not import yet are data.
     pub fn kind(self) -> AssetKind {
         match self {
-            AssetFormat::Png | AssetFormat::Exr => AssetKind::Image,
+            AssetFormat::Png | AssetFormat::Exr | AssetFormat::Jpeg | AssetFormat::Ktx2 => {
+                AssetKind::Image
+            }
             AssetFormat::Wav => AssetKind::Audio,
-            AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx => AssetKind::Mesh,
+            AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx | AssetFormat::Obj => {
+                AssetKind::Mesh
+            }
             _ => AssetKind::Data,
         }
     }
@@ -487,6 +517,9 @@ impl AssetFormat {
                 | AssetFormat::Glb
                 | AssetFormat::Fbx
                 | AssetFormat::Exr
+                | AssetFormat::Jpeg
+                | AssetFormat::Ktx2
+                | AssetFormat::Obj
         )
     }
 
@@ -518,6 +551,9 @@ impl AssetFormat {
             AssetFormat::Sequence => "Sequence",
             AssetFormat::NetCapture => "Network capture",
             AssetFormat::InputRecording => "Input recording",
+            AssetFormat::Jpeg => "JPEG image",
+            AssetFormat::Ktx2 => "KTX2 texture",
+            AssetFormat::Obj => "OBJ mesh",
             AssetFormat::Compressed => "Compressed tile",
             AssetFormat::Foliage => "Foliage instances",
             AssetFormat::WorldIndex => "World index",

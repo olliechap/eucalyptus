@@ -50,6 +50,7 @@
             default: true,
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -62,6 +63,7 @@
             unit: "min",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
     ],

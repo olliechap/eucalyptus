@@ -15,12 +15,13 @@
   `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
   `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
   `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
-  the board has no `code` kind).
+  the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
+  from `xtask/src/layers.rs`, `ProtectedAreas`; AGENT-01 review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
-- **Missing:** `TaskPlan` and the plan validator, git-worktree workspaces and the write-set check,
+- **Missing:** git-worktree workspaces and the write-set check,
   the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
-  post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, none
-  live.
+  post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, 3 live
+  (the plan limits).
 - This crate never calls a model or uses the network; a harness it starts does, in the person's own
   terminal (module spec README D13). Every WP below keeps that.
 
@@ -30,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A `TaskPlan` (a DAG of leaf tasks with write sets, gates and budgets) is stored next to its
 tasks and checked by deterministic rules before any leaf starts.

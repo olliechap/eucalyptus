@@ -49,7 +49,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Reflection | v1: RON, binary codec, cvars, schema, patches | ↑ replication attributes, `#[script_api]` | v2: migrations, in-house codecs, `LocKey` | ↑ | ↑ | v3: schema packages for mods |
 | Diagnostics | v1: tracing, metrics, budgets, Tracy, crash report | ✅ ↑ net metrics registry | v2: overlay pages, capture artifacts in CI | ↑ | ↑ | v3: rolling capture ring |
 | **Assets** | | | | | | |
-| Asset pipeline | v1: glTF/FBX/PNG/EXR/WAV, mesh optimisation, BC7/BC5, DDC, cooks | ↑ BC6H, KTX2, meshlets, audio encoding | v2: shared DDC, cook farm, determinism sandbox | ↑ ASTC | ↑ | v3: cache service, predictive cook |
+| Asset pipeline | v1: glTF/FBX/PNG/EXR/WAV, mesh optimisation, BC7/BC5, DDC, cooks | ↑ BC6H, meshlets, audio encoding | v2: shared DDC, cook farm, determinism sandbox | ↑ ASTC | ↑ | v3: cache service, predictive cook |
 | IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ package signing, compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
 | Asset database | v1: ids, dependencies, search, provenance, validation | ↑ `.mreg`, agent surface | ↑ generated props and foliage | v2: provenance at scale | ↑ | v3: shared index, signed attestations |
 | **World** | | | | | | |
@@ -94,10 +94,10 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Online services | — | v1 (after): servers, private sessions, accounts | ↑ race drop-in | ↑ | v2: fleet scale, voice, parties | v3: persistence |
 | **Editor** | The studio's modules (editor shell, world editor, graph tools, collaboration) moved to the studio's repository in October 2026 | | | | | |
 | **AI tooling and build** | | | | | | |
-| Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ plans, worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
+| Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
 | Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots and net soak open | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
-| Build system | v1 (partial): workspace, layer check, CI | ↑ affected-crate selection, sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
+| Build system | v1 (partial): workspace, layer check, CI | ↑ sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
 | Packaging and deployment | v1: signed archives, store depots, PSO warm-up | ↑ server images | ↑ patching | ↑ consoles | v2: live patches, DLC | v3: streaming host |
 | Telemetry and live ops | S: local crash report | ✅ v1: events, consent, upload, symbolication, remote config | ↑ | ↑ | v2: experiments, heatmaps, alerts | v3: flagship scale |
 ## Summary table
@@ -113,7 +113,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `#[derive(Reflect)]` (`euc_reflect_macros`) with `TypeInfo` and a `TypeRegistry`, `EditorHint` field hints, RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1:** the studio's inspector reads `EditorHint` (SHELL-03). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, a metric registry with interned keys and per-thread shards, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, GPU spans on the same timeline, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** render features moving to `Device::timed_pass` so their passes show as GPU spans. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
-| 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
+| 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), OBJ, PNG, JPEG, EXR, KTX2, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
 | 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks, on-disk index cache | **P2–P4 (v1):** `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
@@ -159,11 +159,11 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Editor** | | | | | | |
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
-| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
+| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator | **P1 debt:** git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
-| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
+| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** RON layer map checked against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
 | 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up (the on-demand playtest workflow moved out with the games) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
@@ -371,13 +371,14 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 **Done**
 - glTF 2.0 and GLB into a scene IR (hierarchy, meshes, PBR materials, images, skins, animations); generated normals and MikkTSpace-style tangents.
 - FBX through ufbx in a worker process; PNG, EXR, WAV decode with size limits.
+- JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.
 - Cook memory cap (`cook.max_memory_gb`), double-cook sampling (`cook.verify_sample_pct`), `cook.execution` read (no farm yet); `asset_cook`, `asset_cache_stats`, `asset_validate` agent tools (APIPE-04, review).
 
 **To do**
-- **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; JPEG, KTX2, OBJ; FBX textures and morph targets; meshlets; audio encoding; reports; fuzz jobs; uploading cooked compressed blocks to the GPU instead of decoding to RGBA8 on the CPU.
+- **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; FBX textures and morph targets; meshlets; audio encoding; reports; fuzz jobs; uploading cooked compressed blocks to the GPU instead of decoding to RGBA8 on the CPU.
 - **P4 (v2):** shared DDC (REAPI), cook farm, double-cook determinism sandbox, GPU processors, RDO encoding, streaming glTF import; streaming mips and mesh levels by distance (with IO).
 - **P5:** ASTC for consoles.
 - **P6–P7 (v3):** in-house cache service, predictive pre-cook.
@@ -926,9 +927,10 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Golden proposals tied to tasks; content agents for placement, dressing and lighting.
 - `Task:`, `Harness:` and `Gates:` commit trailers, checked over a range by `xtask provenance verify`.
 - `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
+- Plan files in `.eucalyptus/tasks/plans/` and the deterministic plan validator: cycles, write-set overlap, gates, budgets, protected areas, never-written paths, leaf and crate limits, layer rules (AGENT-01, review).
 
 **To do**
-- **P1 debt (v1 contents):** plans and the deterministic plan validator; git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
+- **P1 debt (v1 contents):** git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
 - **P4:** content agents for terrain, foliage, splines and procgen; **v2:** harness plans and test-first by default, merge-queue bisect.
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.
@@ -978,10 +980,11 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 **Done**
 - Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
-- `euc_build` names the required checks (18 lines).
+- `euc_build` names the required checks.
+- `xtask ci` runs `engine/ci/pre-merge.ron` through `euc_build::run_pipeline`, stops at the first failure and writes a `CiReport`; `ci --affected` tests only the crates a change reaches (BUILD-08, review).
 
 **To do**
-- **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; `CiPipeline` and `CiReport`; affected-crate selector; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
+- **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
 - **P2:** cook and verify steps in CI; `CiStep::Package`.
 - **P4 (v2):** remote execution, shared remote cache, warm snapshots.
 - **P7 (v3):** hermetic REAPI, release matrix.

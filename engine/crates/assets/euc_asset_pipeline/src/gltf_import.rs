@@ -736,9 +736,11 @@ fn decode_embedded(name: &str, mime: &str, bytes: &[u8]) -> Result<TextureSource
     let mut texture = match mime {
         "image/png" => crate::raster::decode_png_texture(bytes)?,
         "image/x-exr" | "image/exr" => crate::raster::decode_exr(bytes)?,
+        "image/jpeg" => crate::image_import::decode_jpeg_texture(bytes)?,
+        "image/ktx2" => crate::image_import::decode_texture(bytes)?,
         other => {
             return Err(err(format!(
-                "embedded {other} images are not supported (PNG and EXR are)"
+                "embedded {other} images are not supported (PNG, JPEG, KTX2 and EXR are)"
             )))
         }
     };

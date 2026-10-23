@@ -950,3 +950,83 @@ fn verify_sample_rechecks_fraction() {
         .unwrap_err();
     assert!(err.to_string().contains("no cook farm"), "{err}");
 }
+
+#[test]
+fn jpeg_ktx2_and_obj_cook() {
+    let project = Project::new("formats");
+    let rgba: Vec<u8> = (0..16 * 16).flat_map(|i| [i as u8, 128, 64, 255]).collect();
+    project.write(
+        "textures/photo.jpg",
+        &crate::encode_jpeg(16, 16, &rgba, 90).unwrap(),
+    );
+    let texture = crate::TextureIr {
+        name: "bricks".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(rgba.clone()),
+        srgb: true,
+    };
+    let bc7 = crate::cook_texture(
+        &texture,
+        crate::TextureUsage::Color,
+        crate::Compression::Block,
+        true,
+    )
+    .unwrap();
+    project.write("textures/bricks.ktx2", &crate::encode_ktx2(&bc7).unwrap());
+    project.write(
+        "props/crate.obj",
+        b"mtllib crate.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+          usemtl wood\nf 1/1 2/2 3/3 4/4\n",
+    );
+    project.write(
+        "props/crate.mtl",
+        b"newmtl wood\nKd 0.5 0.4 0.3\nmap_Kd photo.jpg\n",
+    );
+    project.write(
+        "props/photo.jpg",
+        &crate::encode_jpeg(16, 16, &rgba, 90).unwrap(),
+    );
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let report = cooker
+        .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+
+    let photo = CookedTexture::decode(&artifact(&report, "textures/photo.jpg").bytes).unwrap();
+    assert_eq!((photo.width, photo.height), (16, 16));
+    assert_eq!(photo.format, TextureFormat::Rgba8Srgb);
+
+    // The KTX2's BC7 levels pass through as they are.
+    let bricks = CookedTexture::decode(&artifact(&report, "textures/bricks.ktx2").bytes).unwrap();
+    assert_eq!(bricks.format, TextureFormat::Bc7Srgb);
+    assert_eq!(bricks.mips, bc7.mips);
+
+    let crate_scene = report
+        .sources
+        .iter()
+        .find(|s| s.path == "props/crate.obj")
+        .unwrap();
+    let mesh = crate_scene
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::MESH)
+        .unwrap();
+    assert_eq!(decode_cooked_mesh(&mesh.bytes).unwrap().triangle_count(), 2);
+    assert!(crate_scene
+        .artifacts
+        .iter()
+        .any(|a| a.type_id == types::MATERIAL));
+    // The material file and its texture are dependencies of the scene.
+    let obj = db.by_path("props/crate.obj").unwrap();
+    for dep in ["props/crate.mtl", "props/photo.jpg"] {
+        let id = db.by_path(dep).unwrap();
+        assert!(
+            db.graph()
+                .dependents(id, euc_asset_db::EdgeMask::ALL)
+                .contains(&obj),
+            "{dep}"
+        );
+    }
+}

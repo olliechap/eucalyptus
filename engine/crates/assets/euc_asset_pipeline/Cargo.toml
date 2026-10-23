@@ -27,6 +27,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 gltf = { workspace = true }
 exr = { workspace = true }
+ktx2 = { workspace = true }
 ufbx = { workspace = true }
 meshopt = { workspace = true }
 
