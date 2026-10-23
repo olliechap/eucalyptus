@@ -105,7 +105,8 @@ fn parse_number(input: syn::parse::ParseStream) -> Result<f64> {
     Ok(if negative { -value } else { value })
 }
 
-/// Reads `hint(...)`: `range(min = 0, max = 10)`, `step = 0.5`, `unit = "m"`,
+/// Reads `hint(...)`: `range(min = 0, max = 10)` (or one end, `range(min = 0)`, leaving the
+/// other infinite), `step = 0.5`, `unit = "m"`,
 /// `tooltip = "..."`, `hidden` and `read_only`.
 fn parse_hints(
     meta: &syn::meta::ParseNestedMeta,
@@ -128,20 +129,33 @@ fn parse_hints(
                     }
                     Ok(())
                 })?;
-                let (Some(min), Some(max)) = (min, max) else {
+                if min.is_none() && max.is_none() {
                     return Err(hint.error(format!(
-                        "the range on field `{field}` needs both `min` and `max`"
-                    )));
-                };
-                if min > max {
-                    return Err(hint.error(format!(
-                        "the range on field `{field}` has min {min} above max {max}"
+                        "the range on field `{field}` needs `min`, `max` or both"
                     )));
                 }
-                let (min, max) = (
-                    proc_macro2::Literal::f64_suffixed(min),
-                    proc_macro2::Literal::f64_suffixed(max),
-                );
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min > max {
+                        return Err(hint.error(format!(
+                            "the range on field `{field}` has min {min} above max {max}"
+                        )));
+                    }
+                }
+                // An open end is infinite.
+                let min = match min {
+                    Some(min) => {
+                        let min = proc_macro2::Literal::f64_suffixed(min);
+                        quote!(#min)
+                    }
+                    None => quote!(::core::primitive::f64::NEG_INFINITY),
+                };
+                let max = match max {
+                    Some(max) => {
+                        let max = proc_macro2::Literal::f64_suffixed(max);
+                        quote!(#max)
+                    }
+                    None => quote!(::core::primitive::f64::INFINITY),
+                };
                 quote!(::euc_reflect::EditorHint::Range { min: #min, max: #max })
             }
             "step" => {

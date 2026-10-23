@@ -30,7 +30,12 @@ pub struct Attr {
 /// A typed hint for the studio's inspector and the JSON schema, from `#[reflect(hint(...))]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorHint {
-    Range { min: f64, max: f64 },
+    /// The values allowed. An open end is infinite: `range(min = 0)` has `max` of
+    /// `f64::INFINITY`.
+    Range {
+        min: f64,
+        max: f64,
+    },
     Step(f64),
     Unit(&'static str),
     Tooltip(&'static str),
@@ -124,8 +129,12 @@ impl TypeInfo {
                 for hint in field.hints() {
                     match hint {
                         EditorHint::Range { min, max } => {
-                            property["minimum"] = min.into();
-                            property["maximum"] = max.into();
+                            if min.is_finite() {
+                                property["minimum"] = min.into();
+                            }
+                            if max.is_finite() {
+                                property["maximum"] = max.into();
+                            }
                         }
                         EditorHint::Tooltip(text) => property["description"] = text.into(),
                         EditorHint::ReadOnly => property["readOnly"] = true.into(),
