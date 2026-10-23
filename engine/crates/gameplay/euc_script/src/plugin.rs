@@ -19,6 +19,10 @@
 //! The new plugin registers into the fresh world and the snapshot is restored by name. If the
 //! new plugin's `register` panics, the old plugin registers again into another fresh world and
 //! the snapshot goes back, so the game keeps running the old code.
+//!
+//! Reflected components whose fields changed are migrated on the way back ([`crate::migrate`]):
+//! renamed, added and removed fields follow the new type's declarations and
+//! `script.migration_policy`, and a type with a missing migration refuses the swap.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -30,6 +34,7 @@ pub use euc_platform::{PluginHeader, PLUGIN_MAGIC};
 use crate::api::ApiVersion;
 use crate::host::{ModuleInfo, ModuleKind, ModuleStatus, ScriptModuleId};
 use crate::ir::CapabilitySet;
+use crate::migrate::{migrate_snapshot, TypeMigration};
 use crate::{ScriptError, ScriptHost};
 
 include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
@@ -100,6 +105,9 @@ pub struct PluginReport {
     pub types_restored: u32,
     /// Columns in the snapshot that the new plugin no longer registers, dropped.
     pub types_dropped: Vec<String>,
+    /// Reflected component types whose fields changed, and how their saved values moved
+    /// (SCRIPT-02). A [`TypeMigration::lossy`] entry lost data.
+    pub migrations: Vec<TypeMigration>,
     /// Entities alive after the swap.
     pub entities: usize,
     /// Time to check and load the new library.
@@ -278,15 +286,20 @@ impl ScriptHost {
         }
         // Everything the old code put in the world drops here, while its library is loaded.
         *world = self.fresh_world();
-        let outcome = register(&*new.plugin, world)
-            .and_then(|()| world.restore_ron_known(&snap).map_err(snapshot_err));
+        let policy = self.settings.migration_policy;
+        let outcome = register(&*new.plugin, world).and_then(|()| {
+            let (migrated, migrations) = migrate_snapshot(world, &snap, policy)?;
+            let (restored, dropped) = world.restore_ron_known(&migrated).map_err(snapshot_err)?;
+            Ok((restored, dropped, migrations))
+        });
         match outcome {
-            Ok((restored, dropped)) => {
+            Ok((restored, dropped, migrations)) => {
                 let report = PluginReport {
                     name: new.plugin.name().into(),
                     version: new.plugin.version(),
                     types_restored: restored as u32,
                     types_dropped: dropped,
+                    migrations,
                     entities: world.alive_count(),
                     load_us,
                     swap_us: started.elapsed().as_micros() as u64,

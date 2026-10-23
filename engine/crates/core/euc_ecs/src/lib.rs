@@ -228,6 +228,7 @@ type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> 
 /// A component registered with [`World::register_reflect`], read and written as a `Value`.
 struct ReflectReg {
     name: &'static str,
+    info: fn() -> &'static euc_reflect::TypeInfo,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
     set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
 }
@@ -1097,6 +1098,7 @@ impl World {
         }
         self.reflected.push(ReflectReg {
             name,
+            info: T::type_info,
             get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
             set: |world, entity, value| {
                 let component = T::from_value(value).map_err(|err| EcsError::Reflect {
@@ -1119,6 +1121,56 @@ impl World {
     /// The names of the components registered with [`Self::register_reflect`], in order.
     pub fn reflected_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.reflected.iter().map(|reg| reg.name)
+    }
+
+    /// The type info of the reflected component registered as `name`.
+    pub fn reflected_info(&self, name: &str) -> Option<&'static euc_reflect::TypeInfo> {
+        self.reflected
+            .iter()
+            .find(|reg| reg.name == name)
+            .map(|reg| (reg.info)())
+    }
+
+    /// Rewrites the reflected rows of a [`Self::snapshot_ron`] snapshot: `f` gets each column
+    /// named in `columns` (snapshotted by [`Self::register_reflect`]) whose every row decodes as
+    /// a reflected value, with its values in entity order, and may change them in place. Other
+    /// columns pass through untouched. A hot reload
+    /// migrates component state this way before restoring it.
+    pub fn map_reflected_snapshot(
+        text: &str,
+        columns: &[&str],
+        mut f: impl FnMut(&str, &mut [euc_reflect::Value]) -> Result<(), EcsError>,
+    ) -> Result<String, EcsError> {
+        let mut snap: WorldSnap =
+            ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
+        for column in &mut snap.columns {
+            if !columns.contains(&column.type_name.as_str()) {
+                continue;
+            }
+            let decoded: Option<Vec<euc_reflect::Value>> = column
+                .rows
+                .iter()
+                .flatten()
+                .map(|hex| {
+                    let bytes = decode_hex(hex)?;
+                    euc_reflect::from_binary(&bytes).ok()
+                })
+                .collect();
+            let Some(mut values) = decoded else {
+                continue;
+            };
+            f(&column.type_name, &mut values)?;
+            let mut values = values.into_iter();
+            for row in column.rows.iter_mut().flatten() {
+                if let Some(value) = values.next() {
+                    *row = euc_reflect::to_binary(&value)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                }
+            }
+        }
+        ron::to_string(&snap).map_err(|err| EcsError::Snapshot(err.to_string()))
     }
 
     /// `entity`'s `component` as a reflected value; `None` when the entity has none or no
@@ -2032,6 +2084,16 @@ struct EntitySnap {
 struct ColumnSnap {
     type_name: String,
     rows: Vec<Option<String>>,
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]

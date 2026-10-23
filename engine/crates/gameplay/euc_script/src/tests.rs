@@ -736,6 +736,132 @@ fn panicking_register_keeps_the_old_plugin_running() {
     assert_eq!(fresh_host.plugin(), None);
 }
 
+mod score_v1 {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Score {
+        pub points: i64,
+        pub label: String,
+    }
+    impl euc_ecs::Component for Score {}
+}
+
+mod score_v2 {
+    /// v1 with `points` renamed, `bonus` added with a default and `label` dropped on purpose.
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(attr(removed = "label"))]
+    pub struct Score {
+        #[reflect(attr(renamed_from = "points"))]
+        pub total: i64,
+        #[reflect(default)]
+        pub bonus: i32,
+    }
+    impl euc_ecs::Component for Score {}
+}
+
+mod score_v3 {
+    /// v1 with a field added and no migration for it.
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Score {
+        pub points: i64,
+        pub label: String,
+        pub streak: u32,
+    }
+    impl euc_ecs::Component for Score {}
+}
+
+/// A game whose `Score` layout changes between versions.
+struct ScoreGame(u32);
+
+impl GamePlugin for ScoreGame {
+    fn name(&self) -> &'static str {
+        "score_game"
+    }
+    fn version(&self) -> u32 {
+        self.0
+    }
+    fn register(&self, world: &mut World) {
+        match self.0 {
+            1 => world.register_reflect::<score_v1::Score>(),
+            2 => world.register_reflect::<score_v2::Score>(),
+            _ => world.register_reflect::<score_v3::Score>(),
+        }
+    }
+}
+
+fn scored(host: &mut ScriptHost) -> (World, Entity) {
+    let mut world = World::new(WorldDesc::default());
+    host.add_plugin(Box::new(ScoreGame(1)), &mut world).unwrap();
+    let e = world.spawn();
+    world
+        .insert(
+            e,
+            score_v1::Score {
+                points: 42,
+                label: "lap".into(),
+            },
+        )
+        .unwrap();
+    (world, e)
+}
+
+#[test]
+fn swap_migrates_renamed_added_and_removed_fields() {
+    let mut host = ScriptHost::new();
+    let (mut world, e) = scored(&mut host);
+    let report = host.add_plugin(Box::new(ScoreGame(2)), &mut world).unwrap();
+    assert_eq!(
+        world.get::<score_v2::Score>(e),
+        Some(&score_v2::Score {
+            total: 42,
+            bonus: 0
+        })
+    );
+    let [m] = report.migrations.as_slice() else {
+        panic!("one migration: {:?}", report.migrations);
+    };
+    assert_eq!(m.type_name, "Score");
+    assert_eq!(m.renamed, [("points".to_string(), "total".to_string())]);
+    assert_eq!(m.added, ["bonus"]);
+    assert_eq!(m.removed, ["label"]);
+    assert!(m.lossy(), "dropping `label` is reported");
+}
+
+#[test]
+fn missing_migration_refuses_the_swap_or_resets_by_policy() {
+    let mut host = ScriptHost::new();
+    let (mut world, e) = scored(&mut host);
+    let err = host
+        .add_plugin(Box::new(ScoreGame(3)), &mut world)
+        .unwrap_err();
+    assert!(
+        matches!(&err, ScriptError::MigrationMissing { type_path } if type_path.contains("Score.streak")),
+        "{err}"
+    );
+    assert_eq!(
+        host.plugin(),
+        Some(("score_game", 1)),
+        "the old code keeps running"
+    );
+    assert_eq!(world.get::<score_v1::Score>(e).map(|s| s.points), Some(42));
+
+    let mut host = ScriptHost::with_settings(ScriptSettings {
+        migration_policy: MigrationPolicy::DefaultInit,
+        ..ScriptSettings::default()
+    });
+    let (mut world, e) = scored(&mut host);
+    let report = host.add_plugin(Box::new(ScoreGame(3)), &mut world).unwrap();
+    assert_eq!(report.migrations[0].reset, ["streak"]);
+    assert!(report.migrations[0].lossy());
+    assert_eq!(
+        world.get::<score_v3::Score>(e),
+        Some(&score_v3::Score {
+            points: 42,
+            label: "lap".into(),
+            streak: 0
+        })
+    );
+}
+
 #[test]
 fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
     let dir = std::env::temp_dir().join(format!("eucalyptus-plugin-{}", std::process::id()));
