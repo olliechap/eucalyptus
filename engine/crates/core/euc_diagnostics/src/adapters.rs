@@ -160,14 +160,17 @@ mod tests {
                     reserved_bytes: 300,
                     hard_bytes: 1_000,
                     over_hard: false,
+                    ..TagReport::default()
                 },
                 TagReport {
                     tag: MemTag::Ecs,
                     reserved_bytes: 2_000,
                     hard_bytes: 1_500,
                     over_hard: true,
+                    ..TagReport::default()
                 },
             ],
+            ..BudgetReport::default()
         };
         let metrics = Metrics::new();
         publish_memory(&metrics, &report);

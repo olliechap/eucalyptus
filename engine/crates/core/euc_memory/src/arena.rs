@@ -305,6 +305,8 @@ mod tests {
 
     #[test]
     fn aligned_block_alignment_64_and_4096() {
+        // Reserves bytes, which moves the pressure other tests watch.
+        let _budgets = budgets();
         for align in [64, 4096] {
             let block = AlignedBlock::new_zeroed(100, align, MemTag(201)).unwrap();
             assert_eq!(block.as_ptr() as usize % align, 0, "align {align}");
@@ -369,6 +371,8 @@ mod tests {
 
     #[test]
     fn frame_arena_reset_reuses_pages() {
+        // Reserves bytes, which moves the pressure other tests watch.
+        let _budgets = budgets();
         let mut frame = FrameArena::virtual_backed(16 << 20, MemTag(211)).unwrap();
         assert_eq!(frame.committed_bytes(), 0);
         let first = frame.alloc([1u64; 64]).unwrap() as *mut [u64; 64];
@@ -394,6 +398,8 @@ mod tests {
 
     #[test]
     fn virtual_frame_arena_errors_at_its_reserve() {
+        // Reserves bytes, which moves the pressure other tests watch.
+        let _budgets = budgets();
         let frame = FrameArena::virtual_backed(64 * 1024, MemTag(212)).unwrap();
         let err = loop {
             if let Err(err) = frame.alloc([0u8; 4096]) {

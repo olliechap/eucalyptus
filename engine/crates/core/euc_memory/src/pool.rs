@@ -29,6 +29,9 @@ pub struct Pool<T> {
     free: Vec<u32>,
     live: usize,
     max_capacity: Option<u32>,
+    /// Debug builds count releases and reads through freed or stale handles.
+    #[cfg(debug_assertions)]
+    violations: std::sync::atomic::AtomicU64,
 }
 
 impl<T> Pool<T> {
@@ -39,6 +42,8 @@ impl<T> Pool<T> {
             free: Vec::new(),
             live: 0,
             max_capacity,
+            #[cfg(debug_assertions)]
+            violations: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -77,25 +82,50 @@ impl<T> Pool<T> {
         })
     }
 
+    /// Releases and returns the value. A handle already released (a double free) or from an
+    /// earlier generation (a use after free) is refused, and debug builds count it in
+    /// [`guard_violations`](Self::guard_violations).
     pub fn release(&mut self, handle: PoolHandle<T>) -> Result<T, MemoryError> {
-        let Some(entry) = self.slots.get_mut(handle.slot as usize) else {
+        let value = self
+            .slots
+            .get_mut(handle.slot as usize)
+            .filter(|entry| entry.generation == handle.generation)
+            .and_then(|entry| entry.value.take());
+        let Some(value) = value else {
+            self.violation();
             return Err(MemoryError::BadHandle);
         };
-        if entry.generation != handle.generation {
-            return Err(MemoryError::BadHandle);
-        }
-        let value = entry.value.take().ok_or(MemoryError::BadHandle)?;
         self.free.push(handle.slot);
         self.live -= 1;
         Ok(value)
     }
 
+    /// The value, or `None` for a freed or stale handle, which debug builds count.
     pub fn get(&self, handle: PoolHandle<T>) -> Option<&T> {
-        let entry = self.slots.get(handle.slot as usize)?;
-        if entry.generation != handle.generation {
-            return None;
+        let value = self
+            .slots
+            .get(handle.slot as usize)
+            .filter(|entry| entry.generation == handle.generation)
+            .and_then(|entry| entry.value.as_ref());
+        if value.is_none() {
+            self.violation();
         }
-        entry.value.as_ref()
+        value
+    }
+
+    fn violation(&self) {
+        #[cfg(debug_assertions)]
+        self.violations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Releases and reads through freed or stale handles so far. Always 0 in release builds,
+    /// which do not count.
+    pub fn guard_violations(&self) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.violations.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(debug_assertions))]
+        0
     }
 
     pub fn len(&self) -> usize {
@@ -124,5 +154,21 @@ mod tests {
         assert!(pool.acquire("d".to_string()).is_err());
         assert_eq!(pool.len(), 2);
         let _ = (h2, h3);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn pool_guard_detects_double_free() {
+        let mut pool = Pool::new(MemTag::Kernel, 4, None);
+        let h = pool.acquire(1u32).unwrap();
+        assert_eq!(pool.release(h), Ok(1));
+        assert_eq!(pool.guard_violations(), 0);
+        assert_eq!(pool.release(h), Err(MemoryError::BadHandle), "double free");
+        assert_eq!(pool.guard_violations(), 1);
+        let again = pool.acquire(2u32).unwrap();
+        assert_eq!(pool.get(h), None, "use after free reads nothing");
+        assert_eq!(pool.guard_violations(), 2);
+        assert_eq!(pool.get(again), Some(&2));
+        assert_eq!(pool.guard_violations(), 2);
     }
 }
