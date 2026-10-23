@@ -19,8 +19,9 @@
   `FrameArena::virtual_backed` (MEM-03).
 - Pressure with hysteresis, subscribers, a report of every tag and pool guards (MEM-04).
 - `src/leak.rs`: `LeakTracker`, sampled call sites in a fixed live-set table, marks and diffs;
-  `EucAllocator` feeds it (MEM-05, review). Diagnostics' JSON adapters and `euc_engine_mcp`'s
-  `mem_*` tools serve it, since diagnostics hosting the surface needs a layer-map edge.
+  `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, review). Diagnostics' JSON
+  adapters and its `mem_*` surface (`MemorySurface`, behind diagnostics' `tools` feature) serve
+  it; `euc_engine_mcp` registers the surface.
 - **Missing:** naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
   `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).

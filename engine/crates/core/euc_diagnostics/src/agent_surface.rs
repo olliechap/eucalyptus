@@ -1,16 +1,18 @@
-//! `mem_*`: this process's memory through diagnostics' adapter (MEM-05).
+//! `mem_*`: this process's memory as an agent surface (MEM-05, DIAG-D10, MEMORY-D8), built with
+//! the `tools` feature.
 //!
-//! Memory is the bottom crate and cannot register a surface itself (MEMORY-D8), so its reports
-//! come here as diagnostics' JSON: budgets and tags from `MemorySystem::report`, and leak diffs
-//! from `LeakTracker`. They describe the server process, which is where headless sessions run;
-//! allocated bytes count only when the binary installs `EucAllocator`, as `eucalyptus-mcp` does.
-//! Leak sites are return addresses: naming them is still to do. `mem.simulate_pressure`,
-//! `mem.frame_arena_stats` and `mem.alloc_guard_violations` wait for the parts they report on.
+//! Memory is the bottom crate and cannot register a surface itself (MEMORY-D8), so diagnostics
+//! does it over its own JSON adapters: budgets and tags from `MemorySystem::report`, and leak
+//! diffs from `LeakTracker`. The host (`euc_engine_mcp`) only registers it. The tools describe
+//! the process that hosts them, which is where headless sessions run; allocated bytes count only
+//! when the binary installs `EucAllocator`, as `eucalyptus-mcp` does. Leak sites are return
+//! addresses: naming them is still to do. `mem.simulate_pressure`, `mem.frame_arena_stats` and
+//! `mem.alloc_guard_violations` wait for the parts they report on.
 
+use crate::{leak_diff_json, memory_report_json, top_tags_json};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_diagnostics::{leak_diff_json, memory_report_json, top_tags_json};
 use euc_memory::{flush_thread_counters, LeakTracker, MemorySystem};
 use serde_json::{json, Value};
 

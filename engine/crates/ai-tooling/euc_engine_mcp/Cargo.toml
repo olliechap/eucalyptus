@@ -29,9 +29,9 @@ euc_asset_pipeline = { workspace = true }
 euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
-euc_diagnostics = { workspace = true }
-# The mem_leak_* tools need the sampler (MEM-05).
-euc_memory = { workspace = true, features = ["leak-sampling"] }
+# Diagnostics hosts the mem_* surface (MEM-05); this crate registers it.
+euc_diagnostics = { workspace = true, features = ["tools"] }
+euc_memory = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
 euc_behavior = { workspace = true }
