@@ -39,6 +39,7 @@
 
 pub mod anim;
 mod attributes;
+mod bots;
 pub mod camera;
 mod checkpoint;
 mod combat;
@@ -59,6 +60,9 @@ mod tags;
 pub use attributes::{
     aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,
     AttributeSetDef, AttributeSlot, ModOp,
+};
+pub use bots::{
+    run_bot_controllers, view_dir, BotSteering, BotsPlugin, BLOCKED_TICKS, BOT_CONTROLLERS,
 };
 pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{

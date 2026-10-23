@@ -23,6 +23,7 @@
             cost: [Cpu],
             phase: 3,
             spec: "Tick timeline and budgets",
+            live: true,
         ),
         (
             key: "ai.perception_rays_per_tick",
@@ -36,6 +37,7 @@
             cost: [Cpu],
             phase: 3,
             spec: "Perception",
+            live: true,
         ),
         (
             key: "ai.lod_distances_m.full",
@@ -88,6 +90,7 @@
             cost: [Cpu],
             phase: 3,
             spec: "Tick timeline and budgets",
+            live: true,
         ),
         (
             key: "ai.minimal_interval",
@@ -101,6 +104,7 @@
             cost: [Cpu],
             phase: 3,
             spec: "Tick timeline and budgets",
+            live: true,
         ),
         (
             key: "ai.attack_tokens.normal",

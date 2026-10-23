@@ -1,0 +1,35 @@
+// The engine's neutral example brain: idle until alerted, then search for a while, with a parent
+// state whose transition wins over its children's. Games ship their own brains as data.
+(
+    version: 1,
+    name: "example_guard",
+    blackboard: [
+        (name: "alert", type: Bool),
+        (name: "searched", type: I32),
+        (name: "calm", type: Bool),
+    ],
+    trees: [
+        ("idle", Task(name: "wait", params: {"ticks": Num(1000000)})),
+        ("search", Sequence([
+            Task(name: "wait", params: {"ticks": Num(3)}),
+            Task(name: "set", params: {"key": Key("searched"), "value": Num(1)}),
+        ])),
+        ("report", Task(name: "set", params: {"key": Key("calm"), "value": Num(1)})),
+    ],
+    machine: Some((
+        initial: "calm",
+        states: [
+            (name: "calm", initial: Some("idle"), transitions: [
+                (to: "alert", when: Key(key: "alert", op: IsSet)),
+            ]),
+            (name: "idle", parent: Some("calm"), tree: Some("idle")),
+            (name: "alert", initial: Some("search"), transitions: [
+                (to: "calm", when: Key(key: "calm", op: IsSet)),
+            ]),
+            (name: "search", parent: Some("alert"), tree: Some("search"), transitions: [
+                (to: "report", when: TreeDone(Success)),
+            ]),
+            (name: "report", parent: Some("alert"), tree: Some("report")),
+        ],
+    )),
+)

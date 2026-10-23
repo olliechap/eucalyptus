@@ -1,6 +1,64 @@
-//! A crowd score shaped by utility response curves. There is no combat brain in this slice.
+//! NPC and bot behaviour. Brains decide on a schedule (BEH-01) through a state machine (BEH-08)
+//! hosting behaviour trees (BEH-03) over a typed blackboard (BEH-02), and write action requests
+//! that gameplay executes the way it executes a player's input. Also a crowd score shaped by
+//! utility response curves.
+//!
+//! Behaviour is deterministic: brains think in entity order with random streams split from one
+//! seed, and nothing in this crate reads the wall clock or iterates a hash map.
 
 #![forbid(unsafe_code)]
+
+mod actions;
+mod asset;
+mod blackboard;
+pub mod hsm;
+mod perception;
+mod runtime;
+mod scheduler;
+mod tasks;
+mod tree;
+
+pub use actions::{ActionOutcome, ActionResult, BrainActions};
+pub use asset::{BrainAsset, BrainAssetDef, BrainLibrary, BRAIN_FORMAT_VERSION};
+pub use blackboard::{BbChangeMask, BbDyn, BbKey, BbKeyDef, BbLayout, BbType, BbValue, Blackboard};
+pub use hsm::{Hsm, HsmDef, StateDef, TransitionDef, WhenDef};
+pub use perception::{
+    perceive, Awareness, Perceivable, Perception, PerceptionConfig, PerceptionMemory,
+    PerceptionStats, SenseKind, Stimulus, StimulusKind, TargetMemory, PERCEIVE, SPAN_PERCEIVE,
+};
+pub use runtime::{
+    run_brains, think, BehaviorPlugin, BrainClock, BrainRuntime, ThinkParts, AI_ACCESS, DECIDE,
+};
+pub use scheduler::{
+    AiLod, Brain, BrainAssetId, BrainFlags, BrainScheduler, BrainSlot, FactionId, SchedulerStats,
+    ThinkReason, WakeReason, SETTING_KEYS,
+};
+pub use tree::{
+    AbortMode, BehaviorTree, BrainCtx, BtNode, BtNodeDef, BtRunner, BtState, BtStatus, BtTask,
+    BtTaskRegistry, BtTrace, CmpOp, NodeState, Param, ParamDef, TaskParams, TREE_FORMAT_VERSION,
+};
+
+/// Why a brain asset or a request was refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BehaviorError {
+    UnknownTask(String, String),
+    MissingKey(String, String),
+    InvalidAsset(String),
+    BudgetExceeded,
+}
+
+impl std::fmt::Display for BehaviorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownTask(t, tree) => write!(f, "unknown task {t} in tree {tree}"),
+            Self::MissingKey(k, l) => write!(f, "blackboard key {k} missing in {l}"),
+            Self::InvalidAsset(why) => write!(f, "brain asset invalid: {why}"),
+            Self::BudgetExceeded => write!(f, "AI memory budget exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for BehaviorError {}
 
 /// Maps a consideration input to a score in [0, 1].
 #[derive(Clone, Debug, PartialEq)]
