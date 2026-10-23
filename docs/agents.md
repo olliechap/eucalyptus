@@ -76,6 +76,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `asset_preview`: a PNG of a mesh (CPU preview renderer) or an image, which the model can see | `capture` |
 | | `asset_cook`: cook a content folder for a target and mode; report lines, errors, cache counters and memory use | `asset.write` |
 | | `asset_cache_stats`, `asset_validate`: the derived-data cache's size, and the validation rules for a trigger | `asset.read` |
+| | `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`, `asset_provenance`: a record by id or path, filtered pages, full-text search, the dependency graph either way, and provenance | `asset.read` |
+| | `asset_record_write`: record an agent provenance entry for a file the agent wrote, with its run and task; never approves | `asset.write` |
 | `gameplay` | `gameplay_validate_assets`: check `.move.ron` and `.scenario.ron` files under `content/` | `asset.read` |
 | | `gameplay_run_scenario`: run a movement scenario headless on the standard course; pass or fail per expectation and a trace hash | `session.manage` |
 | `audio` | `audio_list`, `audio_stats`: banks, events, buses, voices and voice counts of the server's headless audio engine | `world.read` |

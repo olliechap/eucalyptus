@@ -765,6 +765,38 @@ impl AssetDb {
         Ok(id)
     }
 
+    /// Records who wrote the bytes `produced` of the source at `asset.path`: creates its
+    /// record and `.meta` with that provenance entry when it has none, else appends the entry.
+    /// Bytes the record already has an entry for add nothing. Returns the id and whether an
+    /// entry was added. Approval stays a person's action ([`WriteTxn::approve`]); this never
+    /// sets it.
+    pub fn record_write(
+        &mut self,
+        asset: NewAsset,
+        produced: ContentHash,
+        origin: Origin,
+        licence: &str,
+    ) -> Result<(AssetId, bool), AssetDbError> {
+        let entry = ProvenanceEntry::new(produced, origin, licence);
+        let existing = self.by_path.get(&asset.path).copied();
+        let mut txn = self.write();
+        let id = match existing {
+            Some(id) => {
+                if txn.db.records[&id].provenance.for_hash(produced).is_some() {
+                    return Ok((id, false));
+                }
+                txn.append_provenance(id, entry);
+                id
+            }
+            None => txn.create(NewAsset {
+                provenance: vec![entry],
+                ..asset
+            }),
+        };
+        txn.commit()?;
+        Ok((id, true))
+    }
+
     fn meta_file(&self, record: &AssetRecord) -> MetaFile {
         MetaFile {
             format: META_FORMAT,

@@ -418,9 +418,10 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Marking a task done approves its asset batch under the person's name.
 - Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, review).
 - An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, review).
+- Agent tools for records, queries, search, dependencies, dependents and provenance, and `asset_record_write`, which records an agent provenance entry for bytes an agent wrote and never approves (ADB-02, review).
 
 **To do**
-- **P2–P4 (v1):** `.mreg`, placeholders looked up by asset id, semantic search, agent surface; budget scenes by real geometry instead of scene-file size.
+- **P2–P4 (v1):** `.mreg`, placeholders looked up by asset id, semantic search, the agent surface's moves, merges, redirects and licence report; budget scenes by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
 - **P7 (v3):** shared team index service, signed provenance attestations, duplicate detection.

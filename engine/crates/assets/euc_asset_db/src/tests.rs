@@ -1004,3 +1004,51 @@ fn changed_meta_is_reread() {
     assert_eq!((third.open_stats().cached, third.open_stats().read), (3, 1));
     assert_eq!(third.get(ids[2]).unwrap().tags, vec!["z".to_string()]);
 }
+
+#[test]
+fn agent_write_records_agent_provenance() {
+    let dir = Scratch::new("agent_write");
+    dir.file("data/items.ron", b"(items: [])");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let agent = || Origin::Agent {
+        role: "claude-code".into(),
+        run: "run-1".into(),
+        task: Some("GAME-07".into()),
+    };
+    let asset = || NewAsset {
+        path: "data/items.ron".into(),
+        type_id: types::DATA.into(),
+        importer: importer("ron"),
+        ..NewAsset::default()
+    };
+    let first = ContentHash::of(b"(items: [])");
+    let (id, added) = db
+        .record_write(asset(), first, agent(), "LicenseRef-Studio-Internal")
+        .unwrap();
+    assert!(added);
+    let record = db.get(id).unwrap();
+    let entry = record.provenance.latest().unwrap();
+    assert_eq!(entry.produced, first);
+    assert_eq!(entry.origin, agent());
+    assert_eq!(
+        entry.approved_by, None,
+        "recording a write never approves it"
+    );
+    // The same bytes again add nothing; new bytes add an entry to the same record.
+    assert_eq!(
+        db.record_write(asset(), first, agent(), "LicenseRef-Studio-Internal")
+            .unwrap(),
+        (id, false)
+    );
+    let second = ContentHash::of(b"(items: [1])");
+    assert_eq!(
+        db.record_write(asset(), second, agent(), "LicenseRef-Studio-Internal")
+            .unwrap(),
+        (id, true)
+    );
+    // The `.meta` holds both entries for the next open.
+    let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let entries = &reopened.get(id).unwrap().provenance.entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].produced, second);
+}

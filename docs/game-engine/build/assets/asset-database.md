@@ -15,9 +15,12 @@
   (`SourceList` import and check), `validate.rs` (rules, budget profiles). Placeholder fallbacks
   live in `euc_asset_pipeline` (`placeholder.rs`, `Content`) with the cook's refusal of missing
   references (ADB-03, review). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
+- `AssetDb::record_write` records an agent's write as provenance; the engine MCP server's
+  `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`,
+  `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, review).
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
-- **Missing:** `.mreg`, placeholders by asset id, semantic search, the agent surface. `credits.rs` and
+- **Missing:** `.mreg`, placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, review).
   Settings: 4 keys, 2 live.
 
@@ -48,7 +51,7 @@ body in the header; a bad or old cache is discarded and rebuilt).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ADB-01 | todo |
+| M1 | M | ADB-01 | review |
 
 **Goal.** Agents query, search, read provenance and run validation through `assetdb.*` tools, and
 record provenance for bytes they write.
