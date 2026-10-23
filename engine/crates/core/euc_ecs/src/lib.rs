@@ -1173,6 +1173,32 @@ impl World {
         Ok(())
     }
 
+    /// Like [`Self::restore_ron`], but a column whose name no registered component has is
+    /// skipped and named in the result rather than failing the restore. Returns how many
+    /// columns were restored and the names skipped. A hot reload restores this way after a
+    /// game drops a component type.
+    pub fn restore_ron_known(&mut self, text: &str) -> Result<(usize, Vec<String>), EcsError> {
+        let snap: WorldSnap =
+            ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
+        self.restore_entity_state(snap.generations, snap.alive)?;
+        let (mut restored, mut skipped) = (0, Vec::new());
+        for column in snap.columns {
+            match self.codecs.iter().position(|c| c.name == column.type_name) {
+                Some(index) => {
+                    self.push_codec(index, &column.rows)?;
+                    restored += 1;
+                }
+                None => skipped.push(column.type_name),
+            }
+        }
+        Ok((restored, skipped))
+    }
+
+    /// The names snapshots key component columns by, in registration order.
+    pub fn snapshot_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.codecs.iter().map(|codec| codec.name)
+    }
+
     /// Uncompressed `MSNP` snapshot. zstd is not a dependency; its licence is not chosen.
     pub fn snapshot_binary(&self) -> Result<Vec<u8>, EcsError> {
         let ron = self.snapshot_ron()?;

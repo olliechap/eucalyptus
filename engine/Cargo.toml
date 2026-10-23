@@ -38,6 +38,7 @@ members = [
     "crates/gameplay/euc_gameplay",
     "crates/gameplay/euc_gameplay_grid",
     "crates/gameplay/euc_script",
+    "crates/gameplay/euc_script/fixtures/plugin",
     "crates/gameplay/euc_narrative",
     "crates/game-ai/euc_nav",
     "crates/game-ai/euc_nav_build",

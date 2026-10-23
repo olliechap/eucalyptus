@@ -16,8 +16,12 @@
   RON snapshot.
 - `host.rs` reads `Instant::now` three times to time programs (BUILD-04 routes it through an
   injected clock or diagnostics scope).
-- **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the plugin ABI, the debugger,
-  migration across a real game crate, the 2 s reload target. Settings: 13 keys, 5 live.
+- SCRIPT-01 (review): the `GamePlugin` ABI with `export_plugin!`, a build fingerprint and header
+  check before any plugin code runs, and the full swap (load first, snapshot by name, fresh
+  world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
+- **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
+  builder, the debugger, migration across a real game crate, the 2 s edit-to-running target on a
+  game. Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
 
@@ -27,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Game crates load as `GamePlugin`s through `register`/`unregister`, and a full swap
 (fingerprint, snapshot by type path, unload, load, restore) takes under 2 s on a small game crate.

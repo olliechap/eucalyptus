@@ -3,7 +3,8 @@
 //! A graph asset ([`ScriptGraph`], RON) is type-checked and lowered by [`GraphCompiler`] to a
 //! [`GraphProgram`], which [`ScriptHost`] runs on the fixed tick with an op budget per module.
 //! Games expose values and functions to graphs through [`HostBindings`]. The host also loads a
-//! gameplay cdylib and swaps it while an ECS snapshot is restored.
+//! game crate as a [`GamePlugin`], statically or from a `cdylib` built with
+//! [`export_plugin!`], and swaps the library while the world's components are restored by name.
 //!
 //! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends, the WASM
 //! sandbox and the debugger are later phases.
@@ -17,6 +18,7 @@ mod host;
 pub mod interp;
 pub mod ir;
 pub mod nodes;
+mod plugin;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -37,6 +39,10 @@ pub use host::{
 };
 pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
 pub use ir::{CapabilitySet, GraphProgram, HostCapability};
+pub use plugin::{
+    GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
+    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC,
+};
 
 /// Setting key: hot reload on or off.
 pub const HOT_RELOAD_KEY: &str = "script.hot_reload";
@@ -193,7 +199,13 @@ pub struct ScriptHost {
     graphs: Vec<host::GraphModule>,
     queue: VecDeque<ScriptEvent>,
     in_play: bool,
+    /// The running game plugin, with the library that holds its code.
+    plugin: Option<plugin::LoadedPlugin>,
+    world_setup: Option<WorldSetup>,
 }
+
+/// Builds the fresh world a plugin swap registers into.
+type WorldSetup = Box<dyn Fn() -> World + Send + Sync>;
 
 impl Default for ScriptHost {
     fn default() -> Self {
@@ -218,6 +230,8 @@ impl ScriptHost {
             graphs: Vec::new(),
             queue: VecDeque::new(),
             in_play: false,
+            plugin: None,
+            world_setup: None,
         }
     }
 
@@ -316,11 +330,6 @@ impl ScriptHost {
             .map_err(|err| ScriptError::Snapshot(err.to_string()))?;
         Ok(version)
     }
-}
-
-pub trait GamePlugin {
-    fn name(&self) -> &'static str;
-    fn version(&self) -> u32;
 }
 
 #[cfg(test)]
