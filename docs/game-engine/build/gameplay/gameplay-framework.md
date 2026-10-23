@@ -113,7 +113,7 @@ rule, and expire on the tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | GAME-05 | todo |
+| P3a | L | GAME-05 | review |
 
 **Goal.** Damage requests flow through modifiers (armour, hit zone multipliers, resistances) to
 health, with death, downed and kill events, hit zones mapped from physics colliders on bones.

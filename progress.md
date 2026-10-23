@@ -801,6 +801,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).
 - Controller actions (fire, aim, reload, use, melee) in the one `ControllerInput`, and `PawnCommand` for bots and NPC brains through the same path (GAME-04, review).
 - Gameplay effects: instant, duration, infinite and periodic `.effect.ron` assets with tag rules and stacking policies, run on the fixed tick by `CombatPlugin` (GAME-05, review).
+- The damage pipeline: queued requests in a fixed order through resistances, armour and hit zones to health, with damaged, downed and killed events, the damage log and hit zones from colliders (GAME-06, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).

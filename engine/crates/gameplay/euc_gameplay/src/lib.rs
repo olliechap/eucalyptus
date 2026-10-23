@@ -27,6 +27,8 @@
 //! - Effects ([`GameplayEffect`], [`apply_effect`]) change attributes and grant tags, instantly,
 //!   for a time, for ever or every period, stacking by rule and expiring on the tick
 //!   ([`CombatPlugin`] runs them).
+//! - Damage ([`DamageRequest`], [`send_damage`]) is one pipeline for players, bots and the world:
+//!   resistances, armour and hit zone, then health, with [`Damaged`], [`Downed`] and [`Killed`].
 //!
 //! Install [`GameplayPlugin`] after `euc_physics::PhysicsPlugin`. Stakes, pots and other game
 //! rules are game content and do not live here.
@@ -38,6 +40,7 @@ mod attributes;
 pub mod camera;
 mod checkpoint;
 mod combat;
+mod damage;
 mod effects;
 mod error;
 pub mod harness;
@@ -58,7 +61,12 @@ pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
-pub use combat::{CombatPlugin, EFFECTS};
+pub use combat::{CombatPlugin, DAMAGE, EFFECTS};
+pub use damage::{
+    apply_damage, mitigate, resolve_hit, revive, send_damage, DamageLog, DamageLogEntry,
+    DamageQueue, DamageRequest, DamageSource, DamageTaker, Damaged, Downed, HitZone,
+    HitZoneCollider, Killed, LifeState,
+};
 pub use effects::{
     apply_effect, remove_effect, tick_effects, ActiveEffect, ActiveEffectHandle, ActiveEffects,
     EffectContext, EffectDuration, EffectEvent, EffectId, EffectLibrary, EffectModifier,
