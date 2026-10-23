@@ -9,9 +9,9 @@ mod adapters;
 mod capture;
 mod crash;
 mod kernel;
+mod metrics;
 mod registry;
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use euc_math::Vec3;
@@ -26,6 +26,7 @@ pub use crash::{
     by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
 };
 pub use kernel::{publish_latency, TracyProfiler, LATENCY_METRICS};
+pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,
@@ -55,45 +56,6 @@ pub fn init_tracing() {
         .with(capture::layer())
         .try_init();
     *installed = true;
-}
-
-#[derive(Default)]
-pub struct Metrics {
-    counters: Mutex<BTreeMap<&'static str, u64>>,
-    gauges: Mutex<BTreeMap<&'static str, i64>>,
-}
-
-impl Metrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn inc(&self, name: &'static str, by: u64) {
-        let mut counters = self.counters.lock().expect("metrics");
-        *counters.entry(name).or_insert(0) += by;
-    }
-
-    pub fn get(&self, name: &str) -> u64 {
-        self.counters
-            .lock()
-            .expect("metrics")
-            .get(name)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    pub fn set_gauge(&self, name: &'static str, value: i64) {
-        self.gauges.lock().expect("metrics").insert(name, value);
-    }
-
-    pub fn gauge(&self, name: &str) -> i64 {
-        self.gauges
-            .lock()
-            .expect("metrics")
-            .get(name)
-            .copied()
-            .unwrap_or(0)
-    }
 }
 
 #[derive(
@@ -145,40 +107,6 @@ impl LogRing {
 
     pub fn records(&self) -> impl Iterator<Item = &LogRecord> {
         self.items.iter()
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Histogram {
-    bounds: [f64; 4],
-    counts: [u64; 5],
-}
-
-impl Histogram {
-    pub fn new() -> Self {
-        Self {
-            bounds: [1.0, 4.0, 16.0, 64.0],
-            counts: [0; 5],
-        }
-    }
-
-    pub fn record(&mut self, value: f64) {
-        let index = self
-            .bounds
-            .iter()
-            .position(|bound| value < *bound)
-            .unwrap_or(self.counts.len() - 1);
-        self.counts[index] = self.counts[index].saturating_add(1);
-    }
-
-    pub fn count(&self) -> u64 {
-        self.counts.iter().copied().sum()
-    }
-}
-
-impl Default for Histogram {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

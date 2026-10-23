@@ -13,11 +13,13 @@
 - `src/lib.rs` (621 lines): tracing init, `LogRing`, `log_capture()` for the studio's output log,
   `Metrics` (counters, gauges, histograms), `profile_scope!`, `euc_check!`/`euc_invariant!`,
   `BudgetMonitor`, `DebugDraw`/`DebugLine`, `write_crash_report` (a local text file), crash tail.
-- `src/registry.rs`: `MetricRegistry` with `euc.<module>.<name>` names; transport registers 15.
+- `src/registry.rs`: `MetricRegistry` with `euc.<module>.<name>` names, histogram metrics and
+  interned `MetricKey`s; transport registers 15. `src/metrics.rs`: `Metrics`, with keyed samples on
+  per-thread shards merged by `Metrics::merge` (DIAG-04).
 - `src/capture.rs`: `ProfilerHooks` **struct** wrapping Tracy spans and a `trace.json` writer.
 - **Missing:** the kernel's `ProfilerHooks` trait (KERN-02) and its implementation here, the
   `CrashReport` schema and folder (telemetry duplicates crash writing), `math.*`/`mem.*` adapters,
-  histograms and per-thread shards in the registry, GPU spans, overlay pages, capture sessions.
+  GPU spans, overlay pages, capture sessions.
   Settings: 8 keys, none live.
 
 ## Work packages
@@ -89,7 +91,7 @@ setter until MEM-05 lands).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Metrics recorded from many jobs at once go to per-thread shards merged at frame end, with
 interned `MetricKey`s and histogram metrics in the catalogue.
