@@ -503,3 +503,103 @@ fn the_sky_draws_over_lighting_whichever_is_added_first() {
         .fold(0.0f32, f32::max);
     assert!(worst < 1e-3, "worst {worst}");
 }
+
+#[test]
+fn fog_settings_cap_distance_and_density_and_show_fog_views() {
+    use euc_reflect::settings::SettingValue;
+    let Some(mut rig) = Rig::new(false, None) else {
+        return;
+    };
+    let fog = FogSettings {
+        height_fog: HeightFog {
+            density: 0.004,
+            height: 0.0,
+        },
+        ..FogSettings::default()
+    };
+    rig.env.set_sun(Sun::default());
+    rig.env.set_fog(fog);
+    // Looking level at the sky from 2 m up: the sky counts as 2,000 m away.
+    let eye = 2.0f32;
+    let view = camera(at(0.0, eye as f64, 0.0), at(0.0, eye as f64, -1.0));
+    let (x, y) = (32, 32);
+    let dir = pixel_dir(&view, x, y);
+    // The fog media view draws the fog amount as grey.
+    let used = rig.r.apply_settings(&|key| {
+        (key == "r.env.debug_view").then(|| SettingValue::Text("fog_media".into()))
+    });
+    assert!(used.iter().any(|k| k == "r.env.debug_view"), "{used:?}");
+    let amount = |rig: &mut Rig| {
+        let px = rig.render(&view)[(y * SIZE + x) as usize];
+        assert!(
+            (px[0] - px[1]).abs() < 1e-3 && (px[1] - px[2]).abs() < 1e-3,
+            "{px:?}"
+        );
+        px[0]
+    };
+    let full = amount(&mut rig);
+    let want = fog_amount_ray(fog.height_fog, eye, dir.y, fog.sky_distance_m);
+    assert!((full - want).abs() < 0.01, "{full} vs {want}");
+
+    let used = rig.r.apply_settings(&|key| match key {
+        "r.env.fog_far_m" => Some(SettingValue::Int(200)),
+        "r.env.competitive_max_extinction" => Some(SettingValue::Float(0.001)),
+        _ => None,
+    });
+    for key in ["r.env.fog_far_m", "r.env.competitive_max_extinction"] {
+        assert!(used.iter().any(|k| k == key), "{key} in {used:?}");
+    }
+    // Fog stops at 200 m.
+    let capped = amount(&mut rig);
+    let want = fog_amount_ray(fog.height_fog, eye, dir.y, 200.0);
+    assert!((capped - want).abs() < 0.01, "{capped} vs {want}");
+    assert!(capped < full - 0.1);
+    // Competitive: the density is capped too.
+    rig.env.set_competitive(true);
+    let thin = amount(&mut rig);
+    let capped_fog = HeightFog {
+        density: 0.001,
+        height: 0.0,
+    };
+    let want = fog_amount_ray(capped_fog, eye, dir.y, 200.0);
+    assert!((thin - want).abs() < 0.01, "{thin} vs {want}");
+    assert!(thin < capped);
+}
+
+#[test]
+fn wind_volume_texture_matches_cpu() {
+    use euc_env_render::{WindTexture, WindVolume};
+    use euc_weather::WindField;
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let field = WindField::default();
+    let mut volume = WindVolume::new([16, 4, 8], Vec3::new(160.0, 40.0, 80.0));
+    volume.rebuild(&field, at(30.0, 5.0, -20.0), 1.0, 7.25);
+    let wind = WindTexture::new(&device, &volume).expect("wind texture");
+    assert_eq!(wind.size(), [16, 4, 8]);
+    assert_eq!(wind.read(&device).expect("read"), volume.texels());
+    // A later frame's volume uploads into the same texture.
+    volume.rebuild(&field, at(80.0, 5.0, 40.0), 1.0, 9.0);
+    wind.upload(&device, &volume).expect("upload");
+    assert_eq!(wind.read(&device).expect("read"), volume.texels());
+    let other = WindVolume::new([4, 4, 4], Vec3::new(10.0, 10.0, 10.0));
+    assert!(wind.upload(&device, &other).is_err());
+
+    // Through the feature: the handle's volume uploads in the next prepare.
+    let Some(mut rig) = Rig::new(false, None) else {
+        return;
+    };
+    assert!(rig.env.wind_texture().is_none());
+    rig.env.set_wind(volume.clone());
+    rig.render(&camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0)));
+    let texture = rig.env.wind_texture().expect("uploaded");
+    let first = rig
+        .r
+        .device()
+        .read_texture(texture, 0, 0)
+        .unwrap()
+        .to_f32()
+        .unwrap();
+    assert_eq!(first, volume.texels()[..16 * 4]);
+}

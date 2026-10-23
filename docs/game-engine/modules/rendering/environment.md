@@ -33,9 +33,12 @@ How a game turns the sky on and feeds it:
 3. Pick the brightness. A game that sets its own `SkyLight`, per round or per time of day, sets `brightness: SkyBrightness::Lighting` with `EnvironmentHandle::set_sky`, and the drawn sky then matches the ambient surfaces receive. A game that wants the sky to light the scene keeps `Sun`, and lighting gets the matching ambient.
 4. Set height fog with `EnvironmentHandle::set_fog`; `FogSettings { enabled: false, .. }` turns it off. The fog colour follows the sky's brightness too.
 
+5. Settings (ENV-01): `r.env.fog_far_m` stops fog accumulating that far from the camera, over the sky too; `EnvironmentHandle::set_competitive(true)` caps the fog density at `r.env.competitive_max_extinction`; and `r.env.debug_view` shows `fog_media` (the fog amount as grey) or `fog_inscatter` (the fog colour), while its cloud, atmosphere and water views draw nothing until those exist. The first two are live; the debug view is a Session setting, which stays without `live` like the renderer's.
+6. The wind volume on the GPU: `WindTexture` is a 3D `Rgba32Float` texture of `WindVolume`'s texels (`[x, y, z, gust]`, read with `textureLoad`). Give the feature a rebuilt volume with `EnvironmentHandle::set_wind`; it uploads in the next prepare, into the same texture while the size holds, and `EnvironmentHandle::wind_texture` returns it.
+
 Geometry drawn far out to stand in for the sky hides it. The scale is worked out on the CPU from the last frame's sun, so it trails a moving sun by one frame.
 
-**Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `euc_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. None of the `r.env.*` settings is read yet.
+**Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `euc_env_water`, weather surface effects, the `env_wind()` shader function that samples the wind texture, and the rest of the `r.env.*` surface: cloud, ocean, ripple and caustic keys, `r.env.light_pollution` and the volumetric fog slices wait for their features.
 
 ## Purpose and scope
 

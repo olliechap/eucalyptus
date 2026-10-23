@@ -6,14 +6,18 @@
 #![forbid(unsafe_code)]
 
 mod feature;
+pub mod settings;
 pub mod sky;
+mod wind;
 
 pub use feature::{EnvironmentFeature, EnvironmentHandle, SKY_FOG_PASS};
+pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
     sky_radiance_scaled, sky_scale, AnalyticSky, FogSettings, SkyBrightness, SkyScale, Sun,
     DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
 };
+pub use wind::WindTexture;
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::{WindField, WindQuery, WindSample};
@@ -45,8 +49,8 @@ pub fn wind_at(field: &WindField, pos: WorldPos, altitude_m: f32, t_game_s: f64)
 
 /// CPU reference for the global wind volume: the wind field on a grid around the camera.
 ///
-/// Each texel holds `[x, y, z, gust]`, the layout the GPU texture will use. The GPU upload and
-/// the `env_wind()` shader function come later.
+/// Each texel holds `[x, y, z, gust]`, the layout of [`WindTexture`] on the GPU. The `env_wind()`
+/// shader function comes later.
 #[derive(Clone, Debug)]
 pub struct WindVolume {
     size: [u32; 3],

@@ -8,11 +8,16 @@
 //! brightness follows [`AnalyticSky::brightness`]: the sun's illuminance, two given hemisphere
 //! radiances, or lighting's sky light. With a [`LightingHandle`] the feature hands lighting the
 //! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light.
+//!
+//! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
+//! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
+//! `r.env.debug_view`, and uploads the wind volume given to [`EnvironmentHandle::set_wind`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_lighting::{LightingHandle, SkyLight, SunState, SUN};
+use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -23,13 +28,16 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, Device,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture,
     TimestampPool,
 };
 
+use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
 };
+use crate::wind::WindTexture;
+use crate::WindVolume;
 
 /// The sky and fog pass, as it appears in the graph and in timings.
 pub const SKY_FOG_PASS: &str = "env.sky_fog";
@@ -45,6 +53,8 @@ struct EnvParams {
     // The shape's scale to nits above the horizon (rgb), and below it.
     upper: vec4<f32>,
     lower: vec4<f32>,
+    // Fog far distance in metres, debug view (0 off, 1 fog media, 2 fog in-scatter), unused.
+    extra: vec4<f32>,
 };
 struct SunUniform {
     // Direction to the sun, angular radius.
@@ -140,23 +150,34 @@ fn fs_env(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dir = normalize(b.xyz / b.w - a.xyz / a.w);
     let eye_y = env_view.eye.x;
     let fog_on = params.flags.y > 0.5;
-    if (depth <= 0.0) {
+    let sky_px = depth <= 0.0;
+    var distance = params.fog.w;
+    if (!sky_px) {
+        let w = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+        distance = length(w.xyz / w.w - u_view.camera_pos.xyz);
+    }
+    // Fog stops accumulating at the far distance.
+    distance = min(distance, params.extra.x);
+    var f = 0.0;
+    if (fog_on) {
+        f = 1.0 - exp(-fog_depth(eye_y, dir.y, distance));
+    }
+    if (params.extra.y > 1.5) {
+        return vec4<f32>(inscatter(dir), 1.0);
+    }
+    if (params.extra.y > 0.5) {
+        return vec4<f32>(f, f, f, 1.0);
+    }
+    if (sky_px) {
         if (params.flags.x < 0.5) {
             discard;
         }
-        var c = sky_radiance(dir, params.flags.z > 0.5);
-        if (fog_on) {
-            let f = 1.0 - exp(-fog_depth(eye_y, dir.y, params.fog.w));
-            c = mix(c, inscatter(dir), f);
-        }
+        let c = mix(sky_radiance(dir, params.flags.z > 0.5), inscatter(dir), f);
         return vec4<f32>(c, 1.0);
     }
     if (!fog_on) {
         discard;
     }
-    let w = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
-    let distance = length(w.xyz / w.w - u_view.camera_pos.xyz);
-    let f = 1.0 - exp(-fog_depth(eye_y, dir.y, distance));
     // Alpha blending: inscatter * f + lit * (1 - f).
     return vec4<f32>(inscatter(dir), f);
 }
@@ -168,6 +189,11 @@ struct Shared {
     sky_enabled: bool,
     sun: Sun,
     fog: FogSettings,
+    settings: EnvSettings,
+    competitive: bool,
+    /// A wind volume to upload in the next prepare.
+    wind_pending: Option<WindVolume>,
+    wind: Option<Texture>,
     pool: Option<TimestampPool>,
     stamps: u32,
     spans: Vec<(String, u32)>,
@@ -221,6 +247,27 @@ impl EnvironmentHandle {
         self.lock().fog = fog;
     }
 
+    /// The `r.env.*` settings in effect.
+    pub fn settings(&self) -> EnvSettings {
+        self.lock().settings
+    }
+
+    /// In a competitive mode fog extinction is capped at `r.env.competitive_max_extinction`,
+    /// so fog hides players equally on every quality tier.
+    pub fn set_competitive(&self, on: bool) {
+        self.lock().competitive = on;
+    }
+
+    /// Uploads `volume` to the GPU wind texture in the next prepare.
+    pub fn set_wind(&self, volume: WindVolume) {
+        self.lock().wind_pending = Some(volume);
+    }
+
+    /// The wind volume's GPU texture (see [`WindTexture`]), once one was uploaded.
+    pub fn wind_texture(&self) -> Option<Texture> {
+        self.lock().wind
+    }
+
     /// Sky and fog draws so far.
     pub fn draws(&self) -> u64 {
         self.lock().draws
@@ -265,6 +312,7 @@ pub struct EnvironmentFeature {
     fed: Option<(AnalyticSky, Sun)>,
     views: HashMap<ViewId, Buffer>,
     active: bool,
+    wind: Option<WindTexture>,
 }
 
 impl Default for EnvironmentFeature {
@@ -296,6 +344,7 @@ impl EnvironmentFeature {
             fed: None,
             views: HashMap::new(),
             active: false,
+            wind: None,
         }
     }
 
@@ -374,7 +423,7 @@ impl RenderFeature for EnvironmentFeature {
         self.gpu = Some(Gpu {
             pipeline,
             layout,
-            params: uniform("env.params", 80)?,
+            params: uniform("env.params", 96)?,
             sun: uniform("env.sun", 32)?,
         });
         if ctx.device.caps().timestamps_in_encoders {
@@ -392,14 +441,36 @@ impl RenderFeature for EnvironmentFeature {
             .as_ref()
             .and_then(|l| l.sun())
             .map(sun_from_lighting);
-        let (sky, sky_on, own_sun, fog) = {
+        let (sky, sky_on, own_sun, mut fog, settings, competitive, wind) = {
             let mut s = self.shared.lock();
             s.stamps = 0;
             s.spans.clear();
-            (s.sky, s.sky_enabled, s.sun, s.fog)
+            (
+                s.sky,
+                s.sky_enabled,
+                s.sun,
+                s.fog,
+                s.settings,
+                s.competitive,
+                s.wind_pending.take(),
+            )
         };
+        if let Some(volume) = wind {
+            let reuse = self.wind.as_ref().filter(|t| t.size() == volume.size());
+            match reuse {
+                Some(texture) => texture.upload(ctx.device, &volume)?,
+                None => self.wind = Some(WindTexture::new(ctx.device, &volume)?),
+            }
+            self.shared.lock().wind = self.wind.as_ref().map(WindTexture::texture);
+        }
+        if competitive {
+            let cap = settings.competitive_max_extinction;
+            fog.height_fog.density = fog.height_fog.density.min(cap);
+        }
         let sun = lit_sun.unwrap_or(own_sun);
-        self.active = sky_on || (fog.enabled && fog.height_fog.density > 0.0);
+        self.active = sky_on
+            || (fog.enabled && fog.height_fog.density > 0.0)
+            || settings.debug_view != EnvDebugView::Off;
         // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {
@@ -413,7 +484,7 @@ impl RenderFeature for EnvironmentFeature {
             _ => sky,
         };
         let scale = sky_scale(&sky, &sun);
-        let values: [f32; 20] = [
+        let values: [f32; 24] = [
             sky.glow.max(0.0),
             sky.ground_albedo.max(0.0),
             0.0,
@@ -433,6 +504,10 @@ impl RenderFeature for EnvironmentFeature {
             scale.lower[0],
             scale.lower[1],
             scale.lower[2],
+            0.0,
+            settings.fog_far_m,
+            settings.debug_view.code(),
+            0.0,
             0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -544,6 +619,14 @@ impl RenderFeature for EnvironmentFeature {
                 })
             },
         );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        settings::KEYS
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.shared.lock().settings.apply(key, value)
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {

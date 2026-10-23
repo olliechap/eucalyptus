@@ -92,6 +92,7 @@
             unit: "m",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -106,6 +107,7 @@
             unit: "1/m",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Risks and open questions",
         ),
         (

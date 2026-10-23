@@ -129,7 +129,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload | **P2–P3:** drawing translucent materials, masked shadows, occlusion channel and UV1, per-entity overrides, `mat.*` surface. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
 | 19 | Character rendering | `euc_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
 | 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budgets measured on a real GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
-| 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
+| 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field on the CPU and as a GPU texture, the fog distance, competitive cap and fog debug views | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, the rest of `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
 | 22 | Post and upscaling | `euc_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
 | 23 | VFX | `euc_vfx` | v1 | ✅ | `.mvfx` effects, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling | **P2–P4 (v1):** graph model and compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
 | **Simulation** | | | | | | |
@@ -567,10 +567,11 @@ Roadmap: P1 — · P2 S sky · P3 ↑ · P4 **v1** atmosphere, clouds, dust · P
 
 **Done**
 - GPU analytic sky and height fog in one pass after lighting, following lighting's sun and feeding its sky ambient; sky brightness modes; CPU references matched by GPU tests.
-- Wind from the weather field; `WindVolume` on the CPU.
+- Wind from the weather field; `WindVolume` on the CPU and `WindTexture` on the GPU.
+- `r.env.fog_far_m` and `r.env.competitive_max_extinction` live; the fog views of `r.env.debug_view`.
 
 **To do**
-- **P4 (v1):** Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, cloud layers, froxel fog with dust, wind volume as a GPU texture, `r.env.*` settings (none are read yet).
+- **P4 (v1):** Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, cloud layers, froxel fog with dust, `env_wind()` in shaders, the rest of the `r.env.*` settings.
 - **P5 (v2):** water (`euc_env_water`, `WaterQuery`), rain, wetness and puddles, weather surface effects.
 - **P7 (v3):** spectral sky, storm-scale clouds.
 
