@@ -175,6 +175,20 @@ work-graph VSM.
 
 **Spec.** Evolution path v3.
 
+### LGT-13 Move the `light_*` agent surface into `euc_lighting`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | MCP-15 | todo |
+
+**Scope.** The `light_*` tools live in `euc_engine_mcp/src/lighting.rs` today. Move them into `euc_lighting`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.

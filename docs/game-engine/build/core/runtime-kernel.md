@@ -355,6 +355,20 @@ critical-path reports for agents.
 
 **Spec.** [Evolution path](../../modules/core/runtime-kernel.md#evolution-path) v3.
 
+### KERN-14 Move the `kernel_*` agent surface into `euc_kernel`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | MCP-15 | todo |
+
+**Scope.** The `kernel_*` tools live in `euc_engine_mcp/src/kernel.rs` today. Move them into `euc_kernel`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. `euc_kernel` is at L0 like `euc_agent_surface`, so the move needs the peer edge `("euc_kernel", "euc_agent_surface")` in `engine/layers.ron`, a protected file whose change goes to the protected-file review first. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

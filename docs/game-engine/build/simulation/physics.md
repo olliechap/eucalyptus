@@ -218,6 +218,20 @@ cross-platform deterministic rollback.
 
 **Spec.** Evolution path v3.
 
+### PHYS-15 Move the `physics_*` agent surface into `euc_physics`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | MCP-15 | todo |
+
+**Scope.** The `physics_*` tools live in `euc_engine_mcp/src/physics.rs` today. Move them into `euc_physics`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.

@@ -203,6 +203,20 @@ cloth) with a G-buffer id.
 
 **Spec.** Evolution path v3.
 
+### MAT-14 Move the `mat_*` agent surface into `euc_materials`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Scope.** The `mat_*` tools live in `euc_engine_mcp/src/materials.rs` today. Move them into `euc_materials`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. A failed compile keeps the last good pipeline; no panic, no black frame.

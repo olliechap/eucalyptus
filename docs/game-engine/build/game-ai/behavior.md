@@ -273,6 +273,20 @@ stays within the budget; the scheduler's per-tick spend includes the nav expansi
 
 **Review.** Queries run in the decide budget, sliced across ticks.
 
+### BEH-19 Move the `ai_*` agent surface into `euc_behavior`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | MCP-15 | todo |
+
+**Scope.** The `ai_*` tools live in `euc_engine_mcp/src/ai.rs` today. Move them into `euc_behavior`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. Bots act only through the gameplay path players use.
