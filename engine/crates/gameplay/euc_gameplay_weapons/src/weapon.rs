@@ -8,6 +8,7 @@ use euc_gameplay::{
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, WorldTransform};
 
+use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
 
 /// Where a weapon is in its cycle.
@@ -41,6 +42,8 @@ pub struct Weapon {
     /// Seeds every shot's recoil noise and spread with the shot's sequence number. Both sides of
     /// a networked game give a weapon the same seed, so they agree on every shot.
     pub seed: u64,
+    /// The swing in progress, for a melee weapon.
+    pub swing: Option<Swing>,
 }
 
 impl Component for Weapon {}
@@ -59,6 +62,7 @@ impl Weapon {
             last: PawnActions::default(),
             recoil: RecoilState::default(),
             seed: 0x9E37_79B9_7F4A_7C15 ^ u64::from(def.0),
+            swing: None,
         }
     }
 
@@ -176,7 +180,8 @@ fn reserve_of(world: &World, owner: Entity, item: Option<&str>) -> u32 {
     }
 }
 
-/// One tick of every active weapon, in entity order: reloads count down, then triggers fire.
+/// One tick of every active weapon, in entity order: reloads count down, then triggers fire;
+/// then every projectile in flight moves.
 pub fn run_weapons(world: &mut World) {
     let clock = world
         .resource::<GameplayClock>()
@@ -209,6 +214,32 @@ pub fn run_weapons(world: &mut World) {
         };
         let pressed = actions.pressed_since(&w.last);
         w.last = actions;
+
+        if let Delivery::Melee { .. } = def.delivery {
+            // A swing needs no ammo: a press starts one, and it runs to its end.
+            if w.swing.is_none() && pressed.fire {
+                if let Some((origin, dir)) = aim_of(world, w.owner) {
+                    w.swing = Some(Swing {
+                        shot_seq: w.shot_seq,
+                        ..Swing::default()
+                    });
+                    world.send_event(WeaponFired {
+                        weapon: entity,
+                        owner: w.owner,
+                        shot_seq: w.shot_seq,
+                        origin,
+                        dir,
+                        hit: None,
+                    });
+                    w.shot_seq = w.shot_seq.wrapping_add(1);
+                }
+            }
+            if let Some(swing) = w.swing {
+                w.swing = run_swing(world, &library, w.def, entity, w.owner, swing);
+            }
+            let _ = world.insert(entity, w);
+            continue;
+        }
 
         if let WeaponState::Reloading { left } = w.state {
             if left <= 1 {
@@ -281,6 +312,7 @@ pub fn run_weapons(world: &mut World) {
             .recover(&def.recoil, &def.spread, clock.tick_dt, holding);
         let _ = world.insert(entity, w);
     }
+    run_projectiles(world, &library);
 }
 
 fn fire_one(
@@ -303,6 +335,17 @@ fn fire_one(
     w.recoil.kick(&def.recoil, &def.spread, w.seed, shot_seq);
     let hit = match def.delivery {
         Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),
+        Delivery::Projectile { .. } => {
+            let shot = ShotRef {
+                weapon: entity,
+                owner: w.owner,
+                def: w.def,
+                shot_seq,
+            };
+            spawn_projectile(world, shot, origin, dir, library);
+            None
+        }
+        Delivery::Melee { .. } => None,
     };
     if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def)) {
         if let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e)) {

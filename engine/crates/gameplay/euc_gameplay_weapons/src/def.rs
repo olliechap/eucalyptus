@@ -24,6 +24,33 @@ pub enum FireMode {
 pub enum Delivery {
     /// A trace through the query snapshot, hitting at once.
     Hitscan { range_m: f32 },
+    /// A projectile entity that flies under gravity and drag, swept each tick in one batch.
+    Projectile {
+        speed_mps: f32,
+        /// Multiplies the physics world's gravity; 0 flies straight.
+        #[serde(default = "one")]
+        gravity_scale: f32,
+        /// Linear drag per second: each tick the velocity is divided by `1 + drag * dt`.
+        #[serde(default)]
+        drag: f32,
+        /// 0 is a point; above it, a sphere.
+        #[serde(default)]
+        radius_m: f32,
+        lifetime_s: f32,
+    },
+    /// A swing: a sphere swept from the eye along the view while the hit window is open. The
+    /// window opens and closes on the owner's `melee.open` and `melee.close` animation notifies
+    /// when it has an animation graph, and at `window_s` into the swing otherwise.
+    Melee {
+        reach_m: f32,
+        radius_m: f32,
+        swing_secs: f32,
+        window_s: (f32, f32),
+    },
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// What a hit does, before the target's resistances, armour and zone.
@@ -115,9 +142,43 @@ impl WeaponDef {
         if let FireMode::Burst { count: 0 } = self.fire_mode {
             return bad("a burst needs at least 1 shot".into());
         }
+        let not_negative = |v: f32| v.is_finite() && v >= 0.0;
         match self.delivery {
             Delivery::Hitscan { range_m } if !positive(range_m) => {
                 return bad(format!("range {range_m} must be above 0"));
+            }
+            Delivery::Projectile {
+                speed_mps,
+                gravity_scale,
+                drag,
+                radius_m,
+                lifetime_s,
+            } if !(positive(speed_mps)
+                && gravity_scale.is_finite()
+                && not_negative(drag)
+                && not_negative(radius_m)
+                && positive(lifetime_s)) =>
+            {
+                return bad(
+                    "a projectile needs a speed and lifetime above 0, drag and radius 0 or more"
+                        .into(),
+                );
+            }
+            Delivery::Melee {
+                reach_m,
+                radius_m,
+                swing_secs,
+                window_s: (open, close),
+            } if !(positive(reach_m)
+                && not_negative(radius_m)
+                && positive(swing_secs)
+                && not_negative(open)
+                && open <= close
+                && close <= swing_secs) =>
+            {
+                return bad(
+                    "a swing needs reach and length above 0 and its window inside it".into(),
+                );
             }
             _ => {}
         }
@@ -133,7 +194,6 @@ impl WeaponDef {
         {
             return bad("falloff distances must be finite and increasing".into());
         }
-        let not_negative = |v: f32| v.is_finite() && v >= 0.0;
         let r = &self.recoil;
         if !(not_negative(r.noise_deg) && not_negative(r.recovery_deg_per_s))
             || r.kicks.iter().any(|k| !k.0.is_finite() || !k.1.is_finite())

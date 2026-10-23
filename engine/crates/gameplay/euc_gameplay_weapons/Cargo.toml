@@ -15,6 +15,7 @@ euc_ecs = { workspace = true }
 euc_reflect = { workspace = true }
 euc_physics = { workspace = true }
 euc_gameplay = { workspace = true }
+euc_animation = { workspace = true }
 serde = { workspace = true }
 
 [lints.rust]

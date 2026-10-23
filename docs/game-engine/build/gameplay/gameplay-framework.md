@@ -157,7 +157,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | todo |
+| P3a | M | GAME-07 | review |
 
 **Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
 sweeps on animation notifies (the slice's melee weapon).
