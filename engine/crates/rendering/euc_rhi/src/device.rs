@@ -192,7 +192,7 @@ fn software_fallback() -> bool {
             && std::env::var_os("VK_ICD_FILENAMES").is_none()
             && std::path::Path::new(LAVAPIPE_ICD).exists()
         {
-            std::env::set_var("VK_DRIVER_FILES", LAVAPIPE_ICD);
+            euc_platform::env::set_startup_var("VK_DRIVER_FILES", LAVAPIPE_ICD);
             true
         } else {
             false

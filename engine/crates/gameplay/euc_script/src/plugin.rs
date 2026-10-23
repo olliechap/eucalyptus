@@ -86,10 +86,10 @@ pub trait GamePlugin: Send + Sync + 'static {
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:expr) => {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub static EUC_PLUGIN_HEADER: $crate::PluginHeader = $crate::HOST_PLUGIN_HEADER;
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub fn euc_plugin_create() -> ::std::boxed::Box<dyn $crate::GamePlugin> {
             ::std::boxed::Box::new($plugin)
         }

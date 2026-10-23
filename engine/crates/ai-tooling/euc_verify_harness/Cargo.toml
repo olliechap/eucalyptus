@@ -23,6 +23,9 @@ euc_ecs = { workspace = true, optional = true }
 euc_math = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
+[dev-dependencies]
+euc_platform = { workspace = true, default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 

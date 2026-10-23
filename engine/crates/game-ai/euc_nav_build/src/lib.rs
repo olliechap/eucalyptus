@@ -478,7 +478,7 @@ pub(crate) fn build_tile(
     let (mut contours, loops) = contour::trace(grid, &reg);
     let bad: Vec<u16> = loops
         .iter()
-        .filter(|(_, &n)| n > 1)
+        .filter(|&(_, &n)| n > 1)
         .map(|(&r, _)| r)
         .collect();
     let mut regions = usize::from(count);

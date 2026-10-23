@@ -1,0 +1,3 @@
+# The code is on edition 2024; formatting keeps the 2021 style so the move to 2024 (BUILD-06)
+# changes no lines by style alone. Switching the style is its own change.
+style_edition = "2021"
