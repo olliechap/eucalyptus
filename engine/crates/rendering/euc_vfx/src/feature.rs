@@ -32,21 +32,38 @@ use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, CommandEncoder,
     ComputePassDesc, ComputePipelineDesc, CullMode, Device, Format, GraphicsPipelineDesc, LoadOp,
-    PipelineDesc, PipelineHandle, RasterState, ShaderStages, StoreOp, Texture, TextureDesc,
-    TextureUsage,
+    PipelineDesc, PipelineHandle, PrimitiveTopology, RasterState, ShaderStages, StoreOp, Texture,
+    TextureDesc, TextureUsage,
 };
 
 use crate::asset::{VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
-use crate::settings::{VfxTier, SETTING_KEYS};
+use crate::debug::{
+    bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
+    VERTEX_FLOATS,
+};
+use crate::settings::VfxTier;
 use crate::timing::PassTimings;
 use crate::world::{
-    SpawnVfx, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo, VfxStats, VfxSystemId,
-    VfxWorld, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
+    EmitterBounds, SpawnVfx, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo,
+    VfxStats, VfxSystemId, VfxWorld, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
 
 /// Most fixed steps one frame simulates. A frame further behind skips the rest of the time.
 pub const MAX_STEPS_PER_FRAME: u64 = 8;
+
+/// [`SETTING_KEYS`] and `vfx.debug_view`: every key the feature applies.
+const FEATURE_SETTINGS: &[&str] = &[
+    "vfx.tier",
+    "vfx.heap_mb",
+    "vfx.budget.weapons.particles",
+    "vfx.budget.impacts.particles",
+    "vfx.budget.explosions.particles",
+    "vfx.budget.ambient.particles",
+    "vfx.budget.weather.particles",
+    "vfx.budget.cinematic.particles",
+    DEBUG_VIEW,
+];
 
 const SIM_PASS: &str = "vfx.simulate";
 const DRAW_PASS: &str = "vfx.draw";
@@ -487,6 +504,9 @@ struct Shared {
     draw_count: u32,
     draw_total: u32,
     views: HashMap<ViewId, ViewBuffers>,
+    debug: VfxDebugView,
+    /// Debug vertices and how many fit.
+    debug_vertices: Option<(Buffer, u64)>,
 }
 
 /// The handle game code keeps: load effects, spawn and stop them, read stats. Cheap to clone.
@@ -532,6 +552,20 @@ impl Vfx {
 
     pub fn settings(&self) -> VfxSettings {
         self.lock().world.settings().clone()
+    }
+
+    /// The debug overlay drawn from the next frame (`vfx.debug_view`).
+    pub fn set_debug_view(&self, view: VfxDebugView) {
+        self.lock().debug = view;
+    }
+
+    pub fn debug_view(&self) -> VfxDebugView {
+        self.lock().debug
+    }
+
+    /// Every running emitter's bounds.
+    pub fn emitter_bounds(&self) -> Vec<EmitterBounds> {
+        self.lock().world.emitter_bounds()
     }
 
     /// Live particles per emitter, as of the last frame. Blocks until the GPU is done.
@@ -601,6 +635,10 @@ struct Gpu {
     gather: PipelineHandle,
     sort: PipelineHandle,
     draw: PipelineHandle,
+    overdraw: PipelineHandle,
+    debug_layout: BindGroupLayout,
+    debug_lines: PipelineHandle,
+    debug_quads: PipelineHandle,
     jobs: Buffer,
     steps: Buffer,
     draw_jobs: Buffer,
@@ -642,6 +680,8 @@ impl VfxFeature {
                 draw_count: 0,
                 draw_total: 0,
                 views: HashMap::new(),
+                debug: VfxDebugView::Off,
+                debug_vertices: None,
             })),
             timings: PassTimings::default(),
             gpu: None,
@@ -808,7 +848,8 @@ impl RenderFeature for VfxFeature {
         let view_layout = ctx.view_layout;
         let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}");
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
-        let draw_source = format!("{VIEW_WGSL}{COMMON_WGSL}{DRAW_WGSL}");
+        let draw_source = format!("{VIEW_WGSL}{COMMON_WGSL}{DRAW_WGSL}{OVERDRAW_WGSL}");
+        let debug_source = format!("{VIEW_WGSL}{DEBUG_WGSL}");
         let compute_pipeline = |source: &str, entry: &str, layout: BindGroupLayout| {
             ready_pipeline(
                 device,
@@ -839,7 +880,29 @@ impl RenderFeature for VfxFeature {
             cull: CullMode::None,
             ..RasterState::default()
         };
-        let draw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let draw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc.clone()))?;
+        desc.label = "vfx.overdraw".into();
+        desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_overdraw"));
+        let overdraw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let debug_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "vfx.debug",
+            vec![entry(0, vertex, BindingType::STORAGE_READ)],
+        ))?;
+        let debug_pipeline = |label: &str, topology: PrimitiveTopology| {
+            let mut desc =
+                GraphicsPipelineDesc::new(label, ctx.shaders.stage(&debug_source, "vs_debug"));
+            desc.fragment = Some(ctx.shaders.stage(&debug_source, "fs_debug"));
+            desc.layouts = vec![view_layout, debug_layout];
+            desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+            desc.raster = RasterState {
+                topology,
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let debug_lines = debug_pipeline("vfx.debug_lines", PrimitiveTopology::LineList)?;
+        let debug_quads = debug_pipeline("vfx.debug_panel", PrimitiveTopology::TriangleList)?;
         let upload = BufferUsage::STORAGE | BufferUsage::COPY_DST;
         let jobs = device.create_buffer(&BufferDesc::new(
             "vfx.jobs",
@@ -884,6 +947,10 @@ impl RenderFeature for VfxFeature {
             gather,
             sort,
             draw,
+            overdraw,
+            debug_layout,
+            debug_lines,
+            debug_quads,
             jobs,
             steps,
             draw_jobs,
@@ -1116,6 +1183,8 @@ impl RenderFeature for VfxFeature {
         let (gather_layout, draw_layout, draw_jobs) =
             (gpu.gather_layout, gpu.draw_layout, gpu.draw_jobs);
         let (clear, gather, sort, draw) = (gpu.clear, gpu.gather, gpu.sort, gpu.draw);
+        let (overdraw, debug_layout) = (gpu.overdraw, gpu.debug_layout);
+        let (debug_lines, debug_quads) = (gpu.debug_lines, gpu.debug_quads);
         let dummy_depth = gpu.dummy_depth;
         let timed = self.timed_frame != Some(ctx.frame);
         if timed {
@@ -1142,72 +1211,107 @@ impl RenderFeature for VfxFeature {
                     let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
                     let state = &mut *guard;
                     let (count, total) = (state.draw_count, state.draw_total);
-                    if count == 0 || total == 0 {
+                    let debug = state.debug;
+                    let overlay = debug_overlay(device, state, debug);
+                    if (count == 0 || total == 0) && overlay.is_none() {
                         return;
                     }
-                    let n = total.next_power_of_two().max(2);
-                    let Some(bufs) = view_buffers(device, &mut state.views, view_id, n) else {
-                        return;
+                    let sprites = if count == 0 || total == 0 {
+                        None
+                    } else {
+                        let n = total.next_power_of_two().max(2);
+                        let Some(bufs) = view_buffers(device, &mut state.views, view_id, n) else {
+                            return;
+                        };
+                        let stages = sort_stages(n);
+                        let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
+                        for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
+                            let mut region = bytes_of(&[count, total, n, 0, j, k, 0, 0]);
+                            region.resize(UNIFORM_REGION as usize, 0);
+                            uniform.extend(region);
+                        }
+                        let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
+                        Some((bufs.entries, bufs.args, bufs.uniforms, n, stages))
                     };
-                    let stages = sort_stages(n);
-                    let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
-                    for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
-                        let mut region = bytes_of(&[count, total, n, 0, j, k, 0, 0]);
-                        region.resize(UNIFORM_REGION as usize, 0);
-                        uniform.extend(region);
-                    }
-                    let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
-                    let (entries, args, uniforms) = (bufs.entries, bufs.args, bufs.uniforms);
                     drop(guard);
                     let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
                     if timed {
                         timings.begin(ctx.encoder, DRAW_PASS);
                     }
-                    let encoder = &mut *ctx.encoder;
-                    encoder.begin_compute_pass(&ComputePassDesc::new("vfx.sort"));
-                    encoder.bind_transient(0, &view_group(view_layout, view_buffer));
-                    let group = |offset: u64| {
-                        BindGroupDesc::sequential(
-                            "vfx.gather",
-                            gather_layout,
-                            vec![
-                                BindingResource::buffer(draw_jobs),
-                                BindingResource::buffer(particles),
-                                BindingResource::buffer(entries),
-                                BindingResource::buffer(args),
-                                range(uniforms, offset, UNIFORM_REGION),
-                            ],
-                        )
-                    };
-                    encoder.bind_transient(1, &group(0));
-                    dispatch(encoder, clear, n);
-                    dispatch(encoder, gather, total);
-                    for s in 0..stages.len() as u64 {
-                        encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
-                        dispatch(encoder, sort, n);
+                    if let Some((entries, args, uniforms, n, stages)) = &sprites {
+                        let (entries, args, uniforms, n) = (*entries, *args, *uniforms, *n);
+                        let encoder = &mut *ctx.encoder;
+                        encoder.begin_compute_pass(&ComputePassDesc::new("vfx.sort"));
+                        encoder.bind_transient(0, &view_group(view_layout, view_buffer));
+                        let group = |offset: u64| {
+                            BindGroupDesc::sequential(
+                                "vfx.gather",
+                                gather_layout,
+                                vec![
+                                    BindingResource::buffer(draw_jobs),
+                                    BindingResource::buffer(particles),
+                                    BindingResource::buffer(entries),
+                                    BindingResource::buffer(args),
+                                    range(uniforms, offset, UNIFORM_REGION),
+                                ],
+                            )
+                        };
+                        encoder.bind_transient(1, &group(0));
+                        dispatch(encoder, clear, n);
+                        dispatch(encoder, gather, total);
+                        for s in 0..stages.len() as u64 {
+                            encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
+                            dispatch(encoder, sort, n);
+                        }
+                        encoder.end_compute_pass();
                     }
-                    encoder.end_compute_pass();
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    ctx.encoder.set_pipeline(draw);
-                    ctx.encoder
-                        .bind_transient(0, &view_group(view_layout, view_buffer));
-                    ctx.encoder.bind_transient(
-                        1,
-                        &BindGroupDesc::sequential(
-                            "vfx.draw",
-                            draw_layout,
-                            vec![
-                                BindingResource::buffer(params),
-                                BindingResource::buffer(particles),
-                                BindingResource::buffer(entries),
-                                BindingResource::buffer(page_params),
-                                BindingResource::Texture(depth_tex),
-                            ],
-                        ),
-                    );
-                    ctx.encoder.draw_indirect(args, 0);
+                    if let Some((entries, args, _, _, _)) = sprites {
+                        let pipeline = if debug == VfxDebugView::Overdraw {
+                            overdraw
+                        } else {
+                            draw
+                        };
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder
+                            .bind_transient(0, &view_group(view_layout, view_buffer));
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "vfx.draw",
+                                draw_layout,
+                                vec![
+                                    BindingResource::buffer(params),
+                                    BindingResource::buffer(particles),
+                                    BindingResource::buffer(entries),
+                                    BindingResource::buffer(page_params),
+                                    BindingResource::Texture(depth_tex),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw_indirect(args, 0);
+                    }
+                    if let Some((buffer, vertices)) = overlay {
+                        let pipeline = if debug == VfxDebugView::Budgets {
+                            debug_quads
+                        } else {
+                            debug_lines
+                        };
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder
+                            .bind_transient(0, &view_group(view_layout, view_buffer));
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "vfx.debug",
+                                debug_layout,
+                                vec![BindingResource::buffer(buffer)],
+                            ),
+                        );
+                        ctx.encoder.draw(vertices, 1, 0, 0);
+                    }
                     ctx.end_render_pass();
                     if timed {
                         timings.end(ctx.encoder, DRAW_PASS);
@@ -1219,11 +1323,24 @@ impl RenderFeature for VfxFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        SETTING_KEYS
+        FEATURE_SETTINGS
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
         let mut state = self.lock();
+        if key == DEBUG_VIEW {
+            let view = match value {
+                SettingValue::Text(name) => VfxDebugView::from_setting(name),
+                _ => None,
+            };
+            return match view {
+                Some(view) => {
+                    state.debug = view;
+                    true
+                }
+                None => false,
+            };
+        }
         let mut settings = state.world.settings().clone();
         if !settings.apply(key, value) {
             return false;
@@ -1255,6 +1372,42 @@ impl RenderFeature for VfxFeature {
             ("drawn_capacity", state.draw_total as u64),
         ]
     }
+}
+
+/// Writes the overlay's vertices for this frame; returns the buffer and vertex count, or
+/// `None` when nothing is drawn.
+fn debug_overlay(
+    device: &Device,
+    state: &mut Shared,
+    debug: VfxDebugView,
+) -> Option<(Buffer, u32)> {
+    let floats = match debug {
+        VfxDebugView::Off | VfxDebugView::Overdraw => return None,
+        VfxDebugView::EmitterBounds => bounds_lines(&state.world.emitter_bounds(), state.origin),
+        VfxDebugView::Budgets => {
+            budget_panel(&budget_rows(&state.world.stats(), &state.world.budgets()))
+        }
+    };
+    let vertices = (floats.len() / VERTEX_FLOATS) as u64;
+    if vertices == 0 {
+        return None;
+    }
+    if state.debug_vertices.is_none_or(|(_, cap)| cap < vertices) {
+        let cap = vertices.next_power_of_two().max(64);
+        let buffer = device
+            .create_buffer(&BufferDesc::new(
+                "vfx.debug_vertices",
+                cap * VERTEX_FLOATS as u64 * 4,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        if let Some((old, _)) = state.debug_vertices.replace((buffer, cap)) {
+            device.destroy_buffer(old);
+        }
+    }
+    let (buffer, _) = state.debug_vertices?;
+    device.write_buffer(buffer, 0, &float_bytes(&floats)).ok()?;
+    Some((buffer, vertices as u32))
 }
 
 /// The view's gather and sort buffers, grown to hold `n` entries.
@@ -1306,6 +1459,20 @@ fn view_buffers<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SETTING_KEYS;
+
+    #[test]
+    fn the_feature_applies_every_settings_key_and_the_debug_view() {
+        assert_eq!(&FEATURE_SETTINGS[..SETTING_KEYS.len()], SETTING_KEYS);
+        assert_eq!(FEATURE_SETTINGS.last(), Some(&DEBUG_VIEW));
+        let mut feature = VfxFeature::new();
+        let vfx = feature.vfx();
+        assert!(feature.apply_setting(DEBUG_VIEW, &SettingValue::Text("overdraw".into())));
+        assert_eq!(vfx.debug_view(), VfxDebugView::Overdraw);
+        assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Text("lens".into())));
+        assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Int(1)));
+        assert_eq!(vfx.debug_view(), VfxDebugView::Overdraw);
+    }
 
     #[test]
     fn the_heap_grows_with_the_storage_binding_limit() {

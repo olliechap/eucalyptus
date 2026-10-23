@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod debug;
 mod feature;
 mod settings;
 mod timing;
@@ -21,13 +22,14 @@ pub use asset::{
     VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
     MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
 };
+pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use feature::{heap_page_limit, ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME};
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
 pub use timing::PassTimings;
 pub use world::{
-    SpawnVfx, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,
-    VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, BYTES_PER_PARTICLE, MAX_RECORDS,
-    PAGE_PARTICLES, PARTICLE_BYTES,
+    EmitterBounds, SpawnVfx, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId,
+    VfxInstanceInfo, VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, BYTES_PER_PARTICLE,
+    MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 
 use euc_math::Vec2;

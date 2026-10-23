@@ -83,6 +83,7 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `physics_spawn_test_body`: a box or sphere body; the first one adds physics to the session | `world.write` |
 | `light` | `light_list`, `light_get_settings`, `light_pass_timings`: a session's lights, a quality tier's shadow and GI settings, and lighting GPU pass timings from a built-in scene on this machine | `world.read` |
 | `mat` | `mat_list`, `mat_get`, `mat_compile`, `mat_permutation_report`, `mat_set_parameter`, `mat_create_instance`: the standard materials and `content/materials/`, parameters, graph compiles with errors by node and pin, permutation counts; writes change instance files | `asset.read`, `asset.write` |
+| `vfx` | `vfx_list_effects`, `vfx_spawn`, `vfx_stop`, `vfx_list_active`, `vfx_get_budgets`, `vfx_capture`: effects and their emitters' bounds, effects admitted in a session against the budgets, and a PNG of an effect with a `vfx.debug_view` overlay | `asset.read`, `world.read`, `world.write`, `capture` |
 | `post` | `post_get_stack`, `post_pass_timings`, `post_capture`: a profile's post stack, and post's GPU pass timings, exposure and a stage as a PNG from a built-in scene on this machine | `world.read`, `capture` |
 | `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |

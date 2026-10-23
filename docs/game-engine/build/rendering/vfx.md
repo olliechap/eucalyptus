@@ -13,12 +13,14 @@
 - `.mvfx` RON effects compiled to parameter blocks for one shared kernel; fixed 60 Hz GPU simulation,
   depth collision, free lists, per-view bitonic sort, soft premultiplied sprites; seeded randomness
   (same particles at 60 and 144 fps); page heap sized against binding limits; tiers and category
-  budgets. 8 of 15 settings live.
+  budgets. `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools
+  (VFX-02, review); the debug view is read by key but not marked live, since it is a session
+  setting and the settings check refuses a live session setting. 8 of 15 settings live.
 - **Missing:** the graph and compiler, CPU target, user parameters, entity attachment and owner
   auto-stop, ECS events, lit particles, flipbooks, ribbon, mesh and volume renderers, low-res
   translucency, interpolation between steps, frustum culling, LOD for running effects, decals,
-  VFX lights, `ImpactTable`, physics collision, smoke rules, async compute, `vfx.debug_view`, the
-  `vfx.*` surface.
+  VFX lights, `ImpactTable`, physics collision, smoke rules, async compute, a page-use view, the
+  rest of the `vfx.*` surface.
 
 ## Work packages
 
@@ -42,7 +44,7 @@ still passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `vfx.debug_view` (overdraw, page use, emitter bounds) and `vfx.*` tools (list effects, spawn,
 read budgets).
