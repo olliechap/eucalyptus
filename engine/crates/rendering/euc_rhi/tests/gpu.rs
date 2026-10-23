@@ -712,3 +712,51 @@ fn resolved_passes_are_ordered_and_on_frame() {
     assert!(device.timed_pass("next frame", 5).is_some());
     assert!(device.take_validation_errors().is_empty());
 }
+
+#[test]
+fn timed_passes_become_gpu_spans_on_the_profiler_timeline() {
+    let Some(device) = device() else { return };
+    if !device.caps().timestamps {
+        return;
+    }
+    let profiler = euc_diagnostics::TracyProfiler::new();
+    device.use_profiler_clock(&profiler);
+    let target = color_target(&device, 16);
+    let before = profiler.clock().now_ns();
+    let timestamps = device.timed_pass("euc.gpu.clear", 7);
+    device.submit_with("clear", |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "clear".into(),
+            color: vec![ColorAttachment::clear(target, [0.0; 4])],
+            depth: None,
+            timestamps,
+        });
+        encoder.end_render_pass();
+    });
+    device.end_frame(7);
+    device.wait_idle().unwrap();
+    let mut recorded = 0;
+    for _ in 0..100 {
+        recorded += device.record_gpu_spans(&profiler);
+        if recorded > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(recorded, 1);
+    let trace: serde_json::Value = serde_json::from_str(&profiler.trace_json()).unwrap();
+    let span = trace["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "euc.gpu.clear")
+        .unwrap_or_else(|| panic!("{trace}"))
+        .clone();
+    assert_eq!(span["ph"], "X");
+    assert_eq!(span["args"]["frame"], 7);
+    assert_eq!(span["tid"], euc_diagnostics::GPU_TRACE_TID);
+    // On the profiler's clock: within a second (one queue latency) of when the frame began.
+    let ts_ns = span["ts"].as_u64().unwrap() * 1_000;
+    assert!(ts_ns + 1_000_000_000 >= before, "{span} vs {before}");
+    assert!(ts_ns <= profiler.clock().now_ns(), "{span}");
+}

@@ -11,6 +11,8 @@ ships = true
 
 [dependencies]
 euc_reflect = { workspace = true }
+# GPU spans go to the diagnostics profiler (DIAG-05); diagnostics never depends on the RHI.
+euc_diagnostics = { workspace = true }
 wgpu = { workspace = true }
 raw-window-handle = { workspace = true }
 pollster = { workspace = true }
@@ -31,3 +33,6 @@ unsafe_code = "forbid"
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
 disallowed_types = "allow"
+
+[dev-dependencies]
+serde_json = { workspace = true }
