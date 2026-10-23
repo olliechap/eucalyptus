@@ -20,6 +20,9 @@
 //! - [`TaskPlan`] and [`validate`]: a request split into leaf tasks, stored in
 //!   [`PlanStore::DIR`], and the fixed rules it must pass before any leaf starts.
 //!
+//! - [`Workspace`]: a task's git worktree on `agents/<task>`, and the check that its diff stays
+//!   inside the task's write set.
+//!
 //! This crate does not open a socket and does not call a model. A harness it starts in a
 //! terminal calls the model, in the person's own window and account.
 
@@ -32,6 +35,7 @@ mod launch;
 mod plan;
 mod provenance;
 mod tasks;
+mod workspace;
 
 pub use approval::{
     approve_task_assets, content_folders, is_person, task_assets, task_ref, AssetApproval,
@@ -41,7 +45,9 @@ pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,
     SERVER_NAME, SERVER_PROGRAM,
 };
-pub use launch::{open_terminal, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS};
+pub use launch::{
+    open_terminal, open_terminal_in, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS,
+};
 pub use plan::{
     patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
     PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,
@@ -51,3 +57,4 @@ pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
     TaskNote, TaskRun, TaskState, TaskStore,
 };
+pub use workspace::{covers, path_problem, Workspace, WorkspaceError, BRANCH_PREFIX, WORKTREE_DIR};

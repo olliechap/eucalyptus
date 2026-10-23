@@ -437,7 +437,7 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
     meet(&a, &b)
 }
 
-fn components(pattern: &str) -> Vec<&str> {
+pub(crate) fn components(pattern: &str) -> Vec<&str> {
     let mut parts: Vec<&str> = pattern
         .trim_matches('/')
         .split('/')
@@ -470,7 +470,7 @@ fn names_meet(a: &str, b: &str) -> bool {
 }
 
 /// `*` matches any run of characters within a name.
-fn wildcard(pattern: &str, name: &str) -> bool {
+pub(crate) fn wildcard(pattern: &str, name: &str) -> bool {
     let mut pieces = pattern.split('*');
     let first = pieces.next().unwrap_or("");
     let Some(mut rest) = name.strip_prefix(first) else {

@@ -10,16 +10,17 @@
 
 ## Where the code stands
 
-- 2,306 lines, 19 tests: `tasks.rs` (`TaskStore`, one JSON file per `Task` in `.eucalyptus/tasks/`,
+- 3,629 lines, 47 tests: `tasks.rs` (`TaskStore`, one JSON file per `Task` in `.eucalyptus/tasks/`,
   states, notes, `approve_task_assets`, `done_by`), `approval.rs`, `harness.rs` (`HARNESSES`,
   `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
   `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
   `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
   the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
-  from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review).
+  from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
+  create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
+  review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
-- **Missing:** git-worktree workspaces and the write-set check,
-  the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
+- **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
   post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, 3 live
   (the plan limits).
 - This crate never calls a model or uses the network; a harness it starts does, in the person's own
@@ -72,7 +73,7 @@ can never be in a leaf's write set (invariant 2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | AGENT-01 | todo |
+| M1 | M | AGENT-01 | review |
 
 **Goal.** Starting a task creates a git worktree on `agents/<task>`, and submitting it refuses a diff
 that touches a path outside the task's write set.

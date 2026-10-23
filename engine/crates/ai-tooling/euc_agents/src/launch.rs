@@ -19,6 +19,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::harness::{find_program, task_prompt, Harness, BUILD_ARGS};
+use crate::workspace::Workspace;
 
 /// Where launch scripts go, from the project root. `.eucalyptus/` is git-ignored.
 pub const LAUNCH_DIR: &str = ".eucalyptus/launch";
@@ -76,6 +77,27 @@ pub fn open_terminal(root: &Path, harness: &Harness, task: Option<u64>) -> Resul
     .run()
 }
 
+/// Like [`open_terminal`], with the harness working in a task's worktree and building into the
+/// main checkout's `engine/target`.
+pub fn open_terminal_in(
+    root: &Path,
+    workspace: &Workspace,
+    harness: &Harness,
+    task: Option<u64>,
+) -> Result<Launch, String> {
+    let terminal = std::env::var("TERMINAL").ok();
+    LaunchPlan::in_workspace(
+        Os::CURRENT,
+        root,
+        workspace,
+        harness,
+        task,
+        terminal.as_deref(),
+        |program| find_program(program).is_some(),
+    )?
+    .run()
+}
+
 /// What a launch does: the script it writes, and the terminal command that runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchPlan {
@@ -93,6 +115,35 @@ impl LaunchPlan {
     pub fn new(
         os: Os,
         root: &Path,
+        harness: &Harness,
+        task: Option<u64>,
+        terminal_var: Option<&str>,
+        found: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        Self::plan(os, root, None, harness, task, terminal_var, found)
+    }
+
+    /// Plans a launch whose harness works in `workspace`, the worktree of a task. The script
+    /// still goes in the project's launch folder.
+    pub fn in_workspace(
+        os: Os,
+        root: &Path,
+        workspace: &Workspace,
+        harness: &Harness,
+        task: Option<u64>,
+        terminal_var: Option<&str>,
+        found: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        let work = (workspace.path.as_path(), workspace.target_dir());
+        let work = (work.0, work.1.as_path());
+        Self::plan(os, root, Some(work), harness, task, terminal_var, found)
+    }
+
+    /// `work` is the folder the harness runs in and the build folder, when not the project.
+    fn plan(
+        os: Os,
+        root: &Path,
+        work: Option<(&Path, &Path)>,
         harness: &Harness,
         task: Option<u64>,
         terminal_var: Option<&str>,
@@ -118,12 +169,17 @@ impl LaunchPlan {
                 .fold(root.to_path_buf(), |dir, part| dir.join(part)),
         );
         let root = plain_path(root);
+        let (cwd, target) = match work {
+            Some((cwd, target)) => (plain_path(cwd), Some(plain_path(target))),
+            None => (root.clone(), None),
+        };
+        let target = target.as_deref();
         Ok(match os {
             Os::Windows => {
                 let file = format!("{name}.cmd");
                 Self {
                     script: dir.join(&file),
-                    text: cmd_script(&root, &what, &start),
+                    text: cmd_script(&cwd, target, &what, &start),
                     // `start` opens a new console. It runs the script by its bare name from the
                     // launch folder, so no path goes through `cmd`'s quoting rules.
                     terminal: ["cmd", "/c", "start", "cmd", "/k", &file]
@@ -138,9 +194,9 @@ impl LaunchPlan {
                     terminal: ["open", "-a", "Terminal", &script.display().to_string()]
                         .map(String::from)
                         .to_vec(),
-                    text: sh_script(&root, &what, &start),
+                    text: sh_script(&cwd, target, &what, &start),
                     script,
-                    dir: root,
+                    dir: cwd.clone(),
                 }
             }
             Os::Linux => {
@@ -151,9 +207,9 @@ impl LaunchPlan {
                 terminal.push(script.display().to_string());
                 Self {
                     terminal,
-                    text: sh_script(&root, &what, &start),
+                    text: sh_script(&cwd, target, &what, &start),
                     script,
-                    dir: root,
+                    dir: cwd.clone(),
                 }
             }
         })
@@ -255,12 +311,21 @@ fn linux_terminal(
 }
 
 /// The script for macOS and Linux.
-fn sh_script(root: &Path, what: &str, start: &[String]) -> String {
+fn sh_script(root: &Path, target: Option<&Path>, what: &str, start: &[String]) -> String {
     let start: Vec<String> = start.iter().map(|word| sh_quote(word)).collect();
+    let target = target
+        .map(|dir| {
+            format!(
+                "export CARGO_TARGET_DIR={}\n",
+                sh_quote(&dir.display().to_string())
+            )
+        })
+        .unwrap_or_default();
     format!(
         "#!/bin/sh\n\
          # The Eucalyptus studio wrote this to start {what}. It is safe to delete.\n\
          cd {} || exit 1\n\
+         {target}\
          echo \"Getting the engine's tools ready. The first time takes a few minutes.\"\n\
          cargo {} && {}\n\
          exec \"${{SHELL:-/bin/sh}}\"\n",
@@ -271,9 +336,16 @@ fn sh_script(root: &Path, what: &str, start: &[String]) -> String {
 }
 
 /// The script for Windows. `cmd /k` runs it and keeps the window open afterwards.
-fn cmd_script(root: &Path, what: &str, start: &[String]) -> String {
+fn cmd_script(root: &Path, target: Option<&Path>, what: &str, start: &[String]) -> String {
     let start: Vec<String> = start.iter().map(|word| cmd_quote(word)).collect();
-    let lines = [
+    // `set "NAME=value"` keeps the value as it is, quotes and all.
+    let target = target.map(|dir| {
+        format!(
+            "set \"CARGO_TARGET_DIR={}\"",
+            dir.display().to_string().replace('%', "%%")
+        )
+    });
+    let mut lines = vec![
         "@echo off".to_string(),
         // Read the rest of this file as UTF-8, for folder names outside ASCII.
         "chcp 65001 >nul".to_string(),
@@ -285,6 +357,9 @@ fn cmd_script(root: &Path, what: &str, start: &[String]) -> String {
         // Show the prompt again for the shell that stays open.
         "@echo on".to_string(),
     ];
+    if let Some(target) = target {
+        lines.insert(5, target);
+    }
     lines.join("\r\n") + "\r\n"
 }
 
@@ -428,6 +503,42 @@ mod tests {
         assert!(lines
             .contains(&format!("{BUILD} && call claude \"Work on Eucalyptus task 7.\"").as_str()));
         assert_eq!(lines[lines.len() - 2..], ["@echo on", ""]);
+    }
+
+    #[test]
+    fn a_task_workspace_runs_the_harness_in_its_worktree() {
+        let repo = Path::new("/home/ollie/game");
+        let workspace = Workspace {
+            task: "5".into(),
+            path: repo.join(".eucalyptus/worktrees/5"),
+            branch: "agents/5".into(),
+            repo: repo.to_path_buf(),
+            base_commit: "abc".into(),
+        };
+        let claude = harness("claude-code");
+        let plan =
+            LaunchPlan::in_workspace(Os::Linux, repo, &workspace, claude, Some(5), None, |_| true)
+                .unwrap();
+        assert_eq!(
+            plan.script,
+            Path::new("/home/ollie/game/.eucalyptus/launch/claude-code-task-5.sh")
+        );
+        assert_eq!(plan.dir, workspace.path);
+        assert!(plan.text.contains(
+            "\ncd /home/ollie/game/.eucalyptus/worktrees/5 || exit 1\n\
+             export CARGO_TARGET_DIR=/home/ollie/game/engine/target\n"
+        ));
+        let plan =
+            LaunchPlan::in_workspace(Os::Windows, repo, &workspace, claude, Some(5), None, |_| {
+                true
+            })
+            .unwrap();
+        let lines: Vec<&str> = plan.text.split("\r\n").collect();
+        let at = lines.iter().position(|l| l.starts_with("cd /d")).unwrap();
+        assert!(lines[at + 1].starts_with("set \"CARGO_TARGET_DIR="));
+        // Without a workspace, nothing sets the build folder.
+        let plan = LaunchPlan::new(Os::Linux, repo, claude, None, None, |_| true).unwrap();
+        assert!(!plan.text.contains("CARGO_TARGET_DIR"));
     }
 
     #[test]
