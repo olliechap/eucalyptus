@@ -106,7 +106,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
 | 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, scoped jobs and deterministic and shuffle modes, fixed tick clock, latency markers, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the `kernel_*` agent tools on headless sessions, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** the kernel's `FrameLoop` under the client, `kernel_top_jobs` and per-priority wait times; games stepping by `Client::play_ticks` and drawing a free camera on `Client::play_ejected`. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
-| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, tagged global allocator on mimalloc, aligned blocks, virtual-memory frame arenas, pressure with hysteresis and reports | **P1 debt:** reading the pressure settings, allocation guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
+| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, tagged global allocator on mimalloc, aligned blocks, virtual-memory frame arenas, pressure with hysteresis and reports, leak sampling with marks and diffs, `mem_*` tools | **P1 debt:** reading the pressure settings, allocation guards, naming leak sites. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
 | 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams, seeded value, Perlin and simplex noise with fBm and domain warp, Catmull-Rom and Bézier splines with arc length and rotation-minimising frames | **P1 debt:** OpenSimplex2, Worley noise and batch noise, Hermite and B-spline curves, closest point on a spline. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, typed queries, function systems, a 10,000-tick headless determinism test, parallel waves, lock-free entity reservation, reflected components, perf-gate benchmarks | **P1 debt:** iteration, spawn and snapshot speed (past their hard limits), Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, text input and IME events, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** the Windows and out-of-process crash handlers, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
@@ -259,9 +259,10 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - `AlignedBlock`: tagged, zeroed, over-aligned blocks (64 B to page size) for ECS chunks.
 - `VirtualRange` and `FrameArena::virtual_backed`: address space reserved once and committed as a frame grows, charged to its tag.
 - Pressure levels up to `Critical` with hysteresis and subscribers, a report of every tag, and debug pool guards.
+- Leak sampling: one in N allocations and every large one with its call site, marks and live-set diffs by site, and the `mem_*` tools over diagnostics' JSON adapters (MEM-05, review).
 
 **To do**
-- **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards and leak sampling.
+- **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards, naming leak sites.
 - **P4 (v2):** forked backend with per-tag segments (so small blocks also free against the tag that made them), VM bump allocator, magazine pools, per-cell arenas for streaming, per-subsystem budgets.
 - **P5:** console page providers; large pages on servers.
 - **P6–P7 (v3):** predictive pressure from world partition, per-crate budgets in CI, unified CPU/GPU budget view.
@@ -355,10 +356,10 @@ Roadmap: P1 **v1** · P2 ↑ GPU profiling · P3 ↑ net metrics · P4 v2 · P5 
 - `TracyProfiler`, the kernel's `ProfilerHooks`: jobs, waits, parks and frames in Tracy and `trace.json`.
 - `euc.kernel.latency.*` gauges from the kernel's latency markers (`publish_latency`).
 - GPU spans on the CPU timeline: `record_gpu_spans` adds the RHI's timed passes as Tracy GPU zones and `trace.json` spans with frame numbers (DIAG-05, review).
-- Memory's and math's adapters: `euc.mem.*` and `euc.math.*` gauges, and the `mem.leak_sample_rate` and `math.strict` cvars.
+- Memory's and math's adapters: `euc.mem.*` and `euc.math.*` gauges, the `mem.leak_sample_rate` and `math.strict` cvars, and the JSON the `mem_*` tools return (MEM-05).
 
 **To do**
-- **P1 debt:** `math.*` and `mem.*` agent commands; measure the shipping tax; the phase game's overlay (waits on a game).
+- **P1 debt:** `math.*` agent commands; naming leak sites; measure the shipping tax; the phase game's overlay (waits on a game).
 - **P2 debt:** render features still time passes through their own pools, so they reach the GPU timeline only once they use `Device::timed_pass`; no client installs the profiler yet.
 - **P3:** net metrics registry for transport's `euc.net.*`.
 - **P4 (v2):** overlay pages, capture sessions as CI artifacts, per-tag memory rows.

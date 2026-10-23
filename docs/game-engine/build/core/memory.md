@@ -18,8 +18,12 @@
 - `src/virtual.rs`: `VirtualRange` (reserve once, commit as it grows, charged to a tag) and
   `FrameArena::virtual_backed` (MEM-03).
 - Pressure with hysteresis, subscribers, a report of every tag and pool guards (MEM-04).
-- **Missing:** leak sampling, `no_alloc_scope!`, the staging
-  ledger, reports and the agent surface. Settings: 10 keys, none live.
+- `src/leak.rs`: `LeakTracker`, sampled call sites in a fixed live-set table, marks and diffs;
+  `EucAllocator` feeds it (MEM-05, review). Diagnostics' JSON adapters and `euc_engine_mcp`'s
+  `mem_*` tools serve it, since diagnostics hosting the surface needs a layer-map edge.
+- **Missing:** naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
+  `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
+  the cvar and the tool, but it is session scope).
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's.
 
@@ -155,7 +159,7 @@ impl MemorySystem {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-04, DIAG-03 | todo |
+| M1 | M | MEM-04, DIAG-03 | review |
 
 **Goal.** One in N allocations records a short callsite so leaks can be diffed, and agents read
 reports through `mem.*` tools via diagnostics' adapter.

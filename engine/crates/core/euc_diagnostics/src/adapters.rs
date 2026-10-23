@@ -1,8 +1,9 @@
 //! Memory's and math's metrics and cvars, which this crate registers on their behalf: memory
 //! is the bottom of the graph and math stays free of reflection, so neither can (DIAG-D10).
 
-use euc_memory::{AllocReport, BudgetReport, MemTag};
+use euc_memory::{AllocReport, BudgetReport, LeakSite, LeakStats, LeakTracker, MemTag, TagReport};
 use euc_reflect::CVarRegistry;
+use serde_json::{json, Value};
 
 use crate::{MetricDesc, Metrics};
 
@@ -116,10 +117,85 @@ pub fn publish_math(metrics: &Metrics) {
     );
 }
 
-/// The memory setters the `mem.*` cvars call. Memory builds them (leak sampling is MEM-05);
-/// until then a caller passes its own.
+/// The memory setters the `mem.*` cvars call.
 pub struct MemorySetters {
     pub leak_sample_rate: Box<dyn Fn(u32) + Send + Sync>,
+}
+
+impl MemorySetters {
+    /// The process's own: `mem.leak_sample_rate` sets [`LeakTracker`]'s rate (MEM-05).
+    pub fn process() -> Self {
+        Self {
+            leak_sample_rate: Box::new(LeakTracker::set_sample_rate),
+        }
+    }
+}
+
+fn tag_json(row: &TagReport) -> Value {
+    json!({
+        "name": row.tag.name(),
+        "reserved": row.reserved_bytes,
+        "allocated": row.allocated_bytes,
+        "soft": row.soft_bytes,
+        "hard": row.hard_bytes,
+        "over_hard": row.over_hard,
+    })
+}
+
+/// The budget report as the `mem_report` tool returns it (memory spec, "Budget report"), only
+/// the named tags when `tags` is given. Allocation rates and live counts are not kept yet.
+pub fn memory_report_json(report: &BudgetReport, tags: Option<&[String]>) -> Value {
+    let rows: Vec<Value> = report
+        .tags
+        .iter()
+        .filter(|row| tags.is_none_or(|names| names.iter().any(|n| n == row.tag.name())))
+        .map(tag_json)
+        .collect();
+    json!({
+        "total_reserved": report.total_reserved_bytes,
+        "platform_limit": report.platform_limit_bytes,
+        "level": format!("{:?}", report.level),
+        "tags": rows,
+    })
+}
+
+/// The `limit` tags with the most `by` bytes: `"current"` (allocated) or `"reserved"`.
+pub fn top_tags_json(report: &BudgetReport, by: &str, limit: usize) -> Result<Value, String> {
+    let key: fn(&TagReport) -> i64 = match by {
+        "current" => |row| row.allocated_bytes,
+        "reserved" => |row| i64::try_from(row.reserved_bytes).unwrap_or(i64::MAX),
+        other => return Err(format!("by is current or reserved, not {other}")),
+    };
+    let mut rows: Vec<&TagReport> = report.tags.iter().collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(key(row)));
+    Ok(Value::Array(
+        rows.into_iter().take(limit).map(tag_json).collect(),
+    ))
+}
+
+/// A leak diff as the `mem_leak_diff` tool returns it (memory spec, "Leak diff"): the first
+/// `limit` sites, largest first, with return addresses in hex. Naming them is still to do.
+pub fn leak_diff_json(sites: &[LeakSite], limit: usize, stats: &LeakStats) -> Value {
+    let rows: Vec<Value> = sites
+        .iter()
+        .take(limit)
+        .map(|site| {
+            json!({
+                "site": site.frames.iter().map(|ip| format!("{ip:#x}")).collect::<Vec<_>>(),
+                "live_bytes_estimate": site.live_bytes_estimate,
+                "live_count_estimate": site.live_count_estimate,
+                "samples": site.samples,
+                "tag": site.tag.name(),
+            })
+        })
+        .collect();
+    json!({
+        "sites": rows,
+        "total_sites": sites.len(),
+        "sample_rate": stats.sample_rate,
+        "live_samples": stats.live_samples,
+        "dropped_samples": stats.dropped,
+    })
 }
 
 /// Applies the `mem.*` and `math.*` cvars that are set: `mem.leak_sample_rate` calls its
@@ -147,6 +223,57 @@ mod tests {
     use euc_memory::TagReport;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn reports_become_json() {
+        let report = BudgetReport {
+            tags: vec![
+                TagReport {
+                    tag: MemTag::Kernel,
+                    reserved_bytes: 300,
+                    allocated_bytes: 50,
+                    ..TagReport::default()
+                },
+                TagReport {
+                    tag: MemTag::Ecs,
+                    reserved_bytes: 100,
+                    allocated_bytes: 900,
+                    ..TagReport::default()
+                },
+            ],
+            total_reserved_bytes: 400,
+            ..BudgetReport::default()
+        };
+        let all = memory_report_json(&report, None);
+        assert_eq!(all["tags"].as_array().unwrap().len(), 2);
+        assert_eq!(all["level"], "Ok");
+        let ecs = memory_report_json(&report, Some(&["Ecs".to_string()]));
+        assert_eq!(ecs["tags"][0]["allocated"], 900);
+        assert_eq!(ecs["tags"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            top_tags_json(&report, "current", 1).unwrap()[0]["name"],
+            "Ecs"
+        );
+        assert_eq!(
+            top_tags_json(&report, "reserved", 5).unwrap()[0]["name"],
+            "Kernel"
+        );
+        assert!(top_tags_json(&report, "peak", 5).is_err());
+        let sites = [LeakSite {
+            frames: vec![0x1000, 0x2abc],
+            tag: MemTag::Tools,
+            live_bytes_estimate: 4096,
+            live_count_estimate: 16,
+            samples: 2,
+        }];
+        let diff = leak_diff_json(&sites, 10, &LeakStats::default());
+        assert_eq!(diff["sites"][0]["site"][1], "0x2abc");
+        assert_eq!(diff["sites"][0]["tag"], "Tools");
+        assert_eq!(
+            leak_diff_json(&sites, 0, &LeakStats::default())["total_sites"],
+            1
+        );
+    }
 
     #[test]
     fn mem_report_becomes_gauges() {

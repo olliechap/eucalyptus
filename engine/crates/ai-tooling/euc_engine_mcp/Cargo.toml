@@ -30,6 +30,7 @@ euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
 euc_diagnostics = { workspace = true }
+euc_memory = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
 euc_package = { workspace = true, features = ["tools"] }

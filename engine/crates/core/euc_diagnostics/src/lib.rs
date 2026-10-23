@@ -18,8 +18,8 @@ use euc_math::Vec3;
 use euc_memory::MemTag;
 
 pub use adapters::{
-    apply_cvars, publish_alloc, publish_math, publish_memory, MemorySetters, MATH_METRICS,
-    MEM_METRICS,
+    apply_cvars, leak_diff_json, memory_report_json, publish_alloc, publish_math, publish_memory,
+    top_tags_json, MemorySetters, MATH_METRICS, MEM_METRICS,
 };
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
