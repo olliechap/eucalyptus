@@ -55,6 +55,9 @@ pub struct FieldInfo {
     pub editor_hints: &'static [EditorHint],
     /// `#[reflect(default)]`: a value without this field loads with the field's `Default`.
     pub optional: bool,
+    /// The field's doc comment, its lines joined by spaces; empty without one. Tool schemas use
+    /// it as the field's description.
+    pub doc: &'static str,
 }
 
 impl FieldInfo {

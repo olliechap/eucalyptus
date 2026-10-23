@@ -271,6 +271,10 @@ impl Value {
     }
 }
 
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a reflected type",
+    note = "add #[derive(euc_reflect::Reflect)] to it"
+)]
 pub trait Reflect: Sized {
     fn type_name(&self) -> &'static str;
     fn to_value(&self) -> Value;

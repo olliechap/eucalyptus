@@ -222,6 +222,27 @@ struct Field {
     attrs: Vec<AttrArg>,
     /// `euc_reflect::EditorHint` expressions.
     hints: Vec<TokenStream>,
+    /// The doc comment.
+    doc: String,
+}
+
+/// The `///` lines of `attrs`, trimmed and joined by spaces.
+fn doc_text(attrs: &[Attribute]) -> String {
+    let lines: Vec<String> = attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::NameValue(nv) => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => Some(s.value().trim().to_string()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join(" ")
 }
 
 fn fields(fields: &Fields) -> Result<Vec<Field>> {
@@ -240,6 +261,7 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
             default: false,
             attrs: Vec::new(),
             hints: Vec::new(),
+            doc: doc_text(&field.attrs),
         };
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("reflect")) {
             attr.parse_nested_meta(|meta| {
@@ -283,6 +305,7 @@ fn field_infos(fields: &[Field]) -> TokenStream {
         let attrs = attr_tokens(&field.attrs);
         let hints = &field.hints;
         let optional = field.default;
+        let doc = &field.doc;
         quote! {
             ::euc_reflect::FieldInfo {
                 name: #name,
@@ -290,6 +313,7 @@ fn field_infos(fields: &[Field]) -> TokenStream {
                 attrs: #attrs,
                 editor_hints: &[#(#hints),*],
                 optional: #optional,
+                doc: #doc,
             }
         }
     });
