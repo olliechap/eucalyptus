@@ -38,6 +38,10 @@ pub fn decode_png_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     })
 }
 
+/// The most an EXR's pixel data can be compressed: deflate tops out near 1032:1, and PIZ's run
+/// codes stay under this.
+const EXR_MAX_RATIO: u64 = 4096;
+
 pub(crate) fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
     if width == 0 || height == 0 || width.saturating_mul(height) > MAX_IMAGE_PIXELS {
         return Err(AssetError::Texture(format!(
@@ -63,6 +67,18 @@ pub fn decode_exr(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     check_size(header.layer_size.0 as u64, header.layer_size.1 as u64)?;
     for h in meta.headers.iter() {
         check_size(h.layer_size.0 as u64, h.layer_size.1 as u64)?;
+    }
+    // The decoder sizes its buffers from the header, so a header claiming more pixels than the
+    // file could hold is refused before anything is allocated. No EXR compression packs one
+    // half-float channel tighter than this.
+    let pixels = header.layer_size.0 as u64 * header.layer_size.1 as u64;
+    if pixels.saturating_mul(2) > (bytes.len() as u64).saturating_mul(EXR_MAX_RATIO) {
+        return Err(AssetError::Exr(format!(
+            "{}x{} pixels do not fit in {} bytes",
+            header.layer_size.0,
+            header.layer_size.1,
+            bytes.len()
+        )));
     }
     let image = read()
         .no_deep_data()

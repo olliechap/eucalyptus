@@ -357,6 +357,21 @@ fn parse(bytes: &[u8]) -> Result<gltf::Gltf, AssetError> {
     use gltf::json::validation::{Error as Invalid, Validate};
     let gltf = gltf::Gltf::from_slice_without_validation(bytes).map_err(|e| err(e.to_string()))?;
     let root = gltf.document.as_json();
+    // gltf-json's own check indexes a primitive's POSITION accessor without a bounds check, so
+    // an out-of-range index is refused here first.
+    for (m, mesh) in root.meshes.iter().enumerate() {
+        for (p, primitive) in mesh.primitives.iter().enumerate() {
+            for (semantic, index) in &primitive.attributes {
+                if index.value() >= root.accessors.len() {
+                    return Err(err(format!(
+                        "meshes[{m}].primitives[{p}].attributes: {semantic:?} names accessor {} of {}",
+                        index.value(),
+                        root.accessors.len()
+                    )));
+                }
+            }
+        }
+    }
     let mut errors = Vec::new();
     root.validate(root, gltf::json::Path::new, &mut |path, error| {
         errors.push((path(), error))

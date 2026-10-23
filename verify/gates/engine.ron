@@ -91,4 +91,18 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
     ),
+    // PROPOSED in APIPE-03, for the qa-lead's approval: merge this entry only once they approve
+    // it. The importer mutation runs at full length: every importer over 50,000 mutated inputs
+    // (FBX over 2,000) with fixed seeds; any panic or allocation over 64 MiB fails with the seed
+    // and case. `cargo test` runs the same importers at a small size.
+    (
+        id: "gate.import_robustness",
+        kind: Fuzz,
+        scope: (crates: ["euc_asset_pipeline"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 3600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "-p", "euc_asset_pipeline", "--test", "robustness", "--", "--ignored"]),
+    ),
 ]

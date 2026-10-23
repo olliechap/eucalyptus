@@ -372,6 +372,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - glTF 2.0 and GLB into a scene IR (hierarchy, meshes, PBR materials, images, skins, animations); generated normals and MikkTSpace-style tangents.
 - FBX through ufbx in a worker process; PNG, EXR, WAV decode with size limits.
 - JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, review).
+- Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.

@@ -1,0 +1,337 @@
+//! Mutation runs for every importer: bit flips, byte overwrites, truncations and repeated
+//! chunks of a valid fixture. No input may panic an importer or make it ask for more than
+//! 64 MiB in one allocation. `cargo test` runs a few cases per importer; the ignored
+//! `long_robustness_runs` runs many more (`cargo test -p euc_asset_pipeline --test robustness
+//! -- --ignored`). Seeds are fixed and printed with any failure.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
+
+use euc_asset_pipeline::{
+    cook_texture, decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_texture,
+    decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png, import_gltf_scene,
+    import_obj, make_glb, AssetError, Compression, FbxWorker, Pixels, SceneIr, TextureIr,
+    TextureUsage,
+};
+use euc_memory::CountingAllocator;
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::new();
+
+/// The largest single allocation one input may cause.
+const MAX_ALLOCATION: u64 = 64 * 1024 * 1024;
+
+/// Cases per importer in `cargo test`, and in the long run.
+const SHORT: usize = 500;
+const LONG: usize = 50_000;
+/// FBX runs in a worker process per input, so it gets fewer.
+const FBX_SHORT: usize = 20;
+const FBX_LONG: usize = 2_000;
+
+/// One importer at a time, so the allocation peak is this input's.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// xorshift64*: fixed seeds give the same inputs on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// A mutated copy of `valid`.
+fn mutate(valid: &[u8], rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = valid.to_vec();
+    for _ in 0..1 + rng.below(4) {
+        if bytes.is_empty() {
+            break;
+        }
+        let at = rng.below(bytes.len());
+        match rng.below(5) {
+            0 | 1 => bytes[at] ^= 1 << rng.below(8),
+            2 => bytes[at] = rng.next() as u8,
+            // Bytes that read as large lengths or counts.
+            3 => {
+                for b in bytes.iter_mut().skip(at).take(4) {
+                    *b = 0xff;
+                }
+            }
+            _ => {
+                let len = 1 + rng.below(64);
+                let chunk: Vec<u8> = bytes.iter().skip(at).take(len).copied().collect();
+                bytes.splice(at..at, chunk);
+            }
+        }
+    }
+    if rng.below(3) == 0 {
+        bytes.truncate(rng.below(bytes.len() + 1));
+    }
+    bytes
+}
+
+/// Runs `import` over `cases` mutations of `valid`, failing on a panic or an allocation over
+/// [`MAX_ALLOCATION`] with the seed and case to reproduce it.
+fn run(name: &str, seed: u64, cases: usize, valid: &[u8], import: impl Fn(&[u8])) {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    import(valid);
+    let mut rng = Rng(seed);
+    for case in 0..cases {
+        let bytes = mutate(valid, &mut rng);
+        GLOBAL.reset_largest();
+        let outcome = catch_unwind(AssertUnwindSafe(|| import(&bytes)));
+        let largest = GLOBAL.largest_allocation();
+        assert!(
+            outcome.is_ok(),
+            "{name} panicked: seed {seed:#x} case {case} ({} bytes)",
+            bytes.len()
+        );
+        assert!(
+            largest <= MAX_ALLOCATION,
+            "{name} allocated {largest} bytes at once: seed {seed:#x} case {case}"
+        );
+    }
+    println!("{name}: {cases} cases from seed {seed:#x}");
+}
+
+fn gradient(w: u32, h: u32) -> Vec<u8> {
+    (0..w * h)
+        .flat_map(|i| [(i % w * 31) as u8, (i / w * 17) as u8, 96, 255])
+        .collect()
+}
+
+fn no_files(path: &str) -> Result<Vec<u8>, AssetError> {
+    Err(AssetError::Gltf(format!(
+        "no file {path} in a robustness run"
+    )))
+}
+
+/// A textured triangle with a material: positions, UVs and indices in one buffer.
+fn triangle_gltf(uri: Option<&str>) -> (String, Vec<u8>) {
+    let mut bin = Vec::new();
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend(v.to_le_bytes());
+    }
+    for v in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+        bin.extend(v.to_le_bytes());
+    }
+    for i in [0u16, 1, 2, 0] {
+        bin.extend(i.to_le_bytes());
+    }
+    let buffer = match uri {
+        Some(uri) => format!(r#"{{"byteLength": {}, "uri": "{uri}"}}"#, bin.len()),
+        None => format!(r#"{{"byteLength": {}}}"#, bin.len()),
+    };
+    let json = format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0]}}],
+  "nodes": [{{"name": "tri", "mesh": 0, "translation": [1, 2, 3]}}],
+  "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1}}, "indices": 2, "material": 0}}]}}],
+  "materials": [{{"name": "paint", "pbrMetallicRoughness": {{"baseColorFactor": [1, 0.5, 0.25, 1]}}}}],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}},
+    {{"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+  ],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+    {{"buffer": 0, "byteOffset": 36, "byteLength": 24}},
+    {{"buffer": 0, "byteOffset": 60, "byteLength": 6}}
+  ],
+  "buffers": [{buffer}]
+}}"#
+    );
+    (json, bin)
+}
+
+fn gltf_fixture() -> Vec<u8> {
+    let (_, bin) = triangle_gltf(None);
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        encode_base64(&bin)
+    );
+    triangle_gltf(Some(&uri)).0.into_bytes()
+}
+
+fn glb_fixture() -> Vec<u8> {
+    let (json, bin) = triangle_gltf(None);
+    make_glb(json.as_bytes(), &bin)
+}
+
+fn png_fixture() -> Vec<u8> {
+    encode_png(8, 8, &gradient(8, 8)).unwrap()
+}
+
+fn exr_fixture() -> Vec<u8> {
+    let pixels: Vec<f32> = gradient(4, 4)
+        .iter()
+        .map(|&b| f32::from(b) / 64.0)
+        .collect();
+    encode_exr(4, 4, &pixels, true).unwrap()
+}
+
+fn wav_fixture() -> Vec<u8> {
+    let samples: Vec<i16> = (0..64).map(|i| (i * 512 - 16_000) as i16).collect();
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend((48_000u32 * 4).to_le_bytes());
+    wav.extend(4u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    wav
+}
+
+fn jpeg_fixture() -> Vec<u8> {
+    encode_jpeg(16, 8, &gradient(16, 8), 85).unwrap()
+}
+
+fn ktx2_fixture() -> Vec<u8> {
+    let texture = TextureIr {
+        name: "tile".into(),
+        width: 8,
+        height: 8,
+        pixels: Pixels::Rgba8(gradient(8, 8)),
+        srgb: true,
+    };
+    let cooked = cook_texture(&texture, TextureUsage::Color, Compression::Block, true).unwrap();
+    encode_ktx2(&cooked).unwrap()
+}
+
+const OBJ_FIXTURE: &str = "mtllib box.mtl\no box\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+vt 0 0\nvt 1 0\nvt 1 1\nvn 0 0 1\ng front\nusemtl red\nf 1/1/1 2/2/1 3/3/1\nf 1/1/1 3/3/1 4/1/1\n";
+
+/// A one-quad ASCII FBX, as the worker test uses.
+const FBX_FIXTURE: &str = r#"; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",2
+		P: "UnitScaleFactor", "double", "Number", "",1
+	}
+}
+Objects:  {
+	Geometry: 1000, "Geometry::Quad", "Mesh" {
+		Vertices: *12 {
+			a: 0,0,0,100,0,0,100,0,100,0,0,100
+		}
+		PolygonVertexIndex: *4 {
+			a: 0,1,2,-4
+		}
+		GeometryVersion: 124
+	}
+	Model: 2000, "Model::Quad", "Mesh" {
+		Version: 232
+	}
+}
+Connections:  {
+	C: "OO",2000,0
+	C: "OO",1000,2000
+}
+"#;
+
+fn read_mtl(path: &str) -> Result<Vec<u8>, AssetError> {
+    match path {
+        "props/box.mtl" => Ok(b"newmtl red\nKd 1 0 0\n".to_vec()),
+        other => no_files(other),
+    }
+}
+
+/// Every importer once, at `scale` cases each (FBX at `fbx`).
+fn every_importer(scale: usize, fbx: usize) {
+    run("gltf", 0x676c_5446, scale, &gltf_fixture(), |b| {
+        let _ = import_gltf_scene("props/tri.gltf", b, &mut no_files);
+    });
+    run("glb", 0x676c_6231, scale, &glb_fixture(), |b| {
+        let _ = import_gltf_scene("props/tri.glb", b, &mut no_files);
+    });
+    run("png", 0x504e_4721, scale, &png_fixture(), |b| {
+        let _ = decode_png(b);
+        let _ = decode_texture(b);
+    });
+    run("exr", 0x4558_5221, scale, &exr_fixture(), |b| {
+        let _ = decode_exr(b);
+    });
+    run("wav", 0x5741_5621, scale, &wav_fixture(), |b| {
+        let _ = decode_wav(b);
+    });
+    run("jpeg", 0x4a50_4721, scale, &jpeg_fixture(), |b| {
+        let _ = decode_jpeg_texture(b);
+    });
+    run("ktx2", 0x4b54_5821, scale, &ktx2_fixture(), |b| {
+        let _ = decode_ktx2(b);
+        let _ = decode_texture(b);
+    });
+    run("obj", 0x4f42_4a22, scale, OBJ_FIXTURE.as_bytes(), |b| {
+        let _ = import_obj("props/box.obj", b, &mut read_mtl);
+    });
+    // What the FBX worker hands back is read in this process; the FBX bytes go to the worker.
+    let scene = import_gltf_scene("props/tri.glb", &glb_fixture(), &mut no_files).unwrap();
+    run(
+        "fbx worker output",
+        0x4d49_5230,
+        scale,
+        &scene.encode(),
+        |b| {
+            let _ = SceneIr::decode(b);
+        },
+    );
+    let worker = FbxWorker::with_program(env!("CARGO_BIN_EXE_eucalyptus-cook"));
+    run(
+        "fbx worker input",
+        0x4642_5821,
+        fbx,
+        FBX_FIXTURE.as_bytes(),
+        |b| {
+            let _ = worker.import(b);
+        },
+    );
+}
+
+#[test]
+fn mutated_inputs_never_panic_or_overallocate() {
+    every_importer(SHORT, FBX_SHORT);
+}
+
+#[test]
+#[ignore = "long run: cargo test -p euc_asset_pipeline --test robustness -- --ignored"]
+fn long_robustness_runs() {
+    every_importer(LONG, FBX_LONG);
+}
+
+#[test]
+fn the_fixtures_import() {
+    assert!(import_gltf_scene("props/tri.gltf", &gltf_fixture(), &mut no_files).is_ok());
+    let scene = import_gltf_scene("props/tri.glb", &glb_fixture(), &mut no_files).unwrap();
+    assert_eq!(scene.meshes.len(), 1);
+    assert!(decode_png(&png_fixture()).is_ok());
+    assert!(decode_exr(&exr_fixture()).is_ok());
+    let wav = decode_wav(&wav_fixture()).unwrap();
+    assert_eq!((wav.channels, wav.samples.len()), (2, 64));
+    assert!(decode_jpeg_texture(&jpeg_fixture()).is_ok());
+    assert!(decode_ktx2(&ktx2_fixture()).is_ok());
+    assert!(import_obj("props/box.obj", OBJ_FIXTURE.as_bytes(), &mut read_mtl).is_ok());
+    let worker = FbxWorker::with_program(env!("CARGO_BIN_EXE_eucalyptus-cook"));
+    assert!(worker.import(FBX_FIXTURE.as_bytes()).is_ok());
+}

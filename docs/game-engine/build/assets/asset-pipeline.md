@@ -20,7 +20,9 @@
 - **Missing:** BC6H, partitioned BC7 modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, uploading cooked blocks to the GPU
   (`Content` decodes BC to RGBA8 on the CPU), streaming by distance, shared DDC, cook farm,
-  the determinism sandbox, fuzzing. Settings: 8 keys, 6 live.
+  the determinism sandbox, coverage-guided fuzzing. Settings: 8 keys, 6 live.
+- APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
+  single-allocation cap; a long ignored run is proposed as the nightly `gate.import_robustness`.
 - APIPE-04 (review): `MemoryGate` holds cook steps under `cook.max_memory_gb`; `cook.verify_sample_pct`
   re-cooks a share of sources past the cache and compares; `cook.execution = farm` refuses the cook
   until a farm exists. engine-mcp's `asset_cook`, `asset_cache_stats` and `asset_validate`.
@@ -75,7 +77,7 @@ plus a random-bytes robustness test per importer (10,000 cases, no panic).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | APIPE-02 | todo |
+| M1 | S | APIPE-02 | review |
 
 **Goal.** Every importer has a mutation-based robustness test (bit flips and truncations of a valid
 fixture) that runs in `cargo test` at a small size and longer under `euc-verify`.
