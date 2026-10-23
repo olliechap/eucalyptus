@@ -81,6 +81,15 @@ pub fn verify_install(
         if !path.is_file() {
             return Err(PackageError::MissingFile(file.path.clone()));
         }
+        let mpak = verified
+            .manifest
+            .mpak_roots
+            .iter()
+            .find(|mpak| mpak.path == file.path);
+        if let Some(mpak) = mpak {
+            verify_mpak(&path, file, mpak, &verified.key)?;
+            continue;
+        }
         let (hash, size) = crate::Digest::of_file(&path)?;
         if hash != file.hash || size != file.size {
             return Err(PackageError::FileMismatch(file.path.clone()));
@@ -101,6 +110,41 @@ pub fn verify_install(
         }
     }
     Ok(verified)
+}
+
+/// Checks a `.mpak` through its Merkle root rather than rehashing the file: its size, the root in
+/// its header against the manifest's, every block against its hash and the root, and, when it is
+/// signed, its signature with the key that signed the manifest.
+fn verify_mpak(
+    path: &Path,
+    file: &crate::PackagedFile,
+    mpak: &crate::MpakRoot,
+    key: &PublicKey,
+) -> Result<(), PackageError> {
+    let mismatch = || PackageError::FileMismatch(file.path.clone());
+    let size = std::fs::metadata(path)
+        .map_err(|err| PackageError::io(path, err))?
+        .len();
+    if size != file.size {
+        return Err(mismatch());
+    }
+    let reader =
+        euc_io::PackageReader::open(path, euc_io::VerifyMode::Always).map_err(|_| mismatch())?;
+    let header = reader.header();
+    let signed = header.flags & euc_io::package::FLAG_SIGNED != 0;
+    if header.merkle_root != mpak.root.0 || signed != mpak.signed {
+        return Err(mismatch());
+    }
+    if !reader.verify_all().map_err(|_| mismatch())?.ok() {
+        return Err(mismatch());
+    }
+    if signed {
+        let key = euc_io::VerifyingKey::from_bytes(*key.as_bytes())
+            .map_err(|err| PackageError::BadSignature(format!("{}: {err}", file.path)))?;
+        euc_io::verify_package_signature(&reader, &key)
+            .map_err(|err| PackageError::BadSignature(err.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The package root above an installed executable: the nearest folder, up to four levels up,

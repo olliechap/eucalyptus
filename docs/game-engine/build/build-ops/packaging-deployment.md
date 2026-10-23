@@ -18,8 +18,10 @@
   `chunk.rs` (`ChunkStore`, pinned FastCDC cut points), `plan.rs` (`PatchPlan`), `store.rs`
   (`Sideload`, `SteamPipe`, `FirstPartyDepot`; nothing uploads without `--upload` and variables set
   outside the repository), `warmup.rs` and `prewarm.rs` (`PsoWarmup`).
-- **Missing:** the round trip through io-streaming's `.mpak` Merkle roots (the manifest records
-  whole-file hashes), a warm-up that lasts past the first launch (needs the RHI's on-disk pipeline
+- PKG-01 (review): manifest format 2 records each `.mpak`'s Merkle root and whether it is signed
+  (`mpak_roots`); `verify_install` checks a `.mpak` through its root, blocks and signature instead
+  of its whole-file hash, and format 1 manifests still verify. `euc_io` is no longer behind `tools`.
+- **Missing:** a warm-up that lasts past the first launch (needs the RHI's on-disk pipeline
   cache, RHI-05) and its loading-screen progress, real signing and store upload (need a person with
   certificates and accounts), the delta applicator and live patch, DLC, the mod packer, console
   targets, server images, certification reports, the agent surface, `CiStep::Package`. Settings: 4
@@ -31,7 +33,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | IO-03 | todo |
+| M1 | M | IO-03 | review |
 
 **Goal.** The manifest records each `.mpak`'s Merkle root and signature from io-streaming, and
 `verify_install` checks a package through its root instead of rehashing the whole file.

@@ -29,7 +29,6 @@ default = ["tools"]
 # The packer: archives, chunking, notices, signing keys, store layouts and the CLI. Games that
 # only verify an install and run the PSO warm-up build without it.
 tools = [
-    "dep:euc_io",
     "dep:fastcdc",
     "dep:getrandom",
     "dep:euc_kernel",
@@ -47,7 +46,7 @@ blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
 fastcdc = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
-euc_io = { workspace = true, optional = true }
+euc_io = { workspace = true }
 euc_kernel = { workspace = true, optional = true }
 euc_materials = { workspace = true, optional = true }
 euc_platform = { workspace = true, optional = true }
@@ -61,7 +60,6 @@ zip = { workspace = true, optional = true }
 
 [dev-dependencies]
 euc_asset_db = { workspace = true }
-euc_io = { workspace = true }
 # The PSO warm-up tests run the materials cook's payload through `PsoWarmup` on a real device.
 euc_materials = { workspace = true }
 euc_rhi = { workspace = true }

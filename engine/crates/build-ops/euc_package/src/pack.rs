@@ -22,8 +22,8 @@ use crate::target::PcOs;
 use crate::verify::files_under;
 use crate::warmup::{pso_entries, PSO_MANIFEST_FILE};
 use crate::{
-    BuildId, ChunkParams, Digest, FileRole, MpakEntry, NoticesRef, PackageError, PackageManifest,
-    PackagedFile, PlatformTarget, PsoPayloadRef, MANIFEST_FILE, SIGNATURE_FILE,
+    BuildId, ChunkParams, Digest, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageError,
+    PackageManifest, PackagedFile, PlatformTarget, PsoPayloadRef, MANIFEST_FILE, SIGNATURE_FILE,
 };
 
 /// Everything one package is made from.
@@ -413,6 +413,18 @@ impl Packager {
                 entitlement: None,
             })
             .collect();
+        let mut mpak_roots = Vec::new();
+        for file in files.iter().filter(|file| file.role == FileRole::Package) {
+            let path = image.join(&file.path);
+            let reader = euc_io::PackageReader::open(&path, euc_io::VerifyMode::Never)
+                .map_err(|err| PackageError::Invalid(format!("{}: {err}", path.display())))?;
+            let header = reader.header();
+            mpak_roots.push(MpakRoot {
+                path: file.path.clone(),
+                root: Digest(header.merkle_root),
+                signed: header.flags & euc_io::package::FLAG_SIGNED != 0,
+            });
+        }
         let registry = files
             .iter()
             .find(|file| file.role == FileRole::Registry)
@@ -444,6 +456,7 @@ impl Packager {
             executable: layout.executable.clone(),
             files,
             mpaks,
+            mpak_roots,
             registry,
             pso_payload,
             notices: NoticesRef {

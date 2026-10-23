@@ -1010,10 +1010,11 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `Packager::pack` per OS (including a macOS `.app`); deterministic zips; fail-closed verify, extract and install checks.
 - Code signing hooks (`signtool`, `codesign` with notarisation) when configured; licence notices from `cargo metadata`.
 - `ChunkStore`, `PatchPlan`; `StoreUploader` with Sideload, SteamPipe and FirstPartyDepot; first-launch PSO warm-up.
+- Manifest format 2 records each `.mpak`'s Merkle root; `verify_install` checks mpaks through their roots and signatures (PKG-01, review).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 
 **To do**
-- **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; round trip through io's `.mpak` Merkle roots; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.
+- **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.
 - **P3:** server images.
 - **P4:** delta applicator and patching.
 - **P5:** console targets, certification reports, mod packer.
