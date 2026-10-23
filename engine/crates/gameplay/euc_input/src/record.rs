@@ -286,6 +286,19 @@ fn write_event(w: &mut Vec<u8>, event: &RawInputEvent) {
             w.push(index_of(&PadAxis::ALL, axis) as u8);
             f(w, value);
         }
+        RawInputKind::Char(c) => {
+            w.push(7);
+            w.extend_from_slice(&u32::from(c).to_le_bytes());
+        }
+        // The id names a string in the live `RawInput`'s side ring, not in the recording.
+        RawInputKind::ImePreedit { id } => {
+            w.push(8);
+            w.extend_from_slice(&id.to_le_bytes());
+        }
+        RawInputKind::ImeCommit { id } => {
+            w.push(9);
+            w.extend_from_slice(&id.to_le_bytes());
+        }
     }
 }
 
@@ -336,6 +349,15 @@ fn read_event(r: &mut Reader) -> Result<RawInputEvent, InputError> {
             axis: pick(&PadAxis::ALL, usize::from(r.u8()?), "pad axis")?,
             value: r.f32()?,
         },
+        7 => {
+            let code = r.u32()?;
+            RawInputKind::Char(
+                char::from_u32(code)
+                    .ok_or_else(|| InputError::Malformed(format!("character {code:#x}")))?,
+            )
+        }
+        8 => RawInputKind::ImePreedit { id: r.u32()? },
+        9 => RawInputKind::ImeCommit { id: r.u32()? },
         other => return Err(InputError::Malformed(format!("event kind {other}"))),
     };
     Ok(RawInputEvent { device, t_ns, kind })

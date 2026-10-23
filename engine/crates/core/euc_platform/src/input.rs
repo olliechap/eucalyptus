@@ -220,6 +220,17 @@ pub enum RawInputKind {
         axis: PadAxis,
         value: f32,
     },
+    /// A typed character, after the keyboard layout and dead keys.
+    Char(char),
+    /// The IME's composition changed; its text (empty when cleared) is
+    /// [`RawInput::ime_text`]`(id)`.
+    ImePreedit {
+        id: u32,
+    },
+    /// The IME committed text: [`RawInput::ime_text`]`(id)`.
+    ImeCommit {
+        id: u32,
+    },
 }
 
 impl RawInputKind {
@@ -233,6 +244,19 @@ impl RawInputKind {
                 | RawInputKind::PadAxis { .. }
         )
     }
+}
+
+/// IME strings kept for [`RawInputKind::ImePreedit`] and [`RawInputKind::ImeCommit`] events.
+/// Older strings are forgotten; drain events before this many more arrive.
+pub const IME_TEXT_RING: usize = 256;
+
+/// One IME string in the side ring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ImeText {
+    id: u32,
+    text: String,
+    /// The preedit cursor as a byte range in `text`.
+    cursor: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -316,6 +340,8 @@ pub struct RawInput {
     sent: Vec<(DeviceId, HapticsCommand)>,
     native: Option<NativePads>,
     native_error: Option<String>,
+    ime: VecDeque<ImeText>,
+    next_ime: u32,
 }
 
 impl RawInput {
@@ -366,6 +392,8 @@ impl RawInput {
             sent: Vec::new(),
             native: None,
             native_error: None,
+            ime: VecDeque::new(),
+            next_ime: 0,
         }
     }
 
@@ -398,6 +426,73 @@ impl RawInput {
             return;
         }
         self.ring.push_back(event);
+    }
+
+    /// Typed text from the keyboard: one [`RawInputKind::Char`] event per character. Control
+    /// characters (Backspace, Enter, Escape) are left to their key events.
+    pub fn push_text(&mut self, device: DeviceId, t_ns: u64, text: &str) {
+        for c in text.chars().filter(|c| !c.is_control()) {
+            self.push(RawInputEvent {
+                device,
+                t_ns,
+                kind: RawInputKind::Char(c),
+            });
+        }
+    }
+
+    /// The IME's composition, with its cursor as a byte range; an empty `text` clears it.
+    pub fn push_ime_preedit(
+        &mut self,
+        t_ns: u64,
+        text: &str,
+        cursor: Option<(usize, usize)>,
+    ) -> u32 {
+        let id = self.keep_ime(text, cursor);
+        self.push(RawInputEvent {
+            device: DeviceId::KEYBOARD,
+            t_ns,
+            kind: RawInputKind::ImePreedit { id },
+        });
+        id
+    }
+
+    /// Text the IME committed.
+    pub fn push_ime_commit(&mut self, t_ns: u64, text: &str) -> u32 {
+        let id = self.keep_ime(text, None);
+        self.push(RawInputEvent {
+            device: DeviceId::KEYBOARD,
+            t_ns,
+            kind: RawInputKind::ImeCommit { id },
+        });
+        id
+    }
+
+    fn keep_ime(&mut self, text: &str, cursor: Option<(usize, usize)>) -> u32 {
+        let id = self.next_ime;
+        self.next_ime = self.next_ime.wrapping_add(1);
+        if self.ime.len() >= IME_TEXT_RING {
+            self.ime.pop_front();
+        }
+        self.ime.push_back(ImeText {
+            id,
+            text: text.to_string(),
+            cursor,
+        });
+        id
+    }
+
+    /// The text an IME event points at, while it is among the last [`IME_TEXT_RING`].
+    pub fn ime_text(&self, id: u32) -> Option<&str> {
+        self.ime_entry(id).map(|t| t.text.as_str())
+    }
+
+    /// A preedit event's cursor, as a byte range in its text.
+    pub fn ime_cursor(&self, id: u32) -> Option<(usize, usize)> {
+        self.ime_entry(id).and_then(|t| t.cursor)
+    }
+
+    fn ime_entry(&self, id: u32) -> Option<&ImeText> {
+        self.ime.iter().rev().find(|t| t.id == id)
     }
 
     /// Test and agent injection. Events may arrive in any order; draining sorts them.
@@ -740,5 +835,68 @@ mod tests {
         let a = now_ns();
         let b = now_ns();
         assert!(b >= a);
+    }
+
+    #[test]
+    fn text_events_round_trip_through_ring() {
+        let mut input = RawInput::headless();
+        input.push_text(DeviceId::KEYBOARD, 5, "hé\u{8}!");
+        let pre = input.push_ime_preedit(6, "にほ", Some((3, 6)));
+        let mut out = Vec::new();
+        input.drain_until(10, &mut out);
+        let kinds: Vec<_> = out.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                RawInputKind::Char('h'),
+                RawInputKind::Char('é'),
+                RawInputKind::Char('!'),
+                RawInputKind::ImePreedit { id: pre },
+            ],
+            "the backspace is left to its key event"
+        );
+        assert_eq!(input.ime_text(pre), Some("にほ"));
+        assert_eq!(input.ime_cursor(pre), Some((3, 6)));
+        // The side ring forgets the oldest strings, never the events' order.
+        for i in 0..IME_TEXT_RING {
+            input.push_ime_preedit(20 + i as u64, "x", None);
+        }
+        assert_eq!(input.ime_text(pre), None);
+        assert_eq!(input.ime_text(pre + IME_TEXT_RING as u32), Some("x"));
+    }
+
+    #[test]
+    fn ime_commit_reaches_drain() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            ..RawInputDesc::default()
+        });
+        // A full ring of motion makes room for text; text never coalesces away.
+        for t in 0..4 {
+            input.push(RawInputEvent {
+                device: DeviceId::MOUSE,
+                t_ns: t,
+                kind: RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            });
+        }
+        let id = input.push_ime_commit(9, "日本");
+        input.push_text(DeviceId::KEYBOARD, 10, "ab");
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let text: Vec<_> = out
+            .iter()
+            .filter(|e| !e.kind.is_motion())
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            text,
+            [
+                RawInputKind::ImeCommit { id },
+                RawInputKind::Char('a'),
+                RawInputKind::Char('b')
+            ]
+        );
+        assert_eq!(input.ime_text(id), Some("日本"));
+        assert_eq!(input.stats().dropped, 0);
     }
 }
