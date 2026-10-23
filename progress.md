@@ -595,6 +595,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - Histogram auto exposure (metering modes, adaptation), manual and physical camera.
 - Bloom chain; baked colour-grading LUT with AgX, ACES fitted and PBR Neutral, `.cube` LUTs; CPU references for each.
 - Sharpening before the grade, one LUT read a pixel; `post_get_stack`, `post_pass_timings` and `post_capture` in the engine MCP server (POST-01, review).
+- An accessibility review packet with the flash limiter's and colour-vision filters' numbers, test clips and questions, for a person's review (POST-02, review).
 
 **To do**
 - **P2–P3 (v1):** TAAU and `r.post.scale`; lens basics; post volumes and per-camera overrides; accessibility filters and the flash limiter.

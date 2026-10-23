@@ -19,7 +19,8 @@
   generation, DRS, DOF, motion blur, lens effects, HDR output, wider-gamut grading and a GPU LUT
   bake, post volumes, the reduced-motion profile, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
-  limiter against the Harding test and the colour-vision matrices.
+  limiter against the Harding test and the colour-vision matrices, from the
+  [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
 
 ## Work packages
 
@@ -42,7 +43,7 @@ read the stack, exposure and pass timings and capture a stage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | XS | — | todo |
+| M1 | XS | — | review |
 
 **Goal.** A short document in the module spec's folder with test clips and numbers so a person can
 review the flash limiter against the Harding test and the colour-vision matrices. The WP prepares the
