@@ -17,6 +17,7 @@
             unit: "KiB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -81,6 +82,7 @@
             unit: "%",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

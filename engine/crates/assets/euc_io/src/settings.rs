@@ -21,6 +21,8 @@ pub struct IoSettings {
     pub promote_ms: u64,
     pub max_wait_ms: u64,
     pub max_in_flight_mb: u64,
+    pub coalesce_gap_kb: u64,
+    pub prefetch_bandwidth_pct: u32,
     pub streaming_pool_mb: u64,
     /// `io.budget_*_mb` by category; 0 takes the category's share of the pool.
     pub budgets_mb: [u64; 7],
@@ -35,6 +37,8 @@ impl Default for IoSettings {
             promote_ms: 250,
             max_wait_ms: 2000,
             max_in_flight_mb: 512,
+            coalesce_gap_kb: 256,
+            prefetch_bandwidth_pct: 30,
             streaming_pool_mb: 10240,
             budgets_mb: [0; 7],
             verify_blocks: VerifyMode::FirstRead,
@@ -86,6 +90,12 @@ impl IoSettings {
         }
         if let Some(value) = int("io.max_in_flight_mb") {
             out.max_in_flight_mb = value.max(32);
+        }
+        if let Some(value) = int("io.coalesce_gap_kb") {
+            out.coalesce_gap_kb = value.min(4096);
+        }
+        if let Some(value) = int("io.prefetch_bandwidth_pct") {
+            out.prefetch_bandwidth_pct = value.min(100) as u32;
         }
         if let Some(value) = int("io.streaming_pool_mb") {
             out.streaming_pool_mb = value.max(256);
@@ -146,6 +156,8 @@ impl IoSettings {
             promote: Duration::from_millis(self.promote_ms),
             max_wait: Duration::from_millis(self.max_wait_ms),
             max_in_flight_bytes: self.max_in_flight_mb * MB,
+            coalesce_gap_bytes: self.coalesce_gap_kb * 1024,
+            prefetch_bandwidth_pct: self.prefetch_bandwidth_pct,
         }
     }
 }
@@ -163,6 +175,8 @@ mod tests {
                 "io.promote_ms": 100,
                 "io.max_wait_ms": 500,
                 "io.max_in_flight_mb": 64,
+                "io.coalesce_gap_kb": 16,
+                "io.prefetch_bandwidth_pct": 10,
                 "io.streaming_pool_mb": 1000,
                 "io.budget_textures_mb": 300,
                 "io.verify_blocks": "always",
@@ -176,6 +190,8 @@ mod tests {
         assert_eq!(config.promote, Duration::from_millis(100));
         assert_eq!(config.max_wait, Duration::from_millis(500));
         assert_eq!(config.max_in_flight_bytes, 64 * MB);
+        assert_eq!(config.coalesce_gap_bytes, 16 * 1024);
+        assert_eq!(config.prefetch_bandwidth_pct, 10);
         let budgets = settings.budgets();
         assert_eq!(budgets[0], 300 * MB, "explicit texture budget");
         assert_eq!(
