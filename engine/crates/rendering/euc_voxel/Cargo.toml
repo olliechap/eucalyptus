@@ -16,6 +16,8 @@ euc_renderer = { workspace = true }
 # The nearest-sampled pixel-art surface material.
 euc_materials = { workspace = true }
 euc_reflect = { workspace = true }
+# Animated tiles write their atlas rectangles into the texture.
+euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

@@ -77,16 +77,7 @@ impl Atlas {
         let mut uvs = Vec::with_capacity(images.len());
         for (image, [px, py]) in images.iter().zip(&places) {
             let (x, y) = (*px as u32 + pad, *py as u32 + pad);
-            // The image and its padding: every padded pixel copies the nearest edge pixel.
-            for ay in 0..image.height + 2 * pad {
-                for ax in 0..image.width + 2 * pad {
-                    let sx = ax.saturating_sub(pad).min(image.width - 1);
-                    let sy = ay.saturating_sub(pad).min(image.height - 1);
-                    let at =
-                        ((py + u64::from(ay)) * u64::from(width) + px + u64::from(ax)) as usize;
-                    rgba[at * 4..at * 4 + 4].copy_from_slice(&image.pixel(sx, sy));
-                }
-            }
+            write_padded(&mut rgba, width, [x, y], image);
             rects.push([x, y, image.width, image.height]);
             uvs.push(UvMap {
                 texture: [width, height],
@@ -104,12 +95,85 @@ impl Atlas {
         ))
     }
 
+    /// Replaces image `index` with `image`, which must be its size, and repeats its edge into the
+    /// padding again. Returns the rectangle written, padding included, to upload.
+    pub fn write_image(
+        &mut self,
+        index: usize,
+        image: &PixelImage<'_>,
+    ) -> Result<[u32; 4], VoxelError> {
+        let Some(&[x, y, w, h]) = self.rects.get(index) else {
+            return Err(VoxelError::Image(format!(
+                "the atlas has {} images, not {}",
+                self.rects.len(),
+                index + 1
+            )));
+        };
+        if [image.width, image.height] != [w, h] {
+            return Err(VoxelError::Image(format!(
+                "image {index} is {w}x{h}; got {}x{}",
+                image.width, image.height
+            )));
+        }
+        write_padded(&mut self.rgba, self.width, [x, y], image);
+        let pad = ATLAS_PADDING;
+        Ok([x - pad, y - pad, w + 2 * pad, h + 2 * pad])
+    }
+
+    /// The texels of `rect` (x, y, width, height), row by row.
+    pub fn texels(&self, rect: [u32; 4]) -> Vec<u8> {
+        let [x, y, w, h] = rect;
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        for row in y..y + h {
+            let start = (row as usize * self.width as usize + x as usize) * 4;
+            out.extend_from_slice(&self.rgba[start..start + w as usize * 4]);
+        }
+        out
+    }
+
+    /// Uploads `rects` of the atlas into `texture`, the atlas's texture on `device`: only those
+    /// texels move.
+    pub fn upload_rects(
+        &self,
+        device: &euc_rhi::Device,
+        texture: euc_rhi::Texture,
+        rects: &[[u32; 4]],
+    ) -> Result<(), VoxelError> {
+        for &rect in rects {
+            let [x, y, w, h] = rect;
+            let region = euc_rhi::TextureRegion {
+                origin: [x, y, 0],
+                extent: [w, h, 1],
+                ..euc_rhi::TextureRegion::full(self.width, self.height)
+            };
+            device
+                .write_texture(texture, &region, &self.texels(rect), None)
+                .map_err(|e| VoxelError::Render(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// The atlas as an image, to upload as a texture.
     pub fn image(&self) -> PixelImage<'_> {
         PixelImage {
             width: self.width,
             height: self.height,
             rgba: &self.rgba,
+        }
+    }
+}
+
+/// Writes `image` with its top-left pixel at `at` in an RGBA atlas `width` wide, and its
+/// padding: every padded pixel copies the nearest edge pixel.
+fn write_padded(rgba: &mut [u8], width: u32, at: [u32; 2], image: &PixelImage<'_>) {
+    let pad = ATLAS_PADDING;
+    let (px, py) = (at[0] - pad, at[1] - pad);
+    for ay in 0..image.height + 2 * pad {
+        for ax in 0..image.width + 2 * pad {
+            let sx = ax.saturating_sub(pad).min(image.width - 1);
+            let sy = ay.saturating_sub(pad).min(image.height - 1);
+            let i = ((py + ay) as usize * width as usize + (px + ax) as usize) * 4;
+            rgba[i..i + 4].copy_from_slice(&image.pixel(sx, sy));
         }
     }
 }

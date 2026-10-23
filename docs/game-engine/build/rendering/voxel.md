@@ -17,8 +17,11 @@
   (VOX-01, review); on blocky ground that cuts a merged mesh's vertices by about a tenth.
   `Atlas::pack` and `pack_within` pack padded images into one texture with a `UvMap` each
   (VOX-02, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, LODs, tile animation in 3D, other facades, run-time edits, a bake processor, the agent
-  surface. `voxel.figure_depth` is not read.
+  `TileAnimator` swaps animated tiles' atlas images frame by frame and returns only the changed
+  rectangles, which `Atlas::upload_rects` writes into the texture; `FigureParams` reads
+  `voxel.figure_depth` (VOX-04, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, LODs, other facades, run-time edits, a bake processor, the agent
+  surface.
 
 v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
 
@@ -80,7 +83,7 @@ averaged texel), registered with the renderer's mesh LODs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | VOX-02 | todo |
+| M1 | S | VOX-02 | review |
 
 **Goal.** Animated tiles (water, flowers) animate in the 3D view by updating their atlas rectangles,
 and `voxel.figure_depth` sets sprite figure depth.
