@@ -259,7 +259,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - `AlignedBlock`: tagged, zeroed, over-aligned blocks (64 B to page size) for ECS chunks.
 - `VirtualRange` and `FrameArena::virtual_backed`: address space reserved once and committed as a frame grows, charged to its tag.
 - Pressure levels up to `Critical` with hysteresis and subscribers, a report of every tag, and debug pool guards.
-- Leak sampling (tools builds only, behind `leak-sampling`): one in N allocations and every large one with its call site, marks and live-set diffs by site, and the `mem_*` tools over diagnostics' JSON adapters (MEM-05, review).
+- Leak sampling (tools builds only, behind `leak-sampling`): one in N allocations and every large one with its call site, marks and live-set diffs by site, and diagnostics' `mem_*` surface behind its `tools` feature, which `euc_engine_mcp` registers (MEM-05, review).
 
 **To do**
 - **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards, naming leak sites.

@@ -74,6 +74,8 @@
         ("euc_diagnostics", "euc_kernel"),
         // Memory's and math's cvars, which neither can register itself (diagnostics spec, DIAG-D10).
         ("euc_diagnostics", "euc_reflect"),
+        // The mem_* agent surface, behind diagnostics' `tools` feature (DIAG-D10, MEMORY-D8, EMCP-D1).
+        ("euc_diagnostics", "euc_agent_surface"),
         ("euc_kernel", "euc_memory"),
         // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
         ("euc_kernel", "euc_math"),

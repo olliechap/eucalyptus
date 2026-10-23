@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 mod adapters;
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod capture;
 mod crash;
 mod kernel;
@@ -21,6 +23,8 @@ pub use adapters::{
     apply_cvars, leak_diff_json, memory_report_json, publish_alloc, publish_math, publish_memory,
     top_tags_json, MemorySetters, MATH_METRICS, MEM_METRICS,
 };
+#[cfg(feature = "tools")]
+pub use agent_surface::{MemorySurface, MAX_LEAK_SITES};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
     by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
