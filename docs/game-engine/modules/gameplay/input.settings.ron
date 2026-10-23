@@ -22,6 +22,7 @@
             player: Profile,
             phase: 3,
             spec: "Public API sketch",
+            live: true,
         ),
         (
             // Default from player-settings.md "Practice"; the range was chosen here.
@@ -35,6 +36,7 @@
             player: Profile,
             phase: 3,
             spec: "Public API sketch",
+            live: true,
         ),
         (
             // player-settings.md "Practice" names aim ratios but gives no default or range; 1.0

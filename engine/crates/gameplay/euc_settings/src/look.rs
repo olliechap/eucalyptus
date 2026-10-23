@@ -8,32 +8,13 @@
 
 use euc_reflect::settings::SettingValue;
 
-/// Centimetres in an inch.
-pub const CM_PER_INCH: f64 = 2.54;
-
-/// `input.mouse.cm_per_360`.
-pub const CM_PER_360_KEY: &str = "input.mouse.cm_per_360";
-/// `input.mouse.dpi`.
-pub const DPI_KEY: &str = "input.mouse.dpi";
+pub use euc_input::{CM_PER_360_KEY, CM_PER_INCH, DPI_KEY};
 /// `input.mouse.aim_ratio`.
 pub const AIM_RATIO_KEY: &str = "input.mouse.aim_ratio";
 /// `input.mouse.monitor_match`, in percent.
 pub const MONITOR_MATCH_KEY: &str = "input.mouse.monitor_match";
 
-/// Mouse counts in one full turn at `cm_per_360` and `dpi`.
-pub fn counts_per_turn(cm_per_360: f64, dpi: f64) -> f64 {
-    cm_per_360 / CM_PER_INCH * dpi
-}
-
-/// Degrees the view turns per mouse count.
-pub fn degrees_per_count(cm_per_360: f64, dpi: f64) -> f64 {
-    let counts = counts_per_turn(cm_per_360, dpi);
-    if counts > 0.0 {
-        360.0 / counts
-    } else {
-        0.0
-    }
-}
+pub use euc_input::{counts_per_turn, degrees_per_count};
 
 /// The centimetres per turn that a game turning `degrees_per_count` per count gives at `dpi`:
 /// for carrying a sensitivity over from another game (its sensitivity times its yaw).

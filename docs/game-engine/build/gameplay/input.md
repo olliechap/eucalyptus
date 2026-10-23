@@ -25,9 +25,11 @@
 - `latch.rs`: `LookLatch` and `LatchedView`; `InputRuntime::look` and `late_latch`, run by
   `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
   `input.late_latch` live (INPUT-02, review).
-- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
+- `mouse.rs`: `MouseSensitivity` from `input.mouse.cm_per_360` and `input.mouse.dpi` (live),
+  and `LookLatch::set_sensitivity` (INPUT-04, review).
+- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, haptic assets with
   an envelope per motor, adaptive triggers, accessibility, glyphs, late latch for gamepad and gyro look, per-event latency stats.
-  Settings: 45 keys, 13 live.
+  Settings: 45 keys, 16 live.
 
 ## Work packages
 
@@ -84,7 +86,7 @@ debug overlay page with live action values.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** Look sensitivity in cm/360 with a DPI setting, raw mouse deltas, and the conversion player
 settings already has (`cm_from_degrees_per_count`).

@@ -46,6 +46,7 @@ mod inject;
 mod latch;
 mod map;
 mod modifier;
+mod mouse;
 mod rebind;
 mod record;
 mod runtime;
@@ -79,6 +80,9 @@ pub use modifier::{
     LOOK_INVERT_Y_KEY, PAD_CURVE_KEY, PAD_DEAD_ZONE_SHAPE_KEY, PAD_LEFT_INNER_KEY,
     PAD_LEFT_OUTER_KEY, PAD_LOOK_SPEED_KEY, PAD_RIGHT_INNER_KEY, PAD_RIGHT_OUTER_KEY,
     PAD_TRIGGER_THRESHOLD_KEY, POWER_CURVE_EXPONENT,
+};
+pub use mouse::{
+    counts_per_turn, degrees_per_count, MouseSensitivity, CM_PER_360_KEY, CM_PER_INCH, DPI_KEY,
 };
 pub use rebind::{
     BindingOverride, BindingProfile, ConflictChoice, RebindOptions, RebindStatus, RebindTicket,
