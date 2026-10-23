@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use euc_asset_db::AssetId;
 use thiserror::Error;
 
+mod overlay;
 pub mod package;
 mod residency;
 mod sched;
@@ -28,13 +29,16 @@ mod settings;
 mod signing;
 mod sim;
 
+pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
     PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, VerifyMode,
 };
-pub use residency::{CategoryUsage, Eviction, ResidencyManager, ResidencyReport, StreamCategory};
+pub use residency::{
+    CategoryUsage, Eviction, ResidencyManager, ResidencyReport, ResidentInfo, StreamCategory,
+};
 pub use sched::{
-    Deadline, Io, IoConfig, IoPriority, IoRequest, IoSource, IoStats, LoadingScope, RequestHandle,
-    RequestStatus,
+    Deadline, DeadlineMiss, Io, IoConfig, IoPriority, IoRequest, IoSource, IoStats, LoadingScope,
+    RequestHandle, RequestStatus, RECENT_MISSES,
 };
 pub use settings::{IoSettings, AUTO_QUEUE_DEPTH};
 pub use signing::{

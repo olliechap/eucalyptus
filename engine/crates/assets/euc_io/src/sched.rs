@@ -48,6 +48,16 @@ impl IoPriority {
         self as usize
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            IoPriority::Background => "background",
+            IoPriority::Prefetch => "prefetch",
+            IoPriority::Near => "near",
+            IoPriority::Visible => "visible",
+            IoPriority::Critical => "critical",
+        }
+    }
+
     fn up(self) -> Self {
         IoPriority::ALL[(self.index() + 1).min(4)]
     }
@@ -306,6 +316,21 @@ struct Counters {
     coalesced: AtomicU64,
 }
 
+/// How many deadline misses [`Io::recent_misses`] keeps.
+pub const RECENT_MISSES: usize = 32;
+
+/// A request that finished after its deadline (`io_misses`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadlineMiss {
+    pub source: IoSource,
+    /// The priority it was submitted at.
+    pub priority: IoPriority,
+    pub category: StreamCategory,
+    pub tag: String,
+    /// How long after the deadline it finished.
+    pub late: Duration,
+}
+
 /// The scheduler's settings. [`crate::IoSettings::io_config`] builds one from saved values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoConfig {
@@ -397,6 +422,7 @@ struct SchedState {
     in_flight_urgent: usize,
     in_flight_prefetch: usize,
     prefetch: PrefetchShare,
+    misses: std::collections::VecDeque<DeadlineMiss>,
     unclaimed: u64,
     paused: bool,
     shutdown: bool,
@@ -445,6 +471,7 @@ impl Io {
                 in_flight_urgent: 0,
                 in_flight_prefetch: 0,
                 prefetch: PrefetchShare::default(),
+                misses: std::collections::VecDeque::new(),
                 unclaimed: 0,
                 paused: false,
                 shutdown: false,
@@ -548,6 +575,13 @@ impl Io {
             coalesced: c.coalesced.load(Ordering::Relaxed),
             prefetch_share_pct: state.prefetch.pct(),
         }
+    }
+}
+
+impl Io {
+    /// The last [`RECENT_MISSES`] requests that finished after their deadline, oldest first.
+    pub fn recent_misses(&self) -> Vec<DeadlineMiss> {
+        self.shared.lock().misses.iter().cloned().collect()
     }
 }
 
@@ -700,6 +734,16 @@ fn finish(
     if let Deadline::By(at) = item.request.deadline {
         if now > at {
             shared.stats.misses[item.request.priority.index()].fetch_add(1, Ordering::Relaxed);
+            if state.misses.len() == RECENT_MISSES {
+                state.misses.pop_front();
+            }
+            state.misses.push_back(DeadlineMiss {
+                source: item.request.source.clone(),
+                priority: item.request.priority,
+                category: item.request.category,
+                tag: item.request.tag.clone(),
+                late: now - at,
+            });
         }
     }
     match result {

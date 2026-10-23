@@ -396,10 +396,11 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - A `ReadBackend` seam and a simulated device on a logical clock with the `io.simulate_device` presets (IO-01, review).
 - ed25519 package signing over the header, tables and Merkle root; `Vfs::mount_package_verified` refuses unsigned, changed or wrongly keyed packages; packaging signs staged `.mpak`s with its key (IO-03, review).
 - Read coalescing within `io.coalesce_gap_kb` and a prefetch share cap of `io.prefetch_bandwidth_pct` under contention (IO-02, review).
+- Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, review).
 
 **To do**
 - **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); `Content` mounting with a trusted key.
-- **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; the overlay.
+- **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.
 

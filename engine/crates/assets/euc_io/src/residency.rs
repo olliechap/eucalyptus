@@ -73,6 +73,19 @@ pub struct CategoryUsage {
     pub over_budget: u64,
 }
 
+/// One resident asset, for tools and agents (`io_residency`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentInfo {
+    pub id: AssetId,
+    pub category: StreamCategory,
+    /// The finest level resident.
+    pub level: u8,
+    pub bytes: u64,
+    /// Eviction score: lower goes first.
+    pub score: u64,
+    pub pinned: bool,
+}
+
 /// Something the manager evicted. The owner frees the memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Eviction {
@@ -329,6 +342,27 @@ impl ResidencyManager {
                 usage
             })
             .collect()
+    }
+
+    /// Resident assets, optionally of one category, largest first (then by id), at most `top`.
+    pub fn residents(&self, category: Option<StreamCategory>, top: usize) -> Vec<ResidentInfo> {
+        let inner = self.lock();
+        let mut out: Vec<ResidentInfo> = inner
+            .items
+            .iter()
+            .filter(|(_, item)| category.is_none_or(|c| item.category == c))
+            .map(|(id, item)| ResidentInfo {
+                id: *id,
+                category: item.category,
+                level: item.levels.last().map_or(0, |(level, _)| *level),
+                bytes: item.bytes(),
+                score: Self::score(item, inner.tick),
+                pinned: item.pinned,
+            })
+            .collect();
+        out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.id.cmp(&b.id)));
+        out.truncate(top);
+        out
     }
 
     pub fn report(&self) -> ResidencyReport {

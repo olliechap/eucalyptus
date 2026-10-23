@@ -17,11 +17,14 @@
   `.mpak` v1 with xxh3 block hashes and a blake3 Merkle root. `Vfs` mount stack. `ResidencyManager`
   with per-category budgets and pressure.
 - **Missing:** compression (zstd licence open), GPU decompression and DirectStorage (licence open),
-  io_uring/IOCP adapters, patch and DLC packages, the overlay, streaming by distance.
+  io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
   Settings: 19 keys, 15 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
 - IO-02 (review): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
+- IO-04 (review): read-only `io_stats`, `io_residency`, `io_misses`, `io_mounts` and `io_overlay`
+  tools in `euc_engine_mcp`, and `IoOverlay`, the overlay's streaming page as data. `io.overlay` is
+  session scope, so like `io.simulate_device` it cannot be live.
 - IO-01 (review): `sim.rs` has the `ReadBackend` seam (`Io::with_backend`), `SimulatedDevice` with
   the five `io.simulate_device` presets and `SimulatedBackend` on a logical `SimClock`.
   `io.simulate_device` is session scope, which the settings check never lets be live, so it stays
@@ -94,7 +97,7 @@ keys are generated in the test, never committed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | IO-02 | todo |
+| M1 | S | IO-02 | review |
 
 **Goal.** Agents read queue state, residency by category and recent misses (`io.*` tools), and
 diagnostics' overlay (DIAG-06) has an IO page model.
