@@ -1,14 +1,14 @@
 //! The studio link: a person's running studio, served to agents through files in the project.
 //!
 //! The studio opens no port and calls no model; it uses the network only for Git Sync, Push and
-//! LFS locks, when a person presses them. So `eucalyptus-mcp` and the studio talk through a
+//! LFS locks, when a person presses them or an agent asks for a lock (`collab_lock`). So `eucalyptus-mcp` and the studio talk through a
 //! mailbox in the project, `.eucalyptus/studio/`, which works the same on every system with
 //! nothing but the standard library:
 //!
 //! | File | Written by | Holds |
 //! |---|---|---|
 //! | `host.json` | The studio, every second while it serves ([`StudioHost`]) | Who is at it, what is open, how many tools; gone when it stops |
-//! | `tools.json` | The studio, when its commands change | The `editor_*` tools: name, title, summary, permission and input schema |
+//! | `tools.json` | The studio, when its commands change | The `editor_*` and `collab_*` tools: name, title, summary, permission and input schema |
 //! | `calls/<id>.json` | A server, one per call ([`StudioLink::call`]) | Tool, arguments, caller, run, the server's grants and a deadline |
 //! | `results/<id>.json` | The studio | The call's result or error |
 //! | `clients/<pid>.json` | Each server, every second while a studio serves ([`StudioWatch`]) | Which agent is connected, so the person sees it |
@@ -908,10 +908,11 @@ fn prune(link: &StudioLink) {
     }
 }
 
-/// The server's side: the `editor` namespace. `editor_status` is always there; the studio's
-/// own tools are listed while a studio serves the project, and each call goes through the
-/// mailbox to it.
+/// The server's side: the `editor` namespace, or the `collab` one. `editor_status` is always
+/// there; the studio's own tools in the namespace are listed while a studio serves the project,
+/// and each call goes through the mailbox to it.
 pub struct StudioSurface {
+    namespace: &'static str,
     link: StudioLink,
     grants: Grants,
     settings: LinkSettings,
@@ -924,7 +925,18 @@ impl StudioSurface {
     /// The link for the project at `root`. `grants` are the server's: the studio checks every
     /// call against them again.
     pub fn new(root: &Path, grants: Grants) -> Self {
+        Self::for_namespace("editor", root, grants)
+    }
+
+    /// The studio's `collab_*` tools: version-control status, locks, changelists and checks,
+    /// which the studio answers through `euc_collab`. Listed while a studio serves.
+    pub fn collab(root: &Path, grants: Grants) -> Self {
+        Self::for_namespace("collab", root, grants)
+    }
+
+    fn for_namespace(namespace: &'static str, root: &Path, grants: Grants) -> Self {
         Self {
+            namespace,
             link: StudioLink::for_project(root),
             grants,
             settings: LinkSettings::load(root),
@@ -981,15 +993,22 @@ impl StudioSurface {
 
 impl AgentSurface for StudioSurface {
     fn namespace(&self) -> &'static str {
-        "editor"
+        self.namespace
     }
 
     fn summary(&self) -> &'static str {
-        "The person's open studio: its commands, edit history, selection and staged review, while it lets agents drive it. editor_status says whether one does."
+        if self.namespace == "collab" {
+            "Version control in the person's open studio: status, locks, changelists and pre-submit checks, while it lets agents drive it. editor_status says whether one does. No tool commits or pushes: a person does that from the studio."
+        } else {
+            "The person's open studio: its commands, edit history, selection and staged review, while it lets agents drive it. editor_status says whether one does."
+        }
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
-        let mut tools = vec![Self::status_tool()];
+        let mut tools = Vec::new();
+        if self.namespace == "editor" {
+            tools.push(Self::status_tool());
+        }
         tools.extend(self.tools.iter().cloned());
         tools
     }
@@ -1009,9 +1028,10 @@ impl AgentSurface for StudioSurface {
             Some(revision) => match self.link.catalogue() {
                 Some((found, tools)) if found == revision => {
                     self.revision = Some(revision);
+                    let prefix = format!("{}_", self.namespace);
                     self.tools = tools
                         .into_iter()
-                        .filter(|tool| tool.name.starts_with("editor_") && tool.name != STATUS_TOOL)
+                        .filter(|tool| tool.name.starts_with(&prefix) && tool.name != STATUS_TOOL)
                         .collect();
                     true
                 }
@@ -1281,6 +1301,68 @@ mod tests {
         assert!(matches!(late, Err(ToolError::Failed(ref m)) if m.contains("No studio")));
         drop(watch);
         assert!(StudioLink::for_project(&root).clients().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn collab_tools_list_in_their_own_namespace() {
+        let root = project("collab");
+        // A server that may read assets but not drive the studio still gets collab_status.
+        let grants = Grants::only([Permission::CatalogueRead, Permission::AssetRead]);
+        let mut registry = Registry::new(grants.clone());
+        registry
+            .register(StudioSurface::new(&root, grants.clone()))
+            .unwrap();
+        registry
+            .register(StudioSurface::collab(&root, grants))
+            .unwrap();
+        let mut tools = echo_tools();
+        tools.push(
+            ToolDesc::new(
+                "collab_status",
+                "Read version-control status",
+                "Changed files and locks.",
+                Permission::AssetRead,
+            )
+            .input(json!({"type": "object", "properties": {}, "additionalProperties": false})),
+        );
+        let host = StudioHost::start(&root, HostInfo::default(), &tools, || {}).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    while let Some(call) = host.next_call() {
+                        let result = Ok(ToolOutput::new(json!({"tool": call.tool})));
+                        host.reply(&call, &result, Duration::from_micros(5));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        };
+        assert!(registry.refresh());
+        let collab: Vec<_> = registry
+            .namespaces()
+            .into_iter()
+            .filter(|ns| ns.name == "collab")
+            .collect();
+        assert_eq!(collab.len(), 1);
+        assert!(registry.tool("collab_status").is_some());
+        assert!(registry.tool("editor_cmd_echo").is_some());
+        let ctx = CallContext::new("claude-code");
+        let out = registry.call("collab_status", &json!({}), &ctx).unwrap();
+        assert_eq!(out.value["tool"], "collab_status");
+        assert!(
+            matches!(
+                registry.call("editor_cmd_echo", &json!({"text": "hi"}), &ctx),
+                Err(ToolError::PermissionDenied { .. })
+            ),
+            "editor tools still need editor.drive"
+        );
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap();
+        assert!(registry.refresh());
+        assert!(registry.tool("collab_status").is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 
