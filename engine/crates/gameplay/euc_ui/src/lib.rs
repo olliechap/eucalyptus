@@ -80,6 +80,7 @@ mod menu;
 mod mission;
 mod name_entry;
 mod sample;
+mod text_field;
 mod widgets;
 
 // The tree, signals, layout, styling and text are `euc_ui_core`'s; these names keep the
@@ -126,14 +127,15 @@ pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
     TextSystem, ATLAS_PAGE,
 };
+pub use text_field::{TextField, TextInput};
 pub use tree::{
     nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
     UiRootDesc, UiStats, UiTree,
 };
 pub use widgets::{
-    A11yRole, AccessibilityNode, Button, Choice, EventResult, Image, List, MeasureCx, PaintCx,
-    Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextSource, Toggle, UiEvent,
-    Widget,
+    A11yRole, AccessibilityNode, Button, Choice, EditKey, EventResult, Image, List, MeasureCx,
+    PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit, TextSource,
+    Toggle, UiEvent, Widget,
 };
 
 /// The UI scale setting.

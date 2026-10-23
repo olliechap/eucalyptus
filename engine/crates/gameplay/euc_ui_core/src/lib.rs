@@ -44,8 +44,8 @@ pub use tree::{
     UiRootDesc, UiStats, UiTree,
 };
 pub use widget::{
-    A11yRole, AccessibilityNode, EventResult, List, MeasureCx, PaintCx, Panel, PropValue, Screen,
-    TextSource, UiEvent, Widget,
+    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,
+    Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 /// Errors at the crate boundary.

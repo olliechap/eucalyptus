@@ -83,6 +83,41 @@ pub enum UiEvent {
     Adjust(i32),
     /// The pointer went down or moved while held, at an absolute position.
     Pointer { x: f32, y: f32 },
+    /// Text editing, for a widget that [`Widget::accepts_text`] and has focus.
+    Text(TextEdit),
+}
+
+/// One text editing step, from typed characters, the IME or editing keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextEdit {
+    /// Typed or committed text: replaces the selection.
+    Insert(String),
+    /// The IME's composition, shown at the caret until it commits; empty clears it. The
+    /// cursor is a byte range in `text`.
+    Preedit {
+        text: String,
+        cursor: Option<(usize, usize)>,
+    },
+    /// An editing key. With `select` (Shift held) a caret move extends the selection.
+    Key { key: EditKey, select: bool },
+}
+
+/// The keys a text field acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKey {
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    SelectAll,
+    /// The tree copies the selection to its clipboard.
+    Copy,
+    /// Copy, then delete the selection.
+    Cut,
+    /// The tree inserts its clipboard.
+    Paste,
 }
 
 /// A widget's answer to an event.
@@ -110,6 +145,7 @@ pub enum A11yRole {
     List,
     ProgressBar,
     Image,
+    TextField,
 }
 
 /// One entry of the accessibility tree, in paint order.
@@ -378,6 +414,16 @@ pub trait Widget: Any {
     }
 
     fn checked(&self) -> Option<bool> {
+        None
+    }
+
+    /// True for a text field: while it has focus the tree sends it [`UiEvent::Text`].
+    fn accepts_text(&self) -> bool {
+        false
+    }
+
+    /// The selected text, for copy and cut.
+    fn selected_text(&self) -> Option<String> {
         None
     }
 
