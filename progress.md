@@ -490,7 +490,7 @@ Roadmap: P1 **v1** `wgpu` · P2 ↑ · P3 ↑ low-latency present · P4 v2 nativ
 - `PipelineCache` (content-hash keyed, background compile, broken shaders fail softly).
 - Render and compute passes, direct, indexed, indirect and multi-draw, dispatches, copies, timestamps, markers; explicit barrier lists validated against tracked state.
 - Queue serials, fences, sync and async readback; swapchain present-mode mapping, applied from `rhi.present_mode` at open and on change; `rhi.max_frames_in_flight` live.
-- `run_timed_pass` for the GPU probe; studio egui path behind a feature games do not link.
+- `run_timed_pass` for the GPU probe; no UI code: the studio's `egui` window path lives in the studio over documented `wgpu_*` interop calls (RHI-04, review).
 - Per-pass GPU timings: `Device::timed_pass`, resolved at `end_frame` and returned by `take_resolved_passes` on the CPU clock with frame numbers (RHI-02, review).
 - `create_texture_with_levels`: a texture with every mip from cooked bytes, BC included, sizes checked before any copy (RHI-03, review).
 
