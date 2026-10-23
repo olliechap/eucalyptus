@@ -13,6 +13,13 @@
 //! `scene.hdr` with premultiplied blending. Sprites fade near opaque depth (soft particles) and
 //! hide behind it. Particles are unlit for now.
 //!
+//! Between steps a sprite draws where its particle will be by the next step, `since` seconds
+//! along ([`interpolated_position`]), so motion is smooth at any frame rate while the steps
+//! themselves stay the same. An effect whose bounds are outside every view is left out of
+//! `vfx.draw`, and after [`OFFSCREEN_GRACE_STEPS`] out of `vfx.simulate` too.
+//!
+//! [`OFFSCREEN_GRACE_STEPS`]: crate::OFFSCREEN_GRACE_STEPS
+//!
 //! [`FrameInput::time`]: euc_renderer::FrameInput
 
 use std::collections::hash_map::Entry;
@@ -24,7 +31,7 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    BuildContext, InsertionPoint, PassKind, PrepareContext, QualityTier, RenderError,
+    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, QualityTier, RenderError,
     RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
     GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
 };
@@ -45,7 +52,7 @@ use crate::settings::VfxTier;
 use crate::timing::PassTimings;
 use crate::world::{
     EmitterBounds, SpawnVfx, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo,
-    VfxStats, VfxSystemId, VfxWorld, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
+    VfxStats, VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
 
@@ -378,6 +385,13 @@ const DRAW_WGSL: &str = r#"
 @group(1) @binding(2) var<storage, read> entries: array<vec2<u32>>;
 @group(1) @binding(3) var<storage, read> page_params: array<u32>;
 @group(1) @binding(4) var depth_tex: texture_depth_2d;
+struct DrawU {
+    counts: vec4<u32>,
+    stage: vec4<u32>,
+    // Seconds since the last step, and the step length.
+    lerp: vec4<f32>,
+};
+@group(1) @binding(5) var<uniform> draw_u: DrawU;
 
 struct SpriteOut {
     @builtin(position) pos: vec4<f32>,
@@ -423,7 +437,12 @@ fn vs_sprite(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) 
     let p = particles[entry.y];
     let index = page_params[entry.y / PAGE];
     let e = params[index];
-    let t = clamp(p.p0.w / max(p.p1.w, 1e-6), 0.0, 1.0);
+    // Where the next step puts the particle (`interpolated_position`), `since` seconds along.
+    let since = draw_u.lerp.x;
+    let dt = draw_u.lerp.y;
+    let v_next = (p.p1.xyz + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
+    let at = p.p0.xyz + v_next * since;
+    let t = clamp((p.p0.w + since) / max(p.p1.w, 1e-6), 0.0, 1.0);
     let size = p.p2.x * curve4(e.sizes, e.size_t, e.render.w, t);
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -432,11 +451,11 @@ fn vs_sprite(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) 
     let c = corners[v % 6u];
     let right = vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
     let up = vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
-    let world = p.p0.xyz + (right * c.x + up * c.y) * (size * 0.5);
+    let world = at + (right * c.x + up * c.y) * (size * 0.5);
     out.pos = u_view.view_proj * vec4<f32>(world, 1.0);
     out.color = color_at(index, t);
     out.uv = c;
-    out.misc = vec4<f32>(distance(p.p0.xyz, u_view.camera_pos.xyz), e.render.y, e.render.x, 0.0);
+    out.misc = vec4<f32>(distance(at, u_view.camera_pos.xyz), e.render.y, e.render.x, 0.0);
     return out;
 }
 
@@ -481,6 +500,22 @@ pub struct ParticleSample {
     pub size: f32,
 }
 
+/// Where a sprite draws `since` seconds after the step that left its particle at `position`
+/// with `velocity`: along the velocity the next step will use, after `gravity` and `drag` (per
+/// second), so at `since` = one step it is where that step puts the particle. Collision and an
+/// origin shift are left to the step. The GPU's sprite vertex shader does the same.
+pub fn interpolated_position(
+    position: Vec3,
+    velocity: Vec3,
+    gravity: Vec3,
+    drag: f32,
+    since: f32,
+) -> Vec3 {
+    let dt = 1.0 / STEP_HZ as f32;
+    let next = (velocity + gravity * dt) * (1.0 - drag * dt).max(0.0);
+    position + next * since
+}
+
 struct Heap {
     particles: Buffer,
     dead: Buffer,
@@ -503,6 +538,10 @@ struct Shared {
     heap: Option<Heap>,
     draw_count: u32,
     draw_total: u32,
+    /// Seconds from the last simulated step to this frame's time.
+    since_step: f32,
+    /// The views seen this frame, for culling.
+    frusta: Vec<ViewFrustum>,
     views: HashMap<ViewId, ViewBuffers>,
     debug: VfxDebugView,
     /// Debug vertices and how many fit.
@@ -655,6 +694,8 @@ pub struct VfxFeature {
     gpu: Option<Gpu>,
     simulated_frame: Option<u64>,
     timed_frame: Option<u64>,
+    /// The frame whose views `Shared::frusta` holds.
+    culled_frame: Option<u64>,
 }
 
 impl Default for VfxFeature {
@@ -679,6 +720,8 @@ impl VfxFeature {
                 heap: None,
                 draw_count: 0,
                 draw_total: 0,
+                since_step: 0.0,
+                frusta: Vec::new(),
                 views: HashMap::new(),
                 debug: VfxDebugView::Off,
                 debug_vertices: None,
@@ -687,6 +730,7 @@ impl VfxFeature {
             gpu: None,
             simulated_frame: None,
             timed_frame: None,
+            culled_frame: None,
         }
     }
 
@@ -843,6 +887,7 @@ impl RenderFeature for VfxFeature {
                 entry(2, vertex, BindingType::STORAGE_READ),
                 entry(3, vertex, BindingType::STORAGE_READ),
                 entry(4, ShaderStages::FRAGMENT, BindingType::DEPTH_2D),
+                entry(5, vertex, BindingType::UniformBuffer),
             ],
         ))?;
         let view_layout = ctx.view_layout;
@@ -1039,11 +1084,21 @@ impl RenderFeature for VfxFeature {
         let Some((params, _)) = gpu.params else {
             return;
         };
+        let new_frame = self.culled_frame != Some(ctx.frame);
+        self.culled_frame = Some(ctx.frame);
         let heap = {
             let mut state = self.lock();
             if self.simulated_frame != Some(ctx.frame) {
                 state.world.set_camera(view.position);
             }
+            if new_frame {
+                state.frusta.clear();
+            }
+            let origin = state.origin;
+            state.frusta.push(ViewFrustum {
+                origin,
+                planes: view.view_proj(origin).frustum_planes(),
+            });
             state
                 .heap
                 .as_ref()
@@ -1084,15 +1139,21 @@ impl RenderFeature for VfxFeature {
                         let device = ctx.device;
                         let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
                         let state = &mut *guard;
-                        let target =
-                            (ctx.frame.time.max(0.0) as f64 * STEP_HZ as f64 + 1e-4).floor() as u64;
+                        let steps_now = ctx.frame.time.max(0.0) as f64 * STEP_HZ as f64;
+                        let target = (steps_now + 1e-4).floor() as u64;
                         if target > state.world.step_count() + MAX_STEPS_PER_FRAME {
                             state.world.skip_to(target - MAX_STEPS_PER_FRAME);
                         }
                         let steps = target.saturating_sub(state.world.step_count());
+                        let last = state.world.step_count() + steps;
+                        state.since_step =
+                            ((steps_now - last as f64).max(0.0) / STEP_HZ as f64) as f32;
                         if steps == 0 {
                             return;
                         }
+                        let frusta = std::mem::take(&mut state.frusta);
+                        state.world.set_views(frusta.clone());
+                        state.frusta = frusta;
                         let origin = state.origin;
                         let shift = state
                             .sim_origin
@@ -1116,7 +1177,13 @@ impl RenderFeature for VfxFeature {
                         }
                         // What the views draw: the last step's emitters, and each heap page's
                         // parameter block.
-                        let drawn = state.world.last_jobs().to_vec();
+                        let drawn: Vec<StepJob> = state
+                            .world
+                            .last_jobs()
+                            .iter()
+                            .filter(|job| job.drawn)
+                            .copied()
+                            .collect();
                         let (bytes, total, _) = encode_jobs(&drawn, origin);
                         if !drawn.is_empty() {
                             let _ = device.write_buffer(draw_jobs, 0, &bytes);
@@ -1211,6 +1278,7 @@ impl RenderFeature for VfxFeature {
                     let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
                     let state = &mut *guard;
                     let (count, total) = (state.draw_count, state.draw_total);
+                    let since = state.since_step;
                     let debug = state.debug;
                     let overlay = debug_overlay(device, state, debug);
                     if (count == 0 || total == 0) && overlay.is_none() {
@@ -1227,6 +1295,7 @@ impl RenderFeature for VfxFeature {
                         let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
                         for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
                             let mut region = bytes_of(&[count, total, n, 0, j, k, 0, 0]);
+                            region.extend(float_bytes(&[since, 1.0 / STEP_HZ as f32, 0.0, 0.0]));
                             region.resize(UNIFORM_REGION as usize, 0);
                             uniform.extend(region);
                         }
@@ -1268,7 +1337,7 @@ impl RenderFeature for VfxFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    if let Some((entries, args, _, _, _)) = sprites {
+                    if let Some((entries, args, uniforms, _, _)) = sprites {
                         let pipeline = if debug == VfxDebugView::Overdraw {
                             overdraw
                         } else {
@@ -1288,6 +1357,7 @@ impl RenderFeature for VfxFeature {
                                     BindingResource::buffer(entries),
                                     BindingResource::buffer(page_params),
                                     BindingResource::Texture(depth_tex),
+                                    range(uniforms, 0, UNIFORM_REGION),
                                 ],
                             ),
                         );
@@ -1472,6 +1542,20 @@ mod tests {
         assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Text("lens".into())));
         assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Int(1)));
         assert_eq!(vfx.debug_view(), VfxDebugView::Overdraw);
+    }
+
+    #[test]
+    fn interpolation_reaches_the_next_step() {
+        let dt = 1.0 / STEP_HZ as f32;
+        let (x, v) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(6.0, 0.0, 0.0));
+        let g = Vec3::new(0.0, -9.81, 0.0);
+        assert_eq!(interpolated_position(x, v, g, 0.5, 0.0), x);
+        // At one step it is where the update kernel puts the particle.
+        let next = (v + g * dt) * (1.0 - 0.5 * dt);
+        let full = interpolated_position(x, v, g, 0.5, dt);
+        assert!((full - (x + next * dt)).length() < 1e-6);
+        let half = interpolated_position(x, v, g, 0.5, dt * 0.5);
+        assert!((half - (x + full) * 0.5).length() < 1e-6);
     }
 
     #[test]

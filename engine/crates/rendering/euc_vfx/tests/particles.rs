@@ -9,7 +9,7 @@ use euc_renderer::{
 use euc_rhi::Device;
 use euc_vfx::{
     heap_page_limit, PassTimings, SpawnVfx, Vfx, VfxFeature, VfxSeed, VfxState, VfxSystem,
-    VfxSystemId, EXAMPLE_EFFECT,
+    VfxSystemId, EXAMPLE_EFFECT, OFFSCREEN_GRACE_STEPS,
 };
 
 const SIZE: u32 = 64;
@@ -259,5 +259,94 @@ fn the_heap_grows_to_the_devices_storage_binding_limit() {
         .unwrap();
     frame(&mut r, 1.0 / 60.0);
     assert_eq!(vfx.read_alive(&device, id).unwrap(), vec![64]);
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// The mean column of the red pixels in the middle row band, or `None` when there are none.
+fn red_centre(image: &[u8]) -> Option<f32> {
+    let mut cols = Vec::new();
+    for y in 28..36 {
+        for x in 0..SIZE {
+            if red(image, x, y) {
+                cols.push(x as f32);
+            }
+        }
+    }
+    (!cols.is_empty()).then(|| cols.iter().sum::<f32>() / cols.len() as f32)
+}
+
+#[test]
+fn interpolated_position_between_steps() {
+    let Some((mut r, vfx, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    // A tight cluster moving right at 30 m/s: half a metre (about 7 pixels) a step.
+    let system = load(
+        &vfx,
+        "SpawnBurst(at_s: 0.0, count: 50), Lifetime(min_s: 10.0, max_s: 10.0), \
+         ShapeSphere(radius_m: 0.02), \
+         VelocityCone(direction: (1.0, 0.0, 0.0), angle_deg: 0.0, min_mps: 30.0, max_mps: 30.0), \
+         InitSize(min_m: 0.3, max_m: 0.3), ColorOverLife(keys: [(0.0, (4.0, 0.0, 0.0, 1.0))]), \
+         Sprite(blend: Alpha, soft_m: 0.0)",
+        64,
+    );
+    vfx.spawn(SpawnVfx::new(system, at(-1.5, 0.0, 0.0), VfxSeed(5)))
+        .unwrap();
+    let centre = |r: &mut Renderer, time: f32| {
+        frame(r, time);
+        red_centre(&r.capture(ViewId(0)).unwrap().to_rgba8().unwrap()).expect("particles drawn")
+    };
+    frame(&mut r, 1.0 / 60.0);
+    let a = centre(&mut r, 2.0 / 60.0);
+    let mid = centre(&mut r, 2.5 / 60.0);
+    // Half a step later no step has run, but the sprites have moved.
+    assert_eq!(vfx.stats().steps, 2);
+    let b = centre(&mut r, 3.0 / 60.0);
+    assert!(b - a > 4.0, "{a} -> {b}");
+    assert!(
+        (mid - (a + b) * 0.5).abs() < 1.0,
+        "half a step draws halfway: {a} {mid} {b}"
+    );
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn offscreen_emitter_not_drawn() {
+    let Some((mut r, vfx, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let system = load(
+        &vfx,
+        "SpawnBurst(at_s: 0.0, count: 400), Lifetime(min_s: 10.0, max_s: 10.0), \
+         ShapeSphere(radius_m: 0.25), InitSize(min_m: 0.15, max_m: 0.15), \
+         ColorOverLife(keys: [(0.0, (4.0, 0.0, 0.0, 1.0))]), Sprite(blend: Alpha, soft_m: 0.0)",
+        1024,
+    );
+    // Behind the camera, which sits at z = 4 looking towards -z.
+    let behind = vfx
+        .spawn(SpawnVfx::new(system, at(0.0, 0.0, 10.0), VfxSeed(6)))
+        .unwrap();
+    frame(&mut r, 1.0 / 60.0);
+    let stats = vfx.stats();
+    assert_eq!((stats.offscreen, stats.asleep), (1, 0));
+    let image = r.capture(ViewId(0)).unwrap().to_rgba8().unwrap();
+    assert!((0..SIZE * SIZE).all(|i| !red(&image, i % SIZE, i / SIZE)));
+    // It is still simulated during the grace time, then sleeps with its particles kept.
+    assert_eq!(vfx.read_alive(&device, behind).unwrap(), vec![400]);
+    let steps = OFFSCREEN_GRACE_STEPS + 2;
+    for k in 2..=steps {
+        frame(&mut r, k as f32 / 60.0);
+    }
+    assert_eq!(vfx.stats().asleep, 1);
+    assert_eq!(vfx.read_alive(&device, behind).unwrap(), vec![400]);
+    // One in front is drawn as before.
+    vfx.spawn(SpawnVfx::new(system, at(1.0, 0.0, 0.0), VfxSeed(3)))
+        .unwrap();
+    frame(&mut r, (steps + 1) as f32 / 60.0);
+    let image = r.capture(ViewId(0)).unwrap().to_rgba8().unwrap();
+    assert!(red(&image, 46, 32));
+    assert_eq!(vfx.stats().offscreen, 1);
     assert!(device.take_validation_errors().is_empty());
 }

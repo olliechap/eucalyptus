@@ -10,12 +10,14 @@
 
 ## Where the code stands
 
-- `src/lib.rs` (560 lines, 5 tests): `TileSet` (flags, animations, versioned RON, `validate`),
+- `src/lib.rs` (806 lines, 9 tests): `TileSet` (flags, animations, versioned RON, `validate`),
   `Metatiles`, `TileLayer` (`from_metatiles`, `get`, `set`, `visible`), `TilePattern`, `TileDraw`,
-  `PixelRect`. A 2D game drew every map, its neighbours and borders with it.
-- **Missing:** several layers per map with draw order, parallax, object layers, Tiled and LDtk import, autotiling,
-  collision shapes, chunked layers, the agent surface, the editor paint tool. `tile.animate` is not
-  read.
+  `PixelRect`. A 2D game drew every map, its neighbours and borders with it. `TileMap` and
+  `MapLayer` stack layers in a stable draw order with parallax, and `visible` splits them into
+  `DrawPass::Below` and `Above` by order and the game's above flag; `tile.animate` is read
+  (TILE-01, review).
+- **Missing:** object layers, Tiled and LDtk import, autotiling,
+  collision shapes, chunked layers, the agent surface, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
 move earlier.
@@ -26,7 +28,7 @@ move earlier.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A map holds several tile layers with a draw order, and a tile set can mark tiles that draw
 over sprites, so a game draws "tiles below sprites, sprites, tiles above sprites" without redrawing

@@ -16,9 +16,11 @@
   budgets. `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools
   (VFX-02, review); the debug view is read by key but not marked live, since it is a session
   setting and the settings check refuses a live session setting. 8 of 15 settings live.
+  Sprites draw interpolated toward the next step, and effects outside every view are not drawn
+  and sleep after a one-second grace time (VFX-01, review).
 - **Missing:** the graph and compiler, CPU target, user parameters, entity attachment and owner
   auto-stop, ECS events, lit particles, flipbooks, ribbon, mesh and volume renderers, low-res
-  translucency, interpolation between steps, frustum culling, LOD for running effects, decals,
+  translucency, HZB culling, LOD for running effects, decals,
   VFX lights, `ImpactTable`, physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
@@ -28,7 +30,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Particles render interpolated between 60 Hz steps (smooth at 144 fps), and emitters
 outside every view skip drawing (and simulation past a grace time).
