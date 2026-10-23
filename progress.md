@@ -97,7 +97,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
 | Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots and net soak open | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
-| Build system | v1 (partial): workspace, layer check, CI | ↑ affected-crate selection, sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
+| Build system | v1 (partial): workspace, layer check, CI | ↑ sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
 | Packaging and deployment | v1: signed archives, store depots, PSO warm-up | ↑ server images | ↑ patching | ↑ consoles | v2: live patches, DLC | v3: streaming host |
 | Telemetry and live ops | S: local crash report | ✅ v1: events, consent, upload, symbolication, remote config | ↑ | ↑ | v2: experiments, heatmaps, alerts | v3: flagship scale |
 ## Summary table
@@ -163,7 +163,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
-| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
+| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** RON layer map checked against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
 | 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up (the on-demand playtest workflow moved out with the games) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
@@ -980,10 +980,11 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 **Done**
 - Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
-- `euc_build` names the required checks (18 lines).
+- `euc_build` names the required checks.
+- `xtask ci` runs `engine/ci/pre-merge.ron` through `euc_build::run_pipeline`, stops at the first failure and writes a `CiReport`; `ci --affected` tests only the crates a change reaches (BUILD-08, review).
 
 **To do**
-- **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; `CiPipeline` and `CiReport`; affected-crate selector; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
+- **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
 - **P2:** cook and verify steps in CI; `CiStep::Package`.
 - **P4 (v2):** remote execution, shared remote cache, warm snapshots.
 - **P7 (v3):** hermetic REAPI, release matrix.

@@ -11,6 +11,7 @@ ships = false
 
 [dependencies]
 euc_agents = { workspace = true }
+euc_build = { workspace = true }
 euc_knowledge = { workspace = true }
 serde_json = { workspace = true }
 

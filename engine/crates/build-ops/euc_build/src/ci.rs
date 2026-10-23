@@ -1,0 +1,451 @@
+//! The CI graph as data: a pipeline's ordered steps, read from RON, run in order until one
+//! fails, and recorded in a [`CiReport`].
+//!
+//! This crate does not run anything itself. [`run_pipeline`] hands each step to the caller's
+//! runner (`xtask ci` execs cargo, itself, the verify binary or the packaging command), so the
+//! order, the stop at the first failure, the skips and the report are the same wherever the
+//! steps run. Verification is reached by exec only, never by a crate dependency (invariant 4).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use euc_reflect::settings::{SettingValue, Values};
+use serde::{Deserialize, Serialize};
+
+/// The pre-merge pipeline, relative to the engine workspace.
+pub const PRE_MERGE: &str = "ci/pre-merge.ron";
+/// Where `xtask ci` writes its report, relative to the engine workspace.
+pub const REPORT_PATH: &str = "target/ci/report.json";
+
+/// What one step runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CiStep {
+    /// `cargo <args>` in the workspace.
+    Cargo(Vec<String>),
+    /// `xtask <args>`: one of the workspace's own checks.
+    Xtask(Vec<String>),
+    /// The verify binary, `euc-verify <args>`, by exec.
+    Verify(Vec<String>),
+    /// The packaging command, `xtask package <args>`, by exec.
+    Package(Vec<String>),
+}
+
+/// A named step and when it runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineStep {
+    /// What the log and the report call it: `clippy`.
+    pub name: String,
+    pub step: CiStep,
+    /// A cargo subcommand the step needs (`deny`). Without it the step is skipped and the report
+    /// says why.
+    #[serde(default)]
+    pub requires: Option<String>,
+    /// With `--affected` and `build.affected_tests` on, a cargo step runs only for the crates a
+    /// change reaches, as `-p` arguments after its first argument.
+    #[serde(default)]
+    pub affected: bool,
+    /// The step's time limit in minutes; `None` is [`CiSettings::step_timeout_min`] for verify
+    /// and package steps and no limit for the rest.
+    #[serde(default)]
+    pub timeout_min: Option<u32>,
+}
+
+/// A pipeline: its id and its steps in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiPipeline {
+    pub id: String,
+    pub steps: Vec<PipelineStep>,
+}
+
+impl CiPipeline {
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        let pipeline: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        let mut names = BTreeSet::new();
+        for step in &pipeline.steps {
+            if !names.insert(step.name.as_str()) {
+                return Err(format!("step {} is named twice", step.name));
+            }
+            if step.affected && !matches!(step.step, CiStep::Cargo(_)) {
+                return Err(format!(
+                    "step {}: only a cargo step can be affected",
+                    step.name
+                ));
+            }
+        }
+        Ok(pipeline)
+    }
+
+    /// Reads `path` under the engine workspace.
+    pub fn load(workspace: &Path, path: &str) -> Result<Self, String> {
+        let text = fs::read_to_string(workspace.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        Self::from_ron(&text).map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+/// How a step ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Passed,
+    Failed,
+    /// Not run: a tool is missing, or no crate a change reaches has tests.
+    Skipped,
+    /// Not run because an earlier step failed.
+    NotRun,
+}
+
+/// What a runner says about one step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepOutcome {
+    pub status: StepStatus,
+    /// Why it failed or was skipped.
+    pub message: Option<String>,
+    pub duration_ms: u64,
+}
+
+impl StepOutcome {
+    pub fn passed(duration_ms: u64) -> Self {
+        Self {
+            status: StepStatus::Passed,
+            message: None,
+            duration_ms,
+        }
+    }
+
+    pub fn failed(message: impl Into<String>, duration_ms: u64) -> Self {
+        Self {
+            status: StepStatus::Failed,
+            message: Some(message.into()),
+            duration_ms,
+        }
+    }
+
+    pub fn skipped(message: impl Into<String>) -> Self {
+        Self {
+            status: StepStatus::Skipped,
+            message: Some(message.into()),
+            duration_ms: 0,
+        }
+    }
+}
+
+/// One step in the report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiStepResult {
+    pub name: String,
+    pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// What a pipeline run did, step by step. `ok` is true when no step failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiReport {
+    pub pipeline: String,
+    pub steps: Vec<CiStepResult>,
+    pub ok: bool,
+}
+
+impl CiReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// The step that failed, if one did.
+    pub fn failed_step(&self) -> Option<&CiStepResult> {
+        self.steps.iter().find(|s| s.status == StepStatus::Failed)
+    }
+}
+
+/// Runs the steps in order with `run`, stopping at the first that fails; the steps after it are
+/// recorded as not run.
+pub fn run_pipeline(
+    pipeline: &CiPipeline,
+    run: &mut dyn FnMut(&PipelineStep) -> StepOutcome,
+) -> CiReport {
+    let mut steps = Vec::with_capacity(pipeline.steps.len());
+    let mut ok = true;
+    for step in &pipeline.steps {
+        if !ok {
+            steps.push(CiStepResult {
+                name: step.name.clone(),
+                status: StepStatus::NotRun,
+                message: None,
+                duration_ms: 0,
+            });
+            continue;
+        }
+        let outcome = run(step);
+        ok = outcome.status != StepStatus::Failed;
+        steps.push(CiStepResult {
+            name: step.name.clone(),
+            status: outcome.status,
+            message: outcome.message,
+            duration_ms: outcome.duration_ms,
+        });
+    }
+    CiReport {
+        pipeline: pipeline.id.clone(),
+        steps,
+        ok,
+    }
+}
+
+/// The CI settings from the project's build-system values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CiSettings {
+    /// `build.affected_tests`: `--affected` tests only the crates a change reaches.
+    pub affected_tests: bool,
+    /// `build.pre_merge_timeout_min`: the longest a verify or package step may run.
+    pub step_timeout_min: u32,
+}
+
+impl Default for CiSettings {
+    fn default() -> Self {
+        Self {
+            affected_tests: true,
+            step_timeout_min: 15,
+        }
+    }
+}
+
+impl CiSettings {
+    /// The project's saved build-system values, relative to the project root.
+    pub const CONFIG_PATH: &'static str = "config/build-system.ron";
+
+    pub fn from_values(values: &Values) -> Self {
+        let mut out = Self::default();
+        if let Some(SettingValue::Bool(on)) = values.get("build.affected_tests") {
+            out.affected_tests = *on;
+        }
+        if let Some(min) = values
+            .get("build.pre_merge_timeout_min")
+            .and_then(SettingValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            out.step_timeout_min = min.clamp(1.0, 240.0) as u32;
+        }
+        out
+    }
+
+    /// Reads [`Self::CONFIG_PATH`] under the project root; the defaults when it is missing or
+    /// does not read.
+    pub fn load(project: &Path) -> Self {
+        fs::read_to_string(project.join(Self::CONFIG_PATH))
+            .ok()
+            .and_then(|text| Values::from_ron(&text).ok())
+            .map(|values| Self::from_values(&values))
+            .unwrap_or_default()
+    }
+}
+
+/// A workspace member for the affected-crate selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    /// Its folder relative to the repository root: `engine/crates/core/euc_math`.
+    pub dir: String,
+    /// Other members it depends on, dev- and build-dependencies included.
+    pub deps: Vec<String>,
+}
+
+/// The crates `changed` reaches: those whose folder holds a changed path, and every member that
+/// depends on one of them, directly or not. `None` means test everything: a changed path is in
+/// no crate's folder (workspace manifests, toolchain, lint config, docs the tests read).
+/// Paths are relative to the repository root.
+pub fn affected_crates(members: &[Member], changed: &[String]) -> Option<BTreeSet<String>> {
+    let mut hit = BTreeSet::new();
+    for path in changed {
+        let path = path.trim_start_matches("./");
+        let owner = members
+            .iter()
+            .filter(|m| path.starts_with(&format!("{}/", m.dir.trim_end_matches('/'))))
+            .max_by_key(|m| m.dir.len())?;
+        hit.insert(owner.name.clone());
+    }
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for member in members {
+        for dep in &member.deps {
+            dependents.entry(dep).or_default().push(&member.name);
+        }
+    }
+    let mut stack: Vec<String> = hit.iter().cloned().collect();
+    while let Some(name) = stack.pop() {
+        for user in dependents.get(name.as_str()).into_iter().flatten() {
+            if hit.insert(user.to_string()) {
+                stack.push(user.to_string());
+            }
+        }
+    }
+    Some(hit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str) -> PipelineStep {
+        PipelineStep {
+            name: name.into(),
+            step: CiStep::Cargo(vec![name.into()]),
+            requires: None,
+            affected: false,
+            timeout_min: None,
+        }
+    }
+
+    #[test]
+    fn a_failing_step_stops_the_run_and_is_recorded() {
+        let pipeline = CiPipeline::from_ron(
+            r#"(id: "fixture", steps: [
+                (name: "fmt", step: Cargo(["fmt"])),
+                (name: "deny", step: Cargo(["deny", "check"]), requires: Some("deny")),
+                (name: "clippy", step: Cargo(["clippy"])),
+                (name: "test", step: Cargo(["test"]), affected: true),
+                (name: "layers", step: Xtask(["check-deps"])),
+            ])"#,
+        )
+        .unwrap();
+        let mut ran = Vec::new();
+        let report = run_pipeline(&pipeline, &mut |s| {
+            ran.push(s.name.clone());
+            match s.name.as_str() {
+                "deny" => StepOutcome::skipped("cargo-deny is not installed"),
+                "clippy" => StepOutcome::failed("2 warnings", 40),
+                _ => StepOutcome::passed(10),
+            }
+        });
+        assert_eq!(
+            ran,
+            ["fmt", "deny", "clippy"],
+            "nothing runs after the failure"
+        );
+        assert!(!report.ok);
+        let statuses: Vec<StepStatus> = report.steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                StepStatus::Passed,
+                StepStatus::Skipped,
+                StepStatus::Failed,
+                StepStatus::NotRun,
+                StepStatus::NotRun
+            ]
+        );
+        let failed = report.failed_step().unwrap();
+        assert_eq!(failed.name, "clippy");
+        assert_eq!(failed.message.as_deref(), Some("2 warnings"));
+        let json: CiReport = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json, report);
+    }
+
+    #[test]
+    fn a_clean_run_is_ok() {
+        let pipeline = CiPipeline {
+            id: "p".into(),
+            steps: vec![step("a"), step("b")],
+        };
+        let report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
+        assert!(report.ok && report.failed_step().is_none());
+    }
+
+    #[test]
+    fn bad_pipelines_are_refused() {
+        let twice =
+            r#"(id: "p", steps: [(name: "a", step: Cargo([])), (name: "a", step: Cargo([]))])"#;
+        assert!(CiPipeline::from_ron(twice).unwrap_err().contains("twice"));
+        let verify = r#"(id: "p", steps: [(name: "v", step: Verify([]), affected: true)])"#;
+        assert!(CiPipeline::from_ron(verify).is_err());
+    }
+
+    #[test]
+    fn the_pre_merge_pipeline_reads() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let pipeline = CiPipeline::load(&workspace, PRE_MERGE).unwrap();
+        let names: Vec<&str> = pipeline.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "format",
+                "clippy",
+                "test",
+                "determinism",
+                "layer check",
+                "server check",
+                "settings check",
+                "build plan check",
+                "cargo deny"
+            ]
+        );
+        assert!(pipeline.steps.iter().any(|s| s.affected));
+    }
+
+    fn member(name: &str, deps: &[&str]) -> Member {
+        Member {
+            name: name.into(),
+            dir: format!("engine/crates/{name}"),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn affected_follows_reverse_dependencies() {
+        let members = [
+            member("euc_math", &[]),
+            member("euc_ecs", &["euc_math"]),
+            member("euc_ui", &["euc_ecs"]),
+            member("euc_audio", &[]),
+            member("euc_math_extra", &[]),
+        ];
+        let changed = |paths: &[&str]| {
+            affected_crates(
+                &members,
+                &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let set = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        assert_eq!(
+            changed(&["engine/crates/euc_math/src/lib.rs"]),
+            set(&["euc_ecs", "euc_math", "euc_ui"])
+        );
+        assert_eq!(
+            changed(&["engine/crates/euc_math_extra/src/lib.rs"]),
+            set(&["euc_math_extra"]),
+            "a folder name that starts the same is another crate"
+        );
+        assert_eq!(
+            changed(&["engine/crates/euc_audio/tests/a.rs"]),
+            set(&["euc_audio"])
+        );
+        assert_eq!(changed(&[]), set(&[]));
+        assert_eq!(changed(&["engine/Cargo.toml"]), None, "everything");
+        assert_eq!(
+            changed(&[
+                "docs/game-engine/settings.md",
+                "engine/crates/euc_ui/src/a.rs"
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_read() {
+        let values = Values::from_ron(
+            r#"{ "build.affected_tests": false, "build.pre_merge_timeout_min": 999 }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            CiSettings::from_values(&values),
+            CiSettings {
+                affected_tests: false,
+                step_timeout_min: 240
+            }
+        );
+        assert_eq!(
+            CiSettings::from_values(&Values::new()),
+            CiSettings::default()
+        );
+    }
+}

@@ -1,0 +1,19 @@
+// The pre-merge pipeline `cargo run -p xtask -- ci` runs, in order, stopping at the first step
+// that fails. Steps are data (build-system spec, "CI graph"); the step kinds are `CiStep` in
+// euc_build. `requires` names a cargo subcommand the step needs, and the step is skipped when
+// it is not installed. `affected: true` lets `ci --affected` limit a cargo step to the crates a
+// change reaches.
+(
+    id: "ci.pre-merge",
+    steps: [
+        (name: "format", step: Cargo(["fmt", "--all", "--", "--check"])),
+        (name: "clippy", step: Cargo(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])),
+        (name: "test", step: Cargo(["test"]), affected: true),
+        (name: "determinism", step: Xtask(["determinism"])),
+        (name: "layer check", step: Xtask(["check-deps"])),
+        (name: "server check", step: Xtask(["check-server"])),
+        (name: "settings check", step: Xtask(["check-settings"])),
+        (name: "build plan check", step: Xtask(["check-plan"])),
+        (name: "cargo deny", step: Cargo(["deny", "check", "licenses", "sources"]), requires: Some("deny")),
+    ],
+)

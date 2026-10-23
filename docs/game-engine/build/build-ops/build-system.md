@@ -10,11 +10,12 @@
 
 ## Where the code stands
 
-- `euc_build` is 23 lines: `required_checks()` and `policy_files()` name the checks; nothing runs
-  from it.
+- `euc_build`: `required_checks()` and `policy_files()` name the checks; `ci.rs` holds
+  `CiPipeline`, `CiStep`, `run_pipeline`, `CiReport`, `CiSettings` and the affected-crate selector
+  (BUILD-08, review). It runs nothing itself: `xtask ci` execs each step.
 - `xtask` (945 lines): `check-deps` with `LAYERS` and `PEERS` hard-coded in `layers.rs` (normal
   `[dependencies]` only), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
-  (fmt, clippy with `-D warnings`, tests, layers, settings, plan, `cargo deny` if installed),
+  (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
   `package`, `repro`, `budgets-sync`.
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
@@ -26,9 +27,9 @@
   and 9 hash-container uses, `euc_nav` 1 and 10, `euc_nav_build` 0 and 2, `euc_script` 3 and 0,
   `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
   audio read the clock by design.
-- **Missing:** profiles, the CI graph as data, `CiReport`, affected-crate checks, sccache wiring,
+- **Missing:** profiles, sccache wiring,
   hot builds and codegen hooks, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
-  none live.
+  2 live (`build.affected_tests`, `build.pre_merge_timeout_min`).
 
 ## Work packages
 
@@ -222,7 +223,7 @@ approve.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** `xtask ci` reads its steps from `engine/ci/pre-merge.ron` and writes a `CiReport` JSON, and
 `xtask ci --affected` runs tests only for crates a change reaches.

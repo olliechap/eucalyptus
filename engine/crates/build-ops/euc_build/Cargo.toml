@@ -10,6 +10,10 @@ side = "tool"
 ships = false
 
 [dependencies]
+euc_reflect = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
