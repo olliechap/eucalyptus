@@ -12,11 +12,13 @@
 
 - 4,446 lines, 26 tests: `db.rs`, `graph.rs`, `id.rs` (UUIDv7, derived sub-asset ids), `meta.rs`
   (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
-  (`SourceList` import and check), `validate.rs` (rules, budget profiles).
+  (`SourceList` import and check), `validate.rs` (rules, budget profiles). Placeholder fallbacks
+  live in `euc_asset_pipeline` (`placeholder.rs`, `Content`) with the cook's refusal of missing
+  references (ADB-03, review).
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
 - **Missing:** the on-disk index cache (the index is rebuilt from `.meta` files on every open),
-  `.mreg`, placeholder fallbacks, semantic search, the agent surface, a generated `CREDITS.md`.
+  `.mreg`, placeholders by asset id, semantic search, the agent surface, a generated `CREDITS.md`.
   Settings: 4 keys, 2 live.
 
 ## Work packages
@@ -64,7 +66,7 @@ record provenance for bytes they write.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** A missing or failed mesh, texture, material or sound resolves to a built-in placeholder (a
 magenta checker, a unit box, a click) in dev builds, with a logged warning, and fails in release

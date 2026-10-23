@@ -21,6 +21,7 @@ mod gltf_import;
 pub mod hot_reload;
 pub mod ir;
 mod mesh;
+pub mod placeholder;
 mod raster;
 mod settings;
 mod texture;
@@ -46,6 +47,10 @@ pub use ir::{
 pub use mesh::{
     acmr, decode_cooked_mesh, encode_cooked_mesh, generate_normals, generate_tangents,
     optimize_mesh, MeshStats, MESH_PROCESSOR_VERSION,
+};
+pub use placeholder::{
+    placeholder_material, placeholder_mesh, placeholder_scene, placeholder_sound,
+    placeholder_texture, PlaceholderKind,
 };
 pub use raster::{
     decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,

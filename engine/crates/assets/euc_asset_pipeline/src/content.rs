@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use euc_asset_db::{meta_path_for, types, AssetId, MetaFile};
 use euc_io::package::type_code;
@@ -36,6 +36,9 @@ use crate::cook::{
     PACKAGE_FILE,
 };
 use crate::ir::{SceneTexture, TextureSource};
+use crate::placeholder::{
+    placeholder_scene, placeholder_sound, placeholder_texture, PlaceholderKind,
+};
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
     decode_cooked_mesh, decode_exr, decode_png_texture, decode_wav, f16_to_f32, import_gltf_scene,
@@ -94,6 +97,10 @@ pub struct Content {
     io: Io,
     /// For a package: each path it names, with the asset and its type code.
     paths: BTreeMap<String, (AssetId, u32)>,
+    /// Hand out placeholders for missing or broken content (on for a folder).
+    placeholders: bool,
+    /// Placeholders handed out, in order.
+    served: Mutex<Vec<(PlaceholderKind, String)>>,
 }
 
 impl Content {
@@ -128,10 +135,13 @@ impl Content {
             }
         }
         let residency = Arc::new(ResidencyManager::new(settings.budgets()));
+        let placeholders = !source.is_package();
         Ok(Self {
             source: Some(source),
             io: Io::new(Arc::new(vfs), residency, settings.io_config()),
             paths,
+            placeholders,
+            served: Mutex::new(Vec::new()),
         })
     }
 
@@ -149,7 +159,55 @@ impl Content {
                 config,
             ),
             paths: BTreeMap::new(),
+            placeholders: false,
+            served: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Whether a missing or broken texture, scene or sound loads as a placeholder (with a
+    /// logged warning) instead of failing. On for a content folder (development), off for a
+    /// package, whose cook refused missing references.
+    pub fn set_placeholders(&mut self, on: bool) {
+        self.placeholders = on;
+    }
+
+    pub fn placeholders(&self) -> bool {
+        self.placeholders
+    }
+
+    /// Every placeholder handed out so far, with the path it stood in for.
+    pub fn placeholders_served(&self) -> Vec<(PlaceholderKind, String)> {
+        self.served
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// A placeholder for `path` when placeholders are on and the load failed for a reason
+    /// other than calling the wrong method for the file's type.
+    fn fall_back<T>(
+        &self,
+        path: &str,
+        want: &str,
+        call: &str,
+        kind: PlaceholderKind,
+        loaded: Result<T, AssetError>,
+        placeholder: impl FnOnce() -> T,
+    ) -> Result<T, AssetError> {
+        let err = match loaded {
+            Ok(value) => return Ok(value),
+            Err(err) => err,
+        };
+        let misuse = matches!(self.locate(path, &[want], call), Err(AssetError::Format(_)));
+        if !self.placeholders || misuse {
+            return Err(err);
+        }
+        tracing::warn!(path, error = %err, "content: drawing a {kind:?} placeholder");
+        self.served
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((kind, path.to_string()));
+        Ok(placeholder())
     }
 
     pub fn source(&self) -> Option<&ContentSource> {
@@ -192,8 +250,21 @@ impl Content {
             .map_err(|_| AssetError::Format(format!("{path} is not UTF-8 text")))
     }
 
-    /// A scene with its meshes, materials, textures, skins and clips.
+    /// A scene with its meshes, materials, textures, skins and clips. With placeholders on, a
+    /// missing or broken scene is a magenta unit box ([`placeholder_scene`]).
     pub fn scene(&self, path: &str) -> Result<SceneIr, AssetError> {
+        let loaded = self.load_scene(path);
+        self.fall_back(
+            path,
+            types::SCENE,
+            "scene",
+            PlaceholderKind::Scene,
+            loaded,
+            || placeholder_scene(&stem(path)),
+        )
+    }
+
+    fn load_scene(&self, path: &str) -> Result<SceneIr, AssetError> {
         let scope = LoadingScope::begin(format!("scene {path}"));
         let mut scene = match self.locate(path, &[types::SCENE], "scene")? {
             Found::Folder => self.import_scene(path, &scope)?,
@@ -211,8 +282,21 @@ impl Content {
     }
 
     /// A standalone image. 8-bit pixels are sRGB when the image is colour, by its importer's
-    /// `usage` setting or its name ([`texture_usage`]).
+    /// `usage` setting or its name ([`texture_usage`]). With placeholders on, a missing or
+    /// broken image is a magenta checker ([`placeholder_texture`]).
     pub fn texture(&self, path: &str) -> Result<TextureIr, AssetError> {
+        let loaded = self.load_texture(path);
+        self.fall_back(
+            path,
+            types::TEXTURE,
+            "texture",
+            PlaceholderKind::Texture,
+            loaded,
+            || placeholder_texture(&stem(path)),
+        )
+    }
+
+    fn load_texture(&self, path: &str) -> Result<TextureIr, AssetError> {
         let scope = LoadingScope::begin(format!("texture {path}"));
         match self.locate(path, &[types::TEXTURE], "texture")? {
             Found::Folder => {
@@ -242,25 +326,41 @@ impl Content {
         Ok(self.sounds(&[path])?.remove(0))
     }
 
-    /// Several sounds' PCM, in order. Every read is sent before the first is waited for.
+    /// Several sounds' PCM, in order. Every read is sent before the first is waited for. With
+    /// placeholders on, a missing or broken sound is a short click ([`placeholder_sound`]).
     pub fn sounds(&self, paths: &[&str]) -> Result<Vec<PcmWav>, AssetError> {
         let scope = LoadingScope::begin(format!("{} sounds", paths.len()));
         let mut reads = Vec::with_capacity(paths.len());
         for path in paths {
-            let read = match self.locate(path, &[types::AUDIO], "sound")? {
-                Found::Folder => (None, self.request_path(path, StreamCategory::Audio)),
-                Found::Asset(id) => (Some(id), self.request_asset(id, StreamCategory::Audio)),
+            let read = match self.locate(path, &[types::AUDIO], "sound") {
+                Ok(Found::Folder) => Ok((None, self.request_path(path, StreamCategory::Audio))),
+                Ok(Found::Asset(id)) => {
+                    Ok((Some(id), self.request_asset(id, StreamCategory::Audio)))
+                }
+                Err(err) => Err(err),
             };
             reads.push(read);
         }
         paths
             .iter()
             .zip(reads)
-            .map(|(path, read)| match read {
-                (None, handle) => decode_wav(&handle.wait(&scope)?).map_err(|e| context(path, e)),
-                (Some(id), handle) => {
-                    decode_audio(&self.claim(id, handle, &scope)?).map_err(|e| context(path, e))
-                }
+            .map(|(path, read)| {
+                let loaded = read.and_then(|read| match read {
+                    (None, handle) => {
+                        decode_wav(&handle.wait(&scope)?).map_err(|e| context(path, e))
+                    }
+                    (Some(id), handle) => {
+                        decode_audio(&self.claim(id, handle, &scope)?).map_err(|e| context(path, e))
+                    }
+                });
+                self.fall_back(
+                    path,
+                    types::AUDIO,
+                    "sound",
+                    PlaceholderKind::Sound,
+                    loaded,
+                    placeholder_sound,
+                )
             })
             .collect()
     }
