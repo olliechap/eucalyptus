@@ -196,6 +196,8 @@ struct Light {
     #[reflect(hint(hidden, read_only))]
     baked_id: u32,
     plain: bool,
+    #[reflect(hint(range(min = 0)))]
+    reach: f64,
 }
 
 #[test]
@@ -228,6 +230,13 @@ fn hints_parsed_from_attributes() {
         [EditorHint::Hidden, EditorHint::ReadOnly]
     );
     assert!(hints("plain").is_empty());
+    assert_eq!(
+        hints("reach"),
+        [EditorHint::Range {
+            min: 0.0,
+            max: f64::INFINITY
+        }]
+    );
 }
 
 #[test]
@@ -246,4 +255,24 @@ fn json_schema_has_minimum_and_maximum() {
     assert_eq!(schema["properties"]["baked_id"]["type"], "integer");
     assert_eq!(schema["properties"]["baked_id"]["readOnly"], true);
     assert!(schema["properties"]["plain"].get("minimum").is_none());
+    assert_eq!(schema["properties"]["reach"]["minimum"], 0.0);
+    assert!(schema["properties"]["reach"].get("maximum").is_none());
+}
+
+#[derive(Debug, PartialEq, Reflect)]
+struct Placed {
+    #[reflect(hint(unit = "m"))]
+    position: [f64; 3],
+    tint: [f32; 4],
+}
+
+#[test]
+fn array_fields_derive_and_name_their_length() {
+    round_trip(Placed {
+        position: [1.0, 2.0, 3.0],
+        tint: [1.0, 0.5, 0.25, 1.0],
+    });
+    let info = Placed::type_info();
+    assert_eq!(info.field("position").unwrap().type_name, "[f64;3]");
+    assert_eq!(info.field("tint").unwrap().type_name, "[f32;4]");
 }

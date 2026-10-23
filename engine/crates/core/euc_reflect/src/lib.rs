@@ -439,6 +439,35 @@ impl<T: Reflect> Reflect for Vec<T> {
     }
 }
 
+/// A fixed-size array is a list of exactly `N` items, such as a position as `[f64; 3]`.
+impl<T: Reflect, const N: usize> Reflect for [T; N] {
+    fn type_name(&self) -> &'static str {
+        "array"
+    }
+    fn type_info() -> &'static TypeInfo {
+        static INFO: TypeInfo = TypeInfo::leaf("array", TypeKind::List);
+        &INFO
+    }
+    fn to_value(&self) -> Value {
+        Value::List(self.iter().map(Reflect::to_value).collect())
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        let Value::List(items) = value else {
+            return Err(ReflectError::Binary(format!("expected a list of {N}")));
+        };
+        if items.len() != N {
+            return Err(ReflectError::Binary(format!(
+                "expected {N} items, found {}",
+                items.len()
+            )));
+        }
+        let items: Vec<T> = items.iter().map(T::from_value).collect::<Result<_, _>>()?;
+        items
+            .try_into()
+            .map_err(|_| ReflectError::Binary(format!("expected {N} items")))
+    }
+}
+
 /// `Some(x)` is `Value::Enum { variant: "Some", payload: x }` and `None` has a `Unit` payload.
 impl<T: Reflect> Reflect for Option<T> {
     fn type_name(&self) -> &'static str {
@@ -764,6 +793,23 @@ mod tests {
         let text = to_ron(&value).unwrap();
         let back: Volume = from_ron(&text).unwrap();
         assert_eq!(back, value);
+    }
+
+    #[test]
+    fn arrays_are_lists_of_their_length() {
+        let position = [1.0_f64, 2.0, 3.0];
+        let value = position.to_value();
+        assert_eq!(
+            value,
+            Value::List(vec![Value::F64(1.0), Value::F64(2.0), Value::F64(3.0)])
+        );
+        assert_eq!(<[f64; 3]>::from_value(&value).unwrap(), position);
+        let short = Value::List(vec![Value::F64(1.0)]);
+        assert!(matches!(
+            <[f64; 3]>::from_value(&short),
+            Err(ReflectError::Binary(m)) if m.contains("expected 3 items, found 1")
+        ));
+        assert_eq!(<[f64; 3]>::type_info().kind, TypeKind::List);
     }
 
     #[test]
