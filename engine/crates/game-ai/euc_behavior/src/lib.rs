@@ -13,6 +13,7 @@ mod asset;
 mod blackboard;
 mod combat;
 mod cover;
+mod debug;
 mod eqs;
 pub mod hsm;
 mod perception;
@@ -32,6 +33,10 @@ pub use combat::{
 pub use cover::{
     cook_cover, CoverCandidate, CoverCookConfig, CoverHeight, CoverIndex, CoverPoint, CoverPointId,
     COVER_CELL_M, COVER_FORMAT_VERSION,
+};
+pub use debug::{
+    debug_draw, inspect_brain, BrainInspection, BrainTrace, BrainTraceRecord, InspectedKey,
+    KeyValue, TracedActions, TracedTarget, TRACE_RECORDS,
 };
 pub use eqs::{
     EqsCandidate, EqsContext, EqsContexts, EqsEnv, EqsGenerator, EqsLibrary, EqsMode, EqsQueryDef,

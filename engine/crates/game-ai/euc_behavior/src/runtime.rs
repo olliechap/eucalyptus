@@ -212,6 +212,7 @@ pub fn run_brains(world: &mut World) {
             .map(|o| o.result)
             .collect();
         think_entity(world, &library, &registry, entity, tick, clock.seed, &mine);
+        crate::debug::record_trace(world, entity, tick);
     }
     clock.tick += 1;
     world.insert_resource(clock);

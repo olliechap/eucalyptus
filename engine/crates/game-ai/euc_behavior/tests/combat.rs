@@ -427,3 +427,58 @@ fn settings_file_and_cvars_set_the_attack_tokens() {
     c.apply_cvars(&cvars);
     assert_eq!(c.tiers[2].attack_tokens, 6);
 }
+
+fn traced_run(trace: bool, ticks: u64) -> (Vec<Tick>, Option<BrainTrace>, Arena) {
+    let mut a = arena(21, Difficulty::Normal);
+    if trace {
+        let mut brain = *a.w.get::<Brain>(a.members[0]).unwrap();
+        brain.flags.set(BrainFlags::DEBUG_TRACE, true);
+        a.w.insert(a.members[0], brain).unwrap();
+    }
+    let ticks: Vec<Tick> = (0..ticks).map(|t| step(&mut a, t)).collect();
+    let trace = a.w.get::<BrainTrace>(a.members[0]).cloned();
+    (ticks, trace, a)
+}
+
+#[test]
+fn traces_are_stable_and_change_nothing() {
+    let (plain, none, _) = traced_run(false, 600);
+    assert!(none.is_none(), "an untraced brain records nothing");
+    let (ticks, trace, mut a) = traced_run(true, 600);
+    assert_eq!(ticks, plain, "tracing does not change what brains do");
+    let trace = trace.unwrap();
+    assert_eq!(trace.records.len(), 600);
+    assert!(a.members[1..]
+        .iter()
+        .all(|m| a.w.get::<BrainTrace>(*m).is_none()));
+    // The calm-to-combat transition, the token's branch and its task are all in it.
+    let all: Vec<&BrainTraceRecord> = trace.records.iter().collect();
+    assert!(all
+        .iter()
+        .any(|r| r.transitions == [("calm".to_string(), "combat".to_string())]));
+    assert!(all
+        .iter()
+        .any(|r| r.nodes.iter().any(|n| n.ends_with("engage"))));
+    assert!(all
+        .iter()
+        .any(|r| r.nodes.iter().any(|n| n.contains("if attack_token IsSet"))));
+    assert!(all.iter().any(|r| r.actions.fire && r.token == Some(true)));
+    assert_eq!(all[0].role.as_deref(), Some("Leader"));
+    // The same run traces the same records.
+    let (_, again, _) = traced_run(true, 600);
+    assert_eq!(again.unwrap(), trace);
+    // Inspection and debug draw read the same state.
+    let inspected = inspect_brain(&a.w, a.members[0]).unwrap();
+    assert_eq!(inspected.asset, "example_soldier");
+    assert_eq!(inspected.state.as_deref(), Some("combat"));
+    assert!(inspected.traced);
+    assert_eq!(inspected.blackboard.len(), 4);
+    assert_eq!(inspected.blackboard[0].key, "attack_token");
+    assert!(inspected
+        .perception
+        .iter()
+        .any(|p| p.target == a.player.to_bits()));
+    let mut draw = euc_diagnostics::DebugDraw::new();
+    debug_draw(&mut a.w, WorldPos::ORIGIN, &mut draw);
+    assert!(draw.lines().len() >= 2, "{} lines", draw.lines().len());
+}

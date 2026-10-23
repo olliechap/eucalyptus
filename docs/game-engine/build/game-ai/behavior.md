@@ -154,7 +154,7 @@ and blackboard layouts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-07 | todo |
+| P3a | M | BEH-07 | review |
 
 **Goal.** Per-brain traces (decisions, tree path, perception) recorded in headless runs, debug draw,
 and `ai.*` tools to inspect a brain and replay its trace.

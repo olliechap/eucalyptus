@@ -484,6 +484,28 @@ impl BehaviorTree {
         &self.nodes
     }
 
+    /// A short label for node `i`: its kind, and the task or condition it runs.
+    pub fn node_label(&self, i: u16) -> String {
+        let key = |k: &u16| self.key_names.get(k).map_or("?", String::as_str);
+        match self.nodes.get(usize::from(i)) {
+            None => format!("#{i}?"),
+            Some(BtNode::Sequence { .. }) => "sequence".into(),
+            Some(BtNode::Selector { .. }) => "selector".into(),
+            Some(BtNode::Invert { .. }) => "invert".into(),
+            Some(BtNode::Succeed { .. }) => "succeed".into(),
+            Some(BtNode::Condition {
+                key: k, op, value, ..
+            }) => {
+                format!("if {} {op:?} {value}", key(k))
+            }
+            Some(BtNode::Task { task, .. }) => self
+                .task_names
+                .get(task)
+                .map_or("task ?", String::as_str)
+                .to_string(),
+        }
+    }
+
     /// A fresh per-brain state for this tree.
     pub fn new_state(&self) -> BtState {
         BtState {
@@ -527,6 +549,17 @@ pub struct BtState {
     pub nodes: Vec<NodeState>,
     /// The root's last result.
     pub status: Option<BtStatus>,
+}
+
+impl BtState {
+    /// The nodes running now, in tree order.
+    pub fn running_nodes(&self) -> impl Iterator<Item = u16> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.running)
+            .map(|(i, _)| i as u16)
+    }
 }
 
 /// One thing the interpreter did, for traces and tests.
