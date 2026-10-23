@@ -83,6 +83,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `audio_capture`: record the mix to WAV in `.eucalyptus/captures/audio/` | `capture` |
 | `script` | `script_compile`, `script_errors`: type-check `.mgraph` graphs, with each error's node, pin or variable | `asset.read` |
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
+| `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |
+| | `ui_open`, `ui_focus`, `ui_press`: open the sample menu or HUD, focus a node, press up, down, left, right, accept or back through the menu input bridge; the commands the UI sent | `world.write` |
 | `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |

@@ -73,6 +73,7 @@
 
 mod bridge;
 mod draw;
+mod driver;
 mod feature;
 mod geom;
 mod gpu;
@@ -83,6 +84,7 @@ mod mission;
 mod name_entry;
 mod raster;
 mod reactive;
+mod sample;
 mod style;
 mod text;
 mod tree;
@@ -93,6 +95,7 @@ pub use bridge::{
     UI_NAVIGATE, UI_POINT,
 };
 pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use driver::{UiDriver, UiKey, UiNodeInfo};
 pub use euc_reflect::LocKey;
 pub use feature::UiFeature;
 pub use geom::{Color, Dir, Edges, Rect, Size};
@@ -112,6 +115,7 @@ pub use mission::{
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
+pub use sample::{sample_hud, sample_menu, SAMPLE_HEIGHT, SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH};
 pub use style::{
     Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
     StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,

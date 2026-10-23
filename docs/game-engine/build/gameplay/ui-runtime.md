@@ -13,11 +13,13 @@
 - About 10,000 lines, 51 tests: `UiTree`, style sheets, taffy layout, swash text with fallback and
   shadows, widgets, signals, controller navigation, screen stack, `LocKey` strings, `DrawList`,
   `UiFeature` on the GPU (matched to the CPU `Canvas`), the mission HUD (crosshair, hit markers,
-  damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`.
+  damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`, the sample menu and
+  HUD with GPU goldens, `UiDriver` (keys through the input bridge) behind the `ui_*` agent tools.
 - **Missing:** bitmap-font text in the widget tree, the `euc_ui_core` split, style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
-  transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, golden
-  captures, the agent surface. Settings: 26 keys, 14 live.
+  transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
+  beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
+  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 14 live.
 
 ## Work packages
 
@@ -81,7 +83,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** GPU golden captures of the sample menu and HUD on the software driver, and `ui.*` tools
 (dump the tree, focus, press, read text).

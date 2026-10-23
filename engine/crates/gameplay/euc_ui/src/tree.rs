@@ -490,6 +490,15 @@ impl UiTree {
             .unwrap_or_default()
     }
 
+    /// The node's `#id`, when it has one.
+    pub fn node_id(&self, node: UiNodeId) -> Option<&str> {
+        self.node(node)?.id.as_deref()
+    }
+
+    pub fn is_disabled(&self, node: UiNodeId) -> bool {
+        self.node(node).is_some_and(|n| n.disabled)
+    }
+
     /// The label or text in the current locale.
     pub fn label(&self, node: UiNodeId) -> Option<String> {
         let n = self.node(node)?;

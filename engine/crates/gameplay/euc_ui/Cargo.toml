@@ -21,6 +21,9 @@ swash = { workspace = true }
 taffy = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+image = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
