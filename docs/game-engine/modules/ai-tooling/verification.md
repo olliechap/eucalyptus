@@ -23,7 +23,7 @@
 
 ## Implementation status
 
-**Done.** `euc_verify_harness` with `#[euc_test]` (tags, invariant, determinism, timeout), a seeded fixture world, `assert_within` and benchmark sample recording. Gates as data in `verify/gates/*.ron`, suite selection from changed crates and their reverse dependents (judged by the gate files at the base revision), a runner with timeouts and retries, and a hashed `GateReport` with its JSON Schema, all behind the `euc-verify` binary. Findings with signature dedupe and repro bundles, rerun with `xtask repro`. `GoldenStore` on disk with proposals, a FLIP-like image compare with heatmaps, and approval that refuses agents and waits for a person to mark the task done. `FsGoldenStore::review` gives a proposal with the golden approved for its key now and their comparison, and `entries` lists the approved goldens. The studio's Goldens page shows each proposal beside its golden with the heatmap and its key and task, and approves or rejects through the store, with the task board as the approval record (`TaskStore::done_by`). The determinism checker (one worker against many, naming the first divergent tick, components, entities and writing systems). `xtask determinism`, a step of `xtask ci` after the tests, runs the ECS headless world (`euc_ecs/tests/headless.rs`) through it in release mode for `verify.determinism_smoke_ticks` ticks, then runs it again with the test-only `determinism-fixture` feature, whose deliberately non-deterministic system must be caught, so the step is known to fail on a divergence. A matching `gate.determinism` in `verify/gates/engine.ron` waits for the qa-lead's approval. Perf baselines in `verify/baselines/`, hard limits and a Mann-Whitney verdict, and `xtask budgets-sync` over every landed module's budget table. Headless scenarios on engine-mcp sessions with a stored call log. Gates whose command saves screenshots into `{shots}` compare each one with a per-test image golden for the machine's platform and GPU class. *Sky Pool Drop* was wired this way (a bot gate and a screenshot gate per round) until the game was removed in October 2026; no game has gates now. Its 48 shots from linux with lavapipe gave identical images over two runs; the proposals went with the game. Earlier pieces kept: golden byte compare, sequence compare and a traversal cursor.
+**Done.** `euc_verify_harness` with `#[euc_test]` (tags, invariant, determinism, timeout), a seeded fixture world, `assert_within` and benchmark sample recording. Gates as data in `verify/gates/*.ron`, suite selection from changed crates and their reverse dependents (judged by the gate files at the base revision), a runner with timeouts and retries, and a hashed `GateReport` with its JSON Schema, all behind the `euc-verify` binary. Findings with signature dedupe and repro bundles, rerun with `xtask repro`. `GoldenStore` on disk with proposals, a FLIP-like image compare with heatmaps, and approval that refuses agents and waits for a person to mark the task done. `FsGoldenStore::review` gives a proposal with the golden approved for its key now and their comparison, and `entries` lists the approved goldens. The studio's Goldens page shows each proposal beside its golden with the heatmap and its key and task, and approves or rejects through the store, with the task board as the approval record (`TaskStore::done_by`). The determinism checker (one worker against many, naming the first divergent tick, components, entities and writing systems). `xtask determinism`, a step of `xtask ci` after the tests, runs the ECS headless world (`euc_ecs/tests/headless.rs`) through it in release mode for `verify.determinism_smoke_ticks` ticks, then runs it again with the test-only `determinism-fixture` feature, whose deliberately non-deterministic system must be caught, so the step is known to fail on a divergence. A matching `gate.determinism` in `verify/gates/engine.ron` waits for the qa-lead's approval. Perf baselines in `verify/baselines/`, hard limits and a Mann-Whitney verdict, and `xtask budgets-sync` over every landed module's budget table. Headless scenarios on engine-mcp sessions with a stored call log. Gates whose command saves screenshots into `{shots}` compare each one with a per-test image golden for the machine's platform and GPU class. The P2 game was wired this way (a bot gate and a screenshot gate per round) until the game was removed in October 2026; no game has gates now. Its 48 shots from linux with lavapipe gave identical images over two runs; the proposals went with the game. Earlier pieces kept: golden byte compare, sequence compare and a traversal cursor.
 
 **Still to do.** No golden is approved yet, and no game has screenshot gates. A golden holds for one GPU class, so a CI runner of another class needs its own. `euc_verify_bots` (scripted and explorer bots, the detectors and the bot observation API), the net soak driver, fuzz and mutation workers, hidden variants, flake quarantine, the CI step, finding retention, and goldens for the phase game once one exists.
 
@@ -127,9 +127,9 @@ A scenario is a small data file run through an engine-mcp `HeadlessSession`:
 
 ```ron
 Scenario(
-    id: "p3.deck.spawn_and_fire",
+    id: "p3.arena.spawn_and_fire",
     game: "night_shift",
-    map: "maps/deck",
+    map: "maps/arena",
     session: (mode: Networked(clients: 4), deterministic: true, seed: 7, net_profile: Some("lan")),
     drivers: [ Bot(kind: "scripted", script: "bots/spawn_fire_reload.ron", players: [0, 1]),
                Bot(kind: "explorer", players: [2, 3]) ],
@@ -166,15 +166,15 @@ A gate can compare screenshots. Its command writes PNGs into `{shots}` (the runn
 
 ```ron
 (
-    id: "gate.golden.sky_pool_drop.tier1",
+    id: "gate.golden.rooftop_run.tier1",
     kind: Golden,
-    scope: (crates: ["sky_pool_drop"]),
+    scope: (crates: ["rooftop_run"]),
     triggers: [Nightly, Release],
     owner: "qa-lead",
     timeout_s: 2400,
-    run: Cargo(["run", "-q", "-p", "sky_pool_drop", "--", "--shots", "{shots}", "--round", "1",
+    run: Cargo(["run", "-q", "-p", "rooftop_run", "--", "--shots", "{shots}", "--round", "1",
                 "--size", "640x360", "--silent"]),
-    shots: Some((test: "sky_pool_drop.tier1", config: "debug-640x360",
+    shots: Some((test: "rooftop_run.tier1", config: "debug-640x360",
                  only: ["00-", "01-", "r1-"], expect: ["r1-a-cage", "r1-l-result"])),
 )
 ```

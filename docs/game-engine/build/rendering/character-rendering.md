@@ -43,7 +43,7 @@ extraction, not only the `Characters` handle, and the `r.char.*` keys the code c
 | P3a | M | MAT-02 | todo |
 
 **Goal.** A `SkinProfile` and a pre-integrated skin lookup used by a skin shading path, so faces read
-well at the deck's distances without subsurface blur.
+well at the P3 mission's distances without subsurface blur.
 
 **Tests.** `skin_lut_has_no_nan_and_energy_le_one`; a face golden.
 

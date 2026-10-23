@@ -1,4 +1,4 @@
-# Eucalyptus roadmap: seven slices of Aus Vegas, one engine
+# Eucalyptus roadmap: seven phases, one engine
 
 > **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
 > which sets the order of work. It is kept because module specs and the build plan cite its phase
@@ -8,49 +8,59 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-17 |
+| Last updated | 2026-10-23 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
 
-Eucalyptus is built by shipping Aus Vegas in slices. Each phase is a game you can finish and enjoy
-without the later ones: a night at the ring, a climb, one shift, a race night, then the city,
-then that city with other people. Each slice also forces a defined set of engine modules to a
-defined maturity. The module levels do not move. The engine is never finished first and used later.
+Eucalyptus is built in phases. Each phase is proven by a game you can finish without the later
+ones, and each phase forces a defined set of engine modules to a defined maturity. The module levels
+do not move. The engine is never finished first and used later.
+
+The phase games are generic on purpose. This roadmap says what each phase's game has to exercise;
+which game it actually is gets decided when the phase is built (Ollie, 2026-10-23). Games live in
+their own repositories, never in this one.
 
 This doc is the overview. Each phase has its own plan:
 
-| Phase | Slice of Aus Vegas | Plan |
+| Phase | Phase game | Plan |
 |---|---|---|
-| P1 | *Two-Up*: Ange Kovac's ring, in 2D | [phase-1-two-up.md](phase-1-two-up.md) |
-| P2 | *Sky Pool Drop*: climb the Skeleton Row crane and jump | [phase-2-sky-pool.md](phase-2-sky-pool.md) |
-| P3 | *Night Shift*: the Main *Spanner*, one deck | [phase-3-night-shift.md](phase-3-night-shift.md) |
-| P4 | *Scrub Derby*: emu racing on the fringe, and the roads it needs | [phase-4-scrub-derby.md](phase-4-scrub-derby.md) |
-| P5 | *Aus Vegas*: the single-player open city | [phase-5-aus-vegas.md](phase-5-aus-vegas.md) |
-| P6 | *Open City Sessions*: the same city, shared, for races and Count Night | [phase-6-open-sessions.md](phase-6-open-sessions.md) |
-| P7 | *Aus Vegas Online*: that city, persistent | [phase-7-aus-vegas-online.md](phase-7-aus-vegas-online.md) |
+| P1 | A small 2D game | [phase-1-2d-game.md](phase-1-2d-game.md) |
+| P2 | A 3D traversal game | [phase-2-traversal.md](phase-2-traversal.md) |
+| P3a | A third-person 3D action slice, single player | [phase-3-action-slice.md](phase-3-action-slice.md#p3a-and-p3b) |
+| P3b | The same slice online, 2 to 16 players | [phase-3-action-slice.md](phase-3-action-slice.md#p3a-and-p3b) |
+| P4 | A streamed open world with vehicles | [phase-4-open-world.md](phase-4-open-world.md) |
+| P5 | A single-player open city | [phase-5-open-city.md](phase-5-open-city.md) |
+| P6 | That city shared: sessions at scale | [phase-6-sessions.md](phase-6-sessions.md) |
+| P7 | That city persistent online | [phase-7-persistent-online.md](phase-7-persistent-online.md) |
 
-Where they stand: *Two-Up*, the P1 game, was never written, and *Sky Pool Drop*, the P2 game, was playable but never shipped. Both were removed from the repository in October 2026; their plans stay as the record of what each phase brings, and [the P2 plan](phase-2-sky-pool.md#engine-call-surface) says which of its module rows the engine met. No game lives in the engine repository now: *Pokered*, a reimplementation of the pret/pokered disassembly that plays from each player's own data pack, has its own repository. P3 to P7 have no game yet.
+Where they stand: no P1 game was written, and a P2 game was playable but never shipped; both phase
+games were removed from the repository in October 2026, and [the P2 plan](phase-2-traversal.md#engine-call-surface)
+says which of its module rows the engine met. P3 to P7 have no game yet.
 
-**The order of work is the build plan,** [`../build/README.md`](../../build/README.md): milestones M0 (guardrails) and M1 (finish v1), then P3a, P3b and P4 to P7, each broken into work packages. This roadmap stays the definition of what each phase brings; the build plan says what to build next.
+**The order of work is the build plan,** [`../build/README.md`](../../build/README.md): milestones M0
+(guardrails) and M1 (finish v1), then P3a, P3b and P4 to P7, each broken into work packages. P3 is
+split because Ollie chose option C of the direction review on 2026-10-22: a single-player 3D slice
+first, then networking on that same slice. This roadmap stays the definition of what each phase
+brings; the build plan says what to build next.
 
-Names of slices are the wiki's names. The engine architecture, module list and budgets are in the
-[main project doc](../../README.md). Aus Vegas itself is described in a wiki kept outside this repository.
+The engine architecture, module list and budgets are in the [main project doc](../../README.md).
 
 ## 1. Phase map
 
 ```mermaid
 flowchart LR
-    P1["P1 Two-Up<br/>the ring<br/>engine skeleton + agent loop"]
-    P2["P2 Sky Pool Drop<br/>the crane<br/>content pipeline + editor v1"]
-    P3["P3 Night Shift<br/>the Spanner deck<br/>netcode + gates"]
-    P4["P4 Scrub Derby<br/>emu racing<br/>streaming world"]
-    P5["P5 Aus Vegas<br/>single-player city<br/>living world + story"]
-    P6["P6 Open City Sessions<br/>races and Count Night<br/>scale + live ops"]
-    P7["P7 Aus Vegas Online<br/>the same city, persistent<br/>everything at v3"]
-    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7
-    P3 -. netcode .-> P6
+    P1["P1<br/>small 2D game<br/>engine skeleton + agent loop"]
+    P2["P2<br/>3D traversal<br/>content pipeline + editor v1"]
+    P3a["P3a<br/>3D action slice<br/>single player"]
+    P3b["P3b<br/>same slice online<br/>netcode + gates"]
+    P4["P4<br/>streamed world<br/>vehicles"]
+    P5["P5<br/>single-player city<br/>living world + story"]
+    P6["P6<br/>sessions at scale<br/>scale + live ops"]
+    P7["P7<br/>persistent online<br/>everything at v3"]
+    P1 --> P2 --> P3a --> P3b --> P4 --> P5 --> P6 --> P7
+    P3b -. netcode .-> P6
     P4 -. streaming world .-> P6
     P5 -. city + story .-> P7
     P6 -. sessions at scale .-> P7
@@ -58,25 +68,26 @@ flowchart LR
 
 The chain alternates between two tracks that meet in the persistent city:
 
-- **Responsiveness track** (P1 → P3 → P6): input latency, fixed-tick simulation, prediction,
+- **Responsiveness track** (P1 → P3a → P3b → P6): input latency, fixed-tick simulation, prediction,
   lag compensation, 150-participant replication, anti-cheat, live ops.
-- **Scale track** (P2 → P4 → P5): content pipeline, streaming, the Zone, the living city,
-  cinematic fidelity, the chapters.
+- **Scale track** (P2 → P4 → P5): content pipeline, streaming, the large world frame, the living
+  city, cinematic fidelity, the story.
 
-P5 is Aus Vegas played alone. P7 is that same city kept online, at the main doc's v3 budgets,
-with the session scale P6 already proved.
+P5 is the city played alone. P7 is that same city kept online, at the main doc's v3 budgets, with
+the session scale P6 already proved.
 
 ## 2. How each phase builds on the last
 
 | Phase | Inherits | Adds | Proves |
 |---|---|---|---|
-| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (task board, MCP, verification, build) | Agents can build, test and ship *Two-Up* end to end on Eucalyptus |
-| P2 | P1 engine and agent loop | Asset pipeline and database, 3D renderer, materials, physics, animation, UI runtime, gameplay framework v1, editor shell v1 and world editor v1, graph tools v1 | Designers can build the Skeleton Row crane in the editor; content flows source → cooked → hot reload |
-| P3 | P2 3D stack | Transport, replication, prediction and lag compensation, weapons in the gameplay framework, basic anti-cheat, online services v1, navigation v1 and playtest bots, telemetry v1 | *Spanner* on the Night Shift deck, with 16 clients at 60 Hz under realistic latency and loss |
-| P4 | P3 net stack (two-player race sessions) | World partition, IO streaming at speed, terrain and foliage, procedural generation v1, time and weather, vehicles, the emu mount, environment rendering, lighting GI v1, the navigation lane graph, light haul-road traffic | The Zone frame streamed at the 300 km/h gate without hitches, with the Derby course dressed |
-| P5 | P4 open world | City build-out, population (pedestrians, traffic, Redline), behaviour v2, narrative and cinematics, character rendering, destruction, GI v2, agent-made content in production, collaboration at team scale | Single-player Aus Vegas, tier A, at the living-city budgets |
-| P6 | P3 netcode, P4 world, P5 city | 150-participant replication with interest management, 128 Hz for sessions of 48 or fewer, full anti-cheat, online services at fleet scale, live ops, packaging and patching, telemetry-driven tuning | Races and Count Night with a second player, and a 150-participant soak of the same city, operated live |
-| P7 | Everything | Everything at v3: server meshing and persistence for this city, full AI-native production pipeline, platform certification | Aus Vegas Online, the same city, at the main doc's v3 budgets |
+| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (task board, MCP, verification, build) | Agents can build, test and ship a small 2D game end to end on Eucalyptus |
+| P2 | P1 engine and agent loop | Asset pipeline and database, 3D renderer, materials, physics, animation, UI runtime, gameplay framework v1, editor shell v1 and world editor v1, graph tools v1 | Designers can build a 3D course in the editor; content flows source → cooked → hot reload |
+| P3a | P2 3D stack | Weapons and damage in the gameplay framework, navigation v1 and combat bots, character rendering v1, impacts and tracers, telemetry v1 | A third-person action mission played alone, start to end, with bots, deterministic over a 60 s double run |
+| P3b | P3a slice | Transport, replication, prediction and lag compensation, basic anti-cheat, online services v1, multi-client Play, net soaks | The same mission with 16 clients at 60 Hz under realistic latency and loss |
+| P4 | P3b net stack (two-player race sessions) | World partition, IO streaming at speed, terrain and foliage, procedural generation v1, time and weather, vehicles and mounts, environment rendering, lighting GI v1, the navigation lane graph, light traffic | The world frame streamed at the 300 km/h gate without hitches, with one region dressed |
+| P5 | P4 open world | City build-out, population (pedestrians, traffic, law response), behaviour v2, narrative and cinematics, character rendering v2, destruction, GI v2, agent-made content in production, collaboration at team scale | A single-player open city with a story, at the living-city budgets |
+| P6 | P3b netcode, P4 world, P5 city | 150-participant replication with interest management, 128 Hz for sessions of 48 or fewer, full anti-cheat, online services at fleet scale, live ops, packaging and patching, telemetry-driven tuning | Races and co-op activities with other players, and a 150-participant soak of the same city, operated live |
+| P7 | Everything | Everything at v3: server meshing and persistence for this city, full AI-native production pipeline, platform certification | A persistent online city at the main doc's v3 budgets |
 
 ## 3. Module maturity levels
 
@@ -100,7 +111,10 @@ A module may jump more than one level in a phase when that phase's game is the f
 ## 4. Module maturity by phase
 
 Bold marks the phase in which a module is **introduced** (first real use). Each phase plan lists
-the concrete features behind every cell.
+the concrete features behind every cell. The P3 column covers P3a and P3b together;
+[the P3 plan](phase-3-action-slice.md#3-engine-modules-and-maturity) says which half each row belongs to. In
+short, the networking rows (transport, replication, prediction, anti-cheat, online services) and
+the net-sync parts of other rows are P3b; everything else in the column is P3a.
 
 ### Core and assets
 
@@ -122,16 +136,16 @@ the concrete features behind every cell.
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
 | [World partition](../../modules/world/world-partition.md) | — | — | — | **v1** | v2 interiors, data layers | ↑ server interest grid | v3 |
-| [Terrain and foliage](../../modules/world/terrain-foliage.md) | — | — | — | **v1** | ↑ | v2 Zone frame | v3 |
+| [Terrain and foliage](../../modules/world/terrain-foliage.md) | — | — | — | **v1** | ↑ | v2 world frame | v3 |
 | [Procedural generation](../../modules/world/procedural-generation.md) | — | — | — | **v1** terrain, roads | v2 city, buildings | ↑ | v3 |
 | [Time and weather](../../modules/world/time-weather.md) | — | S wind field | (unchanged) | **v1** | ↑ | ↑ networked | v3 |
 | [RHI](../../modules/rendering/rhi.md) | **v1** `wgpu` | ↑ | ↑ low-latency present | v2 native backends, bindless | ↑ ray tracing | ↑ | v3 consoles |
 | [Renderer](../../modules/rendering/renderer.md) | S 2D passes | **v1** render graph | ↑ | v2 GPU scene, virtual texturing | ↑ | ↑ | v3 |
 | [Geometry](../../modules/rendering/geometry.md) | — | **v1** instancing, culling | ↑ | v2 virtualised geometry | ↑ | ↑ | v3 |
 | [Materials and shaders](../../modules/rendering/materials-shaders.md) | S sprite shaders | **v1** material graph | ↑ PSO precompile | ↑ terrain domain | v2 layered BSDF | ↑ | v3 |
-| [Character rendering](../../modules/rendering/character-rendering.md) | — | S Troy | **v1** the deck's cast | ↑ | v2 skin, hair, crowds | ↑ 150-participant LOD | v3 |
+| [Character rendering](../../modules/rendering/character-rendering.md) | — | S player character | **v1** the mission's cast | ↑ | v2 skin, hair, crowds | ↑ 150-participant LOD | v3 |
 | [Lighting and GI](../../modules/rendering/lighting-gi.md) | — | **v1** direct + shadows + screen-space GI | ↑ | ↑ real-time GI, virtual shadow maps | v2 RT GI, night city | ↑ | v3 |
-| [Environment rendering](../../modules/rendering/environment.md) | — | S sky | ↑ | **v1** atmosphere, clouds, dust | v2 the Drink, rain | ↑ | v3 |
+| [Environment rendering](../../modules/rendering/environment.md) | — | S sky | ↑ | **v1** atmosphere, clouds, dust | v2 water, rain | ↑ | v3 |
 | [Post and upscaling](../../modules/rendering/post-upscaling.md) | S simple glow | **v1** TAA, tonemap | ↑ competitive mode | v2 upscalers, dynamic resolution | ↑ | ↑ | v3 |
 | [VFX](../../modules/rendering/vfx.md) | S 2D particles | **v1** | ↑ impacts, tracers | ↑ dust, spray | v2 explosions, fire | ↑ | v3 |
 
@@ -140,38 +154,40 @@ the concrete features behind every cell.
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
 | [Physics](../../modules/simulation/physics.md) | S planar collisions | **v1** | ↑ rewind, batched queries, determinism | v2 large world, CCD | ↑ cloth, ragdolls | ↑ | v3 |
-| [Vehicles](../../modules/simulation/vehicles.md) | — | — | — | **v1** ute, bike, emu mount | ↑ tier A list, tinnies | v2 networked in a session | v3 the plane |
+| [Vehicles](../../modules/simulation/vehicles.md) | — | — | — | **v1** car, motorbike, mount | ↑ launch list, boats | v2 networked in a session | v3 aircraft |
 | [Destruction](../../modules/simulation/destruction.md) | — | — | — | — | **v1** | v2 networked | v3 |
 | [Animation](../../modules/simulation/animation.md) | — | **v1** | ↑ net sync, aim offsets | ↑ driving | v2 motion matching, crowd LOD | ↑ | v3 |
 | [Audio engine](../../modules/audio/audio-engine.md) | **v1** | ↑ 3D | ↑ gunshot readability | ↑ vehicles, propagation | v2 acoustics, adaptive music | ↑ voice playback | v3 |
 | [Navigation](../../modules/game-ai/navigation.md) | — | S | **v1** bots | ↑ lane graph | v2 crowds, dynamic tiles | ↑ | v3 |
 | [Behaviour](../../modules/game-ai/behavior.md) | — | S | **v1** combat bots | ↑ | v2 perception, squads, LLM intent | ↑ | v3 |
-| [Population](../../modules/game-ai/population.md) | — | — | — | **v1** haul-road traffic | v2 pedestrians, Redline, schedules | (unchanged) | v3 |
+| [Population](../../modules/game-ai/population.md) | — | — | — | **v1** road traffic | v2 pedestrians, law response, schedules | (unchanged) | v3 |
 
 ### Gameplay and networking
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
 | [Input](../../modules/gameplay/input.md) | **v1** | ↑ contexts, gamepad | ↑ timestamped `InputFrame`, aim assist | ↑ vehicle controls | ↑ | v2 competitive tuning | v3 |
-| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules, replays, photo mode | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | S score, save | **v1** climb and jump | ↑ weapons, predicted hits | ↑ mount, race rules, replays, photo mode | v2 inventory, saves, interaction | ↑ race sessions, co-op activities | v3 |
 | [Scripting](../../modules/gameplay/scripting.md) | S Rust hot reload | **v1** visual scripting | ↑ | ↑ | v2 WASM sandbox | ↑ | v3 mods |
-| [UI runtime](../../modules/gameplay/ui-runtime.md) | S text, the pot | **v1** menus, HUD | ↑ mission HUD | ↑ the fringe map | v2 localisation, accessibility | ↑ | v3 |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | S text, buttons | **v1** menus, HUD | ↑ mission HUD | ↑ world map | v2 localisation, accessibility | ↑ | v3 |
 | [Player settings](../../modules/gameplay/player-settings.md) | — | **v1** display, presets, controls | ↑ locks, look units, roam | ↑ distance, foliage | ↑ accessibility, HDR, console | ↑ voice, telemetry | v3 |
-| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | ↑ the apron beat | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
-| [Transport](../../modules/networking/transport.md) | — | — | **v1** | ↑ | ↑ | v2 | v3 |
-| [Replication](../../modules/networking/replication.md) | — | — | **v1** | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
-| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | — | — | **v1** | ↑ vehicles | ↑ | v2 128 Hz | v3 |
-| [Anti-cheat](../../modules/networking/anti-cheat.md) | — | — | **v1** server validation | ↑ | ↑ | v2 detection, integrity | v3 |
-| [Online services](../../modules/networking/online-services.md) | — | — | **v1** servers, private sessions | ↑ race drop-in | ↑ | v2 fleet scale, voice, parties | v3 persistence |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | — | S a camera beat | ↑ the closing beat | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly live content | v3 |
+| [Transport](../../modules/networking/transport.md) | — | — | **v1** (P3b) | ↑ | ↑ | v2 | v3 |
+| [Replication](../../modules/networking/replication.md) | — | — | **v1** (P3b) | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
+| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | — | — | **v1** (P3b) | ↑ vehicles | ↑ | v2 128 Hz | v3 |
+| [Anti-cheat](../../modules/networking/anti-cheat.md) | — | — | **v1** server validation (P3b) | ↑ | ↑ | v2 detection, integrity | v3 |
+| [Online services](../../modules/networking/online-services.md) | — | — | **v1** servers, private sessions (P3b) | ↑ race drop-in | ↑ | v2 fleet scale, voice, parties | v3 persistence |
 
-### Editor, AI tooling and build-ops
+### Studio, AI tooling and build-ops
+
+The editor rows are the studio's modules, which live in their own repository.
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| Editor shell | S launcher, log, inspector, agent Run and Launch | **v1** | ↑ multi-client PIE | ↑ | v2 retained UI | ↑ | v3 |
-| World editor | — | **v1** | ↑ | v2 partition-aware, terrain tools | ↑ city tools | ↑ | v3 |
-| Graph tools | — | **v1** | ↑ | ↑ procgen graphs | v2 | ↑ | v3 |
-| Collaboration | S Git | **v1** VCS, locks | ↑ | ↑ one file per actor | v2 real-time multi-user | ↑ | v3 |
+| Editor shell (studio) | S launcher, log, inspector, agent Run and Launch | **v1** | ↑ multi-client PIE (P3b) | ↑ | v2 retained UI | ↑ | v3 |
+| World editor (studio) | — | **v1** | ↑ | v2 partition-aware, terrain tools | ↑ city tools | ↑ | v3 |
+| Graph tools (studio) | — | **v1** | ↑ | ↑ procgen graphs | v2 | ↑ | v3 |
+| Collaboration (studio) | S Git | **v1** VCS, locks | ↑ | ↑ one file per actor | v2 real-time multi-user | ↑ | v3 |
 | [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | **v1** task board | ↑ content tasks | ↑ | v2 | ↑ | ↑ live-ops tasks | v3 |
 | [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | **v1** module catalogue, spec search | ↑ editor automation | ↑ multi-world | v2 | ↑ | ↑ | v3 |
 | [Verification](../../modules/ai-tooling/verification.md) | **v1** | ↑ golden images | ↑ bots, net soak | v2 streaming gates | ↑ | ↑ 150-player soak | v3 |
@@ -206,34 +222,35 @@ wherever possible; the rest are human sign-offs.
 | Transition | Must be true before starting the next phase |
 |---|---|
 | P1 → P2 | Agent loop proven: a scoped feature request goes from issue to merged, gated change with no human code edits. ECS, kernel and RHI APIs frozen at v1. |
-| P2 → P3 | Content round-trip in the editor: an artist imports, edits and hot-reloads assets without a programmer. Physics and animation deterministic in fixed tick. |
-| P3 → P4 | 16 clients on the Night Shift deck under 100 ms RTT, 1% loss feel responsive (blind playtest rating ≥ 4/5); hit registration agrees with the client claim ≥ 99% at ≤ 150 ms RTT; bots run nightly net soaks. |
-| P4 → P5 | A scripted run at the 300 km/h gate across the Zone frame with zero frames over 2× budget; streaming and memory budgets green. |
-| P5 → P6 | The Teeth and the Drag at the P5 population budgets; every Main playable start to finish; destruction and GI at v1+ budgets; Drink stage 1 fills. |
-| P6 → P7 | 150-participant sessions at 60 Hz (and 128 Hz sessions of 48 or fewer) in public tests, server CPU ≤ 12 ms/tick at 60 Hz and ≤ 6 ms/tick at 128 Hz; a weekly Swing Sheet turnover shipped with no downtime; anti-cheat v2 in production. |
+| P2 → P3a | Content round-trip in the editor: an artist imports, edits and hot-reloads assets without a programmer. Physics and animation deterministic in fixed tick. |
+| P3a → P3b | The P3 mission is playable start to end with bots, offline; the determinism double run passes on a 60 s recording. |
+| P3b → P4 | 16 clients in the P3 mission under 100 ms RTT, 1% loss feel responsive (blind playtest rating ≥ 4/5); hit registration agrees with the client claim ≥ 99% at ≤ 150 ms RTT; bots run nightly net soaks. |
+| P4 → P5 | A scripted run at the 300 km/h gate across the world frame with zero frames over 2× budget; streaming and memory budgets green. |
+| P5 → P6 | The densest districts at the P5 population budgets; every main mission playable start to finish; destruction and GI at v1+ budgets. |
+| P6 → P7 | 150-participant sessions at 60 Hz (and 128 Hz sessions of 48 or fewer) in public tests, server CPU ≤ 12 ms/tick at 60 Hz and ≤ 6 ms/tick at 128 Hz; a weekly content turnover shipped with no downtime; anti-cheat v2 in production. |
 | P7 → ship | Every module at v3; flagship soak (README §2) green; platform certification passed. |
 
 ## 6. How every phase is built
 
 The same working model applies to all phases; each phase doc adds specifics.
 
-1. **Spec first.** Before a phase starts, update the relevant module docs' "What to build" for the
-   features the phase needs, and write the slice notes in `games/<phase-slug>/DESIGN.md`. The
-   wiki wins where this roadmap and the wiki disagree about Aus Vegas.
+1. **Choose the game, then spec.** Before a phase starts, a person picks the phase game, and its
+   design is written in the game's own repository. The relevant module docs' "What to build" are
+   updated for the features the phase needs.
 2. **Plan.** An agent in a developer's harness splits the phase into milestones and agent-sized
    tasks on the [agent orchestration](../../modules/ai-tooling/agent-orchestration.md) task board,
    each linked to spec sections and acceptance tests. Humans approve the plan.
-3. **Build engine and game together.** Engine tasks and slice tasks run in parallel; game code
-   lives in `games/<phase-slug>/` as plugin crates and never forks engine crates. P5 and P7 share
-   the Aus Vegas city data; P7 does not fork a second map.
+3. **Build engine and game together.** Engine tasks and game tasks run in parallel; game code lives
+   in the game's repository as plugin crates and never forks engine crates. It records the engine
+   changes it needs in its `docs/engine-improvements.md`. P5, P6 and P7 share one city.
 4. **Vertical slice early.** Each phase hits a playable vertical slice in its second milestone,
    so budgets are measured on real content, not synthetic tests alone.
 5. **Gates continuously.** Verification gates run on every change; nightly soaks and bot
    playtests run from the first playable build.
 6. **Humans own taste and risk.** Humans own game design, art direction, feel, protected areas
    (README §4.3) and ship decisions. Agents own most code, tests, tooling and much of the content.
-7. **Carry forward.** Each phase's slice remains a regression suite: the ring, the crane, *Spanner*,
-   the Derby, the missions and the session soaks run in CI for every later phase.
+7. **Carry forward.** Each phase's game remains a regression suite: every earlier game's replays,
+   bot runs and soaks run in CI for every later phase.
 
 ## 7. Reference hardware per phase
 
@@ -241,7 +258,8 @@ The same working model applies to all phases; each phase doc adds specifics.
 |---|---|---|
 | P1 | Integrated-GPU laptop, 60 fps | — |
 | P2 | PC min tier (README §2.1), 60 fps | — |
-| P3 | PC min tier, 120 fps competitive | 8 vCPU VM, 16 clients on the deck at 60 Hz |
+| P3a | PC min tier, 120 fps competitive | — (single player) |
+| P3b | PC min tier, 120 fps competitive | 8 vCPU VM, 16 clients at 60 Hz |
 | P4 | PC min tier at 60 fps; PC high at 120 fps | 8 vCPU VM, two-player race; 8-client soak |
 | P5 | PC min tier and first console devkit, 60 fps | — (single player) |
 | P6 | Console baseline 120 fps competitive; PC min 60 fps | 16–32 vCPU VM, 150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer |
@@ -253,32 +271,9 @@ The same working model applies to all phases; each phase doc adds specifics.
 |---|---|---|
 | Agent-written code quality plateaus at large scale | Slower phases, fragile engine | Strong gates, small crates, spec freshness checks, human review on protected areas; measure agent output quality per phase |
 | Bootstrap crates block later scale | Rewrites mid-phase | Every crate wrapped behind Eucalyptus APIs; Tier-change triggers defined in module docs; v2 scheduled a phase before it is needed |
-| Scope creep inside a slice | Phases slip, engine work starves | Each slice is scoped by the module features it must prove and by the wiki pages it cites; anything else waits |
-| The open city is too much content for P5 | Launch slips | Tier A is the exit bar; tier B and C are listed in §9 and are not required to ship P5 |
+| Scope creep inside a phase game | Phases slip, engine work starves | Each game is scoped by the module features it must prove; anything else waits |
+| The open city is too much content for P5 | Launch slips | A launch list is the exit bar; anything beyond it is not required to ship P5 |
 | Content production cost at P5–P7 | Districts unaffordable to dress | Procedural build-out plus agent-made content from P4; P6 and P7 reuse the P5 city |
-| Netcode surprises at 150 participants | P6 slip | P3 builds the netcode stack on the Night Shift deck; P4 keeps a two-player race alive; bot soaks with 150 clients from mid-P5 |
+| Netcode surprises at 150 participants | P6 slip | P3b builds the netcode stack on the P3 mission; P4 keeps a two-player race alive; bot soaks with 150 clients from mid-P5 |
+| Single-player P3a code has to be rewritten for P3b | P3b slip | P3a builds on prediction-ready gameplay APIs and server-authoritative mission state |
 | Platform/console access | P5–P7 slip | Platform abstraction from P1; console backend work starts in P4 under NDA |
-
-## 9. What the phases do not schedule
-
-P5 ships the wiki's tier A. These are real wiki items with no phase of their own. P6 takes only the co-op line. P7 can pick up leftover tier B if it is still unbuilt, because it is the same game, not because a phase was written for it.
-
-**Tier B (designed, not required at launch)**
-
-- Drink stages 2 and 3, and what needs them: the Tinnie Ticket, the wet Drink Regatta, the houseboat, Opportunity Beach.
-- Second Swing, Build the City Back, the weekly Swing Sheet bounty board (P6 uses the board as the live-ops turnover), clips.
-- Tier B vehicles: water road trains, Lady Overburden's haul truck, the knuckle-boom crane truck, the arrow-board truck, Big Tailings, aircraft (the Flying Doc plane is the v3 aircraft in P7), cruisers and choppers, quads, water bikes, speedboats, the party pontoon and houseboat.
-- Tier B weapons: cane knife, golf club, Quandong .44 Big Pokie, Gilgai M-Pack, Ironbark coach gun, Mullaway .30, Ironbark .243, jib rifle, flare pistol, Gilgai Dunny Can 40, spray can.
-
-**Tier C (cut-safe)**
-
-- Any Side whose reward is also reachable another way, the secret achievements, the founding commentary mode.
-- Cordless drill, stub gun, Gilgai Knock-Knock 12.
-- Bikes, buggies and oddballs; fishing boats; oddball watercraft.
-
-**Also not given a slice**
-
-- The full 100% list as its own phase. The 42 activities, 18 street events and the collectible sets land with the chapters that open them, inside P5, except the fringe races P4 already plays.
-- Dating, barbers, tattoos, gyms and the wardrobe are player systems of the open city. They are part of P5's city, not phases.
-- Factions beyond what a chapter's missions and heat need: Conti's crew, the collective, Redline, Shaw's column, the rebels and Knit Radio, the FIFOs, the Rebar Rats, Croft's mob, the Dunphys, casino security. Bobert is not a faction.
-- Lore pages (the Sale, the Basin, FIFO life, the war, the short count, the calendar, Bobert's empty paddock) are background. They are not activities to ship.

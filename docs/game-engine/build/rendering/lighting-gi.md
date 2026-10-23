@@ -73,7 +73,7 @@ truth for every later lighting WP.
 | P3a | M | — | todo |
 
 **Goal.** Screen-space contact shadows for the sun and nearby lights, and screen-space reflections
-with probe fallback, for the slice's wet night deck.
+with probe fallback, for the slice's wet night scene.
 
 **Tests.** Goldens against LGT-03 within FLIP tolerance; `ssr_falls_back_offscreen`.
 

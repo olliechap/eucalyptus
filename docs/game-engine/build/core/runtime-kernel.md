@@ -243,8 +243,7 @@ fixed tick through `TickGate` so `PieCommand::Pause`/`Step` work while the windo
 **Done when.** `cargo test -p euc_client -p euc_kernel`; manual: in the studio (its own repository), Play
 a game in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
-**Review.** Pokered's bot test (`cargo test -p pokered --test slice` with a pack, in `eucalyptus-pokered`)
-still passes against the changed engine.
+**Review.** A game's headless bot run still passes against the changed engine.
 
 ### KERN-08 App state machine
 

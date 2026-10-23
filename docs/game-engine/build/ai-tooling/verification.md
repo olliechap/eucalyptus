@@ -16,7 +16,7 @@
   baselines and `budgets-sync`, scenarios on engine-mcp sessions, screenshot gates.
 - `verify/gates/engine.ron` is protected (`agents/protected-areas.ron`): a change needs the qa-lead's
   approval. Plan every gate change below as a separate, reviewed commit.
-- The module spec's status records *Sky Pool Drop*'s bot and screenshot gates as history (BUILD-03); no game has gates now.
+- The module spec's status records the P2 game's bot and screenshot gates as history (BUILD-03); no game has gates now.
   The game and its gates are gone from the repository (BUILD-03 rewrites the status).
 - **Missing:** `euc_verify_bots`, the net soak driver, fuzz and mutation workers, hidden variants,
   flake quarantine, finding retention, a determinism gate in `xtask ci`. Settings: 40 keys, 9 live.

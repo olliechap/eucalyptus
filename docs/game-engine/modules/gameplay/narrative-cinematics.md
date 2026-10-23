@@ -17,14 +17,14 @@
 | Crate(s) | `euc_narrative` (runtime, cook behind `tools`, graph data); no dependency on `euc_audio` (mixer) or `euc_script` |
 | Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: core/*, [asset-database](../assets/asset-database.md), [input](input.md) (`SkipCinematic` context), [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md), [replication](../networking/replication.md) (`#[replicated]` on the journal) |
 | Used by | graph-tools (studio) (quest and dialogue adapters), [verification](../ai-tooling/verification.md) (mission-runner bots via the agent surface), game crates |
-| Phase first needed | P2 (stub: one camera beat); the apron beat at P3; race and challenge definitions at P4; v2 at P5; the weekly Swing Sheet board and the Count Night pager at P6; v3 at P7 |
+| Phase first needed | P2 (stub: one camera beat); the closing beat at P3; race and challenge definitions at P4; v2 at P5; weekly live content and activity messages at P6; v3 at P7 |
 | Status | Design |
 
 ## Implementation status
 
 **Done.** A camera `Sequence` loads from versioned RON with shots, blends and hard cuts, and checkpoints. `Sequencer` plays it on the tick, skips to checkpoints and exposes the `CinematicCamera`. `CameraBeat` still holds a single look-at shot and can become a sequence.
 
-**Done (dialogue).** `dialogue` plays text boxes: a `Dialogue` is lines, each following the last on the next row, after a scroll or on a new page (`Break`), ending with a wait or a hold (`End`); names in braces (`{PLAYER}`) are filled by `Dialogue::fill`, and `append` joins dialogues. `TextBox` reveals a character every few ticks (faster while a button is held), waits for the player, scrolls and clears, on the fixed tick, and says what rows to draw and when to show the "more" marker. *Pokered* plays every sign, person and battle message through it.
+**Done (dialogue).** `dialogue` plays text boxes: a `Dialogue` is lines, each following the last on the next row, after a scroll or on a new page (`Break`), ending with a wait or a hold (`End`); names in braces (`{PLAYER}`) are filled by `Dialogue::fill`, and `append` joins dialogues. `TextBox` reveals a character every few ticks (faster while a button is held), waits for the player, scrolls and clears, on the fixed tick, and says what rows to draw and when to show the "more" marker. A 2D game played every sign, person and battle message through it.
 
 **Still to do.** Other tracks (animation, audio, subtitles, events), spline cameras and the streaming source, triggers, missions and the journal, branching dialogue with choices, speakers and voice (text boxes are built), and the agent surface.
 
@@ -32,9 +32,9 @@
 
 `euc_narrative` is the story runtime: missions, dialogue, cinematics and the in-game phone.
 Designers and agents author graphs and timelines; the runtime evaluates them on the fixed tick,
-presents them through UI, audio and animation, and records outcomes into the save. *Aus Vegas*
-(P5) is the first real user: the eight chapters and every Main, from *Founding Aus Vegas* through
-*Open City*, with the Brochure PA, Red Dirt FM and Clem's logbook.
+presents them through UI, audio and animation, and records outcomes into the save. The P5 open-city game
+is the first real user: every chapter and main mission of its story, with radio, PA and phone
+voices.
 
 **In scope**
 
@@ -174,8 +174,8 @@ journals and queues come from a pool sized for 40 active missions and 8 concurre
 
 The server evaluates the graph. Clients receive journal deltas through replication hints on
 `MissionJournal` (replication owns the channel). A late joiner gets the journal and the current
-sequence tick; sequences do not rewind for them. P6 live content (the weekly Swing Sheet board,
-the Count Night pager) is extra mission assets mounted on a `DataLayer`, not a second runtime.
+sequence tick; sequences do not rewind for them. P6 live content (a weekly board, activity
+messages) is extra mission assets mounted on a `DataLayer`, not a second runtime.
 
 ## Public API sketch
 
@@ -382,7 +382,7 @@ Nothing on crates.io is a mission runtime for a 40-mission streaming game with s
 ## Everything needed to be fully operational
 
 - **Authoring**: quest and dialogue adapters in graph-tools (studio); sequence editor can start as a table (time, track, key) before a full timeline UI.
-- **Content**: P5 ships every Main, with the activities and street events that land with their chapters, English VO, subtitle tables for 10 languages. Each dynamic slot has a fallback line.
+- **Content**: P5 ships every main mission, with the activities and street events that land with their chapters, English VO, subtitle tables for 10 languages. Each dynamic slot has a fallback line.
 - **Audio**: dialogue banks cooked with viseme timings; music state ids agreed with audio.
 - **World**: each mission names a `DataLayer` and a streaming radius for its cinematic shots. `is_region_ready` is true before a cut that enters a new interior.
 - **Population**: override profiles for clear, freeze and staged traffic (`force_phase`) per set-piece.
@@ -394,8 +394,8 @@ Nothing on crates.io is a mission runtime for a 40-mission streaming game with s
 ### Definition of done
 
 - [ ] P2 (stub): the camera beat at the top of tier three, before the jump, plays from data.
-- [ ] P3 (stub): the apron beat that ends *Spanner*, where Conti names Troy, plays from data.
-- [ ] P5: all 19 "What to build" items exist. Every Main completes under the mission-runner for 10 consecutive nights.
+- [ ] P3 (stub): the beat that closes the P3 mission plays from data.
+- [ ] P5: all 19 "What to build" items exist. Every main mission completes under the mission-runner for 10 consecutive nights.
 - [ ] Every dynamic slot has a fallback. The 100k-line set has zero filter escapes.
 - [ ] Journal round-trips through `SaveGame` and restores a checkpoint, including data-layer state.
 - [ ] A cinematic plays with no hitch over 2× frame budget when prefetch succeeded; a failed prefetch blocks the cut instead of popping.
@@ -480,8 +480,8 @@ Invariants exposed to agents: the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| S | P2–P4 | P2: the camera beat before the jump. P3: the apron beat that ends *Spanner*. P4: race and challenge definitions (the replay camera is gameplay-framework's). No dynamic lines | P5 needs branching missions, VO and cinematics |
-| v2 | P5–P6 | Full graphs, dialogue, sequencer, cinematic cameras, phone and pager messages, checkpoints, dynamic slots, 10-language subtitles; P6 the weekly Swing Sheet board and the Count Night pager as extra assets delivered live | P7 needs per-player journals in one persistent session, crowd scenes that stay inside the population budget, and sequences that stream across a 200 km² world without a prefetch stall |
+| S | P2–P4 | P2: a camera beat before the final move. P3: the beat that closes the mission. P4: race and challenge definitions (the replay camera is gameplay-framework's). No dynamic lines | P5 needs branching missions, VO and cinematics |
+| v2 | P5–P6 | Full graphs, dialogue, sequencer, cinematic cameras, phone and pager messages, checkpoints, dynamic slots, 10-language subtitles; P6 weekly content and activity messages as extra assets delivered live | P7 needs per-player journals in one persistent session, crowd scenes that stay inside the population budget, and sequences that stream across a 200 km² world without a prefetch stall |
 | v3 | P7 | Per-player journals (P7 has one protagonist), interruption and resume of cinematics, mission packs mounted on a persistent world, recorded performances that replay without the model | — |
 
 ## Risks and open questions

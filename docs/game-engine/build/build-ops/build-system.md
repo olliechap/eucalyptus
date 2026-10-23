@@ -99,18 +99,18 @@ or this WP waits.
 |---|---|---|---|
 | M1 | M | — | review |
 
-**Goal.** No doc says *Two-Up* or *Sky Pool Drop* is in the repository, playable, gated or waiting on
+**Goal.** No doc says the removed P1 or P2 game is in the repository, playable, gated or waiting on
 a task, while history (what those phases proved, decision logs) stays.
 
 **Read first.** AGENTS.md (the games were removed in October 2026); `HANDOFF.md`;
 `docs/game-engine/progress.md`.
 
 **Steps.**
-1. `grep -rn "Sky Pool Drop\|Two-Up\|task 20[0-9]" docs/ engine/crates --include=*.md`.
+1. Grep `docs/` and `engine/crates` for the removed games' titles and `task 20[0-9]`.
 2. Sort each hit into *history* (keep) or *present-tense claim* (rewrite). Known claims: the roadmap
-   README saying Sky Pool Drop is playable; the Implementation status of navigation, asset database
+   README saying the P2 game is playable; the Implementation status of navigation, asset database
    (task 202) and verification (bot and screenshot gates, task 201 goldens); module definitions of
-   done that name *Two-Up* as the game that proves them (reword to "the phase game", keeping the
+   done that name the P1 game as the game that proves them (reword to "the phase game", keeping the
    targets).
 3. Rewrite claims to match the code, and list every changed line in the PR.
 

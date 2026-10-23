@@ -47,7 +47,7 @@ Build one engine that can ship:
 - **A GTA 6-scale single-player open world**: a dense, living city plus countryside, 200+ km² of
   playable space, seamless interiors, thousands of simulated pedestrians and vehicles, cinematic
   storytelling, no loading screens after boot.
-- **An Open City Session**: 150 participants on the streamed city, a 60 Hz
+- **A shared online session**: 150 participants on the streamed city, a 60 Hz
   server tick rising to 128 Hz in the densest sessions (flagship, P7) and in small sessions, client prediction, lag-compensated hit registration, and input-to-photon latency
   that feels instant.
 - **Both from the same codebase and content**, authored in a user-friendly editor where humans and
@@ -86,7 +86,7 @@ per-module budgets; the verification gates (`euc_verify`) enforce them.
 
 | Metric | Target |
 |---|---|
-| Playable area | 200+ km² (engine flagship budget). The city that ships is the Aus Vegas Zone frame, 11 km east–west by 11 km north–south |
+| Playable area | 200+ km² (engine flagship budget). The world frame the phase plans use is 11 km east–west by 11 km north–south |
 | World coordinates | `f64` positions, precision ≤ 0.1 mm anywhere in a 100 km × 100 km world |
 | Placed objects | 50M+ authored instances, 10M+ procedural instances |
 | Streaming | Drive at 300 km/h or fly at 500 km/h without visible pop-in or hitches |
@@ -129,10 +129,10 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 
 | Phase | Mode | Tick | Server CPU per tick |
 |---|---|---|---|
-| P3 *Night Shift* | 16 clients on the deck | 60 Hz | ≤ 3 ms |
-| P6 *Open City Sessions* (networking v2) | 150-participant city session | 60 Hz | ≤ 12 ms |
-| P6 *Open City Sessions* (networking v2) | Small sessions (≤ 48 participants) | 128 Hz | ≤ 6 ms |
-| P7 *Aus Vegas Online* (networking v3) | 150-participant city session | 60 Hz, switching to 128 Hz in the densest pockets | ≤ 12 ms at 60 Hz; ≤ 6 ms at 128 Hz with 150 participants connected |
+| P3b (networking v1) | 16 clients on the P3 mission | 60 Hz | ≤ 3 ms |
+| P6 (networking v2) | 150-participant city session | 60 Hz | ≤ 12 ms |
+| P6 (networking v2) | Small sessions (≤ 48 participants) | 128 Hz | ≤ 6 ms |
+| P7 (networking v3) | 150-participant city session | 60 Hz, switching to 128 Hz in the densest pockets | ≤ 12 ms at 60 Hz; ≤ 6 ms at 128 Hz with 150 participants connected |
 | Budget | Target |
 |---|---|
 | Server tick | See phase table above; 150 players at 128 Hz is a P7 (v3) requirement only |
@@ -623,18 +623,20 @@ engine.
 **The order of work is the build plan, [build/README.md](build/README.md):** milestones M0 and M1, then
 P3a, P3b and P4 to P7, each broken into work packages per module. The phases below come from the
 earlier roadmap, now archived in [archive/roadmap/](archive/roadmap/README.md); the build plan's
-milestones still use their module levels and gates. Each phase was planned as a playable slice of
-Aus Vegas that pulls a defined set of modules to a defined maturity:
+milestones still use their module levels and gates. Each phase is proven by a playable game that
+pulls a defined set of modules to a defined maturity. The games are generic: each plan says what its
+game must exercise, and the game itself is chosen when the phase is built.
 
-| Phase | Slice | Plan | Main modules exercised |
+| Phase | Phase game | Plan | Main modules exercised |
 |---|---|---|---|
-| P1 | *Two-Up*: Ange Kovac's ring, in 2D | [phase-1-two-up.md](archive/roadmap/phase-1-two-up.md) | Core, platform, basic RHI, input, audio, agent loop end to end |
-| P2 | *Sky Pool Drop*: the Skeleton Row crane | [phase-2-sky-pool.md](archive/roadmap/phase-2-sky-pool.md) | Asset pipeline, renderer, physics, animation, UI, editor shell v1 |
-| P3 | *Night Shift*: the *Spanner* deck (16-client netcode gate) | [phase-3-night-shift.md](archive/roadmap/phase-3-night-shift.md) | Transport, replication, prediction and lag compensation, weapons, bots |
-| P4 | *Scrub Derby*: emu racing on the streamed fringe | [phase-4-scrub-derby.md](archive/roadmap/phase-4-scrub-derby.md) | World partition, streaming, terrain, vehicles, time and weather |
-| P5 | *Aus Vegas*: the single-player open city | [phase-5-aus-vegas.md](archive/roadmap/phase-5-aus-vegas.md) | Narrative, behaviour, population (1,000 pedestrians / 400 vehicles), character rendering, GI, destruction |
-| P6 | *Open City Sessions*: shared races and Count Night (150-participant gate at 60 Hz; 128 Hz for sessions of 48 or fewer) | [phase-6-open-sessions.md](archive/roadmap/phase-6-open-sessions.md) | Netcode at scale, online services, anti-cheat, telemetry |
-| P7 | *Aus Vegas Online*: the same city, persistent | [phase-7-aus-vegas-online.md](archive/roadmap/phase-7-aus-vegas-online.md) | Everything at full maturity, server meshing, 150 participants at 128 Hz in the densest pockets, 2,000 pedestrians / 800 vehicles |
+| P1 | A small 2D game | [phase-1-2d-game.md](archive/roadmap/phase-1-2d-game.md) | Core, platform, basic RHI, input, audio, agent loop end to end |
+| P2 | A 3D traversal game | [phase-2-traversal.md](archive/roadmap/phase-2-traversal.md) | Asset pipeline, renderer, physics, animation, UI, editor shell v1 |
+| P3a | A third-person 3D action slice, single player | [phase-3-action-slice.md](archive/roadmap/phase-3-action-slice.md#p3a-and-p3b) | Weapons and damage, navigation and combat bots, character rendering v1, impacts and tracers |
+| P3b | The same slice online, 2 to 16 players (16-client netcode gate) | [phase-3-action-slice.md](archive/roadmap/phase-3-action-slice.md#p3a-and-p3b) | Transport, replication, prediction and lag compensation, anti-cheat v1, online services v1 |
+| P4 | A streamed open world with vehicles | [phase-4-open-world.md](archive/roadmap/phase-4-open-world.md) | World partition, streaming, terrain, vehicles, time and weather |
+| P5 | A single-player open city | [phase-5-open-city.md](archive/roadmap/phase-5-open-city.md) | Narrative, behaviour, population (1,000 pedestrians / 400 vehicles), character rendering, GI, destruction |
+| P6 | That city shared: sessions at scale (150-participant gate at 60 Hz; 128 Hz for sessions of 48 or fewer) | [phase-6-sessions.md](archive/roadmap/phase-6-sessions.md) | Netcode at scale, online services, anti-cheat, telemetry |
+| P7 | That city persistent online | [phase-7-persistent-online.md](archive/roadmap/phase-7-persistent-online.md) | Everything at full maturity, server meshing, 150 participants at 128 Hz in the densest pockets, 2,000 pedestrians / 800 vehicles |
 
 ## 12. Decision log
 

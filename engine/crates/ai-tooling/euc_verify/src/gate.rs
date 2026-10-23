@@ -34,7 +34,7 @@ pub const GATES_DIR: &str = "verify/gates";
 /// The argument placeholder for a gate's screenshot folder.
 pub const SHOTS_ARG: &str = "{shots}";
 
-/// A gate's id: `gate.unit`, `gate.golden.sky_pool_drop`.
+/// A gate's id: `gate.unit`, `gate.golden.rooftop_run`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct GateId(pub String);
@@ -181,7 +181,7 @@ pub enum GateRun {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShotGoldens {
-    /// The golden test: `sky_pool_drop.tier1`.
+    /// The golden test: `rooftop_run.tier1`.
     pub test: String,
     /// The build-configuration part of the key: `debug-640x360`.
     pub config: String,

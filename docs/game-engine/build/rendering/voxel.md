@@ -5,15 +5,15 @@
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3) |
 | Level now | v1 |
-| Next level | shared vertices, atlas and LODs for *Pokered* (M1), v2 when a game edits voxels at run time |
+| Next level | shared vertices, atlas and LODs (M1), v2 when a game edits voxels at run time |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
 - `HeightField` (`from_fn`, `from_cells`, `from_alpha`), `heightfield_mesh` (greedy tops, merged
   walls, closed bottoms), `UvMap`, `pixel_material`/`pixel_instance`, `ObliqueBox`, `sprite_mesh`,
-  `SpriteFrames`, `upload`/`VoxelGeometry`, `append`. *Pokered*'s voxel view uses it.
-- **Missing** (two are Open rows in *Pokered*'s `docs/engine-improvements.md`): shared vertices and
+  `SpriteFrames`, `upload`/`VoxelGeometry`, `append`. A 2D game's voxel view was built on it.
+- **Missing:** shared vertices and
   merging across heights (a route is about 256,000 unshared vertices), LODs, a texture atlas so maps
   share a material, tile animation in 3D, other facades, run-time edits, a bake processor, the agent
   surface. `voxel.merge_faces` and `voxel.figure_depth` are not read.
@@ -31,7 +31,7 @@ v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
 **Goal.** `heightfield_mesh` emits indexed meshes with vertices shared between faces of the same
 plane and UV continuity, cutting a route's vertex count by about four.
 
-**Read first.** `src/mesh.rs`; *Pokered*'s `src/voxel.rs` (how it builds route meshes); the Open row.
+**Read first.** `src/mesh.rs`.
 
 **Tests.** Existing watertight and volume tests pass; `shared_mesh_has_fewer_vertices` (ratio checked
 on a generated field); `uvs_unchanged_by_sharing` (every face samples the same texels).
@@ -72,7 +72,7 @@ averaged texel), registered with the renderer's mesh LODs.
 
 **Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
-**Review.** After VOX-01 to VOX-03, *Pokered* switches over and its voxel row becomes Done.
+**Review.** After VOX-01 to VOX-03, a game that builds map meshes needs no meshing code of its own.
 
 ### VOX-04 Animated tiles in 3D and figure depth
 
@@ -115,4 +115,4 @@ and `voxel.figure_depth` sets sprite figure depth.
 
 1. The engine never names a game's tiles or art; inputs are images and height functions.
 2. Meshes are watertight when the field is closed.
-3. *Pokered* content stays in the player's pack; tests generate their images.
+3. No game's content enters the engine; tests generate their images.

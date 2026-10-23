@@ -684,7 +684,7 @@ Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the fir
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P1 | Headless, Windows, Linux windows, keyboard and mouse, clock, threads, blocking FS, crash hook | P2 needs pads; pump budget missed |
-| v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | The P3 *Night Shift* deck needs sub-frame mouse timestamps |
+| v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | The P3 mission needs sub-frame mouse timestamps |
 | ↑ | P3 | Raw-input thread, 8 kHz, haptics including adaptive triggers, async IO, shadow `DynLib`, out-of-process dumps on three desktops. This is the raw high-poll bar, not a v2 stamp | A console title is scheduled (P5), or `winit` misses the pump budget |
 | v2.x | P5–P6 | First `euc_platform_<console>` with its save container and store services, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
 | v3 | P7 | Every shipping platform on the in-house window/input/IO backends, GPU-direct IO where the OS has it, crash dumps the platform SDK accepts | — (10-year target) |

@@ -530,7 +530,7 @@ denoisers and bakes, behind traits, so it can be removed without touching consum
 - [ ] Screen-space GI (screen probes, screen traces only), GTAO, SSR and baked probe-volume GI via `euc_lighting_bake`.
 - [ ] Temporal + à-trous denoisers behind `Denoiser`.
 - [ ] Debug views and agent surface registered and tested.
-- [ ] Hard-limit budgets met on the P2 crane at Low/Medium/High.
+- [ ] Hard-limit budgets met on the P2 course at Low/Medium/High.
 
 P4 adds: VSM with static/dynamic caching for sun and local lights; real-time GI from the surface
 cache, radiance cache and SDF-traced screen probes.

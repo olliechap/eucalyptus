@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-Nothing is built. The module is first needed at P4, when *Scrub Derby*'s 11 km × 11 km zone has to
+Nothing is built. The module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to
 stream with no loading screens. All work packages here are outlines. Claude expands them into full
 WPs against the code as it stands when M1 and P3 are done, because the ECS, IO and asset database
 APIs they build on change in M1.

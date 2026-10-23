@@ -5,16 +5,15 @@
 | Module spec | [world/tilemap.md](../../modules/world/tilemap.md) |
 | Crates | `euc_tilemap` (L3) |
 | Level now | v1 |
-| Next level | layered maps for *Pokered* (M1), v2 when a 2D game needs it |
+| Next level | layered maps for 2D games (M1), v2 when a 2D game needs it |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
 - `src/lib.rs` (560 lines, 5 tests): `TileSet` (flags, animations, versioned RON, `validate`),
   `Metatiles`, `TileLayer` (`from_metatiles`, `get`, `set`, `visible`), `TilePattern`, `TileDraw`,
-  `PixelRect`. *Pokered* draws every map, its neighbours and borders with it.
-- **Missing:** several layers per map with draw order (an Open row in *Pokered*'s
-  `docs/engine-improvements.md`), parallax, object layers, Tiled and LDtk import, autotiling,
+  `PixelRect`. A 2D game drew every map, its neighbours and borders with it.
+- **Missing:** several layers per map with draw order, parallax, object layers, Tiled and LDtk import, autotiling,
   collision shapes, chunked layers, the agent surface, the editor paint tool. `tile.animate` is not
   read.
 
@@ -33,8 +32,7 @@ move earlier.
 over sprites, so a game draws "tiles below sprites, sprites, tiles above sprites" without redrawing
 tiles by hand.
 
-**Read first.** `src/lib.rs`; the tilemap row in Pokered's `docs/engine-improvements.md` (in `eucalyptus-pokered`);
-how Pokered's `src/overworld.rs` draws maps and sprites today.
+**Read first.** `src/lib.rs`.
 
 **API.**
 
@@ -57,13 +55,10 @@ game's: the engine never names "grass".
 **Steps.**
 1. Add the types and tests in `euc_tilemap`.
 2. Read `tile.animate` (off: `frame` returns the first frame) and mark it live.
-3. Switch *Pokered*'s overworld to `TileMap` with its grass flag as `above_flag`, delete its hand
-   redraw, and set the tilemap row in its `docs/engine-improvements.md` to Done. Do not read or add
-   pack files; the tests use generated tile sets.
+3. Tests use generated tile sets; no game's tiles enter the engine.
 
 **Tests.** `layers_draw_in_order`, `above_flag_tiles_go_to_above_pass`, `parallax_scales_origin`,
-`animate_off_draws_first_frame`, and a *Pokered* headless test that the grass flag tiles come back in
-the Above pass.
+`animate_off_draws_first_frame`.
 
 **Settings.** `tile.animate` gets `live: true`.
 
@@ -119,4 +114,4 @@ world editor.
 
 1. The engine never names a game's tile meanings; flags are the game's.
 2. Draw output is sorted and stable, so goldens do not churn.
-3. *Pokered* content stays in the player's pack; tests generate their tile sets.
+3. No game's content enters the engine; tests generate their tile sets.

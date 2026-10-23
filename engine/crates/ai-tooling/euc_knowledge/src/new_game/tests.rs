@@ -53,7 +53,7 @@ fn optional_systems_add_their_modules() {
     assert!(none.choices["systems"].is_empty());
     assert!(!module_names(&none.modules).contains(&"time-weather"));
     let plan = game
-        .plan(&Answers::new("Sky Pool Drop").choose("systems", &["wind", "crowds", "cutscenes"]))
+        .plan(&Answers::new("Rooftop Run").choose("systems", &["wind", "crowds", "cutscenes"]))
         .unwrap();
     let used = module_names(&plan.modules);
     for module in [
@@ -72,12 +72,12 @@ fn optional_systems_add_their_modules() {
 #[test]
 fn recommended_answers_make_a_third_person_3d_game() {
     let game = new_game();
-    let plan = game.plan(&Answers::new("  Sky Pool Drop ")).unwrap();
-    assert_eq!(plan.name, "Sky Pool Drop");
-    assert_eq!(plan.slug, "sky-pool-drop");
-    assert_eq!(plan.crate_name, "sky_pool_drop");
-    assert_eq!(plan.plugin, "SkyPoolDropPlugin");
-    assert_eq!(plan.folder, "engine/games/sky-pool-drop");
+    let plan = game.plan(&Answers::new("  Rooftop Run ")).unwrap();
+    assert_eq!(plan.name, "Rooftop Run");
+    assert_eq!(plan.slug, "rooftop-run");
+    assert_eq!(plan.crate_name, "rooftop_run");
+    assert_eq!(plan.plugin, "RooftopRunPlugin");
+    assert_eq!(plan.folder, "engine/games/rooftop-run");
     assert_eq!(plan.choices["dimension"], ["3d"]);
     assert_eq!(plan.choices["camera"], ["third_person"]);
     assert_eq!(plan.choices["platforms"], ["windows", "linux", "macos"]);
@@ -115,31 +115,31 @@ fn recommended_answers_make_a_third_person_3d_game() {
     assert!(preset.live, "player settings reads the preset");
     assert_eq!(
         preset.file,
-        "engine/games/sky-pool-drop/config/player-settings.ron"
+        "engine/games/rooftop-run/config/player-settings.ron"
     );
-    // Create is blocked exactly when the game's folder already exists, as Sky Pool Drop's
+    // Create is blocked exactly when the game's folder already exists, as Rooftop Run's
     // does while it is in this repository.
     if engine_root().join(&plan.folder).exists() {
         assert!(plan
             .blocked
             .as_deref()
-            .is_some_and(|why| why.contains("sky-pool-drop")));
+            .is_some_and(|why| why.contains("rooftop-run")));
     } else {
         assert_eq!(plan.blocked, None);
     }
     let titles: Vec<&str> = plan.tasks.iter().map(|task| task.title.as_str()).collect();
-    assert!(titles.contains(&"Write the promise for Sky Pool Drop"));
-    assert!(titles.contains(&"Greybox the first scene of Sky Pool Drop"));
+    assert!(titles.contains(&"Write the promise for Rooftop Run"));
+    assert!(titles.contains(&"Greybox the first scene of Rooftop Run"));
     let promise = &plan.tasks[0];
     assert!(promise
         .intent
-        .contains("engine/games/sky-pool-drop/docs/00-promise.md"));
+        .contains("engine/games/rooftop-run/docs/00-promise.md"));
     assert!(promise.intent.contains("nothing yet"));
     assert!(plan.tasks.iter().all(|task| !task.intent.contains('{')));
     let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-    assert!(paths.contains(&"engine/games/sky-pool-drop/Cargo.toml"));
-    assert!(paths.contains(&"engine/games/sky-pool-drop/src/main.rs"));
-    assert!(paths.contains(&"engine/games/sky-pool-drop/docs/11-open.md"));
+    assert!(paths.contains(&"engine/games/rooftop-run/Cargo.toml"));
+    assert!(paths.contains(&"engine/games/rooftop-run/src/main.rs"));
+    assert!(paths.contains(&"engine/games/rooftop-run/docs/11-open.md"));
     assert!(paths.contains(&"engine/Cargo.toml"));
 }
 
@@ -240,10 +240,10 @@ fn bad_answers_say_what_is_wrong() {
 
 #[test]
 fn names_make_folders() {
-    assert_eq!(slug("Sky Pool Drop").unwrap(), "sky-pool-drop");
+    assert_eq!(slug("Rooftop Run").unwrap(), "rooftop-run");
     assert_eq!(slug("Café Ölé!").unwrap(), "cafe-ole");
     assert_eq!(slug("1942: Again").unwrap(), "game-1942-again");
-    assert_eq!(slug("  --Two  Up--  ").unwrap(), "two-up");
+    assert_eq!(slug("  --First  Game--  ").unwrap(), "first-game");
     let long = slug("The Quite Extraordinarily Long Name Of A Small Game").unwrap();
     assert!(long.len() <= 40 && !long.ends_with('-'), "{long}");
     assert!(slug("std").is_err());
@@ -371,15 +371,15 @@ fn create_writes_the_game_and_refuses_it_twice() {
     let root = temp_project("create");
     let game = NewGame::load(&root).unwrap();
     let answers = Answers {
-        name: "Sky Pool Drop".into(),
+        name: "Rooftop Run".into(),
         description: "Drop into the pool from the sky.\nLand clean.".into(),
         ..Answers::default()
     };
     let created = game.create(&answers, "test").unwrap();
-    let folder = root.join("engine/games/sky-pool-drop");
+    let folder = root.join("engine/games/rooftop-run");
     let cargo = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
     assert!(
-        cargo.starts_with("[package]\nname = \"sky_pool_drop\"\n"),
+        cargo.starts_with("[package]\nname = \"rooftop_run\"\n"),
         "{cargo}"
     );
     assert!(
@@ -398,20 +398,20 @@ fn create_writes_the_game_and_refuses_it_twice() {
         );
     }
     let lib = fs::read_to_string(folder.join("src/lib.rs")).unwrap();
-    assert!(lib.contains("pub struct SkyPoolDropPlugin;"));
-    assert!(lib.contains("\"sky-pool-drop\""));
+    assert!(lib.contains("pub struct RooftopRunPlugin;"));
+    assert!(lib.contains("\"rooftop-run\""));
     // A program named after the folder, which Play's Simulate runs through the engine's adapter.
     assert!(
-        cargo.contains("\n[[bin]]\nname = \"sky-pool-drop\"\npath = \"src/main.rs\"\n"),
+        cargo.contains("\n[[bin]]\nname = \"rooftop-run\"\npath = \"src/main.rs\"\n"),
         "{cargo}"
     );
     let program = fs::read_to_string(folder.join("src/main.rs")).unwrap();
     assert!(
-        program.contains("use sky_pool_drop::SkyPoolDropPlugin as Plugin;"),
+        program.contains("use rooftop_run::RooftopRunPlugin as Plugin;"),
         "{program}"
     );
-    assert!(program.contains("const NAME: &str = \"Sky Pool Drop\";"));
-    assert!(program.contains("const PROGRAM: &str = \"sky-pool-drop\";"));
+    assert!(program.contains("const NAME: &str = \"Rooftop Run\";"));
+    assert!(program.contains("const PROGRAM: &str = \"rooftop-run\";"));
     assert!(program.contains("PieGame::new(NAME, desc.tick_rate)"));
     // With no flags it opens the window, and Play's Standalone opens the same one.
     assert!(program.contains("None => window(&args),"), "{program}");
@@ -423,8 +423,8 @@ fn create_writes_the_game_and_refuses_it_twice() {
     );
     assert!(created
         .files
-        .contains(&"engine/games/sky-pool-drop/src/main.rs".to_string()));
-    let manifest = load_manifest(&root, "sky-pool-drop").unwrap().unwrap();
+        .contains(&"engine/games/rooftop-run/src/main.rs".to_string()));
+    let manifest = load_manifest(&root, "rooftop-run").unwrap().unwrap();
     assert_eq!(manifest, created.manifest);
     assert_eq!(manifest.template, "3d_third_person");
     assert_eq!(manifest.preset, "medium");
@@ -448,9 +448,9 @@ fn create_writes_the_game_and_refuses_it_twice() {
     );
     assert!(folder.join("README.md").is_file());
     let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
-    assert!(workspace.contains("    \"games/first-game\",\n    \"games/sky-pool-drop\",\n]"));
+    assert!(workspace.contains("    \"games/first-game\",\n    \"games/rooftop-run\",\n]"));
     assert!(created.files.contains(&"engine/Cargo.toml".to_string()));
-    assert!(crate::settings::games(&root).contains(&"sky-pool-drop".to_string()));
+    assert!(crate::settings::games(&root).contains(&"rooftop-run".to_string()));
 
     // The project's checks still pass with the new game in it.
     let catalogue = crate::settings::load_catalogue(&root).unwrap().catalogue;
@@ -610,7 +610,7 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
     )
     .unwrap();
     assert!(game_progress(&root, &manifest).has_code);
-    assert!(!refresh_readme(&root, "two-up").unwrap());
+    assert!(!refresh_readme(&root, "no-such-game").unwrap());
     // With every note Decided the line says so.
     alone.decided = vec!["00-promise.md".into()];
     alone.open.clear();

@@ -49,7 +49,7 @@ Targets that drive the design:
 
 - Wheeled vehicles: tyre model (brush model with a Pacejka-lite fit), suspension, anti-roll bars, steering geometry, drivetrain (engine torque curve, clutch, gearbox, differentials, AWD split), brakes/ABS/TCS/ESC, aerodynamics (drag, downforce).
 - Two-wheelers: motorbikes and bicycles with lean/countersteer model and rider balance assist.
-- Mounts: the emu is ridden, not wheeled. It moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. Temper and the whistle are game rules.
+- Mounts: a ridden animal, not wheeled. It moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
 - Boats and personal watercraft: hull buoyancy and drag via `WaterQuery`, propeller thrust, planing.
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
@@ -478,16 +478,16 @@ here is reference models and test data, not code.
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" and the emu mount implemented behind this API (the roadmap's P4 scope: the loaner ute, the Goanna TX250 dirt bike, the billy cart, haul-road trucks as traffic).
-- [ ] The P4 ute, dirt bike and billy cart ride the streamed fringe without instability; the emu and the bike pass the blind feel test (≥ 4/5).
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" and a ridden mount implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic).
+- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the mount and the motorbike pass the blind feel test (≥ 4/5).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
 - [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
 - [ ] Agent surface registered with contract tests.
 
-Later versions: P5 hardens v1 with the tier A list, tinnies on stage 1 water (boats) and Redline
-pursuit inputs, at 400 active vehicles in the dense city. In P6, v2 networks the ute, bike and emu
-at session scale with rider and passenger prediction. In P7, v3 adds the Flying Doc plane
+Later versions: P5 hardens v1 with the launch vehicle list, boats on water and law-response
+pursuit inputs, at 400 active vehicles in the dense city. In P6, v2 networks the car, motorbike and mount
+at session scale with rider and passenger prediction. In P7, v3 adds aircraft
 (fixed-wing, 500 km/h), 800 active vehicles in the flagship city, the 128 Hz server budget at
 150 participants, learned residual handling models for cheap Reduced fidelity, and towing and
 trailers at scale.
@@ -523,11 +523,11 @@ trailers at scale.
 7. **Telemetry and events**. Gate: audio/VFX consumer smoke test in a sample scene.
 8. **Net state and pure `step_vehicle`**. Gate: re-simulation and round-trip drift tests.
 9. **Fidelity LOD** with promotion/demotion. Gate: LOD continuity test; vehicle-count perf bench for the current phase (150 in P4, 400 in P5, 800 in P7).
-10. **Boats** (P5 tinnies; `WaterQuery` with flat-sea fallback). Gate: buoyancy equilibrium (floats at authored waterline ±2 cm).
+10. **Boats** (P5 small boats; `WaterQuery` with flat-sea fallback). Gate: buoyancy equilibrium (floats at authored waterline ±2 cm).
 11. **Damage model** with destruction integration. Gate: damage effect tests.
 12. **AI interface** (`capabilities`, `predict_path`) with gameplay and population writer review. Gate: planner accuracy (predicted vs simulated end position within 1 m over 2 s).
 13. **Tuning panel** (editor crate task) on the agent surface.
-14. **Two-wheelers** (v1, P4), then **fixed-wing** for the Flying Doc plane (v3, P7) and **helicopters** (tier B, unscheduled), one agent each.
+14. **Two-wheelers** (v1, P4), then **fixed-wing** for aircraft (v3, P7) and **helicopters** (unscheduled), one agent each.
 
 ### Context to give agents
 
@@ -580,8 +580,8 @@ Registered under `vehicles.`; mutating commands need `world.write`, and `vehicle
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P4–P5 | P4: the ute, the dirt bike, the billy cart, haul-road traffic and the emu mount, with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the tier A list, tinnies (boats), Redline pursuit inputs, 400 active vehicles | P6 needs the ute, bike and emu networked at session scale; the 400-vehicle bench exceeds 1 ms |
-| v2 | P6 | The ute, bike and emu networked at session scale (150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer) with rider and passenger prediction, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
+| v1 | P4–P5 | P4: a car, a motorbike, a gravity cart, road traffic and a ridden mount, with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the launch vehicle list, boats, law-response pursuit inputs, 400 active vehicles | P6 needs the car, motorbike and mount networked at session scale; the 400-vehicle bench exceeds 1 ms |
+| v2 | P6 | The car, motorbike and mount networked at session scale (150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer) with rider and passenger prediction, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
 | v3 | P7 | Fixed-wing aircraft at 500 km/h, 800 active vehicles, learned residual handling models for Reduced fidelity (small MLPs trained on Full-model data), trailers and towing at scale, terrain deformation coupling, GPU-batched Kinematic traffic, cross-shard vehicle handoff (`ShardHandoff` with passengers) | — (10-year target) |
 
 10-year notes: agents will generate vehicles from a description ("1970s muscle car, rear-wheel

@@ -42,9 +42,9 @@ pedestrians and 400 vehicles. It reaches those targets in steps that match the
 
 | Phase | Version | Active pedestrians | Active vehicles | Virtual agents | CPU budget (critical path) |
 |---|---|---|---|---|---|
-| P4 *Scrub Derby* | v1 | 0 (no pedestrians) | 150 | Traffic only, ≈ 5k | ≤ 1 ms traffic simulation |
-| P5 *Aus Vegas* | v2 | 1,000 | 400 | ≈ 30k | ≤ 2 ms active agents, ≤ 0.5 ms virtual |
-| P7 *Aus Vegas Online* | v3 | 2,000 | 800 | 100k+ (500k per persistent online shard) | ≤ 2 ms active agents, ≤ 0.5 ms virtual (same budget at double the count) |
+| P4 | v1 | 0 (no pedestrians) | 150 | Traffic only, ≈ 5k | ≤ 1 ms traffic simulation |
+| P5 | v2 | 1,000 | 400 | ≈ 30k | ≤ 2 ms active agents, ≤ 0.5 ms virtual |
+| P7 | v3 | 2,000 | 800 | 100k+ (500k per persistent online shard) | ≤ 2 ms active agents, ≤ 0.5 ms virtual (same budget at double the count) |
 
 "Active" here means every spawned entity near the player across the Active, Reduced and Minimal
 tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3's work buys.
@@ -553,7 +553,7 @@ in-house.
 
 ## Everything needed to be fully operational
 
-- **P4 content**: the haul-road traffic the roadmap names (road trains and haul trucks), capped at 150 active vehicles.
+- **P4 content**: road traffic (cars and trucks), capped at 150 active vehicles.
 - **P5 content**: a 4 km² city with districts, sidewalks, place catalogue, pedestrian archetypes, response tables, one ambient event.
 - **P7 content**: the same rules on a dense extract that can hit 2,000 / 800, plus a wildlife habitat map.
 - **Editor**: district paint and signal-phase preview in world-editor (studio), via `pop.*`.

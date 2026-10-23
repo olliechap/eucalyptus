@@ -57,19 +57,20 @@ that same slice, then the streaming world.
 |---|---|---|---|---|
 | **M0** | Guardrails | Sim and server crates build without window, GPU or audio code; sim code is deterministic by lint; a headless world runs 10,000 ticks; the checks run in `xtask ci` | new (from RFC-002 P0) | `cargo run -p xtask -- ci` green with the new checks |
 | **M1** | Finish v1 | The P1 and P2 debts that later milestones build on are paid: typed queries and parallel systems, the reflection derive, deterministic kernel mode, crash handling, the stale docs | P1–P2 debts in `progress.md` | Every M1 WP `done`; `progress.md` debts updated |
-| **P3a** | Single-player 3D slice | A third-person 3D action game with a melee or ranged weapon, damage, bots that navigate and fight, characters at v1, impacts and tracers, played alone | P3 *Night Shift*, offline | The phase game is playable start to end with bots; determinism double-run passes on a 60 s recording |
-| **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 *Night Shift*, networked | Roadmap P3 → P4 gate (16 clients, 100 ms RTT, 1% loss) |
-| **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 *Scrub Derby* | Roadmap P4 → P5 gate |
-| **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 *Aus Vegas* | Roadmap P5 → P6 gate |
-| **P6** | Sessions at scale | 150 participants, 128 Hz small sessions, anti-cheat v2, online services at fleet scale, live ops | P6 *Open City Sessions* | Roadmap P6 → P7 gate |
-| **P7** | Persistent online | Every module at v3, server meshing, persistence | P7 *Aus Vegas Online* | Roadmap P7 → ship |
+| **P3a** | Single-player 3D slice | A third-person 3D action game with a melee or ranged weapon, damage, bots that navigate and fight, characters at v1, impacts and tracers, played alone | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), offline | The phase game is playable start to end with bots; determinism double-run passes on a 60 s recording |
+| **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), networked | Roadmap P3b → P4 gate (16 clients, 100 ms RTT, 1% loss) |
+| **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 | Roadmap P4 → P5 gate |
+| **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 | Roadmap P5 → P6 gate |
+| **P6** | Sessions at scale | 150 participants, 128 Hz small sessions, anti-cheat v2, online services at fleet scale, live ops | P6 | Roadmap P6 → P7 gate |
+| **P7** | Persistent online | Every module at v3, server meshing, persistence | P7 | Roadmap P7 → ship |
 
 Under option A (roadmap as written), P3a and P3b merge into one P3. Under option B (RFC-002 as
 written), P3b and the networking parts of P4 to P6 move after P5. Only the order changes; the WPs
 stay the same.
 
 The phase games (P3a onward) are game work in their own repositories, not engine modules, and have
-no build spec here. Whether each is a slice of Aus Vegas or a generic sample is open.
+no build spec here. Each phase game is generic: its roadmap plan says what it must exercise, and
+the game itself is chosen when the phase is built (Ollie, 2026-10-23).
 
 ### What lives elsewhere
 
@@ -79,9 +80,9 @@ The studio and the games moved out of this repository in October 2026 (the branc
 - **The studio** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration
   modules, with their specs and build specs (the `SHELL`, `WED`, `GRAPH` and `COLLAB` work packages).
   Engine WPs that name a studio WP say so in their text instead of under **Depends on**.
-- **Pokered** (`eucalyptus-pokered`): the 2D game the tilemap, voxel, chip audio, grid movement and
-  dialogue work was built for. Where an engine WP says Pokered switches to a new API, that step is a
-  follow-up change in the Pokered repository once the engine change is merged.
+- **Games**: each in its own repository. The tilemap, voxel, chip audio, grid movement and dialogue
+  work was first built for a 2D game that is no longer being developed, so no engine WP waits on a
+  game: each proves its change with engine tests.
 
 ## Work package format
 
@@ -129,8 +130,8 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
 2. **Engine stays generic.** No game's names, rules or content in an `euc_*` crate. A game records an
    engine change it needs in its `docs/engine-improvements.md`.
 3. **No game content in the engine.** No game's text, graphics, maps, music or tables, not even in
-   tests; tests generate what they need. Pokered's content in particular never enters any repository:
-   its players make a data pack from their own clone.
+   tests; tests generate what they need. A game built from third-party data has its players make a
+   data pack from their own copy; that content never enters any repository.
 4. **Layers.** A crate depends only on lower layers, or on a same-layer peer listed in `PEERS` in
    `engine/xtask/src/layers.rs` with both module specs naming the edge. A new crate gets a row in
    `LAYERS` and in `engine/Cargo.toml`.

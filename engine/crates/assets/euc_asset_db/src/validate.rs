@@ -149,7 +149,7 @@ pub struct BudgetProfile {
     pub name: String,
     #[serde(default)]
     pub asset_types: Vec<String>,
-    /// Content path prefixes the profile covers, such as `meshes/troy/`.
+    /// Content path prefixes the profile covers, such as `meshes/hero/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
     /// `(metric, limit)`: `("triangles", 20000.0)`. Metric names are in [`crate::metrics`].

@@ -68,7 +68,7 @@ const NO_GAMEPLAY_CODE: &str = " Until then the game has no gameplay code.";
 /// The README's design line; it changes once a person marks a design note Decided.
 const ALL_OPEN: &str = "The design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.";
 
-/// The engine-improvements note every game starts with, as two-up's.
+/// The engine-improvements note every game starts with, as a hand-made game's.
 const ENGINE_IMPROVEMENTS: &str = "# Engine improvements
 
 Recommended changes to the shared engine for this game. Add a row only when a later prompt has a real recommendation. Do not invent rows.
@@ -325,7 +325,7 @@ pub fn cargo_toml(plan: &Plan) -> String {
     out
 }
 
-/// The game's plugin: it loads and does nothing yet, like two-up's.
+/// The game's plugin: it loads and does nothing yet, like a hand-made game's.
 pub fn lib_rs(plan: &Plan) -> String {
     plugin_source(&plan.name, &plan.plugin, &plan.slug)
 }
@@ -644,7 +644,7 @@ fn design_line(progress: &GameProgress) -> String {
 
 /// Drops the template lines the game in `engine/games/<game>/` has outgrown from its
 /// `README.md` ([`refreshed_readme`]). Returns whether the file changed. A game without a
-/// `game.ron` (not made by the flow, as two-up) or without a README is left alone.
+/// `game.ron` (not made by the flow, as a hand-made game) or without a README is left alone.
 pub fn refresh_readme(root: &Path, game: &str) -> Result<bool, NewGameError> {
     let Some(Ok(manifest)) = load_manifest(root, game) else {
         return Ok(false);
@@ -709,7 +709,7 @@ pub fn with_member(manifest: &str, slug: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Reads `engine/games/<game>/game.ron`. `None` when the game has none, as two-up.
+/// Reads `engine/games/<game>/game.ron`. `None` when the game has none, as a hand-made game.
 pub fn load_manifest(root: &Path, game: &str) -> Option<Result<GameManifest, String>> {
     let path: PathBuf = root.join(GAMES_DIR).join(game).join(MANIFEST_FILE);
     let text = fs::read_to_string(&path).ok()?;
@@ -766,13 +766,14 @@ mod tests {
 
     #[test]
     fn members_go_after_the_other_games() {
-        let text = "[workspace]\nmembers = [\n    \"xtask\",\n    \"games/two-up\",\n]\n\n[x]\n";
-        let added = with_member(text, "sky-pool").unwrap();
+        let text =
+            "[workspace]\nmembers = [\n    \"xtask\",\n    \"games/first-game\",\n]\n\n[x]\n";
+        let added = with_member(text, "rooftop-run").unwrap();
         assert_eq!(
             added,
-            "[workspace]\nmembers = [\n    \"xtask\",\n    \"games/two-up\",\n    \"games/sky-pool\",\n]\n\n[x]\n"
+            "[workspace]\nmembers = [\n    \"xtask\",\n    \"games/first-game\",\n    \"games/rooftop-run\",\n]\n\n[x]\n"
         );
-        assert_eq!(with_member(&added, "sky-pool").unwrap(), added);
+        assert_eq!(with_member(&added, "rooftop-run").unwrap(), added);
         let no_games = "[workspace]\nmembers = [\n    \"xtask\",\n]\n";
         assert_eq!(
             with_member(no_games, "a").unwrap(),

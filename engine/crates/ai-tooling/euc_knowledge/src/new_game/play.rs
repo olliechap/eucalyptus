@@ -106,7 +106,7 @@ pub struct PlayInput {
     /// Passed as this argument followed by the value: `--data`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arg: Option<String>,
-    /// Set as this environment variable: `POKERED_DATA`.
+    /// Set as this environment variable: `GAME_DATA`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
     /// Play starts without it, because the game finds the value on its own.

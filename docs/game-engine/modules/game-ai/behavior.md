@@ -690,7 +690,7 @@ must approve each model before it ships. No open-source BT/utility/GOAP stack me
 - [ ] Items 1, 2, 5–12, 14–15, 21–24 of "What to build" exist behind the API in this doc.
 - [ ] Brains run in the `Tick` schedule with LOD intervals and a decide budget enforced by `BudgetMonitor`.
 - [ ] Perception never exposes unperceived ground truth (property test passes).
-- [ ] P3: 15 bots fill the 16-client soak on the *Night Shift* deck with cover use and attack tokens; zero stuck bots in a 1-hour soak.
+- [ ] P3: 15 bots fill the 16-client soak on the P3 mission with cover use and attack tokens; zero stuck bots in a 1-hour soak.
 - [ ] Deterministic AI arena replays bit-identically across 1/4/14 workers.
 - [ ] Brain debugger panel and agent surface work in PIE.
 - [ ] All hard-limit budgets met at P3 scale.

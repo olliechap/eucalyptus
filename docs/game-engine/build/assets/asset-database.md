@@ -13,7 +13,7 @@
 - 4,446 lines, 26 tests: `db.rs`, `graph.rs`, `id.rs` (UUIDv7, derived sub-asset ids), `meta.rs`
   (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
   (`SourceList` import and check), `validate.rs` (rules, budget profiles).
-- The module spec's status records *Sky Pool Drop*'s content as history (BUILD-03): the game was
+- The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
 - **Missing:** the on-disk index cache (the index is rebuilt from `.meta` files on every open),
   `.mreg`, placeholder fallbacks, semantic search, the agent surface, a generated `CREDITS.md`.

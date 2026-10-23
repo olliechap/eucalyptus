@@ -680,7 +680,7 @@ write ourselves.
 ### Definition of done (v1, P3)
 
 - [ ] All "What to build" items 1–9, 11–16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 17, NAT traversal, may be relay-only in v1).
-- [ ] 16 clients at 60 Hz on the P3 Night Shift deck over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
+- [ ] 16 clients at 60 Hz in the P3b mission over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
 - [ ] Loopback PIE behaves identically to sockets for replication tests (same message order under the same conditioner seed).
 - [ ] Zero allocations on the hot path (counting allocator test).
 - [ ] Fuzzers run 1 CPU-hour per target per night with zero crashes for 14 consecutive nights.

@@ -313,7 +313,7 @@ pub struct Scenario {
 }
 
 impl Scenario {
-    /// Reads a scenario. Optional fields may be written bare (`game: "night_shift"`) or as
+    /// Reads a scenario. Optional fields may be written bare (`game: "arena"`) or as
     /// `Some(..)`.
     pub fn parse(source: &str, text: &str) -> Result<Self, VerifyError> {
         ron::Options::default()
@@ -699,9 +699,9 @@ mod tests {
     #[test]
     fn the_spec_example_parses_and_bots_are_refused_until_they_exist() {
         let text = r#"Scenario(
-            id: "p3.deck.spawn_and_fire",
-            game: "night_shift",
-            map: "maps/deck",
+            id: "p3.arena.spawn_and_fire",
+            game: "arena",
+            map: "maps/arena",
             session: (mode: Networked(clients: 4), deterministic: true, seed: 7, net_profile: Some("lan")),
             drivers: [ Bot(kind: "scripted", script: "bots/spawn_fire_reload.ron", players: [0, 1]),
                        Bot(kind: "explorer", players: [2, 3]) ],

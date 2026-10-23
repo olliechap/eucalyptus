@@ -421,7 +421,7 @@ of the shipping tick if the Rust port matches hashes.
 
 ### Definition of done
 
-- [ ] P2: clip sample, graph, root motion, foot IK and `SkinningPalette` drive Troy on the crane climb.
+- [ ] P2: clip sample, graph, root motion, foot IK and `SkinningPalette` drive the player character on the P2 climb.
 - [ ] P3: `AnimNetState` replicates; owning client reconciles; 16 players stay inside the client budget.
 - [ ] P5 (v2): motion matching, full-body IK, crowd PhaseOnly for 1,000 pedestrians, action-finished notifies.
 - [ ] P6: server graph time for 150 players at 60 Hz within the hard limit; IK off in that mode.

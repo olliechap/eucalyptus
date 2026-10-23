@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-Nothing is built. Vehicles arrive with *Scrub Derby* at P4. All WPs are outlines, to be expanded
+Nothing is built. Vehicles arrive with the P4 game. All WPs are outlines, to be expanded
 before P4. Settings: 14 keys, none live.
 
 ## Work packages
@@ -148,7 +148,7 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 |---|---|---|---|
 | P5 | L | VEH-09, ENV-02 | todo |
 
-**Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the tier A list, pursuit inputs,
+**Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the launch vehicle list, pursuit inputs,
 400 active vehicles.
 
 **Spec.** Task slicing step 10; Evolution path v1 (P5).

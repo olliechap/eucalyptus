@@ -780,7 +780,7 @@ Invariants exposed (`rhi.invariants`): the eight invariants from "Implementing w
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | `euc_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms on the P3 *Night Shift* deck at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
+| v1 | P1–P3 | `euc_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms in the P3 mission at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
 | v2 | P4–P5 | Native Vulkan, D3D12, Metal; explicit barriers; async compute; full bindless; mesh shaders; RT pipelines and ray query; TLSF heaps with aliasing; vendor latency providers; breadcrumbs and device-lost recovery | Console ship (P6); work graphs available on target hardware; flagship GPU-driven pipeline needs GPU-side work generation |
 | v3 | P6–P7 | Console backends; work graphs / GPU-generated command streams; sampler feedback for virtual texturing; multi-GPU-free but cloud-streaming aware present path; neural-shader (cooperative vector / matrix) ops exposed as capability-gated commands | — (10-year target) |
 

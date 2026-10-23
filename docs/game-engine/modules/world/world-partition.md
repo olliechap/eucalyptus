@@ -567,7 +567,7 @@ not a dependency yet; its licence is decided when it is added.
 ### Definition of done (v1, P4)
 
 - [ ] All 20 "What to build" items implemented behind the API in this doc, except interiors (v2) and vertical slabs (v3); server shards may be stubs.
-- [ ] The P4 Zone frame (11 km × 11 km; fringe dressed, the rest greybox) streams with zero loading screens after boot.
+- [ ] The P4 world frame (11 km × 11 km; one region dressed, the rest greybox) streams with zero loading screens after boot.
 - [ ] `drive_300` and `fly_500` bots pass hard limits on the P4 world for 30 minutes.
 - [ ] Origin shift verified with renderer and audio consumers (no visible jump); physics unaffected (no impulse).
 - [ ] HLOD built and swapped for every L1+ cell; incremental HLOD rebuild under 60 s.

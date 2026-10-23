@@ -16,7 +16,7 @@ use euc_settings::{
 };
 use euc_ui::{SubtitleSettings, TextSource};
 
-/// A game's rows, in its order: the set Sky Pool Drop shows.
+/// A game's rows, in its order: the set a 3D game shows.
 const ROWS: [&str; 28] = [
     WINDOW_MODE_KEY,
     MONITOR_KEY,

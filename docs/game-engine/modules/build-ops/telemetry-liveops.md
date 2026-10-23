@@ -36,7 +36,7 @@ loop, with a human gate on anything that changes gameplay.
 
 Diagnostics writes the local `CrashReport`; this module uploads it. At P1 and P2 it only reads
 local reports. P3 uploads crashes, frame time, network and session events for
-*Night Shift* and its 16-client session. P6 runs live ops for the 150-participant service: remote cvars, experiments, heatmaps
+the P3b mission and its 16-client session. P6 runs live ops for the 150-participant service: remote cvars, experiments, heatmaps
 and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 
 **In scope**
@@ -137,7 +137,7 @@ document that sets them. Economy amounts are locked the same way; the ledger is 
 
 ### Turnover and dashboards
 
-A game with weekly live content (P6's Swing Sheet board, three headlines every Monday at half
+A game with weekly live content (P6's weekly board, three headlines every Monday at half
 four) turns it over on a schedule, `telemetry.turnover`, set per game. Each turnover is a live
 change like any other: staged, approved by a named person, made live region by region, and rolled
 back on a metric regression. The dashboards and alert rules stay outside the engine (TEL-D7);
@@ -365,7 +365,7 @@ Registered under `telemetry.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.m
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| S | P1–P2 | Reads diagnostics' local crash reports | *Night Shift* (P3) needs uploads |
+| S | P1–P2 | Reads diagnostics' local crash reports | The P3 mission needs uploads |
 | v1 | P3–P5 | Upload (including crash reports), perf, session events, remote config, symbolication | A live 150-participant service |
 | v2 | P6 | Experiments, heatmaps, alerts, regression tasks, regional residency. Monitors 60 Hz at 150 players and 128 Hz only for small modes | Flagship concurrency and persistent-world seasons |
 | v3 | P7 | The same pipeline at flagship CCU, including the 128 Hz / 150-participant tick in the densest pockets as a monitored budget, and season-long heatmap retention | — |

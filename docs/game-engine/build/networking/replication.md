@@ -95,7 +95,7 @@ limits.
 
 **Goal.** A spatial grid, relevancy classes, hysteresis and dormancy at 16 clients.
 
-**Tests.** Relevancy unit tests; deck budget rows.
+**Tests.** Relevancy unit tests; P3 mission budget rows.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 

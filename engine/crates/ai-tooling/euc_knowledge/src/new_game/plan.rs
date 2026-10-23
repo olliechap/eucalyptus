@@ -47,13 +47,13 @@ impl Answers {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Plan {
     pub name: String,
-    /// The folder name under `engine/games/`: `sky-pool-drop`.
+    /// The folder name under `engine/games/`: `rooftop-run`.
     pub slug: String,
-    /// The Cargo package: `sky_pool_drop`.
+    /// The Cargo package: `rooftop_run`.
     pub crate_name: String,
-    /// The plugin type: `SkyPoolDropPlugin`.
+    /// The plugin type: `RooftopRunPlugin`.
     pub plugin: String,
-    /// `engine/games/sky-pool-drop`.
+    /// `engine/games/rooftop-run`.
     pub folder: String,
     pub description: String,
     /// Every choice question's answer, recommended ones filled in.
@@ -240,7 +240,7 @@ fn fold_accent(c: char) -> Vec<char> {
     plain.chars().collect()
 }
 
-/// `sky-pool-drop` gives `SkyPoolDropPlugin`.
+/// `rooftop-run` gives `RooftopRunPlugin`.
 pub fn plugin_name(slug: &str) -> String {
     let mut out = String::new();
     for word in slug.split('-').filter(|word| !word.is_empty()) {

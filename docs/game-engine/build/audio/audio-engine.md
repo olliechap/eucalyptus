@@ -15,9 +15,9 @@
   checked by `tests/rt_alloc.rs`), `spatial.rs` (attenuation, absorption, cones, Doppler, panning to
   stereo, 5.1, 7.1.4, headphones), `cue.rs` (HRTF parameters, distance bands, duck cap,
   occlusion rays, latency markers), `device.rs` (cpal, feature `device`, on by default).
-- `chip.rs` and `sequencer.rs` are the Game Boy-style synth and song player that *Pokered* uses.
+- `chip.rs` and `sequencer.rs` are the Game Boy-style synth and song player a 2D game was built on.
   RFC-002 flags them as game-genre code in a core service.
-- Only `euc_client` and *Pokered* depend on `euc_audio`; servers send sound events through gameplay
+- Only `euc_client` and games depend on `euc_audio`; servers send sound events through gameplay
   without the mixer, but there is no server-safe types crate yet.
 - **Missing:** `euc_audio_types`, compressed decoding (ADPCM, Opus) and streaming, `euc_audio_world`
   and a real `AcousticQuery`, vehicle loops, music state, reverb zones and baked acoustics, voice
@@ -56,13 +56,12 @@ Add it to `LAYERS`, the workspace and its `[package.metadata.euc]` side as `shar
 **Goal.** `chip.rs` and `sequencer.rs` move to `euc_audio_chip` (L2), which depends on `euc_audio`
 for media loading, so the core mixer has no retro-synth code (RFC-002 "when touched" item).
 
-**Read first.** `src/chip.rs`, `src/sequencer.rs`, `load_chip_song` in `src/engine.rs`; *Pokered*'s
-uses.
+**Read first.** `src/chip.rs`, `src/sequencer.rs`, `load_chip_song` in `src/engine.rs`.
 
 **Change.** Move the code and tests; `load_chip_song` becomes `euc_audio_chip::load_song(&mut AudioEngine, ..)`.
-Update *Pokered*'s imports. Add the crate to `LAYERS`, the workspace and the module spec's crate list.
+Add the crate to `LAYERS`, the workspace and the module spec's crate list.
 
-**Tests.** Every moved test passes; *Pokered*'s tests pass.
+**Tests.** Every moved test passes.
 
 **Done when.** `cargo test -p euc_audio -p euc_audio_chip`;
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.

@@ -598,7 +598,7 @@ GPU scene and virtual texturing at our scale; v2 is in-house by plan.
 ### Definition of done (v1, P1–P2)
 
 - [ ] Items 1–4, 6–8, 10–14, 16, 18–22 exist behind the API in this doc, on the `wgpu` RHI (item 4 reuses transient textures by lifetime; aliasing heaps wait for RHI v2).
-- [ ] P1 2D game renders through the `Forward2D` pipeline as render features; the P2 crane through the visibility-buffer pipeline.
+- [ ] P1 2D game renders through the `Forward2D` pipeline as render features; the P2 course through the visibility-buffer pipeline.
 - [ ] Render graph hazard validation catches the seeded-hazard suite (≥ 95%).
 - [ ] Deterministic captures bit-exact on CPU adapters across runs.
 - [ ] Render graph dump and capture available through the agent surface and editor.
