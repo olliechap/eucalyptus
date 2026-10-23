@@ -41,7 +41,7 @@ impl AssetSurface {
     }
 
     /// Resolves a project-relative path and refuses anything outside the root.
-    fn resolve(&self, relative: &str) -> Result<PathBuf, ToolError> {
+    pub(crate) fn resolve(&self, relative: &str) -> Result<PathBuf, ToolError> {
         let path = Path::new(relative);
         let lexical_ok = path
             .components()
@@ -217,7 +217,7 @@ impl AssetSurface {
     }
 
     /// The content folder a cook or check reads: `content` under the root by default.
-    fn content(&self, args: Args<'_>) -> Result<PathBuf, ToolError> {
+    pub(crate) fn content(&self, args: Args<'_>) -> Result<PathBuf, ToolError> {
         let content = self.resolve(args.str("content").unwrap_or("content"))?;
         if !content.is_dir() {
             return Err(ToolError::invalid("/content", "not a folder"));
@@ -332,7 +332,7 @@ impl AssetSurface {
         }))
     }
 
-    fn relative(&self, path: &Path) -> String {
+    pub(crate) fn relative(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
@@ -436,13 +436,16 @@ impl AgentSurface for AssetSurface {
                 "additionalProperties": false
             })),
         ]
+        .into_iter()
+        .chain(crate::asset_db::tools())
+        .collect()
     }
 
     fn call(
         &mut self,
         tool: &str,
         args: Args<'_>,
-        _: &CallContext,
+        ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         match tool {
             "asset_list" => self.list(args).map(ToolOutput::new),
@@ -453,12 +456,15 @@ impl AgentSurface for AssetSurface {
             "asset_cook" => self.cook(args).map(ToolOutput::new),
             "asset_cache_stats" => self.cache_stats().map(ToolOutput::new),
             "asset_validate" => self.validate(args).map(ToolOutput::new),
-            _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+            _ => match self.call_db(tool, args, ctx) {
+                Some(result) => result.map(ToolOutput::new),
+                None => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+            },
         }
     }
 }
 
-fn fail(err: impl std::fmt::Display) -> ToolError {
+pub(crate) fn fail(err: impl std::fmt::Display) -> ToolError {
     ToolError::failed(err.to_string())
 }
 

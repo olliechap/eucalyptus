@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use euc_reflect::settings::SettingValue;
 use euc_renderer::{GeometryId, MeshData, Renderer};
 
 use crate::mesh::heightfield_mesh;
@@ -18,12 +19,29 @@ pub struct FigureParams {
     pub flip_x: bool,
 }
 
+/// `voxel.figure_depth`: see [`FigureParams::depth`].
+pub const FIGURE_DEPTH: &str = "voxel.figure_depth";
+
 impl Default for FigureParams {
+    /// One-metre voxels, the `voxel.figure_depth` default of 3 deep.
     fn default() -> Self {
         Self {
             voxel_size: 1.0,
-            depth: 2,
+            depth: 3,
             flip_x: false,
+        }
+    }
+}
+
+impl FigureParams {
+    /// Applies `voxel.figure_depth` (1 to 16). True when the key is it and the value fits.
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        match (key, value) {
+            (FIGURE_DEPTH, SettingValue::Int(depth)) if (1..=16).contains(depth) => {
+                self.depth = *depth as u16;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -167,6 +185,22 @@ mod tests {
             rgba[i..i + 4].copy_from_slice(&[200, 100, 50, 255]);
         }
         rgba
+    }
+
+    #[test]
+    fn figure_depth_setting_sets_the_depth() {
+        let mut params = FigureParams::default();
+        assert_eq!(params.depth, 3, "the voxel.figure_depth default");
+        assert!(params.apply_setting(FIGURE_DEPTH, &SettingValue::Int(5)));
+        assert_eq!(params.depth, 5);
+        assert!(!params.apply_setting(FIGURE_DEPTH, &SettingValue::Int(17)));
+        assert!(!params.apply_setting(FIGURE_DEPTH, &SettingValue::Bool(true)));
+        assert_eq!(params.depth, 5);
+        let rgba = sheet();
+        let image = PixelImage::new(4, 4, &rgba).unwrap();
+        let mesh = sprite_mesh(&image, [0, 0, 4, 4], &params).unwrap();
+        let max_z = mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!((max_z - 2.5).abs() < 1e-6, "five voxels deep, centred");
     }
 
     #[test]

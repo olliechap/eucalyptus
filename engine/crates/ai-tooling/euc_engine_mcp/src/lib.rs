@@ -39,6 +39,7 @@
 
 #![forbid(unsafe_code)]
 
+mod asset_db;
 mod assets;
 mod audio;
 mod engine;

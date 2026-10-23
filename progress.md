@@ -68,7 +68,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Environment rendering | S: GPU sky and fog | ↑ | v1: Hillaire sky, clouds, froxel fog | v2: water, rain | ↑ | v3: spectral sky |
 | Post and upscaling | v1: TAA, exposure, bloom, LUT grade, tonemappers | ✅ ↑ competitive profile, flash limiter, accessibility filters | v2: upscalers, DRS, HDR, DOF, motion blur | ↑ ML upscaler | ↑ | v3: frame interpolation |
 | VFX | v1: GPU particles, budgets, seeded spawns | ↑ impacts, tracers, `ImpactTable`, CPU sim target | ↑ dust, spray, weather particles | v2: explosions, fire, smoke | ↑ | v3: work-graph spawning |
-| Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices and atlas (VOX-01, VOX-02, review), LODs | — | — | — | — |
+| Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices, atlas, animated tiles, figure depth and distance LODs (VOX-01 to VOX-04, review) | — | — | — | — |
 | **Simulation and audio** | | | | | | |
 | Physics | v1: rapier, joints, layers, queries, `move_and_slide`, deterministic | ↑ rewind buffers, `step_subset`, batched queries | v2: large world, CCD, cooking | ↑ cloth, ragdolls | ↑ | v3: articulations, GPU debris |
 | Vehicles | — | — | v1: car, motorbike, mount, traffic | ↑ launch list, boats | v2: networked | v3: aircraft |
@@ -128,7 +128,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 17 | Geometry | `euc_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling, frozen culling, LOD and occlusion debug views | **P2–P3 (v1):** meshlets and the cluster builder, compute skinning, the other debug views, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
 | 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing with material occlusion, masked shadows, run-time removal, per-entity overrides, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload, `mat_*` agent tools | **P2–P3:** drawing translucent materials, the session `mat.*` commands. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
 | 19 | Character rendering | `euc_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
-| 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes, slope-scaled shadow bias, `light_*` agent tools | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budgets measured on a real GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
+| 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes, slope-scaled shadow bias, `light_*` agent tools | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budget samples from the reference GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
 | 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field on the CPU and as a GPU texture, the fog distance, competitive cap and fog debug views | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, the rest of `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
 | 22 | Post and upscaling | `euc_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers, sharpening before the grade, `post_*` stack, timings and capture tools | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
 | 23 | VFX | `euc_vfx` | v1 | ✅ | `.mvfx` effects, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling, interpolation between steps, offscreen culling, debug views and `vfx_*` agent tools | **P2–P4 (v1):** graph model and compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, the rest of the `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
@@ -418,9 +418,10 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Marking a task done approves its asset batch under the person's name.
 - Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, review).
 - An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, review).
+- Agent tools for records, queries, search, dependencies, dependents and provenance, and `asset_record_write`, which records an agent provenance entry for bytes an agent wrote and never approves (ADB-02, review).
 
 **To do**
-- **P2–P4 (v1):** `.mreg`, placeholders looked up by asset id, semantic search, agent surface; budget scenes by real geometry instead of scene-file size.
+- **P2–P4 (v1):** `.mreg`, placeholders looked up by asset id, semantic search, the agent surface's moves, merges, redirects and licence report; budget scenes by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
 - **P7 (v3):** shared team index service, signed provenance attestations, duplicate detection.
@@ -573,9 +574,10 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - Stabilised sun cascades with PCF; spot and point shadow maps; GTAO; one-bounce SSGI with temporal and à-trous denoisers; L2 SH probe volumes with a file format and a baker.
 - GPU pass timings; all 15 read settings live; GPU tests on lavapipe.
 - Slope-scaled raster bias on shadow casters; `light_list`, `light_get_settings` and `light_pass_timings` agent tools (LGT-01, review).
+- A city-block benchmark scene and `bench_city_day`, which records total lighting GPU time for the perf gate on a real GPU and records nothing on a software rasteriser or without timestamps (LGT-02, review).
 
 **To do**
-- **P2–P4 (v1 window):** contact shadows; SSR; half-resolution GTAO and SVGF; path-traced reference; probe relighting and placement tools; `euc_lighting_bake` split; the rest of the `light.*` agent surface and editor panels; budgets measured on real GPUs (only lavapipe timings exist).
+- **P2–P4 (v1 window):** contact shadows; SSR; half-resolution GTAO and SVGF; path-traced reference; probe relighting and placement tools; `euc_lighting_bake` split; the rest of the `light.*` agent surface and editor panels; the other budget benchmarks, and samples from the reference GPU (needs a person with it).
 - **P4:** virtual shadow maps with caching, SDF-traced real-time GI (surface and radiance caches), baked lightmaps (`r.shadow.method baked`); shadowed directional lights past the first.
 - **P5 (v2):** hardware RT GI, shadows and reflections; ReSTIR DI; night-city light aggregation; area, IES and emissive-mesh lights.
 - **P7 (v3):** path-traced tier with ReSTIR GI, ML denoiser.

@@ -27,6 +27,7 @@
             scope: Game,
             phase: 1,
             spec: "What to build",
+            live: true,
         ),
     ],
     rules: [],
