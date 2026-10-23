@@ -20,8 +20,8 @@ use euc_renderer::{
 };
 use euc_rhi::{Device, DeviceDesc, Instance, InstanceDesc, RhiSettings, Swapchain, SwapchainDesc};
 use euc_settings::{
-    device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, ScreenCommand,
-    ScreenEffect, ScreenState,
+    device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, RebindProgress,
+    ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use winit::event_loop::ActiveEventLoop;
@@ -556,7 +556,23 @@ impl Client {
     pub fn settings_screen(&self, page: Page) -> ScreenState {
         let map = self.input.map();
         let raw = [Side::Left, Side::Right].map(|side| map.raw_stick(PLAYER, side));
-        self.settings.screen_state(Some(page), &self.monitors, raw)
+        let mut state = self.settings.screen_state(Some(page), &self.monitors, raw);
+        state.view.bindings = self
+            .settings
+            .binding_rows(map, PLAYER, self.input.game_actions());
+        state
+    }
+
+    /// Where a rebind the Controls page started stands, after [`Input::sample`] this frame;
+    /// `None` with no rebind. A captured control is already saved and bound.
+    pub fn poll_rebind(&mut self) -> Option<RebindProgress> {
+        match self.settings.poll_rebind(&self.input.runtime.map) {
+            Ok(progress) => progress,
+            Err(e) => {
+                eprintln!("{}: settings: {e}", self.program);
+                None
+            }
+        }
     }
 
     /// Carries out what the player did on the Settings screen, open on `page`: saves and
@@ -575,10 +591,25 @@ impl Client {
                 SettingsStep::Stay
             }
             Ok(ScreenEffect::Leave(display)) => {
+                self.settings.cancel_rebind(&mut self.input.runtime.map);
                 if let Some(display) = display {
                     self.apply_display(&display);
                 }
                 SettingsStep::Leave
+            }
+            Ok(ScreenEffect::Rebind(at)) => {
+                let map = &mut self.input.runtime.map;
+                if let Err(e) = self.settings.start_rebind(map, PLAYER, at) {
+                    eprintln!("{}: settings: {e}", self.program);
+                }
+                SettingsStep::Stay
+            }
+            Ok(ScreenEffect::Conflict(choice)) => {
+                let map = &mut self.input.runtime.map;
+                if let Err(e) = self.settings.answer_conflict(map, choice) {
+                    eprintln!("{}: settings: {e}", self.program);
+                }
+                SettingsStep::Stay
             }
             Err(e) => {
                 eprintln!("{}: settings: {e}", self.program);
