@@ -50,7 +50,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Diagnostics | v1: tracing, metrics, budgets, Tracy, crash report | ✅ ↑ net metrics registry | v2: overlay pages, capture artifacts in CI | ↑ | ↑ | v3: rolling capture ring |
 | **Assets** | | | | | | |
 | Asset pipeline | v1: glTF/FBX/PNG/EXR/WAV, mesh optimisation, BC7/BC5, DDC, cooks | ↑ BC6H, meshlets, audio encoding | v2: shared DDC, cook farm, determinism sandbox | ↑ ASTC | ↑ | v3: cache service, predictive cook |
-| IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ package signing, compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
+| IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
 | Asset database | v1: ids, dependencies, search, provenance, validation | ↑ `.mreg`, agent surface | ↑ generated props and foliage | v2: provenance at scale | ↑ | v3: shared index, signed attestations |
 | **World** | | | | | | |
 | Tilemaps (new) | v1: tilesets, flags, animations, metatiles, layers, patterns | ✅ ↑ multi-layer maps with draw priority (TILE-01, review) | ↑ Tiled/LDtk import, editor paint tool | v2: chunked streamed layers | — | — |
@@ -114,7 +114,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, a metric registry with interned keys and per-thread shards, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, GPU spans on the same timeline, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** render features moving to `Device::timed_pass` so their passes show as GPU spans. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), OBJ, PNG, JPEG, EXR, KTX2, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
-| 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
+| 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets, signed packages; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
 | 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks, on-disk index cache | **P2–P4 (v1):** `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
@@ -394,9 +394,10 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - `Vfs` mount stack (package, loose, memory, mod); `ResidencyManager` with per-category budgets, LRU eviction, pins, memory pressure.
 - Every game's content loads through it at run time; a game's package plays from its `.mpak`.
 - A `ReadBackend` seam and a simulated device on a logical clock with the `io.simulate_device` presets (IO-01, review).
+- ed25519 package signing over the header, tables and Merkle root; `Vfs::mount_package_verified` refuses unsigned, changed or wrongly keyed packages; packaging signs staged `.mpak`s with its key (IO-03, review).
 
 **To do**
-- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); package signing; read coalescing.
+- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); `Content` mounting with a trusted key; read coalescing.
 - **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); prefetch bandwidth limits and governor; IO trace record and replay; the overlay.
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.

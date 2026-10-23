@@ -5,6 +5,8 @@
 //! - [`Io`] serves [`IoRequest`]s on its own IO threads with five priority levels, deadlines,
 //!   promotion and aging, a reserve for `Critical` reads and a cap on unclaimed bytes.
 //! - [`package`] writes and reads `.mpak` v1 packages; [`PackageMount`] mounts one.
+//!   [`sign_package`] signs one with ed25519 and [`Vfs::mount_package_verified`] mounts it only
+//!   when the signature, every block and the Merkle root check.
 //! - [`ResidencyManager`] keeps each [`StreamCategory`] within its budget and reports use.
 //!
 //! Compression is still to do: zstd and the DirectStorage SDK are not dependencies, and their
@@ -23,6 +25,7 @@ pub mod package;
 mod residency;
 mod sched;
 mod settings;
+mod signing;
 mod sim;
 
 pub use package::{
@@ -34,6 +37,10 @@ pub use sched::{
     RequestStatus,
 };
 pub use settings::{IoSettings, AUTO_QUEUE_DEPTH};
+pub use signing::{
+    sign_package, verify_package_signature, PackageSigner, SigningKeyRef, VerifyingKey,
+    SIGNATURE_DOMAIN,
+};
 pub use sim::{ReadBackend, SimClock, SimStats, SimulatedBackend, SimulatedDevice, VfsBackend};
 
 /// Mount priorities from the spec's mount stack. Higher wins.
@@ -410,6 +417,32 @@ impl Vfs {
         drop(mounts);
         self.clear_cache();
         id
+    }
+
+    /// Mounts a signed `.mpak` at [`priority::BASE`] after checking its signature with `key`
+    /// and every block against the Merkle root. A package that is unsigned, signed with another
+    /// key or changed after signing is refused and nothing is mounted.
+    pub fn mount_package_verified(
+        &self,
+        path: &Path,
+        key: &VerifyingKey,
+    ) -> Result<MountId, IoError> {
+        let reader = PackageReader::open(path, VerifyMode::FirstRead)?;
+        verify_package_signature(&reader, key)?;
+        let check = reader.verify_all()?;
+        if let Some(&block) = check.bad_blocks.first() {
+            return Err(IoError::Corrupt {
+                package: reader.name().to_string(),
+                block,
+            });
+        }
+        if !check.merkle_ok {
+            return Err(IoError::Package(format!(
+                "{}: the blocks do not match the Merkle root",
+                reader.name()
+            )));
+        }
+        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
     }
 
     /// Mounts a mod at [`priority::MOD`]. It answers only for `allowed`; every other lookup

@@ -13,7 +13,9 @@
 //!
 //! v1 writes every block with codec `Raw`; codecs are not chosen yet. Each block carries the
 //! low 32 bits of its xxh3-64 hash, and the header carries a blake3 root over the blocks.
-//! Signatures stay zero until packaging signs packages.
+//! [`crate::sign_package`] signs the header, tables and that root with ed25519, and
+//! [`crate::Vfs::mount_package_verified`] refuses a package whose signature or blocks do not
+//! check.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -91,7 +93,7 @@ pub struct PackageHeader {
 }
 
 impl PackageHeader {
-    fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_SIZE as usize);
         out.extend(MAGIC);
         out.extend(self.version.to_le_bytes());
@@ -122,7 +124,7 @@ impl PackageHeader {
         out
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, IoError> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, IoError> {
         let mut r = Cursor::new(bytes);
         if r.take(4)? != MAGIC {
             return Err(IoError::Package("not an .mpak file".into()));
@@ -775,15 +777,23 @@ impl PackageReader {
 
     fn raw_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
         let block = self.blocks[index as usize];
+        self.bytes_at(block.offset, u64::from(block.csize))
+    }
+
+    /// `len` bytes from `offset`, which the tables have already checked lie inside the file.
+    pub(crate) fn bytes_at(&self, offset: u64, len: u64) -> Result<Vec<u8>, IoError> {
         match &self.source {
             Source::Memory(bytes) => {
-                let start = block.offset as usize;
-                Ok(bytes[start..start + block.csize as usize].to_vec())
+                let start = offset as usize;
+                bytes
+                    .get(start..start + len as usize)
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
             }
             Source::File(file) => {
-                let mut buf = vec![0u8; block.csize as usize];
+                let mut buf = vec![0u8; len as usize];
                 let mut file = file.lock().unwrap_or_else(|poison| poison.into_inner());
-                file.seek(SeekFrom::Start(block.offset))
+                file.seek(SeekFrom::Start(offset))
                     .and_then(|_| file.read_exact(&mut buf))
                     .map_err(|err| IoError::Read {
                         path: self.name.clone(),

@@ -221,6 +221,15 @@ impl Packager {
                 registries += usize::from(role == FileRole::Registry);
                 let target = join_rel(&layout.content, &rel);
                 copy_in(image, &dir.join(&rel), &target)?;
+                if role == FileRole::Package {
+                    // The staged copy's Merkle root is signed with the package key, so the game
+                    // can refuse a changed `.mpak` at mount (IO-03). The cook's output is left
+                    // as it was.
+                    let staged = image.join(&target);
+                    euc_io::sign_package(&staged, key).map_err(|err| {
+                        PackageError::Invalid(format!("{}: {err}", staged.display()))
+                    })?;
+                }
                 staged.push(Staged {
                     rel: target,
                     role,
@@ -557,6 +566,21 @@ pub(crate) mod tests {
         SigningKey::from_seed(kind, Digest::of(label.as_bytes()).0)
     }
 
+    /// A real `.mpak` holding one asset of `len` noise bytes, so packing can sign it.
+    pub(crate) fn mpak(len: usize, seed: u64) -> Vec<u8> {
+        let mut writer = euc_io::PackageWriter::new(seed.into(), 0);
+        writer
+            .add(euc_io::PackageAsset {
+                id: euc_asset_db::AssetId::from_path("fixture/noise.bin"),
+                type_name: "file".into(),
+                path: Some("fixture/noise.bin".into()),
+                locality: 0,
+                levels: vec![noise(len, seed)],
+            })
+            .unwrap();
+        writer.finish().unwrap()
+    }
+
     /// Fixture inputs under `dir/inputs`: a stand-in binary, cooked content with one `.mpak`
     /// and a registry, a PSO payload with three entries, and one crate and one asset notice.
     pub(crate) fn fixture_request(dir: &Path, target: PlatformTarget) -> PackRequest {
@@ -569,7 +593,7 @@ pub(crate) mod tests {
         let mut binary = b"\x7fELF fixture binary, not a real program\n".to_vec();
         binary.extend(noise(200_000, 1));
         write("bin/fixture", &binary);
-        write("content/base.mpak", &noise(700_000, 2));
+        write("content/base.mpak", &mpak(700_000, 2));
         write("content/game.mreg", b"registry");
         write("content/loose/readme.txt", b"loose cooked file\n");
         // An asset database sidecar, which the package leaves out.
@@ -674,6 +698,14 @@ pub(crate) mod tests {
             manifest.mpaks[0].mount_priority,
             crate::MpakEntry::BASE_PRIORITY
         );
+        // The staged package is signed with the package key; the input is left unsigned.
+        let vfs = euc_io::Vfs::new();
+        let staged = dir.join("image").join("content/base.mpak");
+        vfs.mount_package_verified(&staged, &key.verifying_key())
+            .unwrap();
+        assert!(vfs
+            .mount_package_verified(&dir.join("inputs/content/base.mpak"), &key.verifying_key())
+            .is_err());
         assert_eq!(manifest.registry, Some(Digest::of(b"registry")));
         let pso = manifest.pso_payload.as_ref().unwrap();
         assert_eq!((pso.entries, pso.dir.as_str()), (3, "pso"));
@@ -700,7 +732,7 @@ pub(crate) mod tests {
         let mut request = fixture_request(&dir, target);
         let cooked = dir.join("cooked/pc-client");
         for (rel, bytes) in [
-            ("content.mpak", noise(50_000, 4)),
+            ("content.mpak", mpak(50_000, 4)),
             ("manifest.ron", b"(assets: [])".to_vec()),
             ("licences.json", b"[]".to_vec()),
             ("licences.md", b"# Licence report".to_vec()),

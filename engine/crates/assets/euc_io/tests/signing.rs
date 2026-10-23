@@ -1,0 +1,151 @@
+//! Package signing: a signed `.mpak` mounts with its key, and a changed block or another key is
+//! refused. Keys are made in the test from fixed seeds, never written to the repository.
+
+use std::path::PathBuf;
+
+use ed25519_dalek::Signer;
+use euc_asset_db::AssetId;
+use euc_io::{
+    sign_package, IoError, PackageAsset, PackageSigner, PackageWriter, VerifyingKey, Vfs,
+};
+
+struct TestKey(ed25519_dalek::SigningKey);
+
+impl TestKey {
+    fn new(seed: u8) -> Self {
+        Self(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]))
+    }
+
+    fn verifying(&self) -> VerifyingKey {
+        VerifyingKey::from_bytes(self.0.verifying_key().to_bytes()).unwrap()
+    }
+}
+
+impl PackageSigner for TestKey {
+    fn public_key(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    fn sign(&self, message: &[u8]) -> [u8; 64] {
+        self.0.sign(message).to_bytes()
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("euc-io-sign-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// A package of two assets, one spanning several blocks.
+    fn package(&self) -> PathBuf {
+        let path = self.0.join("base.mpak");
+        let mut writer = PackageWriter::new(7, 0);
+        for (name, len) in [("a/small.bin", 100usize), ("a/large.bin", 200_000)] {
+            writer
+                .add(PackageAsset {
+                    id: AssetId::from_path(name),
+                    type_name: "file".into(),
+                    path: Some(name.into()),
+                    locality: 0,
+                    levels: vec![(0..len).map(|i| (i * 31 % 251) as u8).collect()],
+                })
+                .unwrap();
+        }
+        writer.write_to(&path).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn signed_package_mounts() {
+    let scratch = Scratch::new("mounts");
+    let path = scratch.package();
+    let key = TestKey::new(1);
+    let vfs = Vfs::new();
+    let unsigned = vfs
+        .mount_package_verified(&path, &key.verifying())
+        .unwrap_err();
+    assert!(unsigned.to_string().contains("not signed"), "{unsigned}");
+    assert!(vfs.mounts().is_empty());
+
+    sign_package(&path, &key).unwrap();
+    vfs.mount_package_verified(&path, &key.verifying()).unwrap();
+    assert_eq!(vfs.read("a/small.bin").unwrap().len(), 100);
+    assert_eq!(vfs.read("a/large.bin").unwrap().len(), 200_000);
+    // Signing again gives the same signature: ed25519 is deterministic.
+    let first = std::fs::read(&path).unwrap();
+    sign_package(&path, &key).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+}
+
+#[test]
+fn tampered_block_refuses_mount() {
+    let scratch = Scratch::new("tampered");
+    let path = scratch.package();
+    let key = TestKey::new(2);
+    sign_package(&path, &key).unwrap();
+    let signed = std::fs::read(&path).unwrap();
+
+    // A byte of block data.
+    let mut bytes = signed.clone();
+    let last = bytes.len() - 10;
+    bytes[last] ^= 0x40;
+    std::fs::write(&path, &bytes).unwrap();
+    let vfs = Vfs::new();
+    let err = vfs
+        .mount_package_verified(&path, &key.verifying())
+        .unwrap_err();
+    assert!(
+        matches!(err, IoError::Corrupt { .. } | IoError::Package(_)),
+        "{err:?}"
+    );
+    assert!(vfs.mounts().is_empty());
+
+    // A byte of the tables, outside the blocks the Merkle root covers.
+    let mut bytes = signed.clone();
+    bytes[4096 + 20] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(vfs.mount_package_verified(&path, &key.verifying()).is_err());
+
+    // The build id in the header (after the magic, counts, offsets, root and signature).
+    let mut bytes = signed;
+    bytes[160] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(vfs.mount_package_verified(&path, &key.verifying()).is_err());
+    assert!(vfs.mounts().is_empty());
+}
+
+#[test]
+fn wrong_key_refuses_mount() {
+    let scratch = Scratch::new("wrong-key");
+    let path = scratch.package();
+    sign_package(&path, &TestKey::new(3)).unwrap();
+    let vfs = Vfs::new();
+    let err = vfs
+        .mount_package_verified(&path, &TestKey::new(4).verifying())
+        .unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    assert!(vfs.mounts().is_empty());
+}
+
+#[test]
+fn a_corrupt_package_is_not_signed() {
+    let scratch = Scratch::new("corrupt");
+    let path = scratch.package();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(sign_package(&path, &TestKey::new(5)).is_err());
+}

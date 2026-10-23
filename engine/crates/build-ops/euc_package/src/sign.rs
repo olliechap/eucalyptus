@@ -183,6 +183,12 @@ mod tools {
             self.kind
         }
 
+        /// The key as io-streaming's `.mpak` verifier takes it.
+        pub fn verifying_key(&self) -> euc_io::VerifyingKey {
+            euc_io::VerifyingKey::from_bytes(self.inner.verifying_key().to_bytes())
+                .expect("a signing key's public half is a valid point")
+        }
+
         #[cfg(test)]
         pub(crate) fn inner_bytes(&self) -> &[u8; 32] {
             self.inner.as_bytes()
@@ -262,6 +268,18 @@ mod tools {
                 .map_err(|err| PackageError::format(crate::SIGNATURE_FILE, err))?;
             text.push('\n');
             Ok(text.into_bytes())
+        }
+    }
+
+    /// Signs `.mpak` Merkle roots with the same key as the manifest (io-streaming's
+    /// [`euc_io::sign_package`]).
+    impl euc_io::PackageSigner for SigningKey {
+        fn public_key(&self) -> [u8; 32] {
+            self.inner.verifying_key().to_bytes()
+        }
+
+        fn sign(&self, message: &[u8]) -> [u8; 64] {
+            self.inner.sign(message).to_bytes()
         }
     }
 

@@ -41,6 +41,21 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
+/// A real `.mpak` with one asset of noise, so packing can sign it.
+fn mpak(len: usize, seed: u64) -> Vec<u8> {
+    let mut writer = euc_io::PackageWriter::new(seed.into(), 0);
+    writer
+        .add(euc_io::PackageAsset {
+            id: euc_asset_db::AssetId::from_path("fixture/noise.bin"),
+            type_name: "file".into(),
+            path: Some("fixture/noise.bin".into()),
+            locality: 0,
+            levels: vec![noise(len, seed)],
+        })
+        .unwrap();
+    writer.finish().unwrap()
+}
+
 /// A key made for this test from a label. Test keys are never written into the repo.
 fn key(kind: KeyKind, label: &str) -> SigningKey {
     SigningKey::from_seed(kind, Digest::of(label.as_bytes()).0)
@@ -56,8 +71,8 @@ fn inputs(dir: &Path) -> PackRequest {
     binary.extend(noise(150_000, 11));
     write(&dir.join("bin/game"), &binary);
     write(&dir.join("runtime/libhelper.so"), &noise(20_000, 12));
-    write(&dir.join("content/base.mpak"), &noise(600_000, 13));
-    write(&dir.join("content/dlc_one.mpak"), &noise(90_000, 14));
+    write(&dir.join("content/base.mpak"), &mpak(600_000, 13));
+    write(&dir.join("content/dlc_one.mpak"), &mpak(90_000, 14));
     write(&dir.join("content/game.mreg"), b"cooked registry");
     write(
         &dir.join("pso/pso_manifest.ron"),
