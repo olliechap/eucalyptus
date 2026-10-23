@@ -3,7 +3,8 @@
 //!
 //! - `gameplay.root_motion` runs before `gameplay.movement`. It turns each pawn's
 //!   `RootMotionDelta` (from last tick's `anim.evaluate`, in the character's frame) into a
-//!   world-space [`RootMotion`] displacement, which movement collision-checks and applies.
+//!   world-space [`RootMotion`] displacement, which movement collision-checks and applies, and
+//!   a yaw that turns the pawn.
 //! - `gameplay.anim_params` runs before `anim.evaluate`. It writes the movement state into
 //!   every pawn's `AnimGraphInstance` ([`write_anim_params`]) and turns foot IK off in the air.
 
@@ -115,6 +116,8 @@ pub(crate) fn root_motion(world: &mut World) {
             .rotate(delta.translation());
         if let Some(r) = world.get_mut::<RootMotion>(pawn) {
             r.displacement = r.displacement + d;
+            // A turn about +Y is the same in the character's frame and the world's.
+            r.yaw += delta.yaw_rad;
         }
         let _ = world.insert(pawn, RootMotionDelta::default());
     }

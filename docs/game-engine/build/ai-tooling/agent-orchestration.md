@@ -12,10 +12,13 @@
 
 - 2,306 lines, 19 tests: `tasks.rs` (`TaskStore`, one JSON file per `Task` in `.eucalyptus/tasks/`,
   states, notes, `approve_task_assets`, `done_by`), `approval.rs`, `harness.rs` (`HARNESSES`,
-  `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`).
+  `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
+  `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
+  `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
+  the board has no `code` kind).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
 - **Missing:** `TaskPlan` and the plan validator, git-worktree workspaces and the write-set check,
-  provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
+  the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
   post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, none
   live.
 - This crate never calls a model or uses the network; a harness it starts does, in the person's own
@@ -97,7 +100,7 @@ list of 20 path tricks (`..`, symlinks, case, renames out of the set) all reject
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Commits made for a task carry trailers that name the task, harness and gates, and a check
 lists commits on a range whose trailers are missing or malformed.
@@ -121,7 +124,7 @@ runs; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** A person can file a board task for any ready WP in one step, with the WP's handoff prompt
 as the task's brief, so a harness started from the studio works from the build spec.

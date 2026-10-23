@@ -729,3 +729,112 @@ fn a_source_list_imports_as_third_party_provenance_and_stays_consistent() {
     dir.file("meshes/chair.glb", b"chair bytes");
     assert!(db.import_source_list(&unknown, &type_of).is_err());
 }
+
+/// The fixture for the credits: three third-party sources (one with two versions), a person's
+/// asset and a generated one.
+fn credits_fixture(dir: &Scratch) -> AssetDb {
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let mut font = third_party(
+        b"font",
+        "https://fonts.google.com/specimen/Barlow",
+        "OFL-1.1",
+    );
+    font.attribution = Some("The Barlow Project Authors".into());
+    let mut old_chair = third_party(b"chair v1", "https://kenney.nl/assets/old-kit", "CC0-1.0");
+    old_chair.at_unix_ms = 1;
+    let mut tree = third_party(b"tree", "https://quaternius.itch.io/trees", "CC0-1.0");
+    tree.attribution = None;
+    for (path, provenance) in [
+        (
+            "props/chair.glb",
+            vec![
+                old_chair,
+                third_party(
+                    b"chair v2",
+                    "https://kenney.nl/assets/furniture-kit",
+                    "CC0-1.0",
+                ),
+            ],
+        ),
+        ("fonts/Barlow.ttf", vec![font]),
+        (
+            "props/table.glb",
+            vec![third_party(
+                b"table",
+                "https://kenney.nl/assets/furniture-kit",
+                "CC0-1.0",
+            )],
+        ),
+        ("nature/tree.glb", vec![tree]),
+        ("props/lamp.glb", vec![human(b"lamp")]),
+        ("props/sign.png", vec![generated(b"sign", "T-1")]),
+    ] {
+        dir.file(path, path.as_bytes());
+        txn.create(NewAsset {
+            path: path.into(),
+            type_id: types::SCENE.into(),
+            importer: importer("gltf"),
+            provenance,
+            ..Default::default()
+        });
+    }
+    txn.commit().unwrap();
+    db
+}
+
+#[test]
+fn credits_lists_every_third_party_asset_once() {
+    let dir = Scratch::new("credits");
+    let db = credits_fixture(&dir);
+    let list = credits(&db);
+    let assets: Vec<&str> = list.iter().map(|c| c.asset.as_str()).collect();
+    assert_eq!(
+        assets,
+        [
+            "props/chair.glb",
+            "props/table.glb",
+            "nature/tree.glb",
+            "fonts/Barlow.ttf"
+        ],
+        "by author, then path; no person's or generated asset"
+    );
+    // The chair's latest version credits its current page.
+    assert_eq!(list[0].source_url, "https://kenney.nl/assets/furniture-kit");
+    // No attribution: the vendor is the author.
+    assert_eq!(list[2].author, "quaternius.itch.io");
+}
+
+#[test]
+fn credits_markdown_matches_its_golden() {
+    let dir = Scratch::new("credits_golden");
+    let db = credits_fixture(&dir);
+    let md = credits_markdown("Test Game", &credits(&db));
+    let golden = "# Credits
+
+Test Game uses 4 third-party assets by 3 authors. This file is generated from the asset database by `eucalyptus-cook provenance credits`; do not edit it by hand.
+
+## Kenney
+
+| Asset | Licence | Source |
+|---|---|---|
+| props/chair.glb | CC0-1.0 | https://kenney.nl/assets/furniture-kit |
+| props/table.glb | CC0-1.0 | https://kenney.nl/assets/furniture-kit |
+
+## quaternius.itch.io
+
+| Asset | Licence | Source |
+|---|---|---|
+| nature/tree.glb | CC0-1.0 | https://quaternius.itch.io/trees |
+
+## The Barlow Project Authors
+
+| Asset | Licence | Source |
+|---|---|---|
+| fonts/Barlow.ttf | OFL-1.1 | https://fonts.google.com/specimen/Barlow |
+";
+    assert_eq!(md, golden);
+    // Reopening the database gives the same bytes.
+    let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert_eq!(credits_markdown("Test Game", &credits(&reopened)), md);
+}

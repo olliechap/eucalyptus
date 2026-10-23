@@ -115,7 +115,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
-| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholders by asset id, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
+| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the world frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
@@ -136,7 +136,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 24 | Physics | `euc_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots, body limit, debug draw, stats, ray and snapshot agent tools | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, the rest of the agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdolls, destruction hooks. **P7:** v3 |
 | 25 | Vehicles | — | — | ⚪ | Not started | **P4 (v1):** car, motorbike, gravity cart, ridden mount, road traffic. **P5:** launch list, boats. **P6 (v2):** networked in sessions. **P7:** aircraft |
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
-| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, root-motion yaw, batched foot probes, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
+| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
 | 28 | Audio engine | `euc_audio` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
@@ -408,12 +408,13 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - UUIDv7 ids in `.meta` sidecars, duplicate repair, orphans, sub-asset ids, move redirects.
 - Hard, soft and build dependency edges with cycle checks.
 - Structured provenance (human, agent, generated, third-party) with SPDX licences and single-person approval; source-list import and checks; `eucalyptus-cook provenance`.
+- `eucalyptus-cook provenance credits` generates a game's `CREDITS.md` from the database.
 - Queries, BM25 search, validation rules run on save, import, cook and ship; budget profiles by type and path.
 - Marking a task done approves its asset batch under the person's name.
 - Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, review).
 
 **To do**
-- **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, placeholders looked up by asset id, semantic search, agent surface; generate `CREDITS.md` (hand-written today); budget scenes by real geometry instead of scene-file size.
+- **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, placeholders looked up by asset id, semantic search, agent surface; budget scenes by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
 - **P7 (v3):** shared team index service, signed provenance attestations, duplicate detection.
@@ -669,9 +670,10 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - `AnimGraph` RON assets: parameters with easing, clips, 1D/2D blend spaces, lerp, additive and masked layers, state machines with crossfades.
 - Speed-synced in-place clips, root-motion deltas, once-per-crossing notifies.
 - `TwoBoneIk`; `FootIk` with sole clamp and narrow-support handling; `AnimationPlugin` on the fixed tick after physics; deterministic across worker counts.
+- Root-motion yaw turns the pawn; foot probes go out as one batch per tick; `reset_on_enter` restarts nested machines.
 
 **To do**
-- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; root-motion yaw in gameplay; batched foot probes; nested state machines resetting on re-entry; debug views, `euc.animation.*` spans, agent surface, `Reflect` on runtime types.
+- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; debug views, `euc.animation.*` spans, agent surface, `Reflect` on runtime types.
 - **P3:** `AnimNetState` (carrying eased values), aim offsets, montages and slots, look-at and hand IK.
 - **P4:** driving, mount, dismount and rider lean; sockets and retargeting; warp targets.
 - **P5 (v2):** motion matching, crowd phase-only LOD, physical animation, FABRIK and full-body IK, facial weights and lipsync.
@@ -913,9 +915,11 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Done approves the task's asset batch under the person's name.
 - Harness catalogue (Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code); `open_terminal` builds the MCP server and starts a harness.
 - Golden proposals tied to tasks; content agents for placement, dressing and lighting.
+- `Task:`, `Harness:` and `Gates:` commit trailers, checked over a range by `xtask provenance verify`.
+- `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
 
 **To do**
-- **P1 debt (v1 contents):** plans and the deterministic plan validator; git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; provenance trailers from the orchestrator; links from collaboration's changelist review.
+- **P1 debt (v1 contents):** plans and the deterministic plan validator; git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
 - **P4:** content agents for terrain, foliage, splines and procgen; **v2:** harness plans and test-first by default, merge-queue bisect.
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.

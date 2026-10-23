@@ -18,9 +18,9 @@ use euc_physics::{
 use crate::anim;
 use crate::{
     pawn_capsule, step_movement, ActiveGameMode, CameraRig, CameraView, CharacterMovement,
-    Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError, MovementParams, Pawn,
-    PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules,
-    Respawned, RootMotion, Saves,
+    Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError, MovementMode,
+    MovementParams, Pawn, PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint,
+    RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -208,7 +208,11 @@ fn movement(world: &mut World) {
             .map(|job| run_job(&query, dt, job))
             .collect()
     });
-    for d in done {
+    for mut d in done {
+        let yaw = world.get::<RootMotion>(d.entity).map_or(0.0, |r| r.yaw);
+        if yaw != 0.0 && d.movement.mode != MovementMode::Mantling {
+            d.movement.facing_yaw = crate::movement::wrap_angle(d.movement.facing_yaw + yaw);
+        }
         let rotation = Quat::from_axis_angle(Vec3::UP, d.movement.facing_yaw);
         if d.crouch_changed {
             let _ = world.insert(d.entity, pawn_capsule(&d.params, d.movement.crouched));
@@ -222,7 +226,7 @@ fn movement(world: &mut World) {
         );
         let _ = world.insert(d.entity, d.movement);
         if let Some(r) = world.get_mut::<RootMotion>(d.entity) {
-            r.displacement = Vec3::ZERO;
+            *r = RootMotion::default();
         }
     }
 }

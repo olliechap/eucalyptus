@@ -455,6 +455,7 @@ fn root_motion_adds_its_displacement() {
             h.pawn,
             RootMotion {
                 displacement: Vec3::new(0.0, 0.0, 0.25),
+                ..RootMotion::default()
             },
         )
         .unwrap();
@@ -464,6 +465,47 @@ fn root_motion_adds_its_displacement() {
         h.world.get::<RootMotion>(h.pawn).unwrap().displacement,
         Vec3::ZERO
     );
+}
+
+#[test]
+fn root_motion_yaw_turns_capsule() {
+    let (mut h, _) = on(|c| c.vault);
+    h.step(idle());
+    let yaw0 = h.movement().unwrap().facing_yaw;
+    let start = h.position();
+    // Animation hands back a quarter turn left; gameplay.root_motion carries it to movement.
+    h.world
+        .insert(
+            h.pawn,
+            euc_animation::RootMotionDelta {
+                translation_m: [0.0; 3],
+                yaw_rad: 0.4,
+            },
+        )
+        .unwrap();
+    h.step(idle());
+    let m = h.movement().unwrap().clone();
+    let turned = (m.facing_yaw - yaw0 - 0.4).abs();
+    assert!(turned < 1e-5, "facing {} from {yaw0}", m.facing_yaw);
+    let rotation = h
+        .world
+        .get::<euc_physics::WorldTransform>(h.pawn)
+        .unwrap()
+        .rotation;
+    let want = euc_math::Quat::from_axis_angle(Vec3::UP, m.facing_yaw);
+    let gap = (rotation.rotate(Vec3::FORWARD) - want.rotate(Vec3::FORWARD)).length();
+    assert!(gap < 1e-5, "the capsule turns with it");
+    assert!(
+        (h.position().0.x - start.0.x).abs() < 1e-4,
+        "a turn does not move it"
+    );
+    assert_eq!(
+        *h.world.get::<RootMotion>(h.pawn).unwrap(),
+        RootMotion::default()
+    );
+    // The next tick carries no turn.
+    h.step(idle());
+    assert!((h.movement().unwrap().facing_yaw - m.facing_yaw).abs() < 1e-6);
 }
 
 #[test]

@@ -7,6 +7,7 @@
 //! eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
 //! eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX
 //!     [--project DIR] [--content DIR] PATH...
+//! eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
 //! eucalyptus-cook ddc-stats [--project DIR]
 //! eucalyptus-cook fbx-worker
 //! ```
@@ -15,8 +16,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use euc_asset_db::{
-    is_spdx_expression, now_unix_ms, types, AssetDb, ContentHash, DbSettings, ImporterMeta, Origin,
-    ProvenanceEntry, SourceList, Trigger, SOURCE_LIST_FILE,
+    credits, credits_markdown, is_spdx_expression, now_unix_ms, types, AssetDb, ContentHash,
+    DbSettings, ImporterMeta, Origin, ProvenanceEntry, SourceList, Trigger, CREDITS_FILE,
+    SOURCE_LIST_FILE,
 };
 use euc_asset_pipeline::{
     importer_for, AssetError, CookMode, CookTarget, Cooker, DerivedDataCache, PipelineSettings,
@@ -28,13 +30,16 @@ const USAGE: &str = "usage:
   eucalyptus-cook validate [--project DIR] [--content DIR] [--ship]
   eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
   eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX [--project DIR] [--content DIR] PATH...
+  eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
   eucalyptus-cook ddc-stats [--project DIR]
   eucalyptus-cook fbx-worker
 
 provenance import writes a ThirdParty entry into the .meta of every file in the content's
 source list (assets.json by default) and checks each file's size and SHA-256 first.
 provenance check exits 1 when the database and the list disagree.
-provenance agent records that an agent wrote the current bytes of each PATH (content-relative).";
+provenance agent records that an agent wrote the current bytes of each PATH (content-relative).
+provenance credits writes CREDITS.md (at the project root by default): every third-party asset
+once, under its author, with its licence and source page.";
 
 struct Args {
     project: PathBuf,
@@ -202,8 +207,24 @@ fn provenance(action: &str, args: &Args, content: &std::path::Path) -> Result<bo
             println!("{} entries recorded", planned.len());
             Ok(true)
         }
+        "credits" => {
+            let game = args
+                .project
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "This game".into());
+            let list = credits(&db);
+            let out = args
+                .out
+                .clone()
+                .unwrap_or_else(|| args.project.join(CREDITS_FILE));
+            euc_asset_db::write_atomic(&out, credits_markdown(&game, &list).as_bytes())?;
+            println!("{}: {} third-party assets", out.display(), list.len());
+            Ok(true)
+        }
         other => Err(AssetError::Cook(format!(
-            "unknown provenance action {other}; one of import, check, agent"
+            "unknown provenance action {other}; one of import, check, agent, credits"
         ))),
     }
 }
@@ -240,7 +261,7 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
         "provenance" => {
             let Some(action) = args.paths.first().cloned() else {
                 return Err(AssetError::Cook(
-                    "provenance needs an action: import, check or agent".into(),
+                    "provenance needs an action: import, check, agent or credits".into(),
                 ));
             };
             let mut args = args;

@@ -26,7 +26,9 @@
 
 Built-in placeholders are made in code (`euc_asset_pipeline::placeholder`): a magenta checker texture, a magenta unit box scene and a 10 ms click. `Content` hands one out, with a logged warning, for a texture, scene or sound that is missing or does not load when it reads a content folder (development), and fails as before for a package (`Content::set_placeholders` overrides either). A development cook warns about a reference to a file that is not there; playtest and release cooks refuse it (ADB-03, review).
 
-**Still to do.** The on-disk index cache (the index is rebuilt from `.meta` files on open), `.mreg`, placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search and the agent surface. No third-party batch in the repository waits for approval now. `CREDITS.md` is still written by hand beside the source list.
+**Done (generated credits, ADB-04).** `credits` lists every source asset whose provenance is third party once, from the entry for its current bytes (else its latest), with the author (the entry's attribution, else the source's vendor), licence and source page, sorted by author and path; `credits_markdown` writes it as a section per author. `eucalyptus-cook provenance credits` writes a game's `CREDITS.md` at its project root (`--out` for elsewhere), so the file is no longer written by hand.
+
+**Still to do.** The on-disk index cache (the index is rebuilt from `.meta` files on open), `.mreg`, placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search and the agent surface. No third-party batch in the repository waits for approval now.
 
 ## Purpose and scope
 

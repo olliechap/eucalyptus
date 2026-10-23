@@ -14,11 +14,11 @@
   `SkinningPalette`, `AnimGraph` (RON; clips, blend spaces, layered and additive blends, state
   machines, eased parameters), pure `AnimGraphInstance::evaluate`, speed-synced in-place playback,
   root motion, notifies, `TwoBoneIk`, `FootIk` with sole clamp and support line, `AnimationPlugin`
-  after physics. Hashes match across worker counts.
+  after physics. Hashes match across worker counts. Root-motion yaw turns the pawn, foot probes cast
+  as one batch grouped by filter, and `reset_on_enter` restarts nested machines (ANIM-01, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
   graph hot reload, `AnimNetState`, motion matching, FABRIK, look-at, hand and full-body IK, physical
-  animation, facial weights, LOD rates, warp targets, root-motion yaw, batched foot probes, re-entry
-  reset of nested machines, debug views, spans, the agent surface, `Reflect` on runtime types.
+  animation, facial weights, LOD rates, warp targets, debug views, spans, the agent surface, `Reflect` on runtime types.
   Settings: 10 keys, 3 live.
 
 ## Work packages
@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Gameplay applies root-motion yaw as well as translation; foot probes go out as one batch per
 tick (grouped by filter); a state can mark its nested machine `reset_on_enter`.

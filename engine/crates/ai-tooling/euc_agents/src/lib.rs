@@ -14,6 +14,9 @@
 //! - [`CONTENT_AGENTS`]: placement, dressing and lighting suggestions, as task templates and
 //!   briefs a harness's model follows through a person's open studio.
 //!
+//! - [`read_trailers`]: the `Task:`, `Harness:` and `Gates:` trailers a commit made for a task
+//!   carries, which `xtask provenance verify` checks over a range.
+//!
 //! This crate does not open a socket and does not call a model. A harness it starts in a
 //! terminal calls the model, in the person's own window and account.
 
@@ -23,6 +26,7 @@ mod approval;
 mod content;
 mod harness;
 mod launch;
+mod provenance;
 mod tasks;
 
 pub use approval::{
@@ -34,6 +38,7 @@ pub use harness::{
     SERVER_NAME, SERVER_PROGRAM,
 };
 pub use launch::{open_terminal, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS};
+pub use provenance::{read_trailers, CommitProvenance, TaskTrailers, TRAILER_KEYS};
 pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
     TaskNote, TaskRun, TaskState, TaskStore,

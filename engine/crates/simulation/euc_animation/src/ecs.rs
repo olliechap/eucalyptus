@@ -7,7 +7,7 @@
 //!    root motion goes to the entity's [`RootMotionDelta`] for gameplay's next movement step,
 //!    and notifies are sent as [`AnimNotifyEvent`]s.
 //! 2. Gather foot probes for entities with a [`FootIk`] (within `anim.ik_budget_per_tick`) and
-//!    raycast them through physics, before any solve.
+//!    raycast them through physics as one batch ([`cast_foot_probes`]), before any solve.
 //! 3. Solve foot IK on the gathered hits (kernel jobs again).
 //!
 //! The pose sits on the capsule: its model space is the entity's `WorldTransform`, so the
@@ -19,7 +19,8 @@ use euc_ecs::{Component, Entity, Event, Resource, ScheduleLabel, SystemDesc, Wor
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
-    PhysicsWorld, QueryFilter, Ray, SimJobs, WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS,
+    PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery, SimJobs, WorldTransform, PHYSICS_ACCESS,
+    TRANSFORM_ACCESS,
 };
 
 use crate::clip::AnimNotify;
@@ -192,18 +193,19 @@ fn evaluate_system(world: &mut World) {
             .collect()
     });
 
-    // 2. Foot probes, gathered and cast before any solve, inside the IK budget.
+    // 2. Foot probes, gathered and cast before any solve, inside the IK budget: one batch a
+    //    tick, a kernel-job raycast per group of probes that share a filter.
     let mut budget = config.ik_budget_per_tick;
-    let mut hits: Vec<Option<[Option<GroundHit>; 2]>> = Vec::with_capacity(evaluated.len());
+    let mut hits: Vec<Option<[Option<GroundHit>; 2]>> = vec![None; evaluated.len()];
     if let Some(physics) = world.resource::<PhysicsWorld>() {
-        let query = physics.query();
-        for e in &evaluated {
+        let down = Vec3::new(0.0, -1.0, 0.0);
+        let mut casters = Vec::new();
+        let mut requests = Vec::new();
+        for (i, e) in evaluated.iter().enumerate() {
             let Some(probes) = e.probes else {
-                hits.push(None);
                 continue;
             };
             if budget < 2 {
-                hits.push(None);
                 continue;
             }
             budget -= 2;
@@ -211,17 +213,20 @@ fn evaluate_system(world: &mut World) {
             if let Some(body) = physics.body_of(e.job.entity) {
                 filter = filter.exclude_body(body);
             }
-            let down = Vec3::new(0.0, -1.0, 0.0);
-            let placement = e.job.placement;
-            hits.push(Some(std::array::from_fn(|i| {
-                let p = probes[i];
-                query
-                    .raycast(&Ray::new(p.origin, down, p.max_dist), &filter)
-                    .map(|h| FootIk::ground_hit(placement, h.position, h.normal))
-            })));
+            casters.push(i);
+            for p in probes {
+                requests.push((Ray::new(p.origin, down, p.max_dist), filter));
+            }
         }
-    } else {
-        hits.resize(evaluated.len(), None);
+        let cast = cast_foot_probes(&physics.query(), &pool, &requests);
+        for (k, i) in casters.into_iter().enumerate() {
+            let placement = evaluated[i].job.placement;
+            hits[i] = Some(std::array::from_fn(|f| {
+                cast[2 * k + f]
+                    .as_ref()
+                    .map(|h| FootIk::ground_hit(placement, h.position, h.normal))
+            }));
+        }
     }
 
     // 3. Foot IK on the gathered hits.
@@ -274,6 +279,35 @@ fn evaluate_system(world: &mut World) {
         let _ = world.insert(entity, AnimNotifies(e.notifies));
     }
     world.insert_resource(stats);
+}
+
+/// Casts foot probes as one batch: requests that share a filter go to one
+/// [`SceneQuery::batch_raycast`] on kernel jobs, in the order each filter first appears.
+/// Results come back in request order and match one [`SceneQuery::raycast`] per request.
+pub fn cast_foot_probes(
+    query: &SceneQuery,
+    jobs: &JobSystem,
+    requests: &[(Ray, QueryFilter)],
+) -> Vec<Option<RayHit>> {
+    let mut groups: Vec<(QueryFilter, Vec<usize>)> = Vec::new();
+    for (i, (_, filter)) in requests.iter().enumerate() {
+        match groups.iter_mut().find(|(f, _)| f == filter) {
+            Some((_, members)) => members.push(i),
+            None => groups.push((*filter, vec![i])),
+        }
+    }
+    let mut out = vec![None; requests.len()];
+    let mut results = Vec::new();
+    for (filter, members) in groups {
+        let rays: Vec<Ray> = members.iter().map(|i| requests[*i].0).collect();
+        results.clear();
+        results.resize(rays.len(), None);
+        query.batch_raycast(jobs, &rays, &filter, &mut results);
+        for (i, hit) in members.into_iter().zip(results.drain(..)) {
+            out[i] = hit;
+        }
+    }
+    out
 }
 
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.

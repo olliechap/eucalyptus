@@ -1,6 +1,8 @@
 mod determinism;
+mod filing;
 mod layers;
 mod plan;
+mod provenance;
 mod server;
 mod sides;
 
@@ -13,8 +15,9 @@ fn main() {
         Some("ci") => ci(),
         Some("determinism") => check_determinism(),
         Some("check-plan") => check_plan(),
-        Some("plan") => show_plan(args.next()),
+        Some("plan") => show_plan(args.collect()),
         Some("package") => package(args.collect()),
+        Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
@@ -24,7 +27,8 @@ fn main() {
             eprintln!("       cargo run -p xtask -- ci");
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
-            eprintln!("       cargo run -p xtask -- plan [--ready | --json]");
+            eprintln!("       cargo run -p xtask -- plan [--ready | --json | --file <ID>]");
+            eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
@@ -207,10 +211,11 @@ fn check_plan() {
 }
 
 /// Prints the build plan: a summary by milestone, the packages ready to start (`--ready`), or the
-/// whole plan as JSON for the Gantt chart (`--json`).
-fn show_plan(flag: Option<String>) {
+/// whole plan as JSON for the Gantt chart (`--json`); or files a board task for a ready package
+/// (`--file <ID>`).
+fn show_plan(args: Vec<String>) {
     let packages = load_plan();
-    match flag.as_deref() {
+    match args.first().map(String::as_str) {
         None => print!("{}", plan::summary(&packages)),
         Some("--ready") => {
             for wp in plan::ready(&packages) {
@@ -221,9 +226,52 @@ fn show_plan(flag: Option<String>) {
             }
         }
         Some("--json") => println!("{}", plan::to_json(&packages)),
+        Some("--file") => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: cargo run -p xtask -- plan --file <ID>");
+                std::process::exit(2);
+            };
+            let root = workspace_root().join("..");
+            let readme = std::fs::read_to_string(root.join(plan::BUILD_DIR).join("README.md"))
+                .unwrap_or_default();
+            let store = euc_agents::TaskStore::for_project(&root);
+            match filing::file_task(&store, &packages, &readme, id, "xtask plan --file") {
+                Ok(task) => println!("filed T-{}: {}", task.id, task.title),
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some(other) => {
-            eprintln!("unknown option {other}; use --ready or --json");
+            eprintln!("unknown option {other}; use --ready, --json or --file <ID>");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Lists each commit on a range with its provenance trailers (`Task:`, `Harness:`, `Gates:`).
+/// A commit with none is reported as having no provenance; malformed trailers fail.
+fn verify_provenance(args: Vec<String>) {
+    let [verb, range] = args.as_slice() else {
+        eprintln!("usage: cargo run -p xtask -- provenance verify <range>");
+        std::process::exit(2);
+    };
+    if verb != "verify" {
+        eprintln!("unknown provenance action {verb}; use verify");
+        std::process::exit(2);
+    }
+    match provenance::verify(&workspace_root(), range) {
+        Ok(commits) => {
+            let (text, ok) = provenance::report(&commits);
+            print!("{text}");
+            if !ok {
+                std::process::exit(1);
+            }
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
         }
     }
 }
