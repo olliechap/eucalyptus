@@ -16,10 +16,12 @@
 - `src/registry.rs`: `MetricRegistry` with `euc.<module>.<name>` names, histogram metrics and
   interned `MetricKey`s; transport registers 15. `src/metrics.rs`: `Metrics`, with keyed samples on
   per-thread shards merged by `Metrics::merge` (DIAG-04).
+- `src/kernel.rs`: `TracyProfiler::record_gpu_spans` puts `GpuSpan`s on the CPU timeline as Tracy GPU
+  zones and `trace.json` spans with frame numbers; the RHI calls in (DIAG-05, review).
 - `src/capture.rs`: `ProfilerHooks` **struct** wrapping Tracy spans and a `trace.json` writer.
 - **Missing:** the kernel's `ProfilerHooks` trait (KERN-02) and its implementation here, the
   `CrashReport` schema and folder (telemetry duplicates crash writing), `math.*`/`mem.*` adapters,
-  GPU spans, overlay pages, capture sessions.
+  overlay pages, capture sessions.
   Settings: 8 keys, none live.
 
 ## Work packages
@@ -109,7 +111,7 @@ and `Metrics::record(key, value)` on a thread-local shard.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | DIAG-01, RHI-02 | todo |
+| M1 | M | DIAG-01, RHI-02 | review |
 
 **Goal.** GPU timings from the RHI's timed passes appear in `trace.json` and Tracy on the same
 timeline as CPU zones.

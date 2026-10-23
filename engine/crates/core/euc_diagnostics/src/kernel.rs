@@ -1,5 +1,5 @@
-//! The kernel's side of diagnostics: a profiler for its job system, and its latency markers
-//! as metrics.
+//! The kernel's side of diagnostics: a profiler for its job system, GPU spans on the same
+//! timeline, and its latency markers as metrics.
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -12,10 +12,39 @@ use crate::{MetricDesc, Metrics};
 
 struct TraceEvent {
     name: &'static str,
-    /// `B` begin, `E` end, `i` an instant (a frame mark).
+    /// `B` begin, `E` end, `i` an instant (a frame mark), `X` a whole GPU span.
     phase: &'static str,
     ts_us: u128,
+    /// How long an `X` span lasted.
+    dur_us: u128,
     tid: u32,
+    /// The frame number of a frame mark or GPU span.
+    frame: Option<u64>,
+}
+
+/// The `trace.json` thread that GPU spans are drawn on. CPU threads count up from 1.
+pub const GPU_TRACE_TID: u32 = 0x4750_5500;
+
+/// One timed GPU pass, on the profiler's clock ([`TracyProfiler::clock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuSpan {
+    pub name: &'static str,
+    pub begin_ns: u64,
+    pub end_ns: u64,
+    pub frame: u64,
+}
+
+/// The monotonic clock a [`TracyProfiler`] stamps events with: nanoseconds since it started.
+/// Hand it to the RHI so GPU spans land on the same timeline as CPU zones.
+#[derive(Clone, Copy, Debug)]
+pub struct ProfilerClock {
+    start: Instant,
+}
+
+impl ProfilerClock {
+    pub fn now_ns(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
 }
 
 thread_local! {
@@ -38,12 +67,16 @@ fn tid() -> u32 {
 /// The kernel's [`ProfilerHooks`] for Tracy and `trace.json`. Install it with
 /// `JobSystem::set_profiler(Arc::new(TracyProfiler::new()))`: every job and wait becomes a Tracy
 /// span and a begin and end event, worker parks become `euc.kernel.parked` spans, and each frame
-/// mark is a Tracy frame and an instant event. Tracy types stay inside this crate.
+/// mark is a Tracy frame and an instant event. [`TracyProfiler::record_gpu_spans`] adds GPU
+/// passes as Tracy GPU zones and `trace.json` spans on a GPU thread. Tracy types stay inside
+/// this crate.
 pub struct TracyProfiler {
     client: tracy_client::Client,
     start: Instant,
     events: Mutex<Vec<TraceEvent>>,
     tracy_names: Mutex<Vec<&'static str>>,
+    /// Made on the first GPU span, with the profiler's clock as its GPU clock.
+    gpu: Mutex<Option<tracy_client::GpuContext>>,
 }
 
 impl TracyProfiler {
@@ -53,15 +86,27 @@ impl TracyProfiler {
             start: Instant::now(),
             events: Mutex::new(Vec::new()),
             tracy_names: Mutex::new(Vec::new()),
+            gpu: Mutex::new(None),
         }
     }
 
+    /// The clock every event is stamped with.
+    pub fn clock(&self) -> ProfilerClock {
+        ProfilerClock { start: self.start }
+    }
+
     fn push(&self, name: &'static str, phase: &'static str) {
+        self.push_frame(name, phase, None);
+    }
+
+    fn push_frame(&self, name: &'static str, phase: &'static str, frame: Option<u64>) {
         let event = TraceEvent {
             name,
             phase,
             ts_us: self.start.elapsed().as_micros(),
+            dur_us: 0,
             tid: tid(),
+            frame,
         };
         self.events
             .lock()
@@ -94,6 +139,49 @@ impl TracyProfiler {
         self.job_end(name);
     }
 
+    /// Adds timed GPU passes, stamped on [`TracyProfiler::clock`], as Tracy GPU zones and as
+    /// `trace.json` spans on the [`GPU_TRACE_TID`] thread. A span that ends before it begins is
+    /// dropped.
+    pub fn record_gpu_spans(&self, spans: &[GpuSpan]) {
+        if spans.is_empty() {
+            return;
+        }
+        let mut events = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        let mut gpu = self.gpu.lock().unwrap_or_else(|p| p.into_inner());
+        if gpu.is_none() {
+            let now = i64::try_from(self.clock().now_ns()).unwrap_or(i64::MAX);
+            *gpu = self
+                .client
+                .clone()
+                .new_gpu_context(
+                    Some("euc.gpu"),
+                    tracy_client::GpuContextType::Invalid,
+                    now,
+                    1.0,
+                )
+                .ok();
+        }
+        for span in spans.iter().filter(|span| span.end_ns >= span.begin_ns) {
+            if let Some(context) = gpu.as_ref() {
+                if let Ok(mut zone) =
+                    context.span_alloc(span.name, "gpu_pass", "euc_diagnostics", 0)
+                {
+                    zone.end_zone();
+                    zone.upload_timestamp_start(i64::try_from(span.begin_ns).unwrap_or(i64::MAX));
+                    zone.upload_timestamp_end(i64::try_from(span.end_ns).unwrap_or(i64::MAX));
+                }
+            }
+            events.push(TraceEvent {
+                name: span.name,
+                phase: "X",
+                ts_us: u128::from(span.begin_ns / 1_000),
+                dur_us: u128::from((span.end_ns - span.begin_ns) / 1_000),
+                tid: GPU_TRACE_TID,
+                frame: Some(span.frame),
+            });
+        }
+    }
+
     /// Every event so far as Chrome's `trace.json`, with monotonic timestamps in microseconds.
     pub fn trace_json(&self) -> String {
         let events = self.events.lock().unwrap_or_else(|p| p.into_inner());
@@ -107,8 +195,17 @@ impl TracyProfiler {
             } else {
                 ""
             };
+            let dur = if event.phase == "X" {
+                format!(",\"dur\":{}", event.dur_us)
+            } else {
+                String::new()
+            };
+            let args = event
+                .frame
+                .map(|frame| format!(",\"args\":{{\"frame\":{frame}}}"))
+                .unwrap_or_default();
             body.push_str(&format!(
-                "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{},\"pid\":1,\"tid\":{}{scope}}}",
+                "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{}{dur},\"pid\":1,\"tid\":{}{scope}{args}}}",
                 event.name, event.phase, event.ts_us, event.tid
             ));
         }
@@ -160,9 +257,9 @@ impl ProfilerHooks for TracyProfiler {
         self.close("euc.kernel.parked");
     }
 
-    fn frame_mark(&self, _frame: u64) {
+    fn frame_mark(&self, frame: u64) {
         self.client.frame_mark();
-        self.push("euc.kernel.frame", "i");
+        self.push_frame("euc.kernel.frame", "i", Some(frame));
     }
 }
 
@@ -238,6 +335,63 @@ mod tests {
         }
         assert!(json.contains("\"name\":\"euc.kernel.frame\",\"ph\":\"i\""));
         assert!(profiler.tracy_capture().contains("euc.test.two"));
+    }
+
+    #[test]
+    fn gpu_span_lands_on_same_frame_as_cpu_zone() {
+        let profiler = TracyProfiler::new();
+        let clock = profiler.clock();
+        profiler.frame_mark(0);
+        let mut gpu = (0, 0);
+        profiler.job("euc.test.render", || {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let begin = clock.now_ns();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            gpu = (begin, clock.now_ns());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        });
+        profiler.frame_mark(1);
+        // Fake spans, as the RHI hands them over once a frame's timestamps resolve.
+        profiler.record_gpu_spans(&[
+            GpuSpan {
+                name: "euc.gpu.opaque",
+                begin_ns: gpu.0,
+                end_ns: gpu.1,
+                frame: 1,
+            },
+            GpuSpan {
+                name: "euc.gpu.backwards",
+                begin_ns: 10,
+                end_ns: 5,
+                frame: 1,
+            },
+        ]);
+        let trace: serde_json::Value = serde_json::from_str(&profiler.trace_json()).unwrap();
+        let events = trace["traceEvents"].as_array().unwrap();
+        let find = |name: &str, ph: &str| {
+            events
+                .iter()
+                .find(|e| e["name"] == name && e["ph"] == ph)
+                .unwrap_or_else(|| panic!("{name} {ph} in {trace}"))
+        };
+        let ts = |e: &serde_json::Value| e["ts"].as_u64().unwrap();
+        let marks: Vec<_> = events
+            .iter()
+            .filter(|e| e["name"] == "euc.kernel.frame")
+            .collect();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[1]["args"]["frame"], 1);
+        let span = find("euc.gpu.opaque", "X");
+        assert_eq!(span["tid"], GPU_TRACE_TID);
+        assert_eq!(span["args"]["frame"], 1);
+        let (begin, end) = (ts(span), ts(span) + span["dur"].as_u64().unwrap());
+        assert!(span["dur"].as_u64().unwrap() >= 1_000, "{span}");
+        // Inside the CPU zone that recorded it, and inside frame 1.
+        assert!(ts(find("euc.test.render", "B")) <= begin, "{trace}");
+        assert!(end <= ts(find("euc.test.render", "E")), "{trace}");
+        assert!(ts(marks[0]) <= begin && end <= ts(marks[1]), "{trace}");
+        assert!(!events.iter().any(|e| e["name"] == "euc.gpu.backwards"));
+        assert!(profiler.tracy_capture().contains("euc.test.render"));
     }
 
     #[test]

@@ -8,7 +8,9 @@
 //! sets the GPU-to-CPU offset, so a pass reads up to one queue latency early.
 //!
 //! The CPU clock is the device's own monotonic epoch unless [`Device::set_cpu_clock`] gives it
-//! the engine's timeline. Adapters without timestamps time nothing: `timed_pass` is `None`.
+//! the engine's timeline; [`Device::use_profiler_clock`] and [`Device::record_gpu_spans`] put
+//! the passes on a diagnostics profiler's timeline. Adapters without timestamps time nothing:
+//! `timed_pass` is `None`.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
@@ -115,6 +117,30 @@ impl Device {
     pub fn cpu_clock_ns(&self) -> u64 {
         let clock = Arc::clone(&self.pass_timer().clock);
         clock()
+    }
+
+    /// Puts [`ResolvedPass`] times on `profiler`'s clock, so its GPU spans line up with its CPU
+    /// zones (DIAG-05).
+    pub fn use_profiler_clock(&self, profiler: &euc_diagnostics::TracyProfiler) {
+        let clock = profiler.clock();
+        self.set_cpu_clock(move || clock.now_ns());
+    }
+
+    /// Hands every resolved pass to `profiler` as a GPU span: Tracy GPU zones and `trace.json`
+    /// spans. Call it once a frame after [`Device::end_frame`]. Returns how many it recorded.
+    pub fn record_gpu_spans(&self, profiler: &euc_diagnostics::TracyProfiler) -> usize {
+        let spans: Vec<euc_diagnostics::GpuSpan> = self
+            .take_resolved_passes()
+            .into_iter()
+            .map(|pass| euc_diagnostics::GpuSpan {
+                name: pass.name,
+                begin_ns: pass.begin_ns,
+                end_ns: pass.end_ns,
+                frame: pass.frame,
+            })
+            .collect();
+        profiler.record_gpu_spans(&spans);
+        spans.len()
     }
 
     /// Resolves this frame's timed passes and starts reading them back. Called by `end_frame`.

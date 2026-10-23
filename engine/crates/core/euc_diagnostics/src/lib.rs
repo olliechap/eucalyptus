@@ -25,7 +25,9 @@ pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
     by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
 };
-pub use kernel::{publish_latency, TracyProfiler, LATENCY_METRICS};
+pub use kernel::{
+    publish_latency, GpuSpan, ProfilerClock, TracyProfiler, GPU_TRACE_TID, LATENCY_METRICS,
+};
 pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
