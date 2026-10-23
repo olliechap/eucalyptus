@@ -68,7 +68,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Environment rendering | S: GPU sky and fog | ↑ | v1: Hillaire sky, clouds, froxel fog | v2: water, rain | ↑ | v3: spectral sky |
 | Post and upscaling | v1: TAA, exposure, bloom, LUT grade, tonemappers | ✅ ↑ competitive profile, flash limiter, accessibility filters | v2: upscalers, DRS, HDR, DOF, motion blur | ↑ ML upscaler | ↑ | v3: frame interpolation |
 | VFX | v1: GPU particles, budgets, seeded spawns | ↑ impacts, tracers, `ImpactTable`, CPU sim target | ↑ dust, spray, weather particles | v2: explosions, fire, smoke | ↑ | v3: work-graph spawning |
-| Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices (VOX-01, review), LODs, atlas | — | — | — | — |
+| Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices and atlas (VOX-01, VOX-02, review), LODs | — | — | — | — |
 | **Simulation and audio** | | | | | | |
 | Physics | v1: rapier, joints, layers, queries, `move_and_slide`, deterministic | ↑ rewind buffers, `step_subset`, batched queries | v2: large world, CCD, cooking | ↑ cloth, ragdolls | ↑ | v3: articulations, GPU debris |
 | Vehicles | — | — | v1: car, motorbike, mount, traffic | ↑ launch list, boats | v2: networked | v3: aircraft |

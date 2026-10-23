@@ -20,10 +20,12 @@
 
 #![forbid(unsafe_code)]
 
+mod atlas;
 mod figure;
 mod material;
 mod mesh;
 
+pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames};
 pub use material::{
     pixel_instance, pixel_material, PIXEL_COLOR_FACTOR, PIXEL_EMISSIVE, PIXEL_MAP, PIXEL_MATERIAL,

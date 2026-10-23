@@ -15,8 +15,9 @@
   `SpriteFrames`, `upload`/`VoxelGeometry`, `append`. A 2D game's voxel view was built on it.
   Faces of one plane share vertices where their UVs agree, and `voxel.merge_faces` is read
   (VOX-01, review); on blocky ground that cuts a merged mesh's vertices by about a tenth.
-- **Missing:** a T-junction-free mesher whose rectangles share corners, LODs, a texture atlas so maps
-  share a material, tile animation in 3D, other facades, run-time edits, a bake processor, the agent
+  `Atlas::pack` and `pack_within` pack padded images into one texture with a `UvMap` each
+  (VOX-02, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, LODs, tile animation in 3D, other facades, run-time edits, a bake processor, the agent
   surface. `voxel.figure_depth` is not read.
 
 v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
@@ -47,7 +48,7 @@ on a generated field); `uvs_unchanged_by_sharing` (every face samples the same t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Several images pack into one atlas with padding, and `UvMap` places a field in its atlas
 rectangle, so a map and its neighbours share one material and draw in fewer calls.
