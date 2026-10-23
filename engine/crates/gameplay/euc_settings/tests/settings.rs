@@ -390,7 +390,11 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         "the VFX feature reads the effects quality row"
     );
     assert!(
-        !all.contains(&"rhi.present_mode"),
+        all.contains(&"rhi.present_mode"),
+        "the client applies the vsync row"
+    );
+    assert!(
+        !all.contains(&"r.post.grain"),
         "graphics rows the engine does not read stay hidden"
     );
     assert!(!all.contains(&"r.quality"), "not a player setting");
@@ -421,12 +425,12 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
             max_phase: 2,
         },
     );
-    let present = greyed
+    let grain = greyed
         .iter()
         .flat_map(|p| &p.rows)
-        .find(|r| r.key == "rhi.present_mode")
+        .find(|r| r.key == "r.post.grain")
         .unwrap();
-    assert_eq!(present.state, RowState::Unbuilt);
+    assert_eq!(grain.state, RowState::Unbuilt);
 
     // The game draws a page with UI widgets, names from the string table.
     use euc_ui::{
