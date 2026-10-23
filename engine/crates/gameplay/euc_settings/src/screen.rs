@@ -14,7 +14,7 @@
 //! Text comes from the string table: [`SCREEN_STRINGS`] are the English defaults, and a game
 //! string with the same id wins.
 
-use euc_input::StickPreview;
+use euc_input::{ConflictChoice, StickPreview};
 use euc_math::Vec2;
 use euc_platform::Side;
 use euc_ui::{
@@ -22,12 +22,13 @@ use euc_ui::{
     TextSource, Toggle, UiAction, UiCommand, UiError, UiNodeId, UiTree,
 };
 
+use crate::controls::BindingSlot;
 use crate::menu::Page;
 use crate::player::{RowControl, RowInput, SettingsView};
 
 /// The screen's English text by string id. `settings.confirm` takes `{s}`, the seconds left;
 /// `settings.recommended` takes `{preset}`.
-pub const SCREEN_STRINGS: [(&str, &str); 11] = [
+pub const SCREEN_STRINGS: [(&str, &str); 16] = [
     ("settings.title", "Settings"),
     ("settings.back", "Back"),
     ("settings.keep", "Keep"),
@@ -54,6 +55,14 @@ pub const SCREEN_STRINGS: [(&str, &str); 11] = [
         "settings.stick.right",
         "Right stick: the ring is the dead zone, the dot what the game gets",
     ),
+    ("settings.bind.listening", "Press a control"),
+    ("settings.bind.none", "Empty"),
+    (
+        "settings.bind.conflict",
+        "{control} is already used. Swap the two bindings?",
+    ),
+    ("settings.bind.swap", "Swap"),
+    ("settings.bind.cancel", "Cancel"),
 ];
 
 /// The look of [`ScreenStyle::default`]'s class names over the engine's default theme (whose
@@ -77,6 +86,9 @@ pub const SCREEN_STYLE: &str = r#"
 .settings-stick-row { flex-direction: row; gap: 12; padding: 4 0; background: #00000000; align-items: center; }
 .settings-stick-label { font-size: 15; color: #9aa0ae; }
 .settings-stick { width: 96; height: 96; }
+.settings-binding { flex-direction: row; gap: 6; padding: 0; background: #00000000; align-items: center; flex-shrink: 0; }
+.settings-binding-name { flex-grow: 1; font-size: 18; }
+.settings-binding-cell { font-size: 16; min-width: 120; min-height: 30; }
 "#;
 
 /// The class names the screen puts on its parts: the game's styling hooks. Each is one or more
@@ -110,6 +122,10 @@ pub struct ScreenStyle {
     pub stick_row: String,
     pub stick_label: String,
     pub stick: String,
+    /// A binding row on the Controls page, the action's name in it, and each slot's button.
+    pub binding: String,
+    pub binding_name: String,
+    pub binding_cell: String,
 }
 
 impl Default for ScreenStyle {
@@ -130,6 +146,9 @@ impl Default for ScreenStyle {
             stick_row: "settings-stick-row".into(),
             stick_label: "settings-stick-label".into(),
             stick: "settings-stick".into(),
+            binding: "settings-binding".into(),
+            binding_name: "settings-binding-name".into(),
+            binding_cell: "settings-binding-cell".into(),
         }
     }
 }
@@ -154,6 +173,10 @@ pub enum ScreenCommand {
         row: usize,
         input: RowInput,
     },
+    /// A binding slot was pressed: listen for a control for it.
+    Rebind(BindingSlot),
+    /// Swap or Cancel under a binding conflict.
+    Conflict(ConflictChoice),
     /// Keep the display mode on screen, or go back to the last one kept.
     KeepDisplay,
     RevertDisplay,
@@ -165,6 +188,11 @@ pub enum ScreenCommand {
 pub const KEEP_ID: &str = "settings-keep";
 pub const REVERT_ID: &str = "settings-revert";
 pub const BACK_ID: &str = "settings-back";
+/// Swap and Cancel under a binding conflict.
+pub const SWAP_ID: &str = "settings-bind-swap";
+pub const CANCEL_BIND_ID: &str = "settings-bind-cancel";
+/// A binding slot's button: `settings-bind-<row>-<cell>`, by index in the view's bindings.
+const BIND_ID: &str = "settings-bind-";
 const PAGE_ID: &str = "settings-page-";
 
 /// The Settings screen's widgets in a [`UiTree`].
@@ -176,6 +204,8 @@ pub struct SettingsScreen {
     /// the countdown line.
     built: Option<SettingsView>,
     rows: Vec<(UiNodeId, usize)>,
+    /// Each binding slot's button and the slot.
+    cells: Vec<(UiNodeId, BindingSlot)>,
     stick: Option<(UiNodeId, UiNodeId)>,
     confirm: Option<UiNodeId>,
 }
@@ -245,7 +275,12 @@ impl SettingsScreen {
                 let focus = self
                     .focused_row(ui)
                     .and_then(|i| self.built.as_ref()?.rows.get(i))
-                    .map(|r| r.key.clone());
+                    .map(|r| r.key.clone())
+                    .or_else(|| {
+                        let node = ui.focused()?;
+                        let id = ui.node_id(node)?;
+                        id.starts_with(BIND_ID).then(|| id.to_string())
+                    });
                 self.open(ui, view, focus.as_deref())?;
             }
         }
@@ -284,6 +319,7 @@ impl SettingsScreen {
         self.screen = None;
         self.built = None;
         self.rows.clear();
+        self.cells.clear();
         self.stick = None;
         self.confirm = None;
     }
@@ -316,6 +352,17 @@ impl SettingsScreen {
             (UiAction::Activated, Some(KEEP_ID)) => Some(ScreenCommand::KeepDisplay),
             (UiAction::Activated, Some(REVERT_ID)) => Some(ScreenCommand::RevertDisplay),
             (UiAction::Activated, Some(BACK_ID)) => Some(ScreenCommand::Back),
+            (UiAction::Activated, Some(SWAP_ID)) => {
+                Some(ScreenCommand::Conflict(ConflictChoice::Swap))
+            }
+            (UiAction::Activated, Some(CANCEL_BIND_ID)) => {
+                Some(ScreenCommand::Conflict(ConflictChoice::Cancel))
+            }
+            (UiAction::Activated, Some(id)) if id.starts_with(BIND_ID) => self
+                .cells
+                .iter()
+                .find(|(n, _)| *n == command.node)
+                .map(|(_, at)| ScreenCommand::Rebind(*at)),
             (UiAction::Activated, Some(id)) => {
                 let page = id.strip_prefix(PAGE_ID)?;
                 Page::ALL
@@ -337,6 +384,10 @@ impl SettingsScreen {
                 None => continue,
             };
             ui.set_prop(*node, "value", value);
+        }
+        let texts = view.bindings.iter().flat_map(|row| &row.cells);
+        for ((node, _), cell) in self.cells.iter().zip(texts) {
+            ui.set_prop(*node, "label", PropValue::Text(cell.text.clone()));
         }
         self.built = Some(view.clone());
     }
@@ -413,6 +464,36 @@ impl SettingsScreen {
                 add_classes(ui, n, &style.note);
             }
             sticks |= row.stick.is_some();
+        }
+        for (i, row) in view.bindings.iter().enumerate() {
+            let line = ui.insert(list, Panel)?;
+            add_classes(ui, line, &style.binding);
+            let name = ui.insert(line, Text::new(row.name.clone()))?;
+            add_classes(ui, name, &style.binding_name);
+            for (j, cell) in row.cells.iter().enumerate() {
+                let id = format!("{BIND_ID}{i}-{j}");
+                let node = ui.insert(line, Button::new(cell.text.clone()))?;
+                ui.set_id(node, &id);
+                add_classes(ui, node, &style.binding_cell);
+                if row.locked {
+                    ui.set_disabled(node, true);
+                }
+                self.cells.push((node, cell.at));
+                if focus == Some(id.as_str()) && !view.confirming {
+                    first = Some(node);
+                }
+            }
+            if let Some(note) = &row.note {
+                let n = ui.insert(list, Text::new(note.clone()))?;
+                add_classes(ui, n, &style.note);
+            }
+            if row.conflict {
+                let buttons = ui.insert(list, Panel)?;
+                add_classes(ui, buttons, &style.confirm_buttons);
+                let swap = self.button(ui, buttons, SWAP_ID, "settings.bind.swap")?;
+                self.button(ui, buttons, CANCEL_BIND_ID, "settings.bind.cancel")?;
+                first = Some(swap);
+            }
         }
         if sticks {
             let row = ui.insert(panel, Panel)?;

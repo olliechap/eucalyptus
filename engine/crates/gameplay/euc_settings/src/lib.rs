@@ -25,6 +25,9 @@
 //! - Session locks ([`SessionLocks`]) pin, narrow or forbid rows for the length of a session; the
 //!   rows stay on screen greyed with the reason and the player's own values stay saved. A post
 //!   profile's rules become locks with [`SessionLocks::from_post_rules`].
+//! - The Controls page lists the game's actions with two keyboard slots and a gamepad slot
+//!   ([`PlayerSettings::binding_rows`]) and rebinds them through input's listen mode, with a
+//!   swap offered on a conflict; a lock on [`BINDINGS_LOCK_KEY`] keeps the bindings.
 //! - Mouse look in centimetres per turn and DPI ([`LookUnits`]).
 //! - The profile roams with the account (`settings.roaming`): [`SettingsStore::export_roaming`]
 //!   and [`SettingsStore::import_roaming`], newest category wins, machine rows never travel.
@@ -54,6 +57,9 @@
 //!         ScreenEffect::Changed => { /* apply the settings to the renderer, mixer and input */ }
 //!         ScreenEffect::Display(_mode) => { /* apply the mode to the window */ }
 //!         ScreenEffect::Leave(_mode) => screen.close(&mut ui),
+//!         // With the game's action map: `start_rebind`, then `poll_rebind` each frame.
+//!         ScreenEffect::Rebind(_slot) => {}
+//!         ScreenEffect::Conflict(_choice) => { /* answer_conflict */ }
 //!         ScreenEffect::None => {}
 //!     }
 //! }
@@ -61,6 +67,7 @@
 
 #![forbid(unsafe_code)]
 
+mod controls;
 mod document;
 mod gpu;
 mod locks;
@@ -71,6 +78,10 @@ mod probe;
 mod screen;
 mod store;
 
+pub use controls::{
+    BindingCell, BindingRow, BindingSlot, RebindProgress, BINDINGS_LOCK_KEY, GAMEPAD_SLOTS,
+    KEYBOARD_SLOTS,
+};
 pub use document::{
     LoadReport, MachineSettings, ProbeCache, ProfileSettings, MACHINE_FILE, PROFILE_FILE,
     SCHEMA_VERSION,
