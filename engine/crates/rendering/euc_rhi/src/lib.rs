@@ -30,6 +30,7 @@ mod device;
 #[cfg(feature = "egui")]
 mod gpu;
 mod handle;
+mod pass_timer;
 mod pipeline;
 mod query;
 mod queue;
@@ -64,6 +65,7 @@ pub use device::{
 #[cfg(feature = "egui")]
 pub use gpu::Gpu;
 pub use handle::RawHandle;
+pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use pipeline::{
     BlendMode, BytecodeSource, BytecodeTarget, ColorTarget, ComputePipelineDesc, ContentHash,
     CullMode, DepthState, FrontFace, GraphicsPipelineDesc, PipelineCache, PipelineCacheStats,

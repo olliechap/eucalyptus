@@ -505,6 +505,7 @@ pub(crate) struct Shared {
     max_frames_in_flight: AtomicU32,
     lost: Arc<AtomicBool>,
     validate: AtomicBool,
+    pass_timer: Mutex<crate::pass_timer::PassTimer>,
     /// Kept so surfaces made from it stay valid for the device's life.
     _instance: wgpu::Instance,
 }
@@ -597,6 +598,7 @@ impl Device {
                 )),
                 lost,
                 validate: AtomicBool::new(true),
+                pass_timer: Mutex::default(),
                 _instance: instance,
             }),
         })
@@ -1430,6 +1432,24 @@ impl Device {
             .collect())
     }
 
+    /// Starts copying a whole pool's resolved ticks to the CPU.
+    pub(crate) fn read_timestamp_pool_async(
+        &self,
+        pool: TimestampPool,
+    ) -> Result<Readback, RhiError> {
+        let (_, resolve, size) = self
+            .query_resolve(pool)
+            .ok_or(RhiError::InvalidHandle(pool.raw()))?;
+        self.start_readback(&resolve, 0, u64::from(size) * 8)
+    }
+
+    pub(crate) fn pass_timer(&self) -> std::sync::MutexGuard<'_, crate::pass_timer::PassTimer> {
+        self.shared
+            .pass_timer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     // ---------- Readback ----------
 
     /// Copies a buffer range to the CPU. Blocks until the GPU has finished all submitted work.
@@ -1705,9 +1725,11 @@ impl Device {
         self.shared.max_frames_in_flight.load(Ordering::Relaxed) as u8
     }
 
-    /// Ends a frame: waits so no more than `max_frames_in_flight` frames are queued, then frees
-    /// destroyed resources the GPU has finished with.
+    /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), waits so no more than
+    /// `max_frames_in_flight` frames are queued, then frees destroyed resources the GPU has
+    /// finished with.
     pub fn end_frame(&self, _frame: u64) {
+        self.resolve_timed_passes();
         let serial = self.shared.timeline.submitted();
         let limit = self.max_frames_in_flight() as usize;
         let mut wait_for = Vec::new();
