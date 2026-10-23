@@ -33,7 +33,8 @@ in a reviewed PR), not silently into code.
 1. **Pick a WP.** Any WP whose status is `todo` and whose every `Depends on` WP is `done`. Within a
    milestone, lower numbers first unless the dependencies say otherwise. `cargo run -p xtask --
    plan --ready` lists them.
-2. **Hand it over.** Give the implementing model the prompt in [Handing a WP to a model](#handing-a-wp-to-a-model).
+2. **Hand it over.** Give the implementing model the prompt in [Handing a WP to a model](#handing-a-wp-to-a-model),
+   or file it as a board task with that prompt as its brief: `cargo run -p xtask -- plan --file <ID>`.
    It works on a branch named `wp/<id>-<slug>` (for example `wp/ECS-03-typed-queries`), sets the WP's
    status to `doing` in its first commit, and to `review` in its last.
 3. **Check locally.** GitHub Actions is off for this repository, so every WP is verified on a

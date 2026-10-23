@@ -915,6 +915,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Harness catalogue (Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code); `open_terminal` builds the MCP server and starts a harness.
 - Golden proposals tied to tasks; content agents for placement, dressing and lighting.
 - `Task:`, `Harness:` and `Gates:` commit trailers, checked over a range by `xtask provenance verify`.
+- `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
 
 **To do**
 - **P1 debt (v1 contents):** plans and the deterministic plan validator; git-worktree workspaces with write-set checks; approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
