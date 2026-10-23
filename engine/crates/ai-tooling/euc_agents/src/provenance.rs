@@ -1,11 +1,15 @@
-//! Provenance trailers: the lines at the end of a commit message that name the board task a
-//! commit was made for, the harness that made it and the gates it passed.
+//! Provenance trailers: the lines at the end of a commit message that name the board task or
+//! build-plan work package a commit was made for, the harness that made it and the gates it
+//! passed.
 //!
 //! ```text
 //! Task: T-12
 //! Harness: claude-code
 //! Gates: ci, review
 //! ```
+//!
+//! `Task:` takes a board task (`T-<number>`) or a work package id from the build plan
+//! (`UI-01`, `AGENT-03`), for work done straight from the plan without a board task.
 //!
 //! Provenance is read from git and never rewritten. A commit with none of the three trailers
 //! has no provenance, which is not an error: this repository has many commits made before the
@@ -16,11 +20,42 @@ use crate::harness::Harness;
 /// The trailer keys, in the order [`TaskTrailers::format`] writes them.
 pub const TRAILER_KEYS: [&str; 3] = ["Task", "Harness", "Gates"];
 
+/// What a commit was made for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskRef {
+    /// A board task, `T-<id>` in the message.
+    Board(u64),
+    /// A work package from the build plan: upper-case letters, `-`, then digits (`UI-01`).
+    WorkPackage(String),
+}
+
+impl TaskRef {
+    /// Reads `T-12` or `UI-01`.
+    pub fn parse(text: &str) -> Option<Self> {
+        if let Some(id) = text.strip_prefix("T-").and_then(|n| n.parse::<u64>().ok()) {
+            return Some(Self::Board(id));
+        }
+        let (prefix, number) = text.split_once('-')?;
+        let prefix_ok = !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_uppercase());
+        let number_ok = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+        (prefix_ok && number_ok && prefix != "T").then(|| Self::WorkPackage(text.to_string()))
+    }
+}
+
+impl std::fmt::Display for TaskRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TaskRef::Board(id) => write!(f, "T-{id}"),
+            TaskRef::WorkPackage(id) => f.write_str(id),
+        }
+    }
+}
+
 /// The trailers of a commit made for a task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskTrailers {
-    /// The board task, `T-<id>` in the message.
-    pub task: u64,
+    /// The board task or work package.
+    pub task: TaskRef,
     /// A harness id from [`crate::HARNESSES`].
     pub harness: String,
     /// The gates the change passed, such as `ci` or `review`; at least one.
@@ -31,7 +66,7 @@ impl TaskTrailers {
     /// The three trailer lines, to end a commit message with (after a blank line).
     pub fn format(&self) -> String {
         format!(
-            "Task: T-{}\nHarness: {}\nGates: {}",
+            "Task: {}\nHarness: {}\nGates: {}",
             self.task,
             self.harness,
             self.gates.join(", ")
@@ -80,9 +115,11 @@ pub fn read_trailers(message: &str) -> CommitProvenance {
     };
     let (task, harness, gates) = (one(0), one(1), one(2));
     let task = task.and_then(|t| {
-        let id = t.strip_prefix("T-").and_then(|n| n.parse::<u64>().ok());
+        let id = TaskRef::parse(t);
         if id.is_none() {
-            problems.push(format!("Task `{t}` is not a board task (T-<number>)"));
+            problems.push(format!(
+                "Task `{t}` is not a board task (T-<number>) or a work package (UI-01)"
+            ));
         }
         id
     });
@@ -128,7 +165,7 @@ mod tests {
     #[test]
     fn trailers_round_trip() {
         let trailers = TaskTrailers {
-            task: 12,
+            task: TaskRef::Board(12),
             harness: "claude-code".into(),
             gates: vec!["ci".into(), "review".into()],
         };
@@ -140,7 +177,9 @@ mod tests {
         );
         // Other trailers sit beside them.
         let mixed = "Fix\n\nTask: T-3\nCo-Authored-By: someone\nHarness: codex\nGates: ci\n";
-        assert!(matches!(read_trailers(mixed), CommitProvenance::Valid(t) if t.task == 3));
+        assert!(
+            matches!(read_trailers(mixed), CommitProvenance::Valid(t) if t.task == TaskRef::Board(3))
+        );
         // A Task line in the body, not the last paragraph, is not a trailer.
         assert_eq!(
             read_trailers("Fix\n\nTask: T-3 was hard.\n\nSigned-off-by: a"),
@@ -155,7 +194,10 @@ mod tests {
         else {
             panic!("malformed");
         };
-        assert_eq!(problems, ["Task `12` is not a board task (T-<number>)"]);
+        assert_eq!(
+            problems,
+            ["Task `12` is not a board task (T-<number>) or a work package (UI-01)"]
+        );
         let CommitProvenance::Malformed(problems) =
             read_trailers("Fix\n\nTask: T-1\nTask: T-2\nHarness: nope\nGates: CI!")
         else {
@@ -166,5 +208,24 @@ mod tests {
             panic!("partial");
         };
         assert_eq!(problems, ["no Harness trailer", "no Gates trailer"]);
+    }
+
+    #[test]
+    fn work_package_ids_are_tasks() {
+        let message = "IO-03: package signing\n\nBody.\n\nTask: IO-03\nHarness: claude-code\nGates: ci\nCo-Authored-By: someone\n";
+        let CommitProvenance::Valid(t) = read_trailers(message) else {
+            panic!("valid");
+        };
+        assert_eq!(t.task, TaskRef::WorkPackage("IO-03".into()));
+        assert_eq!(t.task.to_string(), "IO-03");
+        assert!(t.format().starts_with("Task: IO-03\n"));
+        for good in ["UI-01", "AGENT-03", "T-4", "BUILD-108"] {
+            assert!(TaskRef::parse(good).is_some(), "{good}");
+        }
+        for bad in [
+            "ui-01", "UI-", "-01", "UI01", "T-x", "T-01a", "UI-1a", "U I-01", "T-",
+        ] {
+            assert_eq!(TaskRef::parse(bad), None, "{bad}");
+        }
     }
 }

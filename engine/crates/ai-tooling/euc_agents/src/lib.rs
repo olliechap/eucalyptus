@@ -14,8 +14,8 @@
 //! - [`CONTENT_AGENTS`]: placement, dressing and lighting suggestions, as task templates and
 //!   briefs a harness's model follows through a person's open studio.
 //!
-//! - [`read_trailers`]: the `Task:`, `Harness:` and `Gates:` trailers a commit made for a task
-//!   carries, which `xtask provenance verify` checks over a range.
+//! - [`read_trailers`]: the `Task:` (a board task or work package), `Harness:` and `Gates:`
+//!   trailers a commit made for a task carries, which `xtask provenance verify` checks over a range.
 //!
 //! - [`TaskPlan`] and [`validate`]: a request split into leaf tasks, stored in
 //!   [`PlanStore::DIR`], and the fixed rules it must pass before any leaf starts.
@@ -46,7 +46,7 @@ pub use plan::{
     patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
     PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,
 };
-pub use provenance::{read_trailers, CommitProvenance, TaskTrailers, TRAILER_KEYS};
+pub use provenance::{read_trailers, CommitProvenance, TaskRef, TaskTrailers, TRAILER_KEYS};
 pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
     TaskNote, TaskRun, TaskState, TaskStore,
