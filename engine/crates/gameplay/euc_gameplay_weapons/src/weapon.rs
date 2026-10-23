@@ -1,0 +1,309 @@
+//! The weapon component, its state machine and the fire system.
+
+use euc_ecs::{Component, Entity, Event, World};
+use euc_gameplay::{
+    resolve_hit, send_damage, Carried, DamageRequest, DamageSource, GameplayClock, PawnActions,
+    PawnInput,
+};
+use euc_math::{Vec3, WorldPos};
+use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, WorldTransform};
+
+use crate::{Delivery, FireMode, WeaponId, WeaponLibrary};
+
+/// Where a weapon is in its cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WeaponState {
+    #[default]
+    Idle,
+    /// Reloading, with ticks left.
+    Reloading { left: u32 },
+}
+
+/// A weapon an owner pawn carries. Only the owner's [`ActiveWeapon`] fires, from the owner's
+/// [`PawnInput`] actions and view, so players and bots fire the same way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weapon {
+    pub def: WeaponId,
+    pub owner: Entity,
+    pub state: WeaponState,
+    pub ammo_in_mag: u16,
+    /// Shots fired so far; drives recoil and spread and orders damage.
+    pub shot_seq: u32,
+    /// Seconds until the next shot may leave. Goes below zero between shots, so a weapon whose
+    /// interval is not a whole number of ticks still averages its rate.
+    pub cooldown: f32,
+    /// Shots left in the current burst.
+    pub burst_left: u16,
+    /// The owner's actions last tick, for press edges.
+    pub last: PawnActions,
+}
+
+impl Component for Weapon {}
+
+impl Weapon {
+    /// A weapon for `owner` with a full magazine.
+    pub fn new(def: WeaponId, owner: Entity, library: &WeaponLibrary) -> Self {
+        Self {
+            def,
+            owner,
+            state: WeaponState::Idle,
+            ammo_in_mag: library.get(def).map_or(0, |d| d.mag_size),
+            shot_seq: 0,
+            cooldown: 0.0,
+            burst_left: 0,
+            last: PawnActions::default(),
+        }
+    }
+}
+
+/// On a pawn: the weapon entity it fires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveWeapon(pub Entity);
+
+impl Component for ActiveWeapon {}
+
+/// On a pawn: where its shots start, above its feet. A pawn without one aims from 1.6 m.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimOrigin {
+    pub eye_height_m: f32,
+}
+
+impl Default for AimOrigin {
+    fn default() -> Self {
+        Self { eye_height_m: 1.6 }
+    }
+}
+
+impl Component for AimOrigin {}
+
+/// What a shot hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShotHit {
+    pub position: WorldPos,
+    pub normal: Vec3,
+    pub distance: f32,
+    pub entity: Option<Entity>,
+    pub material: PhysicsMaterialId,
+}
+
+/// Sent for every shot, for VFX, audio and UI: muzzle flash, tracer, impact, hit marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponFired {
+    pub weapon: Entity,
+    pub owner: Entity,
+    pub shot_seq: u32,
+    pub origin: WorldPos,
+    pub dir: Vec3,
+    /// For hitscan, what it hit; projectiles report their hits later.
+    pub hit: Option<ShotHit>,
+}
+
+impl Event for WeaponFired {}
+
+/// Sent when a reload starts, finishes, or a trigger pull finds the weapon empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponEvent {
+    ReloadStarted { weapon: Entity },
+    Reloaded { weapon: Entity, ammo_in_mag: u16 },
+    DryFire { weapon: Entity },
+}
+
+impl Event for WeaponEvent {}
+
+/// The origin and direction a shot from `owner` starts with, before recoil and spread: the eye
+/// and the view.
+pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
+    let t = world.get::<WorldTransform>(owner)?;
+    let eye = world.get::<AimOrigin>(owner).copied().unwrap_or_default();
+    let view = world.get::<PawnInput>(owner)?.0;
+    let (yaw, pitch) = (view.look_yaw, view.look_pitch);
+    let dir = Vec3::new(
+        -yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        -yaw.cos() * pitch.cos(),
+    );
+    Some((
+        t.position.offset(Vec3::new(0.0, eye.eye_height_m, 0.0)),
+        dir,
+    ))
+}
+
+/// The first thing a hitscan ray from `origin` hits, skipping the shooter's own colliders.
+pub fn trace_hitscan(
+    world: &World,
+    owner: Entity,
+    origin: WorldPos,
+    dir: Vec3,
+    range: f32,
+) -> Option<ShotHit> {
+    let physics = world.resource::<PhysicsWorld>()?;
+    let mut filter = QueryFilter::default();
+    if let Some(body) = physics.body_of(owner) {
+        filter = filter.exclude_body(body);
+    }
+    let query = physics.query();
+    let mut hits = Vec::new();
+    query.raycast_all(&Ray::new(origin, dir, range), &filter, &mut hits);
+    hits.into_iter()
+        .find(|h| {
+            // Hit-zone colliders on the shooter's own bones are not targets.
+            !matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
+        })
+        .map(|h| ShotHit {
+            position: h.position,
+            normal: h.normal,
+            distance: h.distance,
+            entity: h.entity,
+            material: h.material,
+        })
+}
+
+fn reserve_of(world: &World, owner: Entity, item: Option<&str>) -> u32 {
+    match item {
+        None => u32::MAX,
+        Some(item) => world.get::<Carried>(owner).map_or(0, |c| c.count(item)),
+    }
+}
+
+/// One tick of every active weapon, in entity order: reloads count down, then triggers fire.
+pub fn run_weapons(world: &mut World) {
+    let clock = world
+        .resource::<GameplayClock>()
+        .copied()
+        .unwrap_or_default();
+    let Some(library) = world.resource::<WeaponLibrary>().cloned() else {
+        return;
+    };
+    let mut weapons: Vec<Entity> = world.query::<Entity>().iter(world).collect();
+    weapons.retain(|e| world.get::<Weapon>(*e).is_some());
+    weapons.sort_by_key(|e| e.to_bits());
+    for entity in weapons {
+        let Some(mut w) = world.get::<Weapon>(entity).copied() else {
+            continue;
+        };
+        let Some(def) = library.get(w.def).cloned() else {
+            continue;
+        };
+        let active = world
+            .get::<ActiveWeapon>(w.owner)
+            .is_some_and(|a| a.0 == entity);
+        let actions = world
+            .get::<PawnInput>(w.owner)
+            .map(|i| i.0.actions)
+            .unwrap_or_default();
+        let actions = if active {
+            actions
+        } else {
+            PawnActions::default()
+        };
+        let pressed = actions.pressed_since(&w.last);
+        w.last = actions;
+
+        if let WeaponState::Reloading { left } = w.state {
+            if left <= 1 {
+                let item = def.ammo_item.as_deref();
+                let want = u32::from(def.mag_size - w.ammo_in_mag);
+                let got = match item {
+                    None => want,
+                    Some(item) => world
+                        .get_mut::<Carried>(w.owner)
+                        .map_or(0, |c| c.take(item, want)),
+                };
+                w.ammo_in_mag += got as u16;
+                w.state = WeaponState::Idle;
+                world.send_event(WeaponEvent::Reloaded {
+                    weapon: entity,
+                    ammo_in_mag: w.ammo_in_mag,
+                });
+            } else {
+                w.state = WeaponState::Reloading { left: left - 1 };
+            }
+        }
+
+        let can_reload = w.ammo_in_mag < def.mag_size
+            && reserve_of(world, w.owner, def.ammo_item.as_deref()) > 0;
+        let wants_reload = pressed.reload || (pressed.fire && w.ammo_in_mag == 0);
+        if w.state == WeaponState::Idle && wants_reload && can_reload {
+            w.state = WeaponState::Reloading {
+                left: clock.ticks_for(def.reload_secs),
+            };
+            w.burst_left = 0;
+            world.send_event(WeaponEvent::ReloadStarted { weapon: entity });
+        }
+
+        if w.state == WeaponState::Idle {
+            if pressed.fire {
+                if let FireMode::Burst { count } = def.fire_mode {
+                    w.burst_left = count;
+                }
+            }
+            let trigger = |w: &Weapon| match def.fire_mode {
+                FireMode::Single => pressed.fire,
+                FireMode::Burst { .. } => w.burst_left > 0,
+                FireMode::Auto => actions.fire,
+            };
+            let mut fired_this_tick = false;
+            while w.cooldown <= 1e-4 && trigger(&w) {
+                if w.ammo_in_mag == 0 {
+                    if pressed.fire && !fired_this_tick {
+                        world.send_event(WeaponEvent::DryFire { weapon: entity });
+                    }
+                    w.burst_left = 0;
+                    break;
+                }
+                fire_one(world, entity, &mut w, &library);
+                w.ammo_in_mag -= 1;
+                w.cooldown += def.shot_interval();
+                w.burst_left = w.burst_left.saturating_sub(1);
+                fired_this_tick = true;
+                if def.fire_mode == FireMode::Single {
+                    break;
+                }
+            }
+        }
+        // A held trigger carries the fraction of a tick into the next shot, so the rate averages
+        // out; a released one starts the next pull fresh.
+        let holding = actions.fire || w.burst_left > 0;
+        let floor = if holding { -clock.tick_dt } else { 0.0 };
+        w.cooldown = (w.cooldown - clock.tick_dt).max(floor);
+        let _ = world.insert(entity, w);
+    }
+}
+
+fn fire_one(world: &mut World, entity: Entity, w: &mut Weapon, library: &WeaponLibrary) {
+    let Some(def) = library.get(w.def) else {
+        return;
+    };
+    let Some((origin, dir)) = aim_of(world, w.owner) else {
+        return;
+    };
+    let shot_seq = w.shot_seq;
+    w.shot_seq = w.shot_seq.wrapping_add(1);
+    let hit = match def.delivery {
+        Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),
+    };
+    if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def)) {
+        if let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e)) {
+            send_damage(
+                world,
+                DamageRequest {
+                    instigator: Some(w.owner),
+                    target,
+                    amount: def.damage.base * def.damage.falloff_at(hit.distance),
+                    damage_type,
+                    hit_zone: zone,
+                    impulse: dir * def.damage.impulse,
+                    source: DamageSource::Weapon { shot_seq },
+                },
+            );
+        }
+    }
+    world.send_event(WeaponFired {
+        weapon: entity,
+        owner: w.owner,
+        shot_seq,
+        origin,
+        dir,
+        hit,
+    });
+}

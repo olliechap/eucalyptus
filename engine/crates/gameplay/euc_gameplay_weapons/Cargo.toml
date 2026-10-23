@@ -1,0 +1,26 @@
+[package]
+name = "euc_gameplay_weapons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_math = { workspace = true }
+euc_ecs = { workspace = true }
+euc_reflect = { workspace = true }
+euc_physics = { workspace = true }
+euc_gameplay = { workspace = true }
+serde = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

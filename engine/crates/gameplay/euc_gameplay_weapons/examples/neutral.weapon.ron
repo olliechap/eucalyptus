@@ -1,0 +1,17 @@
+// The engine's neutral example weapon: a plain automatic hitscan rifle with round numbers.
+// Games ship their own weapons as data; nothing in the engine reads this file at run time.
+(
+    name: "example_rifle",
+    fire_mode: Auto,
+    rpm: 600.0,
+    delivery: Hitscan(range_m: 150.0),
+    damage: (
+        base: 20.0,
+        damage_type: "Damage.Bullet",
+        falloff: [(30.0, 1.0), (100.0, 0.5)],
+        impulse: 2.0,
+    ),
+    mag_size: 30,
+    reload_secs: 2.0,
+    ammo_item: Some("ammo"),
+)

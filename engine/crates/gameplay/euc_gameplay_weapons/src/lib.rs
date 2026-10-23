@@ -1,0 +1,22 @@
+//! Weapons for the gameplay framework (GAME-07): weapon data assets, fire modes, hitscan traces
+//! through the physics query snapshot, ammo and reload, and fire events for VFX and audio.
+//!
+//! A [`WeaponDef`] is game data (`.weapon.ron`); [`WeaponLibrary`] resolves its damage type. A
+//! [`Weapon`] entity belongs to an owner pawn and fires when it is the owner's
+//! [`ActiveWeapon`], from the owner's `PawnInput` actions and view: a bot's fire is the same
+//! request as a player's. Hits go through `euc_gameplay`'s damage pipeline with the shot's
+//! sequence number. Install [`WeaponsPlugin`] after `GameplayPlugin` and `CombatPlugin`.
+//! `examples/neutral.weapon.ron` is the engine's neutral example; a game's weapons are its own.
+
+#![forbid(unsafe_code)]
+
+mod def;
+mod plugin;
+mod weapon;
+
+pub use def::{DamageProfile, Delivery, FireMode, WeaponDef, WeaponId, WeaponLibrary};
+pub use plugin::{WeaponsPlugin, WEAPONS};
+pub use weapon::{
+    aim_of, run_weapons, trace_hitscan, ActiveWeapon, AimOrigin, ShotHit, Weapon, WeaponEvent,
+    WeaponFired, WeaponState,
+};
