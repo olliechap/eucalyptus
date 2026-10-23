@@ -16,7 +16,7 @@
 - The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
   `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
 - Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, review).
-- **Missing:** outer-band checks on an integrated part and a faster desktop card, the first-launch card and brightness
+- **Missing:** an Ultra-band check on a desktop card faster than the reference, the first-launch card and brightness
   pattern, rebinding and whole-profile tools, the roaming hand-off to online services. The look rows stay hidden until input reads them (INPUT-04). Settings: 6 keys, 3 live.
 
 ## Work packages

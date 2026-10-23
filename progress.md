@@ -867,7 +867,7 @@ Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look un
 - Controls page rebind rows (listen, conflict swap, bindings lock) and the `settings_*` player tools over a headless store (SET-01, review).
 
 **To do**
-- **P2:** check the outer timed-pass bands on an integrated part and a faster desktop card (the reference GPU calibrated them, SET-02, review); first-launch card and brightness pattern; the `settings.applied` event; rebinding and whole-profile tools. Adapter memory waits on RHI v2 (P4).
+- **P2:** check the Ultra timed-pass band on a desktop card faster than the reference (the reference GPU and an integrated Iris Xe calibrated the rest, SET-02, review); first-launch card and brightness pattern; the `settings.applied` event; rebinding and whole-profile tools. Adapter memory waits on RHI v2 (P4).
 - **P3:** session locks, cm/360 and DPI, roaming.
 - **P4:** view distance, foliage, motion blur, DOF, DRS, HDR rows.
 - **P5:** accessibility, ray tracing, console presets.
