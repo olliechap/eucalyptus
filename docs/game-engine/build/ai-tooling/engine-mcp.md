@@ -18,10 +18,12 @@
   `games_*`, `settings_*`, and `editor_*` through the studio's file mailbox.
 - `euc_knowledge` (4,089 lines, 23 tests): module catalogue reader, new-game flow, a doc and symbol
   index no tool serves yet.
-- **Missing:** capability tokens and quotas, hash-chained signed audit segments, the kernel
+- `euc_agent_surface/src/token.rs` and `euc_engine_mcp/src/token.rs`: ed25519 capability tokens,
+  the registry's scope, expiry and quota checks, and the per-run dev issuer (MCP-02, review).
+- **Missing:** hash-chained signed audit segments, the kernel
   `AgentSync` phase, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
   `euc://` resources, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client,
-  streamable HTTP, search tools. Settings: 21 keys, 3 live.
+  streamable HTTP, search tools. Settings: 21 keys, 7 live.
 
 ## Work packages
 
@@ -63,7 +65,7 @@ stdio tests pass untouched).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A server started for a task grants only that task's permissions through a short-lived
 token, and calls over quota fail cleanly (EMCP-D4).

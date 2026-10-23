@@ -38,6 +38,8 @@ euc_vfx = { workspace = true }
 euc_rhi = { workspace = true }
 euc_math = { workspace = true }
 ron = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

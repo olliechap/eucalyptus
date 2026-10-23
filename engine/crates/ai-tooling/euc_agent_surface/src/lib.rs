@@ -2,7 +2,9 @@
 //!
 //! A module describes what an agent may do with it as tools ([`ToolDesc`]) on an
 //! [`AgentSurface`]. A [`Registry`] collects the surfaces, checks each call's
-//! [`Permission`] and arguments, runs it, and writes it to the [`AuditLog`].
+//! [`Permission`] and arguments, runs it, and writes it to the [`AuditLog`]. A registry given a
+//! [`TokenVerifier`] also needs a capability token ([`token`]) that grants the scope and is
+//! within its quotas.
 //!
 //! Protocols sit on top. `euc_engine_mcp` serves a registry over the Model Context
 //! Protocol, which Claude Code, Codex CLI, Gemini CLI, Cursor and most other harnesses
@@ -20,6 +22,7 @@
 mod audit;
 mod registry;
 mod schema;
+pub mod token;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -30,6 +33,7 @@ use serde_json::Value;
 pub use audit::{AuditEntry, AuditLog, Outcome};
 pub use registry::{NamespaceInfo, Registry, RegistryError};
 pub use schema::validate;
+pub use token::{issue, Quotas, TokenClaims, TokenError, TokenSigner, TokenVerifier};
 
 /// What a tool needs before it may run. Scopes are coarse so a person can reason about them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -143,6 +147,26 @@ impl Grants {
     pub fn iter(&self) -> impl Iterator<Item = Permission> + '_ {
         self.0.iter().copied()
     }
+
+    /// One bit per permission, at its index in [`Permission::ALL`], as tokens carry them.
+    pub fn bits(&self) -> u32 {
+        Permission::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| self.allows(**p))
+            .fold(0, |bits, (index, _)| bits | (1 << index))
+    }
+
+    /// The permissions whose bits are set; bits past [`Permission::ALL`] are ignored.
+    pub fn from_bits(bits: u32) -> Self {
+        Self::only(
+            Permission::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, p)| p),
+        )
+    }
 }
 
 /// One tool: its name, what it does, its input schema, and the permission it needs.
@@ -242,10 +266,26 @@ pub enum ToolError {
         tool: String,
         permission: Permission,
     },
+    /// The caller's capability token is missing, does not check, or has expired.
+    #[error("{0}")]
+    Unauthorized(String),
+    /// The token used up a quota. `retry_after_s` is set when waiting helps.
+    #[error("quota {quota} used up{}", retry(.retry_after_s))]
+    QuotaExceeded {
+        quota: String,
+        retry_after_s: Option<u64>,
+    },
     #[error("{what} not found. {hint}")]
     NotFound { what: String, hint: String },
     #[error("{0}")]
     Failed(String),
+}
+
+fn retry(after: &Option<u64>) -> String {
+    match after {
+        Some(s) => format!("; try again in {s} s"),
+        None => "; ask for a new token".into(),
+    }
 }
 
 fn at(pointer: &str) -> String {
@@ -282,6 +322,8 @@ impl ToolError {
             ToolError::UnknownTool { .. } => "unknown_tool",
             ToolError::InvalidInput { .. } => "invalid_input",
             ToolError::PermissionDenied { .. } => "permission_denied",
+            ToolError::Unauthorized(_) => "unauthorized",
+            ToolError::QuotaExceeded { .. } => "quota_exceeded",
             ToolError::NotFound { .. } => "not_found",
             ToolError::Failed(_) => "failed",
         }
@@ -418,6 +460,13 @@ mod tests {
         assert!(!read_only.allows(Permission::TaskWrite));
         assert!(!read_only.allows(Permission::EditorDrive));
         assert!(Grants::all().allows(Permission::TaskWrite));
+        for grants in [
+            Grants::all(),
+            read_only,
+            Grants::only([Permission::Capture]),
+        ] {
+            assert_eq!(Grants::from_bits(grants.bits()), grants);
+        }
     }
 
     #[test]

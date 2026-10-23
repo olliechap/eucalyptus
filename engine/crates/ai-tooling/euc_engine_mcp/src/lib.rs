@@ -31,6 +31,11 @@
 //! [`serve_registry`] adds the `editor` namespace, which reaches a running studio through the
 //! files of [`studio`]'s mailbox in `.eucalyptus/studio/`. The server opens no port and calls
 //! no model. Paths stay inside the project root.
+//!
+//! A server started for a task (`eucalyptus-mcp serve --task ID`) runs calls only under a
+//! capability token: [`token`] issues one with a key made for the run, and the registry checks
+//! its scopes, expiry and quotas on every call. A client may also send a token in
+//! `initialize`'s `_meta` as `eucalyptus/token`.
 
 #![forbid(unsafe_code)]
 
@@ -50,6 +55,7 @@ mod sessions;
 mod settings;
 pub mod studio;
 mod tasks;
+pub mod token;
 mod ui;
 mod vfx;
 
@@ -76,6 +82,7 @@ pub use sessions::{
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use tasks::TaskSurface;
+pub use token::{DevIssuer, TokenSettings};
 pub use ui::{UiSurface, UI_SCREENS};
 pub use vfx::VfxSurface;
 

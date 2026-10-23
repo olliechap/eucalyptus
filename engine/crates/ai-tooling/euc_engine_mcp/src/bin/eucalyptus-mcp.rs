@@ -5,18 +5,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use euc_agent_surface::{CallContext, Grants};
+use euc_agent_surface::{CallContext, Grants, Permission, Registry, TokenVerifier};
 use euc_agents::{Harness, HARNESSES};
-use euc_engine_mcp::{serve_registry, McpServer, StudioWatch};
+use euc_engine_mcp::{serve_registry, DevIssuer, McpServer, StudioWatch, TokenSettings};
 
 const USAGE: &str = "\
 eucalyptus-mcp: the Eucalyptus engine's tools for agents
 
 Usage:
-  eucalyptus-mcp serve [--root DIR] [--read-only]   Serve MCP over stdio. Harnesses run this.
-  eucalyptus-mcp tools [--root DIR] [--read-only]   List the tools.
-  eucalyptus-mcp call TOOL [JSON] [--root DIR]      Run one tool and print its result.
-  eucalyptus-mcp setup HARNESS [--root DIR]         Print the config that connects a harness.
+  eucalyptus-mcp serve [--root DIR] [--read-only] [TOKEN]   Serve MCP over stdio. Harnesses run this.
+  eucalyptus-mcp tools [--root DIR] [--read-only] [TOKEN]   List the tools.
+  eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
+  eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
+
+TOKEN runs every call under a capability token:
+  --task ID [--grant SCOPES]        Make a key for this run and a token for task ID. SCOPES is a
+                                    comma list such as catalogue.read,asset.read (default: all the
+                                    server grants). Lifetime and quotas: config/engine-mcp.ron.
+  --token-key HEX [--token TOKEN]   Check tokens from the issuer with this public key. Without
+                                    --token, the client sends one in initialize _meta as
+                                    eucalyptus/token.
 
 --root is the project folder (default: the current folder).
 --read-only hides tools that change the project, such as tasks_update, and every
@@ -40,10 +48,16 @@ fn main() -> ExitCode {
     } else {
         Grants::all()
     };
+    let auth = TokenArgs {
+        task: take_value(&mut args, "--task"),
+        grant: take_value(&mut args, "--grant"),
+        key: take_value(&mut args, "--token-key"),
+        token: take_value(&mut args, "--token"),
+    };
     let result = match args.first().map(String::as_str) {
-        Some("serve") => serve(&root, grants),
-        Some("tools") => tools(&root, grants),
-        Some("call") => call(&root, grants, args.get(1), args.get(2)),
+        Some("serve") => serve(&root, grants, &auth),
+        Some("tools") => tools(&root, grants, &auth),
+        Some("call") => call(&root, grants, &auth, args.get(1), args.get(2)),
         Some("setup") => setup(&root, args.get(1)),
         None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
@@ -60,9 +74,79 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve(root: &Path, grants: Grants) -> Result<(), String> {
-    let read_only = !grants.allows(euc_agent_surface::Permission::EditorDrive);
-    let registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
+/// How calls are authorised: by the server's grants alone, or under a capability token.
+struct TokenArgs {
+    task: Option<String>,
+    grant: Option<String>,
+    key: Option<String>,
+    token: Option<String>,
+}
+
+/// The served registry, with a token verifier and token when the arguments ask for one.
+fn registry(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Registry, String> {
+    let registry = serve_registry(root, grants.clone()).map_err(|err| err.to_string())?;
+    match (&auth.task, &auth.key) {
+        (None, None) => {
+            if auth.token.is_some() || auth.grant.is_some() {
+                return Err("--token needs --token-key, and --grant needs --task".into());
+            }
+            Ok(registry)
+        }
+        (Some(_), Some(_)) => Err("use --task or --token-key, not both".into()),
+        (Some(task), None) => {
+            let scopes = match &auth.grant {
+                Some(list) => parse_scopes(list)?,
+                None => grants,
+            };
+            let issuer = DevIssuer::generate()?;
+            let settings = TokenSettings::load(root);
+            let (token, claims) = issuer.issue(task, "eucalyptus-mcp", scopes, settings)?;
+            let mut registry = registry.with_token_verifier(issuer.verifier());
+            registry
+                .present_token(&token)
+                .map_err(|err| err.to_string())?;
+            let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
+            eprintln!(
+                "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
+                claims.id_hex(),
+                scopes.join(", "),
+                settings.ttl_s
+            );
+            Ok(registry)
+        }
+        (None, Some(key)) => {
+            let verifier = TokenVerifier::from_hex(key)
+                .ok_or("--token-key needs a 64-digit hex ed25519 public key")?;
+            let mut registry = registry.with_token_verifier(verifier);
+            if let Some(token) = &auth.token {
+                registry
+                    .present_token(token)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(registry)
+        }
+    }
+}
+
+fn parse_scopes(list: &str) -> Result<Grants, String> {
+    let mut scopes = Vec::new();
+    for name in list
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let known: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
+        scopes.push(
+            Permission::parse(name)
+                .ok_or_else(|| format!("unknown scope `{name}`; known: {}", known.join(", ")))?,
+        );
+    }
+    Ok(Grants::only(scopes))
+}
+
+fn serve(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<(), String> {
+    let read_only = !grants.allows(Permission::EditorDrive);
+    let registry = registry(root, grants, auth)?;
     eprintln!(
         "eucalyptus-mcp: serving {} with {} tools over stdio",
         root.display(),
@@ -74,10 +158,10 @@ fn serve(root: &Path, grants: Grants) -> Result<(), String> {
         .map_err(|err| format!("stdio: {err}"))
 }
 
-fn tools(root: &Path, grants: Grants) -> Result<(), String> {
-    let registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
+fn tools(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<(), String> {
+    let registry = registry(root, grants, auth)?;
     for tool in registry.tools() {
-        let marker = if registry.grants().allows(tool.permission) {
+        let marker = if registry.permits(tool.permission) {
             ""
         } else {
             "  (not granted)"
@@ -95,6 +179,7 @@ fn tools(root: &Path, grants: Grants) -> Result<(), String> {
 fn call(
     root: &Path,
     grants: Grants,
+    auth: &TokenArgs,
     tool: Option<&String>,
     json: Option<&String>,
 ) -> Result<(), String> {
@@ -103,7 +188,7 @@ fn call(
         Some(text) => serde_json::from_str(text).map_err(|err| format!("arguments: {err}"))?,
         None => serde_json::json!({}),
     };
-    let mut registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
+    let mut registry = registry(root, grants, auth)?;
     let output = registry
         .call(tool, &args, &CallContext::new("cli"))
         .map_err(|err| err.to_string())?;
