@@ -25,7 +25,6 @@ fn an_agent_finds_a_leak_between_marks() {
     let leaked: Vec<Vec<u8>> =
         with_tag(MemTag::Tools, || (0..2_000).map(|_| vec![0; 256]).collect());
     call(&mut registry, "mem_leak_mark", json!({ "name": "after" })).unwrap();
-    call(&mut registry, "mem_leak_sampling", json!({ "rate": 0 })).unwrap();
 
     let diff = call(
         &mut registry,
@@ -38,10 +37,13 @@ fn an_agent_finds_a_leak_between_marks() {
     let bytes = top["live_bytes_estimate"].as_u64().unwrap();
     assert!((300_000..=700_000).contains(&bytes), "{diff}");
     assert!(top["site"][0].as_str().unwrap().starts_with("0x"), "{diff}");
-    assert_eq!(diff["sample_rate"], 0);
+    assert_eq!(diff["sample_rate"], 4);
 
+    // Rate 0 stops sampling and clears the samples.
+    call(&mut registry, "mem_leak_sampling", json!({ "rate": 0 })).unwrap();
     let status = call(&mut registry, "mem_leak_status", json!({})).unwrap();
     assert_eq!(status["marks"].as_array().unwrap().len(), 2, "{status}");
+    assert_eq!(status["live_samples"], 0, "{status}");
     let report = call(&mut registry, "mem_report", json!({ "tags": ["Tools"] })).unwrap();
     assert!(
         report["tags"][0]["allocated"].as_i64().unwrap() >= 2_000 * 256,
