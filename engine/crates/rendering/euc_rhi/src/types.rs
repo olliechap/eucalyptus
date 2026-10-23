@@ -354,11 +354,16 @@ impl Format {
     }
 
     pub fn is_compressed(self) -> bool {
-        self.block_size().0 > 1
+        self.block_dims().0 > 1
     }
 
-    /// Texel block width and height (4×4 for BC formats).
-    pub fn block_size(self) -> (u32, u32) {
+    /// Texel block width, height and bytes: `(4, 4, 16)` for BC7, `(1, 1, 4)` for RGBA8.
+    pub fn block_size(self) -> (u32, u32, u32) {
+        let (w, h) = self.block_dims();
+        (w, h, self.block_bytes())
+    }
+
+    fn block_dims(self) -> (u32, u32) {
         match self {
             Format::Bc1RgbaUnorm
             | Format::Bc1RgbaUnormSrgb
@@ -446,7 +451,7 @@ impl Format {
 
     /// Bytes for a `width`×`height` image of this format, tightly packed.
     pub fn image_bytes(self, width: u32, height: u32) -> u64 {
-        let (bw, bh) = self.block_size();
+        let (bw, bh) = self.block_dims();
         u64::from(width.div_ceil(bw))
             * u64::from(height.div_ceil(bh))
             * u64::from(self.block_bytes())

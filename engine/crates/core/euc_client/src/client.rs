@@ -745,5 +745,6 @@ fn device_desc(program: &str) -> DeviceDesc {
     DeviceDesc {
         label: program.into(),
         max_frames_in_flight: 2,
+        ..DeviceDesc::default()
     }
 }
