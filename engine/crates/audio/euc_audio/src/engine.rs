@@ -620,36 +620,6 @@ impl AudioEngine {
         Ok(id)
     }
 
-    /// Renders a chip-tune song (see [`crate::render_song`]) and loads it under `name` at the
-    /// engine's sample rate, looping at its loop point when it has one. Returns the media and
-    /// whether it loops.
-    pub fn load_chip_song(
-        &mut self,
-        name: &str,
-        song: &crate::ChipSong,
-    ) -> Result<(MediaId, bool), AudioError> {
-        let rendered = crate::render_song(song, self.config.sample_rate)
-            .map_err(|e| AudioError::Config(e.to_string()))?;
-        self.load_rendered(name, &rendered)
-    }
-
-    /// Loads a song rendered elsewhere (such as on a worker thread) under `name`. Returns the
-    /// media and whether it loops.
-    pub fn load_rendered(
-        &mut self,
-        name: &str,
-        song: &crate::RenderedSong,
-    ) -> Result<(MediaId, bool), AudioError> {
-        let id = self.load_media_looped(
-            name,
-            &song.samples,
-            2,
-            song.sample_rate,
-            song.loop_start.unwrap_or(0),
-        )?;
-        Ok((id, song.loop_start.is_some()))
-    }
-
     fn attach_media(
         &mut self,
         name: Option<&str>,

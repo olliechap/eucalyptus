@@ -28,7 +28,9 @@ Built-in placeholders are made in code (`euc_asset_pipeline::placeholder`): a ma
 
 **Done (generated credits, ADB-04).** `credits` lists every source asset whose provenance is third party once, from the entry for its current bytes (else its latest), with the author (the entry's attribution, else the source's vendor), licence and source page, sorted by author and path; `credits_markdown` writes it as a section per author. `eucalyptus-cook provenance credits` writes a game's `CREDITS.md` at its project root (`--out` for elsewhere), so the file is no longer written by hand.
 
-**Still to do.** The on-disk index cache (the index is rebuilt from `.meta` files on open), `.mreg`, placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search and the agent surface. No third-party batch in the repository waits for approval now.
+**Done (index cache, ADB-01).** `AssetDb::open` keeps each `.meta` file's size, modification time and parsed contents in `.eucalyptus/assetdb/index.bin` under the content root (a magic word, a format version and the blake3 hash of the body, which is RON). The next open still walks the folders but reads only the sidecars that are new or whose size or time changed; one changed in the same clock tick as the cache was written is read again too. A missing, cut, altered or old-version cache is ignored and written again, so the `.meta` files stay the source of truth. `AssetDb::open_stats` says how many sidecars came from the cache. A property test compares cached opens with full rebuilds over random retags, deletes and additions. `assetdb.record_cache_mb` is still not read: this cache is on disk, not a record cache in memory. `.eucalyptus/` folders are git-ignored at any depth.
+
+**Still to do.** `.mreg`, placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search and the agent surface. No third-party batch in the repository waits for approval now.
 
 ## Purpose and scope
 

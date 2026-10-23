@@ -29,6 +29,7 @@ euc_physics = { workspace = true }
 euc_gameplay = { workspace = true }
 euc_audio = { workspace = true }
 euc_script = { workspace = true }
+euc_settings = { workspace = true }
 euc_ui = { workspace = true }
 euc_lighting = { workspace = true }
 euc_post = { workspace = true }

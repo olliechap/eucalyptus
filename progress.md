@@ -12,7 +12,7 @@
 - **Phases 1 and 2 have no game any more.** The P1 and P2 games were removed in October 2026. Their phases still set module levels, and every module due by P2 is built to its P2 row except the debts listed in the module table; phase gates that needed those games (shipping them, their goldens and budgets) no longer apply.
 - **No game lives in this repository.** Games live in their own repositories. The phase games are generic: each phase's plan says what its game must exercise, and the game is chosen when the phase is built.
 - **The studio lives in its own repository** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration modules (rows 43 to 46 below) went with it. The engine keeps what the studio builds on: the agent surface, the task board, the engine MCP server and its studio link, the Play protocol (`euc_kernel::pie`) and the settings files.
-- **A 2D game built on the engine added modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer in `euc_audio`.
+- **A 2D game built on the engine added modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer (now `euc_audio_chip`).
 - **Phase 3 is partly built:** the transport, math, input, kernel and diagnostics foundations, navigation v1 (partial), telemetry v1, the mission HUD, session-locked settings, the competitive audio cue bar and the competitive post-processing profile are merged. Replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, character rendering v1 and parts of navigation v1 are not built; see the phase 3 status below. Phase 3 is built in two halves: P3a, the single-player slice, then P3b, the same slice online.
 - **The local CI passes** (`cargo run -p xtask -- ci`: format, clippy, every test, determinism, the layer, server, settings and plan checks).
 
@@ -51,7 +51,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Assets** | | | | | | |
 | Asset pipeline | v1: glTF/FBX/PNG/EXR/WAV, mesh optimisation, BC7/BC5, DDC, cooks | ↑ BC6H, KTX2, meshlets, audio encoding | v2: shared DDC, cook farm, determinism sandbox | ↑ ASTC | ↑ | v3: cache service, predictive cook |
 | IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ package signing, compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
-| Asset database | v1: ids, dependencies, search, provenance, validation | ↑ index cache, `.mreg`, agent surface | ↑ generated props and foliage | v2: provenance at scale | ↑ | v3: shared index, signed attestations |
+| Asset database | v1: ids, dependencies, search, provenance, validation | ↑ `.mreg`, agent surface | ↑ generated props and foliage | v2: provenance at scale | ↑ | v3: shared index, signed attestations |
 | **World** | | | | | | |
 | Tilemaps (new) | v1: tilesets, flags, animations, metatiles, layers, patterns | ✅ ↑ multi-layer maps with draw priority (TILE-01, review) | ↑ Tiled/LDtk import, editor paint tool | v2: chunked streamed layers | — | — |
 | World partition | — | — | v1: grid cells, streaming planner, HLOD, origin rebasing, data layers | v2: interiors, portals | ↑ server interest grid | v3: vertical slabs, shard cell sets |
@@ -115,7 +115,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
-| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
+| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks, on-disk index cache | **P2–P4 (v1):** `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the world frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
@@ -138,7 +138,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
 | 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
-| 28 | Audio engine | `euc_audio` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
+| 28 | Audio engine | `euc_audio`, `euc_audio_chip` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
 | 29 | Navigation | `euc_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
 | 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
@@ -148,7 +148,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
 | 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
 | 35 | UI runtime | `euc_ui`, `euc_ui_core` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), bitmap fonts, widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
-| 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, rebind rows, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
+| 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, rebind rows, player tools, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
 | 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; a camera beat; text boxes that type, scroll, page, wait and ask a question | **P3:** the closing beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** weekly live content. **P7:** v3 |
 | **Networking** | | | | | | |
 | 38 | Transport | — | — | ⚪ | Not started | **P3 (v1):** sockets, tokens, channels, network conditioner, loopback, QUIC control plane, relay. **P6 (v2):** in-house, batched IO, hole punching. **P7:** shard links |
@@ -412,9 +412,10 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Queries, BM25 search, validation rules run on save, import, cook and ship; budget profiles by type and path.
 - Marking a task done approves its asset batch under the person's name.
 - Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, review).
+- An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, review).
 
 **To do**
-- **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, placeholders looked up by asset id, semantic search, agent surface; budget scenes by real geometry instead of scene-file size.
+- **P2–P4 (v1):** `.mreg`, placeholders looked up by asset id, semantic search, agent surface; budget scenes by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
 - **P7 (v3):** shared team index service, signed provenance attestations, duplicate detection.
@@ -683,7 +684,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 
 ### Audio
 
-#### 28. Audio engine: `euc_audio` (L2)
+#### 28. Audio engine: `euc_audio`, `euc_audio_chip` (L2)
 
 Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles, propagation · P5 v2 acoustics, adaptive music · P6 ↑ voice playback · P7 v3
 
@@ -693,6 +694,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - Voice management with stealing and virtual voices; parameters driving events and buses; `post_at_tick`.
 - Allocation-free mixer on a cpal device thread or headless; mono, night mode, focus mute, bus volumes.
 - WAV capture of the mix off the real-time thread; `audio_*` agent tools over a headless engine (AUD-04, review).
+- The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, review).
 
 **To do**
 - **P2 debt (v1.x):** streaming decode and media decoding (callers hand in PCM today); bank import through the asset pipeline; `snd.debug_view`; raised device-thread priority; Miri or loom on the lock-free queue.
@@ -830,9 +832,10 @@ Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look un
 - Low to Ultra presets from row tiers; display stage, countdown, confirm and revert.
 - GPU probe from adapter facts and the RHI's timed pass, cached by GPU name.
 - Settings menu model and screen for any game; input application (dead zones, curves, invert, vibration, bindings); one-time P1 import.
+- Controls page rebind rows (listen, conflict swap, bindings lock) and the `settings_*` player tools over a headless store (SET-01, review).
 
 **To do**
-- **P2:** calibrate the timed-pass bands on the reference GPU (estimates today); first-launch card and brightness pattern; the controls page's rebind rows; the `settings.applied` event; agent surface. Adapter memory waits on RHI v2 (P4).
+- **P2:** calibrate the timed-pass bands on the reference GPU (estimates today); first-launch card and brightness pattern; the `settings.applied` event; rebinding and whole-profile tools. Adapter memory waits on RHI v2 (P4).
 - **P3:** session locks, cm/360 and DPI, roaming.
 - **P4:** view distance, foliage, motion blur, DOF, DRS, HDR rows.
 - **P5:** accessibility, ray tracing, console presets.

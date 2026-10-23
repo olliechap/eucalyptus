@@ -176,3 +176,29 @@ fn the_gpu_draws_bitmap_text_as_the_canvas_does() {
     assert_eq!(worst, 0, "bitmap glyphs are one atlas texel per pixel");
     assert!(device.take_validation_errors().is_empty());
 }
+
+#[test]
+fn the_sample_menu_grows_to_fit_a_bitmap_font() {
+    let font = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../content/fonts/Ubuntu-Light.ttf"),
+    )
+    .unwrap();
+    let mut ui = euc_ui::sample_menu(font, 320, 240).unwrap();
+    let (desc, image) = sample_bitmap_font();
+    ui.text_system()
+        .add_bitmap_font("pixel", desc, &image)
+        .unwrap();
+    ui.add_style_sheet("* { font-family: pixel; }").unwrap();
+    ui.update(&mut ReactiveCx::new(), &UiFrameInput::default());
+    let toggle = ui.find("#subtitles")[0];
+    let rect = ui.layout_rect(toggle).unwrap();
+    // 14 px rounds to 2x: nine 16 px cells, then the box's two 14 px marks, inside the padding.
+    assert!(rect.w >= 9.0 * 16.0 + 2.0 * 14.0, "{rect:?}");
+    let label_end = glyph_rects(&ui)
+        .iter()
+        .filter(|g| g.y >= rect.y && g.y < rect.bottom())
+        .map(|g| g.right())
+        .fold(0.0f32, f32::max);
+    assert!(label_end <= rect.right() - 14.0, "{label_end} vs {rect:?}");
+}

@@ -13,9 +13,10 @@
 - 5,335 lines, 37 tests: machine and profile documents, safe-video recovery, presets, the display
   transaction, the GPU probe, menu model, `PlayerSettings` screen for any game, session locks, look
   units, roaming export and import, `SettingsApplied`.
+- The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
+  `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
 - **Missing:** calibrated probe bands on a reference GPU, the first-launch card and brightness
-  pattern, rebind rows on the controls page, the agent surface, the roaming hand-off to online
-  services. The look rows stay hidden until input reads them (INPUT-04). Settings: 6 keys, 3 live.
+  pattern, rebinding and whole-profile tools, the roaming hand-off to online services. The look rows stay hidden until input reads them (INPUT-04). Settings: 6 keys, 3 live.
 
 ## Work packages
 
@@ -23,7 +24,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** The controls page lists actions with their bindings and rebinds them through input's
 `RebindTicket` with conflicts, and `settings.*` tools read and write rows (respecting locks).

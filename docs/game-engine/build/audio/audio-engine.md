@@ -15,8 +15,8 @@
   checked by `tests/rt_alloc.rs`), `spatial.rs` (attenuation, absorption, cones, Doppler, panning to
   stereo, 5.1, 7.1.4, headphones), `cue.rs` (HRTF parameters, distance bands, duck cap,
   occlusion rays, latency markers), `device.rs` (cpal, feature `device`, on by default).
-- `chip.rs` and `sequencer.rs` are the Game Boy-style synth and song player a 2D game was built on.
-  RFC-002 flags them as game-genre code in a core service.
+- `euc_audio_chip` holds the Game Boy-style synth and song player a 2D game was built on, moved out
+  of `euc_audio` (AUD-03) so the core mixer has no retro-synth code.
 - Only `euc_client` and games depend on `euc_audio`; servers send sound events through gameplay
   without the mixer, but there is no server-safe types crate yet.
 - **Missing:** `euc_audio_types`, compressed decoding (ADPCM, Opus) and streaming, `euc_audio_world`
@@ -53,7 +53,7 @@ Add it to `LAYERS`, the workspace and its `[package.metadata.euc]` side as `shar
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** `chip.rs` and `sequencer.rs` move to `euc_audio_chip` (L2), which depends on `euc_audio`
 for media loading, so the core mixer has no retro-synth code (RFC-002 "when touched" item).

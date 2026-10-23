@@ -14,11 +14,10 @@
   (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
   (`SourceList` import and check), `validate.rs` (rules, budget profiles). Placeholder fallbacks
   live in `euc_asset_pipeline` (`placeholder.rs`, `Content`) with the cook's refusal of missing
-  references (ADB-03, review).
+  references (ADB-03, review). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
-- **Missing:** the on-disk index cache (the index is rebuilt from `.meta` files on every open),
-  `.mreg`, placeholders by asset id, semantic search, the agent surface. `credits.rs` and
+- **Missing:** `.mreg`, placeholders by asset id, semantic search, the agent surface. `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, review).
   Settings: 4 keys, 2 live.
 
@@ -28,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Opening a project reads a cached index and checks only `.meta` files whose size or mtime
 changed, instead of rebuilding from every sidecar.

@@ -28,6 +28,7 @@ members = [
     "crates/simulation/euc_physics",
     "crates/simulation/euc_animation",
     "crates/audio/euc_audio",
+    "crates/audio/euc_audio_chip",
     "crates/audio/euc_audio_types",
     "crates/gameplay/euc_input",
     "crates/networking/euc_transport",
@@ -88,6 +89,7 @@ euc_physics = { path = "crates/simulation/euc_physics" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio_types = { path = "crates/audio/euc_audio_types" }
 euc_audio = { path = "crates/audio/euc_audio" }
+euc_audio_chip = { path = "crates/audio/euc_audio_chip" }
 euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_ui = { path = "crates/gameplay/euc_ui" }

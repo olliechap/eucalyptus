@@ -4,6 +4,10 @@
 //! `config/` (project) and `engine/games/<game>/config/` (one game). See
 //! `docs/game-engine/settings.md`. The studio's Settings page reads the same files and saves
 //! through `settings_set`, so people and agents share one set of checks.
+//!
+//! The player's settings (`euc_settings`) have their own tools over a headless store kept in
+//! memory: `settings_catalogue`, `settings_document`, `settings_apply`, `settings_revert_display`
+//! and `settings_locks`. Writes go through the same session locks the Settings screen obeys.
 
 use std::path::{Path, PathBuf};
 
@@ -15,21 +19,156 @@ use euc_knowledge::MODULES_DIR;
 use euc_reflect::settings::{
     Catalogue, Kind, Resolved, Scope, Setting, SettingValue, Tier, Values, Violation,
 };
+use euc_reflect::LocKey;
+use euc_settings::{
+    build_menu, LockRule, MenuOptions, PlayerSettings, PlayerSettingsDesc, SessionLocks,
+    SettingsError,
+};
 use serde_json::{json, Value};
 
 /// Most settings one `settings_list` call returns.
 const LIST_LIMIT: usize = 200;
 
-/// The settings catalogue for one project.
+/// The settings catalogue for one project, and a headless player settings store.
 pub struct SettingsSurface {
     root: PathBuf,
+    player: Option<PlayerSettings>,
 }
 
 impl SettingsSurface {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            player: None,
         }
+    }
+
+    /// The headless player settings: every live player row of the engine, kept in memory.
+    fn player(&mut self) -> &mut PlayerSettings {
+        self.player
+            .get_or_insert_with(|| PlayerSettings::open(PlayerSettingsDesc::default(), None).0)
+    }
+
+    fn catalogue_rows(&mut self) -> Value {
+        let store = &self.player().store;
+        let options = MenuOptions {
+            show_unbuilt: true,
+            max_phase: u8::MAX,
+        };
+        let rows: Vec<Value> = build_menu(store, &options)
+            .iter()
+            .flat_map(|page| page.rows.iter().map(move |row| (page.page, row)))
+            .map(|(page, row)| {
+                let lock = store.locks().get(&row.key);
+                let setting = store.catalogue().setting(&row.key);
+                json!({
+                    "key": row.key,
+                    "page": page.id(),
+                    "value": row.value.to_json(),
+                    "scope": setting.and_then(|s| s.player).map(|p| format!("{p:?}").to_lowercase()),
+                    "state": format!("{:?}", row.state).to_lowercase(),
+                    "cost": row.cost.iter().map(|c| format!("{c:?}").to_lowercase()).collect::<Vec<_>>(),
+                    "locked": lock.is_some(),
+                    "lock_reason": lock.map(|l| format!("{:016x}", l.reason.0)),
+                })
+            })
+            .collect();
+        json!({ "count": rows.len(), "rows": rows })
+    }
+
+    fn document(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        let which = args.required_str("store")?.to_string();
+        let store = &self.player().store;
+        let doc = match which.as_str() {
+            "machine" => serde_json::to_value(store.machine()),
+            "profile" => serde_json::to_value(store.profile()),
+            _ => return Err(ToolError::invalid("/store", "machine or profile")),
+        };
+        doc.map_err(|e| ToolError::failed(e.to_string()))
+    }
+
+    fn apply(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        let Some(Value::Object(patch)) = args.0.get("patch") else {
+            return Err(ToolError::invalid(
+                "/patch",
+                "an object of setting keys to values",
+            ));
+        };
+        let mut applied = Vec::new();
+        let mut refused = Vec::new();
+        let mut display = false;
+        for (key, value) in patch {
+            let Some(value) = SettingValue::from_json(value) else {
+                return Err(ToolError::invalid(format!("/patch/{key}"), "a value"));
+            };
+            match self.player().apply(key, value) {
+                Ok(staged) => {
+                    applied.push(key.clone());
+                    display |= staged.is_some();
+                }
+                Err(e) => refused.push(json!({
+                    "key": key,
+                    "locked": matches!(e, SettingsError::Locked { .. }),
+                    "reason": e.to_string(),
+                })),
+            }
+        }
+        let store = &self.player().store;
+        Ok(json!({
+            "ok": refused.is_empty(),
+            "applied": applied,
+            "refused": refused,
+            "pending_restart": store.pending_restart(),
+            "display_staged": display,
+        }))
+    }
+
+    fn revert_display(&mut self) -> Value {
+        let reverted = self.player().revert_display().is_some();
+        json!({ "ok": reverted, "reverted": reverted })
+    }
+
+    fn locks(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        let Some(Value::Array(list)) = args.0.get("locks") else {
+            return Err(ToolError::invalid(
+                "/locks",
+                "an array of locks; [] lifts them all",
+            ));
+        };
+        let mut locks = SessionLocks::new();
+        for (i, lock) in list.iter().enumerate() {
+            let at = |field: &str| format!("/locks/{i}/{field}");
+            let key = lock
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid(at("key"), "a setting key"))?;
+            let reason = LocKey::from_id(
+                lock.get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("settings.locked"),
+            );
+            let rule = if let Some(value) = lock.get("value") {
+                LockRule::Value(
+                    SettingValue::from_json(value)
+                        .ok_or_else(|| ToolError::invalid(at("value"), "a value"))?,
+                )
+            } else if let Some(Value::Array(values)) = lock.get("forbid") {
+                LockRule::Forbid(values.iter().filter_map(SettingValue::from_json).collect())
+            } else {
+                let number = |field: &str| {
+                    lock.get(field).and_then(Value::as_f64).ok_or_else(|| {
+                        ToolError::invalid(at(field), "value, forbid, or min and max")
+                    })
+                };
+                LockRule::Range {
+                    min: number("min")?,
+                    max: number("max")?,
+                }
+            };
+            locks.add(key, rule, reason);
+        }
+        self.player().set_locks(locks);
+        Ok(json!({ "applied": list.len() }))
     }
 
     fn catalogue(&self) -> Result<Catalogue, ToolError> {
@@ -372,7 +511,7 @@ impl AgentSurface for SettingsSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "Every module's settings: find them, read a game's values and the rules between them, and change the ones the engine reads."
+        "Every module's settings: find them, read a game's values and the rules between them, and change the ones the engine reads. The player's settings in a headless store: rows, documents, edits and session locks."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -434,6 +573,80 @@ impl AgentSurface for SettingsSurface {
                 "required": ["key", "value"],
                 "additionalProperties": false
             })),
+            ToolDesc::new(
+                "settings_catalogue",
+                "List player settings rows",
+                "Lists the player's Settings rows in a headless store: key, page, value, machine or profile, whether the engine reads it, cost tags, and any session lock.",
+                Permission::WorldRead,
+            )
+            .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
+            ToolDesc::new(
+                "settings_document",
+                "Read a player settings document",
+                "Reads the headless store's machine document (display, graphics, the GPU probe) or profile document (controls, audio, interface, bindings), non-default values only.",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": { "store": { "type": "string", "enum": ["machine", "profile"] } },
+                "required": ["store"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "settings_apply",
+                "Change player settings",
+                "Writes rows in the headless store as the Settings screen does: display rows are staged (settings_revert_display puts them back), others are saved. Session locks refuse what they forbid; refused rows come back with the reason.",
+                Permission::WorldWrite,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "patch": {
+                        "type": "object",
+                        "description": "Setting keys to new values.",
+                        "additionalProperties": { "type": ["boolean", "number", "string"] }
+                    }
+                },
+                "required": ["patch"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "settings_revert_display",
+                "Revert a staged display mode",
+                "Puts back the last confirmed display mode in the headless store.",
+                Permission::WorldWrite,
+            )
+            .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
+            ToolDesc::new(
+                "settings_locks",
+                "Set session locks",
+                "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
+                Permission::WorldWrite,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "locks": {
+                        "type": "array",
+                        "maxItems": 200,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": { "type": "string" },
+                                "value": { "type": ["boolean", "number", "string"] },
+                                "min": { "type": "number" },
+                                "max": { "type": "number" },
+                                "forbid": { "type": "array", "items": { "type": ["boolean", "number", "string"] } },
+                                "reason": { "type": "string", "description": "A string id the screen shows." }
+                            },
+                            "required": ["key"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["locks"],
+                "additionalProperties": false
+            })),
         ]
     }
 
@@ -447,6 +660,11 @@ impl AgentSurface for SettingsSurface {
             "settings_list" => self.list(args)?,
             "settings_get" => self.get(args)?,
             "settings_set" => self.set(args)?,
+            "settings_catalogue" => self.catalogue_rows(),
+            "settings_document" => self.document(args)?,
+            "settings_apply" => self.apply(args)?,
+            "settings_revert_display" => self.revert_display(),
+            "settings_locks" => self.locks(args)?,
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
         };
         Ok(value.into())
@@ -634,6 +852,82 @@ mod tests {
         assert!(
             matches!(wrong, ToolError::InvalidInput { ref pointer, .. } if pointer == "/value")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn player_rows_are_edited_headless_and_locks_hold() {
+        let root = project("player");
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SettingsSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+
+        let rows = call("settings_catalogue", json!({})).unwrap();
+        let master = rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == "snd.master_db")
+            .expect("the master volume row")
+            .clone();
+        assert_eq!(master["page"], "audio");
+        assert_eq!(master["scope"], "profile");
+        assert_eq!(master["locked"], false);
+
+        let applied = call(
+            "settings_apply",
+            json!({ "patch": { "snd.master_db": -6.0 } }),
+        )
+        .unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["applied"][0], "snd.master_db");
+        let profile = call("settings_document", json!({ "store": "profile" })).unwrap();
+        assert!(profile.to_string().contains("snd.master_db"), "{profile}");
+
+        // A lock refuses the write and keeps the saved value; lifting it allows writes again.
+        call(
+            "settings_locks",
+            json!({ "locks": [{ "key": "snd.master_db", "value": 0.0, "reason": "mode.ranked" }] }),
+        )
+        .unwrap();
+        let refused = call(
+            "settings_apply",
+            json!({ "patch": { "snd.master_db": -12.0 } }),
+        )
+        .unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["refused"][0]["locked"], true);
+        let rows = call("settings_catalogue", json!({})).unwrap();
+        assert!(rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == "snd.master_db" && r["locked"] == true));
+        // The display path obeys locks too.
+        call(
+            "settings_locks",
+            json!({ "locks": [{ "key": "plat.window_mode", "value": "borderless" }] }),
+        )
+        .unwrap();
+        let display = call(
+            "settings_apply",
+            json!({ "patch": { "plat.window_mode": "windowed" } }),
+        )
+        .unwrap();
+        assert_eq!(display["refused"][0]["locked"], true);
+        call("settings_locks", json!({ "locks": [] })).unwrap();
+        let staged = call(
+            "settings_apply",
+            json!({ "patch": { "plat.window_mode": "windowed" } }),
+        )
+        .unwrap();
+        assert_eq!(staged["display_staged"], true);
+        let reverted = call("settings_revert_display", json!({})).unwrap();
+        assert_eq!(reverted["reverted"], true);
+        let bad = call("settings_document", json!({ "store": "nope" })).unwrap_err();
+        assert!(matches!(bad, ToolError::InvalidInput { .. }));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

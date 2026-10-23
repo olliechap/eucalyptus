@@ -1,6 +1,8 @@
 //! The player's input: raw devices, the game's action map, the menu bridge and prompt labels.
 
-use euc_input::{ActionMap, DeviceFamily, InputAction, InputContext, InputRuntime, PlayerSlot};
+use euc_input::{
+    ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRuntime, PlayerSlot,
+};
 use euc_platform::{now_ns, GamepadBackend, RawInput, RawInputDesc, RawInputEvent};
 use euc_ui::{ui_actions, UiFrameInput, UiInputBridge};
 
@@ -23,12 +25,15 @@ pub struct Input {
     pub raw: RawInput,
     pub runtime: InputRuntime,
     pub bridge: UiInputBridge,
+    /// The game's own actions, in [`InputDesc`] order: the rows of the Controls page.
+    actions: Vec<ActionId>,
 }
 
 impl Input {
     /// Input for `desc`, with native gamepads or, with `native_pads` false, a headless backend
     /// (screenshot runs and tests).
     pub fn new(desc: InputDesc, native_pads: bool) -> Self {
+        let ids = desc.actions.iter().map(|a| a.id).collect();
         let mut actions = desc.actions;
         actions.extend(ui_actions());
         let mut map = ActionMap::new(&actions);
@@ -48,6 +53,7 @@ impl Input {
             raw,
             runtime: InputRuntime::new(map),
             bridge: UiInputBridge::new(PLAYER),
+            actions: ids,
         }
     }
 
@@ -68,6 +74,11 @@ impl Input {
 
     pub fn map(&self) -> &ActionMap {
         &self.runtime.map
+    }
+
+    /// The game's own actions, without the menus', as [`InputDesc::actions`] lists them.
+    pub fn game_actions(&self) -> &[ActionId] {
+        &self.actions
     }
 
     /// The menus' input this frame.

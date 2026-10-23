@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use euc_reflect::settings::{SettingValue, Values};
 
+use crate::cache::{Entry, IndexCache, OpenStats, Stamp};
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{meta_path_for, DeclaredRef, MetaFile, META_EXTENSION, META_FORMAT};
@@ -143,6 +144,7 @@ pub struct AssetDb {
     rules: Vec<Box<dyn ValidationRule>>,
     changes: Vec<AssetRecordChanged>,
     problems: Vec<String>,
+    open_stats: OpenStats,
 }
 
 impl std::fmt::Debug for AssetDb {
@@ -165,7 +167,9 @@ impl AssetDb {
         Self::default()
     }
 
-    /// Reads every `.meta` under `content_root` and builds the index.
+    /// Reads every `.meta` under `content_root` and builds the index. Sidecars that have not
+    /// changed since the last open come from the index cache ([`crate::CACHE_PATH`]), which is
+    /// written again afterwards; [`AssetDb::open_stats`] says how many.
     ///
     /// Two sidecars that claim one id keep it for the first path in name order; the other
     /// gets a fresh id, written back to its `.meta`, and a warning. A `.meta` whose source
@@ -179,6 +183,12 @@ impl AssetDb {
         let mut metas = Vec::new();
         collect_metas(content_root, &mut metas, &mut 0);
         metas.sort();
+        let (cache, cache_valid) = IndexCache::load(content_root);
+        let mut fresh = BTreeMap::new();
+        let mut stats = OpenStats {
+            cache_valid,
+            ..OpenStats::default()
+        };
         let mut duplicates = Vec::new();
         for meta_path in metas {
             let source = meta_path.with_extension("");
@@ -190,22 +200,45 @@ impl AssetDb {
                     .push(format!("{rel}.{META_EXTENSION} has no source file"));
                 continue;
             }
-            let meta = match MetaFile::read(&meta_path) {
-                Ok(meta) => meta,
-                Err(err) => {
-                    db.problems.push(err.to_string());
-                    continue;
+            let meta_rel = format!("{rel}.{META_EXTENSION}");
+            let mut stamp = Stamp::of(&meta_path);
+            let cached = stamp.and_then(|s| cache.get(&meta_rel, s)).cloned();
+            let mut meta = match cached {
+                Some(meta) => {
+                    stats.cached += 1;
+                    meta
+                }
+                None => {
+                    stats.read += 1;
+                    match MetaFile::read(&meta_path) {
+                        Ok(meta) => meta,
+                        Err(err) => {
+                            db.problems.push(err.to_string());
+                            continue;
+                        }
+                    }
                 }
             };
-            let mut meta = meta;
             if let Some(existing) = db.records.get(&meta.id) {
                 let first = existing.source_path.clone().unwrap_or_default();
                 duplicates.push((meta.id, first, rel.clone()));
                 meta.id = AssetId::new_v7();
                 meta.write(&meta_path)?;
+                stamp = Stamp::of(&meta_path);
+            }
+            if let Some(stamp) = stamp {
+                fresh.insert(
+                    meta_rel,
+                    Entry {
+                        stamp,
+                        meta: meta.clone(),
+                    },
+                );
             }
             db.insert_from_meta(&rel, meta);
         }
+        IndexCache::save(content_root, &fresh);
+        db.open_stats = stats;
         for (old, first, second) in duplicates {
             if let Some(id) = db.by_path.get(&second).copied() {
                 db.problems.push(format!(
@@ -251,6 +284,11 @@ impl AssetDb {
         self.rebuild_edges(id);
         self.refresh(id);
         self.changes.push(AssetRecordChanged::Created(id));
+    }
+
+    /// How the last [`AssetDb::open`] used the index cache.
+    pub fn open_stats(&self) -> OpenStats {
+        self.open_stats
     }
 
     /// The content folder `.meta` paths are relative to, when there is one.

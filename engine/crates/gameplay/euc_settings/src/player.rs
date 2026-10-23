@@ -207,6 +207,9 @@ pub struct SettingsView {
     pub rows: Vec<ViewRow>,
     /// A display change is on screen and waits for Keep.
     pub confirming: bool,
+    /// The Controls page's binding rows, which the game fills from its action map
+    /// ([`PlayerSettings::binding_rows`]); empty on other pages.
+    pub bindings: Vec<crate::controls::BindingRow>,
 }
 
 impl SettingsView {
@@ -223,6 +226,14 @@ impl SettingsView {
                     && a.stick == b.stick
                     && a.locked == b.locked
                     && a.control.kind() == b.control.kind()
+            })
+            && self.bindings.len() == other.bindings.len()
+            && self.bindings.iter().zip(&other.bindings).all(|(a, b)| {
+                a.action == b.action
+                    && a.note == b.note
+                    && a.locked == b.locked
+                    && a.conflict == b.conflict
+                    && a.cells.len() == b.cells.len()
             })
     }
 }
@@ -241,6 +252,10 @@ pub enum ScreenEffect {
     /// Leave the Settings screen, applying this display mode first when there is one (a change
     /// that was not kept goes back).
     Leave(Option<DisplaySettings>),
+    /// Listen for a control for this slot: [`PlayerSettings::start_rebind`] with the action map.
+    Rebind(crate::controls::BindingSlot),
+    /// Settle the conflict: [`PlayerSettings::answer_conflict`] with the action map.
+    Conflict(euc_input::ConflictChoice),
 }
 
 fn round_to(v: f64, step: f64) -> f64 {
@@ -319,6 +334,7 @@ pub struct PlayerSettings {
     pub store: SettingsStore,
     rows: Vec<String>,
     cvars: CVarRegistry,
+    pub(crate) rebinding: Option<crate::controls::Rebinding>,
 }
 
 impl PlayerSettings {
@@ -337,6 +353,7 @@ impl PlayerSettings {
                 store,
                 rows: desc.rows,
                 cvars: CVarRegistry::new(),
+                rebinding: None,
             },
             report,
         )
@@ -457,21 +474,51 @@ impl PlayerSettings {
             key: row.key.clone(),
             message: "not a value for this row".into(),
         })?;
-        if is_display(&row.key) {
+        self.apply(&row.key, value)
+    }
+
+    /// Writes one row by key as the screen does: a display row is staged, and the caller applies
+    /// the returned mode and confirms or reverts it; any other row is saved. Session locks apply
+    /// to both, so a tool cannot write what the screen would refuse.
+    pub fn apply(
+        &mut self,
+        key: &str,
+        value: SettingValue,
+    ) -> Result<Option<DisplaySettings>, SettingsError> {
+        if is_display(key) {
+            let setting = self
+                .store
+                .catalogue()
+                .setting(key)
+                .ok_or_else(|| SettingsError::Unknown(key.to_string()))?;
+            let value = setting
+                .kind
+                .accept(&value)
+                .map_err(|message| SettingsError::Invalid {
+                    key: key.to_string(),
+                    message,
+                })?;
+            self.store
+                .locks()
+                .check(key, &value)
+                .map_err(|reason| SettingsError::Locked {
+                    key: key.to_string(),
+                    reason,
+                })?;
             let current = self.display().to_settings();
             let staged = DisplaySettings::from_settings(|k| {
-                if k == row.key {
+                if k == key {
                     Some(value.clone())
                 } else {
                     current
                         .iter()
-                        .find(|(key, _)| *key == k)
+                        .find(|(name, _)| *name == k)
                         .map(|(_, v)| v.clone())
                 }
             });
             return Ok(Some(self.store.stage_display(staged)));
         }
-        self.store.set(&row.key, value)?;
+        self.store.set(key, value)?;
         Ok(None)
     }
 
@@ -502,6 +549,8 @@ impl PlayerSettings {
                 .revert_display()
                 .map_or(ScreenEffect::None, ScreenEffect::Display),
             ScreenCommand::Back => ScreenEffect::Leave(self.revert_display()),
+            ScreenCommand::Rebind(at) => ScreenEffect::Rebind(at),
+            ScreenCommand::Conflict(choice) => ScreenEffect::Conflict(choice),
         })
     }
 
@@ -564,6 +613,7 @@ impl PlayerSettings {
             page,
             rows,
             confirming: self.store.display_change().is_some(),
+            bindings: Vec::new(),
         }
     }
 

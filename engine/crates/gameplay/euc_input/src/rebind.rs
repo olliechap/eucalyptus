@@ -339,6 +339,20 @@ impl ActionMap {
         }
     }
 
+    /// The control in one of an action's slots for a device family: the player's own change
+    /// when there is one, else the preset's, else the slot-th binding of that family in the
+    /// highest context that binds the action. `None` for an empty or cleared slot. A controls
+    /// page shows a slot with this.
+    pub fn binding_in_slot(
+        &self,
+        player: PlayerSlot,
+        action: ActionId,
+        family: DeviceFamily,
+        slot: u8,
+    ) -> Option<Control> {
+        self.slot_control(player, action, family, slot)
+    }
+
     /// The controls bound to an action for a player, in the highest context that binds it.
     /// UI glyphs read this.
     pub fn bindings_for(&self, player: PlayerSlot, action: ActionId) -> Vec<Control> {
