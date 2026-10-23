@@ -3,7 +3,9 @@
 //! frames. [`Metatiles`] group tiles into larger stamps (blocks of 2x2 or 4x4 tiles, as many 2D
 //! games store their maps), and a [`TileLayer`] is a rectangle of tiles, built directly or by
 //! expanding a grid of metatiles. A [`TilePattern`] repeats a small grid forever, for the border
-//! drawn around a map.
+//! drawn around a map. A [`TileMap`] stacks named layers in a draw order, each with its own
+//! parallax, and splits what they show into the tiles drawn below sprites and those drawn above
+//! them ([`DrawPass`]).
 //!
 //! The crate does no drawing. [`TileLayer::visible`] and [`TilePattern::visible`] list the tiles
 //! a pixel rectangle sees, with their pixel positions, and [`TileSet::source_rect`] says where
@@ -12,8 +14,12 @@
 
 #![forbid(unsafe_code)]
 
+use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// `tile.animate`: plays tile animations. Off draws each animated tile's first frame.
+pub const ANIMATE: &str = "tile.animate";
 
 /// A tile's index in its [`TileSet`].
 pub type TileId = u16;
@@ -389,6 +395,144 @@ impl TileLayer {
     }
 }
 
+/// One layer of a [`TileMap`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapLayer {
+    pub name: String,
+    pub tiles: TileLayer,
+    /// Draw order: 0 is the ground, below 0 draws under it, above 0 draws over sprites.
+    #[serde(default)]
+    pub order: i16,
+    /// How far this layer moves with the view, per axis: 1 moves with it, 0.5 half as far.
+    #[serde(default = "no_parallax")]
+    pub parallax: (f32, f32),
+}
+
+fn no_parallax() -> (f32, f32) {
+    (1.0, 1.0)
+}
+
+impl MapLayer {
+    /// A ground-order layer with no parallax.
+    pub fn new(name: impl Into<String>, tiles: TileLayer, order: i16) -> Self {
+        Self {
+            name: name.into(),
+            tiles,
+            order,
+            parallax: no_parallax(),
+        }
+    }
+}
+
+/// Which half of a frame a [`TileMap`] draw belongs to: before the sprites or after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DrawPass {
+    Below,
+    Above,
+}
+
+/// Several tile layers drawn in order. Layers stay sorted by `order`; layers with the same order
+/// keep the order they were pushed in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TileMap {
+    pub layers: Vec<MapLayer>,
+    /// `tile.animate`: when off, every animated tile draws its first frame.
+    #[serde(default = "animate_default")]
+    pub animate: bool,
+}
+
+fn animate_default() -> bool {
+    true
+}
+
+impl Default for TileMap {
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            animate: true,
+        }
+    }
+}
+
+impl TileMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a layer after every layer whose order is the same or lower.
+    pub fn push(&mut self, layer: MapLayer) {
+        let at = self.layers.partition_point(|l| l.order <= layer.order);
+        self.layers.insert(at, layer);
+    }
+
+    /// The layer named `name`.
+    pub fn layer(&self, name: &str) -> Option<&MapLayer> {
+        self.layers.iter().find(|l| l.name == name)
+    }
+
+    /// Applies one of this module's settings. True when the key is one of them and the value
+    /// fits.
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        match key {
+            ANIMATE => value.as_bool().is_some_and(|v| {
+                self.animate = v;
+                true
+            }),
+            _ => false,
+        }
+    }
+
+    /// The tiles one pass draws, layer by layer in draw order. Layers with order below 0 and
+    /// tiles without `above_flag` go [`DrawPass::Below`]; layers with order above 0, and tiles
+    /// with `above_flag` on any layer, go [`DrawPass::Above`]. The flag is the game's, tested on
+    /// the tile the layer holds (before animation). `origin` is where the ground layer's top-left
+    /// corner is; each layer's parallax scales it.
+    pub fn visible(
+        &self,
+        set: &TileSet,
+        view: PixelRect,
+        origin: (i32, i32),
+        tick: u64,
+        pass: DrawPass,
+        above_flag: Option<u32>,
+    ) -> Vec<TileDraw> {
+        let tick = if self.animate { tick } else { 0 };
+        let mut out = Vec::new();
+        for layer in &self.layers {
+            let at = parallax_origin(origin, view, layer.parallax);
+            for draw in layer.tiles.visible(set, view, at, tick) {
+                let flagged = above_flag.is_some_and(|flag| {
+                    layer
+                        .tiles
+                        .get(draw.col, draw.row)
+                        .is_some_and(|tile| set.has(tile, flag))
+                });
+                let above = layer.order > 0 || flagged;
+                if above == (pass == DrawPass::Above) {
+                    out.push(draw);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where a layer with `parallax` puts its top-left corner: the view's offset from `origin` is
+/// scaled by the parallax, so a layer at 0.5 moves half as far as the view.
+fn parallax_origin(origin: (i32, i32), view: PixelRect, parallax: (f32, f32)) -> (i32, i32) {
+    let axis = |o: i32, v: i32, p: f32| {
+        if p == 1.0 {
+            o
+        } else {
+            v - ((v - o) as f32 * p).round() as i32
+        }
+    };
+    (
+        axis(origin.0, view.x, parallax.0),
+        axis(origin.1, view.y, parallax.1),
+    )
+}
+
 /// A small grid of tiles repeated without end in every direction, such as the border around
 /// a map.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,6 +688,108 @@ mod tests {
         // Animation applies.
         let seen = layer.visible(&set, PixelRect::new(24, 0, 8, 8), (0, 0), 10);
         assert_eq!(seen[0].tile, 6);
+    }
+
+    fn map() -> TileMap {
+        // Tile 1 carries flag 4, the "draws over sprites" flag these tests use.
+        let mut map = TileMap::new();
+        map.push(MapLayer::new("top", TileLayer::filled(2, 1, 5), 1));
+        map.push(MapLayer::new(
+            "ground",
+            TileLayer::new(2, 1, vec![0, 1]).unwrap(),
+            0,
+        ));
+        map.push(MapLayer::new("deep", TileLayer::filled(2, 1, 2), -1));
+        map.push(MapLayer::new("detail", TileLayer::filled(2, 1, 4), 0));
+        map
+    }
+
+    fn flagged_set() -> TileSet {
+        let mut set = set();
+        set.flags = vec![0, 4, 0, 0];
+        set
+    }
+
+    #[test]
+    fn layers_draw_in_order() {
+        let map = map();
+        let names: Vec<_> = map.layers.iter().map(|l| l.name.as_str()).collect();
+        // Sorted by order, and "ground" stays before "detail", pushed later with the same order.
+        assert_eq!(names, ["deep", "ground", "detail", "top"]);
+        let view = PixelRect::new(0, 0, 16, 8);
+        let below = map.visible(&set(), view, (0, 0), 0, DrawPass::Below, None);
+        assert_eq!(
+            below.iter().map(|d| d.tile).collect::<Vec<_>>(),
+            [2, 2, 0, 1, 4, 4]
+        );
+        let above = map.visible(&set(), view, (0, 0), 0, DrawPass::Above, None);
+        assert_eq!(above.iter().map(|d| d.tile).collect::<Vec<_>>(), [5, 5]);
+        assert!(map.layer("ground").is_some() && map.layer("sky").is_none());
+    }
+
+    #[test]
+    fn above_flag_tiles_go_to_above_pass() {
+        let mut map = map();
+        map.layers[0].tiles.set(0, 0, 1);
+        let set = flagged_set();
+        let view = PixelRect::new(0, 0, 16, 8);
+        let below = map.visible(&set, view, (0, 0), 0, DrawPass::Below, Some(4));
+        let above = map.visible(&set, view, (0, 0), 0, DrawPass::Above, Some(4));
+        // The flagged tile on the ground and the one on the deep layer both move above.
+        assert_eq!(
+            below.iter().map(|d| d.tile).collect::<Vec<_>>(),
+            [2, 0, 4, 4]
+        );
+        assert_eq!(
+            above.iter().map(|d| (d.tile, d.col)).collect::<Vec<_>>(),
+            [(1, 0), (1, 1), (5, 0), (5, 1)]
+        );
+        // Every tile is drawn once across the two passes.
+        assert_eq!(below.len() + above.len(), 8);
+    }
+
+    #[test]
+    fn parallax_scales_origin() {
+        let mut map = TileMap::new();
+        let mut far = MapLayer::new("far", TileLayer::filled(16, 1, 0), -1);
+        far.parallax = (0.5, 1.0);
+        map.push(far);
+        map.push(MapLayer::new("ground", TileLayer::filled(16, 1, 1), 0));
+        let view = PixelRect::new(0, 0, 8, 8);
+        let at = |origin| {
+            let seen = map.visible(&set(), view, origin, 0, DrawPass::Below, None);
+            let first = |tile| *seen.iter().find(|d| d.tile == tile).unwrap();
+            let (ground, far) = (first(1), first(0));
+            (ground.col, ground.x, far.col, far.x)
+        };
+        // At rest both layers line up.
+        assert_eq!(at((0, 0)), (0, 0, 0, 0));
+        // Scrolled 32 pixels: the ground moves 32 (4 tiles), the far layer 16 (2 tiles).
+        assert_eq!(at((-32, 0)), (4, 0, 2, 0));
+        assert_eq!(at((-20, 0)), (2, -4, 1, -2));
+        // The same holds when the view moves instead.
+        let moved = PixelRect::new(32, 0, 8, 8);
+        let seen = map.visible(&set(), moved, (0, 0), 0, DrawPass::Below, None);
+        let col = |tile| seen.iter().find(|d| d.tile == tile).unwrap().col;
+        assert_eq!((col(1), col(0)), (4, 2));
+    }
+
+    #[test]
+    fn animate_off_draws_first_frame() {
+        let mut map = TileMap::new();
+        map.push(MapLayer::new("water", TileLayer::filled(1, 1, 3), 0));
+        let view = PixelRect::new(0, 0, 8, 8);
+        let tile =
+            |map: &TileMap| map.visible(&set(), view, (0, 0), 25, DrawPass::Below, None)[0].tile;
+        assert_eq!(tile(&map), 7);
+        assert!(map.apply_setting(ANIMATE, &SettingValue::Bool(false)));
+        assert_eq!(tile(&map), 3);
+        assert!(!map.apply_setting(ANIMATE, &SettingValue::Float(1.0)));
+        assert!(!map.apply_setting("tile.other", &SettingValue::Bool(true)));
+        let text = ron::to_string(&map).unwrap();
+        assert_eq!(ron::from_str::<TileMap>(&text).unwrap(), map);
+        let bare: TileMap = ron::from_str("(layers: [])").unwrap();
+        assert!(bare.animate);
     }
 
     #[test]
