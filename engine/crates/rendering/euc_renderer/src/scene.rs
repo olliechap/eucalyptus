@@ -404,6 +404,11 @@ impl GpuScene {
         Some(self.instances[self.slot(id)? as usize].overrides)
     }
 
+    /// The material an instance draws with.
+    pub fn material_of(&self, id: InstanceId) -> Option<MaterialId> {
+        Some(self.instances[self.slot(id)? as usize].material)
+    }
+
     /// Sets a material's `MATERIAL_FLAG_*` bits. They reach the GPU at the next upload.
     pub fn set_material_flags(&mut self, id: MaterialId, flags: u32) -> Result<(), RenderError> {
         let slot = self

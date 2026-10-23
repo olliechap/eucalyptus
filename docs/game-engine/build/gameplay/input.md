@@ -22,8 +22,11 @@
   the debug overlay's page. The engine MCP server's `input` surface lists actions, contexts and
   the schema, reads action values, injects, records, diffs recordings and shows the overlay page
   (INPUT-03, review).
+- `latch.rs`: `LookLatch` and `LatchedView`; `InputRuntime::look` and `late_latch`, run by
+  `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
+  `input.late_latch` live (INPUT-02, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
-  an envelope per motor, adaptive triggers, accessibility, glyphs, late latch, latency markers.
+  an envelope per motor, adaptive triggers, accessibility, glyphs, late latch for gamepad and gyro look, per-event latency stats.
   Settings: 45 keys, 13 live.
 
 ## Work packages
@@ -51,7 +54,7 @@ event streams), recording of frames equals recording of raw events replayed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-06, INPUT-01 | todo |
+| M1 | M | KERN-06, INPUT-01 | review |
 
 **Goal.** View angles are re-sampled in the kernel's late-latch slot just before render, and input
 events carry the latency markers KERN-06 measures.

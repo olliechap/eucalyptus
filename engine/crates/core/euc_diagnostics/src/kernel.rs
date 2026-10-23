@@ -272,7 +272,7 @@ impl ProfilerHooks for TracyProfiler {
 }
 
 /// The `euc.kernel.latency.*` gauges, one per [`LATENCY_SPANS`] entry, in microseconds.
-pub const LATENCY_METRICS: [MetricDesc; 5] = [
+pub const LATENCY_METRICS: [MetricDesc; 6] = [
     MetricDesc::gauge(
         LATENCY_SPANS[0].0,
         "us",
@@ -293,6 +293,11 @@ pub const LATENCY_METRICS: [MetricDesc; 5] = [
         LATENCY_SPANS[4].0,
         "us",
         "Input sample to present, last frame",
+    ),
+    MetricDesc::gauge(
+        LATENCY_SPANS[5].0,
+        "us",
+        "Input sample to the late latch of look input, last frame",
     ),
 ];
 
@@ -414,8 +419,9 @@ mod tests {
         publish_latency(&metrics, log.last());
         let rows = registry.snapshot(&metrics, "euc.kernel.latency.");
         let value = |name: &str| rows.iter().find(|row| row.name == name).unwrap().value;
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         assert_eq!(value("euc.kernel.latency.sim_us"), 1_000.0);
-        assert_eq!(value("euc.kernel.latency.input_to_present_us"), 4_000.0);
+        assert_eq!(value("euc.kernel.latency.input_to_present_us"), 5_000.0);
+        assert_eq!(value("euc.kernel.latency.input_to_latch_us"), 3_000.0);
     }
 }

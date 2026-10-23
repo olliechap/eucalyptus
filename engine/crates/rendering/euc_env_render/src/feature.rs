@@ -475,7 +475,13 @@ impl RenderFeature for EnvironmentFeature {
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {
             SkyBrightness::Lighting => AnalyticSky {
-                brightness: match self.lighting.as_ref().and_then(|l| l.sky_radiance()) {
+                brightness: match self.lighting.as_ref().and_then(|l| {
+                    // This frame's extracted sky light, whichever feature prepares first.
+                    ctx.render_world
+                        .get::<euc_lighting::LightingExtract>()
+                        .and_then(|x| x.sky)
+                        .or_else(|| l.sky_radiance())
+                }) {
                     Some((upper, lower)) => SkyBrightness::Hemispheres { upper, lower },
                     None => SkyBrightness::default(),
                 },

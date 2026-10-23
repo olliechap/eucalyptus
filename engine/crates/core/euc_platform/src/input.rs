@@ -555,6 +555,15 @@ impl RawInput {
         out[start..].sort_by_key(|event| event.t_ns);
     }
 
+    /// Copies every event with `t_ns <= deadline_ns` into `out`, in timestamp order, and leaves
+    /// them in the ring for the next drain. Input's late latch reads look motion this way, so
+    /// what it shows the camera still reaches the actions at the next sample.
+    pub fn peek_until(&self, deadline_ns: u64, out: &mut Vec<RawInputEvent>) {
+        let start = out.len();
+        out.extend(self.ring.iter().filter(|event| event.t_ns <= deadline_ns));
+        out[start..].sort_by_key(|event| event.t_ns);
+    }
+
     /// Events waiting in the ring.
     pub fn pending(&self) -> usize {
         self.ring.len()
@@ -835,6 +844,25 @@ mod tests {
         let a = now_ns();
         let b = now_ns();
         assert!(b >= a);
+    }
+
+    #[test]
+    fn peek_leaves_events_for_the_drain() {
+        let mut input = RawInput::headless();
+        for t in [30, 10, 20] {
+            input.push(RawInputEvent {
+                device: DeviceId::MOUSE,
+                t_ns: t,
+                kind: RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            });
+        }
+        let mut seen = Vec::new();
+        input.peek_until(25, &mut seen);
+        assert_eq!(seen.iter().map(|e| e.t_ns).collect::<Vec<_>>(), [10, 20]);
+        assert_eq!(input.pending(), 3);
+        let mut drained = Vec::new();
+        input.drain_until(25, &mut drained);
+        assert_eq!(drained, seen);
     }
 
     #[test]

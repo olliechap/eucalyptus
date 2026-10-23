@@ -627,3 +627,54 @@ fn baked_probes_hold_the_sky_irradiance() {
     // The bake put the settings back.
     assert_eq!(lighting.settings().ao, AoMethod::Off);
 }
+
+fn lamps(lighting: &LightingHandle) -> usize {
+    lighting
+        .packed_lights()
+        .iter()
+        .filter(|l| !l.is_empty())
+        .count()
+}
+
+#[test]
+fn prepare_runs_without_world() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    let view = camera(at(0.0, 3.0, 4.0), at(0.0, 0.0, 0.0));
+    let floor = pixel_of(&view, Vec3::ZERO);
+    let sky = SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [2.0, 3.0, 4.0],
+        lower_hemisphere_color: [1.0, 1.0, 1.0],
+    };
+    {
+        let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+        let lamp = world.spawn();
+        world
+            .insert(lamp, euc_lighting::PointLight::default())
+            .unwrap();
+        world
+            .insert(lamp, euc_physics::WorldTransform::at(at(0.0, 1.0, 0.0)))
+            .unwrap();
+        let sky_entity = world.spawn();
+        world.insert(sky_entity, sky).unwrap();
+        s.r.extract(&world);
+        // Everything the frame needs is owned by the renderer now.
+    }
+    let lit = s.render(&view, 1).hdr(floor.0, floor.1);
+    assert_eq!(lamps(&s.lighting), 1);
+    assert_eq!(s.lighting.sky_radiance(), Some(sky.radiance()));
+    assert!(lit[1] > 0.0, "the extracted lamp lights the floor: {lit:?}");
+
+    // A frame without an extract renders what the last one copied.
+    let again = s.render(&view, 1).hdr(floor.0, floor.1);
+    assert_eq!(lamps(&s.lighting), 1);
+    assert!(rel(again[1], lit[1]) < 1e-3, "{again:?} vs {lit:?}");
+
+    // An empty world's extract takes the lamp and the sky away.
+    s.r.extract(&euc_ecs::World::new(euc_ecs::WorldDesc::default()));
+    let dark = s.render(&view, 1).hdr(floor.0, floor.1);
+    assert_eq!(lamps(&s.lighting), 0);
+    assert_eq!(s.lighting.sky_radiance(), None);
+    assert!(dark[1] < lit[1] * 0.5, "{dark:?} vs {lit:?}");
+}

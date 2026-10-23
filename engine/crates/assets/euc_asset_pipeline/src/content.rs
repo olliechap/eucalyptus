@@ -41,9 +41,9 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_texture, decode_wav, f16_to_f32, import_gltf_scene, import_obj,
-    AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr, TextureIr,
-    TextureUsage,
+    decode_cooked_mesh, decode_texture, decode_wav, f16_to_f32, f32_to_f16, import_gltf_scene,
+    import_obj, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr,
+    TextureIr, TextureUsage,
 };
 
 /// Where a game's content comes from.
@@ -294,6 +294,33 @@ impl Content {
             loaded,
             || placeholder_texture(&stem(path)),
         )
+    }
+
+    /// A texture as cooked, for upload to the GPU as it is: its block format (BC7, BC5,
+    /// RGBA16F or RGBA8) and every mip, with nothing decoded. A folder image is not cooked, so
+    /// it comes as one level of RGBA8 (sRGB for colour) or RGBA16F. With placeholders on, a
+    /// missing or broken image is the magenta checker.
+    pub fn cooked_texture(&self, path: &str) -> Result<CookedTexture, AssetError> {
+        let loaded = self.load_cooked_texture(path);
+        self.fall_back(
+            path,
+            types::TEXTURE,
+            "cooked_texture",
+            PlaceholderKind::Texture,
+            loaded,
+            || uncooked(&placeholder_texture(&stem(path))),
+        )
+    }
+
+    fn load_cooked_texture(&self, path: &str) -> Result<CookedTexture, AssetError> {
+        match self.locate(path, &[types::TEXTURE], "cooked_texture")? {
+            Found::Folder => Ok(uncooked(&self.load_texture(path)?)),
+            Found::Asset(id) => {
+                let scope = LoadingScope::begin(format!("texture {path}"));
+                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
+                CookedTexture::decode(&bytes).map_err(|e| context(path, e))
+            }
+        }
     }
 
     fn load_texture(&self, path: &str) -> Result<TextureIr, AssetError> {
@@ -576,6 +603,41 @@ impl Content {
 enum Found {
     Folder,
     Asset(AssetId),
+}
+
+/// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.
+fn uncooked(texture: &TextureIr) -> CookedTexture {
+    let (format, usage, data) = match &texture.pixels {
+        Pixels::Rgba8(texels) => (
+            if texture.srgb {
+                TextureFormat::Rgba8Srgb
+            } else {
+                TextureFormat::Rgba8
+            },
+            if texture.srgb {
+                TextureUsage::Color
+            } else {
+                TextureUsage::Linear
+            },
+            texels.clone(),
+        ),
+        Pixels::RgbaF32(texels) => (
+            TextureFormat::Rgba16F,
+            TextureUsage::Linear,
+            texels
+                .iter()
+                .flat_map(|v| f32_to_f16(*v).to_le_bytes())
+                .collect(),
+        ),
+    };
+    CookedTexture {
+        name: texture.name.clone(),
+        format,
+        usage,
+        width: texture.width,
+        height: texture.height,
+        mips: vec![data],
+    }
 }
 
 /// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float

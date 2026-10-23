@@ -16,6 +16,7 @@ use crate::feature::{
 };
 use crate::graph::{AliasReport, CompileOptions, GraphTextureDesc, RenderGraph, ResourcePool};
 use crate::math::Mat4;
+use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
 use crate::view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
@@ -115,6 +116,7 @@ pub struct Renderer {
     device: Device,
     shaders: ShaderLibrary,
     scene: GpuScene,
+    render_world: RenderWorld,
     features: Vec<FeatureSlot>,
     pool: ResourcePool,
     view_layout: BindGroupLayout,
@@ -143,6 +145,7 @@ impl Renderer {
             device: device.clone(),
             shaders: ShaderLibrary::new(),
             scene: GpuScene::new(device, desc.settings.max_instances)?,
+            render_world: RenderWorld::new(),
             features: Vec::new(),
             pool: ResourcePool::new(),
             view_layout,
@@ -221,6 +224,7 @@ impl Renderer {
             device: &self.device,
             shaders: &self.shaders,
             scene: &mut self.scene,
+            render_world: &self.render_world,
             view_layout: self.view_layout,
             output_format: self.output_format,
             frame: self.frame,
@@ -331,18 +335,34 @@ impl Renderer {
         used
     }
 
-    /// Runs every enabled feature's extraction hook.
+    /// Copies the frame out of `world`: clears the render world and runs every enabled
+    /// feature's extraction hook. Everything after this reads only the render world, so `world`
+    /// may change or be dropped before [`Renderer::render`].
     pub fn extract(&mut self, world: &euc_ecs::World) {
+        self.render_world.clear();
         for slot in &mut self.features {
             if slot.enabled {
-                slot.feature.extract(world, &mut self.scene);
+                slot.feature.extract(world, &mut self.render_world);
+                #[allow(deprecated)]
+                slot.feature.extract_to_scene(world, &mut self.scene);
             }
         }
+    }
+
+    /// What the last [`Renderer::extract`] copied out of the ECS.
+    pub fn render_world(&self) -> &RenderWorld {
+        &self.render_world
     }
 
     /// Renders one frame of `input.views` and submits it.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
         let device = self.device.clone();
+        for slot in &mut self.features {
+            if slot.enabled {
+                slot.feature
+                    .update_scene(&mut self.scene, &self.render_world);
+            }
+        }
         // Keep GPU positions near the main camera.
         if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main) {
             if main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M {
@@ -357,6 +377,7 @@ impl Renderer {
                     device: &device,
                     shaders: &self.shaders,
                     scene: &mut self.scene,
+                    render_world: &self.render_world,
                     view_layout: self.view_layout,
                     output_format: self.output_format,
                     frame: self.frame,
@@ -444,6 +465,7 @@ impl Renderer {
                 device: &device,
                 shaders: &self.shaders,
                 scene: &self.scene,
+                render_world: &self.render_world,
                 view_layout: self.view_layout,
                 scene_group,
                 output_format: self.output_format,

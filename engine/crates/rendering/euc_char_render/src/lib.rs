@@ -9,12 +9,14 @@
 
 #![forbid(unsafe_code)]
 
+mod components;
 mod feature;
 mod timing;
 
+pub use components::{CharacterPose, SkinnedCharacter};
 pub use feature::{
-    CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId, CharacterStats, Characters,
-    SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
+    CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
+    CharacterStats, Characters, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
 };
 pub use timing::PassTimings;
 

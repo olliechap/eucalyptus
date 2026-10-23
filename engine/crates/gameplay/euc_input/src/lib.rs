@@ -16,7 +16,8 @@
 //!   [`HapticCue`]s, and [`LowWarning`] cues one once as a value runs low.
 //! - [`InputRecorder`] records raw samples; [`InputRuntime::replay`] reproduces every action
 //!   state bit for bit.
-//! - [`InputPlugin`] samples devices once per frame in the kernel's `InputSample` phase.
+//! - [`InputPlugin`] samples devices once per frame in the kernel's `InputSample` phase, and
+//!   late-latches look for the camera in its `LateLatch` phase ([`LookLatch`]).
 //! - [`InputFrame`] is one player's input for one tick (buttons, edges with [`SubTick`] times,
 //!   quantised axes, absolute view angles, aim assist, device kind, flags) with a bit-packed
 //!   codec that delta-codes against the previous frame, packs redundant frames for netcode,
@@ -42,6 +43,7 @@ mod frame;
 mod frame_record;
 mod haptics;
 mod inject;
+mod latch;
 mod map;
 mod modifier;
 mod rebind;
@@ -69,6 +71,7 @@ pub use haptics::{
     HapticsSink, LowWarning,
 };
 pub use inject::{InjectedFrames, InputOverlay};
+pub use latch::{LatchedView, LookLatch};
 pub use map::{ActionMap, PlayerSlot, STICK_PRESS};
 pub use modifier::{
     AxisCurve, DeadZone, DeadZoneKind, InputTuning, Modifier, ResponseCurve, StickPreview,
@@ -82,7 +85,7 @@ pub use rebind::{
     BINDING_PROFILE_VERSION,
 };
 pub use record::{InputRecorder, InputRecording, RecordedSample, MREC_VERSION};
-pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN};
+pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN, LATE_LATCH_KEY};
 pub use trigger::Trigger;
 
 #[cfg(test)]

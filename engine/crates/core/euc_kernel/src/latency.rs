@@ -9,15 +9,18 @@ pub enum LatencyPoint {
     InputSample = 0,
     SimStart = 1,
     SimEnd = 2,
-    RenderSubmit = 3,
-    Present = 4,
+    /// Look input re-sampled for the camera just before `Extract` (input's late latch).
+    LateLatch = 3,
+    RenderSubmit = 4,
+    Present = 5,
 }
 
 impl LatencyPoint {
-    pub const ALL: [LatencyPoint; 5] = [
+    pub const ALL: [LatencyPoint; 6] = [
         LatencyPoint::InputSample,
         LatencyPoint::SimStart,
         LatencyPoint::SimEnd,
+        LatencyPoint::LateLatch,
         LatencyPoint::RenderSubmit,
         LatencyPoint::Present,
     ];
@@ -29,11 +32,11 @@ impl LatencyPoint {
 pub struct LatencyMarkers {
     /// Which marker set this is, counting from 1. 0 means no frame has been marked yet.
     pub frame: u64,
-    times: [Option<u64>; 5],
+    times: [Option<u64>; 6],
 }
 
 /// The spans [`LatencyMarkers::metrics`] reports, as `(metric name, from, to)`.
-pub const LATENCY_SPANS: [(&str, LatencyPoint, LatencyPoint); 5] = [
+pub const LATENCY_SPANS: [(&str, LatencyPoint, LatencyPoint); 6] = [
     (
         "euc.kernel.latency.input_to_sim_us",
         LatencyPoint::InputSample,
@@ -59,6 +62,11 @@ pub const LATENCY_SPANS: [(&str, LatencyPoint, LatencyPoint); 5] = [
         LatencyPoint::InputSample,
         LatencyPoint::Present,
     ),
+    (
+        "euc.kernel.latency.input_to_latch_us",
+        LatencyPoint::InputSample,
+        LatencyPoint::LateLatch,
+    ),
 ];
 
 impl LatencyMarkers {
@@ -72,7 +80,7 @@ impl LatencyMarkers {
     }
 
     /// Each of [`LATENCY_SPANS`] in microseconds, `None` where the frame missed a point.
-    pub fn metrics(&self) -> [(&'static str, Option<u64>); 5] {
+    pub fn metrics(&self) -> [(&'static str, Option<u64>); 6] {
         LATENCY_SPANS.map(|(name, from, to)| (name, self.between(from, to).map(|ns| ns / 1_000)))
     }
 }
@@ -147,16 +155,21 @@ mod tests {
                 Some(2_000),
                 Some(3_000),
                 Some(4_000),
-                Some(5_000)
+                Some(5_000),
+                Some(6_000)
             ]
         );
         assert_eq!(
             last.between(LatencyPoint::InputSample, LatencyPoint::Present),
-            Some(4_000)
+            Some(5_000)
+        );
+        assert_eq!(
+            last.between(LatencyPoint::SimEnd, LatencyPoint::LateLatch),
+            Some(1_000)
         );
         assert_eq!(log.current().frame, 0, "presenting finished the frame");
 
-        log.mark(LatencyPoint::InputSample, 6_000);
+        log.mark(LatencyPoint::InputSample, 7_000);
         assert_eq!(log.current().frame, 2);
         assert_eq!(log.last().frame, 1);
     }

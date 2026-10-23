@@ -30,9 +30,9 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GpuScene, GraphTexture, GraphTextureDesc,
-    InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection,
-    QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite,
+    BufferRead, BufferWrite, BuildContext, GraphTexture, GraphTextureDesc, InsertionPoint,
+    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
+    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, TextureRead, TextureWrite,
     UseKind, View, ViewId, ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
     GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
@@ -181,6 +181,15 @@ struct FroxelReadback {
     froxels: Buffer,
     indices: Buffer,
     capacity: u64,
+}
+
+/// Lighting's slot of the render world: the ECS's lights and sky as of the last extract.
+#[derive(Clone, Debug, Default)]
+pub struct LightingExtract {
+    /// Each light entity's bits and light.
+    pub lights: Vec<(u64, LightDesc)>,
+    /// A [`SkyLight`]'s two hemisphere radiances in nits.
+    pub sky: Option<([f32; 3], [f32; 3])>,
 }
 
 struct Shared {
@@ -909,7 +918,7 @@ impl RenderFeature for LightingFeature {
 
     // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
     #[allow(deprecated)]
-    fn extract(&mut self, world: &World, _scene: &mut GpuScene) {
+    fn extract(&mut self, world: &World, out: &mut RenderWorld) {
         let mut ecs = Vec::new();
         for e in world.entities_with::<PointLight>() {
             let (Some(light), Some(t)) =
@@ -953,9 +962,7 @@ impl RenderFeature for LightingFeature {
             .entities_with::<SkyLight>()
             .into_iter()
             .find_map(|e| world.get::<SkyLight>(e).map(|s| s.radiance()));
-        let mut s = self.shared.lock();
-        s.ecs = ecs;
-        s.ecs_sky = sky;
+        out.insert(LightingExtract { lights: ecs, sky });
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -967,6 +974,10 @@ impl RenderFeature for LightingFeature {
         let origin = ctx.scene.origin();
         let (lights, probes) = {
             let mut s = self.shared.lock();
+            // The ECS lights and sky from this frame's extract; none without one.
+            let extracted = ctx.render_world.get::<LightingExtract>();
+            s.ecs = extracted.map(|x| x.lights.clone()).unwrap_or_default();
+            s.ecs_sky = extracted.and_then(|x| x.sky);
             let mut all: Vec<(LightKey, LightDesc)> = s
                 .user
                 .iter()

@@ -13,9 +13,14 @@
 - `CharacterFeature`: compute skinning (`char.skin`, linear blend, four joints), G-buffer and shadow
   passes, per-view frustum culling by a pose-following sphere, `Characters` handle (`set_pose`,
   `set_pose_rows`, `bounds`, `drawn`).
+- ECS characters (`components.rs`, CHAR-01): `SkinnedCharacter`, `WorldTransform` and
+  `CharacterPose` are extracted into the render world and synced to the scene in `update_scene`.
+  `r.char.debug_view` (`lod`, `profile`) is read.
 - **Missing:** skin, eye and teeth shading, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowds, hair, blendshapes, cloth, ECS extraction,
-  the `r.char.*` settings, the `char.*` surface. Settings: 9 keys, none live.
+  skipping unseen skinning, `CharacterLodChain`, crowds, hair, blendshapes, cloth, the `r.char.*`
+  settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
+  `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
+  arrive with Play.
 
 ## Work packages
 
@@ -23,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REND-03 | todo |
+| M1 | M | REND-03 | review |
 
 **Goal.** Characters come from ECS components (`SkinnedCharacter`, pose from animation) through
 extraction, not only the `Characters` handle, and the `r.char.*` keys the code can honour are read.

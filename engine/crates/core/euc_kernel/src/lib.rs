@@ -872,6 +872,11 @@ pub struct FrameTime {
 /// sync lane runs agents' queued world-touching calls there, with the world at a tick boundary
 /// and within a time budget (engine-mcp EMCP-D2). It is off the network path, so a slow call
 /// never delays a send.
+///
+/// `LateLatch` runs last before `Extract`: input re-samples look there and applies it to the
+/// local camera only, so a view reaches the frame without waiting for a tick. It is on the
+/// input-to-photon path, so it is `Critical`, and the app marks [`LatencyPoint::LateLatch`] as
+/// it starts.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum FramePhase {
     PumpOs,
@@ -881,12 +886,13 @@ pub enum FramePhase {
     PostTick,
     NetSend,
     AgentSync,
+    LateLatch,
     Extract,
     Present,
 }
 
 impl FramePhase {
-    pub const ALL: [FramePhase; 9] = [
+    pub const ALL: [FramePhase; 10] = [
         FramePhase::PumpOs,
         FramePhase::InputSample,
         FramePhase::NetReceive,
@@ -894,6 +900,7 @@ impl FramePhase {
         FramePhase::PostTick,
         FramePhase::NetSend,
         FramePhase::AgentSync,
+        FramePhase::LateLatch,
         FramePhase::Extract,
         FramePhase::Present,
     ];
@@ -902,9 +909,10 @@ impl FramePhase {
     /// input-to-photon and receive-to-send paths, so they are `Critical`; simulation is `High`.
     pub const fn priority(self) -> TaskPriority {
         match self {
-            FramePhase::InputSample | FramePhase::NetReceive | FramePhase::NetSend => {
-                TaskPriority::Critical
-            }
+            FramePhase::InputSample
+            | FramePhase::NetReceive
+            | FramePhase::NetSend
+            | FramePhase::LateLatch => TaskPriority::Critical,
             FramePhase::Tick | FramePhase::PostTick => TaskPriority::High,
             FramePhase::PumpOs
             | FramePhase::AgentSync
@@ -1277,6 +1285,11 @@ impl App {
                         self.frames.mark(LatencyPoint::SimEnd, clock());
                     }
                 } else {
+                    if phase == FramePhase::LateLatch {
+                        if let Some(clock) = &self.latency_clock {
+                            self.frames.mark(LatencyPoint::LateLatch, clock());
+                        }
+                    }
                     let tick = self.clock.tick();
                     self.frames
                         .run_phase(phase, tick, &frame, &self.clock, ticks);
@@ -1817,6 +1830,7 @@ mod tests {
         let last = *app.frame_loop().last_markers();
         assert_eq!(last.get(LatencyPoint::SimStart), Some(1_000));
         assert_eq!(last.get(LatencyPoint::SimEnd), Some(1_500));
+        assert_eq!(last.get(LatencyPoint::LateLatch), Some(2_000));
         assert_eq!(
             last.between(LatencyPoint::InputSample, LatencyPoint::Present),
             Some(4_000)
@@ -1968,6 +1982,7 @@ mod tests {
                 FramePhase::PostTick,
                 FramePhase::NetSend,
                 FramePhase::AgentSync,
+                FramePhase::LateLatch,
                 FramePhase::Extract,
                 FramePhase::Present,
             ]
