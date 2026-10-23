@@ -12,8 +12,8 @@
 
 - Camera `Sequence` (shots, blends, cuts, checkpoints) and `Sequencer`; `CameraBeat`.
 - `dialogue`: `Dialogue` lines with breaks and ends, `{PLAYER}`-style fills, `TextBox` that types,
-  scrolls and pages.
-- **Missing:** a dialogue that ends in a choice, missions, objectives, the journal, other sequencer tracks, spline
+  scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, review).
+- **Missing:** missions, objectives, the journal, other sequencer tracks, spline
   cameras, triggers, speakers and voice, subtitles, the agent surface. Settings: 9 keys, none live.
 
 ## Work packages
@@ -22,7 +22,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A `Dialogue` can end in a question: a yes/no or a short list of options, with a default and
 a cancel answer; the text box holds open, a menu cursor picks, and the answer comes back to the

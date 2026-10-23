@@ -5,7 +5,10 @@
 //! A [`Dialogue`] is data: lines, and how each one follows the last ([`Break`]). Names in
 //! braces, such as `{PLAYER}`, are filled in by [`Dialogue::fill`] before it plays. A
 //! [`TextBox`] plays one on the fixed tick and says what to draw: the rows shown, and whether
-//! it waits for the player.
+//! it waits for the player. A dialogue can end in a question ([`End::Choice`]): the box holds
+//! its last page open, [`TextBox::choice`] gives the options and the selected one to draw, and
+//! [`TextBox::answer`] moves the selection and returns the option the player picks. The option
+//! text comes from the caller, as every line does.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +24,20 @@ pub enum Break {
     Page,
 }
 
+/// One option of a choice, as the player reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceText {
+    pub text: String,
+}
+
+impl ChoiceText {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
+}
+
 /// What happens after the last line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum End {
     /// Wait for the player before the box is done.
     #[default]
@@ -30,6 +45,49 @@ pub enum End {
     /// Done as soon as the last character shows; the caller decides what comes next (a
     /// question, a menu).
     Hold,
+    /// A question: the box stays open on its last page while the player picks one of
+    /// `options`. `default` is selected first; `cancel`, when set, is the answer the cancel
+    /// button gives (the "no" of a yes/no). Both are indexes into `options`.
+    Choice {
+        options: Vec<ChoiceText>,
+        #[serde(default)]
+        default: usize,
+        #[serde(default)]
+        cancel: Option<usize>,
+    },
+}
+
+impl End {
+    /// A yes/no question: `yes` first and selected, `no` the cancel answer.
+    pub fn yes_no(yes: impl Into<String>, no: impl Into<String>) -> Self {
+        End::Choice {
+            options: vec![ChoiceText::new(yes), ChoiceText::new(no)],
+            default: 0,
+            cancel: Some(1),
+        }
+    }
+}
+
+/// What the player did on a choice this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceInput {
+    /// Move the selection by one option, stopping at the ends.
+    Up,
+    Down,
+    /// Select an option directly, as a game driving its own menu cursor does.
+    Select(usize),
+    /// Pick the selected option.
+    Accept,
+    /// Pick the cancel answer, when the choice has one.
+    Cancel,
+}
+
+/// A choice to draw: its options in order, the selected one, and the cancel answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChoiceView<'a> {
+    pub options: &'a [ChoiceText],
+    pub selected: usize,
+    pub cancel: Option<usize>,
 }
 
 /// One line and how it follows the last. The first line's break is ignored.
@@ -87,7 +145,7 @@ impl Dialogue {
                 text: line.text.clone(),
             });
         }
-        self.end = other.end;
+        self.end = other.end.clone();
     }
 
     /// Replaces each `{NAME}` with what `value(NAME)` gives. Names it does not know stay as
@@ -101,10 +159,22 @@ impl Dialogue {
                 text: fill_text(&line.text, &value),
             })
             .collect();
-        Dialogue {
-            lines,
-            end: self.end,
-        }
+        let end = match &self.end {
+            End::Choice {
+                options,
+                default,
+                cancel,
+            } => End::Choice {
+                options: options
+                    .iter()
+                    .map(|o| ChoiceText::new(fill_text(&o.text, &value)))
+                    .collect(),
+                default: *default,
+                cancel: *cancel,
+            },
+            other => other.clone(),
+        };
+        Dialogue { lines, end }
     }
 }
 
@@ -171,8 +241,10 @@ pub enum TextBoxState {
     Waiting,
     /// Moving the rows up before the next line.
     Scrolling,
-    /// Every line is shown and the box needs nothing more ([`End::Hold`], or the player
-    /// advanced past the last [`End::Wait`]).
+    /// The last page is shown and the player is picking an option ([`End::Choice`]).
+    Choosing,
+    /// Every line is shown and the box needs nothing more ([`End::Hold`], the player advanced
+    /// past the last [`End::Wait`], or answered the [`End::Choice`]).
     Done,
 }
 
@@ -191,6 +263,9 @@ pub struct TextBox {
     scroll_left: u32,
     /// The break to carry out when the player advances or the scroll ends.
     pending: Option<Break>,
+    /// The selected option while choosing, and the answer once picked.
+    selected: usize,
+    answer: Option<usize>,
 }
 
 impl TextBox {
@@ -206,15 +281,89 @@ impl TextBox {
             state: TextBoxState::Typing,
             scroll_left: 0,
             pending: None,
+            selected: 0,
+            answer: None,
         };
         if tb.dialogue.lines.is_empty() {
             tb.rows.clear();
-            tb.state = match tb.dialogue.end {
-                End::Wait => TextBoxState::Waiting,
-                End::Hold => TextBoxState::Done,
-            };
+            tb.state = tb.end_state();
         }
         tb
+    }
+
+    /// The state after the last line, by how the dialogue ends.
+    fn end_state(&mut self) -> TextBoxState {
+        match &self.dialogue.end {
+            End::Wait => TextBoxState::Waiting,
+            End::Hold => TextBoxState::Done,
+            End::Choice {
+                options, default, ..
+            } => {
+                self.selected = (*default).min(options.len().saturating_sub(1));
+                TextBoxState::Choosing
+            }
+        }
+    }
+
+    /// The choice to draw while the player is picking, or `None`.
+    pub fn choice(&self) -> Option<ChoiceView<'_>> {
+        if self.state != TextBoxState::Choosing {
+            return None;
+        }
+        match &self.dialogue.end {
+            End::Choice {
+                options, cancel, ..
+            } => Some(ChoiceView {
+                options,
+                selected: self.selected,
+                cancel: *cancel,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Applies the player's input to the choice. Returns the picked option's index on the
+    /// input that picks it, after which the box is done; `None` otherwise, and always when
+    /// no choice is open. A choice with no options is answered by nothing.
+    pub fn answer(&mut self, input: ChoiceInput) -> Option<usize> {
+        let (count, cancel) = match (&self.dialogue.end, self.state) {
+            (
+                End::Choice {
+                    options, cancel, ..
+                },
+                TextBoxState::Choosing,
+            ) => (options.len(), *cancel),
+            _ => return None,
+        };
+        if count == 0 {
+            return None;
+        }
+        let picked = match input {
+            ChoiceInput::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                None
+            }
+            ChoiceInput::Down => {
+                self.selected = (self.selected + 1).min(count - 1);
+                None
+            }
+            ChoiceInput::Select(i) => {
+                self.selected = i.min(count - 1);
+                None
+            }
+            ChoiceInput::Accept => Some(self.selected),
+            ChoiceInput::Cancel => cancel.filter(|&c| c < count),
+        };
+        if let Some(index) = picked {
+            self.answer = Some(index);
+            self.state = TextBoxState::Done;
+        }
+        picked
+    }
+
+    /// The option the player picked, once they have.
+    pub fn answered(&self) -> Option<usize> {
+        self.answer
     }
 
     /// The rows to draw, top first, with the text revealed so far.
@@ -238,12 +387,16 @@ impl TextBox {
     /// Whether the player is at the last line and the box only waits to close.
     pub fn at_end(&self) -> bool {
         self.line + 1 >= self.dialogue.lines.len()
-            && matches!(self.state, TextBoxState::Waiting | TextBoxState::Done)
+            && matches!(
+                self.state,
+                TextBoxState::Waiting | TextBoxState::Choosing | TextBoxState::Done
+            )
     }
 
-    /// Shows every line at once, as when the player skips (the last page stays).
+    /// Shows every line at once, as when the player skips (the last page stays). A choice
+    /// stays open for the player to answer.
     pub fn finish(&mut self) {
-        while !matches!(self.state, TextBoxState::Done) {
+        while !matches!(self.state, TextBoxState::Done | TextBoxState::Choosing) {
             if self.state == TextBoxState::Waiting && self.at_end() {
                 self.state = TextBoxState::Done;
                 break;
@@ -256,7 +409,7 @@ impl TextBox {
     /// while they hold the speed-up button.
     pub fn tick(&mut self, advance: bool, fast: bool) {
         match self.state {
-            TextBoxState::Done => {}
+            TextBoxState::Done | TextBoxState::Choosing => {}
             TextBoxState::Waiting => {
                 if advance {
                     match self.pending.take() {
@@ -322,10 +475,7 @@ impl TextBox {
                 self.state = TextBoxState::Waiting;
             }
             None => {
-                self.state = match self.dialogue.end {
-                    End::Wait => TextBoxState::Waiting,
-                    End::Hold => TextBoxState::Done,
-                };
+                self.state = self.end_state();
             }
         }
     }
@@ -388,7 +538,10 @@ mod tests {
 
     fn run_until_wait(tb: &mut TextBox) {
         for _ in 0..1000 {
-            if matches!(tb.state(), TextBoxState::Waiting | TextBoxState::Done) {
+            if matches!(
+                tb.state(),
+                TextBoxState::Waiting | TextBoxState::Choosing | TextBoxState::Done
+            ) {
                 return;
             }
             tb.tick(false, false);
@@ -473,5 +626,118 @@ mod tests {
         tb.finish();
         assert!(tb.done());
         assert_eq!(tb.rows(), ["second", "third"]);
+    }
+
+    /// A choice of `n` generated options.
+    fn options(n: usize) -> Vec<ChoiceText> {
+        (0..n)
+            .map(|i| ChoiceText::new(format!("option {i}")))
+            .collect()
+    }
+
+    fn asking(default: usize, cancel: Option<usize>) -> TextBox {
+        let d = Dialogue::line("line one")
+            .then(Break::Next, "line two")
+            .with_end(End::Choice {
+                options: options(3),
+                default,
+                cancel,
+            });
+        let mut tb = TextBox::new(d, instant());
+        run_until_wait(&mut tb);
+        tb
+    }
+
+    #[test]
+    fn default_selected_first() {
+        let tb = asking(2, None);
+        assert_eq!(tb.state(), TextBoxState::Choosing);
+        let view = tb.choice().unwrap();
+        assert_eq!(view.selected, 2);
+        assert_eq!(view.options.len(), 3);
+        // The question stays on screen under the options.
+        assert_eq!(tb.rows(), ["line one", "line two"]);
+        // A default past the end selects the last option.
+        assert_eq!(asking(9, None).choice().unwrap().selected, 2);
+    }
+
+    #[test]
+    fn choice_returns_selected_index() {
+        let mut tb = asking(0, None);
+        // Advancing does not close a question.
+        tb.tick(true, false);
+        assert!(tb.choice().is_some());
+        assert_eq!(tb.answer(ChoiceInput::Down), None);
+        assert_eq!(tb.answer(ChoiceInput::Down), None);
+        assert_eq!(tb.answer(ChoiceInput::Down), None);
+        assert_eq!(tb.choice().unwrap().selected, 2, "stops at the last option");
+        assert_eq!(tb.answer(ChoiceInput::Up), None);
+        assert_eq!(tb.answer(ChoiceInput::Accept), Some(1));
+        assert!(tb.done() && tb.choice().is_none());
+        assert_eq!(tb.answered(), Some(1));
+        // Nothing more is answered once done.
+        assert_eq!(tb.answer(ChoiceInput::Accept), None);
+        let mut tb = asking(0, None);
+        tb.answer(ChoiceInput::Select(2));
+        assert_eq!(tb.answer(ChoiceInput::Accept), Some(2));
+    }
+
+    #[test]
+    fn cancel_returns_cancel_option() {
+        let mut tb = asking(0, Some(2));
+        assert_eq!(tb.answer(ChoiceInput::Cancel), Some(2));
+        assert!(tb.done());
+        // Without a cancel answer, cancel does nothing.
+        let mut tb = asking(0, None);
+        assert_eq!(tb.answer(ChoiceInput::Cancel), None);
+        assert_eq!(tb.state(), TextBoxState::Choosing);
+    }
+
+    #[test]
+    fn a_yes_no_question_answers_through_the_text_box() {
+        // A box that types, waits, pages, then asks, driven tick by tick as a game does.
+        let d = Dialogue::line("q {N}")
+            .then(Break::Page, "second page")
+            .with_end(End::yes_no("{Y}", "no"))
+            .fill(|name| match name {
+                "N" => Some("1".into()),
+                "Y" => Some("yes".into()),
+                _ => None,
+            });
+        let mut tb = TextBox::new(d, TextBoxParams::default());
+        let mut ticks = 0;
+        let mut answer = None;
+        while answer.is_none() && ticks < 10_000 {
+            ticks += 1;
+            // The player presses advance whenever the box waits, then says no.
+            let advance = tb.waiting();
+            tb.tick(advance, false);
+            if let Some(view) = tb.choice() {
+                assert_eq!(view.options[0].text, "yes");
+                assert_eq!(view.selected, 0);
+                answer = tb.answer(ChoiceInput::Cancel);
+            }
+        }
+        assert_eq!(answer, Some(1));
+        assert_eq!(tb.rows(), ["second page"]);
+        // finish() stops at an open question rather than skipping it.
+        let mut tb = TextBox::new(
+            Dialogue::line("ask").with_end(End::yes_no("a", "b")),
+            TextBoxParams::default(),
+        );
+        tb.finish();
+        assert_eq!(tb.state(), TextBoxState::Choosing);
+        assert_eq!(tb.answer(ChoiceInput::Accept), Some(0));
+        // It reads from RON with a default and cancel.
+        let ron = "(lines: [(text: \"x\")], end: Choice(options: [(text: \"a\"), (text: \"b\")], cancel: Some(1)))";
+        let d: Dialogue = euc_reflect::from_ron(ron).unwrap();
+        assert_eq!(
+            d.end,
+            End::Choice {
+                options: vec![ChoiceText::new("a"), ChoiceText::new("b")],
+                default: 0,
+                cancel: Some(1)
+            }
+        );
     }
 }
