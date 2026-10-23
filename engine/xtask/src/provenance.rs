@@ -51,7 +51,7 @@ pub fn report(commits: &[CommitReport]) -> (String, bool) {
         let what = match &c.provenance {
             CommitProvenance::None => "no provenance".to_string(),
             CommitProvenance::Valid(t) => format!(
-                "task T-{}, harness {}, gates {}",
+                "task {}, harness {}, gates {}",
                 t.task,
                 t.harness,
                 t.gates.join(", ")
@@ -118,7 +118,8 @@ mod tests {
             commits[0].provenance,
             CommitProvenance::Malformed(_)
         ));
-        assert!(matches!(&commits[1].provenance, CommitProvenance::Valid(t) if t.task == 7));
+        assert!(matches!(&commits[1].provenance,
+            CommitProvenance::Valid(t) if t.task == euc_agents::TaskRef::Board(7)));
         let all = verify(&repo, "HEAD").unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[2].provenance, CommitProvenance::None);
