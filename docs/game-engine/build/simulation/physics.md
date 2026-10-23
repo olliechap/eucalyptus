@@ -15,12 +15,13 @@
   breakable joints, ordered `CollisionEvent`s; `SceneQuery` snapshots (rays, batch rays on jobs,
   sweeps, overlaps, closest point); `move_and_slide`; `BodyMove` for riding platforms;
   `PhysicsPlugin` ECS sync; one `f64` origin per world; bit-identical snapshots and replays across
-  worker counts.
+  worker counts. `physics.max_active_bodies` is enforced; `debug_draw` and `debug_ray` add
+  collider, contact and query lines to `DebugDraw`; `physics_stats`, `physics_raycast`,
+  `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
 - **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
-  cooking, the binary snapshot format and filter, D6 joints, debug draw, allocation-free queries,
-  Morton-ordered batch rays, cloth, vehicle and destruction hooks, the agent surface.
-  `physics.backend` defaults to `engine`, which does not exist yet (the build always uses rapier).
-  Settings: 16 keys, 7 live.
+  cooking, the binary snapshot format and filter, D6 joints, island and BVH debug draw, allocation-free
+  queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
+  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 16 keys, 8 live.
 
 ## Work packages
 
@@ -28,7 +29,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `physics.backend` defaults to `rapier` (the value the build uses) with `engine` documented
 as later; `physics.max_active_bodies` is enforced; debug draw shows colliders, contacts and queries

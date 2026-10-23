@@ -14,6 +14,7 @@
 //! | `session` | open, step, snapshot, restore, close headless worlds | `session.manage` |
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
+//! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -30,6 +31,7 @@ mod engine;
 mod games;
 mod kernel;
 mod mcp;
+mod physics;
 mod sessions;
 mod settings;
 pub mod studio;
@@ -44,6 +46,7 @@ pub use engine::EngineSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use kernel::KernelSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
+pub use physics::PhysicsSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
@@ -61,7 +64,8 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(AssetSurface::new(root))?;
     registry.register(SessionSurface(sessions.clone()))?;
     registry.register(EcsSurface(sessions.clone()))?;
-    registry.register(KernelSurface(sessions))?;
+    registry.register(KernelSurface(sessions.clone()))?;
+    registry.register(PhysicsSurface(sessions))?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

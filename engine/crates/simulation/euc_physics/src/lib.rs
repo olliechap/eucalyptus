@@ -10,12 +10,14 @@
 //! - [`move_and_slide`]: the pure capsule controller used by gameplay movement.
 //! - [`PhysicsPlugin`]: ECS components and the `physics.sync_in`, `physics.step` and
 //!   `physics.sync_out` systems.
+//! - [`DebugView`]: debug draw of colliders, contacts and query rays through `DebugDraw`.
 //! - [`planar`]: the phase-1 stub (`Scene`, `Scene3`), kept working.
 
 #![forbid(unsafe_code)]
 
 mod character;
 mod convert;
+mod debug;
 mod ecs;
 pub mod planar;
 mod query;
@@ -27,6 +29,7 @@ pub use character::{
     move_and_slide, CharacterShape, GroundInfo, KinematicCharacter, MoveHits, MoveResult,
     MoveSettings,
 };
+pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 pub use ecs::{
     Collider, Joint, PhysicsPlugin, RigidBody, SimJobs, Velocity, WorldTransform, PHYSICS_ACCESS,
     STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,

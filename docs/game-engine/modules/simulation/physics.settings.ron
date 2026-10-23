@@ -15,7 +15,8 @@
                 (value: "rapier", name: "Rapier (bootstrap)"),
                 (value: "engine", name: "Built-in", phase: 4),
             ]),
-            default: "engine",
+            // This build always runs rapier; `engine` comes in phase 4 (PHYS-01).
+            default: "rapier",
             scope: Game,
             restart: true,
             phase: 2,
@@ -126,6 +127,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

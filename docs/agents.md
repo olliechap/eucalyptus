@@ -79,6 +79,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `ecs_query`, `ecs_schedule` | `world.read` |
 | `kernel` | `kernel_status`, `kernel_job_stats`, `kernel_latency`, `kernel_plugins`: a session's tick rate, frame, pause state, job pool, latency markers and plugins | `world.read` |
 | | `kernel_pause`, `kernel_resume`, `kernel_step_ticks`, `kernel_step_frames`, `kernel_set_tick_rate`, `kernel_set_time_scale`: pause or step a session by ticks or frames, and retime it | `session.manage` |
+| `physics` | `physics_stats`, `physics_raycast`, `physics_snapshot`: a session's body counts against the active limit, one ray's nearest hit, and every body's state with a hash | `world.read` |
+| | `physics_spawn_test_body`: a box or sphere body; the first one adds physics to the session | `world.write` |
 | `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
