@@ -192,6 +192,23 @@ long-path budget.
 
 **Spec.** Task slicing step 11; Evolution path v3.
 
+### NAV-12 Bounded path cost queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | NAV-05 | todo |
+
+**Goal.** A path cost query for many short questions, such as behaviour's position queries. It
+stops at a node limit and a cost limit, reports how many nodes it expanded, and returns the cost or
+"over the limit". `NavMesh::find_path` stays the unbounded search that `PathRequests` slices.
+
+**Tests.** The cost matches `find_path` within the limits; it stops at each limit; the node count
+is exact and deterministic.
+
+**Done when.** `cargo test -p euc_nav`; `cargo run -p xtask -- ci`.
+
+**Review.** No allocation per query beyond a reused scratch.
+
 ## Module rules for implementers
 
 1. Bakes and queries are deterministic; no iteration over hash order.

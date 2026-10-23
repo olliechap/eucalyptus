@@ -253,6 +253,23 @@ on-device backend, replay recording. Gate: red-team suite, latency gate, a perso
 
 **Spec.** Evolution path v3.
 
+### BEH-18 Bounded path cost in position queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | NAV-12, BEH-06 | todo |
+
+**Goal.** The EQS `PathCost` test uses navigation's bounded cost query, and counts the nodes it
+expands against `ai.eqs_evals_per_tick`, so one query cannot run an unbounded search inside the
+decide budget. It lands before behaviour v1 is marked done.
+
+**Tests.** The cover and flank golden scenarios still pass; a query against an unreachable target
+stays within the budget; the scheduler's per-tick spend includes the nav expansions.
+
+**Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
+
+**Review.** Queries run in the decide budget, sliced across ticks.
+
 ## Module rules for implementers
 
 1. Bots act only through the gameplay path players use.
