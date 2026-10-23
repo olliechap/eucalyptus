@@ -1,6 +1,7 @@
 mod determinism;
 mod layers;
 mod plan;
+mod provenance;
 mod server;
 mod sides;
 
@@ -15,6 +16,7 @@ fn main() {
         Some("check-plan") => check_plan(),
         Some("plan") => show_plan(args.next()),
         Some("package") => package(args.collect()),
+        Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
@@ -25,6 +27,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- plan [--ready | --json]");
+            eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
@@ -224,6 +227,32 @@ fn show_plan(flag: Option<String>) {
         Some(other) => {
             eprintln!("unknown option {other}; use --ready or --json");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Lists each commit on a range with its provenance trailers (`Task:`, `Harness:`, `Gates:`).
+/// A commit with none is reported as having no provenance; malformed trailers fail.
+fn verify_provenance(args: Vec<String>) {
+    let [verb, range] = args.as_slice() else {
+        eprintln!("usage: cargo run -p xtask -- provenance verify <range>");
+        std::process::exit(2);
+    };
+    if verb != "verify" {
+        eprintln!("unknown provenance action {verb}; use verify");
+        std::process::exit(2);
+    }
+    match provenance::verify(&workspace_root(), range) {
+        Ok(commits) => {
+            let (text, ok) = provenance::report(&commits);
+            print!("{text}");
+            if !ok {
+                std::process::exit(1);
+            }
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
         }
     }
 }
