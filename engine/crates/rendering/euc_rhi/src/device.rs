@@ -679,9 +679,22 @@ impl Device {
         self.shared.validate.load(Ordering::Relaxed)
     }
 
-    #[cfg(feature = "egui")]
-    pub(crate) fn shared_timeline(&self) -> &Arc<Timeline> {
-        &self.shared.timeline
+    /// The `wgpu` device, for a painter written against `wgpu` itself (the studio's `egui`
+    /// overlay through `egui-wgpu`, which needs the same `wgpu` as [`crate::wgpu`]).
+    pub fn wgpu_device(&self) -> &wgpu::Device {
+        &self.shared.device
+    }
+
+    /// The `wgpu` queue, for such a painter's texture and buffer uploads.
+    pub fn wgpu_queue(&self) -> &wgpu::Queue {
+        &self.shared.queue
+    }
+
+    /// Submits `wgpu` command buffers on the graphics timeline, in order, and returns the
+    /// timeline value they signal. For a frame that mixes [`crate::CommandList::into_wgpu`]
+    /// with a `wgpu` painter's own buffers.
+    pub fn submit_wgpu(&self, buffers: Vec<wgpu::CommandBuffer>) -> u64 {
+        self.shared.timeline.submit_raw(buffers)
     }
 
     pub(crate) fn raw(&self) -> &wgpu::Device {

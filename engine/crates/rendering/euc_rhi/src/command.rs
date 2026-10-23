@@ -381,6 +381,12 @@ pub struct CommandList {
 }
 
 impl CommandList {
+    /// The `wgpu` command buffer, for [`crate::Device::submit_wgpu`] beside a `wgpu` painter's
+    /// own buffers.
+    pub fn into_wgpu(self) -> wgpu::CommandBuffer {
+        self.raw
+    }
+
     pub fn stats(&self) -> EncoderStats {
         self.stats
     }
@@ -1505,16 +1511,18 @@ impl CommandEncoder {
         }
     }
 
-    /// Runs `f` on the open render pass's `wgpu` pass, for crate-internal painters (egui).
-    #[cfg(feature = "egui")]
-    pub(crate) fn with_raw_render_pass(&mut self, f: impl FnOnce(&mut wgpu::RenderPass<'static>)) {
+    /// Runs `f` on the open render pass's `wgpu` pass, for a painter written against `wgpu`
+    /// itself, such as the studio's `egui` overlay. Does nothing outside a render pass. What
+    /// `f` records is not tracked: it must leave the pass's targets as it found their states.
+    pub fn with_wgpu_render_pass(&mut self, f: impl FnOnce(&mut wgpu::RenderPass<'static>)) {
         if let Pass::Render(pass) = &mut self.pass {
             f(pass);
         }
     }
 
-    #[cfg(feature = "egui")]
-    pub(crate) fn raw_mut(&mut self) -> &mut wgpu::CommandEncoder {
+    /// The `wgpu` encoder underneath, for a `wgpu` painter's uploads outside any pass (the
+    /// studio's `egui` buffers). Commands recorded on it are not tracked.
+    pub fn wgpu_encoder_mut(&mut self) -> &mut wgpu::CommandEncoder {
         &mut self.raw
     }
 }

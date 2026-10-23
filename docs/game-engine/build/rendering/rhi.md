@@ -18,8 +18,9 @@
 - `Device::create_texture_with_levels` makes a texture with every mip from cooked bytes, BC blocks
   included, checking each level's size first; `Format::block_size` is (width, height, bytes)
   (RHI-03, review).
-- `src/sprites.rs` and `src/gpu.rs` are the studio's window path (swapchain clear, sprites, `egui`)
-  behind the `egui` feature. RFC-002 flags them as studio code in the RHI.
+- No UI code (RHI-04, review): `gpu.rs` and the `egui` feature moved to the studio
+  (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
+  stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, the on-disk
   pipeline cache (`rhi.pso_cache_path`), separate compute and copy queues, a staging ring, GPU
   breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
@@ -91,7 +92,7 @@ pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** `sprites.rs`, `gpu.rs` and the `egui` feature move to the studio, so the RHI has no UI or
 sprite code (RFC-002 "when touched" item).
