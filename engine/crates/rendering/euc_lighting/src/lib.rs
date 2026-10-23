@@ -27,7 +27,9 @@ pub use components::{
     CelestialBody, DirectionalLight, LightCommon, LightDesc, LightImportance, LightKind,
     LightMobility, PointLight, ShadowBias, SkyLight, SpotLight,
 };
-pub use feature::{LightingDebug, LightingFeature, LightingHandle, LightingStats, SunState};
+pub use feature::{
+    LightingDebug, LightingExtract, LightingFeature, LightingHandle, LightingStats, SunState,
+};
 pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
 pub use settings::{AoMethod, GiMethod, LightingSettings};

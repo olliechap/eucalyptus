@@ -14,6 +14,7 @@ pub mod graph;
 pub mod math;
 pub mod mesh;
 pub mod preview;
+pub mod render_world;
 pub mod renderer;
 pub mod scene;
 pub mod settings;
@@ -46,6 +47,7 @@ pub use preview::{
     draw_mesh, fit_unit_box, layout_text, mesh_shade, Camera2d, MeshCamera, MeshFrame, MeshLight,
     Sprite, SpriteBatch, MESH_CLEAR,
 };
+pub use render_world::RenderWorld;
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,

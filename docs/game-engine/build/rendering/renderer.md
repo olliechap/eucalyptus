@@ -15,8 +15,8 @@
   `mesh.rs` (`MeshPool`, discrete LODs), `feature.rs` (`RenderFeature` with `uses` and
   `order_features`), `deferred.rs`, `canvas.rs` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
   (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
-- `RenderFeature::extract` borrows the ECS `World` during the frame, so simulation and rendering
-  cannot overlap.
+- Extraction copies into an owned `RenderWorld` (`render_world.rs`, REND-03); `prepare` and
+  `build` read only that, so the `World` can move on or be dropped before the frame renders.
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d` and translucency, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, parallel
@@ -70,7 +70,7 @@ order, cutting render-thread CPU time on scenes with many passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-03 | todo |
+| M1 | M | ECS-03 | review |
 
 **Goal.** Extraction copies what the frame needs out of the ECS into an owned `RenderWorld`, and
 everything after extraction reads only that, so the kernel can simulate frame N+1 while frame N

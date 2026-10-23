@@ -51,6 +51,7 @@ use euc_rhi::{BindGroup, BindGroupLayout, Device, Format, ShaderLibrary};
 
 use crate::deferred::DebugView;
 use crate::graph::{InsertionPoint, RenderGraph};
+use crate::render_world::RenderWorld;
 use crate::scene::GpuScene;
 use crate::view::View;
 use crate::RenderError;
@@ -71,6 +72,8 @@ pub struct PrepareContext<'a> {
     pub device: &'a Device,
     pub shaders: &'a ShaderLibrary,
     pub scene: &'a mut GpuScene,
+    /// What the last [`RenderFeature::extract`] copied out of the ECS.
+    pub render_world: &'a RenderWorld,
     /// Group 0 layout: the view uniform buffer.
     pub view_layout: BindGroupLayout,
     pub output_format: Format,
@@ -82,6 +85,8 @@ pub struct BuildContext<'a> {
     pub device: &'a Device,
     pub shaders: &'a ShaderLibrary,
     pub scene: &'a GpuScene,
+    /// What the last [`RenderFeature::extract`] copied out of the ECS.
+    pub render_world: &'a RenderWorld,
     /// Group 0 layout: the view uniform buffer.
     pub view_layout: BindGroupLayout,
     /// Group 1: the GPU scene, current for this frame.
@@ -223,8 +228,15 @@ pub trait RenderFeature: Send {
         Ok(())
     }
 
-    /// Copies what the feature needs from the ECS world into the GPU scene or its own state.
-    fn extract(&mut self, _world: &euc_ecs::World, _scene: &mut GpuScene) {}
+    /// Copies what the feature needs from the ECS world into owned records in `out`, its slot
+    /// of the frame's [`RenderWorld`]. The only hook that sees the `World`: `prepare` and
+    /// `build` read the records back from their context.
+    fn extract(&mut self, _world: &euc_ecs::World, _out: &mut RenderWorld) {}
+
+    /// The extraction hook before REND-03, which wrote into the GPU scene. Runs after
+    /// [`RenderFeature::extract`]; kept for one release.
+    #[deprecated(note = "extract into the RenderWorld with `extract` and read it in `prepare`")]
+    fn extract_to_scene(&mut self, _world: &euc_ecs::World, _scene: &mut GpuScene) {}
 
     /// Once per frame, after the GPU scene upload and before any view is built.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
