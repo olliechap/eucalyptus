@@ -687,8 +687,14 @@ impl AnimGraphInstance {
                 }
             }
             self.machines[m as usize] = next;
-            for n in &machine.states[t.to as usize].subtree {
+            let entered = &machine.states[t.to as usize];
+            for n in &entered.subtree {
                 self.nodes[*n as usize] = NodeRt::default();
+            }
+            if entered.reset_on_enter {
+                for nested in &entered.nested {
+                    self.reset_machine(graph, *nested);
+                }
             }
         }
         let rt = &mut self.machines[m as usize];
@@ -717,6 +723,29 @@ impl AnimGraphInstance {
         if alpha >= 1.0 {
             rt.previous = None;
             rt.from_frozen = false;
+        }
+    }
+
+    /// Puts machine `m` back in its default state with nothing fading, its states' nodes at
+    /// the start, and the same for every machine under them. Graphs have no cycles, so this
+    /// ends.
+    fn reset_machine(&mut self, graph: &BoundGraph, m: u16) {
+        let machine = &graph.machines[m as usize];
+        self.machines[m as usize] = MachineRt {
+            current: machine.default,
+            previous: None,
+            from_frozen: false,
+            fade: 0.0,
+            fade_len: 0.0,
+            time_in_state: 0.0,
+        };
+        for state in &machine.states {
+            for n in &state.subtree {
+                self.nodes[*n as usize] = NodeRt::default();
+            }
+            for nested in &state.nested {
+                self.reset_machine(graph, *nested);
+            }
         }
     }
 

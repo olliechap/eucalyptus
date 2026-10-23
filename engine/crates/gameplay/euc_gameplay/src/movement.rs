@@ -164,12 +164,15 @@ impl CharacterMovement {
     }
 }
 
-/// Animation-driven displacement for one tick, in metres. Movement adds it to this tick's move
-/// (collision-checked) in every mode except a vault or mantle path, then zeroes it.
+/// Animation-driven motion for one tick. Movement adds `displacement` (metres) to this tick's
+/// move (collision-checked) in every mode except a vault or mantle path, turns the pawn by
+/// `yaw` (radians about +Y) after the move outside a mantle, then zeroes both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RootMotion {
     #[serde(with = "serde_math::vec3")]
     pub displacement: Vec3,
+    #[serde(default)]
+    pub yaw: f32,
 }
 
 impl Component for RootMotion {}
@@ -282,7 +285,7 @@ fn body_velocity(s: &PawnStep, body: Option<BodyHandle>, at: WorldPos) -> Vec3 {
 }
 
 /// `a` in (-pi, pi].
-fn wrap_angle(a: f32) -> f32 {
+pub(crate) fn wrap_angle(a: f32) -> f32 {
     let wrapped =
         (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
     if wrapped <= -std::f32::consts::PI {

@@ -195,6 +195,10 @@ pub struct StateMachine {
 pub struct StateDecl {
     pub name: String,
     pub node: String,
+    /// Entering this state also puts every state machine under its node back in its default
+    /// state with its clips at the start. Off, a nested machine carries on from where it was.
+    #[serde(default)]
+    pub reset_on_enter: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -427,6 +431,9 @@ pub(crate) struct BState {
     pub node: u16,
     /// Every node under this state's node, reset when the state is entered.
     pub subtree: Vec<u16>,
+    /// The machines whose node is in `subtree`, reset on entry when `reset_on_enter` is set.
+    pub nested: Vec<u16>,
+    pub reset_on_enter: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -800,6 +807,8 @@ impl<'a> Binder<'a> {
                 name: s.name.clone(),
                 node: self.node(&s.node, user)?,
                 subtree: Vec::new(),
+                nested: Vec::new(),
+                reset_on_enter: s.reset_on_enter,
             });
         }
         if states.is_empty() || states.len() > u16::MAX as usize {
@@ -884,6 +893,14 @@ impl<'a> Binder<'a> {
                 collect(&nodes, s.node, &mut seen);
                 s.subtree = (0..nodes.len() as u16)
                     .filter(|i| seen[*i as usize])
+                    .collect();
+                s.nested = s
+                    .subtree
+                    .iter()
+                    .filter_map(|n| match nodes[*n as usize] {
+                        BNode::Machine(m) => Some(m),
+                        _ => None,
+                    })
                     .collect();
             }
         }

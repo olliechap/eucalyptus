@@ -1257,3 +1257,78 @@ fn every_node_kind_has_a_template_a_name_and_a_summary() {
     assert_eq!(kinds.len(), 7);
     assert!(templates.iter().all(|t| !t.summary().is_empty()));
 }
+
+fn nested_graph(reset: bool) -> String {
+    format!(
+        r#"(
+    version: 1,
+    name: "nested",
+    parameters: [(name: "step", kind: Bool(false)), (name: "leave", kind: Bool(false))],
+    nodes: [
+        (name: "a", node: Clip((clip: "a"))),
+        (name: "b", node: Clip((clip: "b"))),
+        (name: "inner", node: Machine("inner")),
+        (name: "outer", node: Machine("outer")),
+    ],
+    machines: [
+        (
+            name: "inner",
+            default: "first",
+            states: [(name: "first", node: "a"), (name: "second", node: "b")],
+            transitions: [(from: "first", to: "second", when: [IsTrue("step")])],
+        ),
+        (
+            name: "outer",
+            default: "playing",
+            states: [
+                (name: "playing", node: "inner", reset_on_enter: {reset}),
+                (name: "away", node: "a"),
+            ],
+            transitions: [
+                (from: "playing", to: "away", when: [IsTrue("leave")]),
+                (from: "away", to: "playing", when: [IsFalse("leave")]),
+            ],
+        ),
+    ],
+    root: "outer",
+)"#
+    )
+}
+
+#[test]
+fn nested_machine_resets_when_flagged() {
+    let skel = skeleton(&biped());
+    let clips = library(
+        &skel,
+        vec![
+            biped_pose("a", 1.0, 0.0, 0.0),
+            biped_pose("b", 1.0, 0.6, 0.0),
+        ],
+    );
+    let run = |reset: bool| {
+        let mut inst = AnimGraphInstance::new(bind(&nested_graph(reset), &skel, &clips));
+        let mut pose = Pose::default();
+        let mut notes = Vec::new();
+        let mut tick =
+            |inst: &mut AnimGraphInstance| inst.evaluate(DT, &mut pose, &mut notes).unwrap();
+        tick(&mut inst);
+        inst.set_bool("step", true).unwrap();
+        tick(&mut inst);
+        inst.set_bool("step", false).unwrap();
+        assert_eq!(inst.state_name("inner"), Some("second"));
+        inst.set_bool("leave", true).unwrap();
+        tick(&mut inst);
+        assert_eq!(inst.state_name("outer"), Some("away"));
+        inst.set_bool("leave", false).unwrap();
+        tick(&mut inst);
+        assert_eq!(inst.state_name("outer"), Some("playing"));
+        inst.state_name("inner").map(str::to_string)
+    };
+    // The default keeps the nested machine where it was; the flag starts it over.
+    assert_eq!(run(false).as_deref(), Some("second"));
+    assert_eq!(run(true).as_deref(), Some("first"));
+    // A graph that does not say keeps the old behaviour.
+    let unflagged = nested_graph(false).replace(", reset_on_enter: false", "");
+    let graph = AnimGraph::from_ron(&unflagged).unwrap();
+    assert!(!graph.machines[1].states[0].reset_on_enter);
+}

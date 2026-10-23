@@ -350,3 +350,41 @@ fn feet_stay_on_a_narrow_beam_through_physics() {
     }
     assert_eq!(world.resource::<AnimStats>().unwrap().errors, 0);
 }
+
+#[test]
+fn foot_probes_batched_match_single() {
+    let mut s = scene(2, AnimConfig::default());
+    step(&mut s, 0);
+    let physics = s.world.resource::<euc_physics::PhysicsWorld>().unwrap();
+    let query = physics.query();
+    let down = Vec3::new(0.0, -1.0, 0.0);
+    let solids = euc_physics::QueryFilter::default();
+    let short = euc_physics::QueryFilter {
+        solids: false,
+        ..solids
+    };
+    // Rays over the floor, the step and nothing, under two filters, interleaved.
+    let mut requests = Vec::new();
+    for i in 0..12 {
+        let origin = wp(-3.0 + i as f64 * 0.5, 0.5, 0.0);
+        let filter = if i % 3 == 0 { short } else { solids };
+        requests.push((euc_physics::Ray::new(origin, down, 1.0), filter));
+    }
+    requests.push((
+        euc_physics::Ray::new(wp(0.0, 0.5, 0.0), Vec3::UP, 1.0),
+        solids,
+    ));
+    let jobs = euc_kernel::JobSystem::new(2);
+    let batched = cast_foot_probes(&query, &jobs, &requests);
+    let single: Vec<_> = requests
+        .iter()
+        .map(|(ray, filter)| query.raycast(ray, filter))
+        .collect();
+    assert_eq!(batched, single);
+    assert!(
+        batched.iter().filter(|h| h.is_some()).count() >= 7,
+        "{batched:?}"
+    );
+    assert!(batched[0].is_none(), "the sensor-only filter hits no solid");
+    assert!(cast_foot_probes(&query, &jobs, &[]).is_empty());
+}
