@@ -15,11 +15,12 @@
   `consent.rs`, `upload.rs` (`Uploader`, disk `Spool`, `HttpTransport` loopback only), `ingest.rs`
   (`IngestServer` on `TcpListener`), `crash.rs` (`find_reports` parsing diagnostics' text crash
   files, `CrashUpload`, `SymbolIndex` stub, `CrashFree`), `config.rs` (`SignedConfig`, `ConfigCache`,
-  `LOCKED_CVARS`, rollout buckets).
+  `LOCKED_CVARS`, rollout buckets). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
+  the game client opens telemetry and forwards each settings commit as `settings.applied`.
 - **Missing:** TLS (no TLS crate is a dependency; plain HTTP off loopback is refused), zstd batches
   (zstd's licence is undecided), platform minidumps, the symbol server and publish step, consent and
-  region checks at ingest, network and session events, forwarding `SettingsApplied` from the ECS,
-  `telemetry.trace_export`, the registry as a cooked asset, experiments, heatmaps, alerts, regression
+  region checks at ingest, network and session events,
+  `telemetry.trace_export`, experiments, heatmaps, alerts, regression
   tasks, the agent surface, `euc_telemetry_svc`. Settings: 8 keys, 5 live.
 
 ## Work packages
@@ -49,7 +50,7 @@ unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Player settings' `SettingsApplied` ECS event reaches the sink without each game mapping it,
 and the event registry loads from a cooked `telemetry/events.ron` so games add events without code.

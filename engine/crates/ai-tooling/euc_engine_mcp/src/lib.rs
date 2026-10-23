@@ -21,6 +21,8 @@
 //! | `post` | a profile's post stack; post's exposure, pass timings and a stage capture for a built-in scene on this machine's GPU | `world.read`, `capture` |
 //! | `gameplay` | check movement params and scenario assets; run a movement scenario headless on the standard course | `asset.read`, `session.manage` |
 //! | `audio` | a headless audio engine: load banks, post events, buses and voices, stats, record the mix to WAV | `world.read`, `world.write`, `capture` |
+//! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
+//! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -43,10 +45,12 @@ mod materials;
 mod mcp;
 mod physics;
 mod post;
+mod script;
 mod sessions;
 mod settings;
 pub mod studio;
 mod tasks;
+mod ui;
 mod vfx;
 
 use std::path::Path;
@@ -64,6 +68,7 @@ pub use materials::MaterialSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use physics::PhysicsSurface;
 pub use post::PostSurface;
+pub use script::ScriptSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
@@ -71,6 +76,7 @@ pub use sessions::{
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use tasks::TaskSurface;
+pub use ui::{UiSurface, UI_SCREENS};
 pub use vfx::VfxSurface;
 
 /// Every engine surface for the project at `root`. Calls are audited to
@@ -89,6 +95,8 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(MaterialSurface::new(root))?;
     registry.register(GameplaySurface::new(root))?;
     registry.register(AudioSurface::new(root))?;
+    registry.register(ScriptSurface::new(root))?;
+    registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;

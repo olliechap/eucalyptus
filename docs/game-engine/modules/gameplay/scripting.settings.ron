@@ -71,6 +71,7 @@
             default: true,
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

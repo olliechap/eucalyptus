@@ -111,6 +111,9 @@ const PEERS: &[(&str, &str)] = &[
     // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
     // and packaging-deployment specs).
     ("euc_client", "euc_package"),
+    // The game client forwards player settings' commits to telemetry (telemetry-liveops build
+    // spec, TELE-02).
+    ("euc_client", "euc_telemetry"),
     ("euc_engine_mcp", "euc_agents"),
     ("euc_engine_mcp", "euc_knowledge"),
     // Verification reads specs and settings through the engine MCP module's knowledge crate.

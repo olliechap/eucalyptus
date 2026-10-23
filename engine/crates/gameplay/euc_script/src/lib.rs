@@ -26,7 +26,7 @@ use euc_platform::DynLib;
 use euc_reflect::settings::SettingValue;
 
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
-pub use compile::{GraphCompiler, GraphDiagnostic, Severity};
+pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
 pub use graph::{
     GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
     Value, GRAPH_EXTENSION, GRAPH_VERSION,
@@ -46,6 +46,19 @@ pub const MIGRATION_POLICY_KEY: &str = "script.migration_policy";
 pub const FAULT_POLICY_KEY: &str = "script.fault_policy";
 /// Setting key: per-tick cost of one graph above which it counts as slow, in ms.
 pub const GRAPH_WARN_MS_KEY: &str = "script.graph.warn_ms";
+/// Setting key: graphs run on the interpreter in Play.
+pub const INTERPRET_IN_PIE_KEY: &str = "script.graph.interpret_in_pie";
+
+/// How graphs run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphBackend {
+    /// [`ScriptHost`]'s interpreter: edits apply at once.
+    Interpreter,
+    /// A compiled back end. There is none yet (`emit_rust` and `emit_wasm` are later work), so
+    /// a host asked for it runs graphs on the interpreter and says so in
+    /// [`ScriptHost::graph_backend`].
+    Compiled,
+}
 
 /// Errors from loading, compiling, reloading and running scripts.
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +123,8 @@ pub struct ScriptSettings {
     pub graph_warn_ms: f64,
     /// Ops one graph module may run per tick before it faults. Not a player setting.
     pub max_ops_per_tick: u64,
+    /// `script.graph.interpret_in_pie`.
+    pub interpret_in_pie: bool,
 }
 
 impl Default for ScriptSettings {
@@ -120,6 +135,7 @@ impl Default for ScriptSettings {
             fault_policy: FaultPolicy::DisableModule,
             graph_warn_ms: 0.1,
             max_ops_per_tick: 100_000,
+            interpret_in_pie: true,
         }
     }
 }
@@ -143,12 +159,25 @@ impl ScriptSettings {
             Some("reload_last_good") => settings.fault_policy = FaultPolicy::ReloadLastGood,
             _ => {}
         }
+        if let Some(v) = get(INTERPRET_IN_PIE_KEY).and_then(|v| v.as_bool()) {
+            settings.interpret_in_pie = v;
+        }
         if let Some(v) = get(GRAPH_WARN_MS_KEY).and_then(|v| v.as_f64()) {
             if v.is_finite() && v > 0.0 {
                 settings.graph_warn_ms = v;
             }
         }
         settings
+    }
+
+    /// The back end graphs should run on: the interpreter in Play while
+    /// `script.graph.interpret_in_pie` is on, compiled otherwise.
+    pub fn graph_backend(&self, in_play: bool) -> GraphBackend {
+        if in_play && self.interpret_in_pie {
+            GraphBackend::Interpreter
+        } else {
+            GraphBackend::Compiled
+        }
     }
 }
 
@@ -163,6 +192,7 @@ pub struct ScriptHost {
     next_id: u64,
     graphs: Vec<host::GraphModule>,
     queue: VecDeque<ScriptEvent>,
+    in_play: bool,
 }
 
 impl Default for ScriptHost {
@@ -187,6 +217,7 @@ impl ScriptHost {
             next_id: 0,
             graphs: Vec::new(),
             queue: VecDeque::new(),
+            in_play: false,
         }
     }
 
@@ -196,6 +227,20 @@ impl ScriptHost {
 
     pub fn set_settings(&mut self, settings: ScriptSettings) {
         self.settings = settings;
+    }
+
+    /// Whether the host runs inside the studio's Play.
+    pub fn set_in_play(&mut self, in_play: bool) {
+        self.in_play = in_play;
+    }
+
+    /// `(asked, running)`: the back end the settings ask for here, and the one graphs run on.
+    /// Until a compiled back end exists, `running` is always the interpreter.
+    pub fn graph_backend(&self) -> (GraphBackend, GraphBackend) {
+        (
+            self.settings.graph_backend(self.in_play),
+            GraphBackend::Interpreter,
+        )
     }
 
     pub fn capture(&mut self, entities_ron: &str) {

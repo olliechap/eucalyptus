@@ -50,6 +50,7 @@ mod input;
 mod play;
 mod run;
 mod starter;
+mod telemetry;
 
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
 pub use audio::{bank_media, Audio};
@@ -62,3 +63,4 @@ pub use features::{Features, WorldFeatures, FEATURES, FEATURES_2D, FEATURES_WORL
 pub use input::{Input, InputDesc, PLAYER};
 pub use run::{frame, run, start_game, Game};
 pub use starter::{EmptyCanvas, EmptyScene, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};
+pub use telemetry::{forward_settings, open_telemetry, telemetry_settings};

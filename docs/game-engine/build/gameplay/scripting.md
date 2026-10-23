@@ -17,9 +17,9 @@
 - `host.rs` reads `Instant::now` three times to time programs (BUILD-04 routes it through an
   injected clock or diagnostics scope).
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the plugin ABI, the debugger,
-  migration across a real game crate, the agent surface, the 2 s reload target.
-  `script.graph.interpret_in_pie` is not read; graph-level errors have no node. Settings: 13 keys,
-  4 live.
+  migration across a real game crate, the 2 s reload target. Settings: 13 keys, 5 live.
+- SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
+  (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
 
 ## Work packages
 
@@ -60,7 +60,7 @@ following `script.migration_policy`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Graph-level errors get their own diagnostic kind (no fake node), `script.graph.interpret_in_pie`
 is read, and `script.*` tools compile a graph, list errors and reload.
