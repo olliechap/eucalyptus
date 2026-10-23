@@ -27,8 +27,9 @@
   tools ported (MCP-01, review).
 - `euc_engine_mcp/src/http.rs`: streamable HTTP at `/mcp` with sessions, `eucalyptus-mcp serve
   --http`, `mcp.http_bind` live (MCP-04, review).
-- **Missing:** audit export to the provenance index, the kernel
-  `AgentSync` phase, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
+- `euc_engine_mcp/src/sync_lane.rs`: `SyncLane`, `SyncHandle`, `SyncTicket`, drained at the
+  kernel's new `FramePhase::AgentSync` within `mcp.sync_budget_us` (MCP-05, review).
+- **Missing:** audit export to the provenance index, a live-world surface on the sync lane, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
   `euc://` resources, the other surfaces on `#[agent_tool]`, versioned schemas sent to clients, contract tests, the typed client,
   server-sent events over HTTP, search tools. Settings: 21 keys, 12 live.
 
@@ -141,7 +142,7 @@ harnesses that prefer HTTP and several clients at once can connect.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-09 | todo |
+| M1 | M | KERN-09 | review |
 
 **Goal.** Tool calls that touch a live world run at the kernel's `AgentSync` phase within
 `mcp.sync_budget_us`, instead of on the server's thread or the studio's own frame code.

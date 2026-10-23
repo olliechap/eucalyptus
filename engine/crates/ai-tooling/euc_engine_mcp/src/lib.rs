@@ -61,6 +61,7 @@ mod script;
 mod sessions;
 mod settings;
 pub mod studio;
+mod sync_lane;
 mod tasks;
 pub mod token;
 mod ui;
@@ -94,6 +95,7 @@ pub use sessions::{
 };
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
+pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
 pub use tasks::TaskSurface;
 pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
 pub use ui::{UiSurface, UI_SCREENS};
