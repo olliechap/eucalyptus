@@ -10,13 +10,14 @@
         (
             key: "build.jobs",
             name: "Parallel compile jobs",
-            help: "Most rustc jobs Cargo runs at once. 0 uses all cores on a developer machine and the physical core count minus 2 on shared CI.",
+            help: "Most rustc jobs Cargo runs at once. 0 uses all cores on a developer machine and the core count minus 2 on shared CI.",
             section: "Compilation",
             kind: Int(min: 0, max: 256),
             default: 0,
             unit: "jobs",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -28,6 +29,7 @@
             default: true,
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

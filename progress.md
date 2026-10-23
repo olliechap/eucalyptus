@@ -106,7 +106,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
 | 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, scoped jobs and deterministic and shuffle modes, fixed tick clock, latency markers, an app state stack, plugins (server and test modes refuse plugins that need presentation), frame loop, the `kernel_*` agent tools on headless sessions, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** the kernel's `FrameLoop` under the client, `kernel_top_jobs` and per-priority wait times; games stepping by `Client::play_ticks` and drawing a free camera on `Client::play_ejected`. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
-| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, tagged global allocator on mimalloc, aligned blocks, virtual-memory frame arenas, pressure with hysteresis and reports | **P1 debt:** reading the pressure settings, allocation guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
+| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, tagged global allocator on mimalloc, aligned blocks, virtual-memory frame arenas, pressure with hysteresis and reports, leak sampling with marks and diffs, `mem_*` tools | **P1 debt:** reading the pressure settings, allocation guards, naming leak sites. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
 | 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams, seeded value, Perlin and simplex noise with fBm and domain warp, Catmull-Rom and Bézier splines with arc length and rotation-minimising frames | **P1 debt:** OpenSimplex2, Worley noise and batch noise, Hermite and B-spline curves, closest point on a spline. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, typed queries, function systems, a 10,000-tick headless determinism test, parallel waves, lock-free entity reservation, reflected components, perf-gate benchmarks | **P1 debt:** iteration, spawn and snapshot speed (past their hard limits), Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, text input and IME events, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** the Windows and out-of-process crash handlers, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
@@ -163,7 +163,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio and streamable HTTP with permissions, capability tokens, a signed audit chain and the `#[agent_tool]` macro; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
-| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** checking the RON layer map (BUILD-05, review) against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
+| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), edition 2024, `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests, build profiles and `xtask build` with sccache | **P1 debt:** checking the RON layer map (BUILD-05, review) against `cargo metadata`, the build-time baseline, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
 | 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up (the on-demand playtest workflow moved out with the games) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
@@ -259,9 +259,10 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - `AlignedBlock`: tagged, zeroed, over-aligned blocks (64 B to page size) for ECS chunks.
 - `VirtualRange` and `FrameArena::virtual_backed`: address space reserved once and committed as a frame grows, charged to its tag.
 - Pressure levels up to `Critical` with hysteresis and subscribers, a report of every tag, and debug pool guards.
+- Leak sampling: one in N allocations and every large one with its call site, marks and live-set diffs by site, and the `mem_*` tools over diagnostics' JSON adapters (MEM-05, review).
 
 **To do**
-- **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards and leak sampling.
+- **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards, naming leak sites.
 - **P4 (v2):** forked backend with per-tag segments (so small blocks also free against the tag that made them), VM bump allocator, magazine pools, per-cell arenas for streaming, per-subsystem budgets.
 - **P5:** console page providers; large pages on servers.
 - **P6–P7 (v3):** predictive pressure from world partition, per-crate budgets in CI, unified CPU/GPU budget view.
@@ -355,10 +356,10 @@ Roadmap: P1 **v1** · P2 ↑ GPU profiling · P3 ↑ net metrics · P4 v2 · P5 
 - `TracyProfiler`, the kernel's `ProfilerHooks`: jobs, waits, parks and frames in Tracy and `trace.json`.
 - `euc.kernel.latency.*` gauges from the kernel's latency markers (`publish_latency`).
 - GPU spans on the CPU timeline: `record_gpu_spans` adds the RHI's timed passes as Tracy GPU zones and `trace.json` spans with frame numbers (DIAG-05, review).
-- Memory's and math's adapters: `euc.mem.*` and `euc.math.*` gauges, and the `mem.leak_sample_rate` and `math.strict` cvars.
+- Memory's and math's adapters: `euc.mem.*` and `euc.math.*` gauges, the `mem.leak_sample_rate` and `math.strict` cvars, and the JSON the `mem_*` tools return (MEM-05).
 
 **To do**
-- **P1 debt:** `math.*` and `mem.*` agent commands; measure the shipping tax; the phase game's overlay (waits on a game).
+- **P1 debt:** `math.*` agent commands; naming leak sites; measure the shipping tax; the phase game's overlay (waits on a game).
 - **P2 debt:** render features still time passes through their own pools, so they reach the GPU timeline only once they use `Device::timed_pass`; no client installs the profiler yet.
 - **P3:** net metrics registry for transport's `euc.net.*`.
 - **P4 (v2):** overlay pages, capture sessions as CI artifacts, per-tag memory rows.
@@ -512,6 +513,7 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - Matrices are `euc_math::Mat4` (REND-01); `euc_renderer::math` keeps the reverse-Z projections, the view and instance matrices, `look_rotation` and the `Mat4Ext` GPU helpers.
 - Extraction into an owned `RenderWorld`: only `extract` sees the ECS `World`; `prepare` and `build` read the render world (REND-03).
 - `upload_cooked_texture`: cooked BC7, BC5 and RGBA16F mips go to the GPU as they are (APIPE-01).
+- Parallel pass recording on kernel jobs, submitted in graph order; `r.graph.parallel_record` (REND-02).
 
 **To do**
 - **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.
@@ -1011,10 +1013,12 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - Cargo workspace; `xtask check-deps` (layers and peers from `engine/layers.ron`, shared with the plan validator; BUILD-05, review), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
 - `euc_build` names the required checks.
+- Edition 2024 across the workspace, with the 2021 format style kept and `collapsible_if` allowed in CI (BUILD-06, review).
 - `xtask ci` runs `engine/ci/pre-merge.ron` through `euc_build::run_pipeline`, stops at the first failure and writes a `CiReport`; `ci --affected` tests only the crates a change reaches (BUILD-08, review).
+- Build profiles in `engine/ci/profiles.ron` (`dev`, `headless`, `client-ship`, `server-ship`) and `xtask build --profile`, which refuses an editor or tools feature in a shipping profile and a client or tool crate in a `server-ship` build, and puts sccache in front of rustc when it is installed (BUILD-07, review).
 
 **To do**
-- **P1 debt:** the layer map checked against `cargo metadata`; profiles; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
+- **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
 - **P2:** cook and verify steps in CI; `CiStep::Package`.
 - **P4 (v2):** remote execution, shared remote cache, warm snapshots.
 - **P7 (v3):** hermetic REAPI, release matrix.

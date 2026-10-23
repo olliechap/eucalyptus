@@ -340,9 +340,9 @@ impl Endpoint {
 
     fn allocate(&mut self) -> Option<(usize, ConnectionId)> {
         let slot = self.free.pop()?;
-        let gen = &mut self.generations[slot];
-        *gen = (*gen % 1023) + 1;
-        let id = ConnectionId((u32::from(*gen) << SLOT_BITS) | slot as u32);
+        let generation = &mut self.generations[slot];
+        *generation = (*generation % 1023) + 1;
+        let id = ConnectionId((u32::from(*generation) << SLOT_BITS) | slot as u32);
         self.active += 1;
         Some((slot, id))
     }

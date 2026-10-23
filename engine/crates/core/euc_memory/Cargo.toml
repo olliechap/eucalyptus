@@ -16,7 +16,7 @@ mimalloc.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Memory", "Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
 
 [lints.rust]
 unsafe_code = "allow"

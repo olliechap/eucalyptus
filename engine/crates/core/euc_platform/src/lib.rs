@@ -19,6 +19,7 @@
 
 mod crash;
 mod display;
+pub mod env;
 #[cfg(feature = "gamepads")]
 mod gamepad;
 // Without the `gamepads` feature the native backend never starts, so servers link no gilrs.

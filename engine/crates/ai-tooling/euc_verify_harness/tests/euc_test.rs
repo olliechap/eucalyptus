@@ -42,9 +42,9 @@ fn the_test_log_gets_one_json_line_per_run() {
     let dir = std::env::temp_dir().join(format!("euc_verify_harness_log_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tests.jsonl");
-    // Edition 2021: setting the variable is safe. Other tests running now may append too, so
-    // only this test's own line is checked.
-    std::env::set_var(TEST_LOG_ENV, &path);
+    // Only the harness reads the variable. Other tests running now may append too, so only this
+    // test's own line is checked.
+    euc_platform::env::set_startup_var(TEST_LOG_ENV, &path);
     let meta = TestMeta {
         name: "harness::logged",
         tags: &["log"],

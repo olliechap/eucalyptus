@@ -1,0 +1,57 @@
+// Build profiles `cargo run -p xtask -- build --profile <name>` turns into one Cargo invocation
+// (build-system spec, "Profiles that matter"). `euc_build::BuildProfile` reads this file and
+// refuses a shipping profile that turns on `editor` or `tools`, or a `server-ship` build whose
+// crates link a `client` or `tool` crate. `packages` is what a profile builds when the command
+// names none; a game passes its own crate with `-p`.
+(
+    profiles: [
+        (
+            name: "dev",
+            side: Client,
+            ships: false,
+            packages: [],
+            features: [],
+            opt_level: Zero,
+            lto: Off,
+            codegen_units: 256,
+            debug: Full,
+            strip: false,
+        ),
+        (
+            name: "headless",
+            side: Tool,
+            ships: false,
+            packages: ["euc_engine_mcp"],
+            features: [],
+            opt_level: Three,
+            lto: Off,
+            codegen_units: 16,
+            debug: LineTables,
+            strip: false,
+        ),
+        (
+            name: "client-ship",
+            side: Client,
+            ships: true,
+            packages: ["euc_client"],
+            features: [],
+            opt_level: Three,
+            lto: Thin,
+            codegen_units: 1,
+            debug: None,
+            strip: true,
+        ),
+        (
+            name: "server-ship",
+            side: Server,
+            ships: true,
+            packages: ["euc_gameplay"],
+            features: [],
+            opt_level: Three,
+            lto: Thin,
+            codegen_units: 16,
+            debug: None,
+            strip: true,
+        ),
+    ],
+)

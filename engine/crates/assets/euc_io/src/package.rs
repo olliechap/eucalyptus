@@ -731,7 +731,10 @@ impl PackageReader {
             })
     }
 
-    fn levels_of<'a>(&'a self, entry: &TocEntry) -> impl Iterator<Item = &'a SubEntry> + 'a {
+    fn levels_of<'a>(
+        &'a self,
+        entry: &TocEntry,
+    ) -> impl Iterator<Item = &'a SubEntry> + 'a + use<'a> {
         let start = entry.first_sub as usize;
         self.subs[start..start + usize::from(entry.sub_count)].iter()
     }

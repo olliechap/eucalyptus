@@ -1,4 +1,5 @@
 mod affected;
+mod build;
 mod determinism;
 mod filing;
 mod layers;
@@ -10,6 +11,7 @@ mod sides;
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("build") => build(args.collect()),
         Some("check-deps") => check_deps(),
         Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
@@ -22,7 +24,8 @@ fn main() {
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
-            eprintln!("Usage: cargo run -p xtask -- check-deps");
+            eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
+            eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
@@ -37,6 +40,16 @@ fn main() {
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
             std::process::exit(2);
         }
+    }
+}
+
+/// Builds one profile from `ci/profiles.ron` after its shipping checks (BUILD-07).
+fn build(args: Vec<String>) {
+    let result =
+        build::BuildArgs::parse(args).and_then(|args| build::build(&workspace_root(), &args));
+    if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 

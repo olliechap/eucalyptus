@@ -17,12 +17,14 @@
   (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
 - Extraction copies into an owned `RenderWorld` (`render_world.rs`, REND-03); `prepare` and
   `build` read only that, so the `World` can move on or be dropped before the frame renders.
+- `CompiledGraph::execute_parallel` (REND-02): runs of passes record into separate command lists
+  on kernel jobs and submit in graph order; `r.graph.parallel_record` is live.
 - `texture.rs` (`upload_cooked_texture`, APIPE-01): cooked BC7, BC5, RGBA16F and RGBA8 mips go to
   the GPU as they are, decoded on the CPU only without BC support.
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d` and translucency, async compute, compact static instances, virtual texturing,
-  remaining debug views, the `render.*` agent surface, tangents on skinned vertices, parallel
-  recording. Settings: 11 keys, 4 live.
+  remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
+  client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
 ## Work packages
 
@@ -52,7 +54,7 @@ compiling; switch every engine crate; delete the duplicate types.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-03 | todo |
+| M1 | M | KERN-03 | review |
 
 **Goal.** Independent passes record into separate command lists on kernel jobs and submit in graph
 order, cutting render-thread CPU time on scenes with many passes.

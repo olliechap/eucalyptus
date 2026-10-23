@@ -4,11 +4,13 @@
 //! A binary installs [`EucAllocator`] as its `#[global_allocator]`; every allocation it makes is
 //! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space and
 //! commits it as it grows, under [`FrameArena::virtual_backed`]. Callers allocate through [`Arena`], [`Pool`] and
-//! [`AlignedBlock`] and record reservations on [`MemorySystem`].
+//! [`AlignedBlock`] and record reservations on [`MemorySystem`]. [`LeakTracker`] samples live
+//! allocations by call site and diffs them between marks.
 
 mod arena;
 mod budget;
 mod global;
+mod leak;
 mod pool;
 mod r#virtual;
 
@@ -21,6 +23,7 @@ pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
     EucAllocator, TagStats, LARGE_ALLOCATION,
 };
+pub use leak::{LeakSite, LeakStats, LeakTracker, LEAK_CAPACITY, MAX_FRAMES};
 pub use pool::{Pool, PoolHandle};
 pub use r#virtual::VirtualRange;
 

@@ -2,12 +2,13 @@
 // that fails. Steps are data (build-system spec, "CI graph"); the step kinds are `CiStep` in
 // euc_build. `requires` names a cargo subcommand the step needs, and the step is skipped when
 // it is not installed. `affected: true` lets `ci --affected` limit a cargo step to the crates a
-// change reaches.
+// change reaches. Clippy allows `collapsible_if`: on edition 2024 it asks for `if let` chains
+// at about 180 places, a style change of its own after the edition move (BUILD-06).
 (
     id: "ci.pre-merge",
     steps: [
         (name: "format", step: Cargo(["fmt", "--all", "--", "--check"])),
-        (name: "clippy", step: Cargo(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])),
+        (name: "clippy", step: Cargo(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings", "-A", "clippy::collapsible_if"])),
         (name: "test", step: Cargo(["test"]), affected: true),
         (name: "determinism", step: Xtask(["determinism"])),
         (name: "layer check", step: Xtask(["check-deps"])),

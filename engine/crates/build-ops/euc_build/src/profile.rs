@@ -1,0 +1,438 @@
+//! Build profiles (BUILD-07): named sets of crates, features and codegen options in
+//! `engine/ci/profiles.ron`, each turned into one Cargo invocation by [`BuildProfile::plan`].
+//!
+//! Shipping profiles keep two rules (module spec, "Profiles that matter"): they never turn on an
+//! `editor` or `tools` feature, and a server build never links a `client` or `tool` crate. The
+//! first is checked on the profile itself ([`BuildProfile::check`]); the second needs the crates
+//! a build reaches, which the caller resolves from `cargo metadata` and hands to
+//! [`BuildProfile::check_closure`].
+
+use std::fs;
+use std::path::Path;
+
+use euc_reflect::settings::{SettingValue, Values};
+use serde::{Deserialize, Serialize};
+
+/// The profiles file, relative to the engine workspace.
+pub const PROFILES: &str = "ci/profiles.ron";
+
+/// Features a shipping profile may never turn on, by name or as `crate/name`.
+pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools"];
+
+/// What a profile builds for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfileSide {
+    Client,
+    Server,
+    Tool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OptLevel {
+    Zero,
+    One,
+    Two,
+    Three,
+    Size,
+    SizeMin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lto {
+    Off,
+    Thin,
+    Fat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DebugInfo {
+    None,
+    LineTables,
+    Full,
+}
+
+/// One named build.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildProfile {
+    pub name: String,
+    pub side: ProfileSide,
+    /// True for builds that reach players: the shipping rules apply.
+    pub ships: bool,
+    /// Crates built when the command names none; empty builds the workspace.
+    #[serde(default)]
+    pub packages: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub no_default_features: bool,
+    pub opt_level: OptLevel,
+    pub lto: Lto,
+    pub codegen_units: u16,
+    pub debug: DebugInfo,
+    pub strip: bool,
+    /// A rustc triple; `None` builds for the host.
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub rustflags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ProfileFile {
+    profiles: Vec<BuildProfile>,
+}
+
+/// The build-system settings a build reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildSettings {
+    /// `build.jobs`: 0 leaves Cargo's default on a developer machine and uses the cores minus 2
+    /// on shared CI.
+    pub jobs: u16,
+    /// `build.sccache`: put sccache in front of rustc when it is installed.
+    pub sccache: bool,
+}
+
+impl Default for BuildSettings {
+    fn default() -> Self {
+        Self {
+            jobs: 0,
+            sccache: true,
+        }
+    }
+}
+
+impl BuildSettings {
+    pub fn from_values(values: &Values) -> Self {
+        let mut out = Self::default();
+        if let Some(jobs) = values
+            .get("build.jobs")
+            .and_then(SettingValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            out.jobs = jobs.clamp(0.0, 256.0) as u16;
+        }
+        if let Some(SettingValue::Bool(on)) = values.get("build.sccache") {
+            out.sccache = *on;
+        }
+        out
+    }
+
+    /// The project's saved values (`config/build-system.ron` under the project root); the
+    /// defaults when it is missing or does not read.
+    pub fn load(project: &Path) -> Self {
+        fs::read_to_string(project.join(crate::CiSettings::CONFIG_PATH))
+            .ok()
+            .and_then(|text| Values::from_ron(&text).ok())
+            .map(|values| Self::from_values(&values))
+            .unwrap_or_default()
+    }
+}
+
+/// Where the build runs, for the parts of a plan that depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildHost {
+    /// Shared CI (the `CI` variable is set).
+    pub ci: bool,
+    /// Cores the machine has.
+    pub cores: u16,
+    /// `sccache` is on `PATH`.
+    pub sccache_installed: bool,
+}
+
+/// A Cargo invocation: its arguments and the environment it adds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CargoPlan {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl BuildProfile {
+    /// Every profile in `engine/ci/profiles.ron` under `workspace`, each checked.
+    pub fn load_all(workspace: &Path) -> Result<Vec<BuildProfile>, String> {
+        let path = workspace.join(PROFILES);
+        let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        Self::parse_all(&text)
+    }
+
+    pub fn parse_all(text: &str) -> Result<Vec<BuildProfile>, String> {
+        let file: ProfileFile = ron::from_str(text).map_err(|err| format!("{PROFILES}: {err}"))?;
+        for profile in &file.profiles {
+            profile.check()?;
+        }
+        Ok(file.profiles)
+    }
+
+    /// The profile called `name` in `engine/ci/profiles.ron`.
+    pub fn get(workspace: &Path, name: &str) -> Result<BuildProfile, String> {
+        let profiles = Self::load_all(workspace)?;
+        let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+        let known = names.join(", ");
+        profiles
+            .into_iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| format!("no build profile {name}; the profiles are {known}"))
+    }
+
+    /// True when the profile turns on an `editor` or `tools` feature.
+    pub fn is_dev_only(&self) -> bool {
+        self.features.iter().any(|f| {
+            let name = f.rsplit('/').next().unwrap_or(f);
+            DEV_ONLY_FEATURES.contains(&name)
+        })
+    }
+
+    /// The rules a profile keeps on its own: a shipping profile turns on no dev-only feature.
+    pub fn check(&self) -> Result<(), String> {
+        if self.ships && self.is_dev_only() {
+            return Err(format!(
+                "profile {} ships, so it may not turn on an editor or tools feature: {:?}",
+                self.name, self.features
+            ));
+        }
+        if self.codegen_units == 0 {
+            return Err(format!("profile {}: codegen_units is 0", self.name));
+        }
+        Ok(())
+    }
+
+    /// The rule that needs the build's crates: a shipping server build links no `client` or
+    /// `tool` crate. `closure` is each workspace crate the build reaches, with its side.
+    pub fn check_closure(&self, closure: &[(String, String)]) -> Result<(), String> {
+        if !(self.ships && self.side == ProfileSide::Server) {
+            return Ok(());
+        }
+        let wrong: Vec<String> = closure
+            .iter()
+            .filter(|(_, side)| side == "client" || side == "tool")
+            .map(|(name, side)| format!("{name} ({side})"))
+            .collect();
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "profile {} is a shipping server build, but it links {}",
+                self.name,
+                wrong.join(", ")
+            ))
+        }
+    }
+
+    /// The crates this build compiles: `packages` when given, else the profile's own.
+    pub fn packages<'a>(&'a self, packages: &'a [String]) -> &'a [String] {
+        if packages.is_empty() {
+            &self.packages
+        } else {
+            packages
+        }
+    }
+
+    /// The Cargo invocation for this profile. Profile options go in as `--config` overrides of
+    /// Cargo's `release` profile, so the workspace manifest needs no profile tables.
+    pub fn plan(
+        &self,
+        packages: &[String],
+        settings: &BuildSettings,
+        host: &BuildHost,
+    ) -> CargoPlan {
+        let mut args = vec!["build".to_string()];
+        let release = self.opt_level != OptLevel::Zero;
+        if release {
+            args.push("--release".into());
+        }
+        let profile = if release { "release" } else { "dev" };
+        let mut config = |key: &str, value: String| {
+            args.push("--config".into());
+            args.push(format!("profile.{profile}.{key}={value}"));
+        };
+        config(
+            "opt-level",
+            match self.opt_level {
+                OptLevel::Zero => "0".into(),
+                OptLevel::One => "1".into(),
+                OptLevel::Two => "2".into(),
+                OptLevel::Three => "3".into(),
+                OptLevel::Size => "\"s\"".into(),
+                OptLevel::SizeMin => "\"z\"".into(),
+            },
+        );
+        config(
+            "lto",
+            match self.lto {
+                Lto::Off => "false",
+                Lto::Thin => "\"thin\"",
+                Lto::Fat => "\"fat\"",
+            }
+            .into(),
+        );
+        config("codegen-units", self.codegen_units.to_string());
+        config(
+            "debug",
+            match self.debug {
+                DebugInfo::None => "0",
+                DebugInfo::LineTables => "\"line-tables-only\"",
+                DebugInfo::Full => "2",
+            }
+            .into(),
+        );
+        config("strip", self.strip.to_string());
+        if let Some(target) = &self.target {
+            args.push("--target".into());
+            args.push(target.clone());
+        }
+        let packages = self.packages(packages);
+        if packages.is_empty() {
+            args.push("--workspace".into());
+        }
+        for package in packages {
+            args.push("-p".into());
+            args.push(package.clone());
+        }
+        if self.no_default_features {
+            args.push("--no-default-features".into());
+        }
+        if !self.features.is_empty() {
+            args.push("--features".into());
+            args.push(self.features.join(","));
+        }
+        let jobs = match settings.jobs {
+            0 if host.ci => Some(host.cores.saturating_sub(2).max(1)),
+            0 => None,
+            n => Some(n),
+        };
+        if let Some(jobs) = jobs {
+            args.push("-j".into());
+            args.push(jobs.to_string());
+        }
+        let mut env = Vec::new();
+        if settings.sccache && host.sccache_installed {
+            env.push(("RUSTC_WRAPPER".into(), "sccache".into()));
+        }
+        if !self.rustflags.is_empty() {
+            env.push(("RUSTFLAGS".into(), self.rustflags.join(" ")));
+        }
+        CargoPlan { args, env }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profiles() -> Vec<BuildProfile> {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        BuildProfile::load_all(&workspace).unwrap()
+    }
+
+    fn profile(name: &str) -> BuildProfile {
+        profiles().into_iter().find(|p| p.name == name).unwrap()
+    }
+
+    const LAPTOP: BuildHost = BuildHost {
+        ci: false,
+        cores: 12,
+        sccache_installed: false,
+    };
+
+    fn args(name: &str) -> String {
+        profile(name)
+            .plan(&[], &BuildSettings::default(), &LAPTOP)
+            .args
+            .join(" ")
+    }
+
+    #[test]
+    fn golden_cargo_arguments_per_profile() {
+        assert_eq!(
+            args("client-ship"),
+            "build --release --config profile.release.opt-level=3 \
+             --config profile.release.lto=\"thin\" --config profile.release.codegen-units=1 \
+             --config profile.release.debug=0 --config profile.release.strip=true -p euc_client"
+        );
+        assert_eq!(
+            args("server-ship"),
+            "build --release --config profile.release.opt-level=3 \
+             --config profile.release.lto=\"thin\" --config profile.release.codegen-units=16 \
+             --config profile.release.debug=0 --config profile.release.strip=true -p euc_gameplay"
+        );
+        assert_eq!(
+            args("headless"),
+            "build --release --config profile.release.opt-level=3 \
+             --config profile.release.lto=false --config profile.release.codegen-units=16 \
+             --config profile.release.debug=\"line-tables-only\" \
+             --config profile.release.strip=false -p euc_engine_mcp"
+        );
+        assert_eq!(
+            args("dev"),
+            "build --config profile.dev.opt-level=0 --config profile.dev.lto=false \
+             --config profile.dev.codegen-units=256 --config profile.dev.debug=2 \
+             --config profile.dev.strip=false --workspace"
+        );
+    }
+
+    #[test]
+    fn a_game_crate_jobs_and_sccache_come_from_the_command_and_settings() {
+        let ship = profile("client-ship");
+        let ci = BuildHost {
+            ci: true,
+            cores: 16,
+            sccache_installed: true,
+        };
+        let plan = ship.plan(&["my_game".into()], &BuildSettings::default(), &ci);
+        assert!(plan
+            .args
+            .ends_with(&["-p".into(), "my_game".into(), "-j".into(), "14".into()]));
+        assert_eq!(plan.env, [("RUSTC_WRAPPER".into(), "sccache".into())]);
+        let settings = BuildSettings {
+            jobs: 3,
+            sccache: false,
+        };
+        let plan = ship.plan(&[], &settings, &ci);
+        assert!(plan.args.ends_with(&["-j".into(), "3".into()]));
+        assert!(plan.env.is_empty(), "sccache off");
+        // Installed nowhere, sccache is skipped even when on.
+        assert!(ship
+            .plan(&[], &BuildSettings::default(), &LAPTOP)
+            .env
+            .is_empty());
+        let values = Values::from_ron(r#"{ "build.jobs": 6, "build.sccache": false }"#).unwrap();
+        assert_eq!(
+            BuildSettings::from_values(&values),
+            BuildSettings {
+                jobs: 6,
+                sccache: false
+            }
+        );
+    }
+
+    #[test]
+    fn server_ship_with_client_crate_refused() {
+        let server = profile("server-ship");
+        let closure = vec![
+            ("euc_gameplay".to_string(), "shared".to_string()),
+            ("euc_ecs".to_string(), "shared".to_string()),
+        ];
+        server.check_closure(&closure).unwrap();
+        let mut bad = closure.clone();
+        bad.push(("euc_renderer".into(), "client".into()));
+        let err = server.check_closure(&bad).unwrap_err();
+        assert!(err.contains("euc_renderer (client)"), "{err}");
+        // A client build may link client crates.
+        profile("client-ship").check_closure(&bad).unwrap();
+    }
+
+    #[test]
+    fn shipping_profiles_refuse_editor_and_tools() {
+        for p in profiles().iter().filter(|p| p.ships) {
+            assert!(!p.is_dev_only(), "{}", p.name);
+        }
+        let mut ship = profile("client-ship");
+        ship.features = vec!["euc_client/tools".into()];
+        assert!(ship.check().unwrap_err().contains("editor or tools"));
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/profiles.ron"),
+        )
+        .unwrap()
+        .replacen("features: [],\n            opt_level: Three,\n            lto: Thin,\n            codegen_units: 1", "features: [\"editor\"],\n            opt_level: Three,\n            lto: Thin,\n            codegen_units: 1", 1);
+        assert!(BuildProfile::parse_all(&text).is_err());
+    }
+}

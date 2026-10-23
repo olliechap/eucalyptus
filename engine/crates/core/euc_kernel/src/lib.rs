@@ -1574,8 +1574,8 @@ mod tests {
             })
             .collect();
         handles.iter().for_each(JobHandle::wait);
-        let order = lock(&order).clone();
-        order
+        // Edition 2024 drops the guard before `order`, so the tail can lock it.
+        lock(&order).clone()
     }
 
     #[test]

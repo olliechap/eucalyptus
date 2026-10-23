@@ -22,6 +22,11 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate.
 pub fn check_server(root: &Path) -> Result<usize, String> {
+    check_metadata(&metadata(root)?)
+}
+
+/// The parsed `cargo metadata` document of the workspace at `root`.
+pub fn metadata(root: &Path) -> Result<Value, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = std::process::Command::new(cargo)
         .args(["metadata", "--format-version", "1"])
@@ -34,9 +39,47 @@ pub fn check_server(root: &Path) -> Result<usize, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let json: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|err| format!("cargo metadata output: {err}"))?;
-    check_metadata(&json)
+    serde_json::from_slice(&output.stdout).map_err(|err| format!("cargo metadata output: {err}"))
+}
+
+/// Every workspace crate a build of `package` with `features` (and its default features unless
+/// `no_default_features`) links, the crate itself included, each with its `side` ("" when it
+/// declares none). For BUILD-07's shipping check.
+pub fn closure_sides(
+    json: &Value,
+    package: &str,
+    features: &[String],
+    no_default_features: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let meta = Metadata::parse(json)?;
+    let root = meta
+        .members
+        .iter()
+        .find(|id| meta.packages[*id].name == package)
+        .ok_or_else(|| format!("{package} is not a workspace crate"))?;
+    let mut roots: BTreeSet<String> = features
+        .iter()
+        .filter_map(|f| match f.split_once('/') {
+            Some((krate, name)) if krate == package => Some(name.to_string()),
+            Some(_) => None,
+            None => Some(f.clone()),
+        })
+        .collect();
+    if !no_default_features {
+        roots.insert("default".into());
+    }
+    Ok(meta
+        .closure(root, roots)
+        .keys()
+        .filter(|id| meta.members.contains(id))
+        .map(|id| {
+            let package = &meta.packages[id];
+            (
+                package.name.clone(),
+                package.side.clone().unwrap_or_default(),
+            )
+        })
+        .collect())
 }
 
 /// Checks a parsed `cargo metadata` document. `Ok` carries the number of crates checked; `Err`
@@ -521,6 +564,46 @@ mod tests {
             err,
             "euc_sim (shared) links euc_render, a client crate: euc_sim -> euc_mid -> euc_render"
         );
+    }
+
+    #[test]
+    fn closure_sides_lists_the_workspace_crates_a_build_links() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_mid", false, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_mid",
+                None,
+                json!({"default": ["draw"], "draw": ["euc_render/fast"]}),
+                &[("euc_render", true, false, &[])],
+                &[],
+            )
+            .add("euc_render", Some("client"), json!({"fast": []}), &[], &[]);
+        let sides = closure_sides(&fixture.json(), "euc_sim", &[], false).unwrap();
+        assert_eq!(
+            sides,
+            [
+                ("euc_render".to_string(), "client".to_string()),
+                ("euc_sim".to_string(), "shared".to_string())
+            ]
+        );
+        let server = euc_build::BuildProfile {
+            packages: vec!["euc_sim".into()],
+            ..euc_build::BuildProfile::get(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+                "server-ship",
+            )
+            .unwrap()
+        };
+        let err = server.check_closure(&sides).unwrap_err();
+        assert!(err.contains("euc_render (client)"), "{err}");
+        assert!(closure_sides(&fixture.json(), "euc_nope", &[], false).is_err());
     }
 
     #[test]

@@ -13,6 +13,10 @@ use euc_engine_mcp::{
     TokenSettings, HTTP_PATH,
 };
 
+// Counts every allocation by tag, so `mem_report` and `mem_leak_diff` see the server's memory.
+#[global_allocator]
+static GLOBAL: euc_memory::EucAllocator = euc_memory::EucAllocator::new();
+
 const USAGE: &str = "\
 eucalyptus-mcp: the Eucalyptus engine's tools for agents
 

@@ -449,7 +449,7 @@ pub struct EventReader<'w, T: Event> {
 }
 
 impl<'w, T: Event> EventReader<'w, T> {
-    pub fn read(&self) -> impl Iterator<Item = &'w T> + 'w {
+    pub fn read(&self) -> impl Iterator<Item = &'w T> + 'w + use<'w, T> {
         self.events.iter::<T>()
     }
 }

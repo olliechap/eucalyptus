@@ -1,7 +1,9 @@
 //! The renderer: owns the GPU scene, the features and the per-frame graph.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use euc_kernel::JobSystem;
 use euc_math::{Quat, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_rhi::{
@@ -93,8 +95,10 @@ pub struct FrameReport {
     pub barriers: usize,
     pub alias: AliasReport,
     pub scene: SceneStats,
-    /// Submission serial of the frame's command list.
+    /// Submission serial of the frame's command lists.
     pub serial: u64,
+    /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
+    pub command_lists: usize,
 }
 
 struct FeatureSlot {
@@ -128,6 +132,7 @@ pub struct Renderer {
     frame: u64,
     last_graph: Option<String>,
     last_report: FrameReport,
+    jobs: Option<Arc<JobSystem>>,
 }
 
 impl Renderer {
@@ -157,11 +162,18 @@ impl Renderer {
             frame: 0,
             last_graph: None,
             last_report: FrameReport::default(),
+            jobs: None,
         };
         for feature in desc.settings.pipeline.features() {
             renderer.add_feature(feature)?;
         }
         Ok(renderer)
+    }
+
+    /// Records passes on `jobs` from now on, while `r.graph.parallel_record` is on and the pool
+    /// has workers; `None` records on the calling thread. Usually the kernel's pool.
+    pub fn set_jobs(&mut self, jobs: Option<Arc<JobSystem>>) {
+        self.jobs = jobs;
     }
 
     /// A renderer on a new headless device, for tests and captures.
@@ -304,7 +316,8 @@ impl Renderer {
     }
 
     /// Applies settings by key: the renderer's own runtime ones (`r.debug_view`,
-    /// `r.graph.alias_transients`, `r.graph.validate`, `r.graph.transient_heap_mb`) and any a
+    /// `r.graph.alias_transients`, `r.graph.validate`, `r.graph.parallel_record`,
+    /// `r.graph.transient_heap_mb`) and any a
     /// feature declares. Returns the keys something used.
     pub fn apply_settings(&mut self, lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Vec<String> {
         let mut used = Vec::new();
@@ -313,6 +326,7 @@ impl Renderer {
             settings::DEBUG_VIEW,
             settings::ALIAS_TRANSIENTS,
             settings::VALIDATE_GRAPH,
+            settings::PARALLEL_RECORD,
             settings::TRANSIENT_HEAP_MB,
         ] {
             if lookup(key).is_some() {
@@ -322,6 +336,7 @@ impl Renderer {
         self.settings.debug_view = read.debug_view;
         self.settings.alias_transients = read.alias_transients;
         self.settings.validate_graph = read.validate_graph;
+        self.settings.parallel_record = read.parallel_record;
         self.settings.transient_heap_mb = read.transient_heap_mb;
         for slot in &mut self.features {
             for key in slot.feature.settings() {
@@ -499,18 +514,34 @@ impl Renderer {
             alias: compiled.alias_report().clone(),
             scene: scene_stats,
             serial: 0,
+            command_lists: 0,
         };
         let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;
-        let mut encoder = device.encoder_labeled(
-            QueueKind::Graphics,
-            &format!("renderer.frame{}", self.frame),
-        );
-        let executed = compiled.execute(&device, &mut encoder, &mut self.pool, &frame_ctx, None)?;
-        report.serial =
-            device
-                .queue(QueueKind::Graphics)
-                .submit(vec![encoder.finish()], &[], &[])?;
+        let jobs = self
+            .jobs
+            .as_ref()
+            .filter(|jobs| self.settings.parallel_record && jobs.worker_count() > 0);
+        let (executed, lists) = match jobs {
+            Some(jobs) => compiled.execute_parallel(
+                &device,
+                &mut self.pool,
+                &frame_ctx,
+                jobs,
+                jobs.worker_count() + 1,
+            )?,
+            None => {
+                let mut encoder = device.encoder_labeled(
+                    QueueKind::Graphics,
+                    &format!("renderer.frame{}", self.frame),
+                );
+                let executed =
+                    compiled.execute(&device, &mut encoder, &mut self.pool, &frame_ctx, None)?;
+                (executed, vec![encoder.finish()])
+            }
+        };
+        report.command_lists = lists.len();
+        report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
         self.outputs.clear();
         for view in &views {
             if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {

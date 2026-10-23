@@ -12,6 +12,7 @@
 //!   count or bytes pass a threshold, so [`tag_stats`] can lag by a few operations per thread.
 //!   [`flush_thread_counters`] adds the calling thread's counters now; a thread should call it
 //!   before it exits, since what it has not added is not counted.
+//! - With a leak sample rate set, it also records sampled blocks for [`crate::LeakTracker`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use mimalloc::MiMalloc;
 
-use crate::MemTag;
+use crate::{leak, MemTag};
 
 /// Allocations of this many bytes or more carry their tag in a header.
 pub const LARGE_ALLOCATION: usize = 64 * 1024;
@@ -261,6 +262,7 @@ unsafe impl GlobalAlloc for EucAllocator {
             let ptr = unsafe { BACKEND.alloc(layout) };
             if !ptr.is_null() {
                 count(tag, Event::Alloc(layout.size()), false);
+                leak::on_alloc(ptr, layout.size(), tag);
             }
             return ptr;
         }
@@ -274,7 +276,9 @@ unsafe impl GlobalAlloc for EucAllocator {
         }
         count(tag, Event::Alloc(layout.size()), true);
         // SAFETY: `base` is a live block of `large`, made just now.
-        unsafe { write_header(base, offset, tag, layout.size()) }
+        let ptr = unsafe { write_header(base, offset, tag, layout.size()) };
+        leak::on_alloc(ptr, layout.size(), tag);
+        ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -284,6 +288,7 @@ unsafe impl GlobalAlloc for EucAllocator {
             let ptr = unsafe { BACKEND.alloc_zeroed(layout) };
             if !ptr.is_null() {
                 count(tag, Event::Alloc(layout.size()), false);
+                leak::on_alloc(ptr, layout.size(), tag);
             }
             return ptr;
         }
@@ -297,10 +302,14 @@ unsafe impl GlobalAlloc for EucAllocator {
         }
         count(tag, Event::Alloc(layout.size()), true);
         // SAFETY: as in `alloc`; the header overwrites zeroes before the caller's bytes only.
-        unsafe { write_header(base, offset, tag, layout.size()) }
+        let ptr = unsafe { write_header(base, offset, tag, layout.size()) };
+        leak::on_alloc(ptr, layout.size(), tag);
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the free, so a block another thread makes at this address keeps its sample.
+        leak::on_free(ptr);
         if layout.size() < LARGE_ALLOCATION {
             // SAFETY: the caller passes a block `alloc` made with this layout, unchanged.
             unsafe { BACKEND.dealloc(ptr, layout) };
@@ -331,6 +340,7 @@ unsafe impl GlobalAlloc for EucAllocator {
                     },
                     false,
                 );
+                leak::on_move(ptr, moved, new_size);
             }
             return moved;
         }
@@ -361,7 +371,9 @@ unsafe impl GlobalAlloc for EucAllocator {
                 true,
             );
             // SAFETY: `base` is a live block of `grown` bytes aligned to `offset`.
-            return unsafe { write_header(base, offset, tag, new_size) };
+            let moved = unsafe { write_header(base, offset, tag, new_size) };
+            leak::on_move(ptr, moved, new_size);
+            return moved;
         }
         // Crossing the threshold changes whether there is a header: allocate, copy, free.
         let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {

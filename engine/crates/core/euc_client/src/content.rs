@@ -79,7 +79,7 @@ mod tests {
             content_source("EUC_CLIENT_TEST_UNSET_CONTENT", dev.clone()),
             ContentSource::Folder(dev.clone())
         );
-        std::env::set_var("EUC_CLIENT_TEST_CONTENT", "/elsewhere");
+        euc_platform::env::set_startup_var("EUC_CLIENT_TEST_CONTENT", "/elsewhere");
         assert_eq!(
             content_source("EUC_CLIENT_TEST_CONTENT", dev),
             ContentSource::Folder(PathBuf::from("/elsewhere"))
