@@ -15,7 +15,8 @@
   units, roaming export and import, `SettingsApplied`.
 - The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
   `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
-- **Missing:** calibrated probe bands on a reference GPU, the first-launch card and brightness
+- Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, review).
+- **Missing:** outer-band checks on an integrated part and a faster desktop card, the first-launch card and brightness
   pattern, rebinding and whole-profile tools, the roaming hand-off to online services. The look rows stay hidden until input reads them (INPUT-04). Settings: 6 keys, 3 live.
 
 ## Work packages
@@ -39,7 +40,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | XS | — | blocked: needs a person with the reference GPU |
+| M1 | XS | — | review |
 
 **Goal.** Measure the timed pass on the reference GPUs and set the bands in `timed_tier` from data.
 
