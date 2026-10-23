@@ -20,7 +20,9 @@
   `TileAnimator` swaps animated tiles' atlas images frame by frame and returns only the changed
   rectangles, which `Atlas::upload_rects` writes into the texture; `FigureParams` reads
   `voxel.figure_depth` (VOX-04, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, LODs, other facades, run-time edits, a bake processor, the agent
+  `VoxelLod` builds 2x2 and 4x4 block LODs (dominant height, averaged colour) and `upload_lods`
+  registers them as the renderer's mesh LODs (VOX-03, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, run-time edits, a bake processor, the agent
   surface.
 
 v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
@@ -68,7 +70,7 @@ rectangle, so a map and its neighbours share one material and draw in fewer call
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | VOX-01 | todo |
+| M1 | M | VOX-01 | review |
 
 **Goal.** Far areas use a coarser mesh (2x2 and 4x4 pixel blocks with the dominant height and an
 averaged texel), registered with the renderer's mesh LODs.

@@ -26,7 +26,9 @@
 
 **Done (animated tiles and figure depth, VOX-04).** `TileAnimation` holds the frames of one atlas image and how long each shows; `TileAnimator::update` writes each animation's current frame into the atlas with `Atlas::write_image`, which repeats the frame's edge into the padding again, and returns only the rectangles of animations whose frame changed. `Atlas::upload_rects` writes just those texels into the atlas texture, so water and flowers animate in the 3D view without re-uploading the atlas. `FigureParams::apply_setting` reads `voxel.figure_depth` (1 to 16), and `FigureParams::default` matches its default of 3.
 
-**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), LODs for far areas, run-time edits and chunked rebuilds, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
+**Done (distance LODs, VOX-03).** `VoxelLod::build` makes a height field coarser in 2x2 or 4x4 (or larger) blocks: each block is one column at its most common height, holes counted and ties going to the higher column, coloured with the average of the pixels under its columns. The field's sides must divide by the block. `VoxelLod::mesh` meshes it at the block times the voxel size, so it covers the same ground; its small image packs into the fine mesh's atlas, so every LOD draws with one material. `upload_lods` uploads the fine mesh and its LODs as one renderer geometry, each LOD at an error of half a coarse pixel. On per-pixel ground each level keeps about a quarter of the vertices.
+
+**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), run-time edits and chunked rebuilds, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
 
 ## Purpose and scope
 

@@ -470,7 +470,7 @@ impl<'a> Builder<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use euc_reflect::settings::SettingValue;
@@ -497,7 +497,7 @@ mod tests {
     }
 
     /// The volume a closed mesh encloses, by the divergence theorem.
-    fn volume(mesh: &MeshData) -> f32 {
+    pub(crate) fn volume(mesh: &MeshData) -> f32 {
         let p = |i: u32| mesh.positions[i as usize];
         mesh.indices
             .as_chunks::<3>()

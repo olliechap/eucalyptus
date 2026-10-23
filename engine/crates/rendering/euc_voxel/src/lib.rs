@@ -23,12 +23,14 @@
 mod animate;
 mod atlas;
 mod figure;
+mod lod;
 mod material;
 mod mesh;
 
 pub use animate::{TileAnimation, TileAnimator};
 pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames, FIGURE_DEPTH};
+pub use lod::{upload_lods, VoxelLod, VoxelLodGeometry};
 pub use material::{
     pixel_instance, pixel_material, PIXEL_COLOR_FACTOR, PIXEL_EMISSIVE, PIXEL_MAP, PIXEL_MATERIAL,
     PIXEL_ROUGHNESS, PIXEL_SAMPLER,
