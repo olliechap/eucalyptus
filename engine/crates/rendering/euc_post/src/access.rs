@@ -1,8 +1,10 @@
 //! Sharpening and the accessibility filters, with CPU references of what the GPU does.
 //!
-//! - Contrast-adaptive sharpening after the grade, on the display image: each pixel is pushed
-//!   away from its four neighbours by an amount that shrinks where the neighbourhood is already
-//!   near black or white, so edges get crisper without ringing past the display range.
+//! - Contrast-adaptive sharpening just before the grade: each pixel is pushed away from its four
+//!   neighbours by an amount that shrinks where the neighbourhood is already near black or white,
+//!   so edges get crisper without ringing past the display range. It works on the exposed colour
+//!   squeezed into 0..1 by `x / (1 + x)` ([`sharpen_proxy`]), close enough to the display image
+//!   for the same weights, so the grade is read once a pixel ([`cas_sharpen_hdr`]).
 //! - Colour-vision filters as one 3x3 matrix in linear display RGB: a correction (daltonisation:
 //!   the colour a person with that vision cannot tell apart is shifted into channels they can) at
 //!   a strength, then an optional simulation for checking content.
@@ -226,8 +228,37 @@ pub fn cas_weight(min: f32, max: f32, strength: f32) -> f32 {
     amp * peak
 }
 
-/// Contrast-adaptive sharpening of a display image (values 0..1, row-major), per channel, with
-/// edge texels repeated. The GPU does the same after the grade.
+/// The 0..1 value sharpening works on for an exposed colour channel: `x / (1 + x)`.
+pub fn sharpen_proxy(x: f32) -> f32 {
+    let x = x.max(0.0);
+    x / (1.0 + x)
+}
+
+/// The exposed colour channel a [`sharpen_proxy`] value stands for.
+pub fn sharpen_unproxy(y: f32) -> f32 {
+    y / (1.0 - y).max(1e-6)
+}
+
+/// Contrast-adaptive sharpening of an exposed linear image (row-major) before the grade, as the
+/// GPU does it: [`cas_sharpen`] on the [`sharpen_proxy`] values, mapped back.
+pub fn cas_sharpen_hdr(
+    image: &[[f32; 3]],
+    width: u32,
+    height: u32,
+    strength: f32,
+) -> Vec<[f32; 3]> {
+    if strength <= 0.0 {
+        return image.to_vec();
+    }
+    let proxy: Vec<[f32; 3]> = image.iter().map(|c| c.map(sharpen_proxy)).collect();
+    cas_sharpen(&proxy, width, height, strength)
+        .into_iter()
+        .map(|c| c.map(sharpen_unproxy))
+        .collect()
+}
+
+/// Contrast-adaptive sharpening of an image with values 0..1 (row-major), per channel, with
+/// edge texels repeated.
 pub fn cas_sharpen(image: &[[f32; 3]], width: u32, height: u32, strength: f32) -> Vec<[f32; 3]> {
     let (w, h) = (width as i64, height as i64);
     if strength <= 0.0 || image.len() as i64 != w * h {
@@ -309,6 +340,16 @@ mod tests {
             .iter()
             .all(|p| p.iter().all(|v| (0.0..=1.0).contains(v))));
         assert_eq!(cas_sharpen(&image, w, h, 0.0), image);
+        // Before the grade: the proxy round-trips, strength 0 changes nothing, flat stays flat.
+        for x in [0.0, 0.18, 1.0, 40.0] {
+            assert!((sharpen_unproxy(sharpen_proxy(x)) - x).abs() <= 1e-4 * x.max(1.0));
+        }
+        let hdr: Vec<[f32; 3]> = image.iter().map(|c| c.map(|v| v * 8.0)).collect();
+        assert_eq!(cas_sharpen_hdr(&hdr, w, h, 0.0), hdr);
+        let flat = vec![[2.0f32; 3]; (w * h) as usize];
+        for (got, want) in cas_sharpen_hdr(&flat, w, h, 1.0).iter().zip(&flat) {
+            assert!((got[0] - want[0]).abs() < 1e-4);
+        }
         // Near white there is little headroom, so less is added.
         assert!(cas_weight(0.3, 0.95, 1.0).abs() < cas_weight(0.3, 0.6, 1.0).abs());
     }

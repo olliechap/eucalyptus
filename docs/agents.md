@@ -82,6 +82,7 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | `physics` | `physics_stats`, `physics_raycast`, `physics_snapshot`: a session's body counts against the active limit, one ray's nearest hit, and every body's state with a hash | `world.read` |
 | | `physics_spawn_test_body`: a box or sphere body; the first one adds physics to the session | `world.write` |
 | `light` | `light_list`, `light_get_settings`, `light_pass_timings`: a session's lights, a quality tier's shadow and GI settings, and lighting GPU pass timings from a built-in scene on this machine | `world.read` |
+| `post` | `post_get_stack`, `post_pass_timings`, `post_capture`: a profile's post stack, and post's GPU pass timings, exposure and a stage as a PNG from a built-in scene on this machine | `world.read`, `capture` |
 | `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |

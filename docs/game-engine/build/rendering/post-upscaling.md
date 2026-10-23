@@ -12,12 +12,14 @@
 
 - `PostFeature`: jitter contract, native TAA, histogram exposure, bloom, CPU-baked LUT grade with
   three tonemappers, CAS sharpening, colour-vision correction and simulation, the flash limiter,
-  profile rules with the competitive profile and its hash. 9 of 30 settings live.
+  profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
+  LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
+  MCP server (POST-01, review). 9 of 30 settings live.
 - **Missing:** TAAU and `r.post.scale`, the `Upscaler` trait and plugins, ML upscaling, frame
   generation, DRS, DOF, motion blur, lens effects, HDR output, wider-gamut grading and a GPU LUT
-  bake, post volumes, the reduced-motion profile, the `post.*` surface. A person still has to review
-  the flash limiter against the Harding test and the colour-vision matrices. Sharpening re-reads
-  the grade five times a pixel.
+  bake, post volumes, the reduced-motion profile, the rest of the `post.*` surface (`set_stack`,
+  upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
+  limiter against the Harding test and the colour-vision matrices.
 
 ## Work packages
 
@@ -25,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Sharpening reads its neighbours before the grade (one LUT read a pixel), and `post.*` tools
 read the stack, exposure and pass timings and capture a stage.
