@@ -15,10 +15,12 @@
   SSGI, temporal and à-trous denoiser, L2 SH probe volumes and `bake_probes`. 15 of 27 settings
   live; GPU tests on the software driver. Slope-scaled raster bias on shadow casters, and
   `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, review).
+- `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
+  `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - **Missing:** VSM, contact and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, SSR and traced reflections, area/IES/emissive lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
-  more than one shadowed directional light. Budgets are unmeasured on real GPUs.
+  more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
 
@@ -41,7 +43,7 @@ tools (list lights, read shadow and GI settings, pass timings).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | DIAG-05 | todo |
+| M1 | S | DIAG-05 | review |
 
 **Goal.** A benchmark scene and `euc-verify` budget rows that record lighting pass times on a real GPU
 when one is present (skipped on the software driver), so budgets stop being unmeasured.

@@ -18,6 +18,10 @@ euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The budget benchmarks record their samples for the perf gate.
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
