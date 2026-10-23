@@ -3,7 +3,8 @@
 //!
 //! Each source file has a `.meta` sidecar ([`MetaFile`]) holding its UUIDv7 id, importer
 //! settings, tags, budget profile, declared references and provenance. [`AssetDb::open`]
-//! rebuilds the in-memory index from those sidecars; the pipeline adds what it extracts
+//! rebuilds the in-memory index from those sidecars, reading only the ones that changed since
+//! the last open through a disposable index cache ([`CACHE_PATH`]); the pipeline adds what it extracts
 //! (hashes, edges, metrics, sub-assets). Validation rules ([`builtin_rules`]) run at import,
 //! before a cook and before a release, where an unapproved generated asset blocks the cook.
 //!
@@ -14,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cache;
 mod credits;
 mod db;
 mod graph;
@@ -25,6 +27,7 @@ mod search;
 mod sources;
 mod validate;
 
+pub use cache::{OpenStats, CACHE_PATH, CACHE_VERSION};
 pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, NewAsset,

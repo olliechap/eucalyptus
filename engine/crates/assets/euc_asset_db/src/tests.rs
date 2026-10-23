@@ -838,3 +838,169 @@ Test Game uses 4 third-party assets by 3 authors. This file is generated from th
     let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
     assert_eq!(credits_markdown("Test Game", &credits(&reopened)), md);
 }
+
+// ----- the index cache -----
+
+/// An old modification time, so a file written by the test reads as older than any cache.
+fn age(path: &std::path::Path, secs: u64) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// A source file and its sidecar with `tag`, both made old.
+fn sidecar(scratch: &Scratch, rel: &str, id: AssetId, tag: &str, secs: u64) {
+    scratch.file(rel, rel.as_bytes());
+    let mut meta = MetaFile::new(id, "texture", importer("png"));
+    meta.tags = vec![tag.to_string()];
+    let path = scratch.0.join(format!("{rel}.{META_EXTENSION}"));
+    meta.write(&path).unwrap();
+    age(&path, secs);
+}
+
+/// Everything an open builds that callers can see, in a comparable form.
+fn snapshot(db: &AssetDb) -> Vec<(String, AssetId, Vec<String>)> {
+    db.records()
+        .map(|r| {
+            (
+                r.source_path.clone().unwrap_or_default(),
+                r.id,
+                r.tags.clone(),
+            )
+        })
+        .collect()
+}
+
+fn rebuilt(root: &std::path::Path) -> AssetDb {
+    let _ = std::fs::remove_file(root.join(CACHE_PATH));
+    let db = AssetDb::open(root, DbSettings::default()).unwrap();
+    assert!(!db.open_stats().cache_valid);
+    db
+}
+
+#[test]
+fn cached_open_equals_rebuild() {
+    let scratch = Scratch::new("cache_property");
+    let root = scratch.0.clone();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut live: Vec<String> = Vec::new();
+    for i in 0..8 {
+        let rel = format!("t/{i}.png");
+        sidecar(&scratch, &rel, AssetId::new_v7(), "a", 1_000 + i);
+        live.push(rel);
+    }
+    let mut made = 8;
+    for round in 0..40u64 {
+        // Open with the cache from the last round, then rebuild from the sidecars alone.
+        let cached = AssetDb::open(&root, DbSettings::default()).unwrap();
+        let fresh = snapshot(&cached);
+        assert_eq!(fresh, snapshot(&rebuilt(&root)), "round {round}");
+        // Put the cache back as the cached open wrote it, then edit at random.
+        AssetDb::open(&root, DbSettings::default()).unwrap();
+        match next(4) {
+            0 if !live.is_empty() => {
+                // Retag: same size, a different modification time.
+                let rel = live[next(live.len() as u64) as usize].clone();
+                let path = root.join(format!("{rel}.{META_EXTENSION}"));
+                let mut meta = MetaFile::read(&path).unwrap();
+                meta.tags = vec![["b", "c", "d"][next(3) as usize].to_string()];
+                meta.write(&path).unwrap();
+                age(&path, 5_000 + round);
+            }
+            1 if !live.is_empty() => {
+                let rel = live.remove(next(live.len() as u64) as usize);
+                std::fs::remove_file(root.join(format!("{rel}.{META_EXTENSION}"))).unwrap();
+            }
+            2 => {
+                let rel = format!("t/new{made}.png");
+                made += 1;
+                sidecar(&scratch, &rel, AssetId::new_v7(), "n", 7_000 + round);
+                live.push(rel);
+            }
+            _ => {
+                // A retag that keeps the size and is written now, in the cache's clock tick.
+                if let Some(rel) = live.first().cloned() {
+                    let path = root.join(format!("{rel}.{META_EXTENSION}"));
+                    let mut meta = MetaFile::read(&path).unwrap();
+                    meta.tags = vec![["x", "y"][next(2) as usize].to_string()];
+                    meta.write(&path).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn corrupt_cache_rebuilds() {
+    let scratch = Scratch::new("cache_corrupt");
+    for i in 0..5 {
+        sidecar(
+            &scratch,
+            &format!("t/{i}.png"),
+            AssetId::new_v7(),
+            "a",
+            100 + i,
+        );
+    }
+    let first = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    let cache = scratch.0.join(CACHE_PATH);
+    let mut bytes = std::fs::read(&cache).unwrap();
+    let last = bytes.len() - 2;
+    bytes[last] ^= 0x55;
+    std::fs::write(&cache, &bytes).unwrap();
+    let again = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    let stats = again.open_stats();
+    assert!(!stats.cache_valid);
+    assert_eq!((stats.cached, stats.read), (0, 5));
+    assert_eq!(snapshot(&first), snapshot(&again));
+    // The open wrote a good cache again; a cache of another version is ignored too.
+    let mut bytes = std::fs::read(&cache).unwrap();
+    assert!(
+        AssetDb::open(&scratch.0, DbSettings::default())
+            .unwrap()
+            .open_stats()
+            .cache_valid
+    );
+    bytes[8] = 99;
+    std::fs::write(&cache, &bytes).unwrap();
+    assert!(
+        !AssetDb::open(&scratch.0, DbSettings::default())
+            .unwrap()
+            .open_stats()
+            .cache_valid
+    );
+    std::fs::write(&cache, b"short").unwrap();
+    let short = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    assert_eq!(snapshot(&short), snapshot(&first));
+}
+
+#[test]
+fn changed_meta_is_reread() {
+    let scratch = Scratch::new("cache_changed");
+    let ids: Vec<AssetId> = (0..4).map(|_| AssetId::new_v7()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        sidecar(&scratch, &format!("t/{i}.png"), *id, "a", 100 + i as u64);
+    }
+    let first = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    assert_eq!(first.open_stats().read, 4);
+    let second = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    assert_eq!(
+        (second.open_stats().cached, second.open_stats().read),
+        (4, 0)
+    );
+    // Same size, a new tag and a new time: read again, and the new tag is what the index has.
+    let path = scratch.0.join(format!("t/2.png.{META_EXTENSION}"));
+    let mut meta = MetaFile::read(&path).unwrap();
+    meta.tags = vec!["z".into()];
+    meta.write(&path).unwrap();
+    age(&path, 900);
+    let third = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
+    assert_eq!((third.open_stats().cached, third.open_stats().read), (3, 1));
+    assert_eq!(third.get(ids[2]).unwrap().tags, vec!["z".to_string()]);
+}
