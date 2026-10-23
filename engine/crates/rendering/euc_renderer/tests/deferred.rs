@@ -108,6 +108,7 @@ fn gbuffer_debug_views_show_material_values() {
         emissive: [0.25, 0.0, 0.5],
         roughness: 0.3,
         metallic: 0.7,
+        occlusion: 0.4,
     };
     add_cube(&mut r, material, WorldPos::ORIGIN);
     // Looking straight at the +Z face from 4 m.
@@ -132,6 +133,9 @@ fn gbuffer_debug_views_show_material_values() {
     );
     let (c, _) = centre(&mut r, DebugView::Emissive);
     assert!(close(c, [srgb(0.25), 0, srgb(0.5)], 2), "emissive {c:?}");
+    // The albedo target's alpha holds the material occlusion.
+    let (c, _) = centre(&mut r, DebugView::Occlusion);
+    assert!(close(c, [srgb(0.4); 3], 2), "occlusion {c:?}");
     // 3.5 m away: 1 - 3.5 / 100.
     let (c, bg) = centre(&mut r, DebugView::Depth);
     assert!(close(c, [srgb(0.965); 3], 2), "depth {c:?}");

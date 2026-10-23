@@ -241,6 +241,7 @@ struct Surface {
     roughness: f32,
     metallic: f32,
     emissive: vec3<f32>,
+    occlusion: f32,
 };
 
 // The default opaque material.
@@ -250,6 +251,7 @@ fn material_surface(material: Material, uv: vec2<f32>) -> Surface {
     s.roughness = material.params.x;
     s.metallic = material.params.y;
     s.emissive = material.emissive.rgb;
+    s.occlusion = clamp(material.params.w, 0.0, 1.0);
     return s;
 }
 
@@ -275,7 +277,8 @@ fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
         n = -n;
     }
     var out: GBufferOut;
-    out.albedo = vec4<f32>(s.base_color, 1.0);
+    // Alpha is the material occlusion.
+    out.albedo = vec4<f32>(s.base_color, s.occlusion);
     out.normal_material = vec4<f32>(oct_encode(n), s.roughness, s.metallic);
     out.emissive = vec4<f32>(s.emissive, 0.0);
     let cur = in.cur_clip.xy / in.cur_clip.w;
@@ -352,7 +355,9 @@ fn fs_lighting(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let spec = d * g * f / max(4.0 * ndl * ndv, 1e-3);
     let diffuse = albedo * (1.0 - metallic) / PI;
     let direct = (diffuse + spec) * light.color.rgb * light.color.w * ndl;
-    let ambient = light.ambient.rgb * light.ambient.w * albedo * (1.0 - metallic * 0.5);
+    // The albedo target's alpha is the material's occlusion.
+    let occlusion = textureLoad(albedo_tex, p, 0).a;
+    let ambient = light.ambient.rgb * light.ambient.w * albedo * (1.0 - metallic * 0.5) * occlusion;
     let emissive = textureLoad(emissive_tex, p, 0).rgb;
     return vec4<f32>(direct + ambient + emissive, 1.0);
 }
@@ -425,6 +430,7 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 5u: { c = vec3<f32>(textureLoad(motion_tex, p, 0).xy * 50.0 + 0.5, 0.5); }
         case 6u: { c = textureLoad(emissive_tex, p, 0).rgb; }
+        case 11u: { c = vec3<f32>(textureLoad(albedo_tex, p, 0).a); }
         case 7u: { c = hash_color(ids & SLOT_MASK); }
         case 8u: {
             if (ids != 0u) {

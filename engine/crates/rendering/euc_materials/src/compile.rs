@@ -428,7 +428,7 @@ impl<'a> Emitter<'a> {
                 PinDefault::Value([]) => return Ok(None),
                 PinDefault::Value(v) => Val::constant(v.to_vec()).ok_or(())?,
                 PinDefault::Surface(name) => {
-                    let ty = if name == "uv" {
+                    let ty = if name == "uv" || name == "uv1" {
                         ValueType::Vec2
                     } else {
                         ValueType::Vec3
@@ -542,6 +542,7 @@ impl<'a> Emitter<'a> {
                 Ok(Self::single(val))
             }
             NodeOp::TexCoord => Ok(Self::single(Val::code("s.uv", ValueType::Vec2))),
+            NodeOp::TexCoord1 => Ok(Self::single(Val::code("s.uv1", ValueType::Vec2))),
             NodeOp::WorldPosition => {
                 Ok(Self::single(Val::code("s.world_position", ValueType::Vec3)))
             }
@@ -887,6 +888,7 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
     match pin {
         "opacity" => domain == MaterialDomain::Translucent,
         "opacity_mask" | "alpha_cutoff" => domain == MaterialDomain::Masked,
+        "occlusion" => domain != MaterialDomain::Translucent,
         _ => true,
     }
 }

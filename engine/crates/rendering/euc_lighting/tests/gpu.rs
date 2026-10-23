@@ -503,6 +503,57 @@ fn ao_darkens_the_corner_between_wall_and_floor() {
 }
 
 #[test]
+fn material_occlusion_darkens_indirect_light_with_gtao() {
+    let Some(mut s) = Scene::new() else { return };
+    // Two slabs under a uniform sky, one with half of its material occlusion.
+    let mut slab = |x: f32, occlusion: f32| {
+        let scene = s.r.scene_mut();
+        let material = scene.add_material(MaterialParams {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            roughness: 1.0,
+            occlusion,
+            ..MaterialParams::default()
+        });
+        let mut desc = InstanceDesc::new(s.cube, at(x as f64, -0.5, 0.0));
+        desc.scale = Vec3::new(1.8, 1.0, 4.0);
+        desc.material = material;
+        scene.spawn(desc).expect("instance");
+    };
+    slab(-1.0, 1.0);
+    slab(1.0, 0.5);
+    s.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [1000.0; 3],
+        lower_hemisphere_color: [1000.0; 3],
+    });
+    let view = camera(at(0.0, 4.0, 0.01), at(0.0, 0.0, 0.0));
+    let open = pixel_of(&view, Vec3::new(-1.0, 0.0, 0.0));
+    let occluded = pixel_of(&view, Vec3::new(1.0, 0.0, 0.0));
+    let lit = s.render(&view, 2);
+    let (a, b) = (
+        lit.hdr(open.0, open.1)[0],
+        lit.hdr(occluded.0, occluded.1)[0],
+    );
+    assert!(a > 0.0, "the open slab is lit by the sky: {a}");
+    assert!(
+        rel(b / a, 0.5) < 0.08,
+        "indirect light follows the occlusion: {b} vs {a}"
+    );
+    // The AO view shows the product of the material's occlusion and GTAO.
+    let mut settings = s.lighting.settings();
+    settings.ao = AoMethod::Gtao;
+    s.lighting.set_settings(settings);
+    s.lighting.set_debug(LightingDebug::Ao);
+    let ao = s.render(&view, 2);
+    let (ao_open, ao_occluded) = (ao.hdr(open.0, open.1)[0], ao.hdr(occluded.0, occluded.1)[0]);
+    assert!(ao_open > 0.85, "open slab AO {ao_open}");
+    assert!(
+        rel(ao_occluded / ao_open, 0.5) < 0.06,
+        "material occlusion multiplies GTAO: {ao_occluded} vs {ao_open}"
+    );
+}
+
+#[test]
 fn screen_space_gi_bounces_light_from_a_glowing_wall() {
     let Some(mut s) = Scene::new() else { return };
     s.floor();

@@ -84,6 +84,9 @@ pub struct MaterialParams {
     pub emissive: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,
+    /// Ambient occlusion baked into the material, 1 for none. It goes into the G-buffer's albedo
+    /// alpha, and lighting multiplies it with screen-space AO.
+    pub occlusion: f32,
 }
 
 impl Default for MaterialParams {
@@ -93,6 +96,7 @@ impl Default for MaterialParams {
             emissive: [0.0; 3],
             roughness: 0.6,
             metallic: 0.0,
+            occlusion: 1.0,
         }
     }
 }
@@ -111,7 +115,7 @@ impl MaterialParams {
             self.roughness.clamp(0.0, 1.0),
             self.metallic.clamp(0.0, 1.0),
             0.0,
-            0.0,
+            self.occlusion.clamp(0.0, 1.0),
         ];
         let mut out = [0u8; MATERIAL_STRIDE as usize];
         for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {

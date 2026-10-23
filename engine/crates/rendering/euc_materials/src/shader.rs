@@ -38,9 +38,11 @@ struct MatVsOut {
     @location(5) @interpolate(flat) ids: vec2<u32>,
     // World tangent and bitangent sign; zero when the mesh has none.
     @location(6) tangent: vec4<f32>,
+    // The second UV set.
+    @location(7) uv1: vec2<f32>,
 };
 
-fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
+fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, uv1: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
     let slot = entry & SLOT_MASK;
     var out: MatVsOut;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
@@ -48,6 +50,7 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     out.prev_clip = u_view.prev_view_proj * vec4<f32>(prev_world, 1.0);
     out.normal = normal;
     out.uv = uv;
+    out.uv1 = uv1;
     out.tangent = tangent;
     out.world = world;
     out.ids = vec2<u32>(slot, entry >> 28u);
@@ -65,10 +68,11 @@ fn vs_material_static(
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
+    @location(4) uv1: vec2<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = entry & SLOT_MASK;
-    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, instance_tangent(slot, tangent));
+    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, uv1, instance_tangent(slot, tangent));
 }
 
 @vertex
@@ -79,6 +83,7 @@ fn vs_material_skinned(
     @location(2) uv: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(5) uv1: vec2<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = entry & SLOT_MASK;
@@ -91,11 +96,13 @@ fn vs_material_skinned(
         prev_local = skin_point(base, joints, weights, position, true);
         local_normal = skin_normal(base, joints, weights, normal);
     }
-    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, vec4<f32>(0.0));
+    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, uv1, vec4<f32>(0.0));
 }
 
 struct SurfaceContext {
     uv: vec2<f32>,
+    // The second UV set; a copy of the first on meshes without one.
+    uv1: vec2<f32>,
     world_position: vec3<f32>,
     // Unit world normal, facing the viewer on two-sided back faces.
     normal: vec3<f32>,
@@ -114,6 +121,8 @@ struct MaterialOutput {
     opacity: f32,
     opacity_mask: f32,
     alpha_cutoff: f32,
+    // Material ambient occlusion, 1 for none. Lighting multiplies it with screen-space AO.
+    occlusion: f32,
 };
 
 fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
@@ -123,6 +132,7 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
         n = -n;
     }
     s.uv = in.uv;
+    s.uv1 = in.uv1;
     s.world_position = in.world;
     s.normal = n;
     if (u_view.camera_pos.w == 0.0) {
@@ -210,7 +220,12 @@ fn mat_gbuffer(in: MatVsOut, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
         emissive = base;
     }
     var out: MatGBufferOut;
-    out.albedo = vec4<f32>(base, 1.0);
+    var occlusion = clamp(m.occlusion, 0.0, 1.0);
+    if ((u_mat.header.y & 1u) != 0u) {
+        occlusion = 1.0;
+    }
+    // Alpha carries the material occlusion (euc_renderer::deferred's layout).
+    out.albedo = vec4<f32>(base, occlusion);
     out.normal_material = vec4<f32>(oct_encode(n), clamp(m.roughness, 0.0, 1.0), clamp(m.metallic, 0.0, 1.0));
     out.emissive = vec4<f32>(emissive, 0.0);
     let cur = in.cur_clip.xy / in.cur_clip.w;
@@ -318,7 +333,7 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
 }
 
 /// The renderer's vertex layouts: position, normal, UV; static adds the tangent, skinned adds
-/// joints and weights.
+/// joints and weights; both end with the second UV set.
 pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
     let attr = |location, format, offset| VertexAttribute {
         location,
@@ -341,6 +356,18 @@ pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
             attributes.push(attr(4, VertexFormat::Float32x4, 40));
         }
     }
+    attributes.push(match path {
+        VertexPath::Static => attr(
+            4,
+            VertexFormat::Float32x2,
+            euc_renderer::mesh::STATIC_UV1_OFFSET,
+        ),
+        VertexPath::Skinned => attr(
+            5,
+            VertexFormat::Float32x2,
+            euc_renderer::mesh::SKINNED_UV1_OFFSET,
+        ),
+    });
     VertexBufferLayout {
         stride: match path {
             VertexPath::Static => euc_renderer::mesh::STATIC_STRIDE,

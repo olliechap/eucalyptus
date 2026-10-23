@@ -183,6 +183,68 @@ fn the_standard_material_draws_textures_and_parameters_into_the_gbuffer() {
 }
 
 #[test]
+fn gltf_occlusion_reaches_gbuffer() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Occlusion);
+    // A 2x1 linear map: no occlusion on the left texel, a quarter of the light on the right.
+    // UV set 0 reads the left texel and UV set 1 the right one, so the value shows which set
+    // the map read.
+    let map = [255u8, 0, 0, 255, 64, 0, 0, 255];
+    let mut mesh = MeshData::cube(0.5);
+    mesh.uvs = vec![[0.25, 0.5]; mesh.positions.len()];
+    mesh.uv1 = vec![[0.75, 0.5]; mesh.positions.len()];
+    let add =
+        |rt: &mut MaterialRuntime, r: &mut Renderer, name: &str, uv_set: u32, strength: f32| {
+            let data = PbrMaterialData {
+                name: name.into(),
+                occlusion_texture: Some("ao".into()),
+                occlusion_strength: strength,
+                occlusion_uv_set: uv_set,
+                metallic: 0.0,
+                ..PbrMaterialData::default()
+            };
+            rt.add_instance(r.scene_mut(), data.to_instance().unwrap())
+                .unwrap()
+        };
+    let (set0, set1, half) = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.upload_texture("ao", 2, 1, &map, false).unwrap();
+        (
+            add(&mut rt, &mut r, "set0", 0, 1.0),
+            add(&mut rt, &mut r, "set1", 1, 1.0),
+            add(&mut rt, &mut r, "half", 1, 0.5),
+        )
+    };
+    let occlusion = |r: &mut Renderer, mesh: &MeshData, material: MaterialId| {
+        let instance = spawn(r, mesh, material, 0.0);
+        let value = settle(r, &runtime)[0];
+        r.scene_mut().despawn(instance);
+        value
+    };
+    let quarter = 64.0 / 255.0;
+    assert!(
+        close([occlusion(&mut r, &mesh, set0); 3], [255; 3], 2),
+        "UV set 0 reads no occlusion"
+    );
+    let got = occlusion(&mut r, &mesh, set1);
+    assert!(close([got; 3], [srgb(quarter); 3], 3), "UV set 1: {got}");
+    let got = occlusion(&mut r, &mesh, half);
+    let want = srgb(1.0 + (quarter - 1.0) * 0.5);
+    assert!(
+        close([got; 3], [want; 3], 3),
+        "half strength: {got} vs {want}"
+    );
+    // A mesh without a second UV set reads set 0 for set 1.
+    mesh.uv1.clear();
+    assert!(close([occlusion(&mut r, &mesh, set1); 3], [255; 3], 2));
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
 fn every_node_kind_compiles_to_wgsl_that_naga_accepts_in_every_permutation() {
     // With the fallback off, pipelines compile when the instance is added and draw at once.
     let Some((mut r, runtime)) = setup(MaterialSettings {

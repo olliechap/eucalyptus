@@ -26,6 +26,9 @@ fn from_ir(asset: &str, ir: &MaterialIr) -> PbrMaterialData {
         normal_scale: ir.normal_scale,
         emissive: ir.emissive,
         emissive_texture: name(&ir.emissive_texture),
+        occlusion_texture: name(&ir.occlusion_texture),
+        occlusion_strength: ir.occlusion_strength,
+        occlusion_uv_set: ir.occlusion_texture.map_or(0, |t| t.uv_set),
         alpha_mode: match ir.alpha_mode {
             AlphaMode::Opaque => PbrAlphaMode::Opaque,
             AlphaMode::Mask(cutoff) => PbrAlphaMode::Mask(cutoff),
