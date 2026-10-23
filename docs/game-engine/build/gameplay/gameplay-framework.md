@@ -172,7 +172,7 @@ sweeps on animation notifies (the slice's melee weapon).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | todo |
+| P3a | M | GAME-02 | review |
 
 **Goal.** Interactables (doors, switches, pickups) with focus, prompts and use requests, enough for
 the slice's ammo and health pickups.

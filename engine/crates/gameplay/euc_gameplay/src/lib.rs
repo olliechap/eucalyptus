@@ -29,6 +29,8 @@
 //!   ([`CombatPlugin`] runs them).
 //! - Damage ([`DamageRequest`], [`send_damage`]) is one pipeline for players, bots and the world:
 //!   resistances, armour and hit zone, then health, with [`Damaged`], [`Downed`] and [`Killed`].
+//! - Interaction ([`Interactor`], [`Interactable`]) focuses what a pawn looks at and uses it on
+//!   the pawn's use action: toggles, pickups into [`Carried`], or the game's own use.
 //!
 //! Install [`GameplayPlugin`] after `euc_physics::PhysicsPlugin`. Stakes, pots and other game
 //! rules are game content and do not live here.
@@ -45,6 +47,7 @@ mod effects;
 mod error;
 pub mod harness;
 mod intent;
+mod interaction;
 mod movement;
 mod params;
 mod player;
@@ -61,7 +64,7 @@ pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
-pub use combat::{CombatPlugin, DAMAGE, EFFECTS};
+pub use combat::{CombatPlugin, DAMAGE, EFFECTS, INTERACTION};
 pub use damage::{
     apply_damage, mitigate, resolve_hit, revive, send_damage, DamageLog, DamageLogEntry,
     DamageQueue, DamageRequest, DamageSource, DamageTaker, Damaged, Downed, HitZone,
@@ -76,6 +79,10 @@ pub use error::GameplayError;
 pub use intent::{
     intent_from_actions, intent_from_frame, look_angles, IntentBindings, MoveIntent, PawnActions,
     PawnCommand,
+};
+pub use interaction::{
+    find_focus, request_use, run_interaction, Carried, InteractAction, InteractOutcome,
+    Interactable, Interacted, Interactor, UseRequest, UseRequests,
 };
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,

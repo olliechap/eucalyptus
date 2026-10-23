@@ -8,10 +8,12 @@ use euc_physics::PhysicsWorld;
 
 use crate::damage::apply_damage;
 use crate::effects::tick_effects;
+use crate::interaction::run_interaction;
 use crate::{DamageLog, DamageQueue, EffectLibrary, GameplayClock, TagRegistry, GAMEPLAY_ACCESS};
 
 pub const EFFECTS: &str = "gameplay.effects";
 pub const DAMAGE: &str = "gameplay.damage";
+pub const INTERACTION: &str = "gameplay.interaction";
 
 const ACCESS: &[&str] = &[GAMEPLAY_ACCESS];
 
@@ -47,6 +49,7 @@ impl CombatPlugin {
         }
         world.add_system_with(desc(EFFECTS), effects);
         world.add_system_after(EFFECTS, desc(DAMAGE), apply_damage);
+        world.add_system_after(DAMAGE, desc(INTERACTION), run_interaction);
     }
 }
 
