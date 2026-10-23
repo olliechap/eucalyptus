@@ -1,0 +1,382 @@
+//! Reserved address space that commits pages as it grows.
+//!
+//! [`VirtualRange::reserve`] takes address space once and commits none of it. Commits grow from
+//! the start of the range, a page at a time or more, and stay until the range drops, so memory in
+//! a range never moves. A range made for a tag charges its committed bytes to that tag on
+//! [`MemorySystem`], and a commit over the tag's hard budget is refused.
+
+use std::alloc::Layout;
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+use crate::{MemTag, MemoryError, MemorySystem};
+
+/// A commit that grows by itself grows by at least this much, so a range filled a little at a
+/// time does not call the OS for every page.
+const COMMIT_STEP: usize = 64 * 1024;
+
+/// Address space reserved once, committed from its start as it grows, and released on drop.
+///
+/// It also hands out bump allocations from its committed start ([`VirtualRange::alloc`]), which
+/// [`reset`](VirtualRange::reset) rewinds without giving any pages back.
+pub struct VirtualRange {
+    base: NonNull<u8>,
+    reserved: usize,
+    page: usize,
+    committed: Cell<usize>,
+    used: Cell<usize>,
+    tag: Option<MemTag>,
+}
+
+// SAFETY: the range owns its mapping outright: no other value refers to it, and the OS lets any
+// thread use or release it. The cells are only reached through the range itself, which is not
+// `Sync`, so moving it to another thread moves every access with it.
+unsafe impl Send for VirtualRange {}
+
+impl VirtualRange {
+    /// Reserves `bytes` of address space, rounded up to whole pages, and commits none of it.
+    pub fn reserve(bytes: usize) -> Result<Self, MemoryError> {
+        Self::reserve_inner(bytes, None)
+    }
+
+    /// As [`reserve`](Self::reserve), charging every committed byte to `tag`.
+    pub fn reserve_tagged(bytes: usize, tag: MemTag) -> Result<Self, MemoryError> {
+        Self::reserve_inner(bytes, Some(tag))
+    }
+
+    fn reserve_inner(bytes: usize, tag: Option<MemTag>) -> Result<Self, MemoryError> {
+        let page = sys::page_size();
+        let reserved = bytes
+            .checked_next_multiple_of(page)
+            .filter(|reserved| *reserved > 0)
+            .ok_or(MemoryError::BadLayout {
+                size: bytes,
+                align: page,
+            })?;
+        let base = sys::reserve(reserved).ok_or(MemoryError::OutOfMemory {
+            tag: tag.unwrap_or(MemTag::Untagged).name(),
+            needed: reserved,
+            available: 0,
+        })?;
+        Ok(Self {
+            base,
+            reserved,
+            page,
+            committed: Cell::new(0),
+            used: Cell::new(0),
+            tag,
+        })
+    }
+
+    /// The first byte of the range. Bytes below [`committed`](Self::committed) are readable and
+    /// writable; the rest fault.
+    pub fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    pub fn reserved(&self) -> usize {
+        self.reserved
+    }
+
+    pub fn committed(&self) -> usize {
+        self.committed.get()
+    }
+
+    /// Bytes handed out by [`alloc`](Self::alloc) since the last reset.
+    pub fn used(&self) -> usize {
+        self.used.get()
+    }
+
+    pub fn page_size(&self) -> usize {
+        self.page
+    }
+
+    /// Commits at least the first `bytes` of the range. Refuses past the reservation or over
+    /// the tag's hard budget, and then commits nothing more.
+    pub fn commit_to(&mut self, bytes: usize) -> Result<(), MemoryError> {
+        self.grow_to(bytes, bytes)
+    }
+
+    /// Rewinds [`alloc`](Self::alloc) to the start. Committed pages stay committed, holding
+    /// what was written to them.
+    pub fn reset(&mut self) {
+        self.used.set(0);
+    }
+
+    /// Bump-allocates `layout` from the range, committing more when it runs past the commit.
+    pub fn alloc(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
+        let base = self.base.as_ptr() as usize;
+        let offset = (base + self.used.get())
+            .checked_next_multiple_of(layout.align())
+            .map(|start| start - base);
+        let end = offset.and_then(|offset| offset.checked_add(layout.size()));
+        let (Some(offset), Some(end)) = (offset, end) else {
+            return Err(self.full(usize::MAX));
+        };
+        if end > self.reserved {
+            return Err(self.full(end));
+        }
+        if end > self.committed.get() {
+            let wanted = end.max(self.committed.get().saturating_add(COMMIT_STEP));
+            self.grow_to(end, wanted.min(self.reserved))?;
+        }
+        self.used.set(end);
+        // SAFETY: `offset <= end <= committed <= reserved`, so the pointer is inside the
+        // mapping, and the mapping does not start at null.
+        Ok(unsafe { NonNull::new_unchecked(self.base.as_ptr().add(offset)) })
+    }
+
+    /// Commits up to `wanted` bytes, rounded to whole pages; `needed <= wanted` is what the
+    /// caller cannot do without, named in the error.
+    fn grow_to(&self, needed: usize, wanted: usize) -> Result<(), MemoryError> {
+        let have = self.committed.get();
+        if wanted <= have {
+            return Ok(());
+        }
+        if wanted > self.reserved {
+            return Err(self.full(needed));
+        }
+        let target = wanted
+            .checked_next_multiple_of(self.page)
+            .map_or(self.reserved, |target| target.min(self.reserved));
+        let grow = target - have;
+        if let Some(tag) = self.tag {
+            MemorySystem::try_reserve(tag, grow as u64)?;
+        }
+        // SAFETY: `have..target` lies inside the reservation and both ends are page multiples
+        // (the reservation itself is a page multiple).
+        let ok = unsafe { sys::commit(self.base.as_ptr().add(have), grow) };
+        if !ok {
+            if let Some(tag) = self.tag {
+                MemorySystem::release(tag, grow as u64);
+            }
+            return Err(self.full(needed));
+        }
+        self.committed.set(target);
+        Ok(())
+    }
+
+    fn full(&self, needed: usize) -> MemoryError {
+        MemoryError::OutOfMemory {
+            tag: self.tag.unwrap_or(MemTag::Untagged).name(),
+            needed,
+            available: self.reserved,
+        }
+    }
+}
+
+impl Drop for VirtualRange {
+    fn drop(&mut self) {
+        // SAFETY: `base..base + reserved` is the mapping `sys::reserve` made, released only here.
+        unsafe { sys::release(self.base.as_ptr(), self.reserved) };
+        if let Some(tag) = self.tag {
+            MemorySystem::release(tag, self.committed.get() as u64);
+        }
+    }
+}
+
+impl std::fmt::Debug for VirtualRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualRange")
+            .field("reserved", &self.reserved)
+            .field("committed", &self.committed.get())
+            .field("used", &self.used.get())
+            .field("tag", &self.tag)
+            .finish()
+    }
+}
+
+#[cfg(unix)]
+mod sys {
+    use std::ptr::NonNull;
+
+    pub fn page_size() -> usize {
+        // SAFETY: `sysconf` has no preconditions.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(page)
+            .ok()
+            .filter(|page| *page > 0)
+            .unwrap_or(4096)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NORESERVE: libc::c_int = libc::MAP_NORESERVE;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const NORESERVE: libc::c_int = 0;
+
+    /// Maps `bytes` of inaccessible address space.
+    pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: an anonymous private mapping at an address the OS picks touches no existing
+        // memory.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | NORESERVE,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        NonNull::new(ptr.cast())
+    }
+
+    /// Makes `bytes` at `ptr` readable and writable.
+    ///
+    /// # Safety
+    ///
+    /// `ptr..ptr + bytes` is page-aligned and inside a mapping from [`reserve`].
+    pub unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
+        // SAFETY: the caller keeps the range inside our own mapping.
+        unsafe { libc::mprotect(ptr.cast(), bytes, libc::PROT_READ | libc::PROT_WRITE) == 0 }
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` and `bytes` are exactly a mapping from [`reserve`], not used again.
+    pub unsafe fn release(ptr: *mut u8, bytes: usize) {
+        // SAFETY: the caller hands over the whole mapping.
+        unsafe { libc::munmap(ptr.cast(), bytes) };
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::ptr::NonNull;
+
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS,
+        PAGE_READWRITE,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+
+    pub fn page_size() -> usize {
+        // SAFETY: `GetSystemInfo` fills the struct it is given and has no other effect.
+        let info = unsafe {
+            let mut info: SYSTEM_INFO = std::mem::zeroed();
+            GetSystemInfo(&mut info);
+            info
+        };
+        usize::try_from(info.dwPageSize)
+            .ok()
+            .filter(|page| *page > 0)
+            .unwrap_or(4096)
+    }
+
+    /// Reserves `bytes` of inaccessible address space.
+    pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: reserving at an address the OS picks touches no existing memory.
+        let ptr = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE, PAGE_NOACCESS) };
+        NonNull::new(ptr.cast())
+    }
+
+    /// Commits `bytes` at `ptr`, readable and writable.
+    ///
+    /// # Safety
+    ///
+    /// `ptr..ptr + bytes` is page-aligned and inside a reservation from [`reserve`].
+    pub unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
+        // SAFETY: the caller keeps the range inside our own reservation.
+        unsafe { !VirtualAlloc(ptr.cast(), bytes, MEM_COMMIT, PAGE_READWRITE).is_null() }
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` is a reservation from [`reserve`], not used again.
+    pub unsafe fn release(ptr: *mut u8, _bytes: usize) {
+        // SAFETY: the caller hands over the whole reservation; `MEM_RELEASE` takes size 0.
+        unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::test_budgets as budgets;
+    use crate::MemoryBudget;
+
+    #[test]
+    fn reserve_large_commit_small() {
+        let mut range = VirtualRange::reserve(1 << 30).unwrap();
+        assert_eq!(range.reserved(), 1 << 30);
+        assert_eq!(range.committed(), 0);
+        range.commit_to(64 * 1024).unwrap();
+        assert_eq!(range.committed(), 64 * 1024);
+        let page = range.page_size();
+        let base = range.base().as_ptr();
+        for offset in (0..range.committed()).step_by(page) {
+            // SAFETY: every byte below `committed` is committed, readable and writable.
+            unsafe {
+                base.add(offset).write(offset as u8 ^ 0x5A);
+                base.add(offset + page - 1).write(1);
+                assert_eq!(base.add(offset).read(), offset as u8 ^ 0x5A);
+            }
+        }
+        // Committing less than is committed already changes nothing.
+        range.commit_to(10).unwrap();
+        assert_eq!(range.committed(), 64 * 1024);
+    }
+
+    #[test]
+    fn commit_past_reserve_errors() {
+        let mut range = VirtualRange::reserve(128 * 1024).unwrap();
+        let err = range.commit_to(128 * 1024 + 1).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(range.committed(), 0, "a refused commit commits nothing");
+        range.commit_to(128 * 1024).unwrap();
+        range
+            .alloc(Layout::from_size_align(128 * 1024, 8).unwrap())
+            .unwrap();
+        let err = range
+            .alloc(Layout::from_size_align(1, 1).unwrap())
+            .map(|_| ())
+            .unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert!(VirtualRange::reserve(0).is_err());
+    }
+
+    #[test]
+    fn alloc_aligns_and_commits_as_it_grows() {
+        let range = VirtualRange::reserve(4 << 20).unwrap();
+        let byte = range.alloc(Layout::new::<u8>()).unwrap();
+        assert_eq!(
+            range.committed(),
+            COMMIT_STEP.next_multiple_of(range.page_size())
+        );
+        let page = Layout::from_size_align(4096, 4096).unwrap();
+        let aligned = range.alloc(page).unwrap();
+        assert_eq!(aligned.as_ptr() as usize % 4096, 0);
+        assert!(aligned.as_ptr() > byte.as_ptr());
+        let big = Layout::from_size_align(1 << 20, 8).unwrap();
+        let block = range.alloc(big).unwrap();
+        assert!(range.committed() >= range.used());
+        // SAFETY: the block's `1 << 20` bytes are committed and handed out to nobody else.
+        unsafe {
+            block.as_ptr().write_bytes(0xAB, 1 << 20);
+            assert_eq!(block.as_ptr().add((1 << 20) - 1).read(), 0xAB);
+        }
+    }
+
+    #[test]
+    fn tagged_commits_charge_and_respect_the_budget() {
+        let _budgets = budgets();
+        let tag = MemTag(210);
+        MemorySystem::init(vec![MemoryBudget {
+            tag,
+            soft_bytes: 128 * 1024,
+            hard_bytes: 256 * 1024,
+        }]);
+        let mut range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        range.commit_to(200 * 1024).unwrap();
+        assert_eq!(MemorySystem::reserved_bytes(tag), range.committed() as u64);
+        let err = range.commit_to(512 * 1024).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(MemorySystem::reserved_bytes(tag), range.committed() as u64);
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+        MemorySystem::init(Vec::new());
+    }
+}

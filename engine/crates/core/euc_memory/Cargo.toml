@@ -12,6 +12,12 @@ ships = true
 [dependencies]
 mimalloc.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory", "Win32_System_SystemInformation"] }
+
 [lints.rust]
 unsafe_code = "allow"
 
