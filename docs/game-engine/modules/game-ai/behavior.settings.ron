@@ -131,6 +131,7 @@
             scope: Game,
             phase: 3,
             spec: "Squads and attack tokens",
+            live: true,
         ),
         (
             key: "ai.attack_tokens.hard",
@@ -143,6 +144,7 @@
             scope: Game,
             phase: 3,
             spec: "Squads and attack tokens",
+            live: true,
         ),
         (
             key: "ai.goap.max_nodes",

@@ -124,7 +124,7 @@ a small library (cover from threat, flank point, retreat).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-04, BEH-06 | todo |
+| P3a | L | BEH-04, BEH-06 | review |
 
 **Goal.** Squad roles and attack tokens, combat trees, aim error and reaction-time models with
 difficulty tiers, so the slice has fair, readable bots.

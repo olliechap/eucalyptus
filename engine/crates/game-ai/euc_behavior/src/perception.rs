@@ -506,7 +506,8 @@ pub fn perceive(world: &mut World) {
                 r.last_checked_tick = tick;
             }
             match s.seen {
-                Some((dist, point)) => {
+                // A target with no visibility (fully hidden by stance, light or cover) is not seen.
+                Some((dist, point)) if t.visibility > 0.0 => {
                     let strength = t.visibility * (1.0 - 0.5 * dist / o.p.sight_m.max(1e-3));
                     r.meter =
                         (r.meter + o.p.rise_per_s * strength * o.p.awareness_scale * dt).min(1.0);
@@ -526,7 +527,7 @@ pub fn perceive(world: &mut World) {
                 // A candidate the budget skipped keeps what it had.
                 None if s.deferred => {}
                 // Checked and hidden, or out of range or the cone: no sight this tick.
-                None => {
+                _ => {
                     r.visible = false;
                     r.meter = (r.meter - o.p.decay_per_s * dt).max(0.0);
                     r.confidence = (r.confidence - dt / o.p.memory_s.max(1e-3)).max(0.0);
@@ -545,7 +546,13 @@ pub fn perceive(world: &mut World) {
                 }
             }
             let before = old.map_or(Awareness::Unaware, |o| o.awareness);
-            r.awareness = level(r.meter);
+            // Combat holds until the meter falls back below Alerted, so a target ducking out of
+            // sight for a moment does not end the fight.
+            r.awareness = if r.awareness == Awareness::Combat && r.meter >= ALERTED {
+                Awareness::Combat
+            } else {
+                level(r.meter)
+            };
             if r.awareness >= Awareness::Alerted && before < Awareness::Alerted {
                 wakes.push((o.entity, WakeReason::NewHostile));
             }

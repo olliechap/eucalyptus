@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::Entity;
-use euc_math::Rng;
+use euc_math::{Rng, WorldPos};
 use serde::{Deserialize, Serialize};
 
 use crate::{BbChangeMask, BbDyn, BbLayout, BehaviorError, Blackboard, BrainActions};
@@ -166,6 +166,10 @@ pub struct BrainCtx<'a> {
     /// What gameplay reported about this brain's requests since its last think.
     pub outcomes: &'a [crate::ActionResult],
     pub rng: &'a mut Rng,
+    /// Where the brain's eyes are, when it has a body.
+    pub pos: Option<WorldPos>,
+    /// The difficulty tier combat tasks react and aim by.
+    pub tier: Option<&'a crate::DifficultyTier>,
     /// Eight bytes of the running node's own state, zero when the node starts.
     pub scratch: u64,
 }
@@ -259,6 +263,8 @@ impl Default for BtTaskRegistry {
         r.register("move_to", crate::tasks::MoveTo);
         r.register("attack", crate::tasks::Attack);
         r.register("reload", crate::tasks::Reload);
+        r.register("engage", crate::tasks::Engage);
+        r.register("suppress", crate::tasks::Suppress);
         r.register("find_threat", crate::tasks::FindThreat);
         r
     }
