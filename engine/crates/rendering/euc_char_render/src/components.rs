@@ -1,0 +1,50 @@
+//! ECS components of a character (CHAR-01). An entity with a [`SkinnedCharacter`] and a
+//! `WorldTransform` is drawn like a character spawned through the [`crate::Characters`] handle:
+//! the feature's extract copies it into the render world, and its prepare spawns, moves, poses
+//! and despawns the scene instance to match.
+//!
+//! The pose is a [`CharacterPose`]. This crate does not link `euc_animation`, so whatever runs
+//! animation copies `SkinningPalette::current` into it: the same `Mat3x4` rows, flattened.
+
+use euc_ecs::Component;
+use euc_math::Vec3;
+use euc_renderer::MaterialId;
+
+use crate::CharacterMeshId;
+
+/// Draws the entity as a skinned character at its `WorldTransform`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinnedCharacter {
+    /// A mesh added with [`crate::Characters::add_mesh`].
+    pub mesh: CharacterMeshId,
+    /// A standard material from the GPU scene.
+    pub material: MaterialId,
+    pub scale: Vec3,
+    pub cast_shadow: bool,
+    /// 0 solid to 1 gone, as [`crate::Characters::set_fade`].
+    pub fade: f32,
+}
+
+impl SkinnedCharacter {
+    /// An unscaled, solid character that casts shadows.
+    pub fn new(mesh: CharacterMeshId, material: MaterialId) -> Self {
+        Self {
+            mesh,
+            material,
+            scale: Vec3::ONE,
+            cast_shadow: true,
+            fade: 0.0,
+        }
+    }
+}
+
+/// The joint palette of a [`SkinnedCharacter`]: per joint, three rows of four, row-major, in
+/// model space and already multiplied by the inverse bind matrix, as
+/// [`crate::Characters::set_pose_rows`] takes. Without one the character keeps its bind pose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterPose {
+    pub rows: Vec<[f32; 12]>,
+}
+
+impl Component for SkinnedCharacter {}
+impl Component for CharacterPose {}

@@ -357,6 +357,12 @@ impl Renderer {
     /// Renders one frame of `input.views` and submits it.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
         let device = self.device.clone();
+        for slot in &mut self.features {
+            if slot.enabled {
+                slot.feature
+                    .update_scene(&mut self.scene, &self.render_world);
+            }
+        }
         // Keep GPU positions near the main camera.
         if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main) {
             if main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M {

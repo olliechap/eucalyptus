@@ -1,0 +1,189 @@
+//! Characters from ECS components (CHAR-01): the same pixels as the handle's, and the
+//! `r.char.debug_view` setting. Each test returns early when there is no adapter.
+
+use euc_char_render::{
+    CharacterDesc, CharacterFeature, CharacterMeshId, CharacterPose, Characters, SkinProfile,
+    SkinnedCharacter,
+};
+use euc_ecs::{Entity, World, WorldDesc};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::WorldTransform;
+use euc_reflect::settings::SettingValue;
+use euc_renderer::{DebugView, MaterialId, MeshData, Renderer, RendererDesc, View, ViewId};
+use euc_rhi::Device;
+
+const SIZE: u32 = 64;
+
+fn at(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn camera() -> View {
+    View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE).looking_at(WorldPos::ORIGIN)
+}
+
+/// A renderer with the character feature, one skinned cube mesh and one material.
+fn setup() -> Option<(Renderer, Characters, CharacterMeshId, MaterialId)> {
+    let device = Device::headless().ok()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = CharacterFeature::new();
+    let characters = feature.characters();
+    r.add_feature(Box::new(feature)).expect("feature");
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.5, 0.4]).standard_material());
+    Some((r, characters, mesh, material))
+}
+
+fn frame(r: &mut Renderer) -> Vec<u8> {
+    r.render_and_capture(&[camera()], ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap()
+}
+
+/// Joint 0 moved `x` metres right.
+fn rows(x: f32) -> Vec<[f32; 12]> {
+    vec![[1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]]
+}
+
+fn turned() -> Quat {
+    Quat::from_axis_angle(Vec3::Y, 0.6)
+}
+
+#[test]
+fn ecs_character_draws_like_handle_character() {
+    let Some((mut by_handle, characters, mesh, material)) = setup() else {
+        return;
+    };
+    let (mut by_ecs, ecs_characters, ecs_mesh, ecs_material) = setup().unwrap();
+    assert_eq!((mesh, material), (ecs_mesh, ecs_material));
+    by_handle.set_debug_view(DebugView::Albedo);
+    by_ecs.set_debug_view(DebugView::Albedo);
+
+    let mut desc = CharacterDesc::new(mesh, material, at(-0.3, 0.1, 0.0));
+    desc.rotation = turned();
+    let id = characters.spawn(by_handle.scene_mut(), desc).unwrap();
+    characters
+        .set_pose_rows(by_handle.scene_mut(), id, &rows(0.4))
+        .unwrap();
+
+    let mut world = World::new(WorldDesc::default());
+    let entity: Entity = world.spawn();
+    world
+        .insert(entity, SkinnedCharacter::new(mesh, material))
+        .unwrap();
+    world
+        .insert(
+            entity,
+            WorldTransform {
+                position: at(-0.3, 0.1, 0.0),
+                rotation: turned(),
+            },
+        )
+        .unwrap();
+    world
+        .insert(entity, CharacterPose { rows: rows(0.4) })
+        .unwrap();
+    by_ecs.extract(&world);
+    let golden = frame(&mut by_handle);
+    assert!(golden.chunks(4).any(|p| p[0] > 0), "the character shows");
+    assert_eq!(frame(&mut by_ecs), golden, "first frame");
+    assert_eq!(ecs_characters.len(), 1);
+
+    // The entity moves and its pose changes; the handle's character does the same.
+    world.get_mut::<CharacterPose>(entity).unwrap().rows = rows(-0.2);
+    world.get_mut::<WorldTransform>(entity).unwrap().position = at(0.2, -0.1, 0.0);
+    world.get_mut::<SkinnedCharacter>(entity).unwrap().fade = 1.0;
+    by_ecs.extract(&world);
+    characters
+        .set_pose_rows(by_handle.scene_mut(), id, &rows(-0.2))
+        .unwrap();
+    characters
+        .set_transform(
+            by_handle.scene_mut(),
+            id,
+            at(0.2, -0.1, 0.0),
+            turned(),
+            Vec3::ONE,
+        )
+        .unwrap();
+    characters.set_fade(id, 1.0).unwrap();
+    assert_eq!(frame(&mut by_ecs), frame(&mut by_handle), "moved and faded");
+    assert_eq!(
+        ecs_characters.fade(euc_char_render::CharacterId(0)),
+        Some(1.0)
+    );
+
+    world.get_mut::<SkinnedCharacter>(entity).unwrap().fade = 0.0;
+    characters.set_fade(id, 0.0).unwrap();
+    by_ecs.extract(&world);
+    let shown = frame(&mut by_ecs);
+    assert_eq!(shown, frame(&mut by_handle), "solid again");
+    // A frame without an extract keeps the character where the last one put it.
+    assert_eq!(frame(&mut by_ecs), shown);
+
+    // Despawning the entity removes the character.
+    world.despawn(entity).unwrap();
+    by_ecs.extract(&world);
+    let empty = frame(&mut by_ecs);
+    assert!(ecs_characters.is_empty());
+    assert!(by_ecs.scene().is_empty());
+    assert!(empty.chunks(4).all(|p| p[0] == 0));
+    assert_eq!(by_ecs.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn debug_view_setting_tints_and_restores() {
+    let Some((mut r, characters, mesh, material)) = setup() else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    let centre = |image: &[u8]| {
+        let i = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        [image[i], image[i + 1], image[i + 2]]
+    };
+    let plain = centre(&frame(&mut r));
+    assert!(plain[0] > plain[2], "the albedo is warm: {plain:?}");
+
+    // Applying settings resets `r.debug_view` to its default, so it is looked up too.
+    let set = |r: &mut Renderer, value: &str| {
+        let value = value.to_string();
+        r.apply_settings(&|key| match key {
+            "r.char.debug_view" => Some(SettingValue::Text(value.clone())),
+            "r.debug_view" => Some(SettingValue::Text("albedo".into())),
+            _ => None,
+        })
+    };
+    assert!(set(&mut r, "lod").contains(&"r.char.debug_view".to_string()));
+    let lod = centre(&frame(&mut r));
+    assert!(
+        lod[1] > lod[0] + 40 && lod[1] > lod[2] + 40,
+        "LOD 0 is green: {lod:?}"
+    );
+    set(&mut r, "profile");
+    let profile = centre(&frame(&mut r));
+    assert_ne!(profile, lod);
+
+    set(&mut r, "off");
+    assert_eq!(
+        centre(&frame(&mut r)),
+        plain,
+        "the character's own look is back"
+    );
+    let instance = characters.instance(id).unwrap();
+    assert_eq!(r.scene().overrides(instance), Some(Default::default()));
+    // An unknown value is refused and changes nothing.
+    assert!(!set(&mut r, "sparkles").contains(&"r.char.debug_view".to_string()));
+    assert_eq!(centre(&frame(&mut r)), plain);
+}

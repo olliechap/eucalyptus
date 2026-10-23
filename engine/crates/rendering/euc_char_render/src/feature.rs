@@ -29,16 +29,19 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_ecs::{Entity, QueryState, World};
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_physics::WorldTransform;
+use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::mesh::RangeAllocator;
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
-    Mat4, Mat4Ext, MaterialId, MeshData, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, UseKind, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
-    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
-    SHADOW_DEPTH,
+    InstanceOverrides, Mat4, Mat4Ext, MaterialId, MeshData, PassKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewId, ViewKind,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -48,6 +51,7 @@ use euc_rhi::{
     VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
+use crate::components::{CharacterPose, SkinnedCharacter};
 use crate::timing::PassTimings;
 use crate::CharacterError;
 
@@ -744,6 +748,76 @@ pub struct CharacterFeature {
     total_vertices: u32,
     skinned_frame: Option<u64>,
     timed_frame: Option<u64>,
+    /// Characters spawned for ECS entities, by entity bits.
+    ecs: BTreeMap<u64, EcsCharacter>,
+    debug_view: CharacterDebugView,
+    /// Each character's own overrides while a debug view colours it.
+    saved_overrides: BTreeMap<u32, (InstanceId, InstanceOverrides)>,
+}
+
+/// `r.char.debug_view`: colours characters by one of their render properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CharacterDebugView {
+    #[default]
+    Off,
+    /// By LOD. Every character is drawn at the hero LOD for now, so all are green.
+    Lod,
+    /// By skin profile: one colour per material.
+    Profile,
+}
+
+impl CharacterDebugView {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "off" => Self::Off,
+            "lod" => Self::Lod,
+            "profile" => Self::Profile,
+            _ => return None,
+        })
+    }
+}
+
+/// The colour a debug view tints a character's albedo with.
+fn debug_tint(view: CharacterDebugView, material: MaterialId) -> [f32; 4] {
+    match view {
+        CharacterDebugView::Off => [1.0; 4],
+        CharacterDebugView::Lod => [0.1, 1.0, 0.1, 1.0],
+        CharacterDebugView::Profile => {
+            const PALETTE: [[f32; 4]; 6] = [
+                [1.0, 0.2, 0.2, 1.0],
+                [0.2, 0.4, 1.0, 1.0],
+                [1.0, 0.8, 0.1, 1.0],
+                [0.7, 0.2, 1.0, 1.0],
+                [0.1, 0.9, 0.9, 1.0],
+                [1.0, 0.5, 0.1, 1.0],
+            ];
+            PALETTE[material.0 as usize % PALETTE.len()]
+        }
+    }
+}
+
+const KEYS: &[&str] = &["r.char.debug_view"];
+
+/// One ECS character as extract copied it.
+#[derive(Clone, Debug, PartialEq)]
+struct ExtractedCharacter {
+    entity: u64,
+    character: SkinnedCharacter,
+    position: WorldPos,
+    rotation: Quat,
+    rows: Option<Vec<[f32; 12]>>,
+}
+
+/// The feature's slot of the render world.
+#[derive(Clone, Debug, Default)]
+struct CharacterExtract {
+    characters: Vec<ExtractedCharacter>,
+}
+
+/// A character the feature spawned for an entity, and what it was last set to.
+struct EcsCharacter {
+    id: CharacterId,
+    last: ExtractedCharacter,
 }
 
 impl CharacterFeature {
@@ -761,6 +835,118 @@ impl CharacterFeature {
     /// GPU time of `char.skin` and the first view's `char.gbuffer`.
     pub fn timings(&self) -> PassTimings {
         self.timings.clone()
+    }
+
+    /// Spawns, moves, poses and despawns the characters of ECS entities to match the last
+    /// extract. An entity whose mesh is unknown is skipped.
+    fn sync_ecs(&mut self, scene: &mut GpuScene, extracted: &[ExtractedCharacter]) {
+        let characters = self.shared.clone();
+        let mut seen = Vec::with_capacity(extracted.len());
+        for x in extracted {
+            seen.push(x.entity);
+            let c = &x.character;
+            if let Some(entry) = self.ecs.get_mut(&x.entity) {
+                let was = &entry.last.character;
+                if was.mesh == c.mesh && was.cast_shadow == c.cast_shadow {
+                    let id = entry.id;
+                    let Some(instance) = characters.instance(id) else {
+                        continue;
+                    };
+                    if was.material != c.material {
+                        let _ = scene.set_material(instance, c.material);
+                    }
+                    if (entry.last.position, entry.last.rotation, was.scale)
+                        != (x.position, x.rotation, c.scale)
+                    {
+                        let _ =
+                            characters.set_transform(scene, id, x.position, x.rotation, c.scale);
+                    }
+                    if entry.last.rows != x.rows {
+                        let _ = match &x.rows {
+                            Some(rows) => characters.set_pose_rows(scene, id, rows),
+                            // Back to the bind pose.
+                            None => {
+                                let joints = entry.last.rows.as_ref().map_or(0, Vec::len);
+                                characters.set_pose(scene, id, &vec![Mat4::IDENTITY; joints])
+                            }
+                        };
+                    }
+                    if was.fade != c.fade {
+                        let _ = characters.set_fade(id, c.fade);
+                    }
+                    entry.last = x.clone();
+                    continue;
+                }
+                characters.despawn(scene, entry.id);
+                self.ecs.remove(&x.entity);
+            }
+            let desc = CharacterDesc {
+                mesh: c.mesh,
+                material: c.material,
+                position: x.position,
+                rotation: x.rotation,
+                scale: c.scale,
+                cast_shadow: c.cast_shadow,
+            };
+            let Ok(id) = characters.spawn(scene, desc) else {
+                continue;
+            };
+            if let Some(rows) = &x.rows {
+                let _ = characters.set_pose_rows(scene, id, rows);
+            }
+            let _ = characters.set_fade(id, c.fade);
+            self.ecs.insert(
+                x.entity,
+                EcsCharacter {
+                    id,
+                    last: x.clone(),
+                },
+            );
+        }
+        seen.sort_unstable();
+        let gone: Vec<u64> = self
+            .ecs
+            .keys()
+            .filter(|e| seen.binary_search(e).is_err())
+            .copied()
+            .collect();
+        for entity in gone {
+            if let Some(entry) = self.ecs.remove(&entity) {
+                characters.despawn(scene, entry.id);
+            }
+        }
+    }
+
+    /// Tints every character for `r.char.debug_view`, keeping its own overrides to put back
+    /// when the view is turned off.
+    fn apply_debug_view(&mut self, scene: &mut GpuScene, state: &State) {
+        if self.debug_view == CharacterDebugView::Off {
+            for (instance, overrides) in std::mem::take(&mut self.saved_overrides).into_values() {
+                let _ = scene.set_overrides(instance, overrides);
+            }
+            return;
+        }
+        self.saved_overrides
+            .retain(|id, _| state.characters.contains_key(id));
+        for (id, entry) in &state.characters {
+            let Some(own) = scene.overrides(entry.instance) else {
+                continue;
+            };
+            let saved = *self
+                .saved_overrides
+                .entry(*id)
+                .or_insert((entry.instance, own));
+            let Some(material) = scene.material_of(entry.instance) else {
+                continue;
+            };
+            let tinted = InstanceOverrides {
+                tint: debug_tint(self.debug_view, material),
+                ..saved.1
+            };
+            if own != tinted {
+                let _ = scene.set_overrides(entry.instance, tinted);
+            }
+        }
     }
 }
 
@@ -900,6 +1086,37 @@ impl RenderFeature for CharacterFeature {
             visible: None,
         });
         Ok(())
+    }
+
+    fn extract(&mut self, world: &World, out: &mut RenderWorld) {
+        let mut query = QueryState::<(
+            Entity,
+            &SkinnedCharacter,
+            &WorldTransform,
+            Option<&CharacterPose>,
+        )>::new(world);
+        let mut characters: Vec<ExtractedCharacter> = query
+            .iter(world)
+            .map(|(entity, character, transform, pose)| ExtractedCharacter {
+                entity: entity.to_bits(),
+                character: *character,
+                position: transform.position,
+                rotation: transform.rotation,
+                rows: pose.map(|p| p.rows.clone()),
+            })
+            .collect();
+        characters.sort_by_key(|c| c.entity);
+        out.insert(CharacterExtract { characters });
+    }
+
+    fn update_scene(&mut self, scene: &mut GpuScene, render_world: &RenderWorld) {
+        let extracted = render_world
+            .get::<CharacterExtract>()
+            .map_or(&[][..], |x| &x.characters[..]);
+        self.sync_ecs(scene, extracted);
+        let shared = self.shared.clone();
+        let state = shared.lock();
+        self.apply_debug_view(scene, &state);
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -1160,6 +1377,25 @@ impl RenderFeature for CharacterFeature {
                 }
             })
         });
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        KEYS
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        match (key, value) {
+            ("r.char.debug_view", SettingValue::Text(text)) => {
+                match CharacterDebugView::parse(text) {
+                    Some(view) => {
+                        self.debug_view = view;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {

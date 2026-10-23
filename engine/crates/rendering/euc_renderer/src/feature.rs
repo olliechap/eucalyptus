@@ -238,6 +238,10 @@ pub trait RenderFeature: Send {
     #[deprecated(note = "extract into the RenderWorld with `extract` and read it in `prepare`")]
     fn extract_to_scene(&mut self, _world: &euc_ecs::World, _scene: &mut GpuScene) {}
 
+    /// Once per frame, before the GPU scene upload: changes scene instances to match the render
+    /// world, such as spawning what extract found, so they draw this frame.
+    fn update_scene(&mut self, _scene: &mut GpuScene, _render_world: &RenderWorld) {}
+
     /// Once per frame, after the GPU scene upload and before any view is built.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         Ok(())
