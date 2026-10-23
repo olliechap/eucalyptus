@@ -13,9 +13,12 @@
 - `CullingFeature`: per-view compute frustum and previous-frame HZB culling, LOD by projected error
   (`geo.error_threshold_px`, live), compacted indirect draws for static and skinned bins, HZB build,
   shadow-view culling, `CullStatsReader`. CPU twins of the frustum, pyramid and LOD functions.
+  `geo.freeze_culling` replays frozen draw lists; `GeometryDebugFeature` draws the `lod` and
+  `occlusion` debug views (GEOM-01, review). Both keys are read but stay without `live: true`:
+  they are session settings, and the settings check refuses a live session setting.
 - **Missing:** two-pass occlusion, the cluster builder and `ClusterMesh`, mesh shading, software
-  raster, streamed pages, impostors, compute skinning, `geo.freeze_culling`, `geo.debug_view`, the
-  agent surface. Settings: 15 keys, 1 live.
+  raster, streamed pages, impostors, compute skinning, the other `geo.debug_view` values, the
+  agent surface. Settings: 15 keys, 1 live, 2 more read.
 
 ## Work packages
 
@@ -23,7 +26,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `geo.freeze_culling` keeps the last culling camera so a developer can fly around and see
 what was culled; `geo.debug_view` shows LOD and culled state.
