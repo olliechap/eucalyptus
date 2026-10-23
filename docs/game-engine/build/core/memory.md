@@ -10,12 +10,12 @@
 
 ## Where the code stands
 
-- One file, `src/lib.rs` (570 lines, 7 tests): `Arena` (fixed capacity, `alloc(&self)`, aligns the
+- `src/lib.rs` with `global.rs`, `arena.rs`, `pool.rs` and `budget.rs` (MEM-01 split it): `EucAllocator`,
+  the tagged global allocator over mimalloc (MEM-01), `Arena` (fixed capacity, `alloc(&self)`, aligns the
   address), `Pool`/`PoolHandle`, `FrameArena`, tagged budgets (`MemTag`, `MemoryBudget`,
   `BudgetReport`, `TagReport`) that work before `MemorySystem::init`, `PressureLevel` (type only), and
-  `CountingAllocator`, an opt-in `GlobalAlloc` this crate does not install.
-- **Missing:** a real backend (mimalloc-class) with large-allocation headers, aligned allocation for
-  other crates, virtual-memory frame arenas, memory pressure, guards, leak sampling, the staging
+  `CountingAllocator`, an opt-in `GlobalAlloc` this crate does not install, and `AlignedBlock` (MEM-02).
+- **Missing:** virtual-memory frame arenas, memory pressure, guards, leak sampling, the staging
   ledger, reports and the agent surface. Settings: 10 keys, none live.
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's.
@@ -26,7 +26,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Games and tools can install one global allocator that charges every allocation to the
 current `MemTag` and frees it against the tag that made it, on a fast backend.

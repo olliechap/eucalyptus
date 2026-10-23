@@ -116,6 +116,8 @@ tracing-subscriber = "0.3"
 libloading = "0.9"
 # Unix signal handlers for the crash handler (MIT OR Apache-2.0).
 libc = "0.2"
+# The global allocator's backend (MIT).
+mimalloc = { version = "0.1", default-features = false }
 winit = "0.30.13"
 wgpu = "30"
 raw-window-handle = "0.6"

@@ -1,0 +1,610 @@
+//! The tagged global allocator.
+//!
+//! [`EucAllocator`] forwards to mimalloc and charges every allocation to the thread's current
+//! [`MemTag`], set with [`with_tag`]. Accounting never allocates.
+//!
+//! - An allocation of [`LARGE_ALLOCATION`] bytes or more carries a 16-byte header with its tag,
+//!   so its free charges that tag on whichever thread frees it.
+//! - A smaller allocation has no header: its free charges the freeing thread's current tag. A
+//!   small block made under one tag and freed under another moves its bytes between the two;
+//!   the totals over every tag stay exact.
+//! - Each thread counts in its own counters and adds them to the process totals when a tag's
+//!   count or bytes pass a threshold, so [`tag_stats`] can lag by a few operations per thread.
+//!   [`flush_thread_counters`] adds the calling thread's counters now; a thread should call it
+//!   before it exits, since what it has not added is not counted.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+use mimalloc::MiMalloc;
+
+use crate::MemTag;
+
+/// Allocations of this many bytes or more carry their tag in a header.
+pub const LARGE_ALLOCATION: usize = 64 * 1024;
+
+/// Bytes of header in front of a large allocation: the tag and the requested size.
+const HEADER: usize = 16;
+/// Marks a header, with the tag in its low byte, so a debug build catches a bad free.
+const MAGIC: u64 = 0xE0C_A11C_0000_0000;
+/// A thread adds a tag's counters to the totals once this many bytes have moved...
+const FLUSH_BYTES: i64 = 64 * 1024;
+/// ...or after this many allocations and frees.
+const FLUSH_COUNT: u32 = 128;
+const TAGS: usize = 256;
+
+static BACKEND: MiMalloc = MiMalloc;
+
+/// What [`EucAllocator`] has counted for one tag across the process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TagStats {
+    /// Bytes allocated minus bytes freed. A tag can go negative when it frees small blocks
+    /// another tag made.
+    pub live_bytes: i64,
+    pub allocations: u64,
+    pub frees: u64,
+}
+
+struct Totals {
+    live: [AtomicI64; TAGS],
+    allocations: [AtomicU64; TAGS],
+    frees: [AtomicU64; TAGS],
+}
+
+static TOTALS: Totals = Totals {
+    live: [const { AtomicI64::new(0) }; TAGS],
+    allocations: [const { AtomicU64::new(0) }; TAGS],
+    frees: [const { AtomicU64::new(0) }; TAGS],
+};
+
+/// One thread's tag and counters. It has no destructor, so the thread-local needs no
+/// registration that could allocate.
+struct Local {
+    tag: Cell<MemTag>,
+    /// Set while this thread is counting: an allocation that arrives then (from a signal
+    /// handler, say) goes straight to the backend, uncounted.
+    busy: Cell<bool>,
+    live: [Cell<i64>; TAGS],
+    allocations: [Cell<u32>; TAGS],
+    frees: [Cell<u32>; TAGS],
+}
+
+impl Local {
+    const fn new() -> Self {
+        Self {
+            tag: Cell::new(MemTag::Untagged),
+            busy: Cell::new(false),
+            live: [const { Cell::new(0) }; TAGS],
+            allocations: [const { Cell::new(0) }; TAGS],
+            frees: [const { Cell::new(0) }; TAGS],
+        }
+    }
+
+    fn flush(&self, tag: usize) {
+        let live = self.live[tag].replace(0);
+        let allocations = self.allocations[tag].replace(0);
+        let frees = self.frees[tag].replace(0);
+        if live != 0 {
+            TOTALS.live[tag].fetch_add(live, Ordering::Relaxed);
+        }
+        if allocations != 0 {
+            TOTALS.allocations[tag].fetch_add(u64::from(allocations), Ordering::Relaxed);
+        }
+        if frees != 0 {
+            TOTALS.frees[tag].fetch_add(u64::from(frees), Ordering::Relaxed);
+        }
+    }
+}
+
+thread_local! {
+    static LOCAL: Local = const { Local::new() };
+}
+
+/// What one allocator call changed.
+#[derive(Clone, Copy)]
+enum Event {
+    Alloc(usize),
+    Free(usize),
+    Resize { from: usize, to: usize },
+}
+
+/// Charges `event` to `tag` in this thread's counters, or does nothing while this thread is
+/// already counting or its thread-local is gone.
+fn count(tag: MemTag, event: Event, flush_now: bool) {
+    let _ = LOCAL.try_with(|local| {
+        if local.busy.replace(true) {
+            return;
+        }
+        let t = usize::from(tag.0);
+        let bytes = match event {
+            Event::Alloc(size) => {
+                local.allocations[t].set(local.allocations[t].get() + 1);
+                size as i64
+            }
+            Event::Free(size) => {
+                local.frees[t].set(local.frees[t].get() + 1);
+                -(size as i64)
+            }
+            Event::Resize { from, to } => to as i64 - from as i64,
+        };
+        let live = local.live[t].get().saturating_add(bytes);
+        local.live[t].set(live);
+        let pending = local.allocations[t].get() + local.frees[t].get();
+        if flush_now || live.abs() >= FLUSH_BYTES || pending >= FLUSH_COUNT {
+            local.flush(t);
+        }
+        local.busy.set(false);
+    });
+}
+
+/// The calling thread's current tag: [`MemTag::Untagged`] outside [`with_tag`].
+pub fn current_tag() -> MemTag {
+    LOCAL
+        .try_with(|local| local.tag.get())
+        .unwrap_or(MemTag::Untagged)
+}
+
+/// Runs `f` with `tag` as the thread's current tag, and restores the tag before it, even when
+/// `f` panics. Calls nest.
+pub fn with_tag<R>(tag: MemTag, f: impl FnOnce() -> R) -> R {
+    struct Restore(MemTag);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = LOCAL.try_with(|local| local.tag.set(self.0));
+        }
+    }
+    let before = LOCAL
+        .try_with(|local| local.tag.replace(tag))
+        .unwrap_or(MemTag::Untagged);
+    let _restore = Restore(before);
+    f()
+}
+
+/// Adds the calling thread's counters to the process totals.
+pub fn flush_thread_counters() {
+    let _ = LOCAL.try_with(|local| {
+        if local.busy.replace(true) {
+            return;
+        }
+        for tag in 0..TAGS {
+            local.flush(tag);
+        }
+        local.busy.set(false);
+    });
+}
+
+/// What [`EucAllocator`] has counted for `tag` in every thread's flushed counters.
+pub fn tag_stats(tag: MemTag) -> TagStats {
+    let t = usize::from(tag.0);
+    TagStats {
+        live_bytes: TOTALS.live[t].load(Ordering::Relaxed),
+        allocations: TOTALS.allocations[t].load(Ordering::Relaxed),
+        frees: TOTALS.frees[t].load(Ordering::Relaxed),
+    }
+}
+
+/// The global allocator: mimalloc with tag accounting.
+///
+/// Install it in a binary with
+/// `#[global_allocator] static GLOBAL: EucAllocator = EucAllocator::new();`.
+pub struct EucAllocator;
+
+impl EucAllocator {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for EucAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The backend layout of a large allocation, and where the caller's bytes start in it. The
+/// start is a multiple of both the caller's alignment and the header size, so the header sits
+/// aligned just before it.
+fn large_layout(layout: Layout) -> Option<(Layout, usize)> {
+    let offset = layout.align().max(HEADER);
+    let size = layout.size().checked_add(offset)?;
+    Layout::from_size_align(size, offset)
+        .ok()
+        .map(|large| (large, offset))
+}
+
+/// Writes the header in front of the caller's bytes and returns where they start.
+///
+/// # Safety
+///
+/// `base` is a live backend block of `large_layout(layout)`, whose second value is `offset`.
+unsafe fn write_header(base: *mut u8, offset: usize, tag: MemTag, size: usize) -> *mut u8 {
+    // SAFETY: the block holds `offset + size` bytes and `offset >= HEADER`, so `ptr` and the
+    // `HEADER` bytes before it are inside it. `base` is aligned to `offset`, a multiple of 16,
+    // so the header's two `u64`s are aligned.
+    unsafe {
+        let ptr = base.add(offset);
+        let header = ptr.sub(HEADER).cast::<u64>();
+        header.write(MAGIC | u64::from(tag.0));
+        header.add(1).write(size as u64);
+        ptr
+    }
+}
+
+/// The tag in a large allocation's header.
+///
+/// # Safety
+///
+/// `ptr` was returned by [`EucAllocator`] for a layout of at least [`LARGE_ALLOCATION`] bytes
+/// and is not freed.
+unsafe fn header_tag(ptr: *mut u8) -> MemTag {
+    // SAFETY: `write_header` put the header in the `HEADER` bytes before `ptr`, aligned.
+    let word = unsafe { ptr.sub(HEADER).cast::<u64>().read() };
+    debug_assert_eq!(
+        word & !0xFF,
+        MAGIC,
+        "freed a large block EucAllocator did not make"
+    );
+    MemTag(word as u8)
+}
+
+// SAFETY: every block comes from mimalloc, which meets `GlobalAlloc`'s contract. A small block
+// is passed through as it is. A large block is a bigger mimalloc block whose start is moved
+// forward by an offset that is a multiple of the caller's alignment, and freeing or resizing
+// it moves back by the same offset, computed from the same layout. Counting touches only
+// thread-local cells and atomics and never allocates, and does nothing on re-entry.
+unsafe impl GlobalAlloc for EucAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let tag = current_tag();
+        if layout.size() < LARGE_ALLOCATION {
+            // SAFETY: the caller's layout is passed on unchanged; it has a non-zero size.
+            let ptr = unsafe { BACKEND.alloc(layout) };
+            if !ptr.is_null() {
+                count(tag, Event::Alloc(layout.size()), false);
+            }
+            return ptr;
+        }
+        let Some((large, offset)) = large_layout(layout) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: `large` has a non-zero size.
+        let base = unsafe { BACKEND.alloc(large) };
+        if base.is_null() {
+            return base;
+        }
+        count(tag, Event::Alloc(layout.size()), true);
+        // SAFETY: `base` is a live block of `large`, made just now.
+        unsafe { write_header(base, offset, tag, layout.size()) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let tag = current_tag();
+        if layout.size() < LARGE_ALLOCATION {
+            // SAFETY: as in `alloc`.
+            let ptr = unsafe { BACKEND.alloc_zeroed(layout) };
+            if !ptr.is_null() {
+                count(tag, Event::Alloc(layout.size()), false);
+            }
+            return ptr;
+        }
+        let Some((large, offset)) = large_layout(layout) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: `large` has a non-zero size.
+        let base = unsafe { BACKEND.alloc_zeroed(large) };
+        if base.is_null() {
+            return base;
+        }
+        count(tag, Event::Alloc(layout.size()), true);
+        // SAFETY: as in `alloc`; the header overwrites zeroes before the caller's bytes only.
+        unsafe { write_header(base, offset, tag, layout.size()) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if layout.size() < LARGE_ALLOCATION {
+            // SAFETY: the caller passes a block `alloc` made with this layout, unchanged.
+            unsafe { BACKEND.dealloc(ptr, layout) };
+            count(current_tag(), Event::Free(layout.size()), false);
+            return;
+        }
+        let Some((large, offset)) = large_layout(layout) else {
+            unreachable!("a large block was made with this layout, so it is valid");
+        };
+        // SAFETY: `ptr` is a live large block, so its header is in front of it.
+        let tag = unsafe { header_tag(ptr) };
+        // SAFETY: `alloc` returned `base + offset` for a block of `large`.
+        unsafe { BACKEND.dealloc(ptr.sub(offset), large) };
+        count(tag, Event::Free(layout.size()), true);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let old = layout.size();
+        if old < LARGE_ALLOCATION && new_size < LARGE_ALLOCATION {
+            // SAFETY: a small block is the backend's own; the caller meets `realloc`'s contract.
+            let moved = unsafe { BACKEND.realloc(ptr, layout, new_size) };
+            if !moved.is_null() {
+                count(
+                    current_tag(),
+                    Event::Resize {
+                        from: old,
+                        to: new_size,
+                    },
+                    false,
+                );
+            }
+            return moved;
+        }
+        if old >= LARGE_ALLOCATION && new_size >= LARGE_ALLOCATION {
+            let (Some((large, offset)), Some(grown)) = (
+                large_layout(layout),
+                new_size.checked_add(layout.align().max(HEADER)),
+            ) else {
+                return std::ptr::null_mut();
+            };
+            if Layout::from_size_align(grown, large.align()).is_err() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: `ptr` is a live large block with its header in front.
+            let tag = unsafe { header_tag(ptr) };
+            // SAFETY: `ptr - offset` is the backend block of `large`, and `grown` rounded up to
+            // its alignment does not overflow (checked above). The header moves with the bytes.
+            let base = unsafe { BACKEND.realloc(ptr.sub(offset), large, grown) };
+            if base.is_null() {
+                return base;
+            }
+            count(
+                tag,
+                Event::Resize {
+                    from: old,
+                    to: new_size,
+                },
+                true,
+            );
+            // SAFETY: `base` is a live block of `grown` bytes aligned to `offset`.
+            return unsafe { write_header(base, offset, tag, new_size) };
+        }
+        // Crossing the threshold changes whether there is a header: allocate, copy, free.
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: `new_layout` has a non-zero size, as `realloc`'s contract requires.
+        let moved = unsafe { self.alloc(new_layout) };
+        if !moved.is_null() {
+            // SAFETY: both blocks are live, distinct, and hold at least the bytes copied.
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, moved, old.min(new_size));
+                self.dealloc(ptr, layout);
+            }
+        }
+        moved
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocReport {
+    pub allocations: u64,
+    pub frees: u64,
+    pub live_bytes: u64,
+}
+
+/// Counts bytes while forwarding to the system allocator.
+///
+/// A game binary can install it with
+/// `#[global_allocator] static GLOBAL: CountingAllocator = CountingAllocator::new();`.
+/// This crate does not install a process allocator.
+pub struct CountingAllocator {
+    allocations: AtomicU64,
+    frees: AtomicU64,
+    live_bytes: AtomicU64,
+}
+
+impl CountingAllocator {
+    pub const fn new() -> Self {
+        Self {
+            allocations: AtomicU64::new(0),
+            frees: AtomicU64::new(0),
+            live_bytes: AtomicU64::new(0),
+        }
+    }
+
+    pub fn report(&self) -> AllocReport {
+        AllocReport {
+            allocations: self.allocations.load(Ordering::Relaxed),
+            frees: self.frees.load(Ordering::Relaxed),
+            live_bytes: self.live_bytes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Default for CountingAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            self.allocations.fetch_add(1, Ordering::Relaxed);
+            self.live_bytes
+                .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+        self.frees.fetch_add(1, Ordering::Relaxed);
+        self.live_bytes
+            .fetch_sub(layout.size() as u64, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_allocator_tracks_one_block() {
+        let allocator = CountingAllocator::new();
+        let layout = Layout::from_size_align(32, 8).unwrap();
+        let ptr = unsafe { GlobalAlloc::alloc(&allocator, layout) };
+        assert!(!ptr.is_null());
+        let mid = allocator.report();
+        assert_eq!(mid.allocations, 1);
+        assert!(mid.live_bytes >= 32);
+        unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+        let end = allocator.report();
+        assert_eq!(end.frees, 1);
+        assert_eq!(end.live_bytes, 0);
+    }
+    static ALLOCATOR: EucAllocator = EucAllocator::new();
+
+    /// The allocator's counts for `tag` with this thread's counters added.
+    fn stats(tag: MemTag) -> TagStats {
+        flush_thread_counters();
+        tag_stats(tag)
+    }
+
+    #[test]
+    fn with_tag_nests_and_restores() {
+        assert_eq!(current_tag(), MemTag::Untagged);
+        let inner = with_tag(MemTag::Ecs, || {
+            assert_eq!(current_tag(), MemTag::Ecs);
+            with_tag(MemTag::Editor, current_tag)
+        });
+        assert_eq!(inner, MemTag::Editor);
+        assert_eq!(current_tag(), MemTag::Untagged);
+        let panicked = std::panic::catch_unwind(|| with_tag(MemTag::Tools, || panic!("inside")));
+        assert!(panicked.is_err());
+        assert_eq!(current_tag(), MemTag::Untagged, "restored after a panic");
+    }
+
+    #[test]
+    fn free_charges_allocating_tag_across_threads() {
+        let tag = MemTag(240);
+        let before = stats(tag);
+        let layout = Layout::from_size_align(256 * 1024, 64).unwrap();
+        let block = std::thread::spawn(move || {
+            let ptr = with_tag(tag, || {
+                // SAFETY: the layout has a non-zero size.
+                unsafe { ALLOCATOR.alloc(layout) }
+            });
+            assert!(!ptr.is_null());
+            flush_thread_counters();
+            ptr as usize
+        })
+        .join()
+        .unwrap();
+        let held = stats(tag);
+        assert_eq!(held.allocations, before.allocations + 1);
+        assert_eq!(held.live_bytes, before.live_bytes + 256 * 1024);
+        // Freed on this thread, whose current tag is Untagged: the header charges `tag`.
+        assert_eq!(current_tag(), MemTag::Untagged);
+        // SAFETY: the other thread made this block with `layout` and nothing else frees it.
+        unsafe { ALLOCATOR.dealloc(block as *mut u8, layout) };
+        let after = stats(tag);
+        assert_eq!(after.frees, before.frees + 1);
+        assert_eq!(after.live_bytes, before.live_bytes);
+    }
+
+    #[test]
+    fn large_allocation_header_round_trip() {
+        let tag = MemTag(241);
+        let before = stats(tag);
+        for align in [8, 16, 64, 4096] {
+            for size in [LARGE_ALLOCATION, 3 * LARGE_ALLOCATION + 5] {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                let ptr = with_tag(tag, || {
+                    // SAFETY: the layout has a non-zero size.
+                    unsafe { ALLOCATOR.alloc_zeroed(layout) }
+                });
+                assert!(!ptr.is_null());
+                assert_eq!(ptr as usize % align, 0, "align {align}");
+                // SAFETY: `ptr` is a live large block of `size` zeroed bytes.
+                unsafe {
+                    assert_eq!(header_tag(ptr), tag);
+                    let bytes = std::slice::from_raw_parts_mut(ptr, size);
+                    assert!(bytes.iter().all(|b| *b == 0));
+                    bytes[0] = 1;
+                    bytes[size - 1] = 2;
+                }
+                // Grown on another tag: the block keeps the tag it was made with.
+                let grown = with_tag(MemTag::Untagged, || {
+                    // SAFETY: `ptr` is live with `layout`; the new size is non-zero.
+                    unsafe { ALLOCATOR.realloc(ptr, layout, size * 2) }
+                });
+                assert!(!grown.is_null());
+                assert_eq!(grown as usize % align, 0);
+                let grown_layout = Layout::from_size_align(size * 2, align).unwrap();
+                // SAFETY: `grown` is the live block of `grown_layout`, its first `size` bytes
+                // copied from `ptr`.
+                unsafe {
+                    assert_eq!(header_tag(grown), tag);
+                    assert_eq!((*grown, *grown.add(size - 1)), (1, 2));
+                }
+                assert_eq!(stats(tag).live_bytes, before.live_bytes + 2 * size as i64);
+                // Shrunk below the threshold: no header any more, and the bytes still copied.
+                let small = Layout::from_size_align(100, align).unwrap();
+                let shrunk = with_tag(tag, || {
+                    // SAFETY: `grown` is live with `grown_layout`; 100 is non-zero.
+                    unsafe { ALLOCATOR.realloc(grown, grown_layout, 100) }
+                });
+                assert!(!shrunk.is_null());
+                // SAFETY: `shrunk` is a live block of `small`, freed once here.
+                unsafe {
+                    assert_eq!(*shrunk, 1);
+                    with_tag(tag, || ALLOCATOR.dealloc(shrunk, small));
+                }
+            }
+        }
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(after.allocations, before.allocations + 16);
+        assert_eq!(after.frees, after.allocations);
+    }
+
+    #[test]
+    fn small_allocations_are_counted_and_flushed() {
+        let tag = MemTag(242);
+        let before = stats(tag);
+        let layout = Layout::from_size_align(24, 8).unwrap();
+        let blocks: Vec<usize> = with_tag(tag, || {
+            (0..300)
+                // SAFETY: the layout has a non-zero size.
+                .map(|_| unsafe { ALLOCATOR.alloc(layout) } as usize)
+                .collect()
+        });
+        assert!(blocks.iter().all(|ptr| *ptr != 0));
+        // Past the flush count, most are in the totals before this thread flushes.
+        assert!(tag_stats(tag).allocations >= before.allocations + 256);
+        assert_eq!(stats(tag).live_bytes, before.live_bytes + 300 * 24);
+        for ptr in blocks {
+            // SAFETY: each block was made with `layout` and is freed once.
+            with_tag(tag, || unsafe { ALLOCATOR.dealloc(ptr as *mut u8, layout) });
+        }
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(after.frees, before.frees + 300);
+    }
+
+    #[test]
+    fn allocation_inside_counting_is_not_counted() {
+        let tag = MemTag(243);
+        let before = stats(tag);
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        // As if a signal handler allocated while this thread was counting.
+        LOCAL.with(|local| local.busy.set(true));
+        with_tag(tag, || {
+            // SAFETY: the layout has a non-zero size, and the block is freed once.
+            unsafe {
+                let ptr = ALLOCATOR.alloc(layout);
+                assert!(!ptr.is_null());
+                ALLOCATOR.dealloc(ptr, layout);
+            }
+        });
+        LOCAL.with(|local| local.busy.set(false));
+        assert_eq!(stats(tag), before, "re-entered counting does nothing");
+    }
+}
