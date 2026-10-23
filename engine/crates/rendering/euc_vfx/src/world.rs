@@ -28,6 +28,20 @@ pub struct VfxInstanceId {
     generation: u32,
 }
 
+impl VfxInstanceId {
+    /// The id as one number, for tools that name instances across calls.
+    pub fn to_bits(self) -> u64 {
+        (self.generation as u64) << 32 | self.index as u64
+    }
+
+    pub fn from_bits(bits: u64) -> Self {
+        Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        }
+    }
+}
+
 /// The seed of one effect instance. Particles take every random value from it and their spawn
 /// order, so the same seed gives the same particles on every client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,6 +153,20 @@ pub struct VfxStats {
     pub category_particles: [u32; 7],
     /// Fixed steps simulated since start.
     pub steps: u64,
+}
+
+/// Where one running emitter's particles can be: a box in world axes around its effect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmitterBounds {
+    pub instance: VfxInstanceId,
+    pub system: String,
+    pub emitter: String,
+    /// The effect's position.
+    pub origin: WorldPos,
+    pub min: WorldPos,
+    pub max: WorldPos,
+    /// The effect's authored `bounds_m`, a radius around its origin.
+    pub declared_m: f32,
 }
 
 /// The limits in force.
@@ -422,6 +450,35 @@ impl VfxWorld {
             category_particles: self.category_use.map(|v| v.min(u32::MAX as u64) as u32),
             steps: self.step,
         }
+    }
+
+    /// The bounds of every running emitter, for the emitter-bounds debug view and tools.
+    pub fn emitter_bounds(&self) -> Vec<EmitterBounds> {
+        let mut out = Vec::new();
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(instance) = slot.live.as_ref() else {
+                continue;
+            };
+            let system = &self.systems[instance.spawn.system.0 as usize];
+            let at = instance.spawn.position;
+            for emitter in &system.emitters {
+                let (min, max) = emitter.local_bounds();
+                let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
+                out.push(EmitterBounds {
+                    instance: VfxInstanceId {
+                        index: index as u32,
+                        generation: slot.generation,
+                    },
+                    system: system.name.clone(),
+                    emitter: emitter.name.clone(),
+                    origin: at,
+                    min: offset(min),
+                    max: offset(max),
+                    declared_m: system.bounds_m,
+                });
+            }
+        }
+        out
     }
 
     pub fn budgets(&self) -> VfxBudgets {

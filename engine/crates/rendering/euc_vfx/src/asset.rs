@@ -286,6 +286,39 @@ pub struct CompiledEmitter {
 }
 
 impl CompiledEmitter {
+    /// A box around the effect origin, in world axes, that holds every particle of this
+    /// emitter: the spawn shape, the fastest start speed over the longest life, gravity, and
+    /// the largest sprite. Drag and collision only shrink what it holds. Returns `(min, max)`.
+    pub fn local_bounds(&self) -> ([f32; 3], [f32; 3]) {
+        let p = &self.params;
+        let shape = if p[SHAPE] < 0.5 {
+            p[SHAPE + 1]
+        } else {
+            (p[SHAPE + 1].powi(2) + p[SHAPE + 2].powi(2) + p[SHAPE + 3].powi(2)).sqrt()
+        };
+        // VELOCITY is 2 when no velocity module is set.
+        let speed = if p[VELOCITY] < 1.5 {
+            p[VELOCITY + 2]
+        } else {
+            0.0
+        };
+        let life = self.max_life_steps as f32 / STEP_HZ as f32;
+        let keys = (p[RENDER + 3] as usize).clamp(1, MAX_KEYS);
+        let grow = p[SIZES..SIZES + keys]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max);
+        let reach = shape + speed * life + p[LIFE + 3] * grow * 0.5;
+        let mut min = [-reach; 3];
+        let mut max = [reach; 3];
+        for axis in 0..3 {
+            let fall = 0.5 * p[FORCES + axis] * life * life;
+            min[axis] += fall.min(0.0);
+            max[axis] += fall.max(0.0);
+        }
+        (min, max)
+    }
+
     /// Particles to spawn on local step `step`, with spawn counts scaled by `scale` (tier and
     /// LOD). The count depends only on the step, never on frame timing.
     pub fn spawn_count(&self, step: u32, scale: f64) -> u32 {

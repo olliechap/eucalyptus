@@ -17,6 +17,7 @@
 //! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
 //! | `light` | a session's lights, a tier's shadow and GI settings, lighting pass timings on this machine's GPU | `world.read` |
 //! | `mat` | the project's materials and instances, their parameters, graph compiles with errors by node and pin, permutation counts against the budgets; writes change instance files in `content/materials/` | `asset.read`, `asset.write` |
+//! | `vfx` | effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, debug-view captures of an effect on this machine's GPU | `asset.read`, `world.read`, `world.write`, `capture` |
 //! | `post` | a profile's post stack; post's exposure, pass timings and a stage capture for a built-in scene on this machine's GPU | `world.read`, `capture` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
@@ -42,6 +43,7 @@ mod sessions;
 mod settings;
 pub mod studio;
 mod tasks;
+mod vfx;
 
 use std::path::Path;
 
@@ -63,6 +65,7 @@ pub use sessions::{
 pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use tasks::TaskSurface;
+pub use vfx::VfxSurface;
 
 /// Every engine surface for the project at `root`. Calls are audited to
 /// `<root>/.eucalyptus/audit.jsonl`.
@@ -75,7 +78,8 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(EcsSurface(sessions.clone()))?;
     registry.register(KernelSurface(sessions.clone()))?;
     registry.register(PhysicsSurface(sessions.clone()))?;
-    registry.register(LightSurface(sessions))?;
+    registry.register(LightSurface(sessions.clone()))?;
+    registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;
     registry.register(PostSurface)?;
     registry.register(TaskSurface::new(root))?;
