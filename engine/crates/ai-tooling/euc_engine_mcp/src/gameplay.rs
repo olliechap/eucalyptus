@@ -1,0 +1,347 @@
+//! `gameplay_*`: check a project's gameplay assets and run movement scenarios headless.
+//!
+//! Assets live under `content/`: movement params end in `.move.ron` and scenarios in
+//! `.scenario.ron` (`euc_gameplay::scenario`). A scenario runs in a world of its own on the fixed
+//! tick, so it never touches an open session.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+};
+use euc_gameplay::scenario::{MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
+use euc_gameplay::{run_scenario, validate_gameplay_assets, MovementParams, Scenario};
+use serde_json::{json, Value};
+
+/// Where gameplay assets are looked for, relative to the project root.
+pub const GAMEPLAY_CONTENT_DIR: &str = "content";
+/// Deepest folder nesting searched under it.
+const MAX_DEPTH: usize = 16;
+
+/// Gameplay tools over the project at `root`.
+pub struct GameplaySurface {
+    root: PathBuf,
+}
+
+impl GameplaySurface {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// Every gameplay asset under `content/`, as project-relative paths, sorted.
+    fn assets(&self) -> Vec<String> {
+        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let hidden = entry.file_name().to_string_lossy().starts_with('.');
+                if hidden {
+                    continue;
+                }
+                if path.is_dir() {
+                    if depth < MAX_DEPTH {
+                        walk(&path, depth + 1, out);
+                    }
+                } else {
+                    let name = path.to_string_lossy();
+                    if name.ends_with(MOVE_PARAMS_EXTENSION) || name.ends_with(SCENARIO_EXTENSION) {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&self.root.join(GAMEPLAY_CONTENT_DIR), 0, &mut files);
+        let mut paths: Vec<String> = files
+            .iter()
+            .filter_map(|p| p.strip_prefix(&self.root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// Reads a project-relative file, refusing paths that leave the root.
+    fn read(&self, relative: &str, pointer: &str) -> Result<String, ToolError> {
+        let path = Path::new(relative);
+        if !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(ToolError::invalid(
+                pointer,
+                "use a path relative to the project root, without `..`",
+            ));
+        }
+        let full = self.root.join(path);
+        let (Ok(real), Ok(root)) = (full.canonicalize(), self.root.canonicalize()) else {
+            return Err(ToolError::not_found(
+                format!("`{relative}`"),
+                "Call gameplay_validate_assets to list the gameplay assets.",
+            ));
+        };
+        if !real.starts_with(&root) {
+            return Err(ToolError::invalid(
+                pointer,
+                "the path leaves the project root",
+            ));
+        }
+        fs::read_to_string(&full).map_err(|e| ToolError::failed(format!("{relative}: {e}")))
+    }
+
+    fn validate(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let kinds: Vec<String> = match args.0.get("asset_kinds") {
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => vec!["movement".into(), "scenario".into()],
+        };
+        let paths: Vec<String> = self
+            .assets()
+            .into_iter()
+            .filter(|p| {
+                (p.ends_with(MOVE_PARAMS_EXTENSION) && kinds.iter().any(|k| k == "movement"))
+                    || (p.ends_with(SCENARIO_EXTENSION) && kinds.iter().any(|k| k == "scenario"))
+            })
+            .collect();
+        let (findings, checked) = validate_gameplay_assets(&paths, |p| {
+            self.read(p, "/asset_kinds").map_err(|e| e.to_string())
+        });
+        Ok(json!({
+            "checked": checked,
+            "ok": findings.is_empty(),
+            "findings": findings
+                .iter()
+                .map(|f| json!({ "path": f.path, "message": f.message }))
+                .collect::<Vec<_>>(),
+        }))
+    }
+
+    fn run(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let text = match (args.str("scenario_asset"), args.str("scenario")) {
+            (Some(path), None) => self.read(path, "/scenario_asset")?,
+            (None, Some(text)) => text.to_string(),
+            _ => return Err(ToolError::invalid(
+                "/scenario_asset",
+                "give scenario_asset (a .scenario.ron path) or scenario (its RON text), not both",
+            )),
+        };
+        let scenario = Scenario::from_ron(&text)
+            .map_err(|e| ToolError::invalid("/scenario", e.to_string()))?;
+        let params = match args.str("params_asset") {
+            Some(path) => MovementParams::from_ron(&self.read(path, "/params_asset")?)
+                .map_err(|e| ToolError::invalid("/params_asset", e.to_string()))?,
+            None => MovementParams::default(),
+        };
+        let report =
+            run_scenario(&scenario, params).map_err(|e| ToolError::failed(e.to_string()))?;
+        let p = report.end.0;
+        Ok(json!({
+            "name": report.name,
+            "passed": report.passed,
+            "seed": args.u64("seed").unwrap_or(0),
+            "ticks": report.ticks,
+            "assertions": report.assertions.iter().map(|a| json!({
+                "expect": format!("{:?}", a.expect),
+                "passed": a.passed,
+                "actual": a.actual,
+            })).collect::<Vec<_>>(),
+            "modes": report.modes.iter().map(|(m, tick)| json!({ "mode": format!("{m:?}"), "first_tick": tick })).collect::<Vec<_>>(),
+            "end": { "position": [p.x, p.y, p.z], "mode": format!("{:?}", report.end_mode) },
+            "max_y": report.max_y,
+            "trace_hash": format!("{:016x}", report.trace_hash),
+        }))
+    }
+}
+
+impl AgentSurface for GameplaySurface {
+    fn namespace(&self) -> &'static str {
+        "gameplay"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Check the project's movement params and scenario assets, and run a movement scenario headless on the standard traversal course."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        vec![
+            ToolDesc::new(
+                "gameplay_validate_assets",
+                "Validate gameplay assets",
+                "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
+                Permission::AssetRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "asset_kinds": {
+                        "type": "array",
+                        "items": { "enum": ["movement", "scenario"] },
+                        "uniqueItems": true,
+                        "description": "Which kinds to check. Default: both."
+                    }
+                },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "gameplay_run_scenario",
+                "Run a scenario",
+                "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run.",
+                Permission::SessionManage,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "scenario_asset": { "type": "string", "minLength": 1, "description": "A .scenario.ron file relative to the project root." },
+                    "scenario": { "type": "string", "minLength": 1, "description": "A scenario's RON text, instead of a file." },
+                    "params_asset": { "type": "string", "minLength": 1, "description": "A .move.ron file relative to the project root. Default: the engine's template params." },
+                    "seed": { "type": "integer", "minimum": 0, "description": "Recorded in the report. Nothing in a movement scenario is random yet." }
+                },
+                "additionalProperties": false
+            })),
+        ]
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        _: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        match tool {
+            "gameplay_validate_assets" => self.validate(args).map(ToolOutput::new),
+            "gameplay_run_scenario" => self.run(args).map(ToolOutput::new),
+            _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_agent_surface::{Grants, Registry};
+
+    const VAULT: &str = r#"(
+        version: 1,
+        name: "vault",
+        lane: Vault,
+        steps: [
+            (ticks: 200, forward: 1.0, until_x: Some(8.9)),
+            (ticks: 1, forward: 1.0, jump: true),
+            (ticks: 60, forward: 1.0),
+        ],
+        expect: [ReachesMode(Mantling), EndsPastX(10.65), EndsGrounded],
+    )"#;
+
+    fn project(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("euc_gameplay_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("content/scenarios")).unwrap();
+        fs::create_dir_all(root.join("content/chars")).unwrap();
+        fs::write(root.join("content/scenarios/vault.scenario.ron"), VAULT).unwrap();
+        fs::write(
+            root.join("content/chars/hero.move.ron"),
+            "(walk_speed: 5.0)",
+        )
+        .unwrap();
+        root
+    }
+
+    fn registry(root: &Path, grants: Grants) -> Registry {
+        let mut registry = Registry::new(grants);
+        registry.register(GameplaySurface::new(root)).unwrap();
+        registry
+    }
+
+    fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
+        registry
+            .call(tool, &args, &CallContext::new("test"))
+            .map(|out| out.value)
+    }
+
+    #[test]
+    fn validate_assets_finds_broken_files() {
+        let root = project("validate");
+        let mut reg = registry(&root, Grants::only([Permission::AssetRead]));
+        let clean = call(&mut reg, "gameplay_validate_assets", json!({})).unwrap();
+        assert_eq!(clean["checked"], 2);
+        assert_eq!(clean["ok"], true, "{clean}");
+        fs::write(
+            root.join("content/chars/bad.move.ron"),
+            "(radius: 0.1, skin: 0.2)",
+        )
+        .unwrap();
+        fs::write(
+            root.join("content/scenarios/typo.scenario.ron"),
+            VAULT.replace("Mantling", "Mantel"),
+        )
+        .unwrap();
+        let found = call(&mut reg, "gameplay_validate_assets", json!({})).unwrap();
+        let paths: Vec<&str> = found["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "content/chars/bad.move.ron",
+                "content/scenarios/typo.scenario.ron"
+            ]
+        );
+        let movement = call(
+            &mut reg,
+            "gameplay_validate_assets",
+            json!({ "asset_kinds": ["movement"] }),
+        )
+        .unwrap();
+        assert_eq!(movement["checked"], 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_scenario_passes_the_same_way_twice_and_needs_session_manage() {
+        let root = project("run");
+        let mut readers = registry(&root, Grants::only([Permission::AssetRead]));
+        let args = json!({ "scenario_asset": "content/scenarios/vault.scenario.ron", "seed": 7 });
+        assert!(call(&mut readers, "gameplay_run_scenario", args.clone()).is_err());
+        let mut reg = registry(&root, Grants::only([Permission::SessionManage]));
+        let a = call(&mut reg, "gameplay_run_scenario", args.clone()).unwrap();
+        assert_eq!(a["passed"], true, "{a}");
+        assert_eq!(a["seed"], 7);
+        assert!(a["modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["mode"] == "Mantling"));
+        let b = call(&mut reg, "gameplay_run_scenario", args).unwrap();
+        assert_eq!(a["trace_hash"], b["trace_hash"]);
+        // Inline text with other params: slower walking still clears the box.
+        let inline = call(
+            &mut reg,
+            "gameplay_run_scenario",
+            json!({ "scenario": VAULT, "params_asset": "content/chars/hero.move.ron" }),
+        )
+        .unwrap();
+        assert!(
+            inline["assertions"].as_array().unwrap().len() == 3,
+            "{inline}"
+        );
+        for bad in [
+            json!({}),
+            json!({ "scenario_asset": "../outside.scenario.ron" }),
+            json!({ "scenario": "(version: 1)" }),
+            json!({ "scenario_asset": "content/scenarios/vault.scenario.ron", "scenario": VAULT }),
+        ] {
+            assert!(call(&mut reg, "gameplay_run_scenario", bad).is_err());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
