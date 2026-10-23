@@ -923,16 +923,8 @@ impl Crowd {
                             let reverse = corridor.next_link().is_some_and(|(_, _, r)| r);
                             let to = if reverse { s } else { e };
                             let length = a.pos.distance(to) as f32;
-                            let (pace, extra) = match kind {
-                                NavLinkKind::Ladder => (0.4, 0.5),
-                                NavLinkKind::Door => (0.6, 0.5),
-                                NavLinkKind::Jump | NavLinkKind::Drop | NavLinkKind::Vault => {
-                                    (1.0, 0.3)
-                                }
-                                NavLinkKind::Teleport => (1e6, 0.0),
-                                _ => (0.8, 0.2),
-                            };
-                            let duration = length / (speed * pace).max(0.1) + extra;
+                            let cost = a.params.filter.link_costs.get(kind);
+                            let duration = length / (speed * cost.pace).max(0.1) + cost.settle_s;
                             a.travel = Some(LinkTravel {
                                 link,
                                 from: a.pos,

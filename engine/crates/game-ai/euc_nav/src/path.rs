@@ -320,7 +320,10 @@ impl Search {
                     let (a, b) = (a.relative_to(self.frame), b.relative_to(self.frame));
                     (
                         b,
-                        (a - pos).length() * cost_here + (b - a).length() + link.cost,
+                        (a - pos).length() * cost_here
+                            + (b - a).length()
+                            + link.cost
+                            + self.filter.link_costs.get(link.kind).extra_m,
                     )
                 }
                 None => {

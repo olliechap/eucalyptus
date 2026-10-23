@@ -32,7 +32,7 @@ pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat
 pub use format::{MNAV_EXTENSION, MNAV_VERSION};
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{CorridorEvent, CorridorStep, PathCorridor, Waypoint, WaypointKind};
-pub use profile::AgentProfileAsset;
+pub use profile::{AgentProfileAsset, LinkCostAsset};
 pub use query::NavRaycastHit;
 pub use requests::{
     PathBudget, PathGoal, PathPoll, PathPriority, PathQuery, PathRequests, PathResult, PathStatus,
@@ -198,6 +198,8 @@ pub struct QueryFilter {
     pub link_mask: u32,
     /// Cost multiplier per area. Values below 1 mark preferred areas.
     pub area_cost: [f32; 64],
+    /// What each link kind costs the agent and how fast it crosses one; from its profile.
+    pub link_costs: LinkCosts,
 }
 
 impl Default for QueryFilter {
@@ -207,7 +209,82 @@ impl Default for QueryFilter {
             exclude: 0,
             link_mask: u32::MAX,
             area_cost: [1.0; 64],
+            link_costs: LinkCosts::default(),
         }
+    }
+}
+
+/// How an agent crosses one kind of off-mesh link.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkCost {
+    /// Cost added to the link's length, in metres of plain ground.
+    pub extra_m: f32,
+    /// Speed on the link as a fraction of the agent's walking speed.
+    pub pace: f32,
+    /// Seconds added to every traversal, for getting on and off.
+    pub settle_s: f32,
+}
+
+/// A [`LinkCost`] per link kind, indexed by [`NavLinkKind`]; custom kinds share one entry.
+/// An agent profile sets them, so a heavy agent can find ladders dear and a nimble one cheap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkCosts {
+    pub kinds: [LinkCost; 9],
+}
+
+impl Default for LinkCosts {
+    /// The `Human` profile's costs: ladders slow and dear, jumps, drops and vaults quick.
+    fn default() -> Self {
+        let c = |extra_m, pace, settle_s| LinkCost {
+            extra_m,
+            pace,
+            settle_s,
+        };
+        Self {
+            kinds: [
+                c(1.0, 1.0, 0.3), // jump
+                c(0.5, 1.0, 0.3), // drop
+                c(1.0, 1.0, 0.3), // vault and mantle
+                c(3.0, 0.4, 0.5), // ladder
+                c(1.0, 0.6, 0.5), // door
+                c(4.0, 0.8, 0.2), // elevator
+                c(2.0, 0.8, 0.2), // vehicle entry
+                c(0.0, 1e6, 0.0), // teleport
+                c(1.0, 0.8, 0.2), // custom
+            ],
+        }
+    }
+}
+
+impl LinkCosts {
+    fn index(kind: NavLinkKind) -> usize {
+        (kind.code() as usize).min(8)
+    }
+
+    /// The entry for `kind`, with bad values replaced by safe ones.
+    pub fn get(&self, kind: NavLinkKind) -> LinkCost {
+        let c = self.kinds[Self::index(kind)];
+        LinkCost {
+            extra_m: if c.extra_m.is_finite() {
+                c.extra_m.max(0.0)
+            } else {
+                0.0
+            },
+            pace: if c.pace.is_finite() && c.pace > 0.0 {
+                c.pace
+            } else {
+                1.0
+            },
+            settle_s: if c.settle_s.is_finite() {
+                c.settle_s.max(0.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub fn set(&mut self, kind: NavLinkKind, cost: LinkCost) {
+        self.kinds[Self::index(kind)] = cost;
     }
 }
 

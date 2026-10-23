@@ -49,7 +49,8 @@ impl TileCache {
         config.validate()?;
         let prep = prepare(&input.geometry)?;
         let (x0, z0, x1, z1) = prep.tile_range(config.tile_size_m);
-        let auto = config.auto_links.drops || config.auto_links.jumps;
+        let auto = config.auto_links.any();
+        let authored = crate::ladders::authored_links(input, origin, profile);
         let mut cache = Self {
             profile: profile.clone(),
             config: config.clone(),
@@ -75,7 +76,7 @@ impl TileCache {
                     profile,
                     config,
                     config.partition,
-                    &input.links,
+                    &authored,
                     auto,
                 )?;
                 level.stats.add(&stats);

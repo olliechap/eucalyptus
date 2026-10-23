@@ -15,6 +15,7 @@
 mod cache;
 mod contour;
 mod detail;
+mod ladders;
 mod links;
 #[cfg(feature = "physics")]
 mod physics;
@@ -117,17 +118,27 @@ impl NavBuildConfig {
     }
 }
 
-/// The automatic link pass: drops off ledges and jumps over gaps.
+/// The automatic link pass: drops off ledges, jumps over gaps and mantles up onto ledges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoLinkConfig {
     pub drops: bool,
     pub jumps: bool,
+    pub mantles: bool,
     /// Highest drop, in metres (the spec's 4 m).
     pub max_drop_m: f32,
+    /// Highest ledge an agent mantles onto, in metres above its feet.
+    pub max_mantle_m: f32,
     /// Widest gap, in metres (the spec's 2 m).
     pub max_jump_gap_m: f32,
     /// Spacing of links along one ledge.
     pub spacing_m: f32,
+}
+
+impl AutoLinkConfig {
+    /// True when any automatic link is on.
+    pub fn any(&self) -> bool {
+        self.drops || self.jumps || self.mantles
+    }
 }
 
 impl Default for AutoLinkConfig {
@@ -135,7 +146,9 @@ impl Default for AutoLinkConfig {
         Self {
             drops: false,
             jumps: false,
+            mantles: false,
             max_drop_m: 4.0,
+            max_mantle_m: 2.0,
             max_jump_gap_m: 2.0,
             spacing_m: 2.0,
         }
@@ -232,6 +245,17 @@ pub struct NavInput {
     pub volumes: Vec<AreaVolume>,
     /// Authored links in world positions; each goes into the tile holding its start.
     pub links: Vec<NavLink>,
+    /// Ladders, which the bake turns into ladder links between the floors they join.
+    pub ladders: Vec<NavLadder>,
+}
+
+/// A ladder's bounds in level-local metres: thin along the axis it is climbed from, its foot at
+/// `min.y` and its top at `max.y`. The bake finds the floor at its foot on one side and the
+/// ledge at its top on the other and joins them with a two-way [`euc_nav::NavLinkKind::Ladder`] link.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavLadder {
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 /// Counts from a bake.
@@ -600,7 +624,8 @@ pub fn bake_tile(
         return Ok(None);
     };
     let (key, tile_origin) = tile_place(origin, tx, tz, profile, config);
-    let auto = config.auto_links.drops || config.auto_links.jumps;
+    let auto = config.auto_links.any();
+    let authored = ladders::authored_links(input, origin, profile);
     let (tile, _, _) = build_tile(
         &grid,
         key,
@@ -608,7 +633,7 @@ pub fn bake_tile(
         profile,
         config,
         config.partition,
-        &input.links,
+        &authored,
         auto,
     )?;
     Ok(Some(tile))
@@ -625,7 +650,8 @@ pub fn bake_level(
     config.validate()?;
     let prep = prepare(&input.geometry)?;
     let (x0, z0, x1, z1) = prep.tile_range(config.tile_size_m);
-    let auto = config.auto_links.drops || config.auto_links.jumps;
+    let auto = config.auto_links.any();
+    let authored = ladders::authored_links(input, origin, profile);
     let mut tiles = Vec::new();
     let mut stats = BakeStats::default();
     for tz in z0..=z1 {
@@ -641,7 +667,7 @@ pub fn bake_level(
                 profile,
                 config,
                 config.partition,
-                &input.links,
+                &authored,
                 auto,
             )?;
             stats.add(&s);

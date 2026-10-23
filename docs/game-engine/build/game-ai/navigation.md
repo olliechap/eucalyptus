@@ -25,6 +25,10 @@
   crowd keys, `Crowd::assign_lods` sets each agent's LOD from `nav.crowd_lod_distances` and runs
   reduced and separation-only avoidance at a lower cadence, and `euc_engine_mcp` has `nav_bake`,
   `nav_find_path`, `nav_dump_tiles` and `nav_validate` over a session's physics colliders.
+- Links (NAV-04, review): auto mantles beside drops and jumps (`links.rs`), ladders from
+  `NavLadder`s and tagged colliders (`ladders.rs`), gated doors, and per-kind `LinkCosts` from the
+  agent profile that the search and the crowd's link timing read; tests in
+  `euc_nav_build/tests/links.rs`.
 - **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
   renderer path for the debug draws. Settings: 19 keys, 9 live (`flowfield_min_agents`,
   `rebuild_budget_ms` and the debug draws are not).
@@ -96,7 +100,7 @@ LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NAV-02 | todo |
+| P3a | M | NAV-02 | review |
 
 **Goal.** Auto-generated and authored links for mantles, drops and ladders, door and gate states that
 open and close links, and traversal events that gameplay animates, so bots use the slice's level
