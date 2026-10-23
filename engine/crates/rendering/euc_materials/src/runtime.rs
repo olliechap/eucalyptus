@@ -30,6 +30,7 @@ use euc_rhi::{
 
 use crate::compile::{switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
+use crate::library::{resolve_chain, ResolvedInstance};
 use crate::material::{Material, MaterialInstance, MAX_INSTANCE_DEPTH};
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -210,13 +211,7 @@ struct InstanceEntry {
 }
 
 /// What an instance chain resolves to.
-struct Resolved {
-    material: String,
-    switches: BTreeMap<String, bool>,
-    two_sided: bool,
-    values: ParameterBlock,
-    warnings: Vec<String>,
-}
+type Resolved = ResolvedInstance;
 
 /// First-fit allocator over the parameter buffer.
 struct BlockAllocator {
@@ -799,66 +794,22 @@ impl MaterialRuntime {
         instance: &MaterialInstance,
         strict: bool,
     ) -> Result<Resolved, MaterialError> {
-        // Walk up to the material: [leaf, parent, ...].
-        let mut chain = vec![instance];
-        let mut parent = instance.parent.as_str();
-        let material = loop {
-            if let Some(material) = self.materials.get(parent) {
-                break &material.material;
-            }
-            let Some(next) = self.instances.get(parent) else {
-                return Err(MaterialError::Unknown(parent.into()));
-            };
-            if chain.len() >= MAX_INSTANCE_DEPTH {
-                return Err(MaterialError::ChainTooDeep(instance.name.clone()));
-            }
-            chain.push(&next.def);
-            parent = next.def.parent.as_str();
-        };
-        let graph = &material.graph;
-        let mut switches: BTreeMap<String, bool> = graph
-            .static_switches
-            .iter()
-            .map(|s| (s.name.clone(), s.default))
-            .collect();
-        let mut values = ParameterBlock::defaults(&graph.parameters);
-        let mut two_sided = material.two_sided;
-        let mut warnings = Vec::new();
-        for link in chain.iter().rev() {
-            for (name, on) in &link.static_switches {
-                match switches.get_mut(name) {
-                    Some(slot) => *slot = *on,
-                    None if strict => return Err(MaterialError::UnknownSwitch(name.clone())),
-                    None => warnings.push(format!("{}: no static switch {name}", link.name)),
-                }
-            }
-            for (name, value) in &link.overrides {
-                match values.set(&graph.parameters, name, value.clone()) {
-                    Ok(()) => {}
-                    Err(err) if strict => return Err(err),
-                    Err(err) => warnings.push(format!("{}: {err}", link.name)),
-                }
-            }
-            if let Some(on) = link.two_sided {
-                two_sided = on;
-            }
-        }
-        for (name, value) in &values.values {
+        let mut resolved = resolve_chain(
+            instance,
+            |name| self.materials.get(name).map(|m| &m.material),
+            |name| self.instances.get(name).map(|i| &i.def),
+            strict,
+        )?;
+        for (name, value) in &resolved.values.values {
             if let ParameterValue::Texture(TextureRef::Named(texture)) = value {
                 if !self.textures.contains_key(texture) {
-                    warnings.push(format!(
+                    resolved.warnings.push(format!(
                         "{name}: texture {texture} is not loaded; its default is drawn"
                     ));
                 }
             }
         }
-        Ok(Resolved {
-            material: material.name.clone(),
-            switches,
-            two_sided,
-            values,
-            warnings,
-        })
+        Ok(resolved)
     }
 
     fn reresolve(&mut self, name: &str) {

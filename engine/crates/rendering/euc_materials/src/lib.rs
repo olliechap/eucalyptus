@@ -26,6 +26,7 @@
 pub mod compile;
 pub mod feature;
 pub mod graph;
+pub mod library;
 pub mod material;
 pub mod params;
 pub mod pso;
@@ -42,6 +43,10 @@ pub use feature::{MaterialFeature, MATERIAL_PASS};
 pub use graph::{
     catalogue, MaterialDomain, MaterialEdge, MaterialGraph, MaterialNode, NodeDesc, NodeId, NodeOp,
     PinRef, ShadingModelId, StaticSwitchDecl, ValueType, GRAPH_VERSION, SURFACE_OUTPUTS,
+};
+pub use library::{
+    resolve_chain, MaterialLibrary, MaterialPermutations, PermutationCompile, PermutationReport,
+    ResolvedInstance,
 };
 pub use material::{
     standard_material, Material, MaterialInstance, PbrAlphaMode, PbrMaterialData,
