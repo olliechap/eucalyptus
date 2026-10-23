@@ -14,8 +14,8 @@ use euc_materials::{
 use euc_math::{DVec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    DebugView, InstanceDesc, InstanceId, Mat4, MaterialId, MeshData, Renderer, RendererDesc, View,
-    ViewId,
+    DebugView, InstanceDesc, InstanceId, InstanceOverrides, Mat4, MaterialId, MeshData, Renderer,
+    RendererDesc, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -179,6 +179,202 @@ fn the_standard_material_draws_textures_and_parameters_into_the_gbuffer() {
     r.set_debug_view(DebugView::RoughnessMetal);
     let rough = centre(&mut r);
     assert!(close(rough, [srgb(0.8), 0, 0], 3), "roughness {rough:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn gltf_occlusion_reaches_gbuffer() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Occlusion);
+    // A 2x1 linear map: no occlusion on the left texel, a quarter of the light on the right.
+    // UV set 0 reads the left texel and UV set 1 the right one, so the value shows which set
+    // the map read.
+    let map = [255u8, 0, 0, 255, 64, 0, 0, 255];
+    let mut mesh = MeshData::cube(0.5);
+    mesh.uvs = vec![[0.25, 0.5]; mesh.positions.len()];
+    mesh.uv1 = vec![[0.75, 0.5]; mesh.positions.len()];
+    let add =
+        |rt: &mut MaterialRuntime, r: &mut Renderer, name: &str, uv_set: u32, strength: f32| {
+            let data = PbrMaterialData {
+                name: name.into(),
+                occlusion_texture: Some("ao".into()),
+                occlusion_strength: strength,
+                occlusion_uv_set: uv_set,
+                metallic: 0.0,
+                ..PbrMaterialData::default()
+            };
+            rt.add_instance(r.scene_mut(), data.to_instance().unwrap())
+                .unwrap()
+        };
+    let (set0, set1, half) = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.upload_texture("ao", 2, 1, &map, false).unwrap();
+        (
+            add(&mut rt, &mut r, "set0", 0, 1.0),
+            add(&mut rt, &mut r, "set1", 1, 1.0),
+            add(&mut rt, &mut r, "half", 1, 0.5),
+        )
+    };
+    let occlusion = |r: &mut Renderer, mesh: &MeshData, material: MaterialId| {
+        let instance = spawn(r, mesh, material, 0.0);
+        let value = settle(r, &runtime)[0];
+        r.scene_mut().despawn(instance);
+        value
+    };
+    let quarter = 64.0 / 255.0;
+    assert!(
+        close([occlusion(&mut r, &mesh, set0); 3], [255; 3], 2),
+        "UV set 0 reads no occlusion"
+    );
+    let got = occlusion(&mut r, &mesh, set1);
+    assert!(close([got; 3], [srgb(quarter); 3], 3), "UV set 1: {got}");
+    let got = occlusion(&mut r, &mesh, half);
+    let want = srgb(1.0 + (quarter - 1.0) * 0.5);
+    assert!(
+        close([got; 3], [want; 3], 3),
+        "half strength: {got} vs {want}"
+    );
+    // A mesh without a second UV set reads set 0 for set 1.
+    mesh.uv1.clear();
+    assert!(close([occlusion(&mut r, &mesh, set1); 3], [255; 3], 2));
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn removed_instance_frees_block() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let data = |name: &str| PbrMaterialData {
+        name: name.into(),
+        base_color: [0.2, 0.6, 0.3, 1.0],
+        metallic: 0.0,
+        ..PbrMaterialData::default()
+    };
+    let (keep, gone) = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        let keep = rt
+            .add_instance(r.scene_mut(), data("keep").to_instance().unwrap())
+            .unwrap();
+        let gone = rt
+            .add_instance(r.scene_mut(), data("gone").to_instance().unwrap())
+            .unwrap();
+        (keep, gone)
+    };
+    cube(&mut r, keep);
+    let placed = spawn(&mut r, &MeshData::cube(0.5), gone, 3.0);
+    settle(&mut r, &runtime);
+    let before = runtime.lock().unwrap().counters();
+    assert_eq!(before.param_bytes, 512, "two blocks");
+    let materials = r.scene_mut().material_count();
+    {
+        let mut rt = runtime.lock().unwrap();
+        // Still drawn by an instance in the scene: refused, nothing freed.
+        assert!(matches!(
+            rt.remove_instance(r.scene_mut(), "gone"),
+            Err(MaterialError::InUse { .. })
+        ));
+        assert_eq!(rt.counters().param_bytes, 512);
+        // A material with instances cannot go either.
+        assert!(matches!(
+            rt.remove_material(STANDARD_OPAQUE),
+            Err(MaterialError::InUse { .. })
+        ));
+    }
+    r.scene_mut().despawn(placed);
+    {
+        let mut rt = runtime.lock().unwrap();
+        rt.remove_instance(r.scene_mut(), "gone").unwrap();
+        assert_eq!(rt.counters().param_bytes, 256, "its block is free");
+        assert!(rt.instance("gone").is_none());
+        assert!(matches!(
+            rt.remove_instance(r.scene_mut(), "gone"),
+            Err(MaterialError::Unknown(_))
+        ));
+    }
+    assert_eq!(r.scene_mut().material_count(), materials - 1);
+    // The kept instance still draws, and a new instance reuses the freed renderer material.
+    let drawn = settle(&mut r, &runtime);
+    assert!(
+        close(drawn, [srgb(0.2), srgb(0.6), srgb(0.3)], 3),
+        "{drawn:?}"
+    );
+    let again = runtime
+        .lock()
+        .unwrap()
+        .add_instance(r.scene_mut(), data("again").to_instance().unwrap())
+        .unwrap();
+    assert_eq!(again, gone, "the freed entry is reused");
+    assert_eq!(runtime.lock().unwrap().counters().param_bytes, 512);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn override_changes_one_entity_only() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        let data = PbrMaterialData {
+            name: "shared".into(),
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            ..PbrMaterialData::default()
+        };
+        rt.add_instance(r.scene_mut(), data.to_instance().unwrap())
+            .unwrap()
+    };
+    // Two boxes of one instance, side by side in view.
+    let left = spawn(&mut r, &MeshData::cube(0.4), id, -0.6);
+    let _right = spawn(&mut r, &MeshData::cube(0.4), id, 0.6);
+    runtime.lock().unwrap().wait_idle(WAIT);
+    frame(&mut r);
+    let sides = |r: &mut Renderer| {
+        let image = frame(r);
+        (
+            pixel(&image, SIZE / 2 - 10, SIZE / 2),
+            pixel(&image, SIZE / 2 + 10, SIZE / 2),
+        )
+    };
+    let (a, b) = sides(&mut r);
+    assert!(close(a, b, 2), "same instance, same colour: {a:?} {b:?}");
+    r.scene_mut()
+        .set_overrides(
+            left,
+            InstanceOverrides {
+                tint: [1.0, 0.25, 0.25, 1.0],
+                emissive: [0.0, 0.0, 2.0],
+            },
+        )
+        .unwrap();
+    let (tinted, plain) = sides(&mut r);
+    assert!(
+        close(tinted, [srgb(0.8), srgb(0.2), srgb(0.2)], 3),
+        "tinted {tinted:?}"
+    );
+    assert!(close(plain, b, 2), "the other box is unchanged: {plain:?}");
+    r.set_debug_view(DebugView::Emissive);
+    let (glow, dark) = sides(&mut r);
+    assert!(
+        glow[2] > 200 && dark == [0, 0, 0],
+        "emission {glow:?} {dark:?}"
+    );
+    assert_eq!(
+        runtime.lock().unwrap().counters().param_bytes,
+        256,
+        "no block of its own"
+    );
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 

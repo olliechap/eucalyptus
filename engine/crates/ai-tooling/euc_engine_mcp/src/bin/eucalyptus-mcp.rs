@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use euc_agent_surface::{CallContext, Grants, Permission, Registry, TokenVerifier};
+use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
 use euc_agents::{Harness, HARNESSES};
-use euc_engine_mcp::{serve_registry, DevIssuer, McpServer, StudioWatch, TokenSettings};
+use euc_engine_mcp::{
+    load_audit_settings, serve_registry, DevIssuer, McpServer, StudioWatch, TokenSettings,
+};
 
 const USAGE: &str = "\
 eucalyptus-mcp: the Eucalyptus engine's tools for agents
@@ -17,6 +19,7 @@ Usage:
   eucalyptus-mcp tools [--root DIR] [--read-only] [TOKEN]   List the tools.
   eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
   eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
+  eucalyptus-mcp audit-verify [--root DIR] [--key HEX]      Check the audit log's hash chain and seals.
 
 TOKEN runs every call under a capability token:
   --task ID [--grant SCOPES]        Make a key for this run and a token for task ID. SCOPES is a
@@ -38,6 +41,7 @@ Setup guide: docs/agents.md
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let root = take_value(&mut args, "--root").unwrap_or_else(|| ".".into());
+    let audit_key = take_value(&mut args, "--key");
     let root = tidy(
         PathBuf::from(&root)
             .canonicalize()
@@ -51,7 +55,7 @@ fn main() -> ExitCode {
     let auth = TokenArgs {
         task: take_value(&mut args, "--task"),
         grant: take_value(&mut args, "--grant"),
-        key: take_value(&mut args, "--token-key"),
+        key: take_value(&mut args, "--token-key").or(audit_key),
         token: take_value(&mut args, "--token"),
     };
     let result = match args.first().map(String::as_str) {
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         Some("tools") => tools(&root, grants, &auth),
         Some("call") => call(&root, grants, &auth, args.get(1), args.get(2)),
         Some("setup") => setup(&root, args.get(1)),
+        Some("audit-verify") => audit_verify(&root, auth.key.as_deref()),
         None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             Ok(())
@@ -84,7 +89,19 @@ struct TokenArgs {
 
 /// The served registry, with a token verifier and token when the arguments ask for one.
 fn registry(root: &Path, grants: Grants, auth: &TokenArgs) -> Result<Registry, String> {
-    let registry = serve_registry(root, grants.clone()).map_err(|err| err.to_string())?;
+    let mut registry = serve_registry(root, grants.clone()).map_err(|err| err.to_string())?;
+    // Seals the audit segments this run closes, with a key that lives only as long as the run.
+    if let Some(audit) = registry.audit().cloned() {
+        let sealer = DevIssuer::generate()?;
+        let key: String = sealer
+            .verifier()
+            .key()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        eprintln!("eucalyptus-mcp: audit segments sealed with key {key}");
+        registry = registry.with_audit(audit.with_signer(std::sync::Arc::new(sealer)));
+    }
     match (&auth.task, &auth.key) {
         (None, None) => {
             if auth.token.is_some() || auth.grant.is_some() {
@@ -210,6 +227,35 @@ fn call(
         }
     }
     Ok(())
+}
+
+/// Checks the audit chain; `key` (from `--token-key` or `--key`) must have sealed every segment.
+fn audit_verify(root: &Path, key: Option<&str>) -> Result<(), String> {
+    let key = match key {
+        Some(hex) => Some(
+            TokenVerifier::from_hex(hex)
+                .ok_or("--key needs a 64-digit hex ed25519 public key")?
+                .key(),
+        ),
+        None => None,
+    };
+    let log = AuditLog::for_project(root).with_settings(load_audit_settings(root));
+    let report = log.verify(key.as_ref());
+    println!(
+        "{} entries in {} segments ({} from before chaining)",
+        report.entries, report.segments, report.legacy_segments
+    );
+    for problem in &report.problems {
+        println!("  {problem:?}");
+    }
+    if report.is_clean() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} problems in the audit log",
+            report.problems.len()
+        ))
+    }
 }
 
 fn setup(root: &Path, harness: Option<&String>) -> Result<(), String> {

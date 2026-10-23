@@ -126,7 +126,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 15 | RHI | `euc_rhi` | v1 ↑ | ✅ | `wgpu` behind handles, adapter pick with software fallback, async pipeline cache, passes, indirect draws, validated barriers, fences, readback, timed GPU probe pass, per-pass GPU timings with frame numbers, mip-chain and BC uploads, `rhi.present_mode` applied to the swapchain | **P2 debt:** on-disk pipeline cache (packaging's warm-up waits on it). **P3:** low-latency present, staging ring, breadcrumbs. **P4 (v2):** native Vulkan/D3D12/Metal, real barriers and aliasing, async queues, bindless, mesh shaders, adapter memory. **P5:** ray tracing. **P7:** consoles |
 | 16 | Renderer | `euc_renderer` | v1 | ✅ | Render graph with culling, aliasing and barriers, views, GPU scene, mesh pool, deferred 3D path, debug views, 2D camera and sprites, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts) | **P2–P3 (v1):** visibility buffer and material binning, forward 3D, translucency, more debug views, GPU timings overlay, `render.*` agent surface. **P4 (v2):** async compute, virtual texturing, compact instances. **P7:** v3 |
 | 17 | Geometry | `euc_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling, frozen culling, LOD and occlusion debug views | **P2–P3 (v1):** meshlets and the cluster builder, compute skinning, the other debug views, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
-| 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing, masked shadows, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload, `mat_*` agent tools | **P2–P3:** drawing translucent materials, occlusion channel and UV1, per-entity overrides, the session `mat.*` commands. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
+| 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing with material occlusion, masked shadows, run-time removal, per-entity overrides, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload, `mat_*` agent tools | **P2–P3:** drawing translucent materials, the session `mat.*` commands. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
 | 19 | Character rendering | `euc_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
 | 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes, slope-scaled shadow bias, `light_*` agent tools | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budgets measured on a real GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
 | 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field on the CPU and as a GPU texture, the fog distance, competitive cap and fog debug views | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, the rest of `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
@@ -146,7 +146,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Gameplay** | | | | | | |
 | 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
 | 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
-| 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
+| 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools, `GamePlugin` ABI with full-swap reload | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
 | 35 | UI runtime | `euc_ui`, `euc_ui_core` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), bitmap fonts, widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
 | 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, rebind rows, player tools, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
 | 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; a camera beat; text boxes that type, scroll, page, wait and ask a question | **P3:** the closing beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** weekly live content. **P7:** v3 |
@@ -160,7 +160,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
 | 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator | **P1 debt:** git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
-| 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions, capability tokens and audit; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
+| 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions, capability tokens and a signed audit chain; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
 | 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests), the CI pipeline as data with `CiReport` and affected tests | **P1 debt:** RON layer map checked against `cargo metadata`, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
@@ -535,9 +535,11 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Permutation budgets; PSO cache; cooked PSO manifest and `.mpso` blobs; GPU-less `PsoCook`; `euc-materials pso-payload`; first-launch warm-up.
 - Hot reload keeping the last good pipeline; fallback material while compiling; `r.mat.debug_bins`.
 - A device-free `MaterialLibrary` and the `mat_*` agent tools: list, read, set parameters, create instances, compile with errors by node and pin, permutation report (MAT-05, review).
+- Material occlusion in the G-buffer's albedo alpha, from glTF occlusion maps on UV set 0 or 1; meshes carry a second UV set; lighting multiplies it with GTAO (MAT-02, review).
+- Run-time removal of materials and instances, and per-entity tint and emissive overrides in the GPU scene (MAT-04, review).
 
 **To do**
-- **P2–P3 (v1):** a forward pass so translucent materials draw; a G-buffer occlusion channel and UV set 1; per-entity overrides in the GPU scene; removing materials at run time; the session `mat.*` commands (pipelines, prewarm, uber frames).
+- **P2–P3 (v1):** a forward pass so translucent materials draw; the session `mat.*` commands (pipelines, prewarm, uber frames).
 - **P3:** PSO precompile hardened for the P3 mission.
 - **P4:** terrain domain; bindless parameters; visibility-buffer classify and resolve; Slang codegen and `ShaderCompiler` with SPIR-V, DXIL and MetalLib (with RHI v2).
 - **P5 (v2):** layered BSDF, character shading models; decal, volume, post, UI and particle domains.
@@ -715,6 +717,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 **Done**
 - `bake_tile` from 3D triangles (heightfield, slope, step, clearance, erosion, convex polygons, portals).
 - `.mnav` save and load; `NavMesh` nearest polygon, A* with a 3D funnel, random points, reachability, area lookup.
+- Bakes from any `NavGeometrySource`, with `PhysicsSource` over physics colliders (NAV-02, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; nav links and doors; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
@@ -796,11 +799,12 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - Versioned `.mgraph` visual scripts; `GraphCompiler` type checks and lowers to an IR; `ScriptHost` on the fixed tick with op budgets.
 - Event, flow, variable, math and host get/set/call nodes; `world.wind`; hot reload keeping matching variables; fault policies.
 - cdylib gameplay reload with an ECS RON snapshot.
+- `GamePlugin` ABI with `export_plugin!`, a build fingerprint check, and the full-swap reload that keeps the old plugin on failure (SCRIPT-01, review).
 - Diagnostics by site (graph, variable, node, pin); `script.graph.interpret_in_pie` read; `script_compile`, `script_errors`, `script_reload` agent tools (SCRIPT-03, review).
 
 **To do**
 - **P1 debt:** the under-2 s reload on the P1 game (no game yet).
-- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `register`/`unregister` plugin ABI; graph debugger; type migration across a real game crate.
+- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `HotReload` watcher and builder; graph debugger; type migration across a real game crate.
 - **P5 (v2):** WASM sandbox, WASM back end for graphs, mission scripting, mod loader, trial pipeline for agent code.
 - **P7 (v3):** console AOT for mods, signed UGC.
 
@@ -945,10 +949,11 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - `eucalyptus-mcp` over stdio (MCP revisions 2024-11-05 to 2025-11-25): tools, prompts, batches.
 - Namespaces: `engine_*`, `asset_*` (with PNG preview), `session_*`/`ecs_*` headless sessions, `tasks_*`, `settings_*`, `games_*`, and studio `editor_*` tools while a studio serves.
 - New-game generation through `euc_knowledge::new_game`.
+- Hash-chained audit segments with ed25519 seals, rolled by size and age, and `eucalyptus-mcp audit-verify` (MCP-03, review).
 - ed25519 capability tokens with scopes, expiry and per-token quotas; `eucalyptus-mcp serve --task` issues one per run with a key it never stores (MCP-02, review).
 
 **To do**
-- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; hash-chained, signed audit segments; streamable HTTP; `Process` sessions; game plugins in sessions; input injection; `run_until`; the kernel `AgentSync` phase; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
+- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; streamable HTTP; `Process` sessions; game plugins in sessions; input injection; `run_until`; the kernel `AgentSync` phase; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
 - **P2:** asset edits as commands (agents edit actors and graphs only today); PIE worlds served as sessions.
 - **P3:** `Networked` sessions (one server and N clients).
 - **P4 (v2):** `ProcessGpu` sessions, warm pools, tool profiles, state subscriptions.
@@ -963,10 +968,11 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `euc-verify`.
 - Findings and repro bundles; `GoldenStore` with FLIP-like compare and heatmaps, person-only approval; determinism checker; perf baselines with Mann-Whitney verdicts; `xtask budgets-sync`.
 - `xtask determinism` in `xtask ci`: the ECS headless world twice in lockstep for `verify.determinism_smoke_ticks` ticks, then a non-deterministic fixture that must be caught; `gate.determinism` proposed for the qa-lead.
+- Flake quarantine on the main line with a follow-up task, shown in every report; run folders pruned after `verify.repro_retention_days` (VER-02, review).
 - No game has gates now: the P2 game's bot and screenshot gates went with it in October 2026.
 
 **To do**
-- **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
+- **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; gates opting into quarantine; goldens per extra GPU class.
 - **P1:** replay goldens for a P1 game (waits on the game).
 - **P3:** `euc_verify_bots` (scripted and explorer bots, detectors), the net soak driver, 16-client soak, hit-registration scenarios, fuzz and mutation workers, hidden variants.
 - **P4 (v2):** streaming gates (300 km/h drive, hitches, memory slope), visual-bug classifier.

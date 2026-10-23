@@ -180,6 +180,81 @@ pub struct ColliderInfo {
     pub max: WorldPos,
 }
 
+/// One triangle of a collider's surface, from [`SceneQuery::triangles`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColliderTriangle {
+    pub collider: ColliderHandle,
+    pub user_tag: u32,
+    pub material: PhysicsMaterialId,
+    pub sensor: bool,
+    /// Corners relative to the origin the caller asked for.
+    pub corners: [Vec3; 3],
+}
+
+/// Segments around a rounded shape when it is cut into triangles.
+const ROUND_SEGMENTS: u32 = 16;
+
+/// Calls `push` with every triangle of `shape` placed at `pose`, in the shape's own order.
+fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector; 3])) {
+    use rapier3d::parry::shape::TypedShape as T;
+    let mut mesh = |(vertices, indices): (Vec<Vector>, Vec<[u32; 3]>)| {
+        for [a, b, c] in indices {
+            let at = |i: u32| pose.transform_point(vertices[i as usize]);
+            push([at(a), at(b), at(c)]);
+        }
+    };
+    match shape.as_typed_shape() {
+        T::Cuboid(s) => mesh(s.to_trimesh()),
+        T::RoundCuboid(s) => mesh(s.inner_shape.to_trimesh()),
+        T::Ball(s) => mesh(s.to_trimesh(ROUND_SEGMENTS, ROUND_SEGMENTS / 2)),
+        T::Capsule(s) => mesh(s.to_trimesh(ROUND_SEGMENTS, ROUND_SEGMENTS / 2)),
+        T::Cylinder(s) => mesh(s.to_trimesh(ROUND_SEGMENTS)),
+        T::RoundCylinder(s) => mesh(s.inner_shape.to_trimesh(ROUND_SEGMENTS)),
+        T::Cone(s) => mesh(s.to_trimesh(ROUND_SEGMENTS)),
+        T::RoundCone(s) => mesh(s.inner_shape.to_trimesh(ROUND_SEGMENTS)),
+        T::ConvexPolyhedron(s) => mesh(s.to_trimesh()),
+        T::RoundConvexPolyhedron(s) => mesh(s.inner_shape.to_trimesh()),
+        T::Voxels(s) => mesh(s.to_trimesh()),
+        T::Triangle(t) => push([
+            pose.transform_point(t.a),
+            pose.transform_point(t.b),
+            pose.transform_point(t.c),
+        ]),
+        T::RoundTriangle(t) => {
+            let t = &t.inner_shape;
+            push([
+                pose.transform_point(t.a),
+                pose.transform_point(t.b),
+                pose.transform_point(t.c),
+            ]);
+        }
+        T::TriMesh(s) => {
+            for t in s.triangles() {
+                push([
+                    pose.transform_point(t.a),
+                    pose.transform_point(t.b),
+                    pose.transform_point(t.c),
+                ]);
+            }
+        }
+        T::HeightField(s) => {
+            for t in s.triangles() {
+                push([
+                    pose.transform_point(t.a),
+                    pose.transform_point(t.b),
+                    pose.transform_point(t.c),
+                ]);
+            }
+        }
+        T::Compound(c) => {
+            for (local, part) in c.shapes() {
+                shape_triangles(&**part, &(*pose * *local), push);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct QueryEntry {
     pub collider: ColliderHandle,
@@ -664,6 +739,46 @@ impl SceneQuery {
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
         out
+    }
+
+    /// Every collider surface in the box `min`..`max` as triangles, relative to `origin`, in
+    /// collider-handle order. Rounded shapes give a tessellation, compound shapes their parts,
+    /// and meshes and height fields only the triangles whose bounds touch the box. Half-spaces,
+    /// segments and polylines have no area and give nothing. Navigation bakes from this.
+    pub fn triangles(
+        &self,
+        min: WorldPos,
+        max: WorldPos,
+        origin: WorldPos,
+        filter: &QueryFilter,
+        out: &mut Vec<ColliderTriangle>,
+    ) {
+        out.clear();
+        let bounds = Aabb::new(self.local(min), self.local(max));
+        let mut entries: Vec<&QueryEntry> = self
+            .trees()
+            .into_iter()
+            .flat_map(|t| t.by_aabb(&bounds))
+            .filter(|e| filter.passes(e))
+            .collect();
+        entries.sort_by_key(|e| e.collider);
+        let shift = v3(self.origin.relative_to(origin));
+        for e in entries {
+            let mut push = |corners: [Vector; 3]| {
+                let lo = corners[0].min(corners[1]).min(corners[2]);
+                let hi = corners[0].max(corners[1]).max(corners[2]);
+                if bounds.intersects(&Aabb::new(lo, hi)) {
+                    out.push(ColliderTriangle {
+                        collider: e.collider,
+                        user_tag: e.user_tag,
+                        material: e.material,
+                        sensor: e.sensor,
+                        corners: corners.map(|c| m3(c + shift)),
+                    });
+                }
+            };
+            shape_triangles(&*e.shape, &e.pose, &mut push);
+        }
     }
 
     /// The nearest point on any collider within `max_dist` of `at`.

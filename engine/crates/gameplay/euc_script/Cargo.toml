@@ -20,6 +20,9 @@ euc_weather = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
+[build-dependencies]
+blake3 = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

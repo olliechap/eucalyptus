@@ -647,19 +647,140 @@ fn hot_reload_swaps_the_dylib_and_keeps_ecs_state() {
     assert_eq!(world.get::<Hit>(entity).copied(), Some(Hit(7)));
     let native = host.modules().next().unwrap();
     assert_eq!((native.kind, native.version), (ModuleKind::Native, 2));
-    struct Plug;
-    impl GamePlugin for Plug {
-        fn name(&self) -> &'static str {
-            "game"
-        }
-        fn version(&self) -> u32 {
-            2
-        }
-    }
-    let plug = Plug;
-    assert_eq!(plug.name(), "game");
-    assert_eq!(plug.version(), host.loaded_version().unwrap());
     assert!(host.load_game(&dir.join("missing.so")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A statically linked game: `step` points a tick, optionally panicking in `register`.
+struct StaticGame {
+    version: u32,
+    step: i32,
+    panics: bool,
+}
+
+impl GamePlugin for StaticGame {
+    fn name(&self) -> &'static str {
+        "static_game"
+    }
+    fn version(&self) -> u32 {
+        self.version
+    }
+    fn register(&self, world: &mut World) {
+        assert!(!self.panics, "register failed");
+        world.register_reflected::<Hit>("Hit");
+        let step = self.step;
+        world.add_system("game.hit", move |world: &mut World| {
+            let mut hits = world.query::<&mut Hit>();
+            for hit in hits.iter_mut(world) {
+                hit.0 += step;
+            }
+        });
+    }
+}
+
+fn game(version: u32, step: i32, panics: bool) -> Box<dyn GamePlugin> {
+    Box::new(StaticGame {
+        version,
+        step,
+        panics,
+    })
+}
+
+#[test]
+fn static_plugin_registers_and_swaps_keeping_state() {
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    let report = host.add_plugin(game(1, 1, false), &mut world).unwrap();
+    assert_eq!((report.name.as_str(), report.version), ("static_game", 1));
+    let e = world.spawn();
+    world.insert(e, Hit(0)).unwrap();
+    world.run_schedule();
+    world.run_schedule();
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(2)));
+    let report = host.add_plugin(game(2, 10, false), &mut world).unwrap();
+    assert_eq!(report.types_restored, 1);
+    assert_eq!(report.entities, 1);
+    assert_eq!(host.plugin(), Some(("static_game", 2)));
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(2)), "state carried by name");
+    world.run_schedule();
+    assert_eq!(
+        world.get::<Hit>(e),
+        Some(&Hit(12)),
+        "the new code runs, once"
+    );
+    let native = host.modules().next().unwrap();
+    assert_eq!((native.kind, native.version), (ModuleKind::Native, 2));
+}
+
+#[test]
+fn panicking_register_keeps_the_old_plugin_running() {
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    host.add_plugin(game(1, 1, false), &mut world).unwrap();
+    let e = world.spawn();
+    world.insert(e, Hit(5)).unwrap();
+    let err = host.add_plugin(game(2, 10, true), &mut world).unwrap_err();
+    assert!(err.to_string().contains("register panicked"), "{err}");
+    assert_eq!(host.plugin(), Some(("static_game", 1)));
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(5)));
+    world.run_schedule();
+    assert_eq!(
+        world.get::<Hit>(e),
+        Some(&Hit(6)),
+        "the old system still runs, once"
+    );
+    // A first plugin that panics leaves nothing behind.
+    let mut fresh_host = ScriptHost::new();
+    let mut fresh = World::new(WorldDesc::default());
+    assert!(fresh_host.add_plugin(game(1, 1, true), &mut fresh).is_err());
+    assert_eq!(fresh_host.plugin(), None);
+}
+
+#[test]
+fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
+    let dir = std::env::temp_dir().join(format!("eucalyptus-plugin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = |fingerprint: [u8; 32], abi: u32| {
+        format!(
+            "#[repr(C)] pub struct H {{ m: u32, a: u32, f: [u8; 32] }}\n\
+             #[no_mangle] pub static EUC_PLUGIN_HEADER: H = H {{ m: {}, a: {abi}, f: {fingerprint:?} }};\n",
+            PLUGIN_MAGIC
+        )
+    };
+    let mut other = BUILD_FINGERPRINT;
+    other[0] ^= 1;
+    let cases = [
+        ("fingerprint", header(other, PLUGIN_ABI)),
+        ("abi", header(BUILD_FINGERPRINT, PLUGIN_ABI + 1)),
+        (
+            "none",
+            "#[no_mangle] pub extern \"C\" fn nothing() {}\n".to_string(),
+        ),
+    ];
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    host.add_plugin(game(1, 1, false), &mut world).unwrap();
+    let e = world.spawn();
+    world.insert(e, Hit(1)).unwrap();
+    for (name, source) in cases {
+        let src = dir.join(format!("{name}.rs"));
+        let lib = dir.join(format!("lib{name}.so"));
+        std::fs::write(&src, source).unwrap();
+        compile_cdylib(&src, &lib);
+        let err = host.swap_plugin(&lib, &mut world).unwrap_err();
+        let text = err.to_string();
+        match name {
+            "fingerprint" => assert!(text.contains("fingerprint mismatch"), "{text}"),
+            "abi" => assert!(text.contains("plugin ABI"), "{text}"),
+            _ => assert!(text.contains("EUC_PLUGIN_HEADER"), "{text}"),
+        }
+        assert_eq!(host.plugin(), Some(("static_game", 1)));
+        assert_eq!(
+            world.get::<Hit>(e),
+            Some(&Hit(1)),
+            "{name}: the world is untouched"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

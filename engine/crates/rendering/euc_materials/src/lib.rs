@@ -94,6 +94,8 @@ pub enum MaterialError {
     UnknownSwitch(String),
     #[error("unknown material or instance {0}")]
     Unknown(String),
+    #[error("{name} is still used by {by}")]
+    InUse { name: String, by: String },
     #[error("{0} is already defined")]
     Duplicate(String),
     #[error("instance chain of {0} is longer than {MAX_INSTANCE_DEPTH} or loops")]

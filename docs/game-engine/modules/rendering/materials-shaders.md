@@ -30,13 +30,26 @@
 - `Material` and `MaterialInstance` load from RON. Instances chain up to four deep and set parameters and static switches.
 - Each placed instance has a 256-byte block in one parameter buffer (`mat.param_buffer_mb`) and a group 3 bind group with its textures and samplers.
 - A standard metallic-roughness material has opaque, masked and translucent variants. `PbrMaterialData` (glTF factors, textures, alpha mode and double-sided) converts to an instance of it.
-- `MaterialFeature` draws opaque and masked instances into the renderer's G-buffer at `MaterialResolve`, for static and skinned meshes. The G-buffer layout is unchanged.
+- `MaterialFeature` draws opaque and masked instances into the renderer's G-buffer at `MaterialResolve`, for static and skinned meshes.
+- The G-buffer carries a material occlusion channel in the albedo target's alpha, which was unused before (MAT-02, review; a G-buffer layout change for a person's review). No target, size or bandwidth changes: 32 bytes a pixel of colour targets plus depth, as before.
+
+  | Target | Format | Content |
+  |---|---|---|
+  | albedo | `Rgba8UnormSrgb` | base colour (rgb, sRGB); material occlusion (a, linear, 1 for none) |
+  | normal | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
+  | emissive | `Rgba16Float` | emitted radiance |
+  | motion | `Rg16Float` | screen-UV motion |
+  | ids | `R32Uint` | instance slot and LOD |
+  | depth | `Depth32Float` | reverse-Z depth |
+
+  The surface output `occlusion` writes it. The standard material reads glTF's occlusion map (`occlusion_map`, red channel) by `occlusion_strength`, from UV set 0 or, with `occlusion_uv1`, UV set 1; `PbrMaterialData` carries `occlusion_texture`, `occlusion_strength` and `occlusion_uv_set`. The renderer's default material writes `MaterialParams::occlusion`. Lighting's resolve multiplies it with GTAO for diffuse and specular indirect light, and the renderer's own deferred light multiplies its ambient. `r.debug_view` `occlusion` shows it. Meshes carry a second UV set (`MeshData::uv1`; a mesh without one copies the first), read by the `material.tex_coord1` node. Characters drawn by `euc_char_render` keep one UV set.
 - Masked materials cast cut-out shadows. Each masked module has an alpha-tested depth entry (`fs_material_shadow`), drawn by a second pipeline per vertex path with the renderer's shadow bias and both faces. The runtime hands each ready masked instance's pipelines and group 3 to the GPU scene every frame (`GpuScene::set_masked_shadow_draws`), and lighting's cascade and local shadow maps draw that material's casters with them; every other caster draws solid as before (`masked_surfaces_cast_cut_out_shadows`). The renderer's own `renderer.shadow_depth` pass for `ViewKind::Shadow` views still draws masked surfaces solid.
 - Normal maps use the mesh's stored tangent, in glTF's convention: the map's +Y points where V decreases. A mesh without tangents, and every skinned mesh, gets a frame from screen derivatives with the same convention. Back faces of two-sided materials flip the frame.
 - Permutations are static switches, the static and skinned vertex paths, masked discard and two-sided cull state. A masked module's shadow pipelines come from the same module, so they add pipelines and manifest entries but not permutations. The cook enforces `mat.max_permutations` and `mat.surface_permutation_budget`. Deferred materials stay under `mat.cost_samples_max` and `mat.cost_alu_max`.
 - The PSO cache is keyed by the hash of a pipeline's manifest entry and sits on the RHI pipeline cache.
 - The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `euc_package`'s install-time warm-up. `PsoCook` writes the same payload with no device, from the settings, includes, materials and cull states a runtime would have, so a build machine without a GPU can cook it; a test checks it matches the runtime's manifest entry for entry. `PsoCook::standard` is the engine's standard payload: the standard opaque material in both cull states, since glTF content decides at run time which materials are double-sided. `euc-materials pso-payload --out DIR` writes it for any game's package, and `--material` adds a game's own material RON files (or a folder of them), each in both cull states, with `--include` for the WGSL includes they call. The playtest workflow runs it for every game, adding `content/materials/` when a game has one. Every game's package carries the standard payload, and a game warms it on first launch.
 - Hot reload of graphs and WGSL includes, from calls or watched files, swaps pipelines at the frame boundary (`mat.hot_reload`). A failed compile keeps the last good pipeline.
+- Materials and instances are removed at run time (MAT-04, review). `MaterialRuntime::remove_instance` frees the instance's parameter block, its group 3 bind group and its renderer material entry, which the next instance reuses; it refuses an instance that a placed instance in the scene still draws with, or that another instance chains from (`MaterialError::InUse`). Draws recorded this frame that use the bind group are dropped first, so nothing in flight points at a freed group. `remove_material` refuses a material that an instance still uses. An entity overrides a tint and an emitted colour without an instance of its own: `GpuScene::set_overrides` with `InstanceOverrides` (32 bytes a slot, binding 8 of the scene group), applied by both the material pass and the renderer's default material.
 - While an instance's pipelines compile, the renderer's default material draws it with fallback parameters (`mat.uber_fallback`).
 - `r.mat.debug_bins` colours the G-buffer by material module.
 - GPU timestamps time the material pass where the adapter writes them inside encoders.
@@ -50,9 +63,7 @@
 - A forward pass for the translucent domain. Translucent materials compile but are not drawn.
 - The decal, terrain, volume, post-process, UI and particle domains, and layered BSDFs.
 - Masked surfaces in the renderer's `renderer.shadow_depth` pass, whose draws are GPU-culled and not split by material.
-- An occlusion channel in the G-buffer, so glTF occlusion textures can be used. UV set 1 is not read.
-- Per-entity parameter overrides in the GPU scene.
-- Removing a material or instance at run time.
+- UV set 1 for maps other than occlusion in the standard material, and for characters' deformed vertices.
 - The session commands of the agent surface (`mat.pipelines`, `mat.prewarm`, `mat.uber_frames`) and the editor's graph view.
 
 ## Purpose and scope

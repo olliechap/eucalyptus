@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ed25519_dalek::Signer as _;
 use euc_agent_surface::{
     issue, AgentSurface, Args, AuditLog, CallContext, Grants, Image, Outcome, Permission, Quotas,
-    Registry, TokenClaims, TokenError, TokenSigner, TokenVerifier, ToolDesc, ToolError, ToolOutput,
+    Registry, Signer, TokenClaims, TokenError, TokenVerifier, ToolDesc, ToolError, ToolOutput,
 };
 use serde_json::{json, Value};
 
@@ -25,7 +25,7 @@ impl Key {
     }
 }
 
-impl TokenSigner for Key {
+impl Signer for Key {
     fn public_key(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }

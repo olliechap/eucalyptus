@@ -96,6 +96,9 @@ pub struct GateReport {
     pub hash: String,
     /// A detached runner signature. Runner keys do not exist yet, so this is `None`.
     pub signature: Option<String>,
+    /// Every gate under quarantine when the run finished, with its finding and task.
+    #[serde(default)]
+    pub quarantined: Vec<crate::quarantine::Quarantine>,
 }
 
 impl GateReport {
@@ -168,6 +171,15 @@ impl GateReport {
             self.build.profile,
             if self.build.dirty { ", uncommitted changes" } else { "" },
         );
+        for q in &self.quarantined {
+            out.insert_str(
+                out.find("| Gate |").unwrap_or(out.len()),
+                &format!(
+                    "Quarantined: `{}` since {} ({} flakes, finding {}, task {}).\n\n",
+                    q.gate, q.since_ms, q.flakes, q.finding, q.task
+                ),
+            );
+        }
         for result in &self.results {
             let outcome = serde_json::to_value(result.outcome)
                 .ok()
@@ -233,7 +245,7 @@ impl GateReport {
         .collect();
         json!({
             "type": "object",
-            "required": ["schema", "run_id", "started_ms", "finished_ms", "suite", "build", "results", "verdict", "hash", "signature"],
+            "required": ["schema", "run_id", "started_ms", "finished_ms", "suite", "build", "results", "verdict", "hash", "signature", "quarantined"],
             "properties": {
                 "schema": { "enum": [REPORT_SCHEMA] },
                 "run_id": string,
@@ -295,7 +307,23 @@ impl GateReport {
                 },
                 "verdict": { "enum": ["pass", "fail"] },
                 "hash": { "type": "string", "minLength": 64, "maxLength": 64 },
-                "signature": { "type": ["string", "null"] }
+                "signature": { "type": ["string", "null"] },
+                "quarantined": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["gate", "since_ms", "finding", "task", "flakes", "tests"],
+                        "properties": {
+                            "gate": string,
+                            "since_ms": count,
+                            "finding": string,
+                            "task": string,
+                            "flakes": count,
+                            "tests": strings
+                        },
+                        "additionalProperties": false
+                    }
+                }
             },
             "additionalProperties": false
         })

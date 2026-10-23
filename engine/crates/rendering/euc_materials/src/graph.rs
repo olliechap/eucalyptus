@@ -132,6 +132,8 @@ pub enum NodeOp {
     },
     /// The mesh's first UV set.
     TexCoord,
+    /// The mesh's second UV set, such as glTF's `TEXCOORD_1`; the first on meshes without one.
+    TexCoord1,
     WorldPosition,
     /// The interpolated world normal, facing the viewer on two-sided back faces.
     VertexNormal,
@@ -191,7 +193,7 @@ pub enum NodeOp {
         output: ValueType,
     },
     /// The surface: `base_color`, `normal` (tangent space), `roughness`, `metallic`,
-    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`.
+    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`, `occlusion`.
     Output,
 }
 
@@ -238,7 +240,7 @@ const fn exact(t: ValueType) -> PinKind {
 }
 
 /// Output pins of the [`NodeOp::Output`] node with their types and defaults.
-pub const SURFACE_OUTPUTS: [InputPin; 8] = [
+pub const SURFACE_OUTPUTS: [InputPin; 9] = [
     pin(
         "base_color",
         exact(ValueType::Vec3),
@@ -279,6 +281,11 @@ pub const SURFACE_OUTPUTS: [InputPin; 8] = [
         exact(ValueType::Float),
         PinDefault::Value(&[0.5]),
     ),
+    pin(
+        "occlusion",
+        exact(ValueType::Float),
+        PinDefault::Value(&[1.0]),
+    ),
 ];
 
 impl NodeOp {
@@ -289,6 +296,7 @@ impl NodeOp {
             NodeOp::Color { .. } => "material.color",
             NodeOp::Parameter { .. } => "material.parameter",
             NodeOp::TexCoord => "material.tex_coord",
+            NodeOp::TexCoord1 => "material.tex_coord1",
             NodeOp::WorldPosition => "material.world_position",
             NodeOp::VertexNormal => "material.vertex_normal",
             NodeOp::ViewDirection => "material.view_direction",
@@ -336,6 +344,7 @@ impl NodeOp {
                 "A declared parameter by name; instances change it without a recompile."
             }
             NodeOp::TexCoord => "The mesh's first UV set.",
+            NodeOp::TexCoord1 => "The mesh's second UV set; the first on meshes without one.",
             NodeOp::WorldPosition => "The surface point's position in the world.",
             NodeOp::VertexNormal => "The interpolated world normal, facing the viewer.",
             NodeOp::ViewDirection => "Unit vector from the surface to the camera.",
@@ -383,6 +392,7 @@ impl NodeOp {
         match self {
             NodeOp::Constant { .. } | NodeOp::Color { .. } | NodeOp::Parameter { .. } => "Inputs",
             NodeOp::TexCoord
+            | NodeOp::TexCoord1
             | NodeOp::WorldPosition
             | NodeOp::VertexNormal
             | NodeOp::ViewDirection
@@ -405,6 +415,7 @@ impl NodeOp {
             | NodeOp::Color { .. }
             | NodeOp::Parameter { .. }
             | NodeOp::TexCoord
+            | NodeOp::TexCoord1
             | NodeOp::WorldPosition
             | NodeOp::VertexNormal
             | NodeOp::ViewDirection
@@ -649,6 +660,7 @@ pub fn catalogue() -> Vec<NodeDesc> {
             name: String::new(),
         },
         NodeOp::TexCoord,
+        NodeOp::TexCoord1,
         NodeOp::WorldPosition,
         NodeOp::VertexNormal,
         NodeOp::ViewDirection,

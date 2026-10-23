@@ -69,6 +69,7 @@ fn report() -> GateReport {
         verdict: Verdict::Fail,
         hash: String::new(),
         signature: None,
+        quarantined: Vec::new(),
     };
     report.seal();
     report

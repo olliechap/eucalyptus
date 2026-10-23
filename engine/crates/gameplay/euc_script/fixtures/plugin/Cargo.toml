@@ -1,0 +1,22 @@
+[package]
+name = "script_fixture_plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A small game crate built as a plugin library for euc_script's hot reload tests."
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+euc_ecs = { workspace = true }
+euc_script = { workspace = true }
+serde = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

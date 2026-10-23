@@ -16,9 +16,12 @@ mod cache;
 mod contour;
 mod detail;
 mod links;
+#[cfg(feature = "physics")]
+mod physics;
 mod polymesh;
 mod raster;
 mod region;
+mod source;
 pub mod test_maps;
 
 use euc_math::{Vec3, WorldPos};
@@ -28,6 +31,9 @@ use euc_nav::{
 };
 
 pub use cache::{ObstacleId, TileCache};
+#[cfg(feature = "physics")]
+pub use physics::PhysicsSource;
+pub use source::NavGeometrySource;
 
 /// Bake parameters that are not part of the agent.
 #[derive(Clone, Debug, PartialEq)]

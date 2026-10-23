@@ -247,6 +247,20 @@ pub struct DynLib {
     lib: libloading::Library,
 }
 
+/// `PluginHeader::magic`: "EUCP".
+pub const PLUGIN_MAGIC: u32 = u32::from_le_bytes(*b"EUCP");
+
+/// The C-layout header a plugin library exports as a static, read before any of its code runs.
+/// `abi_version` names the entry point's signature and `fingerprint` the build (toolchain,
+/// target, profile, flags and dependency lock), which must equal the host's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginHeader {
+    pub magic: u32,
+    pub abi_version: u32,
+    pub fingerprint: [u8; 32],
+}
+
 impl DynLib {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PlatformError> {
         // SAFETY: the caller names the library path. A missing or invalid file returns an error
@@ -259,6 +273,65 @@ impl DynLib {
     pub fn contains(&self, name: &[u8]) -> bool {
         // SAFETY: we only test for the symbol's presence and immediately drop the symbol.
         unsafe { self.lib.get::<*mut ()>(name).is_ok() }
+    }
+
+    /// Copies the [`PluginHeader`] static named `name`.
+    pub fn plugin_header(&self, name: &[u8]) -> Result<PluginHeader, PlatformError> {
+        // SAFETY: the symbol is read as a `PluginHeader` static, a plain C-layout value with no
+        // pointers, and copied out; every bit pattern is a valid header, and the magic is
+        // checked by the caller. The library stays loaded for the lifetime of `self`.
+        unsafe {
+            let symbol: libloading::Symbol<*const PluginHeader> =
+                self.lib.get(name).map_err(|err| {
+                    PlatformError::Load(format!("no {}: {err}", String::from_utf8_lossy(name)))
+                })?;
+            let at: *const PluginHeader = *symbol;
+            if at.is_null() {
+                return Err(PlatformError::Load("plugin header is null".into()));
+            }
+            Ok(at.read_unaligned())
+        }
+    }
+
+    /// Calls the Rust-ABI entry point `create`, `fn() -> Box<T>`, once the [`PluginHeader`]
+    /// named `header` matches `expected` exactly. The boxed value's code lives in this library:
+    /// drop it before `self`.
+    ///
+    /// A header proves the library was built by the same toolchain, flags and dependency lock
+    /// as the host, so Rust types have the same layout on both sides; `abi_version` fixes the
+    /// entry point's signature, so a caller names one `T` per ABI version.
+    pub fn create_plugin<T: ?Sized>(
+        &self,
+        header: &[u8],
+        create: &[u8],
+        expected: &PluginHeader,
+    ) -> Result<Box<T>, PlatformError> {
+        let found = self.plugin_header(header)?;
+        if found.magic != PLUGIN_MAGIC {
+            return Err(PlatformError::Load("not a plugin header".into()));
+        }
+        if found.abi_version != expected.abi_version {
+            return Err(PlatformError::Load(format!(
+                "plugin ABI {} (host {})",
+                found.abi_version, expected.abi_version
+            )));
+        }
+        if found.fingerprint != expected.fingerprint {
+            return Err(PlatformError::Load(
+                "build fingerprint mismatch: built with another toolchain, flags or dependencies"
+                    .into(),
+            ));
+        }
+        // SAFETY: the header matched: same toolchain, target, flags and dependency lock, and
+        // the ABI version that defines `create` as `fn() -> Box<T>` for this `T`. The library
+        // stays loaded for the lifetime of `self`, and the doc says the box must go first.
+        unsafe {
+            let symbol: libloading::Symbol<fn() -> Box<T>> = self
+                .lib
+                .get(create)
+                .map_err(|err| PlatformError::Load(err.to_string()))?;
+            Ok(symbol())
+        }
     }
 
     /// Calls a nullary `extern "C"` symbol that returns `u32`.

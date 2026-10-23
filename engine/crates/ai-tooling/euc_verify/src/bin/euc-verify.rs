@@ -174,7 +174,9 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             let (suite, registry) = suite(&args, &root)?;
             let settings = VerifySettings::load(&root);
             let store = FindingStore::for_project(&root, settings.finding_log_lines)?;
-            let runner = GateRunner::new(&root, registry, settings).with_findings(store);
+            let runner = GateRunner::new(&root, registry, settings)
+                .with_findings(store)
+                .with_board(euc_agents::TaskStore::for_project(&root));
             let report = runner.run(&suite, &BuildRef::current(&root))?;
             for result in &report.results {
                 println!(

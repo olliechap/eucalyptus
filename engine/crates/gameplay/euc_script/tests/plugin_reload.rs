@@ -1,0 +1,96 @@
+//! The full-swap hot reload on a real plugin library: the fixture game crate is built three
+//! times (`EUC_FIXTURE_VERSION` 1, 2 and `panic`) next to the example host, in one cargo
+//! command each so host and plugin share one build of every dependency, then the host loads
+//! version 1, swaps to 2 and is refused 3.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn target() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"))
+        .join("debug")
+}
+
+/// Builds the example host and the fixture as `version`, and copies the library out.
+fn build(version: &str, out: &Path) {
+    let status = Command::new(env!("CARGO"))
+        .current_dir(workspace())
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "euc_script",
+            "-p",
+            "script_fixture_plugin",
+        ])
+        .args(["--lib", "--example", "plugin_host"])
+        .env("EUC_FIXTURE_VERSION", version)
+        .status()
+        .expect("cargo");
+    assert!(status.success(), "building the fixture as {version} failed");
+    let name = format!(
+        "{}script_fixture_plugin{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    std::fs::copy(target().join(name), out).unwrap();
+}
+
+#[test]
+fn full_swap_keeps_state_and_refuses_a_bad_library() {
+    let dir = std::env::temp_dir().join(format!("euc_plugin_reload_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let suffix = std::env::consts::DLL_SUFFIX;
+    let libs: Vec<PathBuf> = ["1", "2", "panic"]
+        .iter()
+        .map(|v| {
+            let out = dir.join(format!("fixture_{v}{suffix}"));
+            build(v, &out);
+            out
+        })
+        .collect();
+    let host = target()
+        .join("examples")
+        .join(format!("plugin_host{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(host).args(&libs).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "load fixture v1");
+    assert_eq!(
+        lines[1], "scores 3,3,3",
+        "v1 seeds three scores and adds 1 a tick"
+    );
+    assert!(
+        lines[2].starts_with("swap v2 restored=1 dropped=Spin entities=3 "),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(lines[3], "scores 13,13,13", "state kept, v2 adds 10");
+    assert!(lines[4].starts_with("bad refused: "), "{}", lines[4]);
+    assert!(lines[4].contains("register panicked"), "{}", lines[4]);
+    assert_eq!(lines[5], "running fixture v2");
+    assert_eq!(
+        lines[6], "scores 23,23,23",
+        "v2 still runs after the refused swap"
+    );
+    assert_eq!(lines[7], "unloaded true");
+    // The timing row: recorded, not a gate on a shared machine.
+    let swap_us: u64 = lines[2]
+        .rsplit("swap_us=")
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap();
+    eprintln!("full swap: {swap_us} us (target under 2 s)");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -851,7 +851,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let sky = sky_radiance(transpose(view_rot()) * ray);
         return vec4<f32>(select(sky, vec3<f32>(0.0), debug != 0u), 1.0);
     }
-    let base = textureLoad(albedo_tex, pixel, 0).rgb;
+    let albedo = textureLoad(albedo_tex, pixel, 0);
+    let base = albedo.rgb;
     let nm = textureLoad(normal_tex, pixel, 0);
     let n = oct_decode(nm.xy);
     let roughness = clamp(nm.z, 0.045, 1.0);
@@ -901,9 +902,10 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let shadow = local_shadow(slot, p, n, l, dist, phi);
         direct = direct + brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
     }
-    var ao = 1.0;
+    // The material's baked occlusion (the albedo target's alpha) times screen-space AO.
+    var ao = albedo.a;
     if ((lighting.counts.w & FLAG_AO) != 0u) {
-        ao = textureLoad(ao_tex, pixel, 0).r;
+        ao = ao * textureLoad(ao_tex, pixel, 0).r;
     }
     var irradiance = vec3<f32>(0.0);
     if ((lighting.counts.w & FLAG_GI) != 0u) {

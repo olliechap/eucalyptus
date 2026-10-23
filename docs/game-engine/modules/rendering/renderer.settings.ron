@@ -159,6 +159,7 @@
                 (value: "roughness_metal", name: "Roughness and metal"),
                 (value: "depth", name: "Depth"),
                 (value: "emissive", name: "Emissive"),
+                (value: "occlusion", name: "Material occlusion"),
                 (value: "lod_ids", name: "LOD IDs"),
                 (value: "wireframe", name: "Wireframe"),
                 (value: "overdraw", name: "Overdraw"),

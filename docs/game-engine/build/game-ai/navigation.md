@@ -19,6 +19,8 @@
   links, raycasts, sliced queries and crowds are not built. They are (BUILD-03 refreshes it).
 - Determinism hazards (RFC-002): `HashMap`/`HashSet` in `crowd.rs`, `mesh.rs`, `path.rs`,
   `query.rs` and `euc_nav_build/src/polymesh.rs`; `Instant::now` in `requests.rs` for the time budget.
+- Geometry sources: `NavGeometrySource`, `NavInput::gather` and `PhysicsSource` over physics
+  colliders, behind the default `physics` feature (NAV-02, review).
 - **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, the agent
   surface. No `nav.*` setting is read. Settings: 19 keys, none live.
 
@@ -53,7 +55,7 @@ checks this by lint); `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** A `NavGeometrySource` trait lets physics colliders, cooked meshes and (later) terrain tiles
 feed `NavInput` without the builder knowing their types, so a level's nav bakes from what it collides

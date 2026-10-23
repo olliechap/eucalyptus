@@ -224,6 +224,7 @@
             scope: Project,
             phase: 1,
             spec: "Audit log",
+            live: true,
         ),
         (
             key: "mcp.audit_segment_s",
@@ -236,11 +237,12 @@
             scope: Project,
             phase: 1,
             spec: "Audit log",
+            live: true,
         ),
         (
             // The spec names retention with no value. 168 keeps a week of hourly segments, longer
             // than agents.post_merge_window_h, so a regression traced to a merge still finds its
-            // audit range. The log today keeps seven 4 MiB segments until this is live.
+            // audit range.
             key: "mcp.audit_keep_segments",
             name: "Audit history kept",
             help: "Older audit segments kept on disk beside the current one. Past this the oldest is exported to the provenance index and dropped.",
@@ -251,6 +253,7 @@
             scope: Project,
             phase: 1,
             spec: "Audit log",
+            live: true,
         ),
         (
             key: "mcp.audit_fsync_ms",
@@ -263,6 +266,7 @@
             scope: Project,
             phase: 1,
             spec: "Performance budgets",
+            live: true,
         ),
         (
             key: "mcp.validate_output",

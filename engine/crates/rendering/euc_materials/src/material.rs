@@ -130,6 +130,12 @@ pub struct PbrMaterialData {
     /// Linear emitted radiance factor.
     pub emissive: [f32; 3],
     pub emissive_texture: Option<String>,
+    /// Baked ambient occlusion in the red channel, as glTF's `occlusionTexture`.
+    pub occlusion_texture: Option<String>,
+    /// How much of the occlusion applies: 0 none, 1 all of it.
+    pub occlusion_strength: f32,
+    /// The UV set the occlusion map reads: 0 or 1 (glTF's `texCoord`); higher reads set 1.
+    pub occlusion_uv_set: u32,
     pub alpha_mode: PbrAlphaMode,
     pub double_sided: bool,
 }
@@ -148,6 +154,9 @@ impl Default for PbrMaterialData {
             normal_scale: 1.0,
             emissive: [0.0; 3],
             emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            occlusion_uv_set: 0,
             alpha_mode: PbrAlphaMode::Opaque,
             double_sided: false,
         }
@@ -183,6 +192,7 @@ impl PbrMaterialData {
             &[self.metallic, self.roughness, self.normal_scale],
         )?;
         finite("emissive", &self.emissive)?;
+        finite("occlusion_strength", &[self.occlusion_strength])?;
         let texture = |name: &Option<String>, fallback: BuiltinTexture| {
             ParameterValue::Texture(match name {
                 Some(name) => TextureRef::Named(name.clone()),
@@ -216,6 +226,18 @@ impl PbrMaterialData {
             .with(
                 EMISSIVE_MAP,
                 texture(&self.emissive_texture, BuiltinTexture::White),
+            )
+            .with(
+                OCCLUSION_MAP,
+                texture(&self.occlusion_texture, BuiltinTexture::White),
+            )
+            .with(
+                OCCLUSION_STRENGTH,
+                ParameterValue::Float(self.occlusion_strength.clamp(0.0, 1.0)),
+            )
+            .with(
+                OCCLUSION_UV1,
+                ParameterValue::Float(if self.occlusion_uv_set > 0 { 1.0 } else { 0.0 }),
             );
         if let PbrAlphaMode::Mask(cutoff) = self.alpha_mode {
             finite("alpha_cutoff", &[cutoff])?;
@@ -236,10 +258,16 @@ pub const NORMAL_SCALE: &str = "normal_scale";
 pub const EMISSIVE_FACTOR: &str = "emissive_factor";
 pub const EMISSIVE_MAP: &str = "emissive_map";
 pub const ALPHA_CUTOFF: &str = "alpha_cutoff";
+pub const OCCLUSION_MAP: &str = "occlusion_map";
+pub const OCCLUSION_STRENGTH: &str = "occlusion_strength";
+/// 0 reads the occlusion map with UV set 0, 1 with UV set 1.
+pub const OCCLUSION_UV1: &str = "occlusion_uv1";
 
 /// The standard metallic-roughness material for a domain: `base_color_factor * base_color_map`,
 /// roughness and metallic from the green and blue of `metal_rough_map` times their factors, a
-/// tangent-space `normal_map` scaled by `normal_scale`, and `emissive_factor * emissive_map`.
+/// tangent-space `normal_map` scaled by `normal_scale`, `emissive_factor * emissive_map`, and
+/// occlusion from the red of `occlusion_map`, applied by `occlusion_strength` and read with UV
+/// set 0 or, with `occlusion_uv1` at 1, UV set 1.
 /// Masked surfaces test the base alpha against `alpha_cutoff`; translucent ones blend by it.
 /// Missing textures default to white (and a flat normal), so one permutation serves every
 /// combination of textures.
@@ -260,6 +288,9 @@ pub fn standard_material(domain: MaterialDomain) -> Material {
         ParameterDecl::float(NORMAL_SCALE, 1.0),
         ParameterDecl::vec3(EMISSIVE_FACTOR, [0.0; 3]),
         ParameterDecl::texture(EMISSIVE_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::texture(OCCLUSION_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::float(OCCLUSION_STRENGTH, 1.0),
+        ParameterDecl::float(OCCLUSION_UV1, 0.0),
     ];
     if domain == MaterialDomain::Masked {
         graph
@@ -306,6 +337,25 @@ pub fn standard_material(domain: MaterialDomain) -> Material {
     let emissive = multiply(&mut graph, (emissive_map, "rgb"), (emissive_factor, "out"));
     graph.connect_output(emissive, "out", "emissive");
 
+    if domain != MaterialDomain::Translucent {
+        let uv0 = graph.add(NodeOp::TexCoord);
+        let uv1 = graph.add(NodeOp::TexCoord1);
+        let pick = param(&mut graph, OCCLUSION_UV1);
+        let uv = graph.add(NodeOp::Lerp);
+        graph.connect(uv0, "out", uv, "a");
+        graph.connect(uv1, "out", uv, "b");
+        graph.connect(pick, "out", uv, "t");
+        let occlusion_map = sample(&mut graph, OCCLUSION_MAP);
+        graph.connect(uv, "out", occlusion_map, "uv");
+        let one = graph.add(NodeOp::Constant { value: vec![1.0] });
+        let strength = param(&mut graph, OCCLUSION_STRENGTH);
+        let occlusion = graph.add(NodeOp::Lerp);
+        graph.connect(one, "out", occlusion, "a");
+        graph.connect(occlusion_map, "r", occlusion, "b");
+        graph.connect(strength, "out", occlusion, "t");
+        graph.connect_output(occlusion, "out", "occlusion");
+    }
+
     match domain {
         MaterialDomain::Masked => {
             let alpha = graph.add(NodeOp::Swizzle { mask: "a".into() });
@@ -343,8 +393,18 @@ mod tests {
                 .compile(&CompileOptions::default())
                 .unwrap_or_else(|err| panic!("{domain:?}: {err}"));
             assert!(compiled.uses_normal);
-            assert_eq!(compiled.cost.texture_samples, 4, "{domain:?}");
-            assert_eq!(compiled.layout.texture_names().len(), 4);
+            // Translucent surfaces do not write the G-buffer, so they skip the occlusion map.
+            let maps = if domain == MaterialDomain::Translucent {
+                4
+            } else {
+                5
+            };
+            assert_eq!(compiled.cost.texture_samples, maps, "{domain:?}");
+            assert_eq!(
+                compiled.layout.texture_names().len(),
+                5,
+                "every declared map binds"
+            );
             if domain == MaterialDomain::Masked {
                 assert!(compiled.wgsl.contains("discard"));
             }
@@ -403,7 +463,7 @@ mod tests {
                 .iter()
                 .filter(|d| d.ty == ParamType::Texture2D)
                 .count(),
-            4
+            5
         );
     }
 

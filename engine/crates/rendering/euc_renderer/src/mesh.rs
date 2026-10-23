@@ -1,9 +1,9 @@
 //! Mesh storage: one vertex buffer per vertex layout and one index buffer, carved up by a
 //! first-fit suballocator, plus the geometry table that groups meshes into discrete LODs.
 //!
-//! Static vertices are 48 bytes (position, normal, uv, tangent). Skinned vertices are 56 bytes
-//! (position, normal, uv, four `u16` joint indices and four `f32` weights; no tangent). Indices
-//! are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
+//! Static vertices are 56 bytes (position, normal, uv, tangent, then the second UV set). Skinned
+//! vertices are 64 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
+//! then the second UV set; no tangent). Indices are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
 //!
 //! A tangent is `xyz` plus the bitangent sign in `w`, glTF's convention: the bitangent is
 //! `cross(normal, tangent) * w` and points where V decreases. A mesh without tangents stores
@@ -16,12 +16,17 @@ use crate::RenderError;
 
 /// Most discrete LODs one geometry can have.
 pub const MAX_LODS: usize = 4;
-/// Bytes per static vertex: position, normal and uv (`f32`), then the tangent (`f32x4`).
-pub const STATIC_STRIDE: u64 = 48;
+/// Bytes per static vertex: position, normal and uv (`f32`), the tangent (`f32x4`), then the
+/// second UV set (`f32x2`).
+pub const STATIC_STRIDE: u64 = 56;
 /// Byte offset of the tangent in a static vertex.
 pub const STATIC_TANGENT_OFFSET: u64 = 32;
+/// Byte offset of the second UV set in a static vertex.
+pub const STATIC_UV1_OFFSET: u64 = 48;
 /// Bytes per skinned vertex.
-pub const SKINNED_STRIDE: u64 = 56;
+pub const SKINNED_STRIDE: u64 = 64;
+/// Byte offset of the second UV set in a skinned vertex.
+pub const SKINNED_UV1_OFFSET: u64 = 56;
 /// Bytes per geometry table entry: `[lod_count, skinned, 0, 0]`, four
 /// `[index_count, first_index, base_vertex, 0]`, four LOD errors in metres, and the local
 /// bounding sphere `[x, y, z, radius]`.
@@ -38,6 +43,9 @@ pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// The second UV set, such as glTF's `TEXCOORD_1` for baked occlusion. Empty stores a copy
+    /// of `uvs`, so a material reading set 1 on a mesh without one reads set 0.
+    pub uv1: Vec<[f32; 2]>,
     /// Per-vertex tangents (`xyz`, bitangent sign in `w`) for normal maps, such as the asset
     /// pipeline's imported or generated ones. Empty stores zero: shaders fall back to a frame
     /// from screen derivatives. Static meshes only; skinned vertices have no tangent yet.
@@ -202,6 +210,10 @@ impl MeshData {
                 for w in self.weights[i] {
                     out.extend(w.to_le_bytes());
                 }
+            }
+            let uv1 = self.uv1.get(i).copied().unwrap_or(uv);
+            for f in uv1 {
+                out.extend(f.to_le_bytes());
             }
         }
         out

@@ -5,7 +5,7 @@
 //!
 //! | Name | Format | Content |
 //! |---|---|---|
-//! | [`GBUFFER_ALBEDO`] | `Rgba8UnormSrgb` | base colour |
+//! | [`GBUFFER_ALBEDO`] | `Rgba8UnormSrgb` | base colour; alpha is material occlusion (1 is none) |
 //! | [`GBUFFER_NORMAL`] | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
 //! | [`GBUFFER_EMISSIVE`] | `Rgba16Float` | emitted radiance |
 //! | [`GBUFFER_MOTION`] | `Rg16Float` | screen-UV motion since last frame |
@@ -43,7 +43,9 @@ use crate::graph::{
     BufferRead, GraphBuffer, GraphTextureDesc, InsertionPoint, PassBuilder, PassContext, PassKind,
     RenderGraph, TextureRead,
 };
-use crate::mesh::{SKINNED_STRIDE, STATIC_STRIDE, STATIC_TANGENT_OFFSET};
+use crate::mesh::{
+    SKINNED_STRIDE, SKINNED_UV1_OFFSET, STATIC_STRIDE, STATIC_TANGENT_OFFSET, STATIC_UV1_OFFSET,
+};
 use crate::scene::{GpuScene, FLAG_HIDDEN};
 use crate::shaders::{
     DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
@@ -105,10 +107,12 @@ pub enum DebugView {
     LodIds,
     MaterialIds,
     Overdraw,
+    /// The material occlusion in the albedo target's alpha, as grey.
+    Occlusion,
 }
 
 impl DebugView {
-    pub const ALL: [DebugView; 11] = [
+    pub const ALL: [DebugView; 12] = [
         DebugView::None,
         DebugView::Albedo,
         DebugView::Normals,
@@ -120,6 +124,7 @@ impl DebugView {
         DebugView::LodIds,
         DebugView::MaterialIds,
         DebugView::Overdraw,
+        DebugView::Occlusion,
     ];
 
     /// The mode number shaders see in `u_view.info.x`.
@@ -141,6 +146,7 @@ impl DebugView {
             DebugView::LodIds => "lod_ids",
             DebugView::MaterialIds => "material_ids",
             DebugView::Overdraw => "overdraw",
+            DebugView::Occlusion => "occlusion",
         }
     }
 
@@ -270,6 +276,16 @@ fn vertex_layout(skinned: bool) -> VertexBufferLayout {
             offset: 40,
         });
     }
+    // The second UV set: location 4 on static vertices, 5 on skinned ones.
+    attributes.push(VertexAttribute {
+        location: if skinned { 5 } else { 4 },
+        format: VertexFormat::Float32x2,
+        offset: if skinned {
+            SKINNED_UV1_OFFSET
+        } else {
+            STATIC_UV1_OFFSET
+        },
+    });
     VertexBufferLayout {
         stride: if skinned {
             SKINNED_STRIDE

@@ -152,8 +152,9 @@ impl PathSet {
 pub struct FlakePolicy {
     /// Reruns after a failure. `None` uses `verify.flake_retries`.
     pub retries: Option<u32>,
-    /// A gate that keeps flaking is quarantined with a follow-up task instead of blocking.
-    /// Not built yet; the flag is carried.
+    /// A gate that keeps flaking (`verify.quarantine_after` flakes within
+    /// `verify.quarantine_window_days` on the main line) is quarantined with a follow-up task
+    /// ([`crate::quarantine`]). It still runs, and a hard failure still fails.
     pub quarantine: bool,
 }
 

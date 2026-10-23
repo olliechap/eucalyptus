@@ -1,0 +1,326 @@
+//! The gameplay plugin ABI and the full-swap hot reload.
+//!
+//! A game crate implements [`GamePlugin`]. Shipping builds link it statically and hand it to
+//! [`ScriptHost::add_plugin`]; development builds compile it as a `cdylib` with
+//! [`export_plugin!`], and the host loads it with [`ScriptHost::load_plugin`] and swaps it with
+//! [`ScriptHost::swap_plugin`].
+//!
+//! The library exports two symbols: a C-layout [`PluginHeader`] static, read before any of its
+//! code runs, and a Rust-ABI `fn() -> Box<dyn GamePlugin>`. The header carries
+//! [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built against; the
+//! host calls the entry point only when both equal its own, so Rust types have one layout on
+//! both sides.
+//!
+//! A swap runs between ticks with no system running. It loads and checks the new library
+//! first, so a library that fails to load leaves the old plugin running untouched. Then it
+//! snapshots every reflected component by its registered name, lets the old plugin unregister,
+//! and replaces the world with a fresh one from the host's world setup, which drops every
+//! system, column and closure the old library's code made while that library is still loaded.
+//! The new plugin registers into the fresh world and the snapshot is restored by name. If the
+//! new plugin's `register` panics, the old plugin registers again into another fresh world and
+//! the snapshot goes back, so the game keeps running the old code.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use euc_ecs::{World, WorldDesc};
+use euc_platform::DynLib;
+pub use euc_platform::{PluginHeader, PLUGIN_MAGIC};
+
+use crate::api::ApiVersion;
+use crate::host::{ModuleInfo, ModuleKind, ModuleStatus, ScriptModuleId};
+use crate::ir::CapabilitySet;
+use crate::{ScriptError, ScriptHost};
+
+include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
+
+/// Version of the plugin entry point: 1 is `fn() -> Box<dyn GamePlugin>` with
+/// `register`/`unregister` on an `euc_ecs::World`.
+pub const PLUGIN_ABI: u32 = 1;
+/// Name of the header static [`export_plugin!`] writes.
+pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
+/// Name of the entry point [`export_plugin!`] writes.
+pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
+
+/// The header this host accepts.
+pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
+    magic: PLUGIN_MAGIC,
+    abi_version: PLUGIN_ABI,
+    fingerprint: BUILD_FINGERPRINT,
+};
+
+/// A gameplay crate: static in shipping, a `cdylib` in development.
+///
+/// `register` adds the game's components (by name, through `register_reflected` or
+/// `register_reflect`, so snapshots carry them across a reload), resources and systems.
+/// `unregister` runs before the swap; the world is replaced after it, so it only needs to
+/// release what lives outside the world. Do not keep statics, thread-locals or `'static`
+/// references into the library: they dangle once it unloads.
+pub trait GamePlugin: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32;
+    fn register(&self, world: &mut World);
+    fn unregister(&self, _world: &mut World) {}
+
+    /// [`Self::register`] with a panic caught and returned as text. The host calls this. A
+    /// library has its own copy of `std`, and a panic unwinding out of it cannot be caught by
+    /// the host's, so the catch must run in the plugin's code: a provided method is compiled
+    /// into the crate that implements the trait. Do not override it.
+    fn try_register(&self, world: &mut World) -> Result<(), String> {
+        catch_unwind(AssertUnwindSafe(|| self.register(world))).map_err(|err| panic_text(&*err))
+    }
+
+    /// [`Self::unregister`] with a panic caught, as [`Self::try_register`].
+    fn try_unregister(&self, world: &mut World) -> Result<(), String> {
+        catch_unwind(AssertUnwindSafe(|| self.unregister(world))).map_err(|err| panic_text(&*err))
+    }
+}
+
+/// Exports a [`GamePlugin`] from a `cdylib`: `export_plugin!(MyGame)`, where `MyGame` is a
+/// unit struct or a constant expression.
+#[macro_export]
+macro_rules! export_plugin {
+    ($plugin:expr) => {
+        #[no_mangle]
+        pub static EUC_PLUGIN_HEADER: $crate::PluginHeader = $crate::HOST_PLUGIN_HEADER;
+
+        #[no_mangle]
+        pub fn euc_plugin_create() -> ::std::boxed::Box<dyn $crate::GamePlugin> {
+            ::std::boxed::Box::new($plugin)
+        }
+    };
+}
+
+/// What a plugin load or swap did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginReport {
+    pub name: String,
+    pub version: u32,
+    /// Component columns restored from the snapshot by name.
+    pub types_restored: u32,
+    /// Columns in the snapshot that the new plugin no longer registers, dropped.
+    pub types_dropped: Vec<String>,
+    /// Entities alive after the swap.
+    pub entities: usize,
+    /// Time to check and load the new library.
+    pub load_us: u64,
+    /// Time from the snapshot to the restored world.
+    pub swap_us: u64,
+}
+
+/// A running plugin. The plugin drops before the library that holds its code.
+pub(crate) struct LoadedPlugin {
+    plugin: Box<dyn GamePlugin>,
+    _lib: Option<DynLib>,
+}
+
+/// The message a panic carried.
+fn panic_text(err: &(dyn std::any::Any + Send)) -> String {
+    err.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| err.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
+}
+
+fn open(path: &Path) -> Result<LoadedPlugin, ScriptError> {
+    let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
+    let plugin = lib
+        .create_plugin::<dyn GamePlugin>(
+            PLUGIN_HEADER_SYMBOL,
+            PLUGIN_CREATE_SYMBOL,
+            &HOST_PLUGIN_HEADER,
+        )
+        .map_err(|err| ScriptError::Load(err.to_string()))?;
+    Ok(LoadedPlugin {
+        plugin,
+        _lib: Some(lib),
+    })
+}
+
+fn register(plugin: &dyn GamePlugin, world: &mut World) -> Result<(), ScriptError> {
+    plugin
+        .try_register(world)
+        .map_err(|err| ScriptError::Load(format!("{} register panicked: {err}", plugin.name())))
+}
+
+fn snapshot_err(err: euc_ecs::EcsError) -> ScriptError {
+    ScriptError::Snapshot(err.to_string())
+}
+
+impl ScriptHost {
+    /// How the host builds a fresh world for a swap: the engine's own components, resources
+    /// and systems. Without one, a swap starts from `World::new(WorldDesc::default())`.
+    pub fn set_world_setup(&mut self, setup: impl Fn() -> World + Send + Sync + 'static) {
+        self.world_setup = Some(Box::new(setup));
+    }
+
+    fn fresh_world(&self) -> World {
+        match &self.world_setup {
+            Some(setup) => setup(),
+            None => World::new(WorldDesc::default()),
+        }
+    }
+
+    /// The running plugin's name and version.
+    pub fn plugin(&self) -> Option<(&'static str, u32)> {
+        self.plugin
+            .as_ref()
+            .map(|p| (p.plugin.name(), p.plugin.version()))
+    }
+
+    fn set_plugin(&mut self, loaded: LoadedPlugin, kind: ModuleKind) {
+        let id = match &self.native {
+            Some(info) => info.id,
+            None => {
+                self.next_id += 1;
+                ScriptModuleId(self.next_id)
+            }
+        };
+        self.native = Some(ModuleInfo {
+            id,
+            name: loaded.plugin.name().to_string(),
+            kind,
+            version: loaded.plugin.version(),
+            api: ApiVersion::default(),
+            capabilities: CapabilitySet::default(),
+            deterministic: false,
+            status: ModuleStatus::Running,
+        });
+        self.loaded_version = Some(loaded.plugin.version());
+        self.generation = self.generation.saturating_add(1);
+        self.plugin = Some(loaded);
+    }
+
+    /// Registers a statically linked plugin into `world`. A running plugin is unregistered
+    /// first.
+    pub fn add_plugin(
+        &mut self,
+        plugin: Box<dyn GamePlugin>,
+        world: &mut World,
+    ) -> Result<PluginReport, ScriptError> {
+        self.install(
+            LoadedPlugin { plugin, _lib: None },
+            world,
+            ModuleKind::Native,
+            0,
+        )
+    }
+
+    /// Loads a plugin library and registers it into `world`. A library that fails its
+    /// header check, or whose `register` panics, is refused and nothing changes.
+    ///
+    /// The world then holds code from the library: call [`Self::unload_plugin`], or drop the
+    /// world, before dropping the host.
+    pub fn load_plugin(
+        &mut self,
+        path: &Path,
+        world: &mut World,
+    ) -> Result<PluginReport, ScriptError> {
+        let started = euc_kernel::Stopwatch::start();
+        let loaded = open(path)?;
+        let load_us = started.elapsed().as_micros() as u64;
+        self.install(loaded, world, ModuleKind::Native, load_us)
+    }
+
+    fn install(
+        &mut self,
+        loaded: LoadedPlugin,
+        world: &mut World,
+        kind: ModuleKind,
+        load_us: u64,
+    ) -> Result<PluginReport, ScriptError> {
+        if self.plugin.is_some() {
+            return self.swap_to(loaded, world, load_us);
+        }
+        let started = euc_kernel::Stopwatch::start();
+        register(&*loaded.plugin, world)?;
+        let report = PluginReport {
+            name: loaded.plugin.name().into(),
+            version: loaded.plugin.version(),
+            entities: world.alive_count(),
+            load_us,
+            swap_us: started.elapsed().as_micros() as u64,
+            ..PluginReport::default()
+        };
+        self.set_plugin(loaded, kind);
+        Ok(report)
+    }
+
+    /// The full swap: check and load the library at `path`, snapshot the world by component
+    /// name, unregister the running plugin, rebuild the world, register the new plugin and
+    /// restore. On any failure the old plugin keeps running with the world as it was.
+    pub fn swap_plugin(
+        &mut self,
+        path: &Path,
+        world: &mut World,
+    ) -> Result<PluginReport, ScriptError> {
+        if !self.settings.hot_reload {
+            return Err(ScriptError::HotReloadOff);
+        }
+        let started = euc_kernel::Stopwatch::start();
+        let loaded = open(path)?;
+        let load_us = started.elapsed().as_micros() as u64;
+        self.swap_to(loaded, world, load_us)
+    }
+
+    fn swap_to(
+        &mut self,
+        new: LoadedPlugin,
+        world: &mut World,
+        load_us: u64,
+    ) -> Result<PluginReport, ScriptError> {
+        let started = euc_kernel::Stopwatch::start();
+        let snap = world.snapshot_ron().map_err(snapshot_err)?;
+        self.capture(&snap);
+        let old = self.plugin.take();
+        if let Some(old) = &old {
+            let _ = old.plugin.try_unregister(world);
+        }
+        // Everything the old code put in the world drops here, while its library is loaded.
+        *world = self.fresh_world();
+        let outcome = register(&*new.plugin, world)
+            .and_then(|()| world.restore_ron_known(&snap).map_err(snapshot_err));
+        match outcome {
+            Ok((restored, dropped)) => {
+                let report = PluginReport {
+                    name: new.plugin.name().into(),
+                    version: new.plugin.version(),
+                    types_restored: restored as u32,
+                    types_dropped: dropped,
+                    entities: world.alive_count(),
+                    load_us,
+                    swap_us: started.elapsed().as_micros() as u64,
+                };
+                drop(old);
+                self.set_plugin(new, ModuleKind::Native);
+                Ok(report)
+            }
+            Err(err) => {
+                *world = self.fresh_world();
+                drop(new);
+                if let Some(old) = old {
+                    register(&*old.plugin, world)?;
+                    self.plugin = Some(old);
+                }
+                world.restore_ron_known(&snap).map_err(snapshot_err)?;
+                Err(err)
+            }
+        }
+    }
+
+    /// Unregisters and unloads the running plugin. The world is rebuilt from the host's
+    /// world setup with the snapshot of the components that are still registered.
+    pub fn unload_plugin(&mut self, world: &mut World) -> Result<(), ScriptError> {
+        let Some(old) = self.plugin.take() else {
+            return Ok(());
+        };
+        let snap = world.snapshot_ron().map_err(snapshot_err)?;
+        let _ = old.plugin.try_unregister(world);
+        *world = self.fresh_world();
+        drop(old);
+        self.native = None;
+        self.loaded_version = None;
+        world.restore_ron_known(&snap).map_err(snapshot_err)?;
+        Ok(())
+    }
+}

@@ -139,6 +139,7 @@ impl SkinProfile {
             emissive: [0.0; 3],
             roughness: self.roughness.clamp(0.0, 1.0),
             metallic: 0.0,
+            occlusion: 1.0,
         }
     }
 }
