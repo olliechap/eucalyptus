@@ -31,7 +31,7 @@ use euc_nav::{
     RegionPartition, TileParts, MAX_VERTS_PER_POLY,
 };
 
-pub use cache::{ObstacleId, TileCache};
+pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
 #[cfg(feature = "physics")]
 pub use physics::PhysicsSource;
 pub use source::NavGeometrySource;

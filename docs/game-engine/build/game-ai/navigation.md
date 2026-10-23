@@ -29,9 +29,12 @@
   `NavLadder`s and tagged colliders (`ladders.rs`), gated doors, and per-kind `LinkCosts` from the
   agent profile that the search and the crowd's link timing read; tests in
   `euc_nav_build/tests/links.rs`.
+- Dynamic obstacles and area marking (NAV-05, review): `move_obstacle`, `add_area`, budgeted
+  `TileCache::rebuild` on jobs with whole-batch swaps, `PathCorridor::repair` and in-place crowd
+  repair; tests in `euc_nav_build/tests/dynamic.rs`.
 - **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
-  renderer path for the debug draws. Settings: 19 keys, 9 live (`flowfield_min_agents`,
-  `rebuild_budget_ms` and the debug draws are not).
+  renderer path for the debug draws. Settings: 19 keys, 10 live (`flowfield_min_agents` and the
+  debug draws are not).
 
 ## Work packages
 
@@ -116,7 +119,7 @@ like players.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NAV-02 | todo |
+| P3a | M | NAV-02 | review |
 
 **Goal.** Moving crates, vehicles parked mid-level and closed shutters carve the tile cache at run
 time with batched dirty regions and atomic tile swaps, and paths in flight repair their corridors.

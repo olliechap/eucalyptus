@@ -33,6 +33,8 @@ pub struct NavSettings {
     /// `nav.crowd_lod_distances.lod0` to `lod2`: the farthest an agent may be from the
     /// nearest viewer and still get full avoidance, reduced avoidance, and separation.
     pub crowd_lod_distances_m: [f32; 3],
+    /// `nav.rebuild_budget_ms`: tile rebuild time per tick, spent against a fixed cost per tile.
+    pub rebuild_budget_ms: f32,
     /// `nav.debug_draw.*`: debug overlays.
     pub debug: NavDebugFlags,
 }
@@ -47,6 +49,7 @@ impl Default for NavSettings {
             slice_max_nodes: 512,
             orca_max_neighbours: 10,
             crowd_lod_distances_m: [40.0, 120.0, 300.0],
+            rebuild_budget_ms: 2.0,
             debug: NavDebugFlags::default(),
         }
     }
@@ -83,6 +86,9 @@ impl NavSettings {
         }
         if let Some(v) = num("nav.slice_max_nodes", 32.0, 8192.0) {
             out.slice_max_nodes = v as u32;
+        }
+        if let Some(v) = num("nav.rebuild_budget_ms", 0.1, 10.0) {
+            out.rebuild_budget_ms = v as f32;
         }
         if let Some(v) = num("nav.orca_max_neighbours", 1.0, 32.0) {
             out.orca_max_neighbours = v as u32;

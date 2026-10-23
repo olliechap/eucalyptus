@@ -14,6 +14,9 @@ use crate::{LinkId, NavLayer, NavLinkKind, NavMesh, PathFailure, PathGoal, PolyR
 /// Polygons a single path search may hold.
 pub const MAX_SEARCH_NODES: usize = 65_536;
 
+/// Most A* expansions [`PathCorridor::repair`] spends before it gives up.
+pub const REPAIR_MAX_NODES: usize = 4_096;
+
 /// How the corridor goes from one polygon to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorridorStep {
@@ -780,6 +783,76 @@ impl PathCorridor {
         steps.extend_from_slice(&self.steps[j..]);
         self.polys = polys;
         self.steps = steps;
+    }
+
+    /// Mends the corridor after tiles under it were swapped or a link on it went away: plans
+    /// from the agent to the first polygon past the stale part that still resolves (the goal
+    /// when none does), keeps the rest of the corridor, and string-pulls it again. The search
+    /// spends at most [`REPAIR_MAX_NODES`] expansions. False when it cannot mend it, so the
+    /// caller plans from scratch; the corridor is left as it was.
+    pub fn repair(&mut self, mesh: &NavMesh, filter: &QueryFilter, extents: Vec3) -> bool {
+        if self.is_valid(mesh) {
+            return true;
+        }
+        let mut keep = self
+            .polys
+            .iter()
+            .rposition(|p| !mesh.is_valid(*p))
+            .map_or(0, |k| k + 1);
+        // A link step joins `polys[i]` to `polys[i + 1]`; a stale one means keeping from `i + 1`.
+        if let Some(i) = self.steps.iter().rposition(|s| match s {
+            CorridorStep::Link { link, .. } => mesh.link_ends(*link).is_none(),
+            CorridorStep::Portal => false,
+        }) {
+            keep = keep.max(i + 1);
+        }
+        let goal = match self.polys.get(keep) {
+            Some(p) => match mesh.poly_centre(*p) {
+                Some(c) => c,
+                None => return false,
+            },
+            None => self.target,
+        };
+        let Ok(mut search) = Search::new(
+            mesh,
+            self.layer,
+            self.pos,
+            &PathGoal::Point(goal),
+            extents,
+            filter,
+            None,
+        ) else {
+            return false;
+        };
+        search.step(mesh, REPAIR_MAX_NODES);
+        if !search.is_done() {
+            return false;
+        }
+        let Ok((head, _, partial)) = search.finish(mesh) else {
+            return false;
+        };
+        if partial {
+            return false;
+        }
+        let (mut polys, mut steps) = (head.polys, head.steps);
+        if keep < self.polys.len() {
+            if polys.last() != self.polys.get(keep) {
+                return false;
+            }
+            polys.extend_from_slice(&self.polys[keep + 1..]);
+            steps.extend_from_slice(&self.steps[keep..]);
+        }
+        let end = self.target.relative_to(head.pos);
+        let mut waypoints =
+            straight_path(mesh, head.pos, &polys, &steps, Vec3::ZERO, end, usize::MAX);
+        if let Some(first) = waypoints.first_mut() {
+            first.kind = WaypointKind::Start;
+        }
+        self.polys = polys;
+        self.steps = steps;
+        self.pos = head.pos;
+        self.waypoints = waypoints;
+        true
     }
 
     /// Steps the corridor past the link at its start, once the mover has traversed it.

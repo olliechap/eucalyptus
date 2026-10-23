@@ -127,11 +127,17 @@ pub struct CrowdAgent {
     arrived_sent: bool,
     /// Distance to the next corner; nearer agents go first through narrow places.
     corner_dist: f32,
+    repairs: u32,
 }
 
 impl CrowdAgent {
     pub fn params(&self) -> &CrowdAgentParams {
         &self.params
+    }
+
+    /// Times its corridor was mended in place after the tiles under it changed.
+    pub fn repairs(&self) -> u32 {
+        self.repairs
     }
 
     pub fn position(&self) -> WorldPos {
@@ -416,6 +422,7 @@ impl Crowd {
             ticks: 0,
             arrived_sent: false,
             corner_dist: f32::MAX,
+            repairs: 0,
         };
         let id = match self.agents.iter().position(Option::is_none) {
             Some(i) => {
@@ -798,6 +805,15 @@ impl Crowd {
         };
         if a.travel.is_some() {
             return;
+        }
+        // Tiles under the corridor were swapped: mend it in place so the agent keeps walking,
+        // and plan from scratch only when that fails.
+        let filter = a.params.filter;
+        if let Some(c) = a.corridor.as_mut().filter(|c| !c.is_valid(mesh)) {
+            if c.repair(mesh, &filter, extents) {
+                a.repairs += 1;
+                a.walls_at = None;
+            }
         }
         let invalid = a.corridor.as_ref().is_some_and(|c| !c.is_valid(mesh));
         let stale_partial = a.partial

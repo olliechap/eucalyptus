@@ -138,6 +138,20 @@ impl NavMesh {
         Ok(tile.origin().offset(tile.closest_local(p, tile.local(pos))))
     }
 
+    /// The middle of polygon `poly` (the mean of its corners), on its surface.
+    pub fn poly_centre(&self, poly: PolyRef) -> Option<WorldPos> {
+        let (_, tile, p) = self.resolve_slot(poly)?;
+        let np = &tile.polys[p];
+        let n = usize::from(np.vert_count).max(1);
+        let mut sum = Vec3::ZERO;
+        for &i in &np.verts[..n] {
+            let v = tile.verts[usize::from(i)];
+            sum = sum + Vec3::new(v[0], v[1], v[2]);
+        }
+        let mid = sum * (1.0 / n as f32);
+        Some(tile.origin().offset(tile.closest_local(p, mid)))
+    }
+
     /// The surface height under `pos` on polygon `poly`, when `pos` is over it.
     pub fn poly_height(&self, poly: PolyRef, pos: WorldPos) -> Option<f64> {
         let (_, tile, p) = self.resolve_slot(poly)?;
