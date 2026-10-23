@@ -66,7 +66,7 @@ tests unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Fast projectiles (and hitscan with travel) sweep through the query snapshot in batches each
 tick with no tunnelling, results in input order, Morton-ordered internally.
