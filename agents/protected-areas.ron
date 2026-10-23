@@ -18,6 +18,11 @@
             why: "The allocator and memory budgets every crate relies on.",
         ),
         (
+            path: "engine/layers.ron",
+            owners: ["architect"],
+            why: "The layer map: which crates may depend on which.",
+        ),
+        (
             path: "engine/crates/*/euc_rhi*/**",
             owners: ["architect"],
             why: "The GPU abstraction and its backends: unsafe code under every renderer.",

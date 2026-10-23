@@ -13,8 +13,9 @@
 - `euc_build`: `required_checks()` and `policy_files()` name the checks; `ci.rs` holds
   `CiPipeline`, `CiStep`, `run_pipeline`, `CiReport`, `CiSettings` and the affected-crate selector
   (BUILD-08, review). It runs nothing itself: `xtask ci` execs each step.
-- `xtask` (945 lines): `check-deps` with `LAYERS` and `PEERS` hard-coded in `layers.rs` (normal
-  `[dependencies]` only), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
+- `xtask` (945 lines): `check-deps` against the layer map in `engine/layers.ron`, read through
+  `euc_agents::LayerMap` as agent orchestration's plan validator reads it (normal
+  `[dependencies]` only; BUILD-05, review; the file is a protected area for the architect), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
   (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
   `package`, `repro`, `budgets-sync`.
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
@@ -163,7 +164,7 @@ their content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-01 | todo |
+| M1 | S | BUILD-01 | review |
 
 **Goal.** `LAYERS` and `PEERS` move from `layers.rs` to `engine/layers.ron`, read by `xtask`,
 `euc_knowledge` and agent orchestration's plan validator, so the map has one source.

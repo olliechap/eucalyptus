@@ -218,17 +218,17 @@ impl ProtectedAreas {
     }
 }
 
-/// The layer of every `euc_*` crate and the same-layer edges allowed, as the workspace's layer
-/// check has them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The layer of every `euc_*` crate and the same-layer edges allowed, from the workspace's
+/// layer map (`engine/layers.ron`), which the layer check reads too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayerMap {
     pub layers: BTreeMap<String, u8>,
     pub peers: BTreeSet<(String, String)>,
 }
 
 impl LayerMap {
-    /// Where the layer check keeps its table, relative to the project root.
-    pub const SOURCE: &'static str = "engine/xtask/src/layers.rs";
+    /// Where the layer map lives, relative to the project root.
+    pub const SOURCE: &'static str = "engine/layers.ron";
 
     pub fn new(layers: &[(&str, u8)], peers: &[(&str, &str)]) -> Self {
         Self {
@@ -240,50 +240,21 @@ impl LayerMap {
         }
     }
 
-    /// Reads the `LAYERS` and `PEERS` tables from the layer check's source: each
-    /// `("euc_name", 3),` line in the first and `("euc_a", "euc_b"),` line in the second.
-    pub fn from_layers_rs(text: &str) -> Self {
-        let mut map = Self::default();
-        let mut table = "";
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with("const LAYERS") {
-                table = "layers";
-            } else if line.starts_with("const PEERS") {
-                table = "peers";
-            } else if line.starts_with("];") {
-                table = "";
-            }
-            let Some(inner) = line.strip_prefix('(').and_then(|l| l.strip_suffix("),")) else {
-                continue;
-            };
-            let mut parts = inner.split(',').map(str::trim);
-            let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
-                continue;
-            };
-            let unquote = |s: &str| s.strip_prefix('"')?.strip_suffix('"').map(str::to_string);
-            match (table, unquote(a)) {
-                ("layers", Some(name)) => {
-                    if let Ok(layer) = b.parse() {
-                        map.layers.insert(name, layer);
-                    }
-                }
-                ("peers", Some(from)) => {
-                    if let Some(to) = unquote(b) {
-                        map.peers.insert((from, to));
-                    }
-                }
-                _ => {}
-            }
-        }
-        map
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// The map as RON, without the comments the file keeps.
+    pub fn to_ron(&self) -> String {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .expect("a layer map always serialises")
     }
 
     /// Reads [`Self::SOURCE`] under the project root.
     pub fn load(root: &Path) -> io::Result<Self> {
-        Ok(Self::from_layers_rs(&fs::read_to_string(
-            root.join(Self::SOURCE),
-        )?))
+        let text = fs::read_to_string(root.join(Self::SOURCE))?;
+        Self::from_ron(&text)
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("{}: {e}", Self::SOURCE)))
     }
 
     /// Whether `from` may depend on `to`. A crate the map does not know is not checked here; the

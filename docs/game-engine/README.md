@@ -300,7 +300,7 @@ engine/
 ├── Cargo.toml                  # [workspace] members, shared [workspace.dependencies], lints
 ├── rust-toolchain.toml         # pinned toolchain (Rust 1.99)
 ├── deny.toml                   # cargo-deny: licences, advisories, bans
-├── xtask/                      # cargo xtask: check-deps (layer map in src/layers.rs), gates, codegen
+├── xtask/                      # cargo xtask: check-deps (layer map in ../layers.ron), gates, codegen
 ├── crates/
 │   ├── core/
 │   │   ├── euc_kernel/         # core/runtime-kernel; + euc_kernel_macros
@@ -364,7 +364,7 @@ Conventions:
 
 1. A crate may depend on crates in lower layers.
 2. A crate may depend on a same-layer peer only if both module specs list that edge; `PEERS` in
-   `engine/xtask/src/layers.rs` records it once code uses it. No cycles, ever.
+   `engine/layers.ron` records it once code uses it. No cycles, ever.
 3. Upward communication uses ECS components/events, or traits defined in the lower crate and
    implemented in the higher one (e.g. input's `AimAssist` trait, implemented by
    gameplay-framework).
@@ -375,7 +375,7 @@ Conventions:
    `euc_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
 
 `xtask check-deps` checks rules 1, 2 and 4 in CI. It reads each crate's `[dependencies]` (not
-dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 is build-system's
+dev-dependencies) against the layer map in `engine/layers.ron`. Rule 5 is build-system's
 `server-ship` profile check.
 
 ### 7.2 Third-party dependency rules

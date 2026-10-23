@@ -27,7 +27,7 @@ Agents drive the engine through `eucalyptus-mcp`, the MCP server in `euc_engine_
 Claude Code and other harnesses is in [`docs/agents.md`](../docs/agents.md).
 
 `xtask check-deps` enforces the layer rules: a crate depends only on lower layers or on a
-same-layer peer listed in `xtask/src/layers.rs`, and every `euc_*` crate must have a layer there.
+same-layer peer listed in `layers.ron`, and every `euc_*` crate must have a layer there.
 
 ## Layout
 
