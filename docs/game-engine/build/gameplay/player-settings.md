@@ -43,6 +43,12 @@
 
 **Goal.** Measure the timed pass on the reference GPUs and set the bands in `timed_tier` from data.
 
+**How to measure.** On the reference machine, from `engine/`:
+`cargo run --release -p euc_settings --example gpu_probe`. It prints the GPU, vendor, backend and
+driver, then five runs of the timed pass (32 passes within 2 s each) with each run's 1080p time in
+microseconds and the tier today's bands give it. Paste the whole output, with the date, into this
+WP's review.
+
 **Done when.** The bands and the measurements are in the module spec; `cargo test -p euc_settings`.
 
 **Review.** Measurements recorded with GPU, driver and date.
