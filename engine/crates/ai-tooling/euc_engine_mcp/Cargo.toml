@@ -28,6 +28,7 @@ euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
+euc_package = { workspace = true, features = ["tools"] }
 euc_gameplay = { workspace = true }
 euc_audio = { workspace = true }
 euc_script = { workspace = true }

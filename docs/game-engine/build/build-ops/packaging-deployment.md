@@ -21,10 +21,16 @@
 - PKG-01 (review): manifest format 2 records each `.mpak`'s Merkle root and whether it is signed
   (`mpak_roots`); `verify_install` checks a `.mpak` through its root, blocks and signature instead
   of its whole-file hash, and format 1 manifests still verify. `euc_io` is no longer behind `tools`.
+- PKG-02 (review): a pipeline's `Package([...])` step runs `xtask package` under
+  `build.pre_merge_timeout_min` (`PipelineStep::time_limit`), and `xtask ci --pipeline <file>`
+  runs a pipeline other than `pre-merge.ron`. The engine MCP server's `package` surface has
+  `package_pack` (`asset.write`: a sideload image and zip for this machine, signed with a dev key
+  the server makes in memory on its first pack) and `package_verify` (`asset.read`: an image or an
+  archive against that key). Nothing reads a key from the repository or uploads.
 - **Missing:** a warm-up that lasts past the first launch (needs the RHI's on-disk pipeline
   cache, RHI-05) and its loading-screen progress, real signing and store upload (need a person with
   certificates and accounts), the delta applicator and live patch, DLC, the mod packer, console
-  targets, server images, certification reports, the agent surface, `CiStep::Package`. Settings: 4
+  targets, server images, certification reports. Settings: 4
   keys, 2 live.
 
 ## Work packages
@@ -55,7 +61,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-08 | todo |
+| M1 | S | BUILD-08 | review |
 
 **Goal.** A pipeline can run a sideload pack of a game as a step, and agents can run a pack and
 verify an archive through `package_pack` and `package_verify` tools (with a dev key generated per

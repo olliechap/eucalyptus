@@ -25,7 +25,9 @@ fn main() {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
-            eprintln!("       cargo run -p xtask -- ci [--affected [--base <ref>]]");
+            eprintln!(
+                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>]"
+            );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- plan [--ready | --json | --file <ID>]");
@@ -97,7 +99,22 @@ fn ci(args: Vec<String>) {
     use euc_build::{run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, PRE_MERGE};
 
     let root = workspace_root();
-    let pipeline = match CiPipeline::load(&root, PRE_MERGE) {
+    let mut affected_flag = false;
+    let mut base = "origin/main".to_string();
+    let mut file = PRE_MERGE.to_string();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--affected" => affected_flag = true,
+            "--base" => base = args.next().unwrap_or(base),
+            "--pipeline" => file = args.next().unwrap_or(file),
+            other => {
+                eprintln!("ci: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let pipeline = match CiPipeline::load(&root, &file) {
         Ok(pipeline) => pipeline,
         Err(err) => {
             eprintln!("ci: {err}");
@@ -105,19 +122,6 @@ fn ci(args: Vec<String>) {
         }
     };
     let settings = CiSettings::load(&root.join(".."));
-    let mut affected_flag = false;
-    let mut base = "origin/main".to_string();
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--affected" => affected_flag = true,
-            "--base" => base = args.next().unwrap_or(base),
-            other => {
-                eprintln!("ci: unknown argument {other}");
-                std::process::exit(2);
-            }
-        }
-    }
     let affected = if affected_flag && settings.affected_tests {
         match affected::select(&root, &base) {
             Ok(Some(set)) => {
@@ -153,11 +157,7 @@ fn ci(args: Vec<String>) {
             }
         }
         let started = std::time::Instant::now();
-        let limit = step
-            .timeout_min
-            .or(matches!(step.step, CiStep::Verify(_) | CiStep::Package(_))
-                .then_some(settings.step_timeout_min))
-            .map(|min| std::time::Duration::from_secs(u64::from(min) * 60));
+        let limit = step.time_limit(&settings);
         let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut command = match &step.step {
             CiStep::Cargo(cargo_args) => {
