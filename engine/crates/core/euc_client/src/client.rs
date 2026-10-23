@@ -18,7 +18,7 @@ use euc_reflect::settings::Tier;
 use euc_renderer::{
     FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
 };
-use euc_rhi::{Device, DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
+use euc_rhi::{Device, DeviceDesc, Instance, InstanceDesc, RhiSettings, Swapchain, SwapchainDesc};
 use euc_settings::{
     device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, ScreenCommand,
     ScreenEffect, ScreenState,
@@ -264,11 +264,10 @@ impl Client {
                 eprintln!("{program}: settings: {e}");
             }
         }
+        let mut swapchain_desc = SwapchainDesc::new([size.width.max(1), size.height.max(1)]);
+        swapchain_desc.present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
         let swapchain = device
-            .create_swapchain(
-                surface,
-                &SwapchainDesc::new([size.width.max(1), size.height.max(1)]),
-            )
+            .create_swapchain(surface, &swapchain_desc)
             .map_err(|e| e.to_string())?;
         let output_format = swapchain.format();
         let parts = WindowParts { window, swapchain };
@@ -488,6 +487,7 @@ impl Client {
 
     /// Applies the player's settings: the preset's quality tier and every row the renderer's
     /// features read, from the module settings files and the player's saved values; the
+    /// swapchain's present mode (`rhi.present_mode`); the
     /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
@@ -498,6 +498,13 @@ impl Client {
         }
         let settings = &self.settings;
         self.renderer.apply_settings(&|k| settings.value(k));
+        let present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
+        if let Some(parts) = &mut self.window {
+            if parts.swapchain.present_mode() != present_mode {
+                // The surface falls back to a mode it has, so this does not fail.
+                let _ = parts.swapchain.set_present_mode(present_mode);
+            }
+        }
         if let Some(audio) = &mut self.audio {
             audio
                 .engine

@@ -142,6 +142,16 @@ pub struct Swapchain {
     config: wgpu::SurfaceConfiguration,
     format: Format,
     mode: PresentMode,
+    /// The frame latency asked for; low latency uses 1 whatever this is.
+    latency: u8,
+}
+
+/// Frames queued for present under `mode`, given the latency asked for.
+fn frame_latency(mode: PresentMode, requested: u8) -> u32 {
+    u32::from(match mode {
+        PresentMode::LowLatency => 1,
+        _ => requested.clamp(1, 3),
+    })
 }
 
 impl Swapchain {
@@ -180,10 +190,8 @@ impl Swapchain {
             (desc.extent[0], desc.extent[1]),
             device.caps().max_texture_dimension_2d,
         );
-        config.desired_maximum_frame_latency = u32::from(match desc.present_mode {
-            PresentMode::LowLatency => 1,
-            _ => desc.max_frame_latency.clamp(1, 3),
-        });
+        config.desired_maximum_frame_latency =
+            frame_latency(desc.present_mode, desc.max_frame_latency);
         surface.raw.configure(device.raw(), &config);
         Ok(Self {
             device: device.clone(),
@@ -192,6 +200,7 @@ impl Swapchain {
             config,
             format,
             mode: desc.present_mode,
+            latency: desc.max_frame_latency.clamp(1, 3),
         })
     }
 
@@ -263,12 +272,18 @@ impl Swapchain {
         Ok(())
     }
 
-    /// Switches mode, falling back to what the surface supports.
+    /// Switches mode, falling back to what the surface supports; never fails for a mode the
+    /// surface lacks. Low latency also queues one frame, and leaving it restores the latency
+    /// asked for.
     pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), RhiError> {
         let picked = mode.pick(&self.caps.present_modes);
+        let latency = frame_latency(mode, self.latency);
         self.mode = mode;
-        if picked != self.config.present_mode {
+        if picked != self.config.present_mode
+            || latency != self.config.desired_maximum_frame_latency
+        {
             self.config.present_mode = picked;
+            self.config.desired_maximum_frame_latency = latency;
             self.reconfigure();
         }
         Ok(())
@@ -285,7 +300,8 @@ impl Swapchain {
                 format!("frame latency {frames}; allowed 1 to 3"),
             )));
         }
-        self.config.desired_maximum_frame_latency = u32::from(frames);
+        self.latency = frames;
+        self.config.desired_maximum_frame_latency = frame_latency(self.mode, frames);
         self.reconfigure();
         Ok(())
     }
@@ -342,5 +358,39 @@ mod tests {
         );
         assert_eq!(PresentMode::parse("vrr"), Some(PresentMode::Vrr));
         assert_eq!(PresentMode::parse("bogus"), None);
+    }
+
+    #[test]
+    fn present_mode_falls_back_when_unsupported() {
+        use wgpu::PresentMode as Raw;
+        let all = [Raw::Fifo, Raw::Mailbox, Raw::Immediate];
+        assert_eq!(PresentMode::Immediate.pick(&all), Raw::Immediate);
+        assert_eq!(PresentMode::LowLatency.pick(&all), Raw::Mailbox);
+        assert_eq!(PresentMode::Vrr.pick(&all), Raw::Mailbox);
+        assert_eq!(PresentMode::Fifo.pick(&all), Raw::Fifo);
+        // A surface with vsync only.
+        let fifo = [Raw::Fifo];
+        for mode in [
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+            PresentMode::Vrr,
+            PresentMode::LowLatency,
+        ] {
+            assert_eq!(mode.pick(&fifo), Raw::Fifo, "{mode:?}");
+        }
+        // Immediate prefers mailbox over vsync when it cannot tear.
+        assert_eq!(
+            PresentMode::Immediate.pick(&[Raw::Fifo, Raw::Mailbox]),
+            Raw::Mailbox
+        );
+        // A surface that lists only a mode the table never names still gets that mode.
+        assert_eq!(
+            PresentMode::Fifo.pick(&[Raw::FifoRelaxed]),
+            Raw::FifoRelaxed
+        );
+        assert_eq!(PresentMode::Fifo.pick(&[]), Raw::Fifo);
+        assert_eq!(frame_latency(PresentMode::LowLatency, 3), 1);
+        assert_eq!(frame_latency(PresentMode::Vrr, 3), 3);
+        assert_eq!(frame_latency(PresentMode::Fifo, 9), 3);
     }
 }
