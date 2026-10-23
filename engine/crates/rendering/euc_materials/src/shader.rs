@@ -212,8 +212,11 @@ struct MatGBufferOut {
 
 // The renderer's thin G-buffer layout (see euc_renderer::deferred).
 fn mat_gbuffer(in: MatVsOut, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
-    var base = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
-    var emissive = max(m.emissive, vec3<f32>(0.0));
+    // The instance's overrides: a tint on the base colour and added emission.
+    let tint = instance_overrides[in.ids.x * 2u].rgb;
+    let glow = instance_overrides[in.ids.x * 2u + 1u].rgb;
+    var base = clamp(m.base_color * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    var emissive = max(m.emissive + glow, vec3<f32>(0.0));
     // r.mat.debug_bins: colour by material bin.
     if ((u_mat.header.y & 1u) != 0u) {
         base = mat_bin_color(u_mat.header.z);
@@ -290,7 +293,7 @@ pub fn view_layout_desc() -> BindGroupLayoutDesc {
 pub fn scene_layout_desc() -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new(
         "renderer.scene",
-        (0..8)
+        (0..9)
             .map(|b| BindGroupLayoutEntry::new(b, ShaderStages::ALL, BindingType::STORAGE_READ))
             .collect(),
     )

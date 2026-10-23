@@ -664,6 +664,64 @@ impl MaterialRuntime {
         Ok(id)
     }
 
+    /// Removes an instance at run time: its parameter block and bind group are freed and its
+    /// renderer material goes back to the scene for reuse. Refused while another instance
+    /// inherits from it or a scene instance still draws with it.
+    pub fn remove_instance(
+        &mut self,
+        scene: &mut GpuScene,
+        name: &str,
+    ) -> Result<(), MaterialError> {
+        let entry = self
+            .instances
+            .get(name)
+            .ok_or_else(|| MaterialError::Unknown(name.into()))?;
+        if let Some(child) = self.instances.values().find(|i| i.def.parent == name) {
+            return Err(MaterialError::InUse {
+                name: name.into(),
+                by: child.def.name.clone(),
+            });
+        }
+        if let Some(id) = entry.id {
+            scene
+                .remove_material(id)
+                .map_err(|_| MaterialError::InUse {
+                    name: name.into(),
+                    by: "an instance in the scene".into(),
+                })?;
+        }
+        if let Some(bound) = self.instances.remove(name).and_then(|entry| entry.bound) {
+            // This frame's draws must not name the freed bind group.
+            self.frame_draws
+                .retain(|draw| draw.bind_group != bound.bind_group);
+            self.frame_shadow
+                .retain(|draw| draw.bind_group != bound.bind_group);
+            self.blocks.release(bound.block);
+            self.device.destroy_bind_group(bound.bind_group);
+        }
+        Ok(())
+    }
+
+    /// Removes a material at run time, with its compiled modules. Refused while an instance uses
+    /// it; remove those first.
+    pub fn remove_material(&mut self, name: &str) -> Result<(), MaterialError> {
+        if !self.materials.contains_key(name) {
+            return Err(MaterialError::Unknown(name.into()));
+        }
+        if let Some(user) = self
+            .instances
+            .values()
+            .find(|i| i.material == name || i.def.parent == name)
+        {
+            return Err(MaterialError::InUse {
+                name: name.into(),
+                by: user.def.name.clone(),
+            });
+        }
+        self.materials.remove(name);
+        Ok(())
+    }
+
     fn insert_instance(
         &mut self,
         instance: MaterialInstance,

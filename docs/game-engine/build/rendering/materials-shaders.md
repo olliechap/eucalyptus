@@ -17,11 +17,12 @@
   hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
   materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
-  glTF occlusion maps on UV set 0 or 1 (MAT-02, review). 7 of 8 settings live.
+  glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
+  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 7 of 8 settings live.
 - **Missing:** Slang and the compiler service, bindless parameters, visibility-buffer classify and
   resolve, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
-  particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`,
-  per-entity overrides, run-time removal, the session commands of the agent surface.
+  particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
+  commands of the agent surface.
 
 ## Work packages
 
@@ -64,7 +65,7 @@ same PR, flagged for a person's review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** Materials and instances can be removed at run time (their parameter blocks and bind groups
 freed), and an entity can override a few parameters (tint, emissive) in the GPU scene without its

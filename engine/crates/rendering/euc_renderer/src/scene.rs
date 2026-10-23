@@ -13,6 +13,10 @@
 //! | 4 | materials ([`MaterialParams`]) | 48 each |
 //! | 5 | geometry table ([`crate::mesh::GEOMETRY_STRIDE`]) | 112 each |
 //! | 6, 7 | joint palette and last frame's palette, 3 affine rows per joint | 48 each |
+//! | 8 | per-instance overrides ([`InstanceOverrides`]): tint, then added emission | 32 |
+//!
+//! A removed material's entry goes back to the default parameters and is reused by the next
+//! [`GpuScene::add_material`].
 //!
 //! Slots stay dense: removing an instance moves the last one into its slot. The previous
 //! transform is the transform at the end of the previous frame, so motion vectors are right for
@@ -125,6 +129,45 @@ impl MaterialParams {
     }
 }
 
+/// Parameters one instance overrides without a material of its own: a tint that multiplies the
+/// material's base colour, and emission added to the material's. The tint's alpha is kept for
+/// translucent surfaces, which no pass draws yet. The default changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstanceOverrides {
+    pub tint: [f32; 4],
+    /// Linear radiance added to the material's emission.
+    pub emissive: [f32; 3],
+}
+
+impl Default for InstanceOverrides {
+    fn default() -> Self {
+        Self {
+            tint: [1.0; 4],
+            emissive: [0.0; 3],
+        }
+    }
+}
+
+impl InstanceOverrides {
+    fn to_bytes(self) -> [u8; 32] {
+        let values = [
+            self.tint[0],
+            self.tint[1],
+            self.tint[2],
+            self.tint[3],
+            self.emissive[0],
+            self.emissive[1],
+            self.emissive[2],
+            0.0,
+        ];
+        let mut out = [0u8; 32];
+        for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+}
+
 /// What to spawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceDesc {
@@ -167,6 +210,7 @@ struct Instance {
     flags: u32,
     /// `(palette offset, joints)`.
     skin: Option<(u32, u32)>,
+    overrides: InstanceOverrides,
 }
 
 /// Upload counters, for tests and the stats overlay.
@@ -189,6 +233,8 @@ pub struct GpuScene {
     material_flags: Vec<u32>,
     material_capacity: u32,
     materials_dirty: bool,
+    /// Removed material entries, reused by the next `add_material`.
+    free_materials: Vec<u32>,
     instances: Vec<Instance>,
     /// Per id index: `(slot or NO_SLOT, generation)`.
     ids: Vec<(u32, u32)>,
@@ -204,6 +250,7 @@ pub struct GpuScene {
     previous: Buffer,
     bounds: Buffer,
     info: Buffer,
+    overrides: Buffer,
     material_buffer: Buffer,
     palette: Vec<[f32; 12]>,
     prev_palette: Vec<[f32; 12]>,
@@ -233,7 +280,7 @@ impl GpuScene {
     /// An empty scene holding at most `max_instances` instances (`r.max_instances`).
     pub fn new(device: &Device, max_instances: u32) -> Result<Self, RenderError> {
         let capacity = INITIAL_INSTANCES.min(max_instances.max(1));
-        let entries = (0..8)
+        let entries = (0..9)
             .map(|binding| {
                 BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
             })
@@ -246,6 +293,7 @@ impl GpuScene {
             material_flags: vec![0],
             material_capacity: INITIAL_MATERIALS,
             materials_dirty: true,
+            free_materials: Vec::new(),
             instances: Vec::new(),
             ids: Vec::new(),
             free_ids: Vec::new(),
@@ -260,6 +308,7 @@ impl GpuScene {
             previous: storage(device, "renderer.scene.previous", capacity as u64 * 48)?,
             bounds: storage(device, "renderer.scene.bounds", capacity as u64 * 16)?,
             info: storage(device, "renderer.scene.info", capacity as u64 * 16)?,
+            overrides: storage(device, "renderer.scene.overrides", capacity as u64 * 32)?,
             material_buffer: storage(
                 device,
                 "renderer.scene.materials",
@@ -297,12 +346,62 @@ impl GpuScene {
         &mut self.meshes
     }
 
-    /// Adds a material.
+    /// Adds a material, in the entry of a removed one when there is one.
     pub fn add_material(&mut self, params: MaterialParams) -> MaterialId {
+        self.materials_dirty = true;
+        if let Some(index) = self.free_materials.pop() {
+            self.materials[index as usize] = params;
+            self.material_flags[index as usize] = 0;
+            return MaterialId(index);
+        }
         self.materials.push(params);
         self.material_flags.push(0);
-        self.materials_dirty = true;
         MaterialId(self.materials.len() as u32 - 1)
+    }
+
+    /// Removes a material: its entry returns to the default parameters and flags, and the next
+    /// [`Self::add_material`] reuses it. The default material cannot be removed, nor one that
+    /// an instance still uses.
+    pub fn remove_material(&mut self, id: MaterialId) -> Result<(), RenderError> {
+        let index = id.0 as usize;
+        if id == MaterialId::DEFAULT
+            || index >= self.materials.len()
+            || self.free_materials.contains(&id.0)
+        {
+            return Err(RenderError::UnknownHandle(format!("material {}", id.0)));
+        }
+        if let Some(user) = self.instances.iter().find(|i| i.material == id) {
+            return Err(RenderError::UnknownHandle(format!(
+                "material {} is still used by instance {}",
+                id.0, user.id
+            )));
+        }
+        self.materials[index] = MaterialParams::default();
+        self.material_flags[index] = 0;
+        self.free_materials.push(id.0);
+        self.materials_dirty = true;
+        Ok(())
+    }
+
+    /// Material entries in use, the default included.
+    pub fn material_count(&self) -> u32 {
+        (self.materials.len() - self.free_materials.len()) as u32
+    }
+
+    /// Sets the parameters `id` overrides. They reach the GPU at the next upload.
+    pub fn set_overrides(
+        &mut self,
+        id: InstanceId,
+        overrides: InstanceOverrides,
+    ) -> Result<(), RenderError> {
+        let slot = self.slot_or_err(id)?;
+        self.instances[slot as usize].overrides = overrides;
+        self.mark(slot);
+        Ok(())
+    }
+
+    pub fn overrides(&self, id: InstanceId) -> Option<InstanceOverrides> {
+        Some(self.instances[self.slot(id)? as usize].overrides)
     }
 
     /// Sets a material's `MATERIAL_FLAG_*` bits. They reach the GPU at the next upload.
@@ -382,6 +481,7 @@ impl GpuScene {
             material: desc.material,
             flags: desc.flags,
             skin: None,
+            overrides: InstanceOverrides::default(),
         });
         self.dirty.push(false);
         self.mark(slot);
@@ -643,6 +743,7 @@ impl GpuScene {
                 (&mut self.previous, "renderer.scene.previous", 48),
                 (&mut self.bounds, "renderer.scene.bounds", 16),
                 (&mut self.info, "renderer.scene.info", 16),
+                (&mut self.overrides, "renderer.scene.overrides", 32),
             ] {
                 device.destroy_buffer(*buffer);
                 *buffer = storage(device, label, capacity as u64 * stride)?;
@@ -746,6 +847,7 @@ impl GpuScene {
                 self.meshes.geometry_table(),
                 self.palette_buffer,
                 self.prev_palette_buffer,
+                self.overrides,
             ]
             .into_iter()
             .map(BindingResource::buffer)
@@ -811,6 +913,7 @@ impl GpuScene {
         let mut previous = Vec::with_capacity(count * 48);
         let mut bounds = Vec::with_capacity(count * 16);
         let mut info = Vec::with_capacity(count * 16);
+        let mut overrides = Vec::with_capacity(count * 32);
         for instance in &self.instances[start as usize..end as usize] {
             let rows = self.matrix(&instance.current).to_affine_rows();
             transforms.extend(rows.iter().flat_map(|v| v.to_le_bytes()));
@@ -826,14 +929,16 @@ impl GpuScene {
                 skin,
             ];
             info.extend(words.iter().flat_map(|v| v.to_le_bytes()));
+            overrides.extend(instance.overrides.to_bytes());
         }
         device.write_buffer(self.transforms, start as u64 * 48, &transforms)?;
         device.write_buffer(self.previous, start as u64 * 48, &previous)?;
         device.write_buffer(self.bounds, start as u64 * 16, &bounds)?;
         device.write_buffer(self.info, start as u64 * 16, &info)?;
+        device.write_buffer(self.overrides, start as u64 * 32, &overrides)?;
         stats.uploaded_slots += count as u32;
         stats.upload_ranges += 1;
-        stats.uploaded_bytes += (count * 128) as u64;
+        stats.uploaded_bytes += (count * 160) as u64;
         Ok(())
     }
 }

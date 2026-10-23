@@ -40,6 +40,8 @@ struct Material {
 @group(1) @binding(5) var<storage, read> geometries: array<GeometryEntry>;
 @group(1) @binding(6) var<storage, read> palette: array<vec4<f32>>;
 @group(1) @binding(7) var<storage, read> prev_palette: array<vec4<f32>>;
+// Two per slot: the tint, then emission added to the material's (GpuScene::set_overrides).
+@group(1) @binding(8) var<storage, read> instance_overrides: array<vec4<f32>>;
 
 const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
@@ -271,7 +273,9 @@ fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
 // `fs_gbuffer`'s output, for fragment shaders that wrap it.
 fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
     let info = instance_info[in.ids.x];
-    let s = material_surface(materials[info.y], in.uv);
+    var s = material_surface(materials[info.y], in.uv);
+    s.base_color = s.base_color * instance_overrides[in.ids.x * 2u].rgb;
+    s.emissive = s.emissive + instance_overrides[in.ids.x * 2u + 1u].rgb;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
