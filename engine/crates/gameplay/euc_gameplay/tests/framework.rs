@@ -546,3 +546,71 @@ fn plugin_needs_physics_first() {
         Err(GameplayError::PhysicsMissing)
     );
 }
+
+#[test]
+fn bot_controller_fires_through_same_path() {
+    use euc_input::{ActionMap, InputAction, InputFrameAssembler};
+    let (mut h, course) =
+        TraversalHarness::on_course(0, MovementParams::default(), |c| c.short_wall).unwrap();
+    let human_feet = course.vault;
+    let (human, human_pawn) = h
+        .add_player(2, MovementParams::default(), human_feet, FACE_PLUS_X)
+        .unwrap();
+    h.world.get_mut::<PlayerController>(human).unwrap().kind = ControllerKind::LocalHuman;
+
+    // The human's fire comes from an input frame, the same frame a server would receive.
+    let bindings = IntentBindings::default();
+    let map = ActionMap::new(&[InputAction {
+        id: bindings.fire,
+        ..InputAction::button("fire")
+    }]);
+    let layout = InputFrameAssembler::from_map(&map, 8).unwrap();
+    let mut frame = euc_input::InputFrame::new(1, 0);
+    frame.set_button(layout.button_of(bindings.fire).unwrap(), true);
+    let human_intent = intent_from_frame(&frame, &layout, &bindings);
+    assert!(human_intent.actions.fire);
+    h.set_input(human, human_intent);
+
+    // The bot's brain says "look at the target and fire" in world terms.
+    let bot_intent = PawnCommand {
+        look_at: Some(Vec3::new(1.0, 0.0, 0.0)),
+        actions: PawnActions {
+            fire: true,
+            ..PawnActions::default()
+        },
+        ..PawnCommand::default()
+    }
+    .to_intent(&MoveIntent::default());
+    h.step(bot_intent);
+
+    let bot_sees = h.world.get::<PawnInput>(h.pawn).unwrap().0.actions;
+    let human_sees = h.world.get::<PawnInput>(human_pawn).unwrap().0.actions;
+    assert!(bot_sees.fire);
+    assert_eq!(bot_sees, human_sees);
+    // Looking at +X is the same yaw the harness faces.
+    assert!((bot_intent.look_yaw - FACE_PLUS_X).abs() < 1e-5);
+    // Releasing fire is seen next tick, and only a new press is an edge.
+    h.step(MoveIntent::default());
+    let released = h.world.get::<PawnInput>(h.pawn).unwrap().0.actions;
+    assert!(!released.fire);
+    assert!(bot_sees.pressed_since(&released).fire);
+    assert!(!bot_sees.pressed_since(&bot_sees).fire);
+}
+
+#[test]
+fn pawn_command_moves_toward_its_direction() {
+    let intent = PawnCommand {
+        move_dir: Vec3::new(0.0, 0.0, -2.0),
+        look_at: Some(Vec3::new(1.0, 0.0, 0.0)),
+        ..PawnCommand::default()
+    }
+    .to_intent(&MoveIntent::default());
+    // Facing +X, moving -Z is to the left at full stick.
+    assert!(
+        (intent.move_axis.x + 1.0).abs() < 1e-5,
+        "{:?}",
+        intent.move_axis
+    );
+    assert!(intent.move_axis.y.abs() < 1e-5);
+    assert!((intent.wish() - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+}

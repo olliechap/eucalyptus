@@ -35,8 +35,10 @@ pub struct PlayerController {
 
 impl Component for PlayerController {}
 
-/// This tick's intent for a controller. Whatever drives the controller writes it: the
-/// `euc_input` adapter, a bot, a replay or a test script.
+/// This tick's intent for a controller: movement, view and actions (fire, aim, reload, use,
+/// melee). Whatever drives the controller writes it: the `euc_input` adapter, a bot or NPC
+/// brain (often through [`crate::PawnCommand`]), a replay or a test script. There is no other
+/// way in, so weapons and movement see the same request whoever sent it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ControllerInput(pub MoveIntent);
 

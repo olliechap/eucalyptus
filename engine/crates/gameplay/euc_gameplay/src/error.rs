@@ -25,4 +25,10 @@ pub enum GameplayError {
     Tag(String),
     #[error("attributes: {0}")]
     Attribute(String),
+    #[error("effects: {0}")]
+    Effect(String),
+    #[error("effect `{effect}` refused: {why}")]
+    EffectRefused { effect: String, why: &'static str },
+    #[error("entity {0:?} has no attribute set")]
+    NoAttributes(Entity),
 }

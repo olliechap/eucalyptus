@@ -95,6 +95,7 @@ impl ScenarioStep {
             jump: self.jump,
             crouch: self.crouch,
             sprint: self.sprint,
+            ..MoveIntent::default()
         }
         .sanitized()
     }

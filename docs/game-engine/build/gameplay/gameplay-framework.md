@@ -83,7 +83,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** `ControllerKind::NpcBrain` and `Bot` controllers take actions (fire, reload, use) as well as
 `MoveIntent` through one `ControllerInput`, so behaviour drives pawns exactly as players do.
@@ -98,7 +98,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | todo |
+| P3a | M | GAME-02 | review |
 
 **Goal.** Instant, duration and periodic effects that apply attribute modifiers and tags, stack by
 rule, and expire on the tick.
@@ -113,7 +113,7 @@ rule, and expire on the tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | GAME-05 | todo |
+| P3a | L | GAME-05 | review |
 
 **Goal.** Damage requests flow through modifiers (armour, hit zone multipliers, resistances) to
 health, with death, downed and kill events, hit zones mapped from physics colliders on bones.
@@ -172,7 +172,7 @@ sweeps on animation notifies (the slice's melee weapon).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | todo |
+| P3a | M | GAME-02 | review |
 
 **Goal.** Interactables (doors, switches, pickups) with focus, prompts and use requests, enough for
 the slice's ammo and health pickups.

@@ -19,6 +19,37 @@ pub struct MoveIntent {
     pub jump: bool,
     pub crouch: bool,
     pub sprint: bool,
+    /// The pawn's actions this tick: fire, aim, reload, use and melee. Weapons and interaction
+    /// read them from the pawn's input, so a bot's fire is the same request as a player's.
+    #[serde(default)]
+    pub actions: PawnActions,
+}
+
+/// Held action buttons for a pawn. Like movement's buttons these are held state; whatever acts on
+/// them finds the press edges itself against last tick's [`PawnActions`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawnActions {
+    pub fire: bool,
+    /// Aim down sights or the over-the-shoulder zoom.
+    pub aim: bool,
+    pub reload: bool,
+    /// Use the focused interactable.
+    #[serde(rename = "use")]
+    pub use_: bool,
+    pub melee: bool,
+}
+
+impl PawnActions {
+    /// The buttons held now that were not held in `previous`.
+    pub fn pressed_since(&self, previous: &PawnActions) -> PawnActions {
+        PawnActions {
+            fire: self.fire && !previous.fire,
+            aim: self.aim && !previous.aim,
+            reload: self.reload && !previous.reload,
+            use_: self.use_ && !previous.use_,
+            melee: self.melee && !previous.melee,
+        }
+    }
 }
 
 impl MoveIntent {
@@ -61,6 +92,11 @@ pub struct IntentBindings {
     pub jump: ActionId,
     pub crouch: ActionId,
     pub sprint: ActionId,
+    pub fire: ActionId,
+    pub aim: ActionId,
+    pub reload: ActionId,
+    pub use_: ActionId,
+    pub melee: ActionId,
 }
 
 impl Default for IntentBindings {
@@ -74,6 +110,11 @@ impl Default for IntentBindings {
             jump: ActionId::from_name("jump"),
             crouch: ActionId::from_name("crouch"),
             sprint: ActionId::from_name("sprint"),
+            fire: ActionId::from_name("fire"),
+            aim: ActionId::from_name("aim"),
+            reload: ActionId::from_name("reload"),
+            use_: ActionId::from_name("use"),
+            melee: ActionId::from_name("melee"),
         }
     }
 }
@@ -109,6 +150,13 @@ pub fn intent_from_actions(
         jump: held(bindings.jump),
         crouch: held(bindings.crouch),
         sprint: held(bindings.sprint),
+        actions: PawnActions {
+            fire: held(bindings.fire),
+            aim: held(bindings.aim),
+            reload: held(bindings.reload),
+            use_: held(bindings.use_),
+            melee: held(bindings.melee),
+        },
     }
     .sanitized()
 }
@@ -143,6 +191,58 @@ pub fn intent_from_frame(
         jump: held(bindings.jump),
         crouch: held(bindings.crouch),
         sprint: held(bindings.sprint),
+        actions: PawnActions {
+            fire: held(bindings.fire),
+            aim: held(bindings.aim),
+            reload: held(bindings.reload),
+            use_: held(bindings.use_),
+            melee: held(bindings.melee),
+        },
     }
     .sanitized()
+}
+
+/// What a behaviour brain asks its pawn to do, in world terms. [`PawnCommand::to_intent`] turns
+/// it into the same [`MoveIntent`] a player's input makes, so a bot moves, fires and reloads
+/// through the controller path players use, with no shortcut into movement or weapons.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PawnCommand {
+    /// Where to move on the ground plane, length 0 to 1 (longer is clamped).
+    pub move_dir: Vec3,
+    /// A point to look at, relative to the pawn's eye. `None` keeps the current view.
+    pub look_at: Option<Vec3>,
+    pub jump: bool,
+    pub crouch: bool,
+    pub sprint: bool,
+    pub actions: PawnActions,
+}
+
+impl PawnCommand {
+    /// The intent for this command, keeping `current`'s view angles when there is nothing to look
+    /// at (or the target is at the eye).
+    pub fn to_intent(&self, current: &MoveIntent) -> MoveIntent {
+        let (look_yaw, look_pitch) = match self.look_at {
+            Some(d) if d.length() > 1e-6 => look_angles(d),
+            _ => (current.look_yaw, current.look_pitch),
+        };
+        let mut intent = MoveIntent {
+            look_yaw,
+            look_pitch,
+            jump: self.jump,
+            crouch: self.crouch,
+            sprint: self.sprint,
+            actions: self.actions,
+            ..MoveIntent::default()
+        };
+        let flat = Vec3::new(self.move_dir.x, 0.0, self.move_dir.z);
+        intent.move_axis = Vec2::new(flat.dot(intent.right()), flat.dot(intent.forward()));
+        intent.sanitized()
+    }
+}
+
+/// Yaw and pitch that look along `dir`, in [`MoveIntent`]'s convention (yaw 0 looks down -Z,
+/// positive pitch looks up).
+pub fn look_angles(dir: Vec3) -> (f32, f32) {
+    let flat = (dir.x * dir.x + dir.z * dir.z).sqrt();
+    ((-dir.x).atan2(-dir.z), dir.y.atan2(flat))
 }

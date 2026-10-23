@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_ecs::Component;
+use euc_ecs::{Component, Resource};
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +267,9 @@ pub struct TagSet {
 }
 
 impl Component for TagSet {}
+
+/// The game's registry, as a resource, for systems that resolve or grant tags.
+impl Resource for TagRegistry {}
 
 impl TagSet {
     pub fn new() -> Self {
