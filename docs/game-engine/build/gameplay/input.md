@@ -17,7 +17,12 @@
 - `InputFrameAssembler` builds one `InputFrame` per player per tick from the action map, with
   edges past three spilling into the next frame; `InputFrameComponent` and gameplay's
   `intent_from_frame` read it without devices (INPUT-01, review).
-- **Missing:** a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
+- `inject.rs`: `InputFrameAssembler::synthesize` makes a `SYNTHESIZED` frame from action values,
+  `InjectedFrames` hands queued frames to their ticks as an `InputSource`, and `InputOverlay` is
+  the debug overlay's page. The engine MCP server's `input` surface lists actions, contexts and
+  the schema, reads action values, injects, records, diffs recordings and shows the overlay page
+  (INPUT-03, review).
+- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
   an envelope per motor, adaptive triggers, accessibility, glyphs, late latch, latency markers.
   Settings: 45 keys, 13 live.
 
@@ -61,7 +66,7 @@ events carry the latency markers KERN-06 measures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | INPUT-01 | todo |
+| M1 | S | INPUT-01 | review |
 
 **Goal.** `input.*` tools (list actions and bindings, inject actions, start and diff recordings) and a
 debug overlay page with live action values.

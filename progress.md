@@ -765,9 +765,10 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - `HapticsPlayer` with prioritised effects, `HapticCue`, `LowWarning`; `DeviceManager`.
 - Bit-identical recording and replay; `InputPlugin` in the kernel's input phase.
 - `InputFrameAssembler`: one `InputFrame` per player per tick from the action map, edges past three spilling into the next frame, `InputFrameComponent`, and gameplay's `intent_from_frame` (INPUT-01, review).
+- `input` agent tools: actions, contexts, schema, action values, injection as `SYNTHESIZED` frames through `InjectedFrames`, frame recordings and diffs, and the `InputOverlay` debug page (INPUT-03, review).
 
 **To do**
-- **P1 debt:** `InputFrame` with a prototype codec and the agent surface (P1 v1 contents).
+- **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.
 - **P3:** bit-packed network frames, sub-tick timing, aim assist with server audit, gyro and flick stick, mouse cm/360 and DPI, late latch, latency markers, `HapticEffect` as an asset with per-motor envelopes, adaptive triggers.
 - **P4:** vehicle and mount controls.
 - **P5:** accessibility options, input glyphs.
