@@ -1,10 +1,11 @@
 //! The engine's agent surface: one tool catalogue that any agent harness can drive.
 //!
 //! A module describes what an agent may do with it as tools ([`ToolDesc`]) on an
-//! [`AgentSurface`]. A [`Registry`] collects the surfaces, checks each call's
-//! [`Permission`] and arguments, runs it, and writes it to the [`AuditLog`]. A registry given a
-//! [`TokenVerifier`] also needs a capability token ([`token`]) that grants the scope and is
-//! within its quotas.
+//! [`AgentSurface`]. With the `host` feature, a `Registry` collects the surfaces, checks each
+//! call's [`Permission`] and arguments, runs it, and writes it to the `AuditLog`. A registry given
+//! a `TokenVerifier` also needs a capability token (`token`) that grants the scope and is within
+//! its quotas. A module that only implements a surface leaves `host` off, so it carries neither
+//! the registry nor the token crypto and audit chain (EMCP-D1).
 //!
 //! Protocols sit on top. `euc_engine_mcp` serves a registry over the Model Context
 //! Protocol, which Claude Code, Codex CLI, Gemini CLI, Cursor and most other harnesses
@@ -23,10 +24,13 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "host")]
 mod audit;
 mod reflect;
+#[cfg(feature = "host")]
 mod registry;
 mod schema;
+#[cfg(feature = "host")]
 pub mod token;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,12 +39,14 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
+#[cfg(feature = "host")]
 pub use audit::{
     AuditEntry, AuditLog, AuditSettings, ChainProblem, ChainReport, Outcome, SegmentHeader,
     SegmentSeal,
 };
 pub use euc_agent_surface_macros::agent_tool;
 pub use reflect::{args_from_json, input_schema, unsupported_fields};
+#[cfg(feature = "host")]
 pub use registry::{NamespaceInfo, Registry, RegistryError};
 
 /// `#[agent_tool]` mistakes, each a compile error (MCP-01). The macro's own tests check that
@@ -215,6 +221,7 @@ pub mod __private {
     pub use euc_reflect::Reflect;
 }
 pub use schema::validate;
+#[cfg(feature = "host")]
 pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenVerifier};
 
 /// What a tool needs before it may run. Scopes are coarse so a person can reason about them.
@@ -605,7 +612,7 @@ impl<'a> Args<'a> {
     }
 }
 
-/// A module's tools. Register it with [`Registry::register`].
+/// A module's tools. A host registers it with `Registry::register`.
 pub trait AgentSurface: Send {
     /// The prefix of every tool name on this surface: `asset`. Lower-case letters and digits.
     fn namespace(&self) -> &'static str;
@@ -621,7 +628,7 @@ pub trait AgentSurface: Send {
 
     /// Looks again at what the surface offers. True when its tools changed since the last
     /// [`tools`](AgentSurface::tools) call, such as when a studio it serves opened or closed.
-    /// [`Registry::refresh`] calls it. Most surfaces never change, which is the default.
+    /// `Registry::refresh` calls it. Most surfaces never change, which is the default.
     fn refresh(&mut self) -> bool {
         false
     }

@@ -10,9 +10,15 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The host side: `Registry`, capability tokens and the audit log, with the crypto they need.
+# Only a host (`euc_engine_mcp`, the verify harness's scenarios) turns it on; a module that
+# implements `AgentSurface` needs none of it (EMCP-D1).
+host = ["dep:blake3", "dep:ed25519-dalek"]
+
 [dependencies]
-blake3 = { workspace = true }
-ed25519-dalek = { workspace = true }
+blake3 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 euc_agent_surface_macros = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }
@@ -20,6 +26,8 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The tests drive a registry.
+euc_agent_surface = { path = ".", features = ["host"] }
 getrandom = { workspace = true }
 
 [lints.rust]

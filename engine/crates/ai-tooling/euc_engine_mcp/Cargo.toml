@@ -15,7 +15,7 @@ name = "eucalyptus-mcp"
 path = "src/bin/eucalyptus-mcp.rs"
 
 [dependencies]
-euc_agent_surface = { workspace = true }
+euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }
