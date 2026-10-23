@@ -1099,8 +1099,15 @@ fn settings_file_and_cvars_configure_the_world() {
     assert_eq!(defaults.batch_ray_bucket, 64);
     assert!((defaults.gravity.y + 9.81).abs() < 1e-6);
     assert!(!defaults.deterministic);
+    assert_eq!(defaults.max_active_bodies, 20_000);
+    // This build runs rapier, so that is the default (PHYS-01).
+    assert_eq!(
+        catalogue.setting("physics.backend").unwrap().default,
+        SettingValue::Text("rapier".into())
+    );
 
     let mut saved = Values::new();
+    saved.set("physics.max_active_bodies", SettingValue::Int(8000));
     saved.set("physics.gravity", SettingValue::Float(3.0));
     saved.set("physics.substeps", SettingValue::Int(2));
     saved.set("physics.deterministic", SettingValue::Bool(true));
@@ -1108,6 +1115,7 @@ fn settings_file_and_cvars_configure_the_world() {
     assert!((tuned.gravity.y + 3.0).abs() < 1e-6);
     assert_eq!(tuned.substeps, 2);
     assert!(tuned.deterministic);
+    assert_eq!(tuned.max_active_bodies, 8000);
 
     let mut cvars = euc_reflect::CVarRegistry::new();
     cvars.set("physics.sleep_time_s", "f64", &1.5f64).unwrap();
@@ -1183,4 +1191,145 @@ fn queries_report_how_kinematic_bodies_moved_in_the_last_step() {
         (back.yaw() + std::f32::consts::FRAC_PI_2).abs() < 1e-5,
         "{back:?}"
     );
+}
+
+// ------------------------------------------------------------------- limits and debug draw
+
+#[test]
+fn max_active_bodies_refuses_extra_with_error() {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        max_active_bodies: 3,
+        ..desc()
+    })
+    .unwrap();
+    for i in 0..3 {
+        world
+            .create_body(&BodyDesc::dynamic(wp(f64::from(i) * 2.0, 1.0, 0.0)))
+            .unwrap();
+    }
+    assert_eq!(world.active_bodies(), 3);
+    let err = world
+        .create_body(&BodyDesc::dynamic(wp(10.0, 1.0, 0.0)))
+        .unwrap_err();
+    assert_eq!(err, PhysicsError::TooManyBodies { limit: 3 });
+    assert!(err.to_string().contains("physics.max_active_bodies"));
+    // Static and kinematic bodies are not limited.
+    floor(&mut world, None);
+    world
+        .create_body(&BodyDesc::kinematic(wp(-4.0, 1.0, 0.0)))
+        .unwrap();
+    assert_eq!(world.stats().dynamic, 3);
+    assert!(PhysicsWorld::new(PhysicsWorldDesc {
+        max_active_bodies: 0,
+        ..desc()
+    })
+    .is_err());
+
+    // Sleeping bodies leave room for new ones.
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        max_active_bodies: 1,
+        ..desc()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    floor(&mut world, None);
+    let (resting, _) = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(0.0, 0.5, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    for _ in 0..300 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    assert_eq!(world.is_sleeping(resting), Some(true));
+    assert_eq!(world.active_bodies(), 0);
+    world
+        .create_body(&BodyDesc::dynamic(wp(5.0, 1.0, 0.0)))
+        .unwrap();
+}
+
+#[test]
+fn debug_draw_line_counts_on_a_fixture_scene() {
+    use euc_diagnostics::DebugDraw;
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    floor(&mut world, None);
+    add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(0.0, 0.5, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(5.0, 3.0, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    for _ in 0..10 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+
+    let mut draw = DebugDraw::new();
+    assert_eq!(world.debug_draw(&mut draw, DebugView::OFF).total(), 0);
+    assert!(draw.lines().is_empty());
+
+    let shapes = world.debug_draw(&mut draw, DebugView::from_setting("shapes").unwrap());
+    assert_eq!(
+        shapes,
+        DebugCounts {
+            shapes: 3 * 12,
+            contacts: 0
+        }
+    );
+    assert_eq!(draw.lines().len(), 36);
+    // The floor's box spans 100 m in x and z, and its top is at y = 0.
+    let xs: Vec<f32> = draw.lines()[..12].iter().map(|l| l.a.x).collect();
+    assert!(xs.iter().any(|x| (*x + 50.0).abs() < 1e-4));
+    assert!(xs.iter().any(|x| (*x - 50.0).abs() < 1e-4));
+
+    draw.clear();
+    let contacts = world.debug_draw(&mut draw, DebugView::from_setting("contacts").unwrap());
+    // Only the resting box touches the floor; the falling one is in the air.
+    assert!(contacts.contacts >= 1, "{contacts:?}");
+    assert_eq!(contacts.shapes, 0);
+    assert_eq!(draw.lines().len(), contacts.contacts);
+    for line in draw.lines() {
+        assert!(line.a.x.abs() <= 0.6 && line.a.y.abs() < 0.05, "{line:?}");
+        let length = (line.b - line.a).length();
+        assert!((length - CONTACT_NORMAL_LENGTH).abs() < 1e-4);
+        assert!(
+            (line.b.y - line.a.y).abs() > 0.2,
+            "contact normals point up or down"
+        );
+    }
+
+    draw.clear();
+    let all = world.debug_draw(&mut draw, DebugView::ALL);
+    assert_eq!(all.shapes, 36);
+    assert_eq!(all.contacts, contacts.contacts);
+    assert_eq!(draw.lines().len(), all.total());
+
+    // Query rays: a hit draws the ray and the normal, a miss its full length.
+    draw.clear();
+    let q = world.query();
+    let down = Ray::new(wp(0.0, 10.0, 0.0), Vec3::new(0.0, -1.0, 0.0), 50.0);
+    let hit = q.raycast(&down, &QueryFilter::default());
+    assert!(hit.is_some());
+    assert_eq!(world.debug_ray(&mut draw, &down, hit.as_ref()), 2);
+    assert!(
+        (draw.lines()[0].b.y - 1.0).abs() < 1e-3,
+        "{:?}",
+        draw.lines()[0]
+    );
+    let up = Ray::new(wp(20.0, 10.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 5.0);
+    assert!(q.raycast(&up, &QueryFilter::default()).is_none());
+    assert_eq!(world.debug_ray(&mut draw, &up, None), 1);
+    assert!((draw.lines()[2].b.y - 15.0).abs() < 1e-4);
+    assert_eq!(DebugView::from_setting("islands"), Some(DebugView::OFF));
+    assert_eq!(DebugView::from_setting("wireframe"), None);
 }

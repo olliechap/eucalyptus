@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use euc_diagnostics::DebugDraw;
 use euc_ecs::{Entity, Event};
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
@@ -15,7 +16,8 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::prelude as rp;
 
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
-use crate::query::{BodyMove, QueryEntry, QueryTree, SceneQuery};
+use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
+use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
     ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
@@ -23,7 +25,7 @@ use crate::types::{
 };
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 7] = [
+pub const SETTING_KEYS: [&str; 8] = [
     "physics.gravity",
     "physics.deterministic",
     "physics.substeps",
@@ -31,6 +33,7 @@ pub const SETTING_KEYS: [&str; 7] = [
     "physics.sleep_time_s",
     "physics.ccd_swept_speed_mps",
     "physics.batch_ray_bucket",
+    "physics.max_active_bodies",
 ];
 
 /// How a physics world is set up. [`PhysicsWorldDesc::from_settings`] reads the module settings.
@@ -54,6 +57,9 @@ pub struct PhysicsWorldDesc {
     pub batch_ray_bucket: u32,
     /// Contact impulse (N·s) at which a pair raises [`CollisionEvent::Impact`].
     pub impact_impulse_threshold: f32,
+    /// Most awake dynamic bodies at once. [`PhysicsWorld::create_body`] refuses a dynamic body
+    /// past it with [`PhysicsError::TooManyBodies`].
+    pub max_active_bodies: u32,
     pub matrix: CollisionMatrix,
     pub materials: MaterialTable,
 }
@@ -71,6 +77,7 @@ impl Default for PhysicsWorldDesc {
             ccd_swept_speed_mps: 30.0,
             batch_ray_bucket: 64,
             impact_impulse_threshold: 1.0,
+            max_active_bodies: 20_000,
             matrix: CollisionMatrix::all(),
             materials: MaterialTable::new(),
         }
@@ -118,6 +125,9 @@ impl PhysicsWorldDesc {
         if let Some(v) = num("physics.batch_ray_bucket") {
             self.batch_ray_bucket = v.clamp(1.0, 65536.0) as u32;
         }
+        if let Some(v) = num("physics.max_active_bodies") {
+            self.max_active_bodies = v.clamp(1.0, f64::from(u32::MAX)) as u32;
+        }
     }
 
     pub fn validate(&self) -> Result<(), PhysicsError> {
@@ -127,6 +137,9 @@ impl PhysicsWorldDesc {
         }
         if self.substeps == 0 {
             return bad("substeps must be at least 1".into());
+        }
+        if self.max_active_bodies == 0 {
+            return bad("max_active_bodies must be at least 1".into());
         }
         finite_vec("gravity", self.gravity)?;
         finite_pos("origin", self.origin)?;
@@ -594,6 +607,12 @@ impl PhysicsWorld {
             }
         }
         finite("gravity_scale", desc.gravity_scale)?;
+        if desc.kind == BodyKind::Dynamic {
+            let limit = self.desc.max_active_bodies;
+            if self.active_bodies() >= limit as usize {
+                return Err(PhysicsError::TooManyBodies { limit });
+            }
+        }
         let builder = match desc.kind {
             BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
             BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
@@ -733,6 +752,15 @@ impl PhysicsWorld {
             });
         }
         out.map(|(lo, hi, layers)| (self.world_pos(lo), self.world_pos(hi), layers))
+    }
+
+    /// Awake dynamic bodies: what [`PhysicsWorldDesc::max_active_bodies`] limits.
+    pub fn active_bodies(&self) -> usize {
+        self.state
+            .body_meta
+            .iter()
+            .filter(|(h, m)| m.kind == BodyKind::Dynamic && self.is_sleeping(**h) != Some(true))
+            .count()
     }
 
     pub fn body_kind(&self, body: BodyHandle) -> Option<BodyKind> {
@@ -1468,6 +1496,70 @@ impl PhysicsWorld {
         }
         h.u64(self.state.joint_meta.len() as u64);
         h.finish()
+    }
+
+    // ------------------------------------------------------------ debug draw
+
+    /// Adds lines for what `view` turns on: each collider's box in its own frame, then a normal
+    /// from each contact point of every touching pair, both in collider-handle order.
+    pub fn debug_draw(&self, draw: &mut DebugDraw, view: DebugView) -> DebugCounts {
+        let mut counts = DebugCounts::default();
+        let st = &self.state;
+        if view.shapes {
+            for h in st.collider_meta.keys() {
+                let Some(c) = st.colliders.get(raw_collider(*h)) else {
+                    continue;
+                };
+                let pose = c.position();
+                let corners = c
+                    .shape()
+                    .compute_local_aabb()
+                    .vertices()
+                    .map(|v| m3(pose.transform_point(v)));
+                counts.shapes += crate::debug::box_lines(draw, &corners);
+            }
+        }
+        if view.contacts {
+            for h in st.collider_meta.keys() {
+                let raw = raw_collider(*h);
+                let Some(c1) = st.colliders.get(raw) else {
+                    continue;
+                };
+                for pair in st.narrow_phase.contact_pairs_with(raw) {
+                    // Each pair once, from its first collider.
+                    if pair.collider1 != raw || !pair.has_any_active_contact() {
+                        continue;
+                    }
+                    for manifold in pair.manifolds() {
+                        let normal = m3(manifold.data.normal);
+                        for point in &manifold.points {
+                            let at = m3(c1.position().transform_point(point.local_p1));
+                            draw.line(at, at + normal * CONTACT_NORMAL_LENGTH);
+                            counts.contacts += 1;
+                        }
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    /// Adds one query's ray: to its hit, then the hit's normal, or its full length on a miss.
+    /// Returns the lines added.
+    pub fn debug_ray(&self, draw: &mut DebugDraw, ray: &Ray, hit: Option<&RayHit>) -> usize {
+        let from = ray.origin.relative_to(self.desc.origin);
+        match hit {
+            Some(hit) => {
+                let at = hit.position.relative_to(self.desc.origin);
+                draw.line(from, at);
+                draw.line(at, at + hit.normal * CONTACT_NORMAL_LENGTH);
+                2
+            }
+            None => {
+                draw.line(from, from + ray.dir.normalize_or_zero() * ray.max_dist);
+                1
+            }
+        }
     }
 
     pub fn stats(&self) -> PhysicsStats {

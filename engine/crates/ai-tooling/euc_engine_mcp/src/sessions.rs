@@ -408,7 +408,7 @@ pub(crate) fn lock(sessions: &SharedSessions) -> MutexGuard<'_, Sessions> {
 }
 
 /// `"3v1"`: index 3, generation 1.
-fn entity_id(entity: Entity) -> String {
+pub(crate) fn entity_id(entity: Entity) -> String {
     format!("{}v{}", entity.index(), entity.generation())
 }
 

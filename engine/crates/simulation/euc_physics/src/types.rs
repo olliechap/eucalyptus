@@ -74,6 +74,8 @@ pub enum PhysicsError {
     InvalidDesc(String),
     #[error("snapshot from incompatible build or schema")]
     SnapshotMismatch,
+    #[error("{limit} dynamic bodies are awake, the physics.max_active_bodies limit")]
+    TooManyBodies { limit: u32 },
 }
 
 pub(crate) fn finite(name: &str, value: f32) -> Result<f32, PhysicsError> {
