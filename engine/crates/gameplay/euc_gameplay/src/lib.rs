@@ -24,6 +24,10 @@
 //!   ([`AttributeSet`]) have a base and a current value aggregated from modifiers in a fixed
 //!   order. They are the base for effects, abilities and damage.
 //!
+//! - Effects ([`GameplayEffect`], [`apply_effect`]) change attributes and grant tags, instantly,
+//!   for a time, for ever or every period, stacking by rule and expiring on the tick
+//!   ([`CombatPlugin`] runs them).
+//!
 //! Install [`GameplayPlugin`] after `euc_physics::PhysicsPlugin`. Stakes, pots and other game
 //! rules are game content and do not live here.
 
@@ -33,6 +37,8 @@ pub mod anim;
 mod attributes;
 pub mod camera;
 mod checkpoint;
+mod combat;
+mod effects;
 mod error;
 pub mod harness;
 mod intent;
@@ -52,9 +58,17 @@ pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
+pub use combat::{CombatPlugin, EFFECTS};
+pub use effects::{
+    apply_effect, remove_effect, tick_effects, ActiveEffect, ActiveEffectHandle, ActiveEffects,
+    EffectContext, EffectDuration, EffectEvent, EffectId, EffectLibrary, EffectModifier,
+    GameplayClock, GameplayEffect, StackingPolicy, EFFECT_SOURCE_BIT,
+};
 pub use error::GameplayError;
-pub use intent::{intent_from_actions, intent_from_frame, IntentBindings, MoveIntent, PawnActions,
-    PawnCommand, look_angles};
+pub use intent::{
+    intent_from_actions, intent_from_frame, look_angles, IntentBindings, MoveIntent, PawnActions,
+    PawnCommand,
+};
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,
     RootMotion, WallGrip,

@@ -606,7 +606,11 @@ fn pawn_command_moves_toward_its_direction() {
     }
     .to_intent(&MoveIntent::default());
     // Facing +X, moving -Z is to the left at full stick.
-    assert!((intent.move_axis.x + 1.0).abs() < 1e-5, "{:?}", intent.move_axis);
+    assert!(
+        (intent.move_axis.x + 1.0).abs() < 1e-5,
+        "{:?}",
+        intent.move_axis
+    );
     assert!(intent.move_axis.y.abs() < 1e-5);
     assert!((intent.wish() - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
 }

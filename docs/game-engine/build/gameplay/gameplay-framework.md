@@ -98,7 +98,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | todo |
+| P3a | M | GAME-02 | review |
 
 **Goal.** Instant, duration and periodic effects that apply attribute modifiers and tags, stack by
 rule, and expire on the tick.
