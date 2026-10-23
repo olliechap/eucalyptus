@@ -747,3 +747,90 @@ fn cooked_scene_records_round_trip_and_refuse_version_one() {
     let err = CookedScene::decode(&old).unwrap_err().to_string();
     assert!(err.contains("cook the content again"), "{err}");
 }
+
+/// A triangle glTF whose material samples `gone.png`, which is not there.
+fn gltf_with_missing_image() -> &'static str {
+    r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+"images":[{"uri":"gone.png"}],"textures":[{"source":0}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+"meshes":[{"name":"tri","primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+"nodes":[{"name":"tri","mesh":0}]}"#
+}
+
+#[test]
+fn missing_texture_gets_placeholder_in_dev() {
+    let project = Project::new("placeholder");
+    project.write("wall.gltf", gltf_with_missing_image().as_bytes());
+    project.write("tri.bin", &tri_bin(1.0));
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    let wall = report
+        .sources
+        .iter()
+        .find(|s| s.path == "wall.gltf")
+        .unwrap();
+    assert!(
+        wall.warnings
+            .iter()
+            .any(|w| w.contains("gone.png is missing")),
+        "{:?}",
+        wall.warnings
+    );
+
+    let content = crate::Content::open(crate::ContentSource::Folder(project.content())).unwrap();
+    assert!(content.placeholders());
+    let scene = content.scene("wall.gltf").unwrap();
+    let crate::ir::TextureSource::External(path) = &scene.textures[0].source else {
+        panic!("an external texture")
+    };
+    let texture = content.texture(path).unwrap();
+    assert_eq!(texture, crate::placeholder_texture("gone"));
+    let missing_scene = content.scene("props/nothing.gltf").unwrap();
+    assert_eq!(missing_scene.triangle_count(), 12);
+    let sounds = content.sounds(&["sounds/none.wav"]).unwrap();
+    assert_eq!(sounds[0], crate::placeholder_sound());
+    let served: Vec<String> = content
+        .placeholders_served()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(
+        served,
+        ["gone.png", "props/nothing.gltf", "sounds/none.wav"]
+    );
+    // Calling the wrong method is still an error, and so is anything with placeholders off.
+    assert!(content.texture("wall.gltf").is_err());
+    let mut strict = crate::Content::open(crate::ContentSource::Folder(project.content())).unwrap();
+    strict.set_placeholders(false);
+    assert!(strict.texture("gone.png").is_err());
+}
+
+#[test]
+fn release_cook_refuses_missing() {
+    let project = Project::new("refuse-missing");
+    project.write("wall.gltf", gltf_with_missing_image().as_bytes());
+    project.write("tri.bin", &tri_bin(1.0));
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let out = project.0.join("ship");
+    for mode in [CookMode::Playtest, CookMode::Release] {
+        let err = cooker
+            .cook(&mut db, &CookTarget::pc_client(), mode, Some(&out))
+            .unwrap_err();
+        let AssetError::Blocked(lines) = &err else {
+            panic!("{err}")
+        };
+        assert_eq!(lines, &["wall.gltf: gone.png is missing"]);
+    }
+    assert!(!out.join("pc-client/content.mpak").exists());
+}

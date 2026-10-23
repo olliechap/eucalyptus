@@ -115,7 +115,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, device simulation, overlay. **P6:** patch and DLC packages. **P7:** v3 |
-| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholder fallbacks, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
+| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholders by asset id, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the world frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
@@ -408,9 +408,10 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Structured provenance (human, agent, generated, third-party) with SPDX licences and single-person approval; source-list import and checks; `eucalyptus-cook provenance`.
 - Queries, BM25 search, validation rules run on save, import, cook and ship; budget profiles by type and path.
 - Marking a task done approves its asset batch under the person's name.
+- Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, review).
 
 **To do**
-- **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, built-in placeholder fallbacks, semantic search, agent surface; generate `CREDITS.md` (hand-written today); budget scenes by real geometry instead of scene-file size.
+- **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, placeholders looked up by asset id, semantic search, agent surface; generate `CREDITS.md` (hand-written today); budget scenes by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
 - **P7 (v3):** shared team index service, signed provenance attestations, duplicate detection.

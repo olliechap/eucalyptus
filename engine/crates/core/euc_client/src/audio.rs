@@ -161,10 +161,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("sounds/ui")).unwrap();
         std::fs::write(dir.join("sounds/bank.ron"), BANK).unwrap();
         std::fs::write(dir.join("sounds/ui/beep.wav"), tone(4_800)).unwrap();
-        let content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
+        let mut content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
         let mut audio = Audio::open(AudioConfig::default(), true, "test").unwrap();
         assert_eq!(audio.device, None, "silent plays headless");
-        // A sample the bank names is missing: the error names the file.
+        // A sample the bank names is missing: in development it plays a placeholder click.
+        audio.load_bank(&content, "sounds/bank.ron").unwrap();
+        let served = content.placeholders_served();
+        assert_eq!(served.len(), 1);
+        assert_eq!(served[0].1, "sounds/ui/boop.wav");
+        // Without placeholders, as a package loads, the error names the file.
+        content.set_placeholders(false);
         let err = audio.load_bank(&content, "sounds/bank.ron").unwrap_err();
         assert!(err.contains("sounds/ui/boop.wav"), "{err}");
         std::fs::write(dir.join("sounds/ui/boop.wav"), tone(2_400)).unwrap();

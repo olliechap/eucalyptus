@@ -516,6 +516,24 @@ impl Cooker {
             .collect();
         let plain = self.plain_sources(db, &read);
         sources.extend(self.cook_sources(db, &plain, target)?);
+        // A reference to a file that is not there: a placeholder in development, and a
+        // refused packaged cook.
+        let mut missing = Vec::new();
+        for source in &mut sources {
+            for path in &source.references {
+                let there = !path.split(['/', '\\']).any(|part| part == "..")
+                    && self.content_root.join(path).is_file();
+                if !there {
+                    missing.push(format!("{}: {path} is missing", source.path));
+                    source.warnings.push(format!(
+                        "{path} is missing; development builds draw a placeholder"
+                    ));
+                }
+            }
+        }
+        if mode.packages() && !missing.is_empty() {
+            return Err(AssetError::Blocked(missing));
+        }
         let after = self.ddc.stats();
         let validation = db.validate_assets(mode.trigger(), None);
         let refused: Vec<String> = validation
