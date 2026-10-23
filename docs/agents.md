@@ -104,6 +104,9 @@ from another machine through a tunnel you set up.
 | `physics` | `physics_stats`, `physics_raycast`, `physics_snapshot`: a session's body counts against the active limit, one ray's nearest hit, and every body's state with a hash | `world.read` |
 | | `physics_spawn_test_body`: a box or sphere body; the first one adds physics to the session | `world.write` |
 | `nav` | `nav_find_path`, `nav_dump_tiles`, `nav_validate`: a path through a session's navmesh under the `nav.*` budgets, each tile with a content hash, and a check of polygons, neighbours and links. `nav_bake` (`world.write`) bakes the navmesh from the session's physics colliders | `world.read` |
+| `ai` | `ai_list_brains`, `ai_inspect`, `ai_squad_info`, `ai_stats`: a session's brains with state and awareness, one brain's state, blackboard, perception, actions, role and token, a squad's roles and attack tokens, and AI counts | `world.read` |
+| | `ai_trace` (a record per think over up to 3,600 ticks), `ai_set_blackboard`, `ai_emit_stimulus`, and `ai_spawn_brain`, `ai_spawn_target`, `ai_make_squad` to put brains in a session; the first spawn adds behaviour | `world.write` |
+| | `ai_validate_asset`: parse and cook `.brain.ron` text against the built-in tasks | `asset.read` |
 | `package` | `package_verify`: check a sideload image folder or archive this server packed, against the dev key it made | `asset.read` |
 | | `package_pack`: pack a built game binary, with optional runtime files and cooked content, into a sideload image and zip for this machine, signed with a dev key the server makes in memory; nothing uploads | `asset.write` |
 | `input` | `input_list_actions`, `input_list_contexts`, `input_schema`, `input_action_state`, `input_overlay`, `input_diff_recordings`: a session's actions, a player's context stack with bindings, the frame schema and hash, action values at the current tick, the debug overlay page, and where two recordings first differ | `world.read` |

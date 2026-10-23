@@ -1,0 +1,14 @@
+// The engine's neutral flank query: a point 10 to 25 m from the target, outside its view cone,
+// reachable within 40 m of path, from which the target can be seen. Games ship their own.
+(
+    name: "flank_point",
+    generator: Ring(around: Target, min_m: 10.0, max_m: 25.0, count: 32),
+    tests: [
+        (test: InFacingCone(of: Target, half_angle_deg: 45.0), mode: Filter(min: 0.0, max: 0.0)),
+        (test: LineOfSight(from: Target, eye_m: 1.5), mode: Filter(min: 1.0, max: 1.0)),
+        (test: PathCost, mode: Filter(min: 0.0, max: 40.0)),
+        // A short walk, and well out to the side.
+        (test: PathCost, mode: Score(weight: -1.0)),
+        (test: Distance(to: Target), mode: Score(weight: -0.5)),
+    ],
+)

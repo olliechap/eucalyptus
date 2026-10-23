@@ -33,6 +33,7 @@ euc_diagnostics = { workspace = true }
 euc_memory = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
+euc_behavior = { workspace = true }
 euc_package = { workspace = true, features = ["tools"] }
 euc_gameplay = { workspace = true }
 euc_audio = { workspace = true }

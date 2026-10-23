@@ -11,6 +11,10 @@
 mod actions;
 mod asset;
 mod blackboard;
+mod combat;
+mod cover;
+mod debug;
+mod eqs;
 pub mod hsm;
 mod perception;
 mod runtime;
@@ -21,6 +25,24 @@ mod tree;
 pub use actions::{ActionOutcome, ActionResult, BrainActions};
 pub use asset::{BrainAsset, BrainAssetDef, BrainLibrary, BRAIN_FORMAT_VERSION};
 pub use blackboard::{BbChangeMask, BbDyn, BbKey, BbKeyDef, BbLayout, BbType, BbValue, Blackboard};
+pub use combat::{
+    aim_with_error, coordinate_squads, AttackTokens, CombatTuning, Difficulty, DifficultyTier,
+    Squad, SquadMember, SquadRole, KEY_ROLE, KEY_SHOOTERS, KEY_TARGET, KEY_TARGET_POS, KEY_TOKEN,
+    SQUADS,
+};
+pub use cover::{
+    cook_cover, CoverCandidate, CoverCookConfig, CoverHeight, CoverIndex, CoverPoint, CoverPointId,
+    COVER_CELL_M, COVER_FORMAT_VERSION,
+};
+pub use debug::{
+    debug_draw, inspect_brain, BrainInspection, BrainTrace, BrainTraceRecord, InspectedKey,
+    KeyValue, TracedActions, TracedTarget, TRACE_RECORDS,
+};
+pub use eqs::{
+    EqsCandidate, EqsContext, EqsContexts, EqsEnv, EqsGenerator, EqsLibrary, EqsMode, EqsQueryDef,
+    EqsResult, EqsRun, EqsScheduler, EqsTest, EqsTestDef, EqsTicket, EQS_MAX_CANDIDATES,
+    EQS_MAX_TESTS, EQS_SLICE,
+};
 pub use hsm::{Hsm, HsmDef, StateDef, TransitionDef, WhenDef};
 pub use perception::{
     perceive, Awareness, Perceivable, Perception, PerceptionConfig, PerceptionMemory,

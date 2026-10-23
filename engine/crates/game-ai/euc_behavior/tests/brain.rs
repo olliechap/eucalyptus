@@ -61,6 +61,8 @@ impl One {
                 outcomes: &[],
                 runtime: &mut self.rt,
                 tracing: true,
+                pos: None,
+                tier: None,
             },
         );
         self.tick += 1;

@@ -2,12 +2,13 @@
 //! in entity order, with its own seeded random stream.
 
 use euc_ecs::{Component, Entity, Resource, SystemDesc, World};
-use euc_math::{Rng, StreamId};
+use euc_math::{Rng, StreamId, Vec3, WorldPos};
+use euc_physics::WorldTransform;
 
 use crate::{
     ActionOutcome, ActionResult, Blackboard, Brain, BrainActions, BrainAsset, BrainCtx,
     BrainLibrary, BrainScheduler, BrainSlot, BtRunner, BtState, BtStatus, BtTaskRegistry, BtTrace,
-    PerceptionConfig, PerceptionMemory, PERCEIVE,
+    CombatTuning, Perception, PerceptionConfig, PerceptionMemory, PERCEIVE,
 };
 
 /// The decide system.
@@ -66,6 +67,9 @@ pub struct ThinkParts<'a> {
     pub outcomes: &'a [ActionResult],
     pub runtime: &'a mut BrainRuntime,
     pub tracing: bool,
+    /// Where the brain's eyes are, when it has a body.
+    pub pos: Option<WorldPos>,
+    pub tier: Option<&'a crate::DifficultyTier>,
 }
 
 /// One think: take a state machine transition if one fires, then run the active tree.
@@ -80,6 +84,8 @@ pub fn think(asset: &BrainAsset, registry: &BtTaskRegistry, p: ThinkParts<'_>) -
         outcomes,
         runtime,
         tracing,
+        pos,
+        tier,
     } = p;
     bb.begin_tick(tick);
     let changed = bb.take_changes();
@@ -97,6 +103,8 @@ pub fn think(asset: &BrainAsset, registry: &BtTaskRegistry, p: ThinkParts<'_>) -
         perception,
         outcomes,
         rng: &mut scratch_rng,
+        pos,
+        tier,
         scratch: 0,
     };
     let mut runner = BtRunner {
@@ -204,6 +212,7 @@ pub fn run_brains(world: &mut World) {
             .map(|o| o.result)
             .collect();
         think_entity(world, &library, &registry, entity, tick, clock.seed, &mine);
+        crate::debug::record_trace(world, entity, tick);
     }
     clock.tick += 1;
     world.insert_resource(clock);
@@ -240,6 +249,16 @@ fn think_entity(
         .squad
         .and_then(|s| world.get::<Blackboard>(s).cloned());
     let perception = world.get::<PerceptionMemory>(entity).cloned();
+    let pos = world.get::<WorldTransform>(entity).map(|t| {
+        let eye = world
+            .get::<Perception>(entity)
+            .map_or(1.6, |p| p.eye_height_m);
+        t.position.offset(Vec3::new(0.0, eye, 0.0))
+    });
+    let tuning = world
+        .resource::<CombatTuning>()
+        .copied()
+        .unwrap_or_default();
     think(
         &asset,
         registry,
@@ -253,6 +272,8 @@ fn think_entity(
             outcomes,
             runtime: &mut runtime,
             tracing: brain.flags.contains(crate::BrainFlags::DEBUG_TRACE),
+            pos,
+            tier: Some(tuning.tier()),
         },
     );
     let _ = world.insert(entity, bb);
@@ -260,8 +281,8 @@ fn think_entity(
     let _ = world.insert(entity, runtime);
 }
 
-/// Installs the brain library, task registry, scheduler and perception config, and the
-/// `ai.perceive` and `ai.decide` systems, in that order.
+/// Installs the brain library, task registry, scheduler, perception config and combat tuning,
+/// and the `ai.perceive`, `ai.squads` and `ai.decide` systems, in that order.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BehaviorPlugin;
 
@@ -282,6 +303,9 @@ impl BehaviorPlugin {
         if world.resource::<PerceptionConfig>().is_none() {
             world.insert_resource(PerceptionConfig::default());
         }
+        if world.resource::<CombatTuning>().is_none() {
+            world.insert_resource(CombatTuning::default());
+        }
         world.add_system_with(
             SystemDesc {
                 name: PERCEIVE,
@@ -289,6 +313,14 @@ impl BehaviorPlugin {
                 writes: &[AI_ACCESS],
             },
             crate::perceive,
+        );
+        world.add_system_with(
+            SystemDesc {
+                name: crate::SQUADS,
+                reads: &[],
+                writes: &[AI_ACCESS],
+            },
+            crate::coordinate_squads,
         );
         world.add_system_with(
             SystemDesc {

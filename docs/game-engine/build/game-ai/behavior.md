@@ -109,7 +109,7 @@ and memory, and an information-hiding view so bots only act on what they could p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-05, NAV-04 | todo |
+| P3a | L | BEH-05, NAV-04 | review |
 
 **Goal.** A cover cook processor and `CoverIndex`, plus an EQS runtime (generate, filter, score) with
 a small library (cover from threat, flank point, retreat).
@@ -124,7 +124,7 @@ a small library (cover from threat, flank point, retreat).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-04, BEH-06 | todo |
+| P3a | L | BEH-04, BEH-06 | review |
 
 **Goal.** Squad roles and attack tokens, combat trees, aim error and reaction-time models with
 difficulty tiers, so the slice has fair, readable bots.
@@ -154,7 +154,7 @@ and blackboard layouts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-07 | todo |
+| P3a | M | BEH-07 | review |
 
 **Goal.** Per-brain traces (decisions, tree path, perception) recorded in headless runs, debug draw,
 and `ai.*` tools to inspect a brain and replay its trace.
@@ -252,6 +252,23 @@ on-device backend, replay recording. Gate: red-team suite, latency gate, a perso
 `BrainActions` (approved by a person, off in deterministic and competitive modes).
 
 **Spec.** Evolution path v3.
+
+### BEH-18 Bounded path cost in position queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | NAV-12, BEH-06 | todo |
+
+**Goal.** The EQS `PathCost` test uses navigation's bounded cost query, and counts the nodes it
+expands against `ai.eqs_evals_per_tick`, so one query cannot run an unbounded search inside the
+decide budget. It lands before behaviour v1 is marked done.
+
+**Tests.** The cover and flank golden scenarios still pass; a query against an unreachable target
+stays within the budget; the scheduler's per-tick spend includes the nav expansions.
+
+**Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
+
+**Review.** Queries run in the decide budget, sliced across ticks.
 
 ## Module rules for implementers
 

@@ -36,6 +36,43 @@ pub struct BotSteering {
 
 impl Component for BotSteering {}
 
+/// How far the held weapon's recoil has turned shots off the view, in degrees, written each tick
+/// by the weapon. A player's hand pulls against it; a bot's controller pulls against the share
+/// its brain asks for (`BrainActions::recoil_comp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewKick {
+    /// Up from the view.
+    pub pitch_deg: f32,
+    /// To the left of the view.
+    pub yaw_deg: f32,
+}
+
+impl Component for ViewKick {}
+
+/// `v` turned by `radians` about the unit `axis`.
+fn rotate(v: Vec3, axis: Vec3, radians: f32) -> Vec3 {
+    let (s, c) = (euc_math::det::sin(radians), euc_math::det::cos(radians));
+    v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+}
+
+/// The view to hold so shots kicked by `kick` (scaled by `share`) land along `want`.
+pub fn pull_against(want: Vec3, kick: ViewKick, share: f32) -> Vec3 {
+    let want = want.normalize_or_zero();
+    if want == Vec3::ZERO || share <= 0.0 {
+        return want;
+    }
+    let up = if want.y.abs() > 0.999 {
+        Vec3::new(0.0, 0.0, -1.0)
+    } else {
+        Vec3::UP
+    };
+    let right = want.cross(up).normalize_or_zero();
+    let true_up = right.cross(want).normalize_or_zero();
+    let s = share.min(1.0);
+    let yawed = rotate(want, true_up, (kick.yaw_deg * s).to_radians());
+    rotate(yawed, right, -(kick.pitch_deg * s).to_radians()).normalize_or_zero()
+}
+
 /// Installs behaviour (if it is not yet) and `gameplay.bot_controllers`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BotsPlugin;
@@ -129,8 +166,9 @@ pub fn run_bot_controllers(world: &mut World) {
         }
         steer.last_pos = Some(pos);
         // Look where the brain asks, else where it walks.
+        let kick = world.get::<ViewKick>(pawn).copied().unwrap_or_default();
         let look_at = match actions.look_at {
-            Some(p) => Some(p.relative_to(eye)),
+            Some(p) => Some(pull_against(p.relative_to(eye), kick, actions.recoil_comp)),
             None if move_dir != Vec3::ZERO => Some(move_dir),
             None => None,
         };

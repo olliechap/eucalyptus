@@ -109,6 +109,11 @@
         // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
         // spec, Crate(s)).
         ("euc_nav_build", "euc_nav"),
+        // Brains query the navmesh: cover cooks from boundary edges, position queries snap
+        // candidates and test path cost, and brains request paths (behaviour spec, Integration
+        // points). Navigation never depends on behaviour; AI data reaches it as QueryFilter/area-cost
+        // data, events, or traits defined in euc_nav.
+        ("euc_behavior", "euc_nav"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),

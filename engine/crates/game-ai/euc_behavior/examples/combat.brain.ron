@@ -1,0 +1,30 @@
+// The engine's neutral combat brain: calm until its squad gives it a target, then engage while it
+// holds an attack token and suppress while it does not. Games ship their own brains as data.
+(
+    version: 1,
+    name: "example_soldier",
+    blackboard: [
+        (name: "attack_token", type: Bool),
+        (name: "squad_role", type: I32),
+        (name: "squad_target", type: Entity),
+        (name: "squad_target_pos", type: Pos),
+    ],
+    trees: [
+        ("idle", Task(name: "wait", params: {"ticks": Num(1000000)})),
+        ("fight", Selector([
+            Condition(key: "attack_token", op: IsSet, abort: Both, child: Task(name: "engage", params: {"token": Key("attack_token")})),
+            Task(name: "suppress"),
+        ])),
+    ],
+    machine: Some((
+        initial: "calm",
+        states: [
+            (name: "calm", tree: Some("idle"), transitions: [
+                (to: "combat", when: Key(key: "squad_target", op: IsSet)),
+            ]),
+            (name: "combat", tree: Some("fight"), transitions: [
+                (to: "calm", when: Key(key: "squad_target", op: NotSet)),
+            ]),
+        ],
+    )),
+)

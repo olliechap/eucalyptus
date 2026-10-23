@@ -3,7 +3,7 @@
 use euc_ecs::{Component, Entity, Event, World};
 use euc_gameplay::{
     resolve_hit, send_damage, Carried, DamageRequest, DamageSource, GameplayClock, PawnActions,
-    PawnInput,
+    PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, WorldTransform};
@@ -310,6 +310,13 @@ pub fn run_weapons(world: &mut World) {
         w.cooldown = (w.cooldown - clock.tick_dt).max(floor);
         w.recoil
             .recover(&def.recoil, &def.spread, clock.tick_dt, holding);
+        let _ = world.insert(
+            w.owner,
+            ViewKick {
+                pitch_deg: w.recoil.pitch_deg,
+                yaw_deg: w.recoil.yaw_deg,
+            },
+        );
         let _ = world.insert(entity, w);
     }
     run_projectiles(world, &library);

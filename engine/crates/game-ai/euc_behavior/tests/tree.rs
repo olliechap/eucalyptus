@@ -304,6 +304,8 @@ impl Harness {
             perception: None,
             outcomes: &[],
             rng: &mut self.rng,
+            pos: None,
+            tier: None,
             scratch: 0,
         }
     }

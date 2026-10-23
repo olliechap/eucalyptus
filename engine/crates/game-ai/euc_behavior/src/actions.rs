@@ -22,6 +22,9 @@ pub struct BrainActions {
     pub crouch: bool,
     pub sprint: bool,
     pub jump: bool,
+    /// How much of the weapon's recoil to pull against while aiming, 0 to 1, as a player's hand
+    /// does.
+    pub recoil_comp: f32,
 }
 
 impl Component for BrainActions {}

@@ -1,0 +1,12 @@
+// The engine's neutral retreat query: a point 8 to 20 m from the querier, hidden from the
+// target and as far from it as a short walk allows. Games ship their own queries as data.
+(
+    name: "retreat",
+    generator: Ring(around: Querier, min_m: 8.0, max_m: 20.0, count: 24),
+    tests: [
+        (test: LineOfSight(from: Target, eye_m: 1.5), mode: Filter(min: 0.0, max: 0.0)),
+        (test: PathCost, mode: Filter(min: 0.0, max: 30.0)),
+        (test: Distance(to: Target), mode: Score(weight: 1.0)),
+        (test: PathCost, mode: Score(weight: -0.5)),
+    ],
+)

@@ -62,7 +62,8 @@ pub use attributes::{
     AttributeSetDef, AttributeSlot, ModOp,
 };
 pub use bots::{
-    run_bot_controllers, view_dir, BotSteering, BotsPlugin, BLOCKED_TICKS, BOT_CONTROLLERS,
+    pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
+    BOT_CONTROLLERS,
 };
 pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
