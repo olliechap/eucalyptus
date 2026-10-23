@@ -22,6 +22,7 @@
   and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
+- BEH-04 (review): `src/bots.rs`, the bot controller that drives pawns from behaviour's brain actions.
 - GAME-03 (review): `src/scenario.rs` (`.scenario.ron`, `run_scenario`, `validate_gameplay_assets`);
   engine-mcp's `gameplay_validate_assets` and `gameplay_run_scenario`.
 

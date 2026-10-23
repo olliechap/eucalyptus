@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/behavior.md](../../modules/game-ai/behavior.md) |
 | Crates | `euc_behavior` (L3); `euc_behavior_intent` and `euc_inference` are specified, not built |
-| Level now | v1 in progress: brain runtime (scheduler, blackboard, trees, state machines, brain asset) |
+| Level now | v1 in progress: brain runtime (scheduler, blackboard, trees, state machines, brain asset), perception, bot actions through gameplay |
 | Next level | v1 combat bots for the 3D slice (P3a), server bot fill (P3b), v2 civilians and the city (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,9 +12,10 @@
 
 - `src/lib.rs`: `ResponseCurve`, `CrowdScore::judge`, `combat_enabled`; `scheduler.rs` (BEH-01),
   `blackboard.rs` (BEH-02), `tree.rs` (BEH-03), `hsm.rs`, `asset.rs` and `runtime.rs` (BEH-08),
-  `actions.rs` and `perception.rs` (the request and memory types BEH-04 and BEH-05 fill in).
-- **Missing:** perception, actions through gameplay, cover and EQS, squads and combat, the
-  debugger. Settings: the scheduler's three keys are live.
+  `perception.rs` (BEH-05), `actions.rs` and `tasks.rs` (BEH-04); the bot controller is
+  `euc_gameplay/src/bots.rs` and the arena test `euc_gameplay_weapons/tests/arena.rs`.
+- **Missing:** cover and EQS, squads and combat, the debugger. Settings: the scheduler's three keys
+  and `ai.perception_rays_per_tick` are live.
 
 The 3D slice's bots are the largest new piece of work in P3a. They use the same gameplay path as
 players (GAME-04), so a bot can never do what a player cannot.
@@ -78,7 +79,7 @@ the cooked loader.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03, GAME-04 | todo |
+| P3a | M | BEH-03, GAME-04 | review |
 
 **Goal.** `BrainActions` (move to, aim at, fire, reload, use) become `MoveIntent` and actions through
 gameplay's AI controller, so an arena bot moves and fires exactly as a player does.
@@ -93,7 +94,7 @@ gameplay's AI controller, so an arena bot moves and fires exactly as a player do
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-01, PHYS-03 | todo |
+| P3a | L | BEH-01, PHYS-03 | review |
 
 **Goal.** Sight with batched raycasts, hearing from `Stimulus` events (gameplay loudness), awareness
 and memory, and an information-hiding view so bots only act on what they could perceive.

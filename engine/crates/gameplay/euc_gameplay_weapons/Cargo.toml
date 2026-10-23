@@ -18,6 +18,9 @@ euc_gameplay = { workspace = true }
 euc_animation = { workspace = true }
 serde = { workspace = true }
 
+[dev-dependencies]
+euc_behavior = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

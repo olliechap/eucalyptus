@@ -58,6 +58,7 @@ impl One {
                 squad_bb: None,
                 actions: &mut self.actions,
                 perception: None,
+                outcomes: &[],
                 runtime: &mut self.rt,
                 tracing: true,
             },

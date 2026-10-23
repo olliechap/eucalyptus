@@ -302,6 +302,7 @@ impl Harness {
             squad_bb: None,
             actions: &mut self.actions,
             perception: None,
+            outcomes: &[],
             rng: &mut self.rng,
             scratch: 0,
         }

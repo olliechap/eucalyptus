@@ -15,13 +15,17 @@ pub mod hsm;
 mod perception;
 mod runtime;
 mod scheduler;
+mod tasks;
 mod tree;
 
 pub use actions::{ActionOutcome, ActionResult, BrainActions};
 pub use asset::{BrainAsset, BrainAssetDef, BrainLibrary, BRAIN_FORMAT_VERSION};
 pub use blackboard::{BbChangeMask, BbDyn, BbKey, BbKeyDef, BbLayout, BbType, BbValue, Blackboard};
 pub use hsm::{Hsm, HsmDef, StateDef, TransitionDef, WhenDef};
-pub use perception::{Awareness, PerceptionMemory, SenseKind, TargetMemory};
+pub use perception::{
+    perceive, Awareness, Perceivable, Perception, PerceptionConfig, PerceptionMemory,
+    PerceptionStats, SenseKind, Stimulus, StimulusKind, TargetMemory, PERCEIVE, SPAN_PERCEIVE,
+};
 pub use runtime::{
     run_brains, think, BehaviorPlugin, BrainClock, BrainRuntime, ThinkParts, AI_ACCESS, DECIDE,
 };

@@ -37,6 +37,7 @@
             cost: [Cpu],
             phase: 3,
             spec: "Perception",
+            live: true,
         ),
         (
             key: "ai.lod_distances_m.full",

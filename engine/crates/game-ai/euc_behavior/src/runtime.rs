@@ -5,8 +5,9 @@ use euc_ecs::{Component, Entity, Resource, SystemDesc, World};
 use euc_math::{Rng, StreamId};
 
 use crate::{
-    Blackboard, Brain, BrainActions, BrainAsset, BrainCtx, BrainLibrary, BrainScheduler, BrainSlot,
-    BtRunner, BtState, BtStatus, BtTaskRegistry, BtTrace, PerceptionMemory,
+    ActionOutcome, ActionResult, Blackboard, Brain, BrainActions, BrainAsset, BrainCtx,
+    BrainLibrary, BrainScheduler, BrainSlot, BtRunner, BtState, BtStatus, BtTaskRegistry, BtTrace,
+    PerceptionConfig, PerceptionMemory, PERCEIVE,
 };
 
 /// The decide system.
@@ -62,6 +63,7 @@ pub struct ThinkParts<'a> {
     pub squad_bb: Option<&'a Blackboard>,
     pub actions: &'a mut BrainActions,
     pub perception: Option<&'a PerceptionMemory>,
+    pub outcomes: &'a [ActionResult],
     pub runtime: &'a mut BrainRuntime,
     pub tracing: bool,
 }
@@ -75,6 +77,7 @@ pub fn think(asset: &BrainAsset, registry: &BtTaskRegistry, p: ThinkParts<'_>) -
         squad_bb,
         actions,
         perception,
+        outcomes,
         runtime,
         tracing,
     } = p;
@@ -92,6 +95,7 @@ pub fn think(asset: &BrainAsset, registry: &BtTaskRegistry, p: ThinkParts<'_>) -
         squad_bb,
         actions,
         perception,
+        outcomes,
         rng: &mut scratch_rng,
         scratch: 0,
     };
@@ -192,8 +196,14 @@ pub fn run_brains(world: &mut World) {
     for slot in &slots {
         let _ = world.insert(slot.entity, slot.brain);
     }
+    let outcomes = world.read_events::<ActionOutcome>();
     for (entity, _reason) in chosen {
-        think_entity(world, &library, &registry, entity, tick, clock.seed);
+        let mine: Vec<ActionResult> = outcomes
+            .iter()
+            .filter(|o| o.entity == entity)
+            .map(|o| o.result)
+            .collect();
+        think_entity(world, &library, &registry, entity, tick, clock.seed, &mine);
     }
     clock.tick += 1;
     world.insert_resource(clock);
@@ -206,6 +216,7 @@ fn think_entity(
     entity: Entity,
     tick: u64,
     seed: u64,
+    outcomes: &[ActionResult],
 ) {
     let Some(brain) = world.get::<Brain>(entity).copied() else {
         return;
@@ -239,6 +250,7 @@ fn think_entity(
             squad_bb: squad_bb.as_ref(),
             actions: &mut actions,
             perception: perception.as_ref(),
+            outcomes,
             runtime: &mut runtime,
             tracing: brain.flags.contains(crate::BrainFlags::DEBUG_TRACE),
         },
@@ -248,7 +260,8 @@ fn think_entity(
     let _ = world.insert(entity, runtime);
 }
 
-/// Installs the brain library, task registry, scheduler and the `ai.decide` system.
+/// Installs the brain library, task registry, scheduler and perception config, and the
+/// `ai.perceive` and `ai.decide` systems, in that order.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BehaviorPlugin;
 
@@ -266,6 +279,17 @@ impl BehaviorPlugin {
         if world.resource::<BrainClock>().is_none() {
             world.insert_resource(BrainClock::default());
         }
+        if world.resource::<PerceptionConfig>().is_none() {
+            world.insert_resource(PerceptionConfig::default());
+        }
+        world.add_system_with(
+            SystemDesc {
+                name: PERCEIVE,
+                reads: &[euc_physics::PHYSICS_ACCESS],
+                writes: &[AI_ACCESS],
+            },
+            crate::perceive,
+        );
         world.add_system_with(
             SystemDesc {
                 name: DECIDE,

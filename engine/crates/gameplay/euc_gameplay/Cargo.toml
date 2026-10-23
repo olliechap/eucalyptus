@@ -16,6 +16,7 @@ euc_kernel = { workspace = true }
 euc_reflect = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
+euc_behavior = { workspace = true }
 euc_input = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -163,6 +163,8 @@ pub struct BrainCtx<'a> {
     pub squad_bb: Option<&'a Blackboard>,
     pub actions: &'a mut BrainActions,
     pub perception: Option<&'a crate::PerceptionMemory>,
+    /// What gameplay reported about this brain's requests since its last think.
+    pub outcomes: &'a [crate::ActionResult],
     pub rng: &'a mut Rng,
     /// Eight bytes of the running node's own state, zero when the node starts.
     pub scratch: u64,
@@ -230,8 +232,8 @@ impl BtTask for ConstTask {
     }
 }
 
-/// Leaf tasks by name. Starts with `wait`, `set`, `succeed` and `fail`; games and gameplay
-/// register their own.
+/// Leaf tasks by name. Starts with `wait`, `set`, `succeed`, `fail`, `move_to`, `attack`,
+/// `reload` and `find_threat`; games register their own.
 #[derive(Clone)]
 pub struct BtTaskRegistry {
     tasks: Vec<(String, Arc<dyn BtTask>)>,
@@ -254,6 +256,10 @@ impl Default for BtTaskRegistry {
         r.register("set", SetTask);
         r.register("succeed", ConstTask(BtStatus::Success));
         r.register("fail", ConstTask(BtStatus::Failure));
+        r.register("move_to", crate::tasks::MoveTo);
+        r.register("attack", crate::tasks::Attack);
+        r.register("reload", crate::tasks::Reload);
+        r.register("find_threat", crate::tasks::FindThreat);
         r
     }
 }

@@ -5,7 +5,7 @@
 //! here, so gameplay, VFX, behaviour and dedicated servers name sounds without linking
 //! `euc_audio` (README §7.1 rule 5). `euc_audio` re-exports every type.
 
-use euc_ecs::Entity;
+use euc_ecs::{Entity, Event};
 use euc_math::WorldPos;
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,8 @@ pub struct GameplayLoudness {
     /// The fixed tick it was emitted on.
     pub tick: u64,
 }
+
+impl Event for GameplayLoudness {}
 
 impl GameplayLoudness {
     /// Whether a listener at `at` is inside the noise's radius.
