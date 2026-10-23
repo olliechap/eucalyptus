@@ -5,6 +5,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
+use crate::r#virtual::VirtualRange;
 use crate::{MemTag, MemoryError, MemorySystem};
 
 /// Fixed-capacity bump allocator.
@@ -175,21 +176,45 @@ impl std::fmt::Debug for AlignedBlock {
 }
 
 /// Bump arena that a frame resets. Outstanding borrows end before [`FrameArena::begin_frame`].
+///
+/// [`FrameArena::virtual_backed`] reserves its address space once and commits pages as the
+/// frame grows, so a frame never copies or reallocates, and a reset keeps the pages committed.
 pub struct FrameArena {
-    arena: Arena,
+    backing: Backing,
     generation: u64,
 }
 
+enum Backing {
+    Fixed(Arena),
+    Virtual { range: VirtualRange, tag: MemTag },
+}
+
 impl FrameArena {
+    /// A frame arena over a fixed heap buffer of `reserve_bytes`.
     pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
         Ok(Self {
-            arena: Arena::with_reserve(tag, reserve_bytes)?,
+            backing: Backing::Fixed(Arena::with_reserve(tag, reserve_bytes)?),
+            generation: 0,
+        })
+    }
+
+    /// A frame arena over `reserve` bytes of address space, committed as it grows and charged
+    /// to `tag`. Running past the reservation or the tag's hard budget is an error.
+    pub fn virtual_backed(reserve: usize, tag: MemTag) -> Result<Self, MemoryError> {
+        Ok(Self {
+            backing: Backing::Virtual {
+                range: VirtualRange::reserve_tagged(reserve, tag)?,
+                tag,
+            },
             generation: 0,
         })
     }
 
     pub fn begin_frame(&mut self) {
-        self.arena.reset();
+        match &mut self.backing {
+            Backing::Fixed(arena) => arena.reset(),
+            Backing::Virtual { range, .. } => range.reset(),
+        }
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -197,13 +222,45 @@ impl FrameArena {
         self.generation
     }
 
+    pub fn tag(&self) -> MemTag {
+        match &self.backing {
+            Backing::Fixed(arena) => arena.tag(),
+            Backing::Virtual { tag, .. } => *tag,
+        }
+    }
+
+    // As `Arena::alloc`: each call hands out a fresh region no other borrow covers.
     #[allow(clippy::mut_from_ref)]
     pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
-        self.arena.alloc(value)
+        match &self.backing {
+            Backing::Fixed(arena) => arena.alloc(value),
+            Backing::Virtual { range, .. } => {
+                let ptr = range.alloc(Layout::new::<T>())?.cast::<T>();
+                // SAFETY: `ptr` is committed, aligned for `T`, sized for it, and covered by no
+                // other live allocation: the range's cursor only moves forward until
+                // `begin_frame`, which needs `&mut self` and so cannot run while the returned
+                // borrow of `self` is live.
+                unsafe {
+                    ptr.as_ptr().write(value);
+                    Ok(&mut *ptr.as_ptr())
+                }
+            }
+        }
     }
 
     pub fn used_bytes(&self) -> usize {
-        self.arena.used_bytes()
+        match &self.backing {
+            Backing::Fixed(arena) => arena.used_bytes(),
+            Backing::Virtual { range, .. } => range.used(),
+        }
+    }
+
+    /// Bytes backing the arena now: the fixed buffer, or the committed pages.
+    pub fn committed_bytes(&self) -> usize {
+        match &self.backing {
+            Backing::Fixed(arena) => arena.buf.len(),
+            Backing::Virtual { range, .. } => range.committed(),
+        }
     }
 }
 
@@ -308,5 +365,42 @@ mod tests {
         assert_eq!(frame.generation(), 1);
         assert_eq!(frame.used_bytes(), 0);
         assert_eq!(*frame.alloc(4u32).unwrap(), 4);
+    }
+
+    #[test]
+    fn frame_arena_reset_reuses_pages() {
+        let mut frame = FrameArena::virtual_backed(16 << 20, MemTag(211)).unwrap();
+        assert_eq!(frame.committed_bytes(), 0);
+        let first = frame.alloc([1u64; 64]).unwrap() as *mut [u64; 64];
+        for n in 0..20_000u32 {
+            *frame.alloc(n).unwrap() += 1;
+        }
+        let committed = frame.committed_bytes();
+        assert!(committed >= frame.used_bytes() && committed > 0);
+        frame.begin_frame();
+        assert_eq!((frame.used_bytes(), frame.generation()), (0, 1));
+        let again = frame.alloc([2u64; 64]).unwrap();
+        assert_eq!(
+            again as *mut [u64; 64], first,
+            "the same pages, from the start"
+        );
+        assert_eq!(again[63], 2);
+        for n in 0..20_000u32 {
+            frame.alloc(n).unwrap();
+        }
+        assert_eq!(frame.committed_bytes(), committed, "no new commits");
+        assert_eq!(frame.tag(), MemTag(211));
+    }
+
+    #[test]
+    fn virtual_frame_arena_errors_at_its_reserve() {
+        let frame = FrameArena::virtual_backed(64 * 1024, MemTag(212)).unwrap();
+        let err = loop {
+            if let Err(err) = frame.alloc([0u8; 4096]) {
+                break err;
+            }
+        };
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert!(frame.used_bytes() <= 64 * 1024);
     }
 }

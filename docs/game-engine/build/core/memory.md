@@ -10,12 +10,14 @@
 
 ## Where the code stands
 
-- `src/lib.rs` with `global.rs`, `arena.rs`, `pool.rs` and `budget.rs` (MEM-01 split it): `EucAllocator`,
+- `src/lib.rs` with `global.rs`, `arena.rs`, `pool.rs`, `budget.rs` (MEM-01 split it) and `virtual.rs`: `EucAllocator`,
   the tagged global allocator over mimalloc (MEM-01), `Arena` (fixed capacity, `alloc(&self)`, aligns the
   address), `Pool`/`PoolHandle`, `FrameArena`, tagged budgets (`MemTag`, `MemoryBudget`,
   `BudgetReport`, `TagReport`) that work before `MemorySystem::init`, `PressureLevel` (type only), and
   `CountingAllocator`, an opt-in `GlobalAlloc` this crate does not install, and `AlignedBlock` (MEM-02).
-- **Missing:** virtual-memory frame arenas, memory pressure, guards, leak sampling, the staging
+- `src/virtual.rs`: `VirtualRange` (reserve once, commit as it grows, charged to a tag) and
+  `FrameArena::virtual_backed` (MEM-03).
+- **Missing:** memory pressure, guards, leak sampling, the staging
   ledger, reports and the agent surface. Settings: 10 keys, none live.
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's.
@@ -87,7 +89,7 @@ impl AlignedBlock {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-02 | todo |
+| M1 | M | MEM-02 | review |
 
 **Goal.** `FrameArena` reserves address space once and commits pages as it grows, so a frame never
 copies or reallocates.

@@ -2,14 +2,15 @@
 //! over-aligned blocks and budget reports.
 //!
 //! A binary installs [`EucAllocator`] as its `#[global_allocator]`; every allocation it makes is
-//! then charged to the thread's current tag ([`with_tag`]). Virtual-memory commits from the
-//! memory spec are not in this slice. Callers allocate through [`Arena`], [`Pool`] and
+//! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space and
+//! commits it as it grows, under [`FrameArena::virtual_backed`]. Callers allocate through [`Arena`], [`Pool`] and
 //! [`AlignedBlock`] and record reservations on [`MemorySystem`].
 
 mod arena;
 mod budget;
 mod global;
 mod pool;
+mod r#virtual;
 
 pub use arena::{AlignedBlock, Arena, FrameArena};
 pub use budget::{BudgetReport, MemoryBudget, MemorySystem, PressureLevel, TagReport};
@@ -18,6 +19,7 @@ pub use global::{
     EucAllocator, TagStats, LARGE_ALLOCATION,
 };
 pub use pool::{Pool, PoolHandle};
+pub use r#virtual::VirtualRange;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
