@@ -1,4 +1,5 @@
-//! `asset_*`: find, inspect and look at the project's assets.
+//! `asset_*`: find, inspect and look at the project's assets, cook them, and read the cache
+//! and the validation rules.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -6,9 +7,10 @@ use std::path::{Component, Path, PathBuf};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_asset_db::AssetId;
+use euc_asset_db::{AssetDb, AssetId, DbSettings, Trigger};
 use euc_asset_pipeline::{
-    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetKind, SourceLoader,
+    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetKind, CookMode, CookTarget,
+    Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
 };
 use euc_io::{DirMount, Vfs};
 use euc_renderer::{draw_mesh, fit_unit_box, MeshCamera, MeshLight};
@@ -214,6 +216,122 @@ impl AssetSurface {
         }
     }
 
+    /// The content folder a cook or check reads: `content` under the root by default.
+    fn content(&self, args: Args<'_>) -> Result<PathBuf, ToolError> {
+        let content = self.resolve(args.str("content").unwrap_or("content"))?;
+        if !content.is_dir() {
+            return Err(ToolError::invalid("/content", "not a folder"));
+        }
+        Ok(content)
+    }
+
+    fn cook(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let content = self.content(args)?;
+        let target_name = args.str("target").unwrap_or("pc-client");
+        let Some(target) = CookTarget::preset(target_name) else {
+            return Err(ToolError::invalid(
+                "/target",
+                format!("use one of {}", CookTarget::PRESETS.join(", ")),
+            ));
+        };
+        let mode = match args.str("mode").unwrap_or("development") {
+            "development" => CookMode::Development,
+            "playtest" => CookMode::Playtest,
+            "release" => CookMode::Release,
+            _ => {
+                return Err(ToolError::invalid(
+                    "/mode",
+                    "use development, playtest or release",
+                ))
+            }
+        };
+        let cooker = Cooker::new(&self.root, &content).map_err(fail)?;
+        let mut db = AssetDb::open(&content, DbSettings::default()).map_err(fail)?;
+        let report = cooker.cook(&mut db, &target, mode, None).map_err(fail)?;
+        let memory = cooker.memory_stats();
+        let verified: Vec<Value> = report
+            .sources
+            .iter()
+            .filter_map(|s| s.verified.map(|ok| json!({ "path": s.path, "same": ok })))
+            .collect();
+        Ok(json!({
+            "target": report.target,
+            "mode": mode.as_str(),
+            "sources": report.sources.len(),
+            "artifacts": report.artifacts().count(),
+            "errors": report.errors(),
+            "lines": report.lines(),
+            "ddc": ddc_json(&report.ddc),
+            "memory": {
+                "cap_bytes": cooker.memory_cap(),
+                "peak_bytes": memory.peak,
+                "waits": memory.waits,
+            },
+            "verified": verified,
+            "package": report.package.as_deref().map(|p| self.relative(p)),
+        }))
+    }
+
+    fn cache_stats(&self) -> Result<Value, ToolError> {
+        let dir = self.root.join(DDC_DIR);
+        let settings = PipelineSettings::load(&self.root).map_err(fail)?;
+        let max_bytes = settings.ddc_max_bytes();
+        if !dir.is_dir() {
+            // Opening the cache would create it; an absent cache is empty.
+            return Ok(json!({
+                "path": DDC_DIR,
+                "exists": false,
+                "entries": 0,
+                "bytes": 0,
+                "max_bytes": max_bytes,
+            }));
+        }
+        let ddc = DerivedDataCache::open(&dir, max_bytes).map_err(fail)?;
+        let stats = ddc.stats();
+        Ok(json!({
+            "path": DDC_DIR,
+            "exists": true,
+            "entries": stats.entries,
+            "bytes": stats.bytes,
+            "max_bytes": ddc.max_bytes(),
+        }))
+    }
+
+    fn validate(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let content = self.content(args)?;
+        let trigger = match args.str("trigger").unwrap_or("pre_cook") {
+            "on_save" => Trigger::OnSave,
+            "on_import" => Trigger::OnImport,
+            "pre_cook" => Trigger::PreCook,
+            "pre_ship" => Trigger::PreShip,
+            _ => {
+                return Err(ToolError::invalid(
+                    "/trigger",
+                    "use on_save, on_import, pre_cook or pre_ship",
+                ))
+            }
+        };
+        let db = AssetDb::open(&content, DbSettings::default()).map_err(fail)?;
+        let report = db.check(trigger, None);
+        let results: Vec<Value> = report
+            .results
+            .iter()
+            .map(|r| {
+                json!({
+                    "asset": db.display_path(r.asset),
+                    "rule": r.rule,
+                    "severity": r.severity.as_str(),
+                    "message": r.message,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "assets": db.records().count(),
+            "blocks": report.blocks(),
+            "results": results,
+        }))
+    }
+
     fn relative(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
@@ -228,7 +346,7 @@ impl AgentSurface for AssetSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "Find, inspect and preview the project's assets: PNG images, WAV audio, glTF meshes and RON data."
+        "Find, inspect and preview the project's assets (PNG images, WAV audio, glTF meshes and RON data), cook them, and check them against the validation rules."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -281,6 +399,42 @@ impl AgentSurface for AssetSurface {
                 "required": ["path"],
                 "additionalProperties": false
             })),
+            ToolDesc::new(
+                "asset_cook",
+                "Cook content",
+                "Cooks a content folder for a target through the derived-data cache, under cook.max_memory_gb, re-cooking the cook.verify_sample_pct share uncached to check it is deterministic. Playtest and release cooks write a package. Returns the report lines, errors, cache counters and memory use.",
+                Permission::AssetWrite,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "default": "content", "description": "Content folder relative to the project root." },
+                    "target": { "enum": CookTarget::PRESETS, "default": "pc-client" },
+                    "mode": { "enum": ["development", "playtest", "release"], "default": "development" }
+                },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "asset_cache_stats",
+                "Read the cook cache",
+                "Returns the project's derived-data cache: its entry count and size against cook.ddc_local_max_gb. Does not create the cache.",
+                Permission::AssetRead,
+            )
+            .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
+            ToolDesc::new(
+                "asset_validate",
+                "Validate content",
+                "Runs the validation rules for a trigger over the registered assets of a content folder (those with a .meta) and returns each result with its severity, and whether any blocks a cook.",
+                Permission::AssetRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "default": "content", "description": "Content folder relative to the project root." },
+                    "trigger": { "enum": ["on_save", "on_import", "pre_cook", "pre_ship"], "default": "pre_cook" }
+                },
+                "additionalProperties": false
+            })),
         ]
     }
 
@@ -296,6 +450,9 @@ impl AgentSurface for AssetSurface {
                 .inspect(args.required_str("path")?)
                 .map(ToolOutput::new),
             "asset_preview" => self.preview(args),
+            "asset_cook" => self.cook(args).map(ToolOutput::new),
+            "asset_cache_stats" => self.cache_stats().map(ToolOutput::new),
+            "asset_validate" => self.validate(args).map(ToolOutput::new),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
     }
@@ -303,6 +460,17 @@ impl AgentSurface for AssetSurface {
 
 fn fail(err: impl std::fmt::Display) -> ToolError {
     ToolError::failed(err.to_string())
+}
+
+fn ddc_json(stats: &euc_asset_pipeline::DdcStats) -> Value {
+    json!({
+        "hits": stats.hits,
+        "misses": stats.misses,
+        "puts": stats.puts,
+        "hit_rate": stats.hit_rate(),
+        "entries": stats.entries,
+        "bytes": stats.bytes,
+    })
 }
 
 #[cfg(test)]
@@ -446,6 +614,72 @@ mod tests {
             .value;
         assert_eq!(paged["next_offset"], 1);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cooks_validates_and_reads_the_cache_of_a_scratch_project() {
+        use euc_agent_surface::{Grants, Registry};
+        let root = std::env::temp_dir().join(format!("euc_asset_cook_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("content/textures")).unwrap();
+        fs::write(
+            root.join("content/textures/dot.png"),
+            encode_png(2, 2, &[9u8; 16]).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("content/beep.wav"),
+            wav_bytes(8000, &[0, 1000, -1000, 0]),
+        )
+        .unwrap();
+        let registry = |grants| {
+            let mut registry = Registry::new(grants);
+            registry.register(AssetSurface::new(&root)).unwrap();
+            registry
+        };
+        let run = |registry: &mut Registry, tool: &str, args: Value| {
+            registry
+                .call(tool, &args, &CallContext::new("test"))
+                .map(|out| out.value)
+        };
+        let mut readers = registry(Grants::only([Permission::AssetRead]));
+        // No cache yet, and reading it does not make one.
+        let empty = run(&mut readers, "asset_cache_stats", json!({})).unwrap();
+        assert_eq!(empty["exists"], false);
+        assert!(!root.join(DDC_DIR).exists());
+        // Cooking needs asset write.
+        assert!(run(&mut readers, "asset_cook", json!({})).is_err());
+        let mut writers = registry(Grants::only([
+            Permission::AssetRead,
+            Permission::AssetWrite,
+        ]));
+        let cooked = run(&mut writers, "asset_cook", json!({})).unwrap();
+        assert_eq!(cooked["sources"], 2, "{cooked}");
+        assert_eq!(cooked["errors"], json!([]));
+        assert!(cooked["memory"]["peak_bytes"].as_u64().unwrap() > 0);
+        assert!(cooked["ddc"]["puts"].as_u64().unwrap() > 0);
+        let again = run(&mut writers, "asset_cook", json!({})).unwrap();
+        assert_eq!(again["ddc"]["misses"], 0, "{again}");
+        let stats = run(&mut readers, "asset_cache_stats", json!({})).unwrap();
+        assert_eq!(stats["exists"], true);
+        assert!(stats["entries"].as_u64().unwrap() > 0);
+        // The cook registered both sources; the provenance rules see them before shipping.
+        let checked = run(
+            &mut readers,
+            "asset_validate",
+            json!({ "trigger": "pre_ship" }),
+        )
+        .unwrap();
+        assert_eq!(checked["assets"], 2, "{checked}");
+        assert!(checked["results"].as_array().is_some());
+        for bad in [
+            ("asset_cook", json!({ "target": "console" })),
+            ("asset_cook", json!({ "content": "../elsewhere" })),
+            ("asset_validate", json!({ "trigger": "sometimes" })),
+        ] {
+            assert!(run(&mut writers, bad.0, bad.1).is_err());
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn wav_bytes(rate: u32, samples: &[i16]) -> Vec<u8> {

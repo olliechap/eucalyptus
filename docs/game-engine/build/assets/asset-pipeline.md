@@ -19,8 +19,10 @@
 - **Missing:** BC6H, partitioned BC7 modes, ASTC, JPEG, KTX2, OBJ, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, uploading cooked blocks to the GPU
   (`Content` decodes BC to RGBA8 on the CPU), streaming by distance, shared DDC, cook farm,
-  determinism double-cook, fuzzing, the agent surface. Settings: 8 keys, 3 live
-  (`cook.max_memory_gb`, `cook.execution`, `cook.verify_sample_pct` are not read).
+  the determinism sandbox, fuzzing. Settings: 8 keys, 6 live.
+- APIPE-04 (review): `MemoryGate` holds cook steps under `cook.max_memory_gb`; `cook.verify_sample_pct`
+  re-cooks a share of sources past the cache and compares; `cook.execution = farm` refuses the cook
+  until a farm exists. engine-mcp's `asset_cook`, `asset_cache_stats` and `asset_validate`.
 
 ## Work packages
 
@@ -88,7 +90,7 @@ no allocation over 64 MiB per input.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `cook.max_memory_gb`, `cook.execution` and `cook.verify_sample_pct` take effect, and agents
 run cooks and read cache stats through `asset.cook`, `asset.cache_stats` and `asset.validate` tools.

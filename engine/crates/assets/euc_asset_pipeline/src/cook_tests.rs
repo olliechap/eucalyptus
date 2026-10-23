@@ -41,6 +41,7 @@ impl Project {
             local_parallelism: 2,
             hot_reload_debounce_ms: 0,
             ddc_local_max_gb: 1,
+            ..PipelineSettings::default()
         };
         Cooker::with_settings(&self.0, &self.content(), settings).unwrap()
     }
@@ -833,4 +834,119 @@ fn release_cook_refuses_missing() {
         assert_eq!(lines, &["wall.gltf: gone.png is missing"]);
     }
     assert!(!out.join("pc-client/content.mpak").exists());
+}
+
+#[test]
+fn cook_respects_memory_cap() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    let gate = Arc::new(crate::MemoryGate::new(100));
+    let running = Arc::new(AtomicU64::new(0));
+    let most = Arc::new(AtomicU64::new(0));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (gate, running, most) = (gate.clone(), running.clone(), most.clone());
+            std::thread::spawn(move || {
+                let _permit = gate.acquire(60);
+                let now = running.fetch_add(60, Ordering::SeqCst) + 60;
+                most.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                running.fetch_sub(60, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    // Two 60-byte steps never ran together under a 100-byte cap: each waited its turn.
+    assert_eq!(most.load(Ordering::SeqCst), 60);
+    let stats = gate.stats();
+    assert_eq!(stats.peak, 60);
+    assert!(stats.waits >= 1, "{stats:?}");
+    // A step larger than the cap still runs, alone.
+    drop(gate.acquire(150));
+    assert_eq!(gate.stats().peak, 150);
+    // The cooker sizes its gate from cook.max_memory_gb.
+    let project = Project::new("memory");
+    fill(&project);
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        max_memory_gb: 1,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let mut db = project.db();
+    cooker
+        .cook(
+            &mut db,
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    let memory = cooker.memory_stats();
+    assert!(memory.peak > 0 && memory.peak <= 1 << 30, "{memory:?}");
+}
+
+#[test]
+fn verify_sample_rechecks_fraction() {
+    let project = Project::new("verify");
+    fill(&project);
+    let cook = |pct: u32| {
+        let settings = PipelineSettings {
+            local_parallelism: 2,
+            verify_sample_pct: pct,
+            ..PipelineSettings::default()
+        };
+        let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+        let mut db = project.db();
+        cooker
+            .cook(
+                &mut db,
+                &CookTarget::pc_client(),
+                CookMode::Development,
+                None,
+            )
+            .unwrap()
+    };
+    let none = cook(0);
+    assert!(none.sources.iter().all(|s| s.verified.is_none()));
+    // Every source cooked twice, the second time past a warm cache, gives the same bytes.
+    let all = cook(100);
+    assert!(
+        all.sources.iter().all(|s| s.verified == Some(true)),
+        "{:?}",
+        all.sources
+            .iter()
+            .map(|s| (&s.path, s.verified))
+            .collect::<Vec<_>>()
+    );
+    assert!(all.errors().is_empty());
+    // A share picks the same sources every time, by their ids.
+    let half: Vec<bool> = cook(50)
+        .sources
+        .iter()
+        .map(|s| s.verified.is_some())
+        .collect();
+    let again: Vec<bool> = cook(50)
+        .sources
+        .iter()
+        .map(|s| s.verified.is_some())
+        .collect();
+    assert_eq!(half, again);
+    // Asking for a farm fails while there is none.
+    let farm = PipelineSettings {
+        execution: crate::CookExecution::Farm,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), farm).unwrap();
+    let err = cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no cook farm"), "{err}");
 }

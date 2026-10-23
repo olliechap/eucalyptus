@@ -6,9 +6,51 @@ use euc_reflect::settings::{SettingValue, Values};
 
 use crate::AssetError;
 
+/// `cook.execution`: where cook steps run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CookExecution {
+    /// This machine, or the farm for batches of more than [`FARM_BATCH_MISSES`] cache misses
+    /// once a farm exists. There is no farm yet, so every batch cooks here.
+    #[default]
+    Auto,
+    Local,
+    /// The cook farm. There is none yet, so a cook that asks for it fails.
+    Farm,
+}
+
+impl CookExecution {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CookExecution::Auto => "auto",
+            CookExecution::Local => "local",
+            CookExecution::Farm => "farm",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "auto" => Some(CookExecution::Auto),
+            "local" => Some(CookExecution::Local),
+            "farm" => Some(CookExecution::Farm),
+            _ => None,
+        }
+    }
+}
+
+/// Cache misses past which `auto` would send a batch to the farm.
+pub const FARM_BATCH_MISSES: usize = 500;
+
 /// Pipeline settings from a project's saved values. Unset keys keep the spec's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PipelineSettings {
+    /// `cook.max_memory_gb`: memory the cook steps running at once may use, by their
+    /// estimates; 0 uses half of this machine's RAM.
+    pub max_memory_gb: u32,
+    /// `cook.execution`.
+    pub execution: CookExecution,
+    /// `cook.verify_sample_pct`: share of cooked sources cooked a second time, uncached, to
+    /// check the output is identical.
+    pub verify_sample_pct: u32,
     /// `cook.local_parallelism`: cook steps at once; 0 uses the core count minus 2.
     pub local_parallelism: u32,
     /// `cook.hot_reload_debounce_ms`: how long a changed file must stay still before reload.
@@ -20,6 +62,9 @@ pub struct PipelineSettings {
 impl Default for PipelineSettings {
     fn default() -> Self {
         Self {
+            max_memory_gb: 0,
+            execution: CookExecution::Auto,
+            verify_sample_pct: 0,
             local_parallelism: 0,
             hot_reload_debounce_ms: 100,
             ddc_local_max_gb: 200,
@@ -49,6 +94,18 @@ impl PipelineSettings {
         if let Some(v) = int("ddc.local_max_gb") {
             out.ddc_local_max_gb = v.clamp(1, 16384);
         }
+        if let Some(v) = int("cook.max_memory_gb") {
+            out.max_memory_gb = v.min(1024) as u32;
+        }
+        if let Some(v) = int("cook.verify_sample_pct") {
+            out.verify_sample_pct = v.min(100) as u32;
+        }
+        if let Some(execution) = values.get("cook.execution").and_then(|v| match v {
+            SettingValue::Text(text) => CookExecution::parse(text),
+            _ => None,
+        }) {
+            out.execution = execution;
+        }
         out
     }
 
@@ -75,9 +132,26 @@ impl PipelineSettings {
         }
     }
 
+    /// The cook's memory cap in bytes: `cook.max_memory_gb`, or half of this machine's RAM
+    /// (16 GB when it cannot be read) when that is 0.
+    pub fn memory_cap_bytes(&self) -> u64 {
+        match self.max_memory_gb {
+            0 => system_memory_bytes().unwrap_or(32 << 30) / 2,
+            gb => (gb as u64) << 30,
+        }
+    }
+
     pub fn ddc_max_bytes(&self) -> u64 {
         self.ddc_local_max_gb.saturating_mul(1 << 30)
     }
+}
+
+/// Total RAM from `/proc/meminfo`, where there is one.
+fn system_memory_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib * 1024)
 }
 
 #[cfg(test)]
@@ -95,5 +169,14 @@ mod tests {
         assert_eq!(s.hot_reload_debounce_ms, 40);
         assert_eq!(s.ddc_max_bytes(), 2 << 30);
         assert!(PipelineSettings::default().workers() >= 1);
+        let cook = Values::from_ron(
+            r#"{"cook.max_memory_gb": 3, "cook.execution": "local", "cook.verify_sample_pct": 250}"#,
+        )
+        .unwrap();
+        let s = PipelineSettings::from_values(&cook);
+        assert_eq!(s.memory_cap_bytes(), 3 << 30);
+        assert_eq!(s.execution, CookExecution::Local);
+        assert_eq!(s.verify_sample_pct, 100);
+        assert!(PipelineSettings::default().memory_cap_bytes() > 0);
     }
 }

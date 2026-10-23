@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use euc_asset_db::{
     load_budget_profiles, metrics, relative, types, AssetDb, AssetId, ContentHash, CookTargetKey,
@@ -29,7 +29,7 @@ use crate::ir::{
     AlphaMode, MaterialIr, NodeIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage,
 };
 use crate::mesh::{encode_cooked_mesh, optimize_mesh, MESH_PROCESSOR_VERSION};
-use crate::settings::PipelineSettings;
+use crate::settings::{CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
     decode_exr, decode_png_texture, decode_wav, gltf_import, is_exr, scan_assets, AssetError,
@@ -216,6 +216,9 @@ pub struct SourceCook {
     pub metrics: MetadataMap,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    /// `Some` when `cook.verify_sample_pct` picked it to be cooked twice: whether the second,
+    /// uncached cook gave the same artifacts.
+    pub verified: Option<bool>,
 }
 
 /// What a cook did.
@@ -363,6 +366,7 @@ pub struct Cooker {
     ddc: Arc<DerivedDataCache>,
     settings: PipelineSettings,
     jobs: JobSystem,
+    gate: Arc<MemoryGate>,
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
 }
@@ -377,6 +381,94 @@ struct Ctx {
     policy: SubAssetIdPolicy,
     /// Source path -> id, for references to other sources.
     ids: BTreeMap<String, AssetId>,
+    /// Cook without reading or writing the cache: the second cook of a verify sample.
+    fresh: bool,
+    gate: Arc<MemoryGate>,
+}
+
+/// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
+/// running would pass the cap with its own. A step whose estimate alone passes it runs once
+/// nothing else holds memory.
+pub struct MemoryGate {
+    cap: u64,
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GateStats {
+    /// Highest total of the estimates held at once.
+    pub peak: u64,
+    /// Steps that had to wait for memory.
+    pub waits: u64,
+}
+
+#[derive(Default)]
+struct GateState {
+    held: u64,
+    stats: GateStats,
+}
+
+/// Memory one cook step holds until it is dropped.
+pub struct MemoryPermit<'a> {
+    gate: &'a MemoryGate,
+    bytes: u64,
+}
+
+impl MemoryGate {
+    pub fn new(cap: u64) -> Self {
+        Self {
+            cap: cap.max(1),
+            state: Mutex::new(GateState::default()),
+            freed: Condvar::new(),
+        }
+    }
+
+    pub fn cap(&self) -> u64 {
+        self.cap
+    }
+
+    /// Waits until `bytes` fits under the cap, or nothing else is held.
+    pub fn acquire(&self, bytes: u64) -> MemoryPermit<'_> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.held > 0 && state.held + bytes > self.cap {
+            state.stats.waits += 1;
+            while state.held > 0 && state.held + bytes > self.cap {
+                state = self.freed.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        state.held += bytes;
+        state.stats.peak = state.stats.peak.max(state.held);
+        MemoryPermit { gate: self, bytes }
+    }
+
+    pub fn stats(&self) -> GateStats {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).stats
+    }
+}
+
+impl Drop for MemoryPermit<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.held -= self.bytes;
+        drop(state);
+        self.gate.freed.notify_all();
+    }
+}
+
+/// A rough peak-memory estimate for cooking a source: its bytes times what decoding and
+/// processing that type grows them by.
+pub fn cook_memory_estimate(type_id: &str, source_bytes: u64) -> u64 {
+    let factor = match type_id {
+        // Compressed pixels decode to RGBA, then mips and block compression.
+        types::TEXTURE => 16,
+        // Buffers, the IR, optimised meshes and cooked records.
+        types::SCENE => 8,
+        // 16-bit PCM to floats and back.
+        types::AUDIO => 4,
+        _ => 2,
+    };
+    source_bytes.saturating_mul(factor).max(1 << 20)
 }
 
 struct Job {
@@ -406,6 +498,7 @@ impl Cooker {
             content_root: content_root.to_path_buf(),
             ddc: Arc::new(ddc),
             jobs: JobSystem::new(settings.workers()),
+            gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
             fbx: FbxWorker::find().ok(),
             anim: AnimSettings::default(),
@@ -418,6 +511,16 @@ impl Cooker {
 
     pub fn ddc(&self) -> &DerivedDataCache {
         &self.ddc
+    }
+
+    /// The memory gate's peak and waits since the cooker opened (`cook.max_memory_gb`).
+    pub fn memory_stats(&self) -> GateStats {
+        self.gate.stats()
+    }
+
+    /// The cook's memory cap in bytes, from `cook.max_memory_gb`.
+    pub fn memory_cap(&self) -> u64 {
+        self.gate.cap()
     }
 
     pub fn settings(&self) -> &PipelineSettings {
@@ -632,7 +735,12 @@ impl Cooker {
                 bytes,
             });
         }
-        let ctx = Arc::new(Ctx {
+        if self.settings.execution == CookExecution::Farm {
+            return Err(AssetError::Cook(
+                "cook.execution is farm, but no cook farm is set up; use auto or local".into(),
+            ));
+        }
+        let ctx = Ctx {
             content_root: self.content_root.clone(),
             ddc: Arc::clone(&self.ddc),
             target: target.clone(),
@@ -643,10 +751,52 @@ impl Cooker {
                 .records()
                 .filter_map(|r| r.source_path.clone().map(|p| (p, r.id)))
                 .collect(),
+            fresh: false,
+            gate: Arc::clone(&self.gate),
+        };
+        let pct = self.settings.verify_sample_pct;
+        let sample: Vec<Job> = jobs
+            .iter()
+            .filter(|job| verify_picks(job.id, pct))
+            .map(|job| Job {
+                id: job.id,
+                path: job.path.clone(),
+                type_id: job.type_id.clone(),
+                importer: job.importer.clone(),
+                bytes: job.bytes.clone(),
+            })
+            .collect();
+        let shared = Arc::new(ctx);
+        let first = Arc::clone(&shared);
+        let mut results = self.jobs.for_each_chunk(jobs, 1, false, move |chunk| {
+            chunk.into_iter().map(|job| cook_one(&first, job)).collect()
         });
-        let results = self.jobs.for_each_chunk(jobs, 1, false, move |chunk| {
-            chunk.into_iter().map(|job| cook_one(&ctx, job)).collect()
-        });
+        if !sample.is_empty() {
+            let fresh = Arc::new(Ctx {
+                fresh: true,
+                ..Ctx::clone_of(&shared)
+            });
+            let again = self.jobs.for_each_chunk(sample, 1, false, move |chunk| {
+                chunk.into_iter().map(|job| cook_one(&fresh, job)).collect()
+            });
+            for second in again {
+                let Some(first) = results.iter_mut().find(|r| r.id == second.id) else {
+                    continue;
+                };
+                if first.error.is_some() {
+                    continue;
+                }
+                let hashes = |r: &SourceCook| -> Vec<(AssetId, ContentHash)> {
+                    r.artifacts.iter().map(|a| (a.id, a.hash)).collect()
+                };
+                let same = second.error.is_none() && hashes(first) == hashes(&second);
+                first.verified = Some(same);
+                if !same {
+                    first.error =
+                        Some("cooked twice with different output (cook.verify_sample_pct)".into());
+                }
+            }
+        }
         let key = target.key();
         for result in &results {
             if result.error.is_some() {
@@ -706,6 +856,9 @@ fn cook_one(ctx: &Ctx, job: Job) -> SourceCook {
         path: job.path.clone(),
         ..SourceCook::default()
     };
+    let _memory = ctx
+        .gate
+        .acquire(cook_memory_estimate(&job.type_id, job.bytes.len() as u64));
     if let Err(e) = cook_job(ctx, &job, &mut out) {
         out.artifacts.clear();
         out.error = Some(e.to_string());
@@ -809,9 +962,35 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .finish()
 }
 
+/// Whether `cook.verify_sample_pct` picks this source, by a hash of its id so the same
+/// sources are picked on every machine.
+fn verify_picks(id: AssetId, pct: u32) -> bool {
+    pct > 0 && {
+        let hash = ContentHash::of(&id.to_bytes()).0;
+        u64::from_le_bytes(hash[..8].try_into().unwrap()) % 100 < pct as u64
+    }
+}
+
+impl Ctx {
+    fn clone_of(ctx: &Ctx) -> Ctx {
+        Ctx {
+            content_root: ctx.content_root.clone(),
+            ddc: Arc::clone(&ctx.ddc),
+            target: ctx.target.clone(),
+            fbx: ctx.fbx.clone(),
+            anim: ctx.anim,
+            policy: ctx.policy,
+            ids: ctx.ids.clone(),
+            fresh: ctx.fresh,
+            gate: Arc::clone(&ctx.gate),
+        }
+    }
+}
+
 fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError> {
     let key = source_key(ctx, job);
-    if let Some(record) = ctx.ddc.get(&key).and_then(|b| Record::decode(&b).ok()) {
+    let cached = if ctx.fresh { None } else { ctx.ddc.get(&key) };
+    if let Some(record) = cached.and_then(|b| Record::decode(&b).ok()) {
         let unchanged = record.references.iter().all(|(path, hash)| {
             std::fs::read(ctx.content_root.join(path))
                 .map(|b| ContentHash::of(&b) == *hash)
@@ -979,7 +1158,9 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             .hash("source-key", key.0)
             .input("output", output.id.to_bytes().as_slice())
             .finish();
-        ctx.ddc.put(&artifact_key, &output.bytes)?;
+        if !ctx.fresh {
+            ctx.ddc.put(&artifact_key, &output.bytes)?;
+        }
         record.outputs.push((
             output.type_id.to_string(),
             output.name.clone(),
@@ -998,7 +1179,9 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             cache_hit: false,
         });
     }
-    ctx.ddc.put(&key, &record.encode())?;
+    if !ctx.fresh {
+        ctx.ddc.put(&key, &record.encode())?;
+    }
     out.references = read_files.into_iter().map(|(p, _)| p).collect();
     out.metrics = metrics
         .into_iter()
