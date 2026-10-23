@@ -70,7 +70,8 @@ fn a_game_adds_its_own_materials_from_files() {
     assert!(run.status.success(), "{run:?}");
     let written = manifest(&out);
     let labels: Vec<&str> = written.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(written.records.len(), 8, "{labels:?}");
+    // Masked rock: both culls plus its shadow pipelines; the standard opaque: both culls.
+    assert_eq!(written.records.len(), 10, "{labels:?}");
     assert!(
         labels.iter().any(|l| l.contains("game.rock.two_sided")),
         "{labels:?}"
@@ -88,7 +89,7 @@ fn a_game_adds_its_own_materials_from_files() {
         file.to_str().unwrap(),
     ]);
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(manifest(&only).records.len(), 4);
+    assert_eq!(manifest(&only).records.len(), 6);
     let bad = materials.join("bad.ron");
     std::fs::write(&bad, "(name: \"bad\")").unwrap();
     let run = writer(&[

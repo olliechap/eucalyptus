@@ -14,10 +14,12 @@
   pin, RON `Material`/`MaterialInstance` (four-deep chains), 256-byte parameter blocks,
   standard opaque/masked/translucent material, `MaterialFeature` into the G-buffer, permutation
   budgets, PSO manifest and `.mpso` blobs, `PsoPrewarmer`, `PsoCook`, the `euc-materials` binary,
-  hot reload with last-good fallback, uber fallback while compiling. 7 of 8 settings live.
+  hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
+  materials in lighting's shadow maps (MAT-01, review). 7 of 8 settings live.
 - **Missing:** Slang and the compiler service, bindless parameters, visibility-buffer classify and
   resolve, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
-  particle domains, layered BSDFs, masked shadows, a G-buffer occlusion channel and UV set 1,
+  particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, a G-buffer
+  occlusion channel and UV set 1,
   per-entity overrides, run-time removal, the agent surface.
 
 ## Work packages
@@ -26,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Shadow depth passes use the masked permutation for masked materials, so foliage and fences
 cast cut-out shadows.

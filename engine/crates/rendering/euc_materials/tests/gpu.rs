@@ -618,9 +618,26 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
         rt.add_instance(r.scene_mut(), instance).unwrap();
         rt.cook(&dir).unwrap()
     };
-    // Opaque: one-sided and two-sided; masked: one-sided. Both vertex paths each.
+    // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. Both
+    // vertex paths each. The shadow pipeline is the masked module's, not another permutation.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(manifest.records.len(), 6, "{labels:?}");
+    assert_eq!(manifest.records.len(), 8, "{labels:?}");
+    assert_eq!(
+        labels.iter().filter(|l| l.contains(".shadow.")).count(),
+        2,
+        "{labels:?}"
+    );
+    let shadow = manifest
+        .records
+        .iter()
+        .find(|r| r.label.contains(".shadow."))
+        .unwrap();
+    let gbuffer = manifest
+        .records
+        .iter()
+        .find(|r| r.label == "materials.standard.masked.gbuffer.static")
+        .unwrap();
+    assert_eq!(shadow.shaders(), gbuffer.shaders(), "same module");
     let text = std::fs::read_to_string(dir.join(PSO_MANIFEST_FILE)).unwrap();
     let back = PsoManifest::from_ron(&text).unwrap();
     assert_eq!(back.records.len(), manifest.records.len());
@@ -632,7 +649,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
     let device = Device::headless().unwrap();
     let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
     let (ready, errors) = prewarmer.prewarm_all(&back);
-    assert_eq!((ready, errors), (6, Vec::new()));
+    assert_eq!((ready, errors), (8, Vec::new()));
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
     let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
     runtime

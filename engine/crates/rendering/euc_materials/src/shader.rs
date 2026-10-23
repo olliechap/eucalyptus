@@ -9,7 +9,9 @@
 //!
 //! Permutations: the vertex path (static or skinned) picks the vertex entry, the domain picks
 //! the fragment entry (G-buffer, alpha-tested G-buffer, or forward), and static switches give
-//! separate modules. `TWO_SIDED` is pipeline state (no culling).
+//! separate modules. `TWO_SIDED` is pipeline state (no culling). Masked modules also have an
+//! alpha-tested shadow depth entry, drawn into lighting's shadow maps (MAT-01); it is a second
+//! pipeline of the same module, not another permutation.
 
 use euc_rhi::{
     BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, BlendMode, ColorTarget,
@@ -17,7 +19,7 @@ use euc_rhi::{
     ShaderStages, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::compile::{CompiledGraph, FS_FORWARD, FS_GBUFFER, VS_SKINNED, VS_STATIC};
+use crate::compile::{CompiledGraph, FS_FORWARD, FS_GBUFFER, FS_SHADOW, VS_SKINNED, VS_STATIC};
 use crate::graph::MaterialDomain;
 use crate::params::ParameterLayout;
 use crate::pso::{PipelineSpec, PsoRecord};
@@ -235,6 +237,8 @@ pub enum MaterialPass {
     GBuffer,
     /// Blended over `scene.hdr` (translucent; compiled, not drawn in v1).
     Forward,
+    /// Alpha-tested depth into shadow maps (masked), with the renderer's shadow bias.
+    Shadow,
 }
 
 /// Static or skinned meshes: the renderer's two draw bins.
@@ -397,10 +401,21 @@ pub fn material_pipeline(
                 bias_slope_scale: 0.0,
             },
         ),
+        // Reverse-Z, so the renderer's shadow pipelines negate their bias the same way.
+        MaterialPass::Shadow => (
+            FS_SHADOW,
+            Vec::new(),
+            DepthState {
+                bias: -euc_renderer::SHADOW_CONSTANT_BIAS,
+                bias_slope_scale: -euc_renderer::SHADOW_SLOPE_BIAS,
+                ..DepthState::reverse_z(Format::Depth32Float, true)
+            },
+        ),
     };
     let pass_name = match pass {
         MaterialPass::GBuffer => "gbuffer",
         MaterialPass::Forward => "forward",
+        MaterialPass::Shadow => "shadow",
     };
     let path_name = match path {
         VertexPath::Static => "static",
@@ -417,7 +432,8 @@ pub fn material_pipeline(
             fragment: Some(stage(fragment)),
             vertex_buffers: vec![vertex_layout(path)],
             raster: RasterState {
-                cull: if two_sided {
+                // Shadow casters draw both faces, as the renderer's shadow pipelines do.
+                cull: if two_sided || pass == MaterialPass::Shadow {
                     CullMode::None
                 } else {
                     CullMode::Back
@@ -441,7 +457,8 @@ pub fn material_pipeline(
 /// The passes a domain draws in.
 pub fn domain_passes(domain: MaterialDomain) -> &'static [MaterialPass] {
     match domain {
-        MaterialDomain::Surface | MaterialDomain::Masked => &[MaterialPass::GBuffer],
+        MaterialDomain::Surface => &[MaterialPass::GBuffer],
+        MaterialDomain::Masked => &[MaterialPass::GBuffer, MaterialPass::Shadow],
         MaterialDomain::Translucent => &[MaterialPass::Forward],
         _ => &[],
     }

@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use euc_reflect::settings::SettingValue;
-use euc_renderer::{GpuScene, MaterialId, MaterialParams, MATERIAL_FLAG_FEATURE_DRAWN};
+use euc_renderer::{
+    GpuScene, MaskedShadowDraw, MaterialId, MaterialParams, MATERIAL_FLAG_FEATURE_DRAWN,
+};
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
     Buffer, BufferDesc, BufferUsage, BytecodeSource, BytecodeTarget, ContentHash, Device,
@@ -27,7 +29,7 @@ use euc_rhi::{
 };
 
 use crate::compile::{switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic};
-use crate::graph::{MaterialGraph, NodeOp};
+use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
 use crate::material::{Material, MaterialInstance, MAX_INSTANCE_DEPTH};
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -152,6 +154,18 @@ struct Module {
     layout: BindGroupLayout,
     bin: u32,
     pipes: BTreeMap<bool, [PipelineHandle; 2]>,
+    /// Alpha-tested shadow depth pipelines, for masked materials. Both faces, whatever the cull.
+    shadow: Option<[PipelineHandle; 2]>,
+}
+
+impl Module {
+    fn all_pipes(&self) -> impl Iterator<Item = PipelineHandle> + '_ {
+        self.pipes
+            .values()
+            .chain(self.shadow.iter())
+            .flatten()
+            .copied()
+    }
 }
 
 #[derive(Default)]
@@ -178,6 +192,7 @@ struct Bound {
     block: Block,
     bind_group: BindGroup,
     pipes: [PipelineHandle; 2],
+    shadow: Option<[PipelineHandle; 2]>,
 }
 
 struct InstanceEntry {
@@ -280,6 +295,7 @@ pub struct MaterialRuntime {
     watches: Vec<Watch>,
     file_errors: Vec<(PathBuf, MaterialError)>,
     frame_draws: Vec<MaterialDraw>,
+    frame_shadow: Vec<MaskedShadowDraw>,
     next_serial: u64,
     next_bin: u32,
     swaps: u64,
@@ -314,6 +330,7 @@ impl MaterialRuntime {
             watches: Vec::new(),
             file_errors: Vec::new(),
             frame_draws: Vec::new(),
+            frame_shadow: Vec::new(),
             next_serial: 1,
             next_bin: 0,
             swaps: 0,
@@ -583,9 +600,19 @@ impl MaterialRuntime {
             layout,
             bin,
             pipes: BTreeMap::new(),
+            shadow: None,
         };
         for two_sided in culls {
             self.add_pipes(material, &mut module, *two_sided)?;
+        }
+        if module.compiled.domain == MaterialDomain::Masked {
+            let blocking = !self.settings.uber_fallback;
+            let mut pipes = Vec::with_capacity(2);
+            for path in VertexPath::BOTH {
+                let record = shadow_record(material, &module.compiled, path, &self.layouts);
+                pipes.push(self.pso.get(&self.device, &self.store, &record, blocking)?);
+            }
+            module.shadow = Some([pipes[0], pipes[1]]);
         }
         Ok(module)
     }
@@ -1014,10 +1041,8 @@ impl MaterialRuntime {
         for material in self.materials.values() {
             for slot in material.slots.values() {
                 for module in slot.active.iter().chain(slot.pending.iter()) {
-                    for pipes in module.pipes.values() {
-                        for pipe in pipes {
-                            cache.wait(*pipe, timeout);
-                        }
+                    for pipe in module.all_pipes() {
+                        cache.wait(pipe, timeout);
                     }
                 }
             }
@@ -1050,8 +1075,7 @@ impl MaterialRuntime {
                 let Some(pending) = &slot.pending else {
                     continue;
                 };
-                let pipes: Vec<PipelineHandle> =
-                    pending.pipes.values().flatten().copied().collect();
+                let pipes: Vec<PipelineHandle> = pending.all_pipes().collect();
                 match self.pipes_state(&pipes) {
                     Ok(true) => outcomes.push((name.clone(), switches.clone(), None)),
                     Ok(false) => {}
@@ -1107,12 +1131,16 @@ impl MaterialRuntime {
         self.settle_pending();
         if record {
             self.frame_draws.clear();
+            self.frame_shadow.clear();
             self.drawn = 0;
             self.fallback = 0;
         }
         let names: Vec<String> = self.instances.keys().cloned().collect();
         for name in names {
             self.update_instance(&name, scene, record)?;
+        }
+        if record {
+            scene.set_masked_shadow_draws(self.frame_shadow.clone());
         }
         Ok(())
     }
@@ -1221,19 +1249,27 @@ impl MaterialRuntime {
             .and_then(|m| {
                 m.pipes
                     .get(&entry.two_sided)
-                    .map(|p| (m.serial, m.layout, m.bin, m.compiled.clone(), *p))
+                    .map(|p| (m.serial, m.layout, m.bin, m.compiled.clone(), *p, m.shadow))
             });
         let target = match target {
-            Some(t) if self.pipes_state(&t.4) == Ok(true) => Some(t),
+            Some(t)
+                if self.pipes_state(&t.4) == Ok(true)
+                    && t.5.is_none_or(|s| self.pipes_state(&s) == Ok(true)) =>
+            {
+                Some(t)
+            }
             _ => None,
         };
-        if let Some((serial, layout, bin, compiled, pipes)) = target {
+        if let Some((serial, layout, bin, compiled, pipes, shadow)) = target {
             let entry = &self.instances[name];
             let stale = entry.bound.as_ref().is_none_or(|b| b.serial != serial);
             if stale || entry.rebind {
                 self.bind(name, id, serial, layout, bin, &compiled, pipes)?;
             } else if entry.dirty {
                 self.write_block(name, id, bin, &compiled)?;
+            }
+            if let Some(bound) = self.instances.get_mut(name).and_then(|e| e.bound.as_mut()) {
+                bound.shadow = shadow;
             }
         }
         // The fallback colours stay current for frames the default material draws.
@@ -1249,6 +1285,13 @@ impl MaterialRuntime {
                         bind_group: bound.bind_group,
                         pipelines: bound.pipes,
                     });
+                    if let Some(pipelines) = bound.shadow {
+                        self.frame_shadow.push(MaskedShadowDraw {
+                            material: id,
+                            bind_group: bound.bind_group,
+                            pipelines,
+                        });
+                    }
                     self.drawn += 1;
                 }
                 _ => {
@@ -1405,6 +1448,7 @@ impl MaterialRuntime {
                 block,
                 bind_group,
                 pipes,
+                shadow: None,
             });
             entry.rebind = false;
         }
@@ -1679,8 +1723,26 @@ fn record(
     )
 }
 
+/// A masked material's alpha-tested shadow depth pipeline for one vertex path.
+fn shadow_record(
+    material: &str,
+    compiled: &CompiledGraph,
+    path: VertexPath,
+    layouts: &SceneLayouts,
+) -> PsoRecord {
+    material_pipeline(
+        material,
+        compiled,
+        MaterialPass::Shadow,
+        path,
+        true,
+        layouts,
+    )
+}
+
 /// Every pipeline `materials` can request, each with the cull states it is drawn with:
-/// each static-switch permutation and both vertex paths. Shared by
+/// each static-switch permutation and both vertex paths, plus the shadow pipelines of masked
+/// materials. Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
 fn manifest_for<'a>(
@@ -1714,6 +1776,11 @@ fn manifest_for<'a>(
             for two_sided in &culls {
                 for path in VertexPath::BOTH {
                     manifest.add(record(&material.name, &compiled, path, *two_sided, layouts));
+                }
+            }
+            if compiled.domain == MaterialDomain::Masked {
+                for path in VertexPath::BOTH {
+                    manifest.add(shadow_record(&material.name, &compiled, path, layouts));
                 }
             }
         }

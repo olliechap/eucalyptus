@@ -215,6 +215,9 @@ pub const VS_SKINNED: &str = "vs_material_skinned";
 pub const FS_GBUFFER: &str = "fs_material";
 /// The forward fragment entry (translucent domain).
 pub const FS_FORWARD: &str = "fs_material_forward";
+/// The alpha-tested shadow depth fragment entry (masked domain): no outputs, discards where the
+/// mask is under the cutoff.
+pub const FS_SHADOW: &str = "fs_material_shadow";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -1210,9 +1213,15 @@ fn fragment_entry(domain: MaterialDomain, uses_normal: bool) -> String {
             } else {
                 ""
             };
-            format!(
+            let mut entry = format!(
                 "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n{normal}\n{cut}    return mat_gbuffer(in, m, n);\n}}\n"
-            )
+            );
+            if domain == MaterialDomain::Masked {
+                entry.push_str(&format!(
+                    "\n@fragment\nfn {FS_SHADOW}(in: MatVsOut, @builtin(front_facing) front: bool) {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n"
+                ));
+            }
+            entry
         }
     }
 }

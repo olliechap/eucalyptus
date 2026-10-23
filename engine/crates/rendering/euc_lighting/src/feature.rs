@@ -31,10 +31,10 @@ use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, GraphTexture, GraphTextureDesc,
-    InsertionPoint, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION,
-    GBUFFER_NORMAL, SCENE_HDR,
+    InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection,
+    QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite,
+    UseKind, View, ViewId, ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -575,6 +575,8 @@ struct Gpu {
 /// One drawn instance range in a shadow layer.
 #[derive(Clone, Copy)]
 struct ShadowDraw {
+    /// 0 for solid casters; `k + 1` for the casters of masked draw `k`.
+    group: usize,
     skinned: bool,
     index_count: u32,
     instances: u32,
@@ -591,6 +593,8 @@ struct ShadowJob {
     views: Buffer,
     visible: Buffer,
     pipelines: ScenePipelines,
+    /// Alpha-tested casters, by material (MAT-01).
+    masked: Vec<MaskedShadowDraw>,
     scene_group: BindGroup,
     vertices: [Buffer; 2],
     indices: Buffer,
@@ -619,12 +623,21 @@ impl ShadowJob {
                 )),
                 timestamps,
             });
-            for skinned in [false, true] {
+            for (group, skinned) in (0..=self.masked.len()).flat_map(|g| [(g, false), (g, true)]) {
                 let bin = skinned as usize;
                 let mut bound = false;
-                for d in draws.iter().filter(|d| d.skinned == skinned) {
+                for d in draws
+                    .iter()
+                    .filter(|d| d.group == group && d.skinned == skinned)
+                {
                     if !bound {
-                        ctx.encoder.set_pipeline(self.pipelines.shadow[bin]);
+                        let masked = group.checked_sub(1).map(|k| &self.masked[k]);
+                        ctx.encoder.set_pipeline(
+                            masked.map_or(self.pipelines.shadow[bin], |m| m.pipelines[bin]),
+                        );
+                        if let Some(m) = masked {
+                            ctx.encoder.set_bind_group(3, m.bind_group);
+                        }
                         ctx.encoder.bind_transient(
                             0,
                             &BindGroupDesc::sequential(
@@ -1261,7 +1274,31 @@ impl LightingFeature {
                 .collect();
             let mut args = Vec::new();
             let mut visible = Vec::new();
-            let per_map = build_caster_draws(&self.casters, &plane_sets, &mut args, &mut visible);
+            // Casters of a material with an alpha-tested shadow pipeline draw with it; the rest
+            // draw solid with the renderer's shadow pipelines.
+            let masked: Vec<MaskedShadowDraw> = ctx.scene.masked_shadow_draws().to_vec();
+            let group_of = |c: &Caster| {
+                masked
+                    .iter()
+                    .position(|m| m.material == c.material)
+                    .map_or(0, |k| k + 1)
+            };
+            let mut groups = Vec::new();
+            for group in 0..=masked.len() {
+                let list: Vec<Caster> = self
+                    .casters
+                    .iter()
+                    .filter(|c| group_of(c) == group)
+                    .copied()
+                    .collect();
+                if group > 0 && list.is_empty() {
+                    continue;
+                }
+                groups.push((
+                    group,
+                    build_caster_draws(&list, &plane_sets, &mut args, &mut visible),
+                ));
+            }
             if visible.is_empty() {
                 visible.extend(0u32.to_le_bytes());
             }
@@ -1275,21 +1312,23 @@ impl LightingFeature {
             device.write_buffer(visible_buffer, 0, &visible)?;
             let word =
                 |i: usize| u32::from_le_bytes([args[i], args[i + 1], args[i + 2], args[i + 3]]);
-            let draws: Vec<Vec<ShadowDraw>> = per_map
-                .iter()
-                .map(|bins| {
+            let draws: Vec<Vec<ShadowDraw>> = (0..all_maps.len())
+                .map(|map| {
                     let mut out = Vec::new();
-                    for (bin, (offset, count)) in bins.iter().enumerate() {
-                        for k in 0..*count as usize {
-                            let base = *offset as usize + k * 20;
-                            out.push(ShadowDraw {
-                                skinned: bin == 1,
-                                index_count: word(base),
-                                instances: word(base + 4),
-                                first_index: word(base + 8),
-                                base_vertex: word(base + 12) as i32,
-                                first_instance: word(base + 16),
-                            });
+                    for (group, per_map) in &groups {
+                        for (bin, (offset, count)) in per_map[map].iter().enumerate() {
+                            for k in 0..*count as usize {
+                                let base = *offset as usize + k * 20;
+                                out.push(ShadowDraw {
+                                    group: *group,
+                                    skinned: bin == 1,
+                                    index_count: word(base),
+                                    instances: word(base + 4),
+                                    first_index: word(base + 8),
+                                    base_vertex: word(base + 12) as i32,
+                                    first_instance: word(base + 16),
+                                });
+                            }
                         }
                     }
                     out
@@ -1302,6 +1341,7 @@ impl LightingFeature {
                 views: views_buffer,
                 visible: visible_buffer,
                 pipelines: gpu.scene,
+                masked: masked.clone(),
                 scene_group: ctx.scene_group,
                 vertices: [
                     ctx.scene.meshes().static_vertices(),

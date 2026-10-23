@@ -4,7 +4,7 @@
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::math::look_rotation;
 use euc_renderer::{
-    GpuScene, Mat4, Projection, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
+    GpuScene, Mat4, MaterialId, Projection, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
 };
 
 /// Cascade split distances: `count` far planes spaced logarithmically from `near` to `far`.
@@ -232,6 +232,7 @@ pub fn point_shadow(position: WorldPos, origin: WorldPos, range: f32, res: u32) 
 /// A shadow caster from the GPU scene: its slot, LOD 0 mesh range and bounding sphere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caster {
+    pub material: MaterialId,
     pub skinned: bool,
     pub first_index: u32,
     pub base_vertex: i32,
@@ -250,6 +251,7 @@ pub fn collect_casters(scene: &GpuScene) -> Vec<Caster> {
             let range = scene.meshes().lod_range(geometry, 0)?;
             let (center, radius) = scene.slot_bounds(slot)?;
             Some(Caster {
+                material: scene.slot_material(slot).unwrap_or_default(),
                 skinned: range.skinned,
                 first_index: range.first_index,
                 base_vertex: range.base_vertex,
@@ -470,6 +472,7 @@ mod tests {
     #[test]
     fn caster_draws_group_by_mesh_and_skip_maps_they_miss() {
         let caster = |slot: u32, first_index: u32, x: f32| Caster {
+            material: MaterialId::DEFAULT,
             skinned: false,
             first_index,
             base_vertex: 0,
