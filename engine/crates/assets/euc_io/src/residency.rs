@@ -281,7 +281,7 @@ impl ResidencyManager {
     }
 
     /// Evicts down to 75% of each budget on `Soft` pressure and everything evictable on
-    /// `Hard`. Returns the bytes freed.
+    /// `Hard` or `Critical`. Returns the bytes freed.
     pub fn on_memory_pressure(&self, level: PressureLevel) -> u64 {
         let mut inner = self.lock();
         let mut freed = 0;
@@ -290,7 +290,7 @@ impl ResidencyManager {
             let target = match level {
                 PressureLevel::Ok => continue,
                 PressureLevel::Soft => budget / 4 * 3,
-                PressureLevel::Hard => 0,
+                PressureLevel::Hard | PressureLevel::Critical => 0,
             };
             freed += Self::enforce(&mut inner, category, target, None)
                 .iter()

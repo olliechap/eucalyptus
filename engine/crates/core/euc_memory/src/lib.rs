@@ -13,7 +13,10 @@ mod pool;
 mod r#virtual;
 
 pub use arena::{AlignedBlock, Arena, FrameArena};
-pub use budget::{BudgetReport, MemoryBudget, MemorySystem, PressureLevel, TagReport};
+pub use budget::{
+    BudgetReport, MemoryBudget, MemorySystem, PressureConfig, PressureLevel, SubscriptionId,
+    TagReport, PRESSURE_HYSTERESIS_PCT,
+};
 pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
     EucAllocator, TagStats, LARGE_ALLOCATION,
@@ -21,7 +24,7 @@ pub use global::{
 pub use pool::{Pool, PoolHandle};
 pub use r#virtual::VirtualRange;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct MemTag(u8);
 

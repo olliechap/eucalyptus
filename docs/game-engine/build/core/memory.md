@@ -13,11 +13,12 @@
 - `src/lib.rs` with `global.rs`, `arena.rs`, `pool.rs`, `budget.rs` (MEM-01 split it) and `virtual.rs`: `EucAllocator`,
   the tagged global allocator over mimalloc (MEM-01), `Arena` (fixed capacity, `alloc(&self)`, aligns the
   address), `Pool`/`PoolHandle`, `FrameArena`, tagged budgets (`MemTag`, `MemoryBudget`,
-  `BudgetReport`, `TagReport`) that work before `MemorySystem::init`, `PressureLevel` (type only), and
+  `BudgetReport`, `TagReport`) that work before `MemorySystem::init`, `PressureLevel`, and
   `CountingAllocator`, an opt-in `GlobalAlloc` this crate does not install, and `AlignedBlock` (MEM-02).
 - `src/virtual.rs`: `VirtualRange` (reserve once, commit as it grows, charged to a tag) and
   `FrameArena::virtual_backed` (MEM-03).
-- **Missing:** memory pressure, guards, leak sampling, the staging
+- Pressure with hysteresis, subscribers, a report of every tag and pool guards (MEM-04).
+- **Missing:** leak sampling, `no_alloc_scope!`, the staging
   ledger, reports and the agent surface. Settings: 10 keys, none live.
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's.
@@ -124,7 +125,7 @@ page), `commit_past_reserve_errors`, `frame_arena_reset_reuses_pages`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-01 | todo |
+| M1 | M | MEM-01 | review |
 
 **Goal.** Budgets turn into `PressureLevel`s that subsystems can poll and subscribe to, reports list
 every tag, and debug guards catch overruns and use-after-free in pools.
