@@ -46,14 +46,16 @@ pub use display::{
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
     HapticsCommand, PadAxis, PadButton, RawInput, RawInputDesc, RawInputEvent, RawInputKind,
-    RingStats, Side, INPUT_RING_KEY,
+    RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY,
 };
 pub use keys::KeyCode;
 pub use net::{open_udp, PlatformUdp, UdpOptions};
 pub use storage::{known_dir, read_file, write_atomic, KnownDir};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
-pub use winit_input::{raw_from_device_event, raw_from_window_event};
+pub use winit_input::{
+    push_text_from_window_event, raw_from_device_event, raw_from_window_event, set_text_input,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowDesc {

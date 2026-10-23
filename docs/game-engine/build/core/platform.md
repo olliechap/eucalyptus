@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-- 2,257 lines, 23 tests: `display.rs` (display settings, monitors, modes), `input.rs` (`RawInput`
+- 3,576 lines, 40 tests: `display.rs` (display settings, monitors, modes), `input.rs` (`RawInput`
   ring, `RawInputEvent`, `now_ns`), `gamepad.rs` (gilrs `NativePads`, rumble), `keys.rs`,
   `winit_input.rs` (winit event conversion), `storage.rs` (`known_dir`, `write_atomic`), `net.rs`
   (`open_udp`, `PlatformUdp`), `lib.rs` (`WindowDesc`, `DynLib`, `Timer`).
@@ -18,7 +18,9 @@
   `euc_platform`, including `euc_input`, `euc_transport` and `euc_gameplay`, therefore pulls window
   and gamepad code into a dedicated server build (`cargo tree -p euc_transport -e normal`). README
   §7.1 rule 5 forbids this; nothing checks it yet (BUILD-02 adds the check).
-- **Missing:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs, a raw input
+- PLAT-04 (review): `Char`, `ImePreedit` and `ImeCommit` raw input with an IME string side ring,
+  `push_text_from_window_event` and `set_text_input`.
+- **Missing:** clipboard, file dialogs, a raw input
   thread, raw mouse on every OS, batched datagrams, power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 5 live.
 
@@ -119,7 +121,7 @@ hang report with every thread's last zone.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-01 | todo |
+| M1 | M | PLAT-01 | review |
 
 **Goal.** Raw input carries committed text and IME composition events, and a window can turn text
 input on and off and place the IME candidate box.

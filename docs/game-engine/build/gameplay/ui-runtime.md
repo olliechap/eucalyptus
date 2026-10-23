@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-- About 10,000 lines, 51 tests: `UiTree`, style sheets, taffy layout, swash text with fallback and
+- About 14,400 lines, 64 tests: `UiTree`, style sheets, taffy layout, swash text with fallback and
   shadows, widgets, signals, controller navigation, screen stack, `LocKey` strings, `DrawList`,
   `UiFeature` on the GPU (matched to the CPU `Canvas`), the mission HUD (crosshair, hit markers,
   damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`, the sample menu and
@@ -19,8 +19,10 @@
   the canvas `BitmapFont`.
 - `euc_ui_core` (tree, signals, layout, styling, text, draw list, widget trait) with no renderer
   dependency; `euc_ui` re-exports it.
+- UI-02 (review): `TextField` (caret, selection, IME preedit, clipboard) and `TextInput` from
+  platform text events; `NameEntry` stays for controller-only grid entry.
 - **Missing:** style inheritance, box shadows, `em`
-  units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
+  units, MSDF glyphs, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
   `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 14 live.
@@ -57,7 +59,7 @@ selects it; layout snaps to whole pixels.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-04 | todo |
+| M1 | M | PLAT-04 | review |
 
 **Goal.** A text field widget with caret, selection, clipboard and IME preedit, on platform's text
 input events.

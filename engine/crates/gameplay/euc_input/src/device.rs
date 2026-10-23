@@ -130,8 +130,8 @@ impl DeviceManager {
             K::Key { pressed, .. }
             | K::PadButton { pressed, .. }
             | K::MouseButton { pressed, .. } => pressed,
-            K::MouseWheel { .. } => true,
-            K::MousePosition { .. } => false,
+            K::MouseWheel { .. } | K::Char(_) | K::ImeCommit { .. } => true,
+            K::MousePosition { .. } | K::ImePreedit { .. } => false,
         };
         if !meaningful {
             return;

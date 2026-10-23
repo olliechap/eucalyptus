@@ -327,7 +327,10 @@ impl PlayerControls {
             RawInputKind::PadAxis { axis, .. } => Some(ControlKey::PadAxis(axis)),
             RawInputKind::MouseMove { .. } => Some(ControlKey::MouseDelta),
             RawInputKind::MouseWheel { .. } => Some(ControlKey::MouseWheel),
-            RawInputKind::MousePosition { .. } => None,
+            RawInputKind::MousePosition { .. }
+            | RawInputKind::Char(_)
+            | RawInputKind::ImePreedit { .. }
+            | RawInputKind::ImeCommit { .. } => None,
         };
         self.touched.extend(key);
         match *kind {
@@ -370,6 +373,10 @@ impl PlayerControls {
                 }
             }
             RawInputKind::MousePosition { x, y } => self.cursor = Some(Vec2::new(x, y)),
+            // Text goes to text fields, not to actions.
+            RawInputKind::Char(_)
+            | RawInputKind::ImePreedit { .. }
+            | RawInputKind::ImeCommit { .. } => {}
         }
     }
 

@@ -6,8 +6,8 @@ use std::any::Any;
 use euc_input::StickPreview;
 
 pub use euc_ui_core::widget::{
-    A11yRole, AccessibilityNode, EventResult, List, MeasureCx, PaintCx, Panel, PropValue, Screen,
-    TextSource, UiEvent, Widget,
+    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,
+    Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 use crate::draw::{DrawCmd, ImageId};
@@ -312,7 +312,7 @@ impl Widget for Slider {
                 let t = ((x - track.x) / track.w).clamp(0.0, 1.0);
                 self.set(self.min + t * (self.max - self.min))
             }
-            UiEvent::Activate => EventResult::Ignored,
+            UiEvent::Activate | UiEvent::Text(_) => EventResult::Ignored,
         }
     }
     fn focusable(&self) -> bool {
@@ -414,7 +414,7 @@ impl Widget for Choice {
         match ev {
             UiEvent::Adjust(d) => self.step(*d),
             UiEvent::Activate => self.step(1),
-            UiEvent::Pointer { .. } => EventResult::Ignored,
+            UiEvent::Pointer { .. } | UiEvent::Text(_) => EventResult::Ignored,
         }
     }
     fn focusable(&self) -> bool {

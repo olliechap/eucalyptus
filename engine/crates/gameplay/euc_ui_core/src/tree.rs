@@ -18,8 +18,8 @@ use crate::style::{
 };
 use crate::text::TextSystem;
 use crate::widget::{
-    A11yRole, AccessibilityNode, EventResult, MeasureCx, PaintCx, PropValue, Screen, UiEvent,
-    Widget,
+    A11yRole, AccessibilityNode, EditKey, EventResult, MeasureCx, PaintCx, PropValue, Screen,
+    TextEdit, UiEvent, Widget,
 };
 use crate::UiError;
 
@@ -75,6 +75,10 @@ pub struct UiFrameInput {
     pub pointer: Option<(f32, f32)>,
     /// True while the primary pointer button is held.
     pub pointer_down: bool,
+    /// Text editing for the focused text field (see `euc_ui::TextInput`). While a text field
+    /// has focus, a frame with text edits ignores left, right and accept: they came from the
+    /// same keys. Up and down, and every direction on a controller, still leave the field.
+    pub text: Vec<TextEdit>,
 }
 
 /// What the UI asks of the game this frame.
@@ -184,6 +188,8 @@ pub struct UiTree {
     stats: UiStats,
     /// `ui.debug.layout`: outline every visible widget's box.
     debug_layout: bool,
+    /// What copy and cut put here and paste reads. The app can sync it with the OS.
+    clipboard: String,
 }
 
 /// Outline colour of the layout debug view.
@@ -227,6 +233,7 @@ impl UiTree {
             draw: DrawList::new(),
             debug_layout: false,
             stats: UiStats::default(),
+            clipboard: String::new(),
         };
         let root = tree.alloc(None, Box::new(crate::widget::Panel));
         tree.nodes[root as usize].inline = vec![
@@ -926,7 +933,88 @@ impl UiTree {
         out
     }
 
+    /// The focused text field's box, for placing the IME's candidate window; `None` when no
+    /// text field has focus (turn text input off then).
+    pub fn text_input_area(&self) -> Option<Rect> {
+        let f = self.focus?;
+        let n = &self.nodes[f as usize];
+        (n.alive && n.widget.accepts_text()).then_some(n.rect)
+    }
+
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    pub fn set_clipboard(&mut self, text: impl Into<String>) {
+        self.clipboard = text.into();
+    }
+
+    /// Sends one text edit to node `i`, handling the clipboard keys here.
+    fn send_text(&mut self, i: u32, edit: &TextEdit) -> Option<UiCommand> {
+        let edit = match edit {
+            TextEdit::Key {
+                key: EditKey::Copy | EditKey::Cut,
+                ..
+            } => {
+                let selected = self.nodes[i as usize].widget.selected_text()?;
+                self.clipboard = selected;
+                if matches!(
+                    edit,
+                    TextEdit::Key {
+                        key: EditKey::Copy,
+                        ..
+                    }
+                ) {
+                    return None;
+                }
+                TextEdit::Key {
+                    key: EditKey::Backspace,
+                    select: false,
+                }
+            }
+            TextEdit::Key {
+                key: EditKey::Paste,
+                ..
+            } => TextEdit::Insert(self.clipboard.clone()),
+            other => other.clone(),
+        };
+        let content = self.content_rect(i);
+        let scale = self.desc.scale;
+        let node = &mut self.nodes[i as usize];
+        if node.disabled {
+            return None;
+        }
+        let result = node.widget.event(&UiEvent::Text(edit), content, scale);
+        if result != EventResult::Ignored {
+            // A caret move or a preedit changes what is drawn without changing the value.
+            node.paint_dirty = true;
+            self.layout_dirty = true;
+        }
+        let action = match result {
+            EventResult::Ignored | EventResult::Handled => return None,
+            EventResult::Activated => UiAction::Activated,
+            EventResult::Changed(v) => UiAction::Changed(v),
+        };
+        Some(UiCommand {
+            screen: self.nodes[i as usize].screen,
+            node: self.id_of(i),
+            id: self.nodes[i as usize].id.clone(),
+            action,
+        })
+    }
+
     fn handle_input(&mut self, input: &UiFrameInput, commands: &mut Vec<UiCommand>) {
+        let text_focus = self
+            .focus
+            .filter(|f| self.nodes[*f as usize].widget.accepts_text());
+        let typing = text_focus.is_some() && !input.text.is_empty();
+        if let Some(f) = text_focus {
+            for edit in &input.text {
+                if let Some(cmd) = self.send_text(f, edit) {
+                    commands.push(cmd);
+                }
+            }
+        }
         if input.back {
             if let Some(top) = self.focus_screen_index() {
                 let entry_node = self.screens[top].node;
@@ -941,7 +1029,10 @@ impl UiTree {
             }
             return;
         }
-        if let Some(dir) = input.navigate {
+        let navigate = input
+            .navigate
+            .filter(|d| !(typing && matches!(d, Dir::Left | Dir::Right)));
+        if let Some(dir) = navigate {
             let adjust = match dir {
                 Dir::Left => Some(-1),
                 Dir::Right => Some(1),
@@ -965,7 +1056,7 @@ impl UiTree {
                 self.navigate(dir);
             }
         }
-        if input.accept {
+        if input.accept && !typing {
             if self.focus.is_none() {
                 self.navigate(Dir::Down);
             } else if let Some(cmd) = self.activate_focused() {
