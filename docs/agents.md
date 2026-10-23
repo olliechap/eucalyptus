@@ -87,8 +87,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `games_create`: make the game, its settings and its starter tasks; refuses a folder that exists | `asset.write` |
 | `editor` | `editor_status`: whether a person's studio is open on the project and lets agents drive it, and what they have open | `catalogue.read` |
 | | While a studio serves ([below](#with-the-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
-| `collab` | While a studio serves: `collab_status`, `collab_changelists`, `collab_check`: changed files, locks, changelists and the pre-submit checks, run without committing | `asset.read` |
-| | `collab_lock`, `collab_unlock`: take or give back a hard lock on a file. No tool commits or pushes; a person does that from the studio | `asset.write` |
+| `collab` | While a studio serves: `collab_status`, `collab_changelists`, `collab_check`, `collab_comments`: changed files, locks, changelists, the pre-submit checks run without committing, and review comments | `asset.read` |
+| | `collab_lock`, `collab_unlock`, `collab_comment`: take or give back a hard lock on a file, and add a review comment. No tool commits or pushes; a person does that from the studio | `asset.write` |
 
 Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second until `kernel_set_tick_rate` changes it. A paused session's `kernel_step_frames` runs frames with no ticks; `kernel_resume` lets frames tick.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
