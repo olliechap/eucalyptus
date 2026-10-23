@@ -18,7 +18,10 @@
   the core framework.
 - **Missing:** tags and attributes, effects and abilities, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
-  vehicle seats, the agent surface. Settings: 7 keys, 2 live.
+  vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
+  systems not built yet, or session scope).
+- GAME-03 (review): `src/scenario.rs` (`.scenario.ron`, `run_scenario`, `validate_gameplay_assets`);
+  engine-mcp's `gameplay_validate_assets` and `gameplay_run_scenario`.
 
 ## Work packages
 
@@ -63,7 +66,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** `gameplay.*` tools: `gameplay.run_scenario` (scripted input harness headless) and
 `gameplay.validate_assets` (movement params and modes), plus the keys the code honours made live.

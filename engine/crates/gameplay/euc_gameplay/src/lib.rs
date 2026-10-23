@@ -18,6 +18,7 @@
 //!   below the kill height in [`RespawnRules`].
 //! - [`SaveGame`] files are versioned, migrated, checksummed with blake3 and written atomically.
 //! - [`harness`] is a public scripted-input harness and greybox builder for movement tests.
+//! - [`scenario`] runs `.scenario.ron` assets on the harness and checks what they expect.
 //!
 //! Install [`GameplayPlugin`] after `euc_physics::PhysicsPlugin`. Stakes, pots and other game
 //! rules are game content and do not live here.
@@ -36,6 +37,7 @@ mod params;
 mod player;
 mod plugin;
 mod save;
+pub mod scenario;
 
 pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
@@ -60,4 +62,8 @@ pub use save::{
     Migration, PawnSave, Persistent, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind,
     SaveOutcome, SaveParticipant, SaveStorage, SaveTicket, Saves, SubsystemBlob, SAVE_FORMAT,
     SAVE_SCHEMA,
+};
+pub use scenario::{
+    run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
+    ScenarioStep,
 };

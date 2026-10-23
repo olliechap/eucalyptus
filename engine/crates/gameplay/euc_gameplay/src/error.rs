@@ -13,6 +13,8 @@ pub enum GameplayError {
     Dead(Entity),
     #[error("movement params: {0}")]
     InvalidParams(String),
+    #[error("scenario: {0}")]
+    InvalidScenario(String),
     #[error("camera params: {0}")]
     InvalidCamera(String),
     #[error("install euc_physics::PhysicsPlugin before GameplayPlugin")]
