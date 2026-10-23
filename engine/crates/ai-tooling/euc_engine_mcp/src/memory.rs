@@ -69,13 +69,13 @@ impl AgentSurface for MemorySurface {
             ToolDesc::new(
                 "mem_leak_status",
                 "Leak sampling status",
-                "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was full, and the marks so far.",
+                "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was three quarters full, and the marks so far.",
                 Permission::WorldRead,
             ),
             ToolDesc::new(
                 "mem_leak_sampling",
                 "Set leak sampling",
-                "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops. mem.leak_sample_rate for this process.",
+                "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
                 Permission::SessionManage,
             )
             .input(json!({
