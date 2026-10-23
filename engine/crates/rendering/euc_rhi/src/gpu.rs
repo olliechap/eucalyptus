@@ -33,6 +33,7 @@ impl Gpu {
             &DeviceDesc {
                 label: "euc_rhi.studio".into(),
                 max_frames_in_flight: 2,
+                ..DeviceDesc::default()
             },
         )?;
         let mut desc = SwapchainDesc::new([size.0, size.1]);

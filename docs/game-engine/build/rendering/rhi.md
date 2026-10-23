@@ -15,6 +15,9 @@
   hash, background compile, failure as status), `CommandEncoder` with barrier validation, queues,
   fences, readback, `Swapchain`, `run_timed_pass`, `PassTimestamps`, and per-pass timings on the
   CPU clock with frame numbers (`Device::timed_pass`, `take_resolved_passes`; RHI-02, review).
+- `Device::create_texture_with_levels` makes a texture with every mip from cooked bytes, BC blocks
+  included, checking each level's size first; `Format::block_size` is (width, height, bytes)
+  (RHI-03, review).
 - `src/sprites.rs` and `src/gpu.rs` are the studio's window path (swapchain clear, sprites, `egui`)
   behind the `egui` feature. RFC-002 flags them as studio code in the RHI.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, the on-disk
@@ -70,7 +73,7 @@ timestamps are unsupported).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** One call creates a texture with all its mips from cooked BC blocks, with correct block row
 pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).

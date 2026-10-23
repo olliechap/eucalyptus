@@ -760,3 +760,197 @@ fn timed_passes_become_gpu_spans_on_the_profiler_timeline() {
     assert!(ts_ns + 1_000_000_000 >= before, "{span} vs {before}");
     assert!(ts_ns <= profiler.clock().now_ns(), "{span}");
 }
+
+/// One BC7 mode 6 block (a single subset, every index 0) from `seed`'s endpoint bits. The test
+/// compares decoded texels with the same blocks written one mip at a time, so it does not
+/// depend on a driver's decoder.
+fn bc7_block(seed: u8) -> [u8; 16] {
+    let mut bits: u128 = 1 << 6; // mode 6
+    for channel in 0..8u32 {
+        let endpoint = u128::from(seed.rotate_left(channel) >> 1);
+        bits |= endpoint << (7 + 7 * channel);
+    }
+    bits.to_le_bytes()
+}
+
+const BC_PROBE: &str = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1)
+fn main() {
+    for (var mip = 0u; mip < textureNumLevels(tex); mip = mip + 1u) {
+        out[mip] = pack4x8unorm(textureLoad(tex, vec2<i32>(0, 0), i32(mip)));
+    }
+}
+"#;
+
+fn bc7_desc(size: u32, mips: u16) -> TextureDesc {
+    let mut desc = TextureDesc::d2(
+        "bc7",
+        size,
+        size,
+        Format::Bc7RgbaUnorm,
+        TextureUsage::SAMPLED,
+    );
+    desc.mip_levels = mips;
+    desc
+}
+
+#[test]
+fn bc7_texture_with_mips_uploads() {
+    assert_eq!(Format::Bc7RgbaUnorm.block_size(), (4, 4, 16));
+    assert_eq!(Format::Bc1RgbaUnorm.block_size(), (4, 4, 8));
+    assert_eq!(Format::Rgba8Unorm.block_size(), (1, 1, 4));
+    let Some(device) = device() else { return };
+    if !device.caps().texture_compression_bc {
+        return;
+    }
+    // 16×16 with five mips: 4×4, 2×2, then three mips of one block each.
+    let seeds = [0x93u8, 0x2c, 0xf1, 0x47, 0xb8];
+    let blocks = [16, 4, 1, 1, 1];
+    let levels: Vec<Vec<u8>> = seeds
+        .iter()
+        .zip(blocks)
+        .map(|(seed, n)| bc7_block(*seed).repeat(n))
+        .collect();
+    let slices: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
+    let texture = device
+        .create_texture_with_levels(&bc7_desc(16, 5), &slices)
+        .unwrap();
+    assert!(device
+        .texture_desc(texture)
+        .unwrap()
+        .usage
+        .contains(TextureUsage::COPY_DST));
+    // The same blocks, one write_texture per mip with its block-rounded extent.
+    let mut by_mip = bc7_desc(16, 5);
+    by_mip.usage |= TextureUsage::COPY_DST;
+    let reference = device.create_texture(&by_mip).unwrap();
+    for (mip, level) in levels.iter().enumerate() {
+        let side = (16u32 >> mip).max(4);
+        device
+            .write_texture(
+                reference,
+                &TextureRegion {
+                    mip: mip as u32,
+                    origin: [0, 0, 0],
+                    extent: [side, side, 1],
+                    aspect: TextureAspect::All,
+                },
+                level,
+                None,
+            )
+            .unwrap();
+    }
+
+    let layout = device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "bc probe",
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::COMPUTE,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+                BindGroupLayoutEntry::new(1, ShaderStages::COMPUTE, BindingType::STORAGE_RW),
+            ],
+        ))
+        .unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "bc probe".into(),
+            shader: library.stage(BC_PROBE, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let probe = |texture: Texture| {
+        let out = readable(&device, "bc probe out", 5 * 4);
+        let group = device
+            .create_bind_group(&BindGroupDesc::sequential(
+                "bc probe",
+                layout,
+                vec![
+                    BindingResource::Texture(texture),
+                    BindingResource::buffer(out),
+                ],
+            ))
+            .unwrap();
+        device.submit_with("bc probe", |encoder| {
+            encoder.begin_compute_pass(&ComputePassDesc::new("bc probe"));
+            encoder.set_pipeline(pipeline);
+            encoder.set_bind_group(0, group);
+            encoder.dispatch(1, 1, 1);
+            encoder.end_compute_pass();
+        });
+        words(&device.read_buffer(out, 0, 20).unwrap())
+    };
+    let texels = probe(texture);
+    assert_eq!(texels, probe(reference));
+    // Each mip holds its own block, so each reads differently.
+    let mut distinct = texels.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 5, "{texels:x?}");
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn wrong_level_size_is_an_error() {
+    let Some(device) = device() else { return };
+    if !device.caps().texture_compression_bc {
+        return;
+    }
+    let block = bc7_block(7);
+    let full = block.repeat(4);
+    let short = block.repeat(3);
+    let err = |levels: &[&[u8]], desc: &TextureDesc| {
+        device
+            .create_texture_with_levels(desc, levels)
+            .unwrap_err()
+            .to_string()
+    };
+    let message = err(&[&short, &block], &bc7_desc(8, 2));
+    assert!(message.contains("mip 0 needs 64 bytes"), "{message}");
+    let message = err(&[&full, &block, &block], &bc7_desc(8, 2));
+    assert!(message.contains("2 mips but 3 levels"), "{message}");
+    let message = err(&[&block], &bc7_desc(6, 1));
+    assert!(message.contains("multiple of 4x4"), "{message}");
+    let before = device.memory_report().textures;
+    // Nothing was made for the refused ones; the right sizes work.
+    device
+        .create_texture_with_levels(&bc7_desc(8, 2), &[&full, &block])
+        .unwrap();
+    assert_eq!(device.memory_report().textures, before + 1);
+    // Uncompressed formats pack texels.
+    let mut rgba = TextureDesc::d2("rgba", 2, 2, Format::Rgba8Unorm, TextureUsage::SAMPLED);
+    rgba.mip_levels = 2;
+    device
+        .create_texture_with_levels(&rgba, &[&[0; 16], &[0; 4]])
+        .unwrap();
+    let message = err(&[&[0; 16], &[0; 8]], &rgba);
+    assert!(message.contains("mip 1 needs 4 bytes"), "{message}");
+}
+
+#[test]
+fn unsupported_bc_reports_unsupported() {
+    let desc = DeviceDesc {
+        compressed_textures: false,
+        ..DeviceDesc::default()
+    };
+    let device = match Device::headless_with(&desc) {
+        Ok(device) => device,
+        Err(RhiError::NoAdapter) => return,
+        Err(err) => panic!("device: {err}"),
+    };
+    assert!(!device.caps().texture_compression_bc);
+    let block = bc7_block(9);
+    let result = device.create_texture_with_levels(&bc7_desc(4, 1), &[&block]);
+    assert!(
+        matches!(result, Err(RhiError::Unsupported(_))),
+        "{:?}",
+        result.err()
+    );
+}

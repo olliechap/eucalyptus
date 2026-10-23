@@ -75,6 +75,9 @@ pub struct DeviceDesc {
     pub label: String,
     /// Frames the CPU may record ahead of the GPU (1 to 3).
     pub max_frames_in_flight: u8,
+    /// Asks for BC texture compression when the adapter has it. False makes a device that
+    /// refuses BC formats as an adapter without them does, to test a decode fallback.
+    pub compressed_textures: bool,
 }
 
 impl Default for DeviceDesc {
@@ -82,6 +85,7 @@ impl Default for DeviceDesc {
         Self {
             label: "euc_rhi".into(),
             max_frames_in_flight: 2,
+            compressed_textures: true,
         }
     }
 }
@@ -533,7 +537,10 @@ impl Device {
         adapter: wgpu::Adapter,
         desc: &DeviceDesc,
     ) -> Result<Device, RhiError> {
-        let features = adapter.features() & wanted_features();
+        let mut features = adapter.features() & wanted_features();
+        if !desc.compressed_textures {
+            features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        }
         let limits = device_limits(&adapter.limits());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some(&desc.label),
@@ -924,6 +931,93 @@ impl Device {
         Ok(Texture(handle))
     }
 
+    /// Creates a texture and fills every mip from `levels`, largest first: one tightly packed
+    /// slice per mip, each covering every layer (or depth slice) in order. Block-compressed
+    /// rows are whole blocks, so a 2×2 BC mip is one block. Every size is checked before the
+    /// texture is made or anything is copied; `COPY_DST` is added to the usage.
+    pub fn create_texture_with_levels(
+        &self,
+        desc: &TextureDesc,
+        levels: &[&[u8]],
+    ) -> Result<Texture, RhiError> {
+        let mips = u32::from(desc.mip_levels.max(1));
+        if levels.len() != mips as usize {
+            return Err(validation(format!(
+                "texture {} has {mips} mips but {} levels were given",
+                desc.label,
+                levels.len()
+            )));
+        }
+        let (bw, bh, block) = desc.format.block_size();
+        let [w, h, d] = desc.extent;
+        if desc.format.is_compressed() && (!w.is_multiple_of(bw) || !h.is_multiple_of(bh)) {
+            return Err(validation(format!(
+                "texture {} is {w}x{h}; {:?} needs a multiple of {bw}x{bh}",
+                desc.label, desc.format
+            )));
+        }
+        let slices = match desc.dimension {
+            TextureDimension::D3 => None,
+            TextureDimension::Cube => Some(u32::from(desc.array_layers.max(6))),
+            _ => Some(u32::from(desc.array_layers.max(1))),
+        };
+        let mut copies = Vec::with_capacity(levels.len());
+        for (mip, data) in levels.iter().enumerate() {
+            let mip = mip as u32;
+            let blocks_w = (w >> mip).max(1).div_ceil(bw);
+            let blocks_h = (h >> mip).max(1).div_ceil(bh);
+            let depth = slices.unwrap_or_else(|| (d >> mip).max(1));
+            let row = blocks_w * block;
+            let needed = u64::from(row) * u64::from(blocks_h) * u64::from(depth);
+            if data.len() as u64 != needed {
+                return Err(validation(format!(
+                    "texture {} mip {mip} needs {needed} bytes ({blocks_w}x{blocks_h} blocks of {block} \
+                     bytes, {depth} deep), got {}",
+                    desc.label,
+                    data.len()
+                )));
+            }
+            copies.push((mip, row, blocks_w * bw, blocks_h * bh, depth));
+        }
+        let mut desc = desc.clone();
+        desc.usage |= TextureUsage::COPY_DST;
+        let texture = self.create_texture(&desc)?;
+        let raw = match self.resources().textures.get(texture.raw()) {
+            Some(entry) => entry.raw.clone(),
+            None => return Err(RhiError::InvalidHandle(texture.raw())),
+        };
+        let written = self.scoped(|| {
+            for ((mip, row, width, height, depth), data) in copies.into_iter().zip(levels) {
+                self.shared.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &raw,
+                        mip_level: mip,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(height / bh),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: depth,
+                    },
+                );
+            }
+        });
+        match written {
+            Ok(()) => Ok(texture),
+            Err(err) => {
+                self.destroy_texture(texture);
+                Err(err)
+            }
+        }
+    }
+
     /// Uploads texels into one mip region. `data` rows are tightly packed unless
     /// `bytes_per_row` says otherwise.
     pub fn write_texture(
@@ -942,8 +1036,8 @@ impl Device {
             (entry.raw.clone(), entry.desc.clone())
         };
         let format = desc.format;
-        let (bw, bh) = format.block_size();
-        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * format.block_bytes());
+        let (bw, bh, block) = format.block_size();
+        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * block);
         let rows = region.extent[1].div_ceil(bh);
         let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
         if (data.len() as u64) < needed {
