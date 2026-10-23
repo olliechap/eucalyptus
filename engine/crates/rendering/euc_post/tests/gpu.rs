@@ -9,8 +9,8 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_post::color::{grade_color, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
-    cas_sharpen, AccessSettings, ColorGrade, ColorVision, CubeLut, ExposureMode, PostDebug,
-    PostFeature, PostHandle, PostProfile, PostStack, Stage, Tonemapper,
+    cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, ExposureMode,
+    PostDebug, PostFeature, PostHandle, PostProfile, PostStack, Stage, Tonemapper,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -493,6 +493,13 @@ fn pass_timings_are_reported_where_supported() {
     for (name, ms) in &timings {
         eprintln!("post pass {name}: {ms:.3} ms");
     }
+    // Where the adapter writes timestamps inside encoders, the tonemap pass is always timed.
+    if rig.r.device().caps().timestamps_in_encoders {
+        assert!(
+            timings.iter().any(|(n, _)| n.ends_with("post.tonemap")),
+            "{timings:?}"
+        );
+    }
     if !timings.is_empty() {
         assert!(timings.iter().any(|(n, _)| n.ends_with("post.tonemap")));
         assert!(timings.iter().all(|(_, ms)| ms.is_finite() && *ms >= 0.0));
@@ -504,32 +511,56 @@ fn decode(p: [f32; 4]) -> [f32; 3] {
 }
 
 #[test]
-fn sharpening_matches_its_cpu_reference_after_the_grade() {
+fn sharpening_before_the_grade_matches_its_cpu_reference() {
     let mut stack = manual(3.0);
     stack.access.sharpen = 0.0;
     stack.access.flash_limiter = false;
+    let grade = stack.grade.clone();
     let Some(mut rig) = Rig::new(true, stack) else {
         return;
     };
     // A vertical edge and a soft ramp.
-    rig.show(|x, y| {
+    let scene = |x: u32, y: u32| {
         let base = if x < SIZE / 2 { 0.4 } else { 2.0 };
         [base, base * (1.0 + y as f32 / SIZE as f32), 0.3]
-    });
+    };
+    rig.show(scene);
     rig.render(2, 1.0 / 60.0);
     let plain = rig.read(Stage::Final);
     rig.post.update(|s| s.access.sharpen = 1.0);
     rig.render(1, 1.0 / 60.0);
     let sharp = rig.read(Stage::Final);
-    let linear: Vec<[f32; 3]> = plain.iter().map(|p| decode(*p)).collect();
-    let want = cas_sharpen(&linear, SIZE, SIZE, 1.0);
-    let mut worst = 0.0f32;
-    for (got, want) in sharp.iter().zip(&want) {
+    // The CPU reference: sharpen the exposed image, then grade it once.
+    let exposure = exposure_from_ev100(3.0, 0.0);
+    let exposed: Vec<[f32; 3]> = (0..SIZE * SIZE)
+        .map(|i| scene(i % SIZE, i / SIZE).map(|c| c * exposure))
+        .collect();
+    let want = cas_sharpen_hdr(&exposed, SIZE, SIZE, 1.0);
+    let (mut worst, mut worst_plain) = (0.0f32, 0.0f32);
+    for ((got, want), (plain, exposed)) in sharp.iter().zip(&want).zip(plain.iter().zip(&exposed)) {
+        let graded = grade_color(&grade, *want);
+        let unsharpened = grade_color(&grade, *exposed);
         for c in 0..3 {
-            worst = worst.max((got[c] - srgb_encode(want[c])).abs());
+            worst = worst.max((got[c] - srgb_encode(graded[c])).abs());
+            worst_plain = worst_plain.max((plain[c] - srgb_encode(unsharpened[c])).abs());
         }
     }
-    assert!(worst < 0.01, "GPU vs CPU sharpening: worst {worst}");
+    eprintln!("GPU vs CPU: sharpened worst {worst}, unsharpened worst {worst_plain}");
+    assert!(
+        worst < worst_plain + 0.005,
+        "GPU vs CPU sharpening: worst {worst}"
+    );
+    // The old order, sharpening the graded display image, gives nearly the same picture.
+    let display: Vec<[f32; 3]> = plain.iter().map(|p| decode(*p)).collect();
+    let after = cas_sharpen(&display, SIZE, SIZE, 1.0);
+    let mut moved = 0.0f32;
+    for (got, old) in sharp.iter().zip(&after) {
+        for c in 0..3 {
+            moved = moved.max((got[c] - srgb_encode(old[c])).abs());
+        }
+    }
+    eprintln!("sharpening before the grade vs after it: worst {moved}");
+    assert!(moved < 0.06, "before vs after the grade: worst {moved}");
     let edge = SIZE / 2;
     assert!(
         px(&sharp, edge - 1, 10)[0] < px(&plain, edge - 1, 10)[0],

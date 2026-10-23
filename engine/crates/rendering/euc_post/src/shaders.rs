@@ -473,12 +473,18 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
-// The exposed, graded colour of one texel (edges repeat), in linear display values.
-fn grade_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
+// The exposed colour of one texel (edges repeat), squeezed into 0..1 by `x / (1 + x)` for
+// sharpening (`access::sharpen_proxy`).
+fn proxy_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(color_tex));
     let q = clamp(p, vec2<i32>(0), size - vec2<i32>(1));
-    let texel = textureLoad(color_tex, q, 0);
-    let c = max(texel.rgb * state.exposure * gain, vec3<f32>(1e-10));
+    let c = max(textureLoad(color_tex, q, 0).rgb * state.exposure * gain, vec3<f32>(0.0));
+    return c / (vec3<f32>(1.0) + c);
+}
+
+// The graded colour of a proxy value, in linear display values: the one LUT read a pixel.
+fn grade_proxy(y: vec3<f32>) -> vec3<f32> {
+    let c = max(y / max(vec3<f32>(1.0) - y, vec3<f32>(1e-6)), vec3<f32>(1e-10));
     let enc = clamp((log2(c / 0.18) - LUT_MIN_EV) / (LUT_MAX_EV - LUT_MIN_EV), vec3<f32>(0.0), vec3<f32>(1.0));
     return textureSampleLevel(lut_tex, lin, enc * params.tone.x + params.tone.y, 0.0).rgb;
 }
@@ -491,20 +497,21 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (params.access.y > 0.0 && state.flash_gain > 0.0) {
         gain = state.flash_gain;
     }
-    var out = grade_at(p, gain);
-    // Contrast-adaptive sharpening (`access::cas_sharpen`).
+    var y = proxy_at(p, gain);
+    // Contrast-adaptive sharpening before the grade (`access::cas_sharpen_hdr`), on the proxy.
     let strength = params.access.x;
     if (strength > 0.0) {
-        let n = grade_at(p + vec2<i32>(0, -1), gain);
-        let s = grade_at(p + vec2<i32>(0, 1), gain);
-        let e = grade_at(p + vec2<i32>(1, 0), gain);
-        let w = grade_at(p + vec2<i32>(-1, 0), gain);
-        let mn = min(out, min(min(n, s), min(e, w)));
-        let mx = max(out, max(max(n, s), max(e, w)));
+        let n = proxy_at(p + vec2<i32>(0, -1), gain);
+        let s = proxy_at(p + vec2<i32>(0, 1), gain);
+        let e = proxy_at(p + vec2<i32>(1, 0), gain);
+        let w = proxy_at(p + vec2<i32>(-1, 0), gain);
+        let mn = min(y, min(min(n, s), min(e, w)));
+        let mx = max(y, max(max(n, s), max(e, w)));
         let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
         let wgt = amp * (-1.0 / mix(8.0, 5.0, clamp(strength, 0.0, 1.0)));
-        out = clamp((out + wgt * (n + s + e + w)) / (vec3<f32>(1.0) + 4.0 * wgt), vec3<f32>(0.0), vec3<f32>(1.0));
+        y = clamp((y + wgt * (n + s + e + w)) / (vec3<f32>(1.0) + 4.0 * wgt), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    var out = grade_proxy(y);
     // The colour-vision correction and simulation, one matrix.
     if (params.access.z > 0.5) {
         out = clamp(vec3<f32>(
