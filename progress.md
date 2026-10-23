@@ -22,7 +22,7 @@
 |---|---|---|
 | Transport (`euc_transport`) | **v1 done:** connect-token handshake, ChaCha20-Poly1305, unreliable, unreliable-sequenced and reliable-ordered channels, fragmentation to 256 KB, RTT/jitter/loss, delay-based congestion control, UDP and loopback IO, a network conditioner, kernel plugin, fuzz-style garbage-packet tests | Nothing above it: replication, prediction, anti-cheat and services are separate |
 | Phase 3 foundations | **done:** math quantisers, bit packing, determinism helpers, fixed point and an unbiased SplitMix RNG; timestamped `InputFrame` with a bit-packed codec, redundant packs and recordings; kernel net phases, `TickTime` and latency priorities; diagnostics net metrics registry | Aim assist and server batch decode (input); rollback snapshots, `EntityGuid` and parallel waves (ECS); rewind buffers, `step_subset` and batched queries (physics) |
-| Navigation | **v1 partial:** `euc_nav_build` offline bake, tiled navmesh runtime, `.mnav` save/load, sliced `PathRequests`, ORCA crowd and debug draw, with bake and runtime tests. The spec's implementation status is stale (the code is ahead of it) | Watershed/contour regions (polygons are merged rectangles now), detail mesh, BV-tree, tile stitching, off-mesh links, raycasts, dynamic obstacles, area costs/filters, lane graph, flight; no `nav.*` setting is live |
+| Navigation | **v1 partial:** `euc_nav_build` offline bake, tiled navmesh runtime, `.mnav` save/load, sliced `PathRequests`, ORCA crowd and debug draw, with bake and runtime tests. The spec's implementation status is stale (the code is ahead of it) | Watershed/contour regions (polygons are merged rectangles now), detail mesh, BV-tree, tile stitching, off-mesh links, raycasts, dynamic obstacles, area costs/filters, lane graph, flight; 9 of 19 `nav.*` settings live, with `nav_*` engine tools (NAV-03, review) |
 | Behaviour | **not started:** `euc_behavior` has only the crowd score | Brain runtime, behaviour trees, blackboard, perception, cover, squads, bots, arena demo. The `euc_behavior -> euc_nav` PEERS edge was removed and returns when brains request paths |
 | Telemetry (`euc_telemetry`) | **v1 done:** event registry with schemas and a personal-data lint, consent, batching sink with ring and spool, plain-HTTP upload to a local ingest, crash reports and symbolication, crash-free sessions, signed remote config with rollout and kill switch | A real TLS transport, zstd batches, platform minidumps |
 | Client phase-3 rows | **done:** mission HUD set, session-locked settings, cm/360 and DPI, roaming profile, `settings.applied`, competitive audio cue bar (HRTF, occlusion, distance bands, duck cap, latency marker), competitive post profile, flash limiter and colour-vision filters | Character rendering v1 (LOD chain, culling, skin/eye/teeth shading, blendshapes) was not built |
@@ -114,7 +114,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, a metric registry with interned keys and per-thread shards, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, GPU spans on the same timeline, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** render features moving to `Device::timed_pass` so their passes show as GPU spans. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), OBJ, PNG, JPEG, EXR, KTX2, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
-| 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets, signed packages; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
+| 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets, signed packages; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence). **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, IO traces, overlay. **P6:** patch and DLC packages. **P7:** v3 |
 | 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles, placeholder fallbacks, on-disk index cache | **P2–P4 (v1):** `.mreg`, placeholders by asset id, agent surface. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
@@ -372,6 +372,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - glTF 2.0 and GLB into a scene IR (hierarchy, meshes, PBR materials, images, skins, animations); generated normals and MikkTSpace-style tangents.
 - FBX through ufbx in a worker process; PNG, EXR, WAV decode with size limits.
 - JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, review).
+- Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.
@@ -395,10 +396,12 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - Every game's content loads through it at run time; a game's package plays from its `.mpak`.
 - A `ReadBackend` seam and a simulated device on a logical clock with the `io.simulate_device` presets (IO-01, review).
 - ed25519 package signing over the header, tables and Merkle root; `Vfs::mount_package_verified` refuses unsigned, changed or wrongly keyed packages; packaging signs staged `.mpak`s with its key (IO-03, review).
+- Read coalescing within `io.coalesce_gap_kb` and a prefetch share cap of `io.prefetch_bandwidth_pct` under contention (IO-02, review).
+- Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, review).
 
 **To do**
-- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); `Content` mounting with a trusted key; read coalescing.
-- **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); prefetch bandwidth limits and governor; IO trace record and replay; the overlay.
+- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); `Content` mounting with a trusted key.
+- **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.
 
@@ -718,6 +721,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - `bake_tile` from 3D triangles (heightfield, slope, step, clearance, erosion, convex polygons, portals).
 - `.mnav` save and load; `NavMesh` nearest polygon, A* with a 3D funnel, random points, reachability, area lookup.
 - Bakes from any `NavGeometrySource`, with `PhysicsSource` over physics colliders (NAV-02, review).
+- Build, query and crowd settings are live; crowd LOD by viewer distance; `nav_bake`, `nav_find_path`, `nav_dump_tiles` and `nav_validate` engine tools (NAV-03, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; nav links and doors; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).

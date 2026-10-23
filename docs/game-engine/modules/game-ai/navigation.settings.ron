@@ -19,6 +19,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Tiles and coordinates",
         ),
         (
@@ -32,6 +33,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Tiles and coordinates",
         ),
         (
@@ -46,6 +48,7 @@
             default: "monotone",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Navmesh generation (Recast-class)",
         ),
         (
@@ -59,6 +62,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 3,
+            live: true,
             spec: "Query scheduling",
         ),
         (
@@ -71,6 +75,7 @@
             unit: "nodes",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Query scheduling",
         ),
         (
@@ -96,6 +101,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Crowds and local avoidance",
         ),
         (
@@ -109,6 +115,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Crowds and local avoidance",
         ),
         (
@@ -122,6 +129,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Crowds and local avoidance",
         ),
         (
@@ -134,6 +142,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 3,
+            live: true,
             spec: "Crowds and local avoidance",
         ),
         (

@@ -6,6 +6,12 @@
 //! background work cannot starve. `io.critical_reserve_pct` of the IO threads are kept free
 //! for `Critical` requests, and other requests wait while `io.max_in_flight_mb` of read bytes
 //! are still unclaimed.
+//!
+//! Byte ranges of one file whose gaps are within `io.coalesce_gap_kb` are served by one device
+//! read and split again; a `Critical` read only takes other `Critical` reads with it, so it
+//! never waits on bytes it did not ask for. While a read above `Prefetch` is in flight,
+//! `Prefetch` and `Background` reads run one at a time and only while they have had at most
+//! `io.prefetch_bandwidth_pct` of the bytes read recently.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +46,16 @@ impl IoPriority {
 
     fn index(self) -> usize {
         self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IoPriority::Background => "background",
+            IoPriority::Prefetch => "prefetch",
+            IoPriority::Near => "near",
+            IoPriority::Visible => "visible",
+            IoPriority::Critical => "critical",
+        }
     }
 
     fn up(self) -> Self {
@@ -279,6 +295,13 @@ pub struct IoStats {
     pub in_flight: usize,
     /// Read bytes not yet claimed by their requester.
     pub unclaimed_bytes: u64,
+    /// Reads the device served: one per request, less those coalesced into another's read.
+    pub device_reads: u64,
+    /// Requests served by another request's device read.
+    pub coalesced: u64,
+    /// The share of recently read bytes that `Prefetch` and `Background` reads took beside more
+    /// urgent reads, in percent.
+    pub prefetch_share_pct: u32,
 }
 
 #[derive(Default)]
@@ -289,6 +312,23 @@ struct Counters {
     cancelled: AtomicU64,
     bytes_read: AtomicU64,
     misses: [AtomicU64; 5],
+    device_reads: AtomicU64,
+    coalesced: AtomicU64,
+}
+
+/// How many deadline misses [`Io::recent_misses`] keeps.
+pub const RECENT_MISSES: usize = 32;
+
+/// A request that finished after its deadline (`io_misses`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadlineMiss {
+    pub source: IoSource,
+    /// The priority it was submitted at.
+    pub priority: IoPriority,
+    pub category: StreamCategory,
+    pub tag: String,
+    /// How long after the deadline it finished.
+    pub late: Duration,
 }
 
 /// The scheduler's settings. [`crate::IoSettings::io_config`] builds one from saved values.
@@ -300,6 +340,11 @@ pub struct IoConfig {
     pub promote: Duration,
     pub max_wait: Duration,
     pub max_in_flight_bytes: u64,
+    /// Byte ranges of one file this close or closer are read together (`io.coalesce_gap_kb`).
+    pub coalesce_gap_bytes: u64,
+    /// The most of recent throughput prefetch reads take under contention
+    /// (`io.prefetch_bandwidth_pct`).
+    pub prefetch_bandwidth_pct: u32,
 }
 
 impl Default for IoConfig {
@@ -310,6 +355,8 @@ impl Default for IoConfig {
             promote: Duration::from_millis(250),
             max_wait: Duration::from_millis(2000),
             max_in_flight_bytes: 512 * 1024 * 1024,
+            coalesce_gap_bytes: 256 * 1024,
+            prefetch_bandwidth_pct: 30,
         }
     }
 }
@@ -323,10 +370,59 @@ impl IoConfig {
     }
 }
 
+/// Bytes over which the prefetch share is measured: both counts halve once the total passes it.
+const PREFETCH_WINDOW_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Recent bytes read by reads above `Prefetch` and by prefetch reads that ran beside them.
+/// Prefetch reads with the device to themselves are not counted.
+#[derive(Default)]
+struct PrefetchShare {
+    prefetch: u64,
+    total: u64,
+}
+
+impl PrefetchShare {
+    fn record(&mut self, bytes: u64, prefetch: bool, contended: bool) {
+        if prefetch && !contended {
+            return;
+        }
+        self.total += bytes;
+        if prefetch {
+            self.prefetch += bytes;
+        }
+        while self.total > PREFETCH_WINDOW_BYTES {
+            self.total /= 2;
+            self.prefetch /= 2;
+        }
+    }
+
+    fn pct(&self) -> u32 {
+        match self.total {
+            0 => 0,
+            total => (self.prefetch * 100 / total) as u32,
+        }
+    }
+
+    /// Whether another prefetch read may start while more urgent reads are in flight.
+    fn allows(&self, limit_pct: u32) -> bool {
+        limit_pct >= 100
+            || (limit_pct > 0 && self.prefetch * 100 <= u64::from(limit_pct) * self.total)
+    }
+}
+
+fn is_prefetch(level: IoPriority) -> bool {
+    level <= IoPriority::Prefetch
+}
+
 struct SchedState {
     ready: ReadyQueue,
     in_flight: usize,
     in_flight_other: usize,
+    /// Reads in flight above `Prefetch`, and at or below it.
+    in_flight_urgent: usize,
+    in_flight_prefetch: usize,
+    prefetch: PrefetchShare,
+    misses: std::collections::VecDeque<DeadlineMiss>,
     unclaimed: u64,
     paused: bool,
     shutdown: bool,
@@ -372,6 +468,10 @@ impl Io {
                 ready: ReadyQueue::new(config.promote, config.max_wait),
                 in_flight: 0,
                 in_flight_other: 0,
+                in_flight_urgent: 0,
+                in_flight_prefetch: 0,
+                prefetch: PrefetchShare::default(),
+                misses: std::collections::VecDeque::new(),
                 unclaimed: 0,
                 paused: false,
                 shutdown: false,
@@ -471,7 +571,17 @@ impl Io {
             queued: state.ready.len(),
             in_flight: state.in_flight,
             unclaimed_bytes: state.unclaimed,
+            device_reads: c.device_reads.load(Ordering::Relaxed),
+            coalesced: c.coalesced.load(Ordering::Relaxed),
+            prefetch_share_pct: state.prefetch.pct(),
         }
+    }
+}
+
+impl Io {
+    /// The last [`RECENT_MISSES`] requests that finished after their deadline, oldest first.
+    pub fn recent_misses(&self) -> Vec<DeadlineMiss> {
+        self.shared.lock().misses.iter().cloned().collect()
     }
 }
 
@@ -495,7 +605,7 @@ impl Drop for Io {
 
 fn io_thread(shared: &Shared) {
     loop {
-        let item = {
+        let (lead, group, contended) = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
@@ -503,16 +613,31 @@ fn io_thread(shared: &Shared) {
                 }
                 let now = Instant::now();
                 if !state.paused {
-                    let reserve = shared.config.critical_reserve();
-                    let slots = shared.config.threads.max(1) - reserve;
+                    let config = &shared.config;
+                    let reserve = config.critical_reserve();
+                    let slots = config.threads.max(1) - reserve;
                     let others_allowed = state.in_flight_other < slots
-                        && state.unclaimed < shared.config.max_in_flight_bytes;
-                    if let Some(item) = state.ready.pop_next(now, others_allowed) {
+                        && state.unclaimed < config.max_in_flight_bytes;
+                    let prefetch_allowed = state.in_flight_urgent == 0
+                        || config.prefetch_bandwidth_pct >= 100
+                        || (state.in_flight_prefetch == 0
+                            && state.prefetch.allows(config.prefetch_bandwidth_pct));
+                    if let Some(lead) = state.ready.pop_next(now, others_allowed, prefetch_allowed)
+                    {
+                        let group = state
+                            .ready
+                            .take_neighbours(&lead, config.coalesce_gap_bytes);
+                        let contended = state.in_flight_urgent > 0;
                         state.in_flight += 1;
-                        if item.level != IoPriority::Critical {
+                        if lead.level != IoPriority::Critical {
                             state.in_flight_other += 1;
                         }
-                        break item;
+                        if is_prefetch(lead.level) {
+                            state.in_flight_prefetch += 1;
+                        } else {
+                            state.in_flight_urgent += 1;
+                        }
+                        break (lead, group, contended);
                     }
                 }
                 let wake = state
@@ -528,7 +653,10 @@ fn io_thread(shared: &Shared) {
                     .0;
             }
         };
-        {
+        let level = lead.level;
+        let mut items = vec![lead];
+        items.extend(group);
+        for item in &items {
             let mut cell = item.cell.lock();
             if cell.status == RequestStatus::Queued {
                 cell.status = RequestStatus::InFlight;
@@ -540,56 +668,161 @@ fn io_thread(shared: &Shared) {
                 .read()
                 .unwrap_or_else(|poison| poison.into_inner()),
         );
-        let result = backend.read(&shared.vfs, &item.request.source);
+        shared.stats.device_reads.fetch_add(1, Ordering::Relaxed);
+        shared
+            .stats
+            .coalesced
+            .fetch_add(items.len() as u64 - 1, Ordering::Relaxed);
+        let results: Vec<Result<Vec<u8>, IoError>> = match merged_source(&items) {
+            None => vec![backend.read(&shared.vfs, &items[0].request.source)],
+            Some((source, lo)) => {
+                let read = backend.read(&shared.vfs, &source);
+                items
+                    .iter()
+                    .map(|item| match &read {
+                        Ok(bytes) => {
+                            let (_, start, end) =
+                                byte_range(&item.request.source).expect("a coalesced range");
+                            let clamp = |at: u64| ((at - lo) as usize).min(bytes.len());
+                            Ok(bytes[clamp(start)..clamp(end)].to_vec())
+                        }
+                        Err(err) => Err(err.clone()),
+                    })
+                    .collect()
+            }
+        };
         let now = Instant::now();
         let mut state = shared.lock();
         state.in_flight -= 1;
-        if item.level != IoPriority::Critical {
+        if level != IoPriority::Critical {
             state.in_flight_other -= 1;
         }
-        let index = state.completions;
-        state.completions += 1;
-        let mut cell = item.cell.lock();
-        if cell.status == RequestStatus::Cancelled {
-            drop(cell);
-            drop(state);
-            shared.work.notify_all();
-            continue;
+        if is_prefetch(level) {
+            state.in_flight_prefetch -= 1;
+        } else {
+            state.in_flight_urgent -= 1;
         }
-        cell.completion = Some(index);
-        if let Deadline::By(at) = item.request.deadline {
-            if now > at {
-                shared.stats.misses[item.request.priority.index()].fetch_add(1, Ordering::Relaxed);
-            }
+        let read: u64 = results
+            .iter()
+            .flatten()
+            .map(|bytes| bytes.len() as u64)
+            .sum();
+        state.prefetch.record(read, is_prefetch(level), contended);
+        for (item, result) in items.into_iter().zip(results) {
+            finish(shared, &mut state, item, result, now);
         }
-        match result {
-            Ok(bytes) => {
-                let len = bytes.len() as u64;
-                state.unclaimed += len;
-                shared.stats.bytes_read.fetch_add(len, Ordering::Relaxed);
-                shared.stats.completed.fetch_add(1, Ordering::Relaxed);
-                if let IoSource::Asset { id, level } = item.request.source {
-                    shared.residency.admit(
-                        id,
-                        item.request.category,
-                        level,
-                        len,
-                        item.request.priority,
-                    );
-                }
-                cell.bytes = Some(bytes);
-                cell.status = RequestStatus::Done;
-            }
-            Err(err) => {
-                shared.stats.failed.fetch_add(1, Ordering::Relaxed);
-                cell.status = RequestStatus::Failed(err);
-            }
-        }
-        item.cell.done.notify_all();
-        drop(cell);
         drop(state);
         shared.work.notify_all();
     }
+}
+
+/// Hands a finished read to its request.
+fn finish(
+    shared: &Shared,
+    state: &mut SchedState,
+    item: Queued,
+    result: Result<Vec<u8>, IoError>,
+    now: Instant,
+) {
+    let index = state.completions;
+    state.completions += 1;
+    let mut cell = item.cell.lock();
+    if cell.status == RequestStatus::Cancelled {
+        return;
+    }
+    cell.completion = Some(index);
+    if let Deadline::By(at) = item.request.deadline {
+        if now > at {
+            shared.stats.misses[item.request.priority.index()].fetch_add(1, Ordering::Relaxed);
+            if state.misses.len() == RECENT_MISSES {
+                state.misses.pop_front();
+            }
+            state.misses.push_back(DeadlineMiss {
+                source: item.request.source.clone(),
+                priority: item.request.priority,
+                category: item.request.category,
+                tag: item.request.tag.clone(),
+                late: now - at,
+            });
+        }
+    }
+    match result {
+        Ok(bytes) => {
+            let len = bytes.len() as u64;
+            state.unclaimed += len;
+            shared.stats.bytes_read.fetch_add(len, Ordering::Relaxed);
+            shared.stats.completed.fetch_add(1, Ordering::Relaxed);
+            if let IoSource::Asset { id, level } = item.request.source {
+                shared.residency.admit(
+                    id,
+                    item.request.category,
+                    level,
+                    len,
+                    item.request.priority,
+                );
+            }
+            cell.bytes = Some(bytes);
+            cell.status = RequestStatus::Done;
+        }
+        Err(err) => {
+            shared.stats.failed.fetch_add(1, Ordering::Relaxed);
+            cell.status = RequestStatus::Failed(err);
+        }
+    }
+    item.cell.done.notify_all();
+}
+
+/// The file a byte range is read from.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum RangeFile {
+    Path(String),
+    Asset(AssetId),
+}
+
+/// The file and `[start, end)` of a request that reads a byte range; whole reads have none.
+fn byte_range(source: &IoSource) -> Option<(RangeFile, u64, u64)> {
+    match source {
+        IoSource::AssetRange { id, offset, len } => {
+            Some((RangeFile::Asset(*id), *offset, offset.saturating_add(*len)))
+        }
+        IoSource::Path {
+            path,
+            offset,
+            len: Some(len),
+        } => Some((
+            RangeFile::Path(path.clone()),
+            *offset,
+            offset.saturating_add(*len),
+        )),
+        _ => None,
+    }
+}
+
+/// One read covering every request of a coalesced group, and where it starts. `None` for a
+/// request read alone.
+fn merged_source(items: &[Queued]) -> Option<(IoSource, u64)> {
+    if items.len() < 2 {
+        return None;
+    }
+    let ranges: Vec<_> = items
+        .iter()
+        .map(|item| byte_range(&item.request.source))
+        .collect::<Option<_>>()?;
+    let lo = ranges.iter().map(|r| r.1).min()?;
+    let hi = ranges.iter().map(|r| r.2).max()?;
+    let source = match &ranges[0].0 {
+        RangeFile::Asset(id) => IoSource::AssetRange {
+            id: *id,
+            offset: lo,
+            len: hi - lo,
+        },
+        RangeFile::Path(path) => IoSource::Path {
+            path: path.clone(),
+            offset: lo,
+            len: Some(hi - lo),
+        },
+    };
+    Some((source, lo))
 }
 
 /// A queued request with its current level.
@@ -636,6 +869,8 @@ struct ReadyQueue {
     by_deadline: BTreeSet<(Instant, u64)>,
     /// When each request next ages.
     by_age: BTreeSet<(Instant, u64)>,
+    /// Queued byte-range reads by file, by start offset.
+    ranges: BTreeMap<RangeFile, BTreeSet<(u64, u64)>>,
     promotions: u64,
 }
 
@@ -648,6 +883,7 @@ impl ReadyQueue {
             levels: Default::default(),
             by_deadline: BTreeSet::new(),
             by_age: BTreeSet::new(),
+            ranges: BTreeMap::new(),
             promotions: 0,
         }
     }
@@ -669,6 +905,9 @@ impl ReadyQueue {
             self.by_age.insert((item.next_aging, seq));
         }
         self.levels[item.level.index()].insert((item.key, seq));
+        if let Some((file, start, _)) = byte_range(&item.request.source) {
+            self.ranges.entry(file).or_default().insert((start, seq));
+        }
         self.items.insert(seq, item);
     }
 
@@ -679,7 +918,42 @@ impl ReadyQueue {
             self.by_deadline.remove(&(at, seq));
         }
         self.by_age.remove(&(item.next_aging, seq));
+        if let Some((file, start, _)) = byte_range(&item.request.source) {
+            if let Some(set) = self.ranges.get_mut(&file) {
+                set.remove(&(start, seq));
+                if set.is_empty() {
+                    self.ranges.remove(&file);
+                }
+            }
+        }
         Some(item)
+    }
+
+    /// Takes the queued ranges of `lead`'s file that lie within `gap` bytes of it, or of a
+    /// range already taken, so one read serves them all. A `Critical` lead takes only other
+    /// `Critical` reads, so coalescing never makes it wait on bytes it did not ask for.
+    fn take_neighbours(&mut self, lead: &Queued, gap: u64) -> Vec<Queued> {
+        let Some((file, mut lo, mut hi)) = byte_range(&lead.request.source) else {
+            return Vec::new();
+        };
+        let critical = lead.level == IoPriority::Critical;
+        let mut taken = Vec::new();
+        while let Some(set) = self.ranges.get(&file) {
+            let next = set.iter().find_map(|&(start, seq)| {
+                let item = self.items.get(&seq)?;
+                let (_, _, end) = byte_range(&item.request.source)?;
+                let near = start <= hi.saturating_add(gap) && end.saturating_add(gap) >= lo;
+                let eligible = !critical || item.level == IoPriority::Critical;
+                (near && eligible).then_some((seq, start, end))
+            });
+            let Some((seq, start, end)) = next else {
+                break;
+            };
+            lo = lo.min(start);
+            hi = hi.max(end);
+            taken.extend(self.remove(seq));
+        }
+        taken
     }
 
     fn reprioritise(
@@ -753,11 +1027,20 @@ impl ReadyQueue {
     }
 
     /// The next request to serve: the highest level, then the earliest deadline, then the
-    /// oldest. Only `Critical` requests when `others_allowed` is false.
-    fn pop_next(&mut self, now: Instant, others_allowed: bool) -> Option<Queued> {
+    /// oldest. Only `Critical` requests when `others_allowed` is false, and none at or below
+    /// `Prefetch` when `prefetch_allowed` is false.
+    fn pop_next(
+        &mut self,
+        now: Instant,
+        others_allowed: bool,
+        prefetch_allowed: bool,
+    ) -> Option<Queued> {
         self.maintain(now);
         let level = (0..5).rev().find(|level| !self.levels[*level].is_empty())?;
         if level != IoPriority::Critical.index() && !others_allowed {
+            return None;
+        }
+        if level <= IoPriority::Prefetch.index() && !prefetch_allowed {
             return None;
         }
         let (_, seq) = *self.levels[level].first()?;
@@ -808,7 +1091,7 @@ mod tests {
     }
 
     fn order(queue: &mut ReadyQueue, now: Instant) -> Vec<u64> {
-        std::iter::from_fn(|| queue.pop_next(now, true).map(|item| item.cell.seq)).collect()
+        std::iter::from_fn(|| queue.pop_next(now, true, true).map(|item| item.cell.seq)).collect()
     }
 
     #[test]
@@ -864,11 +1147,11 @@ mod tests {
         let now = Instant::now();
         let mut queue = ReadyQueue::new(Duration::from_millis(250), Duration::from_secs(2));
         queue.push(queued(0, IoPriority::Visible, Deadline::None, now));
-        assert!(queue.pop_next(now, false).is_none());
+        assert!(queue.pop_next(now, false, true).is_none());
         queue.push(queued(1, IoPriority::Critical, Deadline::None, now));
-        assert_eq!(queue.pop_next(now, false).unwrap().cell.seq, 1);
+        assert_eq!(queue.pop_next(now, false, true).unwrap().cell.seq, 1);
         assert!(queue.reprioritise(0, IoPriority::Critical, Deadline::Asap, now));
-        assert_eq!(queue.pop_next(now, false).unwrap().cell.seq, 0);
+        assert_eq!(queue.pop_next(now, false, true).unwrap().cell.seq, 0);
         assert!(queue.remove(0).is_none());
         let config = IoConfig::default();
         assert_eq!(config.critical_reserve(), 1);
@@ -1012,5 +1295,270 @@ mod tests {
             ..IoRequest::path("x", IoPriority::Near)
         });
         assert!(ranged_path.wait(&scope).is_err());
+    }
+
+    /// Records every device read, optionally taking `delay` over each. Paths starting with
+    /// `v` count as visible reads and paths starting with `p` as prefetch reads.
+    struct Recording {
+        reads: Mutex<Vec<IoSource>>,
+        delay: Duration,
+        visible_now: AtomicU64,
+        visible_reads: AtomicU64,
+        /// Prefetch reads that started while a visible read was in flight.
+        contended_prefetch: AtomicU64,
+    }
+
+    impl Recording {
+        fn new(delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                reads: Mutex::new(Vec::new()),
+                delay,
+                visible_now: AtomicU64::new(0),
+                visible_reads: AtomicU64::new(0),
+                contended_prefetch: AtomicU64::new(0),
+            })
+        }
+
+        fn reads(&self) -> Vec<IoSource> {
+            self.reads.lock().unwrap().clone()
+        }
+    }
+
+    impl ReadBackend for Recording {
+        fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError> {
+            self.reads.lock().unwrap().push(source.clone());
+            let name = match source {
+                IoSource::Path { path, .. } => path.as_str(),
+                _ => "",
+            };
+            let visible = name.starts_with('v');
+            if visible {
+                self.visible_now.fetch_add(1, Ordering::SeqCst);
+                self.visible_reads.fetch_add(1, Ordering::SeqCst);
+            } else if name.starts_with('p') && self.visible_now.load(Ordering::SeqCst) > 0 {
+                self.contended_prefetch.fetch_add(1, Ordering::SeqCst);
+            }
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            let read = VfsBackend.read(vfs, source);
+            if visible {
+                self.visible_now.fetch_sub(1, Ordering::SeqCst);
+            }
+            read
+        }
+    }
+
+    fn recorded(config: IoConfig, delay: Duration) -> (Io, Arc<MemoryMount>, Arc<Recording>) {
+        let vfs = Arc::new(Vfs::new());
+        let mount = Arc::new(MemoryMount::new("test"));
+        vfs.mount(Box::new(Arc::clone(&mount)), crate::priority::TEST);
+        let backend = Recording::new(delay);
+        let io = Io::new(vfs, Arc::new(ResidencyManager::new([1 << 30; 7])), config)
+            .with_backend(Box::new(Arc::clone(&backend)));
+        (io, mount, backend)
+    }
+
+    fn range(path: &str, offset: u64, len: u64, priority: IoPriority) -> IoRequest {
+        IoRequest {
+            source: IoSource::Path {
+                path: path.into(),
+                offset,
+                len: Some(len),
+            },
+            ..IoRequest::path(path, priority)
+        }
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[test]
+    fn adjacent_reads_coalesce() {
+        let config = IoConfig {
+            threads: 1,
+            ..IoConfig::default()
+        };
+        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let data = pattern(64 * 1024);
+        mount.insert("pack", data.clone());
+        mount.insert("other", vec![9; 10]);
+        io.pause();
+        let ranges = [(0, 4096), (4096, 4096), (9192, 2000), (64 * 1024 - 10, 100)];
+        let handles: Vec<_> = ranges
+            .iter()
+            .map(|&(offset, len)| io.request(range("pack", offset, len, IoPriority::Near)))
+            .collect();
+        let whole = io.request(IoRequest::path("other", IoPriority::Near));
+        io.resume();
+        let scope = LoadingScope::begin("test");
+        for (handle, &(offset, len)) in handles.iter().zip(&ranges) {
+            let end = (offset + len).min(data.len() as u64) as usize;
+            assert_eq!(handle.wait(&scope).unwrap(), data[offset as usize..end]);
+        }
+        assert_eq!(whole.wait(&scope).unwrap(), [9; 10]);
+        assert_eq!(
+            backend.reads(),
+            [
+                IoSource::Path {
+                    path: "pack".into(),
+                    offset: 0,
+                    len: Some(64 * 1024 + 90),
+                },
+                IoSource::Path {
+                    path: "other".into(),
+                    offset: 0,
+                    len: None,
+                },
+            ],
+            "four ranges with small gaps are one read; a whole-file read is its own"
+        );
+        let stats = io.stats();
+        assert_eq!((stats.device_reads, stats.coalesced), (2, 3));
+        assert_eq!(stats.completed, 5);
+    }
+
+    #[test]
+    fn gap_over_limit_does_not_coalesce() {
+        let config = IoConfig {
+            threads: 1,
+            coalesce_gap_bytes: 1024,
+            ..IoConfig::default()
+        };
+        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        mount.insert("pack", pattern(16 * 1024));
+        io.pause();
+        let near = io.request(range("pack", 0, 100, IoPriority::Near));
+        let within = io.request(range("pack", 100 + 1024, 100, IoPriority::Near));
+        let far = io.request(range("pack", 8192, 100, IoPriority::Near));
+        io.resume();
+        let scope = LoadingScope::begin("test");
+        for handle in [&near, &within, &far] {
+            assert_eq!(handle.wait(&scope).unwrap().len(), 100);
+        }
+        let reads = backend.reads();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert!(matches!(
+            reads[0],
+            IoSource::Path {
+                offset: 0,
+                len: Some(1224),
+                ..
+            }
+        ));
+        assert!(matches!(
+            reads[1],
+            IoSource::Path {
+                offset: 8192,
+                len: Some(100),
+                ..
+            }
+        ));
+        // With no gap allowed, only touching ranges merge.
+        let config = IoConfig {
+            threads: 1,
+            coalesce_gap_bytes: 0,
+            ..IoConfig::default()
+        };
+        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        mount.insert("pack", pattern(1024));
+        io.pause();
+        let handles = [(0, 10), (10, 10), (21, 10)]
+            .map(|(offset, len)| io.request(range("pack", offset, len, IoPriority::Near)));
+        io.resume();
+        for handle in &handles {
+            handle.wait(&scope).unwrap();
+        }
+        assert_eq!(backend.reads().len(), 2);
+    }
+
+    #[test]
+    fn critical_read_is_not_widened_by_lower_reads() {
+        let config = IoConfig {
+            threads: 1,
+            ..IoConfig::default()
+        };
+        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let data = pattern(4096);
+        mount.insert("pack", data.clone());
+        io.pause();
+        let near = io.request(range("pack", 0, 1000, IoPriority::Near));
+        let first = io.request(range("pack", 1000, 1000, IoPriority::Critical));
+        let second = io.request(range("pack", 2000, 1000, IoPriority::Critical));
+        io.resume();
+        let scope = LoadingScope::begin("test");
+        assert_eq!(first.wait(&scope).unwrap(), data[1000..2000]);
+        assert_eq!(second.wait(&scope).unwrap(), data[2000..3000]);
+        assert_eq!(near.wait(&scope).unwrap(), data[..1000]);
+        assert_eq!(
+            backend.reads(),
+            [
+                IoSource::Path {
+                    path: "pack".into(),
+                    offset: 1000,
+                    len: Some(2000),
+                },
+                IoSource::Path {
+                    path: "pack".into(),
+                    offset: 0,
+                    len: Some(1000),
+                },
+            ],
+            "the critical reads go together and the near read after them"
+        );
+        assert_eq!(second.completion_index(), Some(1));
+        assert_eq!(near.completion_index(), Some(2));
+    }
+
+    #[test]
+    fn prefetch_capped_under_contention() {
+        const KIB64: usize = 64 * 1024;
+        const VISIBLE: usize = 60;
+        let config = IoConfig {
+            threads: 4,
+            prefetch_bandwidth_pct: 25,
+            ..IoConfig::default()
+        };
+        let (io, mount, backend) = recorded(config, Duration::from_millis(2));
+        for n in 0..200 {
+            mount.insert(format!("p{n}"), vec![1; KIB64]);
+        }
+        for n in 0..VISIBLE {
+            mount.insert(format!("v{n}"), vec![2; KIB64]);
+        }
+        let scope = LoadingScope::begin("test");
+        let prefetch: Vec<_> = (0..200)
+            .map(|n| io.request(IoRequest::path(format!("p{n}"), IoPriority::Prefetch)))
+            .collect();
+        // Two visible reads outstanding while the stream lasts.
+        let mut outstanding = std::collections::VecDeque::new();
+        for n in 0..VISIBLE {
+            outstanding
+                .push_back(io.request(IoRequest::path(format!("v{n}"), IoPriority::Visible)));
+            if outstanding.len() == 2 {
+                let handle: RequestHandle = outstanding.pop_front().unwrap();
+                assert_eq!(handle.wait(&scope).unwrap().len(), KIB64);
+            }
+        }
+        for handle in outstanding {
+            handle.wait(&scope).unwrap();
+        }
+        let contended = backend.contended_prefetch.load(Ordering::SeqCst) as f64;
+        let visible = backend.visible_reads.load(Ordering::SeqCst) as f64;
+        let share = contended / (contended + visible);
+        // Uncapped, the two idle threads read about as much prefetch as the stream reads.
+        assert!(
+            share <= 0.32,
+            "prefetch had {:.0}% of the reads beside the stream",
+            share * 100.0
+        );
+        for handle in &prefetch {
+            assert_eq!(
+                handle.wait(&scope).unwrap().len(),
+                KIB64,
+                "prefetch never starves"
+            );
+        }
     }
 }

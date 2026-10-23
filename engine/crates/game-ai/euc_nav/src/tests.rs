@@ -688,7 +688,18 @@ fn settings_read_from_values() {
     values.set("nav.debug_draw.links", SettingValue::Bool(true));
     values.set("nav.tile_size_m", SettingValue::Int(16));
     values.set("nav.voxel_size_m", SettingValue::Float(0.2));
+    values.set("nav.crowd_lod_distances.lod0", SettingValue::Int(60));
+    values.set("nav.crowd_lod_distances.lod1", SettingValue::Int(50));
     let s = NavSettings::from_values(&values);
+    assert_eq!(
+        s.crowd_lod_distances_m,
+        [60.0, 60.0, 300.0],
+        "a band never ends inside the one before it"
+    );
+    assert_eq!(
+        CrowdConfig::from_settings(&s).lod_distances_m,
+        [60.0, 60.0, 300.0]
+    );
     assert_eq!(s.slice_max_nodes, 64);
     assert_eq!(s.runtime_partition, RegionPartition::Watershed);
     assert_eq!(s.orca_max_neighbours, 4);
@@ -726,4 +737,42 @@ fn profiles_load_from_ron() {
     .is_err());
     assert!(AgentProfileAsset::from_ron("(name: \"x\", oops: 1)").is_err());
     assert_eq!(AgentProfile::defaults().len(), 4);
+}
+
+#[test]
+fn crowd_lod_follows_distance_to_the_nearest_viewer() {
+    let mut mesh = NavMesh::new();
+    for x in 0..4 {
+        mesh.add_tile(Arc::new(grid_tile(x, 0, 8.0, 8, &[], &|_, _| 0)))
+            .unwrap();
+    }
+    let config = CrowdConfig {
+        lod_distances_m: [5.0, 12.0, 20.0],
+        ..CrowdConfig::default()
+    };
+    let mut crowd = Crowd::new(config);
+    let params = CrowdAgentParams::default();
+    let at = [1.0, 8.0, 16.0, 30.0];
+    let ids: Vec<_> = at
+        .iter()
+        .map(|&x| crowd.add_agent(&mesh, wp(x, 0.0, 4.0), params).unwrap())
+        .collect();
+    crowd.assign_lods(&[]);
+    assert!(ids
+        .iter()
+        .all(|&id| crowd.agent(id).unwrap().params().lod == CrowdLod::Full));
+    crowd.assign_lods(&[wp(0.0, 0.0, 4.0), wp(100.0, 0.0, 4.0)]);
+    let lods: Vec<_> = ids
+        .iter()
+        .map(|&id| crowd.agent(id).unwrap().params().lod)
+        .collect();
+    assert_eq!(
+        lods,
+        [
+            CrowdLod::Full,
+            CrowdLod::Reduced,
+            CrowdLod::SeparationOnly,
+            CrowdLod::None
+        ]
+    );
 }

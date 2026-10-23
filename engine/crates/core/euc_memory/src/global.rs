@@ -396,6 +396,7 @@ pub struct CountingAllocator {
     allocations: AtomicU64,
     frees: AtomicU64,
     live_bytes: AtomicU64,
+    largest: AtomicU64,
 }
 
 impl CountingAllocator {
@@ -404,7 +405,18 @@ impl CountingAllocator {
             allocations: AtomicU64::new(0),
             frees: AtomicU64::new(0),
             live_bytes: AtomicU64::new(0),
+            largest: AtomicU64::new(0),
         }
+    }
+
+    /// The largest single allocation since the last [`CountingAllocator::reset_largest`], in
+    /// bytes, so a test can bound what one input makes a parser ask for.
+    pub fn largest_allocation(&self) -> u64 {
+        self.largest.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_largest(&self) {
+        self.largest.store(0, Ordering::Relaxed);
     }
 
     pub fn report(&self) -> AllocReport {
@@ -429,6 +441,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
             self.allocations.fetch_add(1, Ordering::Relaxed);
             self.live_bytes
                 .fetch_add(layout.size() as u64, Ordering::Relaxed);
+            self.largest
+                .fetch_max(layout.size() as u64, Ordering::Relaxed);
         }
         ptr
     }
@@ -458,6 +472,9 @@ mod tests {
         let end = allocator.report();
         assert_eq!(end.frees, 1);
         assert_eq!(end.live_bytes, 0);
+        assert_eq!(allocator.largest_allocation(), 32);
+        allocator.reset_largest();
+        assert_eq!(allocator.largest_allocation(), 0);
     }
     static ALLOCATOR: EucAllocator = EucAllocator::new();
 

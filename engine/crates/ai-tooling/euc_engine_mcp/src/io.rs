@@ -1,0 +1,431 @@
+//! `io_*`: the IO service's queue, residency by category, recent deadline misses, mounts and
+//! the overlay's streaming page (IO-04). Every tool only reads.
+//!
+//! The server's IO service mounts the project's `content/` folder with the project's `io.*`
+//! settings and starts on the first call. Tests and hosts that run their own service hand it in
+//! with [`IoSurface::with_io`].
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+};
+use euc_io::{
+    DeadlineMiss, DirMount, Io, IoOverlay, IoPriority, IoSettings, IoSource, MountKind,
+    ResidencyManager, StreamCategory, Vfs,
+};
+use serde_json::{json, Value};
+
+/// The most residents `io_residency` returns.
+const MAX_TOP: u64 = 1000;
+
+/// Reads an IO service.
+pub struct IoSurface {
+    root: PathBuf,
+    io: Option<Arc<Io>>,
+}
+
+impl IoSurface {
+    /// The project's IO service over `content/`, started on first use.
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            io: None,
+        }
+    }
+
+    /// Reads `io` instead of starting one.
+    pub fn with_io(io: Arc<Io>) -> Self {
+        Self {
+            root: PathBuf::new(),
+            io: Some(io),
+        }
+    }
+
+    fn io(&mut self) -> Result<&Arc<Io>, ToolError> {
+        if self.io.is_none() {
+            let settings =
+                IoSettings::load(&self.root).map_err(|err| ToolError::failed(err.to_string()))?;
+            let vfs = Vfs::new();
+            vfs.mount(Box::new(DirMount::new(self.root.join("content"))), 0);
+            let residency = ResidencyManager::new(settings.budgets());
+            self.io = Some(Arc::new(Io::new(
+                Arc::new(vfs),
+                Arc::new(residency),
+                settings.io_config(),
+            )));
+        }
+        Ok(self.io.as_ref().expect("started above"))
+    }
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+fn source(source: &IoSource) -> Value {
+    match source {
+        IoSource::Asset { id, level } => json!({ "asset": id.to_string(), "level": level }),
+        IoSource::AssetRange { id, offset, len } => {
+            json!({ "asset": id.to_string(), "offset": offset, "len": len })
+        }
+        IoSource::Path { path, offset, len } => {
+            json!({ "path": path, "offset": offset, "len": len })
+        }
+    }
+}
+
+fn miss(miss: &DeadlineMiss) -> Value {
+    json!({
+        "source": source(&miss.source),
+        "priority": miss.priority.name(),
+        "category": miss.category.name(),
+        "tag": miss.tag,
+        "late_ms": miss.late.as_secs_f64() * 1000.0,
+    })
+}
+
+fn category_arg(args: Args<'_>) -> Result<Option<StreamCategory>, ToolError> {
+    let Some(name) = args.str("category") else {
+        return Ok(None);
+    };
+    StreamCategory::ALL
+        .into_iter()
+        .find(|c| c.name() == name)
+        .map(Some)
+        .ok_or_else(|| ToolError::invalid("/category", format!("no category `{name}`")))
+}
+
+fn kind_name(kind: MountKind) -> &'static str {
+    match kind {
+        MountKind::Package => "package",
+        MountKind::Loose => "loose",
+        MountKind::Memory => "memory",
+        MountKind::Mod => "mod",
+        MountKind::Custom => "custom",
+    }
+}
+
+fn no_args() -> Value {
+    json!({ "type": "object", "properties": {}, "additionalProperties": false })
+}
+
+fn stats(io: &Io) -> Value {
+    let stats = io.stats();
+    let config = io.config();
+    let misses: serde_json::Map<String, Value> = IoPriority::ALL
+        .iter()
+        .zip(stats.deadline_misses)
+        .map(|(priority, count)| (priority.name().to_string(), json!(count)))
+        .collect();
+    json!({
+        "submitted": stats.submitted,
+        "completed": stats.completed,
+        "failed": stats.failed,
+        "cancelled": stats.cancelled,
+        "queued": stats.queued,
+        "in_flight": stats.in_flight,
+        "threads": config.threads,
+        "bytes_read": stats.bytes_read,
+        "unclaimed_bytes": stats.unclaimed_bytes,
+        "max_in_flight_bytes": config.max_in_flight_bytes,
+        "device_reads": stats.device_reads,
+        "coalesced": stats.coalesced,
+        "coalesce_gap_bytes": config.coalesce_gap_bytes,
+        "prefetch_share_pct": stats.prefetch_share_pct,
+        "prefetch_bandwidth_pct": config.prefetch_bandwidth_pct,
+        "promotions": stats.promotions,
+        "deadline_misses": misses,
+    })
+}
+
+fn residency(io: &Io, args: Args<'_>) -> Result<Value, ToolError> {
+    let category = category_arg(args)?;
+    let top = args
+        .get("top")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .min(MAX_TOP) as usize;
+    let report = io.residency().report();
+    let categories: Vec<Value> = report
+        .categories
+        .iter()
+        .filter(|usage| category.is_none_or(|c| usage.category == c))
+        .map(|usage| {
+            json!({
+                "category": usage.category.name(),
+                "used": usage.used,
+                "budget": usage.budget,
+                "items": usage.items,
+                "pinned_bytes": usage.pinned_bytes,
+                "over_budget": usage.used > usage.budget,
+            })
+        })
+        .collect();
+    let residents: Vec<Value> = io
+        .residency()
+        .residents(category, top)
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id.to_string(),
+                "category": r.category.name(),
+                "level": r.level,
+                "bytes": r.bytes,
+                "score": r.score,
+                "pinned": r.pinned,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "used": report.used,
+        "budget": report.budget,
+        "evictions": report.evictions,
+        "evicted_bytes": report.evicted_bytes,
+        "categories": categories,
+        "residents": residents,
+    }))
+}
+
+fn overlay(io: &Io) -> Value {
+    let page = IoOverlay::from_io(io);
+    let categories: Vec<Value> = page
+        .categories
+        .iter()
+        .map(|row| {
+            json!({
+                "category": row.category.name(),
+                "used_mb": mib(row.used),
+                "budget_mb": mib(row.budget),
+                "items": row.items,
+                "fill_pct": row.fill_pct,
+                "over_budget": row.over_budget,
+            })
+        })
+        .collect();
+    json!({
+        "categories": categories,
+        "queued": page.queued,
+        "in_flight": page.in_flight,
+        "prefetch_share_pct": page.prefetch_share_pct,
+        "recent_misses": page.recent_misses.iter().map(miss).collect::<Vec<_>>(),
+        "lines": page.lines(),
+    })
+}
+
+impl AgentSurface for IoSurface {
+    fn namespace(&self) -> &'static str {
+        "io"
+    }
+
+    fn summary(&self) -> &'static str {
+        "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        vec![
+            ToolDesc::new(
+                "io_stats",
+                "IO stats",
+                "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read and unclaimed, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
+                Permission::WorldRead,
+            )
+            .input(no_args()),
+            ToolDesc::new(
+                "io_residency",
+                "Residency by category",
+                "Each streaming category's budget and use, and the largest resident assets with their finest level, bytes, eviction score (lower goes first) and whether they are pinned. `category` keeps one category; `top` caps the assets (default 50).",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "category": { "enum": StreamCategory::ALL.iter().map(|c| c.name()).collect::<Vec<_>>() },
+                    "top": { "type": "integer", "minimum": 0, "maximum": MAX_TOP }
+                },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "io_misses",
+                "Recent deadline misses",
+                "The most recent requests that finished after their deadline, newest first: what was read, its priority, category and tag, and how late it was.",
+                Permission::WorldRead,
+            )
+            .input(no_args()),
+            ToolDesc::new(
+                "io_mounts",
+                "Mount stack",
+                "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+                Permission::WorldRead,
+            )
+            .input(no_args()),
+            ToolDesc::new(
+                "io_overlay",
+                "Streaming overlay page",
+                "The diagnostics overlay's streaming page as data and as text lines: residency per category with fill, the queue, the prefetch share and the newest deadline misses.",
+                Permission::WorldRead,
+            )
+            .input(no_args()),
+        ]
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        _: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let io = Arc::clone(self.io()?);
+        let value = match tool {
+            "io_stats" => stats(&io),
+            "io_residency" => residency(&io, args)?,
+            "io_misses" => {
+                let mut misses = io.recent_misses();
+                misses.reverse();
+                json!({ "misses": misses.iter().map(miss).collect::<Vec<_>>() })
+            }
+            "io_mounts" => {
+                let mounts: Vec<Value> = io
+                    .vfs()
+                    .mounts()
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "id": m.id.raw(),
+                            "name": m.name,
+                            "priority": m.priority,
+                            "kind": kind_name(m.kind),
+                        })
+                    })
+                    .collect();
+                json!({ "mounts": mounts })
+            }
+            "io_overlay" => overlay(&io),
+            _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        };
+        Ok(ToolOutput::new(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_agent_surface::{Grants, Registry};
+    use euc_asset_db::AssetId;
+    use euc_io::{Deadline, IoConfig, IoRequest, LoadingScope, MemoryMount};
+    use std::time::Instant;
+
+    fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
+        registry
+            .call(tool, &args, &CallContext::new("test"))
+            .map(|out| out.value)
+    }
+
+    /// A service that has read one late texture and one mesh.
+    fn service() -> Arc<Io> {
+        let vfs = Arc::new(Vfs::new());
+        let mount = MemoryMount::new("mem");
+        mount.insert_asset(AssetId(1), 0, vec![0u8; 4096]);
+        mount.insert_asset(AssetId(2), 0, vec![0u8; 1024]);
+        vfs.mount(Box::new(mount), 5);
+        let io = Arc::new(Io::new(
+            vfs,
+            Arc::new(ResidencyManager::new([1 << 20; 7])),
+            IoConfig::default(),
+        ));
+        let scope = LoadingScope::begin("test");
+        io.request(
+            IoRequest::asset(AssetId(1), 0, IoPriority::Visible)
+                .with_category(StreamCategory::Textures)
+                .with_deadline(Deadline::By(Instant::now()))
+                .with_tag("hero"),
+        )
+        .wait(&scope)
+        .unwrap();
+        io.request(
+            IoRequest::asset(AssetId(2), 0, IoPriority::Near)
+                .with_category(StreamCategory::Geometry),
+        )
+        .wait(&scope)
+        .unwrap();
+        io
+    }
+
+    fn registry(io: Arc<Io>) -> Registry {
+        let mut registry = Registry::new(Grants::all());
+        registry.register(IoSurface::with_io(io)).unwrap();
+        registry
+    }
+
+    #[test]
+    fn io_stats_counts_reads_and_misses() {
+        let mut registry = registry(service());
+        let stats = call(&mut registry, "io_stats", json!({})).unwrap();
+        assert_eq!(stats["completed"], 2);
+        assert_eq!(stats["bytes_read"], 5120);
+        assert_eq!(stats["device_reads"], 2);
+        assert_eq!(stats["deadline_misses"]["visible"], 1);
+        assert_eq!(stats["deadline_misses"]["near"], 0);
+        assert_eq!(stats["prefetch_bandwidth_pct"], 30);
+    }
+
+    #[test]
+    fn io_residency_lists_categories_and_largest_assets() {
+        let mut registry = registry(service());
+        let all = call(&mut registry, "io_residency", json!({})).unwrap();
+        assert_eq!(all["used"], 5120);
+        assert_eq!(all["categories"].as_array().unwrap().len(), 7);
+        let residents = all["residents"].as_array().unwrap();
+        assert_eq!(residents.len(), 2);
+        assert_eq!(residents[0]["id"], AssetId(1).to_string(), "largest first");
+        assert_eq!(residents[0]["category"], "textures");
+        let geometry = call(
+            &mut registry,
+            "io_residency",
+            json!({ "category": "geometry", "top": 5 }),
+        )
+        .unwrap();
+        assert_eq!(geometry["categories"][0]["used"], 1024);
+        assert_eq!(geometry["residents"].as_array().unwrap().len(), 1);
+        let err = call(
+            &mut registry,
+            "io_residency",
+            json!({ "category": "socks" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("category"), "{err}");
+    }
+
+    #[test]
+    fn io_misses_and_mounts_and_overlay() {
+        let mut registry = registry(service());
+        let misses = call(&mut registry, "io_misses", json!({})).unwrap();
+        let misses = misses["misses"].as_array().unwrap();
+        assert_eq!(misses.len(), 1);
+        assert_eq!(misses[0]["tag"], "hero");
+        assert_eq!(misses[0]["priority"], "visible");
+        assert_eq!(misses[0]["source"]["asset"], AssetId(1).to_string());
+        let mounts = call(&mut registry, "io_mounts", json!({})).unwrap();
+        assert_eq!(mounts["mounts"][0]["name"], "mem");
+        assert_eq!(mounts["mounts"][0]["kind"], "memory");
+        assert_eq!(mounts["mounts"][0]["priority"], 5);
+        let page = call(&mut registry, "io_overlay", json!({})).unwrap();
+        assert_eq!(page["categories"].as_array().unwrap().len(), 7);
+        assert_eq!(page["recent_misses"][0]["tag"], "hero");
+        assert!(page["lines"].as_array().unwrap().len() >= 10);
+    }
+
+    #[test]
+    fn the_project_service_mounts_content() {
+        let root = std::env::temp_dir().join(format!("euc_io_mcp_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("content")).unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(IoSurface::new(&root)).unwrap();
+        let mounts = call(&mut registry, "io_mounts", json!({})).unwrap();
+        assert_eq!(mounts["mounts"][0]["kind"], "loose");
+        let stats = call(&mut registry, "io_stats", json!({})).unwrap();
+        assert_eq!(stats["submitted"], 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

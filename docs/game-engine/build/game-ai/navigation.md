@@ -21,8 +21,13 @@
   `query.rs` and `euc_nav_build/src/polymesh.rs`; `Instant::now` in `requests.rs` for the time budget.
 - Geometry sources: `NavGeometrySource`, `NavInput::gather` and `PhysicsSource` over physics
   colliders, behind the default `physics` feature (NAV-02, review).
-- **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, the agent
-  surface. No `nav.*` setting is read. Settings: 19 keys, none live.
+- Settings and agent surface (NAV-03, review): `NavSettings::from_values` reads the build, query and
+  crowd keys, `Crowd::assign_lods` sets each agent's LOD from `nav.crowd_lod_distances` and runs
+  reduced and separation-only avoidance at a lower cadence, and `euc_engine_mcp` has `nav_bake`,
+  `nav_find_path`, `nav_dump_tiles` and `nav_validate` over a session's physics colliders.
+- **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
+  renderer path for the debug draws. Settings: 19 keys, 9 live (`flowfield_min_agents`,
+  `rebuild_budget_ms` and the debug draws are not).
 
 ## Work packages
 
@@ -75,7 +80,7 @@ function in the game layer, whichever keeps layers clean).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | NAV-01 | todo |
+| M1 | S | NAV-01 | review |
 
 **Goal.** The `nav.*` keys the code already has fields for (`orca_max_neighbours`, budgets, crowd
 LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a bake
