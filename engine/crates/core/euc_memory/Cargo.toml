@@ -9,6 +9,10 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The leak sampler (MEM-05). Only tools builds turn it on; a shipping profile refuses it.
+leak-sampling = []
+
 [dependencies]
 mimalloc.workspace = true
 
@@ -17,6 +21,10 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# The leak tests need the sampler.
+euc_memory = { path = ".", features = ["leak-sampling"] }
 
 [lints.rust]
 unsafe_code = "allow"

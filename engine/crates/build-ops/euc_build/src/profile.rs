@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const PROFILES: &str = "ci/profiles.ron";
 
 /// Features a shipping profile may never turn on, by name or as `crate/name`.
-pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools"];
+pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools", "leak-sampling"];
 
 /// What a profile builds for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,7 +173,7 @@ impl BuildProfile {
             .ok_or_else(|| format!("no build profile {name}; the profiles are {known}"))
     }
 
-    /// True when the profile turns on an `editor` or `tools` feature.
+    /// True when the profile turns on an `editor`, `tools` or `leak-sampling` feature.
     pub fn is_dev_only(&self) -> bool {
         self.features.iter().any(|f| {
             let name = f.rsplit('/').next().unwrap_or(f);
@@ -185,7 +185,7 @@ impl BuildProfile {
     pub fn check(&self) -> Result<(), String> {
         if self.ships && self.is_dev_only() {
             return Err(format!(
-                "profile {} ships, so it may not turn on an editor or tools feature: {:?}",
+                "profile {} ships, so it may not turn on an editor, tools or leak-sampling feature: {:?}",
                 self.name, self.features
             ));
         }
@@ -427,7 +427,12 @@ mod tests {
         }
         let mut ship = profile("client-ship");
         ship.features = vec!["euc_client/tools".into()];
-        assert!(ship.check().unwrap_err().contains("editor or tools"));
+        assert!(ship
+            .check()
+            .unwrap_err()
+            .contains("editor, tools or leak-sampling"));
+        ship.features = vec!["euc_memory/leak-sampling".into()];
+        assert!(ship.check().is_err());
         let text = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/profiles.ron"),
         )
