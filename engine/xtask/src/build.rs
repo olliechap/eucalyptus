@@ -1,0 +1,200 @@
+//! `xtask build --profile <name>` (BUILD-07): one Cargo build from a profile in
+//! `ci/profiles.ron`, after the shipping checks.
+//!
+//! A shipping server profile resolves each crate it builds from `cargo metadata` and refuses one
+//! that links a `client` or `tool` crate. `--dry-run` prints the Cargo command and stops.
+//! `--time` builds twice, clean and then after touching one source file, and writes the two
+//! wall times to `target/build-times/<profile>.json`; a person copies them into
+//! `verify/baselines` when the reference machine runs it.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Instant;
+
+use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan};
+
+use crate::server;
+
+pub struct BuildArgs {
+    pub profile: String,
+    pub packages: Vec<String>,
+    pub dry_run: bool,
+    pub time: bool,
+}
+
+impl BuildArgs {
+    pub fn parse(args: Vec<String>) -> Result<Self, String> {
+        let mut out = Self {
+            profile: String::new(),
+            packages: Vec::new(),
+            dry_run: false,
+            time: false,
+        };
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--profile" => out.profile = args.next().ok_or("--profile needs a name")?,
+                "-p" | "--package" => out.packages.push(args.next().ok_or("-p needs a crate")?),
+                "--dry-run" => out.dry_run = true,
+                "--time" => out.time = true,
+                other => return Err(format!("build: unknown argument {other}")),
+            }
+        }
+        if out.profile.is_empty() {
+            return Err("build: --profile <name> is required".into());
+        }
+        Ok(out)
+    }
+}
+
+/// The machine this runs on.
+pub fn host() -> BuildHost {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    BuildHost {
+        ci: std::env::var_os("CI").is_some(),
+        cores: cores.min(u16::MAX as usize) as u16,
+        sccache_installed: Command::new("sccache")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success()),
+    }
+}
+
+/// The shipping checks and the Cargo plan for `args`.
+pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), String> {
+    let profile = BuildProfile::get(root, &args.profile)?;
+    if profile.ships {
+        let packages = profile.packages(&args.packages);
+        if packages.is_empty() {
+            return Err(format!(
+                "profile {} ships, so it builds named crates, not the workspace",
+                profile.name
+            ));
+        }
+        let metadata = server::metadata(root)?;
+        for package in packages {
+            let sides = server::closure_sides(
+                &metadata,
+                package,
+                &profile.features,
+                profile.no_default_features,
+            )?;
+            profile.check_closure(&sides)?;
+        }
+    }
+    let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host());
+    Ok((profile, plan))
+}
+
+fn run(root: &Path, plan: &CargoPlan) -> Result<f64, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let started = Instant::now();
+    let status = Command::new(cargo)
+        .args(&plan.args)
+        .envs(plan.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(root)
+        .status()
+        .map_err(|err| format!("cargo: {err}"))?;
+    if !status.success() {
+        return Err(format!("cargo {} failed", plan.args.join(" ")));
+    }
+    Ok(started.elapsed().as_secs_f64())
+}
+
+fn shown(plan: &CargoPlan) -> String {
+    let env: Vec<String> = plan.env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+    format!("{}cargo {}", env.concat(), plan.args.join(" "))
+}
+
+pub fn build(root: &Path, args: &BuildArgs) -> Result<(), String> {
+    let (profile, plan) = plan(root, args)?;
+    println!("build {}: {}", profile.name, shown(&plan));
+    if args.dry_run {
+        return Ok(());
+    }
+    if !args.time {
+        run(root, &plan)?;
+        println!("build {} ok", profile.name);
+        return Ok(());
+    }
+    // A clean build of the profile's crates, then one after a touched source file.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut clean = Command::new(&cargo);
+    clean.arg("clean").current_dir(root);
+    if profile.opt_level != euc_build::OptLevel::Zero {
+        clean.arg("--release");
+    }
+    clean
+        .status()
+        .map_err(|err| format!("cargo clean: {err}"))?;
+    let clean_s = run(root, &plan)?;
+    let touched = root.join("crates/core/euc_math/src/lib.rs");
+    let text = std::fs::read(&touched).map_err(|err| format!("{}: {err}", touched.display()))?;
+    std::fs::write(&touched, &text).map_err(|err| format!("{}: {err}", touched.display()))?;
+    let incremental_s = run(root, &plan)?;
+    let out = root.join("target/build-times");
+    std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
+    let file = out.join(format!("{}.json", profile.name));
+    let host = host();
+    let json = serde_json::json!({
+        "profile": profile.name,
+        "command": shown(&plan),
+        "cores": host.cores,
+        "sccache": plan.env.iter().any(|(k, _)| k == "RUSTC_WRAPPER"),
+        "clean_s": clean_s,
+        "incremental_s": incremental_s,
+        "touched": "crates/core/euc_math/src/lib.rs",
+    });
+    std::fs::write(&file, format!("{json:#}\n"))
+        .map_err(|err| format!("{}: {err}", file.display()))?;
+    println!(
+        "build {}: clean {clean_s:.1} s, incremental {incremental_s:.1} s; wrote {}",
+        profile.name,
+        file.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    #[test]
+    fn arguments_parse() {
+        let args = BuildArgs::parse(
+            ["--profile", "client-ship", "-p", "my_game", "--dry-run"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(args.profile, "client-ship");
+        assert_eq!(args.packages, ["my_game"]);
+        assert!(args.dry_run && !args.time);
+        assert!(BuildArgs::parse(vec![]).is_err());
+        assert!(BuildArgs::parse(vec!["--fast".into()]).is_err());
+    }
+
+    #[test]
+    fn the_workspace_shipping_profiles_pass_their_checks() {
+        for name in ["client-ship", "server-ship", "headless"] {
+            let args = BuildArgs::parse(vec!["--profile".into(), name.into()]).unwrap();
+            let (_, plan) = plan(&root(), &args).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(plan.args[0], "build");
+        }
+        // The server profile refuses a client crate named on the command line.
+        let args = BuildArgs::parse(
+            ["--profile", "server-ship", "-p", "euc_renderer"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let err = plan(&root(), &args).unwrap_err();
+        assert!(err.contains("euc_renderer (client)"), "{err}");
+    }
+}

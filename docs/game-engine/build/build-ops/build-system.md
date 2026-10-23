@@ -12,12 +12,16 @@
 
 - `euc_build`: `required_checks()` and `policy_files()` name the checks; `ci.rs` holds
   `CiPipeline`, `CiStep`, `run_pipeline`, `CiReport`, `CiSettings` and the affected-crate selector
-  (BUILD-08, review). It runs nothing itself: `xtask ci` execs each step.
+  (BUILD-08, review); `profile.rs` loads `engine/ci/profiles.ron`, checks the shipping rules and
+  turns a profile into a Cargo invocation (BUILD-07, review). It runs nothing itself: `xtask ci`
+  and `xtask build` exec Cargo.
 - `xtask` (945 lines): `check-deps` against the layer map in `engine/layers.ron`, read through
   `euc_agents::LayerMap` as agent orchestration's plan validator reads it (normal
   `[dependencies]` only; BUILD-05, review; the file is a protected area for the architect), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
   (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
-  `package`, `repro`, `budgets-sync`.
+  `package`, `repro`, `budgets-sync`, `build --profile` (BUILD-07, review; a shipping server
+  build refuses a client or tool crate in its closure; `--time` writes clean and incremental times
+  to `target/build-times/` for the baseline a person commits).
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
 - The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
@@ -30,9 +34,9 @@
   and 9 hash-container uses, `euc_nav` 1 and 10, `euc_nav_build` 0 and 2, `euc_script` 3 and 0,
   `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
   audio read the clock by design.
-- **Missing:** profiles, sccache wiring,
+- **Missing:** the editor, console and cook-worker profiles, the committed build-time baseline,
   hot builds and codegen hooks, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
-  2 live (`build.affected_tests`, `build.pre_merge_timeout_min`).
+  4 live (`build.jobs`, `build.sccache`, `build.affected_tests`, `build.pre_merge_timeout_min`).
 
 ## Work packages
 
@@ -200,7 +204,7 @@ code.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | BUILD-01 | todo |
+| M1 | M | BUILD-01 | review |
 
 **Goal.** `client-ship` and `server-ship` profiles exist as RON, `xtask build --profile <name>` turns
 one into a Cargo invocation, and a baseline records clean and incremental build times on the
