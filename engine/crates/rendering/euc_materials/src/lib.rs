@@ -36,7 +36,7 @@ pub mod shader;
 pub use compile::{
     compile, switch_permutations, validate, wgsl_location, CompileOptions, CompiledGraph,
     CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, SourceMap,
-    FS_FORWARD, FS_GBUFFER, VS_SKINNED, VS_STATIC,
+    FS_FORWARD, FS_GBUFFER, FS_SHADOW, VS_SKINNED, VS_STATIC,
 };
 pub use feature::{MaterialFeature, MATERIAL_PASS};
 pub use graph::{

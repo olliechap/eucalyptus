@@ -21,7 +21,8 @@
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, ShaderStages,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, PipelineHandle,
+    ShaderStages,
 };
 
 use crate::math::{Mat4, Mat4Ext};
@@ -38,6 +39,17 @@ pub const MATERIAL_STRIDE: u64 = 48;
 /// surfaces into the G-buffer, so the default G-buffer pipelines skip its instances. Depth-only
 /// and overdraw pipelines still draw them. Stored in the entry's `params.z` as raw bits.
 pub const MATERIAL_FLAG_FEATURE_DRAWN: u32 = 1;
+/// An alpha-tested shadow caster pipeline a render feature registers for one material, so
+/// shadow maps cut its surfaces out instead of drawing them solid (MAT-01). The pipelines take
+/// the renderer's groups 0 to 2 (view, scene, visible list) and `bind_group` at group 3, and draw
+/// only instances of `material`. Index 0 is static meshes, 1 skinned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaskedShadowDraw {
+    pub material: MaterialId,
+    pub bind_group: BindGroup,
+    pub pipelines: [PipelineHandle; 2],
+}
+
 /// Palette offset meaning "not skinned".
 pub const NO_SKIN: u32 = u32::MAX;
 
@@ -198,6 +210,7 @@ pub struct GpuScene {
     layout: BindGroupLayout,
     bind_group: Option<BindGroup>,
     bound: Option<(u64, u64)>,
+    masked_shadow: Vec<MaskedShadowDraw>,
     epoch: u64,
     stats: SceneStats,
 }
@@ -261,6 +274,7 @@ impl GpuScene {
             layout,
             bind_group: None,
             bound: None,
+            masked_shadow: Vec::new(),
             epoch: 0,
             stats: SceneStats::default(),
         };
@@ -572,6 +586,22 @@ impl GpuScene {
             .iter()
             .enumerate()
             .map(|(slot, i)| (slot as u32, i.geometry, i.flags))
+    }
+
+    /// Material of the instance in `slot`, as [`Self::draw_items`] numbers them.
+    pub fn slot_material(&self, slot: u32) -> Option<MaterialId> {
+        self.instances.get(slot as usize).map(|i| i.material)
+    }
+
+    /// Replaces this frame's alpha-tested shadow casters. A material feature sets them in
+    /// `prepare`; shadow maps draw those materials' casters with them, at most one per material.
+    pub fn set_masked_shadow_draws(&mut self, draws: Vec<MaskedShadowDraw>) {
+        self.masked_shadow = draws;
+    }
+
+    /// The alpha-tested shadow casters [`Self::set_masked_shadow_draws`] gave.
+    pub fn masked_shadow_draws(&self) -> &[MaskedShadowDraw] {
+        &self.masked_shadow
     }
 
     /// World bounding sphere of the instance in `slot` (as [`Self::draw_items`] numbers them),

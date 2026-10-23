@@ -18,6 +18,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_asset_pipeline = { workspace = true }
+euc_lighting = { workspace = true }
 euc_math = { workspace = true }
 
 [lints.rust]
