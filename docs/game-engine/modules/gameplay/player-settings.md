@@ -33,11 +33,12 @@
 | GPU | Driver, backend | 1080p pass | Tier |
 |---|---|---|---|
 | NVIDIA GeForce RTX 4070 Laptop GPU (0x10de:0x2860, discrete) | 566.24, Vulkan | 5,196 µs median (5,154 to 5,219) | High |
+| Intel Iris Xe Graphics (0x8086:0x9a49, integrated) | 101.6737, Vulkan | 13,731 µs median (13,728 to 13,735) | Medium |
 | lavapipe (llvmpipe, Mesa 25.2.8, four cores) | Vulkan, CPU | 272,058 µs median | Low (software, skipped in the probe) |
 
-The reference GPU lands in High with half again of headroom (High ends at 8 ms), Ultra asks for about 1.7 times its speed (3 ms), and Medium reaches to four times slower (20 ms). The old estimates (2, 5 and 15 ms) put the reference GPU in Medium. One reference GPU sets the scale; an integrated part and a desktop card of another class would check the outer bands.
+The reference GPU lands in High with half again of headroom (High ends at 8 ms), Ultra asks for about 1.7 times its speed (3 ms), and Medium reaches to four times slower (20 ms). The old estimates (2, 5 and 15 ms) put the reference GPU in Medium. The integrated Iris Xe, about 2.6 times slower than the reference, lands in the middle of Medium, which is the preset the bands meant for it. A desktop card faster than the reference would still check the Ultra band.
 
-**Still to do.** Measuring an integrated part and a faster desktop card against the outer bands, the first-launch card and brightness pattern, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The look rows (`input.mouse.cm_per_360`, `input.mouse.dpi`, `input.mouse.aim_ratio`, `input.mouse.monitor_match`) stay hidden until input reads them: input does not have `look_scale_from_cm` yet, and `LookUnits` is what it can call. `SettingsApplied.frame_cap` carries the present mode until a frame cap row exists. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
+**Still to do.** Measuring a desktop card faster than the reference against the Ultra band, the first-launch card and brightness pattern, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The look rows (`input.mouse.cm_per_360`, `input.mouse.dpi`, `input.mouse.aim_ratio`, `input.mouse.monitor_match`) stay hidden until input reads them: input does not have `look_scale_from_cm` yet, and `LookUnits` is what it can call. `SettingsApplied.frame_cap` carries the present mode until a frame cap row exists. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
 ## Purpose and scope
 

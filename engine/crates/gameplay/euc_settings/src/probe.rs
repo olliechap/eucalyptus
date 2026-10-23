@@ -52,7 +52,8 @@ pub const VENDOR_APPLE: u32 = 0x106b;
 /// GPU on driver 566.24 (Vulkan) runs it in 5.15 to 5.22 ms over five runs, so the reference
 /// sits in High with half again of headroom for a hot or throttled run. Ultra asks for about
 /// 1.7 times the reference's speed (a desktop card a class or two above), and Medium reaches
-/// to four times slower. lavapipe on four cores takes about 270 ms.
+/// to four times slower; an integrated Intel Iris Xe takes 13.7 ms, in Medium. lavapipe on four
+/// cores takes about 270 ms.
 pub fn timed_tier(pass_us: u32) -> Tier {
     match pass_us {
         0..=3_000 => Tier::Ultra,
@@ -190,6 +191,8 @@ mod tests {
         // The reference GPU's median (SET-02).
         assert_eq!(timed_tier(5_196), Tier::High);
         assert_eq!(timed_tier(8_001), Tier::Medium);
+        // An integrated Intel Iris Xe's median (SET-02).
+        assert_eq!(timed_tier(13_731), Tier::Medium);
         assert_eq!(timed_tier(20_001), Tier::Low);
         assert_eq!(timed_tier(12_000), Tier::Medium);
         assert_eq!(timed_tier(224_000), Tier::Low);
