@@ -13,7 +13,10 @@ pub fn quad_count(mesh: &MeshData) -> usize {
 /// walls only where neighbouring columns (or a column and a hole) differ, merged into runs
 /// along each edge. With [`VoxelParams::bottom`], bottoms close every column at height 0.
 /// UVs follow `uv`: tops show their pixels, and a wall shows the pixels of the higher column's
-/// edge, stretched down its height. A field with no columns gives an empty mesh.
+/// edge, stretched down its height. With [`VoxelParams::merge_faces`] faces of one plane share
+/// a vertex wherever position, normal and UV all agree, in the order the faces were made, so
+/// the output is the same on every run; off, every pixel face is its own quad. A field with no
+/// columns gives an empty mesh.
 pub fn heightfield_mesh(
     field: &HeightField,
     uv: &UvMap,
@@ -25,17 +28,41 @@ pub fn heightfield_mesh(
             "the texture needs a size above 0".into(),
         ));
     }
+    let merge = params.merge_faces;
     let mut out = Builder::new(field, uv, params);
-    for (x, y, w, h, level) in rectangles(field, |x, y| field.get(x, y)) {
+    for (x, y, w, h, level) in rectangles(field, merge, |x, y| field.get(x, y)) {
         out.top(x, y, w, h, level);
     }
     if params.bottom {
-        for (x, y, w, h, _) in rectangles(field, |x, y| field.get(x, y).map(|_| 0)) {
+        for (x, y, w, h, _) in rectangles(field, merge, |x, y| field.get(x, y).map(|_| 0)) {
             out.bottom(x, y, w, h);
         }
     }
-    out.walls();
-    Ok(out.mesh)
+    out.walls(merge);
+    Ok(if merge { weld(out.mesh) } else { out.mesh })
+}
+
+/// `mesh` with every vertex that repeats an earlier one's position, normal and UV exactly
+/// replaced by that earlier one. Vertices keep the order they first appear in.
+fn weld(mesh: MeshData) -> MeshData {
+    use std::collections::HashMap;
+    let mut out = MeshData::default();
+    let mut seen: HashMap<[u32; 8], u32> = HashMap::new();
+    let mut remap = Vec::with_capacity(mesh.positions.len());
+    for i in 0..mesh.positions.len() {
+        let (p, n, t) = (mesh.positions[i], mesh.normals[i], mesh.uvs[i]);
+        let key = [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]].map(f32::to_bits);
+        let next = out.positions.len() as u32;
+        let index = *seen.entry(key).or_insert_with(|| {
+            out.positions.push(p);
+            out.normals.push(n);
+            out.uvs.push(t);
+            next
+        });
+        remap.push(index);
+    }
+    out.indices = mesh.indices.iter().map(|&i| remap[i as usize]).collect();
+    out
 }
 
 /// Pixel art drawn in the top-down oblique view (a roof above the wall that faces the viewer,
@@ -195,6 +222,7 @@ pub fn append(mesh: &mut MeshData, other: &MeshData) {
 /// Greedy rectangles of equal `key`: each is x, y, width, height and the key.
 fn rectangles(
     field: &HeightField,
+    merge: bool,
     key: impl Fn(i64, i64) -> Option<u16>,
 ) -> Vec<(u32, u32, u32, u32, u16)> {
     let (w, h) = (field.width(), field.height());
@@ -212,11 +240,11 @@ fn rectangles(
                 !done[at(cx, cy)] && key(i64::from(cx), i64::from(cy)) == Some(level)
             };
             let mut run = 1;
-            while x + run < w && same(x + run, y, &done) {
+            while merge && x + run < w && same(x + run, y, &done) {
                 run += 1;
             }
             let mut rows = 1;
-            while y + rows < h && (x..x + run).all(|cx| same(cx, y + rows, &done)) {
+            while merge && y + rows < h && (x..x + run).all(|cx| same(cx, y + rows, &done)) {
                 rows += 1;
             }
             for cy in y..y + rows {
@@ -336,7 +364,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn walls(&mut self) {
+    fn walls(&mut self, merge: bool) {
         let (w, h) = (
             i64::from(self.field.width()),
             i64::from(self.field.height()),
@@ -352,7 +380,8 @@ impl<'a> Builder<'a> {
                     continue;
                 };
                 let mut end = x + 1;
-                while end < w
+                while merge
+                    && end < w
                     && Self::wall_between(
                         self.field.get(end, edge - 1),
                         self.field.get(end, edge),
@@ -376,7 +405,8 @@ impl<'a> Builder<'a> {
                     continue;
                 };
                 let mut end = y + 1;
-                while end < h
+                while merge
+                    && end < h
                     && Self::wall_between(
                         self.field.get(edge - 1, end),
                         self.field.get(edge, end),
@@ -442,6 +472,8 @@ impl<'a> Builder<'a> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    use euc_reflect::settings::SettingValue;
 
     use super::*;
 
@@ -543,6 +575,7 @@ mod tests {
             voxel_size: 0.5,
             step: 0.25,
             bottom: true,
+            ..VoxelParams::default()
         };
         let mesh = heightfield_mesh(&field, &UvMap::whole(5, 4), &params).unwrap();
         let mut expected = 0.0;
@@ -608,6 +641,139 @@ mod tests {
         append(&mut mesh, &one);
         assert_eq!(quad_count(&mesh), 11);
         mesh.validate().unwrap();
+    }
+
+    /// Ground of 4x4 blocks at three heights with a ditch, like a map built from metatiles.
+    fn terrain() -> HeightField {
+        HeightField::from_fn(64, 48, |x, y| {
+            let (bx, by) = (x / 4, y / 4);
+            let h = (bx * 7 + by * 3 + bx * by) % 5 / 2;
+            (!(20..23).contains(&x) || y > 30).then_some(h as u16)
+        })
+    }
+
+    /// Every triangle's corners as position, normal and UV, so meshes can be compared face by
+    /// face whatever their vertex sharing.
+    fn corners(mesh: &MeshData) -> Vec<[[f32; 8]; 3]> {
+        mesh.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                t.map(|i| {
+                    let (p, n, uv) = (
+                        mesh.positions[i as usize],
+                        mesh.normals[i as usize],
+                        mesh.uvs[i as usize],
+                    );
+                    [p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1]]
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_mesh_has_fewer_vertices() {
+        let field = terrain();
+        let uv = UvMap::whole(64, 48);
+        let mut out = Builder::new(&field, &uv, &closed());
+        for (x, y, w, h, level) in rectangles(&field, true, |x, y| field.get(x, y)) {
+            out.top(x, y, w, h, level);
+        }
+        out.walls(true);
+        let unshared = out.mesh;
+        let shared = heightfield_mesh(
+            &field,
+            &uv,
+            &VoxelParams {
+                bottom: false,
+                ..closed()
+            },
+        )
+        .unwrap();
+        shared.validate().unwrap();
+        assert_eq!(quad_count(&shared), quad_count(&unshared));
+        // Merged rectangles share few corners: about a tenth fewer vertices on blocky ground.
+        assert!(
+            shared.positions.len() * 10 <= unshared.positions.len() * 95 / 10,
+            "{} -> {} vertices",
+            unshared.positions.len(),
+            shared.positions.len()
+        );
+        // One quad per pixel face shares far more: well over half its vertices go.
+        let off = VoxelParams {
+            merge_faces: false,
+            ..VoxelParams::default()
+        };
+        let pixels = heightfield_mesh(&field, &uv, &off).unwrap();
+        let welded = weld(pixels.clone());
+        assert_eq!(corners(&welded), corners(&pixels));
+        assert!(
+            welded.positions.len() * 2 < pixels.positions.len(),
+            "{} -> {} vertices",
+            pixels.positions.len(),
+            welded.positions.len()
+        );
+        // The same field gives the same mesh every time.
+        let again = heightfield_mesh(
+            &field,
+            &uv,
+            &VoxelParams {
+                bottom: false,
+                ..closed()
+            },
+        )
+        .unwrap();
+        assert_eq!(shared, again);
+    }
+
+    #[test]
+    fn uvs_unchanged_by_sharing() {
+        let field = terrain();
+        let uv = UvMap {
+            texture: [128, 64],
+            origin: [32, 8],
+        };
+        let mut out = Builder::new(&field, &uv, &closed());
+        for (x, y, w, h, level) in rectangles(&field, true, |x, y| field.get(x, y)) {
+            out.top(x, y, w, h, level);
+        }
+        for (x, y, w, h, _) in rectangles(&field, true, |x, y| field.get(x, y).map(|_| 0)) {
+            out.bottom(x, y, w, h);
+        }
+        out.walls(true);
+        let shared = heightfield_mesh(&field, &uv, &closed()).unwrap();
+        // Face for face, every corner keeps its position, normal and UV.
+        assert_eq!(corners(&shared), corners(&out.mesh));
+        assert!(shared.positions.len() < out.mesh.positions.len());
+        // Still closed.
+        let expected: f32 = (0..48)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .filter_map(|(x, y)| field.get(x, y))
+            .map(f32::from)
+            .sum();
+        assert!(
+            (volume(&shared) - expected).abs() < 1e-2,
+            "{} vs {expected}",
+            volume(&shared)
+        );
+    }
+
+    #[test]
+    fn merge_faces_off_makes_a_quad_per_pixel_face() {
+        let field = HeightField::from_fn(3, 2, |x, _| Some(1 + u16::from(x == 1)));
+        let mut params = VoxelParams::default();
+        assert!(params.apply_setting(crate::MERGE_FACES, &SettingValue::Bool(false)));
+        assert!(!params.apply_setting(crate::MERGE_FACES, &SettingValue::Int(0)));
+        assert!(!params.apply_setting("voxel.other", &SettingValue::Bool(true)));
+        let mesh = heightfield_mesh(&field, &UvMap::whole(3, 2), &params).unwrap();
+        // Six tops; outer walls per pixel: 3 north, 3 south, 2 west, 2 east; and the middle
+        // column's two steps of one row each side, per pixel row: 4.
+        assert_eq!(quad_count(&mesh), 6 + 3 * 2 + 2 * 2 + 4);
+        assert_eq!(mesh.positions.len(), quad_count(&mesh) * 4);
+        let merged =
+            heightfield_mesh(&field, &UvMap::whole(3, 2), &VoxelParams::default()).unwrap();
+        assert!(quad_count(&merged) < quad_count(&mesh));
     }
 
     #[test]

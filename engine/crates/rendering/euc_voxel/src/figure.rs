@@ -51,6 +51,7 @@ pub fn sprite_mesh(
             voxel_size: s,
             step: s,
             bottom: true,
+            ..VoxelParams::default()
         },
     )?;
     // Stand it up: the field's +Y (towards the viewer) becomes +Z, and its rows run down -Y.
@@ -188,11 +189,13 @@ mod tests {
         assert!((max_z - 0.5).abs() < 1e-6);
         // The front faces +Z: its quads (top faces of the field) number the merged pixels.
         let front = mesh
-            .normals
+            .indices
+            .as_chunks::<3>()
+            .0
             .iter()
-            .filter(|n| **n == [0.0, 0.0, 1.0])
+            .filter(|t| mesh.normals[t[0] as usize] == [0.0, 0.0, 1.0])
             .count()
-            / 4;
+            / 2;
         assert_eq!(front, 2);
         // Front UVs stay inside the frame's opaque pixels.
         for (n, uv) in mesh.normals.iter().zip(&mesh.uvs) {
