@@ -10,6 +10,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+mimalloc.workspace = true
 
 [lints.rust]
 unsafe_code = "allow"
