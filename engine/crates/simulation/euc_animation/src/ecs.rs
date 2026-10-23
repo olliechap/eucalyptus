@@ -8,7 +8,10 @@
 //!    and notifies are sent as [`AnimNotifyEvent`]s.
 //! 2. Gather foot probes for entities with a [`FootIk`] (within `anim.ik_budget_per_tick`) and
 //!    raycast them through physics as one batch ([`cast_foot_probes`]), before any solve.
-//! 3. Solve foot IK on the gathered hits (kernel jobs again).
+//! 3. Solve foot IK on the gathered hits (kernel jobs again), keeping the goals as [`IkGoals`].
+//!
+//! Each step is a profiler zone on the simulation job pool: [`SPAN_EVALUATE`],
+//! [`SPAN_FOOT_PROBES`] and [`SPAN_IK`].
 //!
 //! The pose sits on the capsule: its model space is the entity's `WorldTransform`, so the
 //! capsule is authoritative and animation follows it.
@@ -24,6 +27,7 @@ use euc_physics::{
 };
 
 use crate::clip::AnimNotify;
+use crate::debug::IkGoals;
 use crate::ik::{FootIk, FootProbe, GroundHit};
 use crate::pose::{Placement, SkinningPalette};
 use crate::{AnimConfig, AnimError, AnimGraphInstance, Pose};
@@ -33,6 +37,10 @@ pub const EVALUATE: &str = "anim.evaluate";
 pub const PALETTE: &str = "anim.palette";
 /// Access name the animation systems write.
 pub const ANIM_ACCESS: &str = "euc_animation::Poses";
+/// Profiler zones `anim.evaluate` opens on the simulation job pool, one per step.
+pub const SPAN_EVALUATE: &str = "euc.animation.evaluate";
+pub const SPAN_FOOT_PROBES: &str = "euc.animation.foot_probes";
+pub const SPAN_IK: &str = "euc.animation.ik";
 /// Characters per evaluation job.
 const BATCH: usize = 32;
 
@@ -115,6 +123,7 @@ struct Evaluated {
     job: Job,
     notifies: Vec<AnimNotify>,
     probes: Option<[FootProbe; 2]>,
+    goals: Option<IkGoals>,
     error: Option<AnimError>,
 }
 
@@ -169,6 +178,7 @@ fn evaluate_system(world: &mut World) {
         .unwrap_or_else(|| Arc::new(JobSystem::new(0)));
 
     // 1. Graphs.
+    let zone = pool.zone(SPAN_EVALUATE);
     let mut evaluated = pool.for_each_chunk(jobs, BATCH, config.deterministic, move |chunk| {
         chunk
             .into_iter()
@@ -187,14 +197,17 @@ fn evaluate_system(world: &mut World) {
                     job,
                     notifies,
                     probes,
+                    goals: None,
                     error,
                 }
             })
             .collect()
     });
+    drop(zone);
 
     // 2. Foot probes, gathered and cast before any solve, inside the IK budget: one batch a
     //    tick, a kernel-job raycast per group of probes that share a filter.
+    let zone = pool.zone(SPAN_FOOT_PROBES);
     let mut budget = config.ik_budget_per_tick;
     let mut hits: Vec<Option<[Option<GroundHit>; 2]>> = vec![None; evaluated.len()];
     if let Some(physics) = world.resource::<PhysicsWorld>() {
@@ -229,7 +242,10 @@ fn evaluate_system(world: &mut World) {
         }
     }
 
+    drop(zone);
+
     // 3. Foot IK on the gathered hits.
+    let zone = pool.zone(SPAN_IK);
     let work: Vec<(Evaluated, Option<[Option<GroundHit>; 2]>)> =
         evaluated.drain(..).zip(hits).collect();
     let solved = pool.for_each_chunk(work, BATCH, config.deterministic, move |chunk| {
@@ -239,15 +255,18 @@ fn evaluate_system(world: &mut World) {
                 if let (Some(foot), Some(ground)) = (e.job.foot.as_mut(), hit) {
                     let skeleton = Arc::clone(&e.job.instance.graph().skeleton);
                     let placement = e.job.placement;
-                    if let Err(err) = foot.solve(&mut e.job.pose, &skeleton, placement, &ground, dt)
-                    {
-                        e.error.get_or_insert(err);
+                    match foot.solve(&mut e.job.pose, &skeleton, placement, &ground, dt) {
+                        Ok(report) => e.goals = Some(IkGoals(report.targets)),
+                        Err(err) => {
+                            e.error.get_or_insert(err);
+                        }
                     }
                 }
                 e
             })
             .collect()
     });
+    drop(zone);
 
     let mut stats = AnimStats {
         ik_solves: config.ik_budget_per_tick - budget,
@@ -267,6 +286,9 @@ fn evaluate_system(world: &mut World) {
         let _ = world.insert(entity, e.job.pose);
         if let Some(foot) = e.job.foot {
             let _ = world.insert(entity, foot);
+        }
+        if let Some(goals) = e.goals {
+            let _ = world.insert(entity, goals);
         }
         let _ = world.insert(entity, e.job.instance);
         let _ = world.insert(entity, delta);

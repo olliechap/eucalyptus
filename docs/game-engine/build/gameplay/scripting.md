@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-- 4,641 lines, 16 tests: `ScriptGraph` RON assets, `GraphCompiler` to `GraphProgram`, `ScriptHost`
+- 6,007 lines, 27 tests: `ScriptGraph` RON assets, `GraphCompiler` to `GraphProgram`, `ScriptHost`
   with an op budget per tick, the node set (events, flow, variables, maths, host get/set/call),
   `world.wind`, reload keeping matching variables, fault policies, the cdylib reload with an ECS
   RON snapshot.
@@ -19,8 +19,10 @@
 - SCRIPT-01 (review): the `GamePlugin` ABI with `export_plugin!`, a build fingerprint and header
   check before any plugin code runs, and the full swap (load first, snapshot by name, fresh
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
+- SCRIPT-02 (review): `src/migrate.rs` migrates reflected components on a swap (renames, added
+  defaults, declared removals, `script.migration_policy`) and reports lossy ones.
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
-  builder, the debugger, migration across a real game crate, the 2 s edit-to-running target on a
+  builder, the debugger, migration across a real game crate's library build, the 2 s edit-to-running target on a
   game. Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
@@ -49,7 +51,7 @@ shared machines).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | SCRIPT-01, REFL-02 | todo |
+| M1 | M | SCRIPT-01, REFL-02 | review |
 
 **Goal.** Reload migrates component state across added, removed and renamed fields using reflection,
 following `script.migration_policy`.

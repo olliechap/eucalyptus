@@ -412,7 +412,7 @@ pub(crate) fn entity_id(entity: Entity) -> String {
     format!("{}v{}", entity.index(), entity.generation())
 }
 
-fn parse_entity(world: &World, id: &str) -> Result<Entity, ToolError> {
+pub(crate) fn parse_entity(world: &World, id: &str) -> Result<Entity, ToolError> {
     let entity = id
         .split_once('v')
         .and_then(|(index, generation)| {

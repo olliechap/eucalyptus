@@ -17,6 +17,7 @@ pub mod graph;
 mod host;
 pub mod interp;
 pub mod ir;
+pub mod migrate;
 pub mod nodes;
 mod plugin;
 

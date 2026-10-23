@@ -257,6 +257,14 @@ impl ProfilerHooks for TracyProfiler {
         self.close("euc.kernel.parked");
     }
 
+    fn zone_begin(&self, name: &'static str) {
+        self.open(name, "zone");
+    }
+
+    fn zone_end(&self, name: &'static str) {
+        self.close(name);
+    }
+
     fn frame_mark(&self, frame: u64) {
         self.client.frame_mark();
         self.push_frame("euc.kernel.frame", "i", Some(frame));

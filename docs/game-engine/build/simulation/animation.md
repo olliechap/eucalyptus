@@ -10,15 +10,17 @@
 
 ## Where the code stands
 
-- 6,309 lines, 24 tests. `Skeleton`, `AnimClip` (step, linear, cubic; compressed clips), `Pose`,
+- 6,881 lines, 29 tests. `Skeleton`, `AnimClip` (step, linear, cubic; compressed clips), `Pose`,
   `SkinningPalette`, `AnimGraph` (RON; clips, blend spaces, layered and additive blends, state
   machines, eased parameters), pure `AnimGraphInstance::evaluate`, speed-synced in-place playback,
   root motion, notifies, `TwoBoneIk`, `FootIk` with sole clamp and support line, `AnimationPlugin`
   after physics. Hashes match across worker counts. Root-motion yaw turns the pawn, foot probes cast
   as one batch grouped by filter, and `reset_on_enter` restarts nested machines (ANIM-01, review).
+  `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
+  goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
   graph hot reload, `AnimNetState`, motion matching, FABRIK, look-at, hand and full-body IK, physical
-  animation, facial weights, LOD rates, warp targets, debug views, spans, the agent surface, `Reflect` on runtime types.
+  animation, facial weights, LOD rates, warp targets.
   Settings: 10 keys, 3 live.
 
 ## Work packages
@@ -45,7 +47,7 @@ tick (grouped by filter); a state can mark its nested machine `reset_on_enter`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REFL-02 | todo |
+| M1 | M | REFL-02 | review |
 
 **Goal.** Runtime types derive `Reflect` (inspector and agents can read graph state), evaluation has
 `euc.animation.*` spans, debug draw shows skeletons and IK goals, and `anim.*` tools read and set

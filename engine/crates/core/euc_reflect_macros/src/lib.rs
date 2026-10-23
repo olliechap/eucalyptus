@@ -282,12 +282,14 @@ fn field_infos(fields: &[Field]) -> TokenStream {
         let type_name = quote!(#ty).to_string().replace(' ', "");
         let attrs = attr_tokens(&field.attrs);
         let hints = &field.hints;
+        let optional = field.default;
         quote! {
             ::euc_reflect::FieldInfo {
                 name: #name,
                 type_name: #type_name,
                 attrs: #attrs,
                 editor_hints: &[#(#hints),*],
+                optional: #optional,
             }
         }
     });

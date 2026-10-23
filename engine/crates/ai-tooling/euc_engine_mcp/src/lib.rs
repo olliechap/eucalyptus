@@ -39,6 +39,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anim;
 mod asset_db;
 mod assets;
 mod audio;
@@ -68,6 +69,7 @@ use std::path::Path;
 
 use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
+pub use anim::AnimSurface;
 pub use assets::AssetSurface;
 pub use audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use engine::EngineSurface;
@@ -111,6 +113,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(PhysicsSurface(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
+    registry.register(AnimSurface(sessions.clone()))?;
     registry.register(LightSurface(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;

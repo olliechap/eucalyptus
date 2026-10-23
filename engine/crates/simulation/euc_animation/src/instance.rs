@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use euc_ecs::Component;
+use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::clip::{notifies_crossed, AnimNotify, RootMotionDelta};
@@ -15,7 +16,7 @@ use crate::graph::{BCond, BNode, BWeight, BoundGraph, ParamKind, MAX_BLEND_POINT
 use crate::{AnimError, Pose};
 
 /// A parameter's current value.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 pub enum ParamValue {
     Float(f32),
     Bool(bool),

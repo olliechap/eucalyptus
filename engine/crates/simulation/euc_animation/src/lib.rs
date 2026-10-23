@@ -21,6 +21,8 @@
 //!   the one set, so a speed zeroed in one tick slows the stride instead of snapping it.
 //! - [`Pose::write_palette`] fills the [`SkinningPalette`]: `[Mat3x4]`, world times inverse
 //!   bind, camera-relative, current and previous. It is the only skinning output.
+//! - [`AnimGraphInstance::state_view`] is the instance's state as reflected data, and
+//!   [`draw_skeleton`] and [`draw_ik_goals`] draw a pose and its foot IK goals as debug lines.
 //! - [`AnimationPlugin`] runs `anim.evaluate` after physics on the fixed tick and
 //!   `anim.palette` in extract.
 //!
@@ -29,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 mod clip;
+mod debug;
 mod ecs;
 mod error;
 pub mod fixture;
@@ -44,9 +47,13 @@ pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
     MAX_LOOPS_PER_TICK,
 };
+pub use debug::{
+    draw_ik_goals, draw_skeleton, AnimGraphState, IkGoals, MachineState, ParamState, IK_GOAL_SIZE,
+};
 pub use ecs::{
     cast_foot_probes, placement_of, AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin,
-    ModelFacing, PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE,
+    ModelFacing, PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES,
+    SPAN_IK,
 };
 pub use error::AnimError;
 pub use graph::{

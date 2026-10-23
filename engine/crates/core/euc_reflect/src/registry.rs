@@ -53,6 +53,8 @@ pub struct FieldInfo {
     pub attrs: &'static [Attr],
     /// From `#[reflect(hint(...))]`; read them with [`FieldInfo::hints`].
     pub editor_hints: &'static [EditorHint],
+    /// `#[reflect(default)]`: a value without this field loads with the field's `Default`.
+    pub optional: bool,
 }
 
 impl FieldInfo {

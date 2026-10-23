@@ -21,4 +21,8 @@ pub enum GameplayError {
     PhysicsMissing,
     #[error("physics: {0}")]
     Physics(String),
+    #[error("tags: {0}")]
+    Tag(String),
+    #[error("attributes: {0}")]
+    Attribute(String),
 }

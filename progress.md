@@ -136,7 +136,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 24 | Physics | `euc_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots, body limit, debug draw, stats, ray and snapshot agent tools | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, the rest of the agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdolls, destruction hooks. **P7:** v3 |
 | 25 | Vehicles | — | — | ⚪ | Not started | **P4 (v1):** car, motorbike, gravity cart, ridden mount, road traffic. **P5:** launch list, boats. **P6 (v2):** networked in sessions. **P7:** aircraft |
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
-| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
+| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes, reflected graph state, `euc.animation.*` spans, skeleton and IK goal debug lines, `anim_*` tools | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
 | 28 | Audio engine | `euc_audio`, `euc_audio_chip` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
@@ -145,8 +145,8 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** road traffic. **P5 (v2):** pedestrians, law response, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
 | 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
-| 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
-| 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools, `GamePlugin` ABI with full-swap reload | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
+| 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools, hierarchical gameplay tags and attributes with order-independent aggregation; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, effects and abilities, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
+| 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools, `GamePlugin` ABI with full-swap reload and field migrations | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
 | 35 | UI runtime | `euc_ui`, `euc_ui_core` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), bitmap fonts, widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
 | 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, rebind rows, player tools, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
 | 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; a camera beat; text boxes that type, scroll, page, wait and ask a question | **P3:** the closing beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** weekly live content. **P7:** v3 |
@@ -683,9 +683,10 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - Speed-synced in-place clips, root-motion deltas, once-per-crossing notifies.
 - `TwoBoneIk`; `FootIk` with sole clamp and narrow-support handling; `AnimationPlugin` on the fixed tick after physics; deterministic across worker counts.
 - Root-motion yaw turns the pawn; foot probes go out as one batch per tick; `reset_on_enter` restarts nested machines.
+- `AnimGraphInstance::state_view` is reflected graph state; `euc.animation.evaluate`, `foot_probes` and `ik` profiler zones; skeleton and foot IK goal debug lines; `anim_*` tools to spawn a fixture character, set parameters, read state, dump a pose and get debug lines (ANIM-02, review).
 
 **To do**
-- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; debug views, `euc.animation.*` spans, agent surface, `Reflect` on runtime types.
+- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip.
 - **P3:** `AnimNetState` (carrying eased values), aim offsets, montages and slots, look-at and hand IK.
 - **P4:** driving, mount, dismount and rider lean; sockets and retargeting; warp targets.
 - **P5 (v2):** motion matching, crowd phase-only LOD, physical animation, FABRIK and full-body IK, facial weights and lipsync.
@@ -788,11 +789,12 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Third-person camera rig, checkpoints and respawn, checked saves, greybox traversal harness.
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
+- Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).
 - **P2–P4 (v1):** the `.msav` section format (zstd and reflect binary) with `write_atomic` (saves are JSON today); riding a moving wall or ladder while climbing it; the session-world `gameplay.*` commands (spawn, possess, traces, saves).
-- **P3:** weapons and the hit pipeline, damage, attributes, abilities, prediction and reconciliation, teams and spectating.
+- **P3:** weapons and the hit pipeline, damage, effects and abilities, attribute replication, prediction and reconciliation, teams and spectating.
 - **P4:** a ridden mount and enter and exit, vehicle seats, race rules, replay viewer, photo mode; cell deltas from world partition.
 - **P5 (v2):** inventory, interaction, wanted heat, world-state saves, spawn system; prone, swim, dive, parachute, freefall, ragdoll and custom modes.
 - **P6:** session join and leave, activity seats, race spectating, co-op activities.
@@ -807,11 +809,12 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - Event, flow, variable, math and host get/set/call nodes; `world.wind`; hot reload keeping matching variables; fault policies.
 - cdylib gameplay reload with an ECS RON snapshot.
 - `GamePlugin` ABI with `export_plugin!`, a build fingerprint check, and the full-swap reload that keeps the old plugin on failure (SCRIPT-01, review).
+- Reflected components migrate on a swap: renamed, defaulted and declared-removed fields, `script.migration_policy` for the rest, lossy migrations reported (SCRIPT-02, review).
 - Diagnostics by site (graph, variable, node, pin); `script.graph.interpret_in_pie` read; `script_compile`, `script_errors`, `script_reload` agent tools (SCRIPT-03, review).
 
 **To do**
 - **P1 debt:** the under-2 s reload on the P1 game (no game yet).
-- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `HotReload` watcher and builder; graph debugger; type migration across a real game crate.
+- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `HotReload` watcher and builder; graph debugger; type migration across a real game crate's library build.
 - **P5 (v2):** WASM sandbox, WASM back end for graphs, mission scripting, mod loader, trial pipeline for agent code.
 - **P7 (v3):** console AOT for mods, signed UGC.
 

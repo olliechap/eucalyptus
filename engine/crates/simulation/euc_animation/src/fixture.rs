@@ -148,3 +148,55 @@ pub fn biped_pose(name: &str, duration: f32, thigh: f32, knee: f32) -> Animation
         ],
     }
 }
+
+/// A walker graph for [`biped`]: a `speed` blend space from `idle` to `walk` and a `still`
+/// toggle into a `main` machine's `still` state.
+pub const WALKER_GRAPH: &str = r#"(
+    version: 1,
+    name: "walker",
+    parameters: [(name: "speed", kind: Float(0.0)), (name: "still", kind: Bool(false))],
+    nodes: [
+        (name: "idle", node: Clip((clip: "idle"))),
+        (name: "walk", node: Clip((clip: "walk", notifies: [(time: 0.1, kind: Footstep("foot_l"))]))),
+        (name: "moves", node: BlendSpace1D(param: "speed", points: [(0.0, "idle"), (1.4, "walk")], speed_sync: true)),
+        (name: "main", node: Machine("main")),
+    ],
+    machines: [(
+        name: "main",
+        default: "moves",
+        states: [(name: "moves", node: "moves"), (name: "still", node: "idle")],
+        transitions: [
+            (from: "moves", to: "still", duration: 0.2, when: [IsTrue("still")]),
+            (from: "still", to: "moves", duration: 0.2, when: [IsFalse("still")]),
+        ],
+    )],
+    root: "main",
+)"#;
+
+/// [`WALKER_GRAPH`] bound to the [`biped`] with its `idle` and `walk` clips, and foot IK for
+/// the biped's legs.
+pub fn walker() -> (std::sync::Arc<crate::BoundGraph>, crate::FootIk) {
+    use std::sync::Arc;
+    let skeleton = Arc::new(crate::Skeleton::from_ir(&biped()).expect("the biped is valid"));
+    let clips: Vec<Arc<crate::AnimClip>> = [
+        biped_pose("idle", 2.0, 0.0, 0.0),
+        biped_cycle("walk", 1.0, 0.5, 0.0),
+    ]
+    .iter()
+    .map(|c| Arc::new(crate::AnimClip::from_ir(c, &skeleton).expect("the clips fit the biped")))
+    .collect();
+    let graph = crate::AnimGraph::from_ron(WALKER_GRAPH)
+        .expect("the walker graph parses")
+        .bind(Arc::clone(&skeleton), |name| {
+            clips.iter().find(|c| c.name == name).cloned()
+        })
+        .expect("the walker graph binds");
+    let foot = crate::FootIk::from_names(
+        &skeleton,
+        "pelvis",
+        ["thigh_l", "calf_l", "foot_l"],
+        ["thigh_r", "calf_r", "foot_r"],
+    )
+    .expect("the biped has legs");
+    (graph, foot)
+}

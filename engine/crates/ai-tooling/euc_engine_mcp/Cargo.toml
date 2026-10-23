@@ -28,6 +28,8 @@ euc_asset_db = { workspace = true }
 euc_asset_pipeline = { workspace = true }
 euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
+euc_animation = { workspace = true }
+euc_diagnostics = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
 euc_package = { workspace = true, features = ["tools"] }
