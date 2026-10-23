@@ -85,7 +85,7 @@ These are the rules the menu is built to. The decision log records the ones that
 
 **Fairness is not a graphics row.** Fog density, smoke opacity floors, and the competitive exposure range stay where [time and weather](../world/time-weather.md) and [VFX](../rendering/vfx.md) already put them. The menu does not offer a way to see through them.
 
-**Field of view.** When a game registers FOV, the number is horizontal degrees at 16:9, applied Hor+: a wider aspect gains horizontal view and keeps vertical view. Camera distance is a different row. This crate does not pick the crane's camera. The game registers the range.
+**Field of view.** When a game registers FOV, the number is horizontal degrees at 16:9, applied Hor+: a wider aspect gains horizontal view and keeps vertical view. Camera distance is a different row. This crate does not pick a game's camera. The game registers the range.
 
 **Mouse look.** Store centimetres per 360° and a DPI the player can type. Raw counts do not carry DPI. The widget shows the distance, not a 0–100 coefficient. Hip is that distance. Aim and each zoom step are ratios on it. Changing FOV keeps the distance (the scale is recomputed). Monitor-distance matching for zoom is optional and defaults to 0% (the aim ratio alone). Raw input is on. Smoothing is off. Acceleration is off. Invert X and invert Y are separate. The slider runs 1–100 cm; a typed value may be 0.5–200 so a small movement or a long one are both possible. Default is 28 cm at 800 DPI, and a game may override the default in its registration.
 
@@ -176,7 +176,7 @@ Rows appear when the owning module has registered a player cvar. A later phase d
 | cm/360, DPI, aim ratios, zoom ratios, monitor-distance default 0%. Aim assist tiers. Raw input stated in the description. Low-latency mode, upscaler, frame cap. Locks visible, including the competitive post profile. Subtitles for speech. Profile roaming, graphics excluded. `settings.applied` | P3 | input, post, RHI, UI, online, telemetry |
 | View distance, foliage, volumetrics, shadow distance. Motion blur and depth of field, default off. Dynamic resolution. HDR output and HDR calibration when the display reports HDR. Wheel rows only if a wheel is connected. Camera shake if the game registers it | P4 | geometry, terrain, environment, lighting, post, input |
 | Accessibility page complete: palettes, caption track, text scale, high contrast, reduced motion, menu narration. Speech language separate from text. Ray tracing master, default off on PC min. Console Performance / Quality | P5 | UI, post, lighting, platform |
-| Voice bus, push-to-talk default, open mic, threshold. Session lock reasons on races and Count Night. Dashboards may chart the allow-listed event | P6 | audio, online, telemetry |
+| Voice bus, push-to-talk default, open mic, threshold. Session lock reasons on races and co-op activities. Dashboards may chart the allow-listed event | P6 | audio, online, telemetry |
 | User switch reloads that user's profile and leaves the machine document. Suspend and resume keep the last confirmed mode. Certification uses the same pages | P7 | platform, online |
 
 ## Data formats and schemas
@@ -296,7 +296,7 @@ No crate covers machine-versus-profile, session locks and a confirm timeout toge
 - Reflection metadata landed (`player_scope`, `cost`).
 - A canned probe scene in the engine, not in a game.
 - `LocKey`s for every engine row, in the languages the phase already ships.
-- P1's `BindingProfile` readable once, so the crane does not ask the player to rebind.
+- P1's `BindingProfile` readable once, so the P2 game does not ask the player to rebind.
 
 ### Definition of done (v1, P2)
 
@@ -359,7 +359,7 @@ Registered under `settings.`. Writes need `world.write`.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| — | P1 | No crate. Volume and key rebinding follow the P1 rules | The crane needs display, presets and a stick visualizer |
+| — | P1 | No crate. Volume and key rebinding follow the P1 rules | The P2 game needs display, presets and a stick visualizer |
 | v1 | P2–P6 | P2: documents, presets, display transaction, controls. Then the rows in the phase table: locks, cm/360 and roaming (P3); distance, foliage, motion blur, depth of field, dynamic resolution and HDR (P4); accessibility, ray tracing and console presets (P5); voice and telemetry in dashboards (P6) | User switch and certification |
 | v3 | P7 | Per-user profile on a shared machine, suspend restore, certification on every platform | — |
 

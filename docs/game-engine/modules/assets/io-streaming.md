@@ -631,7 +631,7 @@ scale; the scheduler, residency manager and `.mpak` are in-house from v1.
 - [ ] v1: the P2 game loads entirely through `euc_io` with zero main-thread blocking outside `LoadingScope`.
 - [ ] v1: fuzzing of `.mpak` reader clean; Miri/loom clean on rings and handle epochs.
 - [ ] v2: GPU decompression path, prefetch intake, bandwidth governor, IO recorder/replayer and device simulator (items 7, 13, 15, 17, 18, 20).
-- [ ] v2: the P4 Zone frame passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
+- [ ] v2: the P4 world frame passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
 - [ ] All hard-limit budgets met; targets tracked.
 - [ ] Agent surface registered with contract tests.
 

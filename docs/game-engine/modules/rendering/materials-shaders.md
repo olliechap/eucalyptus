@@ -537,7 +537,7 @@ more than one phase.
 
 - [ ] P1: hand-written shaders draw the P1 ring through the RHI. No graph compiler required.
 - [ ] P2: material graphs compile to Slang, instances override parameters without a new shader, hot reload of one graph ≤ 1 s.
-- [ ] P3: PSO manifest prewarms the Night Shift deck; bot run records zero uber-fallback frames after boot.
+- [ ] P3: PSO manifest prewarms the P3 mission; bot run records zero uber-fallback frames after boot.
 - [ ] P4: terrain domain ships, with the terrain permutation inside the 4,096 surface-equivalent budget for that domain.
 - [ ] P5 (v2): layered BSDF (≤ 4 slabs) and character shading-model registration.
 - [ ] P6: cost gates on in CI, held at competitive budgets.
@@ -569,7 +569,7 @@ more than one phase.
 4. **Graph model and validator** (no codegen yet). Gate: unit tests.
 5. **Codegen to Slang** for the standard surface subset. Gate: golden Slang.
 6. **Instances and the parameter buffer**. Gate: edit visible next frame.
-7. **PSO enumerate and prewarm**. Gate: zero uber frames after warm-up on the Night Shift deck.
+7. **PSO enumerate and prewarm**. Gate: zero uber frames after warm-up in the P3 mission.
 8. **Domains** (masked, decal, terrain, particle, UI, post, volume) one task each.
 9. **Layered BSDF and shading-model registration** (P5). Gate: ≤ 4 slabs after flatten; custom model shows up in the G-buffer id.
 10. **Hot reload and the agent surface**.

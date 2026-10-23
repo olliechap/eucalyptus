@@ -813,13 +813,13 @@ mod tests {
             findings: Vec::new(),
         };
         let log = "Tier two: did not land in 10800 ticks (slabs 3)\n\
-                   sky-pool-drop: a round did not land\n\n";
+                   rooftop-run: a round did not land\n\n";
         let drafts = findings_for(&gate, &result, log, &registry, Vec::new());
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].kind, FindingKind::ScenarioAssertion);
         assert_eq!(
             drafts[0].message,
-            "gate.bot.game.tier2 failed: sky-pool-drop: a round did not land"
+            "gate.bot.game.tier2 failed: rooftop-run: a round did not land"
         );
         assert!(drafts[0].log[0].contains("did not land in 10800 ticks"));
         assert_eq!(drafts[0].identity, ["gate.bot.game.tier2"]);

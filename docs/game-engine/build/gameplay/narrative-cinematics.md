@@ -12,9 +12,8 @@
 
 - Camera `Sequence` (shots, blends, cuts, checkpoints) and `Sequencer`; `CameraBeat`.
 - `dialogue`: `Dialogue` lines with breaks and ends, `{PLAYER}`-style fills, `TextBox` that types,
-  scrolls and pages. *Pokered* plays every message through it.
-- **Missing:** a dialogue that ends in a choice (an Open row in *Pokered*'s
-  `docs/engine-improvements.md`), missions, objectives, the journal, other sequencer tracks, spline
+  scrolls and pages.
+- **Missing:** a dialogue that ends in a choice, missions, objectives, the journal, other sequencer tracks, spline
   cameras, triggers, speakers and voice, subtitles, the agent surface. Settings: 9 keys, none live.
 
 ## Work packages
@@ -29,8 +28,7 @@
 a cancel answer; the text box holds open, a menu cursor picks, and the answer comes back to the
 caller.
 
-**Read first.** `src/dialogue.rs`; `euc_ui::MenuCursor`; *Pokered*'s five places that build this by
-hand (named in its Open row).
+**Read first.** `src/dialogue.rs`; `euc_ui::MenuCursor`.
 
 **API.** `End::Choice { options: Vec<ChoiceText>, default: usize, cancel: Option<usize> }`;
 `TextBox::choice(&self) -> Option<ChoiceView>`; `TextBox::answer(&mut self, input) -> Option<usize>`.
@@ -38,14 +36,14 @@ Option text comes from the caller (a game reads it from its pack by label); the 
 literal words.
 
 **Steps.** 1. The type and state machine. 2. Rendering data for the options (rows and cursor), which
-games draw. 3. Switch *Pokered*'s five cases to it and set its row to Done.
+games draw.
 
 **Tests.** `choice_returns_selected_index`, `cancel_returns_cancel_option`, `default_selected_first`,
-headless *Pokered* test that a yes/no answers through the new path.
+and a headless test that a yes/no answers through the new path.
 
 **Done when.** `cargo test -p euc_narrative -p euc_ui`; `cargo run -p xtask -- ci`.
 
-**Review.** No game text in the engine; *Pokered* text stays in its pack.
+**Review.** No game text in the engine; tests use generated lines.
 
 ### NARR-02 Missions, objectives and the journal
 

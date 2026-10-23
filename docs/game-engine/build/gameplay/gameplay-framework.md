@@ -14,7 +14,7 @@
   pawns and possession, `GameMode`, `MoveIntent`, `CharacterMovement` (walk to ladder),
   riding moving bodies, `MovementParams` from RON, root motion and animation parameters, third- and
   first-person cameras, checkpoints, respawn, versioned `SaveGame`, the scripted-input harness.
-- `src/grid.rs` (775 lines) is top-down tile movement for *Pokered*. RFC-002 flags it as genre code in
+- `src/grid.rs` (775 lines) is top-down tile movement for 2D games. RFC-002 flags it as genre code in
   the core framework.
 - **Missing:** tags and attributes, effects and abilities, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
@@ -31,10 +31,10 @@
 **Goal.** `grid.rs` moves to `euc_gameplay_grid` (L4), following the module's sub-crate pattern, so the
 core framework has no genre code (RFC-002 "when touched" item).
 
-**Change.** Move the code and tests; *Pokered* depends on the new crate; add it to the workspace,
+**Change.** Move the code and tests; add the new crate to the workspace,
 `LAYERS` and the module spec's crate list.
 
-**Tests.** Moved tests pass; *Pokered*'s tests pass.
+**Tests.** Moved tests pass.
 
 **Done when.** `cargo test -p euc_gameplay -p euc_gameplay_grid`;
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.

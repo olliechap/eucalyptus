@@ -79,8 +79,8 @@ every tool, and the task board. [`AGENTS.md`](AGENTS.md) is the short brief agen
 ## Related projects
 
 The studio (a desktop editor where people direct agents and review their work) and the games built
-on the engine, such as a 2D reimplementation of the pret/pokered disassembly, are developed in
-separate repositories.
+on the engine are developed in separate repositories. Each phase of the plan is proven by a game,
+and those games are kept generic in the plan: each is chosen when its phase is built.
 
 ## Contributing
 

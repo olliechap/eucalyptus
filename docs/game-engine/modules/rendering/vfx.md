@@ -403,7 +403,7 @@ runtime is in-house from v1. Third-party code is limited to importing volumes.
 - [ ] `SpawnVfx` events, attachments, pooling; decals with pool.
 - [ ] Significance manager with category budgets.
 - [ ] Particle lighting from froxel lights; depth collision.
-- [ ] Standard module library (≥ 30 modules for v1) and starter content for the P2 crane.
+- [ ] Standard module library (≥ 30 modules for v1) and starter content for the P2 course.
 - [ ] Agent surface and perf gates; hard limits met on the P2 level.
 
 P3 adds: `ImpactTable`, weapon FX, cosmetic determinism, competitive smoke rules, SDF and CPU

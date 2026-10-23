@@ -672,7 +672,7 @@ Invariants exposed (`surface.invariants {namespace: "input"}`): the eight invari
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P5 | P1: in-house mapper, contexts, triggers, rebinding, `InputFrame` with prototype codec, recorder, agent surface. P2: gamepad contexts. P3: transport-backed codec, sub-tick timing in hit registration, aim assist with server audit, gyro, haptics. P4: vehicle and emu controls. P5: the accessibility layer | P6 competitive tuning: 150-participant decode budget or aim-assist audit cost exceeds the server budget |
+| v1 | P1–P5 | P1: in-house mapper, contexts, triggers, rebinding, `InputFrame` with prototype codec, recorder, agent surface. P2: gamepad contexts. P3: transport-backed codec, sub-tick timing in hit registration, aim assist with server audit, gyro, haptics. P4: vehicle and mount controls. P5: the accessibility layer | P6 competitive tuning: 150-participant decode budget or aim-assist audit cost exceeds the server budget |
 | v2 | P6 | Competitive tuning, split-screen, late latch everywhere, audit at 150 participants | Audit at scale needs detection models, or the latency rig shows a regression |
 | v3 | P7 | Server batch decode (SIMD), audit at scale with [anti-cheat](../networking/anti-cheat.md) detection models, latency rig in CI, adaptive per-player calibration, predictive input (model-based display of likely next input for cloud streaming) | — (10-year target) |
 

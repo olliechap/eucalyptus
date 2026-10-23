@@ -278,7 +278,7 @@ impl Priority {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskMeta {
-    /// The game under `engine/games/` the task is for, such as `two-up`.
+    /// The game under `engine/games/` the task is for, such as `first-game`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub game: String,
     /// The roadmap milestone, such as `P1 M2`.

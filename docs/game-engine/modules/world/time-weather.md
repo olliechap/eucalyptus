@@ -41,7 +41,7 @@ storm at the same moment.
 - World clock: time of day, date, time scale, pausing, skipping, scripted overrides; mapping between simulation ticks and in-game time.
 - Celestial model: sun and moon direction, moon phase, star field rotation for a configurable latitude/longitude.
 - Weather: per-region weather state machine (clear, cloudy, overcast, rain, storm, fog, snow, sandstorm...), regional weather fronts moving across the world, transitions with durations.
-- Wind field: global prevailing wind plus local gusts, terrain channelling and turbulence, sampled by position and time. This module owns wind from P2, where a stub `WindField` gives the Sky Pool crane wind that picks up with height.
+- Wind field: global prevailing wind plus local gusts, terrain channelling and turbulence, sampled by position and time. This module owns wind from P2, where a stub `WindField` gives the P2 course wind that picks up with height.
 - Surface state fields: wetness, puddle level, snow depth, mud, dust; accumulation and drying over time and by sun/wind exposure, with sheltered areas staying dry.
 - Seasons: season progression driving data layers (foliage colour, snow cover) and weather probabilities.
 - Networked environment state: authoritative on server, compact snapshots, deterministic client evolution between snapshots.
@@ -72,7 +72,7 @@ storm at the same moment.
 12. **Seasons**: season progress from the calendar; drives seasonal data layer requests and modifies climate probabilities and foliage parameters exposed to rendering.
 13. **Time-of-day data layers**: requests world-partition `DataLayer` switches (night lights, street lamp states, shop shutters) at configured clock times with hysteresis.
 14. **`EnvironmentSnapshot`**: compact state (clock, region states delta, fronts, wind globals, seeds) produced by the server at 1 Hz plus on changes; clients evolve deterministically between snapshots and blend corrections.
-15. **Presets and overrides**: `WeatherPreset` assets for missions and match phases (e.g. the dust storm in *Camp Yellow Squeeze*); a priority stack of overrides (cinematic > mission > match rules > climate simulation).
+15. **Presets and overrides**: `WeatherPreset` assets for missions and match phases (e.g. a dust storm in one mission); a priority stack of overrides (cinematic > mission > match rules > climate simulation).
 16. **Derived gameplay values**: visibility distance (fog/rain), audibility modifier, temperature, lightning strikes (as events), for AI perception and gameplay rules.
 17. **Diagnostics and debug views**: weather region map, fronts, wind vectors, wetness clipmap visualisation, clock timeline.
 18. **Agent surface**: get/set time, scale, weather per region, spawn fronts, sample wind and wetness, fast-forward simulation in headless runs.
@@ -495,7 +495,7 @@ No GPL. No runtime dependency on a numerics crate. If a later agent proposes `su
 
 ## Everything needed to be fully operational
 
-- **Content**: one `ClimateProfile` for the Zone, shared by P4 to P7. A desert profile and a coastal profile are the minimum fixtures before P4 is called done.
+- **Content**: one `ClimateProfile` for the world frame, shared by P4 to P7. A desert profile and a coastal profile are the minimum fixtures before P4 is called done.
 - **Season and night `DataLayer`s** authored in those worlds, with the hysteresis hours in the world settings.
 - **Channelling bake** for any world that has terrain. Flat test maps ship a zero field.
 - **`ShelterMask` bake** once terrain accepts the interface request. P4 plays without it (exposure = 1). P5 city does not.
@@ -515,7 +515,7 @@ S (P2): `WindField::sample` is pure and its speed rises with height; environment
 - [ ] `WindField::sample` is pure: two processes, one seed, bit-identical `Vec3` for 10k queries.
 - [ ] Server emits `EnvironmentSnapshot` at 1 Hz under the 2 KB cap. A second sim from that snapshot stays within the blend window.
 - [ ] Coarse wetness accumulates and dries. Clipmap is not required for this checkbox.
-- [ ] The P4 *Scrub Derby* world runs a day/night cycle, the Derby night round and a storm front with no weather code outside this crate.
+- [ ] The P4 world runs a day/night cycle, a night race and a storm front with no weather code outside this crate.
 
 P5 (↑) adds the clipmap, shelter masks, seasons, and data-layer switches, and meets the wetness budget. P6 adds strike events and the competitive fog lock in sessions: `env.competitive_lock` ignores a client-side `set_region`. v3 (P7) is the 10k-region grid, altitude wind used by clouds, and local sources (rotor, blast) inside the 0.5 ms server cap.
 

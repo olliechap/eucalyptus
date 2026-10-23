@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-Nothing is built. Terrain first ships with *Scrub Derby* at P4, on world partition's payload kinds.
+Nothing is built. Terrain first ships with the P4 game, on world partition's payload kinds.
 All WPs are outlines, to be expanded before P4 starts. Settings: 10 keys, none live.
 
 ## Work packages

@@ -553,7 +553,7 @@ fn fire_hitscan(
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` (via `euc_physics_cook`, tools only) | Collider cooking processors; `CookedShape` artifacts |
 | [world-partition](../world/world-partition.md) | Cell load/unload events (as ECS events from L3, received via `StaticColliderBatch` components spawned by the cell) | `insert_static_batch` / `remove_static_batch`; region bounds for streaming hints. No `OriginShift` rebase: regions keep fixed `f64` origins on clients and servers |
 | [terrain-foliage](../world/terrain-foliage.md) | Heightfield samples converted by terrain into our `HeightfieldDesc` | Heightfield colliders; foliage collision proxies (trees) as static batches |
-| [vehicles](vehicles.md) | — | Bodies, D6 joints, `batch_raycast`/`sweep` for wheel probes, `Ccd::Swept`, contact `Impact` events, `move_and_slide` for the emu mount |
+| [vehicles](vehicles.md) | — | Bodies, D6 joints, `batch_raycast`/`sweep` for wheel probes, `Ccd::Swept`, contact `Impact` events, `move_and_slide` for ridden mounts |
 | [destruction](destruction.md) | Debris LOD response when step time is over target | Bulk body creation/destruction, `replace_static_with_compound`, `detach_children`, `Impact` events, joint breakage, `GeometryChanged`; `RewindBuffer` keeps removed hit-relevant chunks for rewound checks |
 | [animation](animation.md) | — | `spawn_ragdoll`, `set_ragdoll_drive_targets`, body poses for blend-out, foot/hand IK probes via `SceneQuery` |
 | [navigation](../game-ai/navigation.md) | — | Collider geometry export (triangles by AABB and layer mask) for navmesh build; `GeometryChanged` events for tile invalidation |
@@ -642,7 +642,7 @@ around the bootstrap backend).
 ### Definition of done (v1, P2)
 
 - [ ] Items 1–3, 5–15, 18, 19 and 22–24 of "What to build" exist behind this doc's API (v1 may be backed by the wrapped crate).
-- [ ] The P2 crane climb runs Troy's character movement and scene queries on `euc_physics` with no third-party physics types outside the crate.
+- [ ] The P2 climb runs the player character's movement and scene queries on `euc_physics` with no third-party physics types outside the crate.
 - [ ] Stacking and character tests pass; all perf hard limits at P2 scene scale met.
 - [ ] Deterministic mode passes the cross-worker-count hash test.
 - [ ] Agent surface registered with contract tests.

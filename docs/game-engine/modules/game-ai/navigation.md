@@ -559,7 +559,7 @@ Measured on the console-baseline machine (README §2.1). Benchmarks live in `euc
 run as perf gates. Navigation's worker-time budget is ≤ 0.8 ms (queries) + ≤ 0.6 ms (crowd) at the P7 living-city
 load (2,000 active pedestrians, 800 vehicles). On the critical path, game AI together has 0.85 ms
 (README §2.3).
-The same limits apply at the P5 load (1,000 pedestrians, 400 vehicles, [roadmap P5](../../archive/roadmap/phase-5-aus-vegas.md))
+The same limits apply at the P5 load (1,000 pedestrians, 400 vehicles, [roadmap P5](../../archive/roadmap/phase-5-open-city.md))
 with the v2 implementation; v3 doubles the count inside the same budget. The P5 gate runs
 `bench_crowd_1000` against these same crowd limits.
 
@@ -627,11 +627,11 @@ MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 
 - [ ] Cooking a cell is deterministic: two builds on different machines give identical `ContentHash`.
 - [ ] Path queries run async and sliced on kernel jobs; per-tick nav budget enforced by `BudgetMonitor`.
 - [ ] Obstacle carving works for doors and parked vehicles; paths repair without agents stopping.
-- [ ] P3 bots navigate the *Night Shift* deck in the 16-client soak with zero stuck-spot findings in a 1-hour run.
+- [ ] P3 bots navigate the P3 mission in the 16-client soak with zero stuck-spot findings in a 1-hour run.
 - [ ] Agent surface commands covered by contract tests.
 - [ ] All hard-limit budgets met for P3 scale (64 agents, 1 km²).
 
-P4 (v1 ↑) adds the lane graph (item 15) for the haul-road traffic.
+P4 (v1 ↑) adds the lane graph (item 15) for road traffic.
 v2 (P5) adds: in-house Rust generation and queries (no FFI), hierarchical pathfinding, sidewalk
 graph, crowd LOD and flow fields at the P5 load (1,000 pedestrians, 400 vehicles), runtime rebuild for
 destruction, all target budgets at P5 load.
@@ -665,11 +665,11 @@ in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,00
 2. **v1 wrapper**: Recast/Detour behind `euc_nav` in the quarantined sys crate; tile cook processor; nearest-poly and path queries. Gate: unit tests; path queries on the nav test maps (item 22).
 3. **Async query scheduler**: per-thread request queues, priorities, slicing, budget. Context: kernel `JobSystem`/`Scope`, ECS `Commands` pattern. Gate: budget test with 5k queued queries; determinism test.
 4. **Crowd v1**: corridor follow plus ORCA (reference port). Gate: `bench_crowd_1000` tracked (hard limit enforced from v2 at P5 load, `bench_crowd_2000` from v3); no-overlap property test (agents never interpenetrate by > 5% radius).
-5. **Off-mesh links and gates**: auto link pass, door/elevator gating, traversal events. Gate: P3 deck bots use the mantles and ladders.
+5. **Off-mesh links and gates**: auto link pass, door/elevator gating, traversal events. Gate: P3 bots use the mantles and ladders.
 6. **Rust generator v2** split per stage (voxelise; filter/erode; regions; contours; polys; detail; BV-tree), one agent each, with the Recast oracle test as gate per stage.
 7. **Tile cache and runtime rebuild**: carve, dirty-region batching, atomic swaps, corridor repair. Gate: destruction integration test.
 8. **Hierarchical pathfinding**: level-1 and level-2 cluster graphs, incremental updates, lazy refinement. Gate: hierarchical optimality property test and long-path budget.
-9. **Lane and sidewalk graphs**: cook processors from road splines and city layouts; routing; pure-pursuit helper. Context: terrain-foliage `SplineRoad`, procgen `CityLayout` formats. Gate: lane graph golden; P4 haul-road traffic runs with zero lane departures.
+9. **Lane and sidewalk graphs**: cook processors from road splines and city layouts; routing; pure-pursuit helper. Context: terrain-foliage `SplineRoad`, procgen `CityLayout` formats. Gate: lane graph golden; P4 road traffic runs with zero lane departures.
 10. **Crowd LOD and flow fields**. Gate: P5 city soak budgets.
 11. **Flight SVO and water nav** (P6–P7).
 12. **Agent surface and editor panels** (editor work is a separate task in `euc_editor_world`).

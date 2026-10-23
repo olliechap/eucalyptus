@@ -1,7 +1,7 @@
 //! Screenshot goldens: a folder of PNGs a gate's command wrote, compared with image goldens.
 //!
 //! A gate with [`ShotGoldens`] runs a game that saves screenshots of its key moments into
-//! `{shots}` (Sky Pool Drop: `--shots DIR`). Each PNG is one golden, keyed by the gate's test,
+//! `{shots}` (for example `--shots DIR`). Each PNG is one golden, keyed by the gate's test,
 //! the file stem, this machine's platform and GPU class, and the gate's build configuration.
 //! The runner compares them once the command passes; [`propose_shots`] turns the ones without a
 //! matching golden into proposals for a person to approve.

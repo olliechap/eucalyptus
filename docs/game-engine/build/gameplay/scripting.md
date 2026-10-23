@@ -30,7 +30,7 @@
 | M1 | M | — | todo |
 
 **Goal.** Game crates load as `GamePlugin`s through `register`/`unregister`, and a full swap
-(fingerprint, snapshot by type path, unload, load, restore) takes under 2 s on *Pokered*.
+(fingerprint, snapshot by type path, unload, load, restore) takes under 2 s on a small game crate.
 
 **Read first.** Module spec task slicing steps 2 and 3; `src/host.rs`.
 

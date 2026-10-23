@@ -16,13 +16,13 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_voxel` |
 | Depends on | [renderer](renderer.md) (peer: `MeshData`, the mesh pool, `GpuScene::set_geometry`), [materials-shaders](materials-shaders.md) (peer: the pixel material is a material graph) |
-| Used by | Games that show pixel art in 3D; the first is the *Pokered* side game's voxel view in its own repository (`eucalyptus-pokered`) |
-| Phase first needed | Built ahead of need for the *Pokered* side game; v2 when a game edits voxels at run time |
+| Used by | Games that show pixel art in 3D; the first was a 2D game's voxel view, in its own repository |
+| Phase first needed | Built ahead of need for a 2D game; v2 when a game edits voxels at run time |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** v1 is built in `euc_voxel`. `HeightField` gives each pixel of an image region a column height in steps, or a hole; it is built per pixel (`from_fn`), per cell of a tile grid (`from_cells`) or from an image's alpha (`from_alpha`). `heightfield_mesh` turns it into `MeshData`: tops of one height merge into greedy rectangles, walls appear only where neighbouring columns (or a column and a hole) differ and merge into runs along each edge, and `VoxelParams::bottom` closes each column, so a closed field is watertight. There are no vertex colours: `UvMap` places the field in a texture, tops sample their own pixels and a wall repeats the pixel row or column it rises from. `pixel_material` is an opaque surface material that samples that texture nearest and clamped, with a colour factor, a roughness and an emissive lift; `pixel_instance` makes an instance of it for a texture registered with the material runtime. `ObliqueBox` and `oblique_box` stand up pixel art drawn in the top-down oblique view (a roof above the wall that faces the viewer) as a closed box whose south face shows the wall rows. `sprite_mesh` extrudes one sprite frame into an upright figure a few voxels deep, mirrored on request, standing on y = 0 and facing +Z; `SpriteFrames` uploads every frame of a sheet both ways round once, so a game moves a figure by its instance transform and animates it with `GpuScene::set_geometry`. `upload` and `VoxelGeometry` put a mesh in the renderer's mesh pool and take it out; `append` joins meshes. Unit tests check face counts, merging, a watertight box (every edge shared by two opposite triangles), enclosed volume for uneven fields, UV ranges and wall sampling, figure orientation and mirroring, the oblique box, and that the material compiles with one nearest sample. *Pokered* builds each map, its neighbours and border as one mesh (about 124 000 vertices for Pallet Town and 256 000 for Route 1, with their surroundings) and its people as figures.
+**Done.** v1 is built in `euc_voxel`. `HeightField` gives each pixel of an image region a column height in steps, or a hole; it is built per pixel (`from_fn`), per cell of a tile grid (`from_cells`) or from an image's alpha (`from_alpha`). `heightfield_mesh` turns it into `MeshData`: tops of one height merge into greedy rectangles, walls appear only where neighbouring columns (or a column and a hole) differ and merge into runs along each edge, and `VoxelParams::bottom` closes each column, so a closed field is watertight. There are no vertex colours: `UvMap` places the field in a texture, tops sample their own pixels and a wall repeats the pixel row or column it rises from. `pixel_material` is an opaque surface material that samples that texture nearest and clamped, with a colour factor, a roughness and an emissive lift; `pixel_instance` makes an instance of it for a texture registered with the material runtime. `ObliqueBox` and `oblique_box` stand up pixel art drawn in the top-down oblique view (a roof above the wall that faces the viewer) as a closed box whose south face shows the wall rows. `sprite_mesh` extrudes one sprite frame into an upright figure a few voxels deep, mirrored on request, standing on y = 0 and facing +Z; `SpriteFrames` uploads every frame of a sheet both ways round once, so a game moves a figure by its instance transform and animates it with `GpuScene::set_geometry`. `upload` and `VoxelGeometry` put a mesh in the renderer's mesh pool and take it out; `append` joins meshes. Unit tests check face counts, merging, a watertight box (every edge shared by two opposite triangles), enclosed volume for uneven fields, UV ranges and wall sampling, figure orientation and mirroring, the oblique box, and that the material compiles with one nearest sample. A 2D game built each map, its neighbours and border as one mesh (about 124 000 to 256 000 vertices for a map with its surroundings) and its people as figures.
 
 **Still to do.** Greedy merging across tops of different heights with shared vertices (an index-shared mesh would be about a quarter of the vertices), LODs for far areas, run-time edits and chunked rebuilds, a texture atlas so several maps share one material, tile animation in 3D (animated tiles show their first frame), facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface. `voxel.merge_faces` and `voxel.figure_depth` are not read yet.
 
@@ -41,7 +41,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 
 **Out of scope (owned elsewhere)**
 
-- Which pixels stand how high: the game (for *Pokered*, by each cell's tile flags).
+- Which pixels stand how high: the game (for example, by each cell's tile flags).
 - Tile data: [tilemaps](../world/tilemap.md).
 - Lights, sky and exposure: [lighting](lighting-gi.md), [environment](environment.md) and [post](post-upscaling.md).
 - Sparse voxel volumes, voxel GI and destruction: not planned here.
@@ -91,5 +91,5 @@ Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | Ahead of need (*Pokered*) | Height fields, merged meshing, pixel material, oblique boxes, sprite figures | A game edits voxels at run time, or maps outgrow one mesh |
+| v1 | Ahead of need (2D games) | Height fields, merged meshing, pixel material, oblique boxes, sprite figures | A game edits voxels at run time, or maps outgrow one mesh |
 | v2 | When a game needs it | Shared vertices, LODs, chunked rebuilds, baked assets, agent surface | — |

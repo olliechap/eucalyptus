@@ -573,7 +573,7 @@ fn third_party_content_needs_a_source_a_licence_and_an_approval_to_ship() {
 fn budget_profiles_select_by_type_and_path() {
     let profiles = parse_budget_profiles(
         r#"[
-            (name: "character.troy", asset_types: ["euc.scene"], paths: ["meshes/troy/"], limits: [("triangles", 100.0), ("bones", 70.0)]),
+            (name: "character.hero", asset_types: ["euc.scene"], paths: ["meshes/hero/"], limits: [("triangles", 100.0), ("bones", 70.0)]),
             (name: "sound", asset_types: ["euc.audio"], limits: [("audio_seconds", 30.0)]),
             (name: "anything.under.ui", paths: ["ui/"], limits: [("source_bytes", 10.0)], severity: Warning),
             (name: "named.only", limits: [("source_bytes", 1.0)]),
@@ -581,10 +581,10 @@ fn budget_profiles_select_by_type_and_path() {
         "budget_profiles.ron",
     )
     .unwrap();
-    let troy = &profiles[0];
-    assert!(troy.selects(types::SCENE, Some("meshes/troy/troy.glb")));
-    assert!(!troy.selects(types::SCENE, Some("meshes/crowd/a.glb")));
-    assert!(!troy.selects(types::TEXTURE, Some("meshes/troy/skin.png")));
+    let hero = &profiles[0];
+    assert!(hero.selects(types::SCENE, Some("meshes/hero/hero.glb")));
+    assert!(!hero.selects(types::SCENE, Some("meshes/crowd/a.glb")));
+    assert!(!hero.selects(types::TEXTURE, Some("meshes/hero/skin.png")));
     assert!(profiles[1].selects(types::AUDIO, None));
     assert!(profiles[2].selects(types::DATA, Some("ui/strings.ron")));
     assert!(!profiles[3].selects(types::DATA, Some("ui/strings.ron")));
@@ -600,7 +600,7 @@ fn budget_profiles_select_by_type_and_path() {
             ..Default::default()
         })
     };
-    let man = create("meshes/troy/troy.glb", types::SCENE);
+    let man = create("meshes/hero/hero.glb", types::SCENE);
     let crowd = create("meshes/crowd/a.glb", types::SCENE);
     let wind = create("sounds/wind.wav", types::AUDIO);
     let strings = create("ui/strings.ron", types::DATA);
@@ -623,9 +623,9 @@ fn budget_profiles_select_by_type_and_path() {
             .map(|r| r.message.clone())
             .collect()
     };
-    let troy_over = over(man);
-    assert_eq!(troy_over.len(), 1, "{troy_over:?}");
-    assert!(troy_over[0].contains("character.troy"));
+    let hero_over = over(man);
+    assert_eq!(hero_over.len(), 1, "{hero_over:?}");
+    assert!(hero_over[0].contains("character.hero"));
     assert!(over(crowd).is_empty());
     assert!(over(wind)[0].contains("audio_seconds 31.5 is over 30"));
     assert_eq!(over(strings).len(), 1);

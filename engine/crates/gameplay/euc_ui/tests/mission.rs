@@ -195,13 +195,13 @@ fn kill_feed_keeps_the_newest_rows_and_fades_them() {
     feed.bind(&mut ui, &cx, node).unwrap();
     frame(&mut ui, &mut cx);
     assert_eq!(ui.layout_rect(node).unwrap().h, 0.0);
-    feed.push(&mut cx, raw("Troy"), raw("Spanner"), raw("Pat"), true);
+    feed.push(&mut cx, raw("Hero"), raw("Wrench"), raw("Rival"), true);
     frame(&mut ui, &mut cx);
     let one = ui.layout_rect(node).unwrap();
     assert!(one.h > 10.0 && one.w > 60.0, "{one:?}");
     let (boxes, glyphs, _, _) = ui.draw_list().stats();
     assert_eq!(boxes, 1, "the highlight");
-    assert_eq!(glyphs, "TroySpannerPat".len());
+    assert_eq!(glyphs, "HeroWrenchRival".len());
     let weapon = ui.draw_list().cmds.iter().filter_map(|c| match c {
         DrawCmd::Glyph { color, .. } => Some(*color),
         _ => None,
@@ -566,7 +566,7 @@ fn a_mission_hud_frame_renders_on_the_canvas() {
     let mut kills = KillFeedModel::new(&mut cx, 5.0, 0.5, 5);
     let feed = ui.insert(screen, KillFeed::default()).unwrap();
     kills.bind(&mut ui, &cx, feed).unwrap();
-    kills.push(&mut cx, raw("Troy"), raw("Spanner"), raw("Pat"), true);
+    kills.push(&mut cx, raw("Hero"), raw("Wrench"), raw("Rival"), true);
     ui.insert(screen, Crosshair::new(CrosshairStyle::default()))
         .unwrap();
     let markers = ui.insert(screen, WorldMarkers::default()).unwrap();

@@ -17,7 +17,7 @@
 | Crate(s) | `euc_char_render` |
 | Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md) (shadow terms, GI, `lit_hdr`), [physics](../simulation/physics.md) (`ClothSim` positions), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
 | Used by | world-editor (studio) (character preview), [verification](../ai-tooling/verification.md) (golden characters) |
-| Phase first needed | P2 (hero mesh on the skinned path), v1 by P3 (the deck's cast with a LOD chain), v2 skin/hair/crowds by P5, 150-participant LOD by P6, v3 by P7 |
+| Phase first needed | P2 (hero mesh on the skinned path), v1 by P3a (the mission's cast with a LOD chain), v2 skin/hair/crowds by P5, 150-participant LOD by P6, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -343,7 +343,7 @@ The runtime is in-house from P2. Embree is cook-only.
 ### Definition of done
 
 - [ ] P2: one hero mesh renders through `SkinnedMesh` with a lit material (no SSS required yet).
-- [ ] P3: the deck's cast uses `SkinProfile` pre-integrated skin, eyes, teeth and a `CharacterLodChain`; blendshapes move the face.
+- [ ] P3: the P3 mission's cast uses `SkinProfile` pre-integrated skin, eyes, teeth and a `CharacterLodChain`; blendshapes move the face.
 - [ ] P5 (v2): separable SSS on ≤ 8 heroes, strand hair on the player, crowd path holds 1,000 pedestrians at the P5 caps with zero identity pops.
 - [ ] P6: a 150-participant session stays inside the competitive GPU budget with strands and SSS off.
 - [ ] P7 (v3): 2,000 pedestrians at the P7 LOD2 cap of 400, all hard limits met, golden frames approved.
@@ -427,7 +427,7 @@ Invariants exposed as `char.invariants`: the seven prompt invariants.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P3 | Skinned hero, pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain` for the deck's cast | P5 needs hair and more than a handful of characters |
+| v1 | P2–P3 | Skinned hero, pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain` for the P3 mission's cast | P5 needs hair and more than a handful of characters |
 | v2 | P5–P6 | SSS, strands, `CrowdRenderBatch`, impostors, 1,000 pedestrians, 150-participant LOD policy | P7 street exceeds the LOD2 cap of 200 or the 1.5 ms character GPU budget |
 | v3 | P7 | 2,000 pedestrians, LOD2 cap 400, fur, wrinkle maps at scale, half-precision bone textures if the 32 MB atlas overflows | — |
 

@@ -39,7 +39,7 @@ records the server's state stream for replays, and (from P7) splits one persiste
 many servers with entity handoff.
 
 It is designed for two extremes from one codebase: 150 participants and ~60k replicated entities
-in one session on the 11 km × 11 km Zone frame within 64 KB/s per client (README §2.4), and a
+in one session on the 11 km × 11 km world frame within 64 KB/s per client (README §2.4), and a
 persistent 200+ km² online world sharded across dozens of servers. Tick rates follow the
 [roadmap](../../archive/roadmap/README.md): 16 clients at 60 Hz in P3; in P6, 150 participants at 60 Hz
 (≤ 12 ms server CPU per tick) with 128 Hz only for sessions of 48 or fewer (≤ 6 ms);
@@ -91,7 +91,7 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 18. **Server meshing** (`euc_replication_mesh`, P7): the `ShardMap` over world-partition cells, owned here and handed to world-partition through `set_shard_cells`, shard links over transport, ghost proxies for entities within the border margin, `ShardHandoff` two-phase protocol, replication gateway process that merges shard streams per client.
 19. **Debugging and tooling**: per-client bandwidth breakdown by component/entity class, relevancy visualiser (debug draw of relevant sets per client), replication graph inspector in editor, packet-level diff of server vs client state ("desync detector").
 20. **Agent surface**: inspect registry, per-client relevancy and bandwidth, force relevancy, record/play replays, desync reports (see Agent surface).
-21. **Benchmarks and fixtures**: 150-participant synthetic session (150 bot clients, 60k entities, the Zone frame), Night Shift deck session (16 clients), persistent-world shard test (8 shards, 2,000 players).
+21. **Benchmarks and fixtures**: 150-participant synthetic session (150 bot clients, 60k entities, the world frame), P3 mission session (16 clients), persistent-world shard test (8 shards, 2,000 players).
 
 ## How it works
 
@@ -691,8 +691,8 @@ Server measured on the dedicated-server reference VM; client on console baseline
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| P3: server replication CPU per 60 Hz tick, deck (16 clients, 2k entities) | ≤ 0.2 ms | 0.4 ms | `bench_repl_16x60` (roadmap P3 server tick ≤ 3 ms) |
-| P3: downstream per client, deck | ≤ 24 KB/s avg | 48 KB/s peak | 16-client bot soak (roadmap P3) |
+| P3: server replication CPU per 60 Hz tick, P3 mission (16 clients, 2k entities) | ≤ 0.2 ms | 0.4 ms | `bench_repl_16x60` (roadmap P3 server tick ≤ 3 ms) |
+| P3: downstream per client, P3 mission | ≤ 24 KB/s avg | 48 KB/s peak | 16-client bot soak (roadmap P3) |
 | P4: downstream per client, 8-client soak on the streamed roads (30 Hz vehicle replication) | ≤ 24 KB/s | 32 KB/s | 8-client soak (roadmap P4) |
 | P6: server replication CPU per 60 Hz tick, 150-participant session (150 clients, 60k entities, ~3k changes/tick), critical path with 14 workers | ≤ 2.5 ms | 3.5 ms | `bench_repl_150x60` (roadmap P6 server tick ≤ 12 ms; ≤ 8 ms at P6 M1) |
 | P6: same, total CPU summed across workers | ≤ 16 ms | 24 ms | same |
@@ -756,10 +756,10 @@ Bootstrap crates must never leak into public types (`xtask check-deps` enforces)
 
 ### Definition of done (v1, P3)
 
-- [ ] Items 1–14 (7 without the serialise-once cache, which is v2), 16, 17, 19–21 (deck fixture) exist behind the API in this doc; 15 for P4.
-- [ ] P3 Night Shift deck: 16 clients at 60 Hz, `cross_continent` profile, 1-hour soak with zero desyncs reported by the desync detector.
-- [ ] Downstream ≤ 24 KB/s average and ≤ 48 KB/s peak per client on the deck; server tick ≤ 3 ms at 60 Hz (roadmap P3).
-- [ ] Replays of a full deck session play back with state hashes matching the live server at every keyframe.
+- [ ] Items 1–14 (7 without the serialise-once cache, which is v2), 16, 17, 19–21 (P3 mission fixture) exist behind the API in this doc; 15 for P4.
+- [ ] P3b mission: 16 clients at 60 Hz, `cross_continent` profile, 1-hour soak with zero desyncs reported by the desync detector.
+- [ ] Downstream ≤ 24 KB/s average and ≤ 48 KB/s peak per client in the P3 mission; server tick ≤ 3 ms at 60 Hz (roadmap P3).
+- [ ] Replays of a full P3 mission session play back with state hashes matching the live server at every keyframe.
 - [ ] Client→server RPCs validated and rate-limited; fuzzed decoders.
 - [ ] Agent surface registered with contract tests; replication inspector usable in PIE.
 
@@ -781,10 +781,10 @@ gateways and handoff, persistent world shard test
 | Fuzz | Snapshot, event, RPC and replay decoders on the client and RPC decoders on the server | Zero crashes; no allocation > 64 KB per input; 1 CPU-hour per target nightly |
 | Integration | Loopback and real UDP, 16 clients, each conditioner profile; join/leave mid-match; ownership transfer into vehicles | Zero desyncs; spawn-to-visible within budget |
 | Desync detector | Every 1 s in dev builds, server sends hash of each relevant entity's quantised state; client compares | Zero mismatches in the soak suites |
-| Golden | Bandwidth per component class for the standard deck and 150-participant bot sessions (stored baseline) | > 10% increase blocks merge unless approved |
-| Golden | Replay of a recorded deck session: state hashes at each keyframe | Match approved golden |
+| Golden | Bandwidth per component class for the standard P3 mission and 150-participant bot sessions (stored baseline) | > 10% increase blocks merge unless approved |
+| Golden | Replay of a recorded P3 mission session: state hashes at each keyframe | Match approved golden |
 | Perf | Budget table | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
-| Scale soak | P6: 150 bot clients, 60k entities, 60 Hz, 30-minute session on the Zone frame, plus a 48-client 128 Hz session; P7: 150 clients at 128 Hz in the densest pockets. `good_wifi` and `cross_continent` mixed | All budgets for the phase at hard-limit level; p99 staleness within limits; no memory growth > 1% |
+| Scale soak | P6: 150 bot clients, 60k entities, 60 Hz, 30-minute session on the world frame, plus a 48-client 128 Hz session; P7: 150 clients at 128 Hz in the densest pockets. `good_wifi` and `cross_continent` mixed | All budgets for the phase at hard-limit level; p99 staleness within limits; no memory growth > 1% |
 | Security | Malicious client sends unknown RPC ids, oversize payloads, out-of-range arguments, RPC floods | All rejected, counted, `RpcRejected` emitted; server tick time unaffected (< 2% change) |
 | Mesh (P7) | Entities crossing shard borders back and forth at high speed (aircraft at 500 km/h), shard kill during handoff | Zero lost/duplicated entities; authority always exactly one shard |
 
@@ -797,7 +797,7 @@ gateways and handoff, persistent world shard test
 3. **Naive full-state replication** (v0): every relevant entity full state every tick, no deltas; client apply path; NetEntity maps; spawn/despawn events. Gate: integration test, 4 clients loopback. This is the correctness oracle for later steps.
 4. **Baselines and delta encoding** with the state cache ring. Gate: delta round-trip property test; convergence property test vs v0.
 5. **RPCs and validators**. Gate: security tests, fuzzers.
-6. **Interest management (spatial grid, classes, hysteresis, dormancy)**. Gate: relevancy unit tests; deck budgets.
+6. **Interest management (spatial grid, classes, hysteresis, dormancy)**. Gate: relevancy unit tests; P3 mission budgets.
 7. **Priority accumulator and budgeter**. Gate: fairness property test; bandwidth goldens.
 8. **Ownership/authority and netcode sinks** (with the netcode lead agent). Gate: vehicle-entry integration test.
 9. **Replay log and playback**. Gate: replay golden.
@@ -866,7 +866,7 @@ Invariants exposed via `surface.invariants {namespace: "net.repl"}`: the nine in
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3 | Registry, macros, baselines and deltas, events/RPCs, spatial relevancy with classes, simple priorities, ownership, replay log, PIE support, deck budgets | P6 150-participant fixture (150 × 60 Hz) or 48 × 128 Hz fixture misses CPU or bandwidth hard limits |
+| v1 | P3 | Registry, macros, baselines and deltas, events/RPCs, spatial relevancy with classes, simple priorities, ownership, replay log, PIE support, P3 mission budgets | P6 150-participant fixture (150 × 60 Hz) or 48 × 128 Hz fixture misses CPU or bandwidth hard limits |
 | v2 | P4–P6 | Serialise-once cache, priority accumulators with fairness guarantees, dormancy, visibility policy hook for anti-cheat, distance-based quantisation profiles, JIP at 150 players, trained-dictionary replay compression | P7 needs 150 × 128 Hz in the densest pockets, or a persistent world with more players than one server can hold (> 150–300) |
 | v3 | P7 | Server meshing with gateways and live region rebalancing, cross-shard interactions, persistent entity storage hand-off to online-services persistence, ML-tuned priorities from telemetry (learned per-class importance) | — (10-year target) |
 

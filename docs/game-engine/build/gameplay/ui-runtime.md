@@ -14,8 +14,7 @@
   shadows, widgets, signals, controller navigation, screen stack, `LocKey` strings, `DrawList`,
   `UiFeature` on the GPU (matched to the CPU `Canvas`), the mission HUD (crosshair, hit markers,
   damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`.
-- **Missing:** bitmap-font text in the widget tree (an Open row in *Pokered*'s
-  `docs/engine-improvements.md`), the `euc_ui_core` split, style inheritance, box shadows, `em`
+- **Missing:** bitmap-font text in the widget tree, the `euc_ui_core` split, style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, golden
   captures, the agent surface. Settings: 26 keys, 14 live.
@@ -32,8 +31,7 @@
 drawn with nearest sampling at whole-pixel scale, so a pixel-art game's Settings screen matches the
 game.
 
-**Read first.** `src/text.rs`; `euc_renderer::canvas::BitmapFont` and `layout_text`; *Pokered*'s UI
-row.
+**Read first.** `src/text.rs`; `euc_renderer::canvas::BitmapFont` and `layout_text`.
 
 **API.** `TextSystem::add_bitmap_font(name: &str, desc: BitmapFontDesc, image: &[u8])` with
 `BitmapFontDesc { glyph_w, glyph_h, columns, first_char, map: Vec<(char, u16)> }`; `font-family`
@@ -41,8 +39,7 @@ selects it; layout snaps to whole pixels.
 
 **Steps.** 1. Share the glyph-grid layout with the renderer's `BitmapFont` (move the pure layout into
 `euc_ui` or a shared helper; no duplicate). 2. Atlas entries for bitmap glyphs with nearest sampling.
-3. *Pokered* opens the engine Settings screen from its start menu with its own font from the pack,
-loaded at run time, and its row becomes Done.
+3. The engine Settings screen can draw in a game's bitmap font, loaded at run time.
 
 **Tests.** `bitmap_text_snaps_to_pixels`, CPU canvas golden of a generated 8x8 font, GPU match.
 

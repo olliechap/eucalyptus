@@ -518,7 +518,7 @@ No open-source runtime exists for virtualised geometry at 20B-source-triangle sc
 ### Definition of done (v1, P2)
 
 - [ ] Items 1, 3, 6–8, 11, 13 (single-pass + HZB), 16 (indirect fallback), 18, 22, 23 exist: meshlets with discrete LODs and GPU frustum + HZB culling, no DAG/streaming yet.
-- [ ] The P2 crane renders all meshes through `GeometryFeature` into the visibility buffer.
+- [ ] The P2 course renders all meshes through `GeometryFeature` into the visibility buffer.
 - [ ] Cluster builder deterministic (same input → same bytes) across two machines.
 - [ ] Golden scenes pass; perf hard limits met on the P2 benchmark.
 

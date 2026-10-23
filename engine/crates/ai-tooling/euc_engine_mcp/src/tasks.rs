@@ -49,7 +49,7 @@ fn meta_schema() -> serde_json::Map<String, Value> {
     let mut props = serde_json::Map::new();
     props.insert(
         "game".into(),
-        text("The game under engine/games/, such as two-up."),
+        text("The game under engine/games/, such as first-game."),
     );
     props.insert(
         "milestone".into(),

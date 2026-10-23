@@ -504,7 +504,7 @@ Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
 ### Definition of done (v1, P4)
 
 - [ ] All 20 "What to build" items implemented behind the API in this doc.
-- [ ] The P4 Zone frame uses this terrain with its roads conformed; `forest_dense` holds 2M visible foliage instances at target cost.
+- [ ] The P4 world frame uses this terrain with its roads conformed; `forest_dense` holds 2M visible foliage instances at target cost.
 - [ ] No cracks or popping visible in `drive_300` and `fly_500` golden captures.
 - [ ] Physics heightfield collision matches rendered LOD 0 surface within 1 cm.
 - [ ] Ground cover gives the same instance set on two machines and GPU vendors with the same build, positions within 1e-4 m (competitive fairness).

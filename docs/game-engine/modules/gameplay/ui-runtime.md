@@ -459,7 +459,7 @@ but needs human licence approval.
 - **Font sets**: Noto (OFL-1.1) fallback per locale, subset at cook. Licence approval is a human gate (the open-source table already flags OFL).
 - **String pipeline**: XLIFF/PO round-trip, pseudo-locale (+40%, RTL mirror) in CI, missing-key report that fails the build for shipping locales.
 - **Input glyphs**: atlases for keyboard, Xbox, PlayStation, Switch and a generic pad, plus the rebinding table from [input](input.md).
-- **HUD and menu templates**: `.mui` / `.mss` for the shipping screens of the current phase (P1 title, ring select, the toss, pause, the pot and settings; P2 menus and HUD; P3 mission objectives and the session browser; P4 the board and the fringe map; P5 the pager, the phone and 10-language loc).
+- **HUD and menu templates**: `.mui` / `.mss` for the shipping screens of the current phase (P1 title, mode select, play, pause, results and settings; P2 menus and HUD; P3 mission objectives and the session browser; P4 race boards and the world map; P5 the pager, the phone and 10-language loc).
 - **Platform bridges**: IME, safe area, on-screen keyboard, and the screen-reader bridge requested from [platform](../core/platform.md). Until that bridge exists, `AccessibilityNode` is still built and tested in-process.
 - **Renderer slot**: the "after post, before present" feature slot and HDR paper-white on `FrameContext` (interface request already in Integration points).
 - **Debug overlay**: layout boxes, focus path, binding source, redraw heat. Uses the `egui` path only for this developer view.
@@ -550,7 +550,7 @@ Invariants exposed to agents: the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Text, widgets, menus, HUD, data binding, controller navigation, glyphs, `euc_ui_core`, render feature (P2); mission objectives and the session browser (P3); the board, the fringe map and race HUD (P4). `egui` remains the debug overlay | P5 needs 10-language localisation with RTL, accessibility, the pager and the phone |
+| v1 | P2–P4 | Text, widgets, menus, HUD, data binding, controller navigation, glyphs, `euc_ui_core`, render feature (P2); mission objectives and the session browser (P3); race boards, the world map and race HUD (P4). `egui` remains the debug overlay | P5 needs 10-language localisation with RTL, accessibility, the pager and the phone |
 | v2 | P5–P6 | ICU loc for 10 languages, RTL, accessibility, the pager and phone widgets narrative fills; the editor moves onto `euc_ui_core` with editor-shell v2 (P5) | City-density world UI or vector-heavy screens miss the GPU budget |
 | v3 | P7 | GPU atlas fill, vello-class vector path only if the budget says so, world-space UI at city density (nameplate cap already cvar'd) | — |
 

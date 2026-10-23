@@ -44,7 +44,7 @@ pub const MAX_FRAME_S: f32 = 0.1;
 pub struct ClientDesc {
     /// The window's title.
     pub title: String,
-    /// The program's name, such as `sky-pool-drop`: the folder the player's settings are saved
+    /// The program's name, such as `rooftop-run`: the folder the player's settings are saved
     /// in, the package the first-launch warm-up checks, the GPU device's label, and what
     /// messages on stderr start with.
     pub program: String,

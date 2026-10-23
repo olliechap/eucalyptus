@@ -249,10 +249,10 @@ mod tests {
         assert!(!names_task("crane", 12));
         assert_eq!(task_ref(" T-201 "), Some(201));
         assert_eq!(task_ref("T-"), None);
-        let path = "engine/games/sky-pool-drop/content/meshes/troy/troy.glb";
-        assert!(glob("engine/games/sky-pool-drop/content/meshes/**", path));
-        assert!(glob("engine/games/sky-pool-drop/content/meshes/troy", path));
-        assert!(glob("engine/games/*/content/meshes/troy/*.glb", path));
+        let path = "engine/games/rooftop-run/content/meshes/hero/hero.glb";
+        assert!(glob("engine/games/rooftop-run/content/meshes/**", path));
+        assert!(glob("engine/games/rooftop-run/content/meshes/hero", path));
+        assert!(glob("engine/games/*/content/meshes/hero/*.glb", path));
         assert!(!glob("engine/games/*/content/*.glb", path));
         assert!(!glob("", path));
         assert!(is_person("Ollie"));

@@ -17,7 +17,7 @@
 | Crate(s) | `euc_env_render` (GPU rendering, `client`), `euc_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `euc_env_render_cook` (ocean spectra, river flow maps, cloud noise bake; `tools`) |
 | Depends on | [renderer](renderer.md), [lighting-gi](lighting-gi.md), [materials-shaders](materials-shaders.md), [time-weather](../world/time-weather.md), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), [terrain-foliage](../world/terrain-foliage.md) (cook: heightfield), [asset-pipeline](../assets/asset-pipeline.md) (cook processors), core/* |
 | Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `euc_env_water`), [post-upscaling](post-upscaling.md), world-editor (studio) |
-| Phase first needed | P2 (stub sky, height fog, wind from time-weather's stub `WindField`), v1 by P4 (sky, clouds, fog, dust), v2 by P5 (water for the Drink, rain), v3 by P7 |
+| Phase first needed | P2 (stub sky, height fog, wind from time-weather's stub `WindField`), v1 by P4 (sky, clouds, fog, dust), v2 by P5 (water, rain), v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -438,9 +438,9 @@ in-house from v1, with third-party code limited to CPU FFT and cook-time noise.
 - [ ] Sky, atmosphere, sun/moon, stars render correctly across a 24-hour cycle.
 - [ ] One cumulus + one cirrus layer with cloud shadows driven by `WeatherState`.
 - [ ] Volumetric fog with sun, local lights, `FogVolume`s and dust.
-- [ ] Hard-limit budgets met on a P4 Scrub Derby course; debug views and agent surface live.
+- [ ] Hard-limit budgets met on a P4 course; debug views and agent surface live.
 
-v2 (P5) adds: ocean, lakes and rivers for the Drink, with `WaterQuery` live on client and server
+v2 (P5) adds: ocean, lakes and rivers, with `WaterQuery` live on client and server
 and the agreement test passing; wetness and puddles in rain; interaction ripples and wakes,
 underwater, caustics, snow accumulation, fly-through clouds; deterministic in-house CPU FFT by P6.
 v3 (P7) adds: hurricane-class storms, spectral sky,
@@ -528,7 +528,7 @@ Invariants exposed (`r.env.invariants`): the six invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P4 | Hillaire sky, one-to-two cloud layers, froxel fog with dust | P5 needs the Drink's water (`WaterQuery` for tinnies) and rain |
+| v1 | P4 | Hillaire sky, one-to-two cloud layers, froxel fog with dust | P5 needs water (`WaterQuery` for boats) and rain |
 | v2 | P5–P6 | FFT ocean, rivers/lakes, `WaterQuery` with `rustfft`, wetness/puddles; in-house deterministic CPU FFT by P6 for networked boats; ripples/wakes, underwater, caustics, snow, fly-through clouds, 3 cloud layers | Flagship needs storm-scale weather visuals or budgets missed by > 10% at 200 km² |
 | v3 | P7 | Spectral sky, hurricane/tornado-class cloud systems, neural cloud upsampling, shoreline breaking-wave simulation, river interaction at gameplay level (dams, floods) via time-weather events | — |
 

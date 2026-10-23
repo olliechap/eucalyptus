@@ -420,7 +420,7 @@ Reference machine: console baseline. Benches in `euc_destruction/benches`, run a
 | Steady-state destruction systems, flagship city (no active events) | ≤ 0.05 ms | 0.1 ms | `euc.destruction.tick` span |
 | Debris active on client | ≤ 1,500 | 2,500 (physics debris LOD engages) | `destruction.active_debris` gauge |
 | Log bandwidth per client, 150-participant heavy-combat peak | ≤ 2 KB/s | 4 KB/s | net stats, 150-bot soak |
-| Late-join catch-up: reconstruct all destruction from compacted state and log (a P6 Count Night) | ≤ 100 ms | 200 ms (roadmap P6 target) | `late_join_reconstruct` test |
+| Late-join catch-up: reconstruct all destruction from compacted state and log (a P6 co-op activity) | ≤ 100 ms | 200 ms (roadmap P6 target) | `late_join_reconstruct` test |
 | Cell stream-in with 500 damaged instances | ≤ 0.3 ms main-thread | 1 ms | `bench_cell_state_apply` |
 | Vehicle deformation per impact (256-point cage) | ≤ 20 µs | 50 µs | `bench_deform` |
 | Memory (active state + pools), client | ≤ 128 MB | 160 MB | `MemTag::Destruction` |
