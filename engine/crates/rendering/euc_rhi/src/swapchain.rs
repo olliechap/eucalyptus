@@ -208,8 +208,8 @@ impl Swapchain {
         self.format
     }
 
-    #[cfg(feature = "egui")]
-    pub(crate) fn raw_format(&self) -> wgpu::TextureFormat {
+    /// The swapchain's format as `wgpu` names it, for a `wgpu` painter's pipeline.
+    pub fn wgpu_format(&self) -> wgpu::TextureFormat {
         self.config.format
     }
 

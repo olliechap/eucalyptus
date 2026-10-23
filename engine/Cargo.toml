@@ -133,8 +133,6 @@ winit = "0.30.13"
 wgpu = "30"
 raw-window-handle = "0.6"
 pollster = "1"
-egui = "0.36"
-egui-wgpu = "0.36"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).
 ktx2 = "0.4"

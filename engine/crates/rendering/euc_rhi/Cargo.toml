@@ -18,14 +18,7 @@ euc_platform = { workspace = true, default-features = false }
 wgpu = { workspace = true }
 raw-window-handle = { workspace = true }
 pollster = { workspace = true }
-egui = { workspace = true, optional = true }
-egui-wgpu = { workspace = true, optional = true }
 thiserror = { workspace = true }
-
-[features]
-# The studio's window path (`Gpu`: swapchain clear, sprites and the `egui` overlay). Only the
-# studio turns it on, so a game does not build or link `egui`.
-egui = ["dep:egui", "dep:egui-wgpu"]
 
 [lints.rust]
 unsafe_code = "forbid"

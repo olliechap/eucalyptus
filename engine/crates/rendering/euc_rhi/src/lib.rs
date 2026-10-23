@@ -18,8 +18,9 @@
 //! - Validation: bad handles and wrong calls are skipped and recorded as coded
 //!   [`RhiValidationError`]s ([`Device::take_validation_errors`]); recording never panics.
 //!
-//! `Gpu`, behind the `egui` feature, is the studio's window path (clear, sprites, `egui` overlay)
-//! on these types. Only the studio turns the feature on, so a game does not link `egui`.
+//! The RHI has no UI code. A painter written against `wgpu` itself, such as the studio's `egui`
+//! overlay, reaches it through the `wgpu_*` interop calls on [`Device`], [`CommandEncoder`],
+//! [`CommandList`] and [`Swapchain`], with the `wgpu` re-exported here so the versions match.
 
 #![forbid(unsafe_code)]
 
@@ -27,8 +28,6 @@ mod binding;
 mod caps;
 mod command;
 mod device;
-#[cfg(feature = "egui")]
-mod gpu;
 mod handle;
 mod pass_timer;
 mod pipeline;
@@ -62,8 +61,6 @@ pub use device::{
     BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
     RhiMemoryReport, Sampler, Texture, TextureData,
 };
-#[cfg(feature = "egui")]
-pub use gpu::Gpu;
 pub use handle::RawHandle;
 pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use pipeline::{
@@ -92,6 +89,8 @@ pub use types::{
     TextureViewDesc, ViewDimension,
 };
 pub use validation::{RhiValidationError, ValidationKind};
+/// The `wgpu` the interop calls take, for painters such as `egui-wgpu` that must match it.
+pub use wgpu;
 
 pub(crate) use device::LayoutStore;
 
