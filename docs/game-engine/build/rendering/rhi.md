@@ -13,7 +13,8 @@
 - 8,549 lines, 26 tests on the software Vulkan driver: generational handles, deferred destruction,
   `Instance`/`DeviceCaps` (including `texture_compression_bc`), `PipelineCache` (WGSL by content
   hash, background compile, failure as status), `CommandEncoder` with barrier validation, queues,
-  fences, readback, `Swapchain`, `run_timed_pass`, `PassTimestamps`.
+  fences, readback, `Swapchain`, `run_timed_pass`, `PassTimestamps`, and per-pass timings on the
+  CPU clock with frame numbers (`Device::timed_pass`, `take_resolved_passes`; RHI-02, review).
 - `src/sprites.rs` and `src/gpu.rs` are the studio's window path (swapchain clear, sprites, `egui`)
   behind the `egui` feature. RFC-002 flags them as studio code in the RHI.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, the on-disk
@@ -48,7 +49,7 @@ reconfigures on change. `low_latency` maps to mailbox where offered (vendor mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** After a frame's timestamps resolve, the RHI returns each timed pass's begin and end in
 nanoseconds on the CPU clock, with the frame number, so diagnostics can place them on its timeline

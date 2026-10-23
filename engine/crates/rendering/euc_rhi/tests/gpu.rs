@@ -635,3 +635,80 @@ fn the_canned_timed_pass_measures_the_adapter() {
     let errors = device.take_validation_errors();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn resolved_passes_are_ordered_and_on_frame() {
+    let Some(device) = device() else { return };
+    if !device.caps().timestamps {
+        assert!(device.timed_pass("clear", 1).is_none());
+        return;
+    }
+    let target = color_target(&device, 16);
+    let started = device.cpu_clock_ns();
+    for frame in 1..=3u64 {
+        for name in ["opaque", "post"] {
+            let timestamps = device.timed_pass(name, frame);
+            assert!(timestamps.is_some());
+            device.submit_with(name, |encoder| {
+                encoder.begin_render_pass(&RenderPassDesc {
+                    label: name.into(),
+                    color: vec![ColorAttachment::clear(target, [0.0, 0.0, 1.0, 1.0])],
+                    depth: None,
+                    timestamps,
+                });
+                encoder.end_render_pass();
+            });
+        }
+        device.end_frame(frame);
+    }
+    device.wait_idle().unwrap();
+    let mut passes = Vec::new();
+    for _ in 0..100 {
+        passes.extend(device.take_resolved_passes());
+        if passes.len() >= 6 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let finished = device.cpu_clock_ns();
+    let names: Vec<_> = passes.iter().map(|p| (p.frame, p.name)).collect();
+    assert_eq!(
+        names,
+        [
+            (1, "opaque"),
+            (1, "post"),
+            (2, "opaque"),
+            (2, "post"),
+            (3, "opaque"),
+            (3, "post")
+        ]
+    );
+    for pair in passes.windows(2) {
+        assert!(pair[0].end_ns <= pair[1].begin_ns, "{pair:?}");
+    }
+    for pass in &passes {
+        assert!(pass.begin_ns <= pass.end_ns, "{pass:?}");
+        // The offset is measured at a submit, so a pass may read up to one queue latency early.
+        assert!(
+            pass.begin_ns + 1_000_000_000 >= started,
+            "{pass:?} began before {started}"
+        );
+        assert!(pass.end_ns <= finished, "{pass:?} ended after {finished}");
+    }
+    assert!(device.take_resolved_passes().is_empty());
+
+    // Past the per-frame limit the device stops handing out slots, until the frame ends.
+    for _ in 0..MAX_TIMED_PASSES {
+        assert!(device.timed_pass("many", 4).is_some());
+    }
+    assert!(device.timed_pass("one too many", 4).is_none());
+    device.submit_with("many", |encoder| {
+        for _ in 0..MAX_TIMED_PASSES {
+            encoder.begin_compute_pass(&ComputePassDesc::new("many"));
+            encoder.end_compute_pass();
+        }
+    });
+    device.end_frame(4);
+    assert!(device.timed_pass("next frame", 5).is_some());
+    assert!(device.take_validation_errors().is_empty());
+}
