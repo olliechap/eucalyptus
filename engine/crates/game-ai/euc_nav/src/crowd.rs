@@ -215,6 +215,10 @@ pub struct CrowdConfig {
     pub path_extents: Vec3,
     /// Wait before re-planning a failed or partial path.
     pub replan_interval_s: f32,
+    /// Distances from the nearest viewer out to which [`Crowd::assign_lods`] gives full,
+    /// reduced and separation-only avoidance (`nav.crowd_lod_distances.*`); beyond the last,
+    /// none.
+    pub lod_distances_m: [f32; 3],
 }
 
 impl Default for CrowdConfig {
@@ -227,6 +231,7 @@ impl Default for CrowdConfig {
             grid_cell_m: 4.0,
             path_extents: DEFAULT_EXTENTS,
             replan_interval_s: 1.0,
+            lod_distances_m: [40.0, 120.0, 300.0],
         }
     }
 }
@@ -236,6 +241,7 @@ impl CrowdConfig {
     pub fn from_settings(settings: &NavSettings) -> Self {
         Self {
             max_neighbours: settings.orca_max_neighbours.clamp(1, 32) as usize,
+            lod_distances_m: settings.crowd_lod_distances_m,
             ..Self::default()
         }
     }
@@ -494,6 +500,33 @@ impl Crowd {
         Ok(())
     }
 
+    /// Sets every agent's avoidance LOD from its distance to the nearest of `viewers` (the
+    /// cameras, or the players): within `lod_distances_m[0]` full, then reduced, then
+    /// separation only, and none beyond. Reduced agents avoid every second tick and
+    /// separation-only agents every fourth, keeping their velocity in between. With no viewers
+    /// nothing changes.
+    pub fn assign_lods(&mut self, viewers: &[WorldPos]) {
+        if viewers.is_empty() {
+            return;
+        }
+        let [full, reduced, separation] = self.config.lod_distances_m;
+        for agent in self.agents.iter_mut().flatten() {
+            let d = viewers
+                .iter()
+                .map(|v| agent.pos.distance(*v) as f32)
+                .fold(f32::INFINITY, f32::min);
+            agent.params.lod = if d <= full {
+                CrowdLod::Full
+            } else if d <= reduced {
+                CrowdLod::Reduced
+            } else if d <= separation {
+                CrowdLod::SeparationOnly
+            } else {
+                CrowdLod::None
+            };
+        }
+    }
+
     /// Takes the events since the last call.
     pub fn drain_events(&mut self) -> Vec<CrowdEvent> {
         std::mem::take(&mut self.events)
@@ -546,6 +579,15 @@ impl Crowd {
                 continue;
             };
             let p = &agent.params;
+            let every = match p.lod {
+                CrowdLod::Reduced => 2,
+                CrowdLod::SeparationOnly => 4,
+                _ => 1,
+            };
+            if every > 1 && agent.ticks.wrapping_sub(1) % every != 0 {
+                new_vel[i] = me.vel;
+                continue;
+            }
             neighbours.clear();
             let (cx, cz) = key(me.pos);
             for gx in cx - reach..=cx + reach {

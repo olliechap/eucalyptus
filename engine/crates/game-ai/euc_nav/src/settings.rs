@@ -30,6 +30,9 @@ pub struct NavSettings {
     pub slice_max_nodes: u32,
     /// `nav.orca_max_neighbours`: neighbours each agent avoids at full crowd LOD.
     pub orca_max_neighbours: u32,
+    /// `nav.crowd_lod_distances.lod0` to `lod2`: the farthest an agent may be from the
+    /// nearest viewer and still get full avoidance, reduced avoidance, and separation.
+    pub crowd_lod_distances_m: [f32; 3],
     /// `nav.debug_draw.*`: debug overlays.
     pub debug: NavDebugFlags,
 }
@@ -43,6 +46,7 @@ impl Default for NavSettings {
             query_budget_ms: 0.8,
             slice_max_nodes: 512,
             orca_max_neighbours: 10,
+            crowd_lod_distances_m: [40.0, 120.0, 300.0],
             debug: NavDebugFlags::default(),
         }
     }
@@ -83,6 +87,22 @@ impl NavSettings {
         if let Some(v) = num("nav.orca_max_neighbours", 1.0, 32.0) {
             out.orca_max_neighbours = v as u32;
         }
+        for (i, (key, hi)) in [
+            ("nav.crowd_lod_distances.lod0", 1000.0),
+            ("nav.crowd_lod_distances.lod1", 2000.0),
+            ("nav.crowd_lod_distances.lod2", 5000.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(v) = num(key, 5.0, hi) {
+                out.crowd_lod_distances_m[i] = v as f32;
+            }
+        }
+        // Each band reaches at least as far as the one inside it.
+        let l = &mut out.crowd_lod_distances_m;
+        l[1] = l[1].max(l[0]);
+        l[2] = l[2].max(l[1]);
         let d = &mut out.debug;
         for (key, slot) in [
             ("nav.debug_draw.navmesh", &mut d.navmesh),
