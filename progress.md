@@ -804,7 +804,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Gameplay effects: instant, duration, infinite and periodic `.effect.ron` assets with tag rules and stacking policies, run on the fixed tick by `CombatPlugin` (GAME-05, review).
 - The damage pipeline: queued requests in a fixed order through resistances, armour and hit zones to health, with damaged, downed and killed events, the damage log and hit zones from colliders (GAME-06, review).
 - Interaction: focus by view and reach, use on press or hold through the pawn's input, toggles, and pickups into `Carried` that conserve items (GAME-10, review).
-- `euc_gameplay_weapons`: weapon assets, fire modes at the asset's rate, hitscan through the query snapshot into the damage pipeline, ammo and reload, fire events (GAME-07, review).
+- `euc_gameplay_weapons`: weapon assets, fire modes at the asset's rate, hitscan through the query snapshot into the damage pipeline, ammo and reload, fire events (GAME-07, review); seeded recoil patterns and spread that client and server agree on (GAME-08, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).

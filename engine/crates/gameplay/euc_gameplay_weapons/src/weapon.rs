@@ -8,7 +8,7 @@ use euc_gameplay::{
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, WorldTransform};
 
-use crate::{Delivery, FireMode, WeaponId, WeaponLibrary};
+use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
 
 /// Where a weapon is in its cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +36,11 @@ pub struct Weapon {
     pub burst_left: u16,
     /// The owner's actions last tick, for press edges.
     pub last: PawnActions,
+    /// Recoil and spread now.
+    pub recoil: RecoilState,
+    /// Seeds every shot's recoil noise and spread with the shot's sequence number. Both sides of
+    /// a networked game give a weapon the same seed, so they agree on every shot.
+    pub seed: u64,
 }
 
 impl Component for Weapon {}
@@ -52,7 +57,15 @@ impl Weapon {
             cooldown: 0.0,
             burst_left: 0,
             last: PawnActions::default(),
+            recoil: RecoilState::default(),
+            seed: 0x9E37_79B9_7F4A_7C15 ^ u64::from(def.0),
         }
+    }
+
+    /// The same weapon with its shots seeded by `seed`.
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
     }
 }
 
@@ -117,11 +130,9 @@ pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
     let eye = world.get::<AimOrigin>(owner).copied().unwrap_or_default();
     let view = world.get::<PawnInput>(owner)?.0;
     let (yaw, pitch) = (view.look_yaw, view.look_pitch);
-    let dir = Vec3::new(
-        -yaw.sin() * pitch.cos(),
-        pitch.sin(),
-        -yaw.cos() * pitch.cos(),
-    );
+    let (sy, cy) = (euc_math::det::sin(yaw), euc_math::det::cos(yaw));
+    let (sp, cp) = (euc_math::det::sin(pitch), euc_math::det::cos(pitch));
+    let dir = Vec3::new(-sy * cp, sp, -cy * cp);
     Some((
         t.position.offset(Vec3::new(0.0, eye.eye_height_m, 0.0)),
         dir,
@@ -251,7 +262,7 @@ pub fn run_weapons(world: &mut World) {
                     w.burst_left = 0;
                     break;
                 }
-                fire_one(world, entity, &mut w, &library);
+                fire_one(world, entity, &mut w, &library, actions.aim);
                 w.ammo_in_mag -= 1;
                 w.cooldown += def.shot_interval();
                 w.burst_left = w.burst_left.saturating_sub(1);
@@ -266,19 +277,30 @@ pub fn run_weapons(world: &mut World) {
         let holding = actions.fire || w.burst_left > 0;
         let floor = if holding { -clock.tick_dt } else { 0.0 };
         w.cooldown = (w.cooldown - clock.tick_dt).max(floor);
+        w.recoil
+            .recover(&def.recoil, &def.spread, clock.tick_dt, holding);
         let _ = world.insert(entity, w);
     }
 }
 
-fn fire_one(world: &mut World, entity: Entity, w: &mut Weapon, library: &WeaponLibrary) {
+fn fire_one(
+    world: &mut World,
+    entity: Entity,
+    w: &mut Weapon,
+    library: &WeaponLibrary,
+    aiming: bool,
+) {
     let Some(def) = library.get(w.def) else {
         return;
     };
-    let Some((origin, dir)) = aim_of(world, w.owner) else {
+    let Some((origin, view)) = aim_of(world, w.owner) else {
         return;
     };
     let shot_seq = w.shot_seq;
     w.shot_seq = w.shot_seq.wrapping_add(1);
+    let spread = w.recoil.spread_deg(&def.spread, aiming);
+    let dir = shot_direction(view, &w.recoil, spread, w.seed, shot_seq);
+    w.recoil.kick(&def.recoil, &def.spread, w.seed, shot_seq);
     let hit = match def.delivery {
         Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),
     };

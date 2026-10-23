@@ -143,7 +143,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | todo |
+| P3a | M | GAME-07 | review |
 
 **Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
 

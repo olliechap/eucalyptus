@@ -6,6 +6,8 @@ use euc_ecs::Resource;
 use euc_gameplay::{GameplayError, TagId, TagRegistry};
 use serde::{Deserialize, Serialize};
 
+use crate::{RecoilPattern, SpreadModel};
+
 /// How the trigger turns into shots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FireMode {
@@ -71,6 +73,12 @@ pub struct WeaponDef {
     /// The [`euc_gameplay::Carried`] item a reload takes rounds from. `None` never runs out.
     #[serde(default)]
     pub ammo_item: Option<String>,
+    /// The view kick per shot. None by default.
+    #[serde(default)]
+    pub recoil: RecoilPattern,
+    /// The cone shots leave in. A perfectly straight weapon by default.
+    #[serde(default)]
+    pub spread: SpreadModel,
 }
 
 impl WeaponDef {
@@ -124,6 +132,27 @@ impl WeaponDef {
                 .any(|p| !p.0.is_finite() || !p.1.is_finite())
         {
             return bad("falloff distances must be finite and increasing".into());
+        }
+        let not_negative = |v: f32| v.is_finite() && v >= 0.0;
+        let r = &self.recoil;
+        if !(not_negative(r.noise_deg) && not_negative(r.recovery_deg_per_s))
+            || r.kicks.iter().any(|k| !k.0.is_finite() || !k.1.is_finite())
+        {
+            return bad("recoil kicks must be finite, noise and recovery 0 or more".into());
+        }
+        let sp = &self.spread;
+        if ![
+            sp.base_deg,
+            sp.per_shot_deg,
+            sp.max_deg,
+            sp.recovery_deg_per_s,
+            sp.aim_multiplier,
+        ]
+        .into_iter()
+        .all(not_negative)
+            || sp.max_deg.max(sp.base_deg) >= 90.0
+        {
+            return bad("spread angles must be 0 or more and under 90 degrees".into());
         }
         Ok(())
     }
