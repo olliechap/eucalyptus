@@ -14,8 +14,10 @@
   haptics, `DeviceManager`, raw recording and replay, `InputFrame` with a delta codec and
   redundancy, `InputSchema` hash, `.mrec` v2 recorder and diff, `InputPlugin`.
 - PLAT-01 adds the `devices` feature so servers build `euc_input` without winit or gilrs.
-- **Missing:** assembling `InputFrame`s from the action map each tick and the
-  `InputFrameComponent`, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
+- `InputFrameAssembler` builds one `InputFrame` per player per tick from the action map, with
+  edges past three spilling into the next frame; `InputFrameComponent` and gameplay's
+  `intent_from_frame` read it without devices (INPUT-01, review).
+- **Missing:** a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, mouse cm/360 and DPI, haptic assets with
   an envelope per motor, adaptive triggers, accessibility, glyphs, late latch, latency markers.
   Settings: 45 keys, 13 live.
 
@@ -25,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** The action map produces one `InputFrame` per fixed tick per player, stored on an
 `InputFrameComponent`, with press and release edges past three spilling into the next frame, so

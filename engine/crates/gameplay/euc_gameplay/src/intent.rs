@@ -1,6 +1,6 @@
 //! The plain per-tick input a pawn acts on, and the adapter from `euc_input` actions.
 
-use euc_input::{ActionId, ActionMap, ActionValue, PlayerSlot};
+use euc_input::{ActionId, ActionMap, ActionValue, InputFrame, InputFrameAssembler, PlayerSlot};
 use euc_math::{Vec2, Vec3};
 use euc_physics::serde_math;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,40 @@ pub fn intent_from_actions(
         move_axis: axis,
         look_yaw,
         look_pitch,
+        jump: held(bindings.jump),
+        crouch: held(bindings.crouch),
+        sprint: held(bindings.sprint),
+    }
+    .sanitized()
+}
+
+/// Builds this tick's intent from an [`InputFrame`], the same frame a server receives, with
+/// `layout` saying which frame button and axes carry each action. The frame's view angles are
+/// the look. Needs no devices, so a server or a replay reads input the same way a client does.
+pub fn intent_from_frame(
+    frame: &InputFrame,
+    layout: &InputFrameAssembler,
+    bindings: &IntentBindings,
+) -> MoveIntent {
+    let held = |id: ActionId| layout.button_of(id).is_some_and(|b| frame.button(b));
+    let axis_of = |pos: ActionId, neg: ActionId| {
+        f32::from(u8::from(held(pos))) - f32::from(u8::from(held(neg)))
+    };
+    let mut axis = Vec2::new(
+        axis_of(bindings.right, bindings.left),
+        axis_of(bindings.forward, bindings.back),
+    );
+    if let Some((x, Some(y))) = bindings.move_axis.and_then(|id| layout.axes_of(id)) {
+        let read = |i: usize| frame.axes.get(i).copied().unwrap_or(0.0);
+        let v = Vec2::new(read(x), read(y));
+        if v.length() > axis.length() {
+            axis = v;
+        }
+    }
+    MoveIntent {
+        move_axis: axis,
+        look_yaw: frame.view.yaw,
+        look_pitch: frame.view.pitch,
         jump: held(bindings.jump),
         crouch: held(bindings.crouch),
         sprint: held(bindings.sprint),

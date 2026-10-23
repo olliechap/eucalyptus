@@ -23,12 +23,17 @@
 //!   and is checked against an [`InputSchema`] hash. [`InputFrameRecorder`] records frame
 //!   streams in the same encoding, and [`InputSource`] plays them (or bots) back.
 //!
-//! Not built yet: assembling `InputFrame`s from the action map, late-latched look, aim assist,
+//! - [`InputFrameAssembler`] builds each player's [`InputFrame`] every tick from the action map,
+//!   with edges past three spilling into the next frame; [`InputRuntime::assemble_frames`] and
+//!   [`InputFrameComponent`] carry it to gameplay.
+//!
+//! Not built yet: late-latched look, aim assist,
 //! gyro, chords and combos, smoothing, and the agent surface.
 
 #![forbid(unsafe_code)]
 
 mod action;
+mod assemble;
 mod context;
 mod control;
 mod device;
@@ -44,6 +49,7 @@ mod runtime;
 mod trigger;
 
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
+pub use assemble::{InputFrameAssembler, InputFrameComponent};
 pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};
 pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
 pub use device::{DeviceKindChanged, DeviceManager};

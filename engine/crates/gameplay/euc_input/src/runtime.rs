@@ -8,7 +8,9 @@ use euc_kernel::{App, EnginePlugin, FramePhase};
 use euc_platform::{now_ns, DeviceEvent, RawInput, RawInputEvent};
 use euc_reflect::CVarRegistry;
 
+use crate::assemble::InputFrameAssembler;
 use crate::device::DeviceManager;
+use crate::frame::InputFrame;
 use crate::haptics::HapticsPlayer;
 use crate::map::{ActionMap, PlayerSlot};
 use crate::modifier::InputTuning;
@@ -20,6 +22,8 @@ pub struct InputRuntime {
     pub devices: DeviceManager,
     pub haptics: HapticsPlayer,
     pub recorder: InputRecorder,
+    /// Builds each player's [`InputFrame`] per tick when set: every sample feeds it.
+    pub frames: Option<InputFrameAssembler>,
     events: Vec<RawInputEvent>,
     device_events: Vec<DeviceEvent>,
     now_ns: u64,
@@ -32,6 +36,7 @@ impl InputRuntime {
             devices: DeviceManager::new(),
             haptics: HapticsPlayer::new(),
             recorder: InputRecorder::new(),
+            frames: None,
             events: Vec::new(),
             device_events: Vec::new(),
             now_ns: 0,
@@ -90,7 +95,31 @@ impl InputRuntime {
         }
         for (player, events) in by_player {
             self.map.process(player, &events, now_ns);
+            if let Some(frames) = self.frames.as_mut() {
+                frames.observe(&self.map, player, now_ns);
+            }
         }
+    }
+
+    /// Every player's frame for `tick`, which starts at `tick_start_ns` and lasts
+    /// `tick_dt_ns`, in player order. Empty without an assembler.
+    pub fn assemble_frames(
+        &mut self,
+        tick: u64,
+        tick_start_ns: u64,
+        tick_dt_ns: u64,
+    ) -> Vec<(PlayerSlot, InputFrame)> {
+        let Some(frames) = self.frames.as_mut() else {
+            return Vec::new();
+        };
+        let mut players = self.devices.players();
+        players.extend(self.map.players());
+        players.sort();
+        players.dedup();
+        players
+            .into_iter()
+            .map(|p| (p, frames.assemble(p, tick, tick_start_ns, tick_dt_ns)))
+            .collect()
     }
 
     /// Replays a recording into this runtime and returns the action digest after each

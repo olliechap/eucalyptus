@@ -503,6 +503,27 @@ fn intent_comes_from_input_actions() {
     assert_eq!(intent.move_axis, euc_math::Vec2::new(0.0, 1.0));
     assert!(intent.jump && !intent.crouch && !intent.sprint);
     assert_eq!((intent.look_yaw, intent.look_pitch), (0.5, -0.1));
+    // The tick's InputFrame gives the same intent, read off an entity as a server would.
+    let mut layout = euc_input::InputFrameAssembler::from_map(&map, 8).unwrap();
+    // The keys went down at the end of the first 60th of a second: the tick that starts then.
+    let tick_ns = 1_000_000_000 / 60;
+    layout.observe(&map, slot, tick_ns);
+    let mut frame = layout.assemble(slot, 1, tick_ns, tick_ns);
+    assert_eq!(frame.edges.len(), 2);
+    frame.view = euc_input::ViewAngles {
+        yaw: 0.5,
+        pitch: -0.1,
+    };
+    let mut world = World::new(euc_ecs::WorldDesc::default());
+    let player = world.spawn();
+    world
+        .insert(player, euc_input::InputFrameComponent(frame))
+        .unwrap();
+    let stored = &world
+        .get::<euc_input::InputFrameComponent>(player)
+        .unwrap()
+        .0;
+    assert_eq!(intent_from_frame(stored, &layout, &b), intent);
     map.sample(
         slot,
         &[InputEvent::KeyDown {

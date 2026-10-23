@@ -3,7 +3,8 @@
 //! A [`HeightField`] gives each pixel of an image region a column height (or none). The mesher
 //! ([`heightfield_mesh`]) turns it into [`MeshData`] with top faces and walls only where heights
 //! differ: tops of one height merge into rectangles, and walls merge into runs along each edge,
-//! so a map of tens of thousands of pixels is a few thousand quads. There are no vertex colours:
+//! so a map of tens of thousands of pixels is a few thousand quads, and faces of one plane share
+//! the vertices where their UVs agree. There are no vertex colours:
 //! every face has UVs into the source image ([`UvMap`]), and the [`pixel_material`] samples it
 //! with nearest filtering, so a top shows its pixels exactly and a wall repeats the colour of
 //! the pixel row (or column) it rises from. [`oblique_box`] stands up art drawn in the
@@ -19,10 +20,12 @@
 
 #![forbid(unsafe_code)]
 
+mod atlas;
 mod figure;
 mod material;
 mod mesh;
 
+pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames};
 pub use material::{
     pixel_instance, pixel_material, PIXEL_COLOR_FACTOR, PIXEL_EMISSIVE, PIXEL_MAP, PIXEL_MATERIAL,
@@ -30,8 +33,12 @@ pub use material::{
 };
 pub use mesh::{append, heightfield_mesh, oblique_box, quad_count, ObliqueBox};
 
+use euc_reflect::settings::SettingValue;
 use euc_renderer::{GeometryId, MeshData, MeshHandle, RenderError, Renderer};
 use thiserror::Error;
+
+/// `voxel.merge_faces`: see [`VoxelParams::merge_faces`].
+pub const MERGE_FACES: &str = "voxel.merge_faces";
 
 /// Errors at the crate boundary.
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -215,6 +222,10 @@ pub struct VoxelParams {
     pub step: f32,
     /// Closes each column's bottom with faces at height 0, so the mesh is watertight.
     pub bottom: bool,
+    /// `voxel.merge_faces`: merges tops of one height into rectangles and walls into runs, and
+    /// shares vertices between faces of one plane with the same UV. Off makes one quad per
+    /// pixel face with its own four vertices, for checking a mesh.
+    pub merge_faces: bool,
 }
 
 impl Default for VoxelParams {
@@ -224,11 +235,24 @@ impl Default for VoxelParams {
             voxel_size: 1.0,
             step: 1.0,
             bottom: false,
+            merge_faces: true,
         }
     }
 }
 
 impl VoxelParams {
+    /// Applies one of this module's settings. True when the key is one of them and the value
+    /// fits.
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        match key {
+            MERGE_FACES => value.as_bool().is_some_and(|v| {
+                self.merge_faces = v;
+                true
+            }),
+            _ => false,
+        }
+    }
+
     fn check(&self) -> Result<(), VoxelError> {
         let ok = |v: f32| v.is_finite() && v > 0.0;
         if !ok(self.voxel_size) || !ok(self.step) {
