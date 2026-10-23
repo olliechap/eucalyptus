@@ -998,6 +998,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 
 **Done**
 - Reads diagnostics' `CrashReport` (`find_reports`), with the build id and session from the report, and maps it to a `CrashUpload`; its own report type and text parser are gone.
+- The registry loads a game's cooked `telemetry/events.ron` after the engine's events; the game client forwards each settings commit as `settings.applied`.
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).

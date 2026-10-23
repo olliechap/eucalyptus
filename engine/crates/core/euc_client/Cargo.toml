@@ -30,6 +30,7 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 euc_settings = { workspace = true }
+euc_telemetry = { workspace = true }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true }
 winit = { workspace = true }

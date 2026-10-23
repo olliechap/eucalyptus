@@ -23,6 +23,7 @@ use euc_settings::{
     device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, ScreenCommand,
     ScreenEffect, ScreenState,
 };
+use euc_telemetry::TelemetryClient;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, Window};
 
@@ -30,6 +31,7 @@ use crate::audio::Audio;
 use crate::features::Features;
 use crate::input::{Input, InputDesc, PLAYER};
 use crate::play::WindowPlay;
+use crate::telemetry::{forward_settings, open_telemetry, telemetry_settings};
 
 /// The view a window frame draws.
 pub const WINDOW_VIEW: ViewId = ViewId(0);
@@ -197,6 +199,9 @@ pub struct Client {
     pub audio: Option<Audio>,
     /// The game's content, from [`ClientDesc::content`]; empty when it names none.
     pub content: Content,
+    /// Telemetry with the engine's events and the content's `telemetry/events.ron`, on the
+    /// player's `telemetry.*` settings. Each settings commit is forwarded as `settings.applied`.
+    pub telemetry: TelemetryClient,
     /// Seconds of game time the next frame draws at; [`Client::begin_frame`] moves it on.
     pub time: f32,
     monitors: Vec<MonitorInfo>,
@@ -317,6 +322,7 @@ impl Client {
             Some(source) => Content::open(source.clone()).map_err(|e| format!("{source}: {e}"))?,
             None => Content::empty(),
         };
+        let telemetry = open_telemetry(&content, &settings, &program);
         let audio = match Audio::open(desc.audio, desc.silent || desc.offscreen, &program) {
             Ok(audio) => Some(audio),
             Err(e) => {
@@ -334,6 +340,7 @@ impl Client {
             input,
             audio,
             content,
+            telemetry,
             time: 0.0,
             monitors: Vec::new(),
             quality: None,
@@ -406,6 +413,14 @@ impl Client {
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }
+        let family = self.input.family();
+        forward_settings(
+            &mut self.settings,
+            &self.monitors,
+            family,
+            &self.telemetry,
+            f64::from(self.time),
+        );
         dt
     }
 
@@ -510,6 +525,8 @@ impl Client {
                 .engine
                 .set_mix_settings(MixSettings::from_settings(|k| settings.value(k)));
         }
+        self.telemetry
+            .apply_settings(telemetry_settings(&self.settings));
         if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
             eprintln!("{}: settings: {e}", self.program);
         }

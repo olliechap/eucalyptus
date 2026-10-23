@@ -59,7 +59,7 @@ pub use euc_diagnostics::CrashReport;
 pub use event::{
     looks_personal_name, looks_personal_value, AccountId, BuildId, EventClass, EventId,
     EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
-    MAX_PROPS, MAX_STR,
+    EVENTS_ASSET, MAX_PROPS, MAX_STR,
 };
 pub use ingest::{IngestServer, IngestStore};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};

@@ -36,6 +36,10 @@ pub const ENGINE_EVENTS: &str = r#"[
              ("frame_cap", Str), ("hdr", Bool), ("device_kind", Str)]),
 ]"#;
 
+/// Where a game's content keeps its events: a RON list of [`EventSchema`], cooked as data with
+/// the rest of the game's RON. [`EventRegistry::from_cooked`] reads it.
+pub const EVENTS_ASSET: &str = "telemetry/events.ron";
+
 /// What kind of event this is. It decides what may be dropped when the ring is full and what
 /// a consent level allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -204,6 +208,32 @@ impl EventRegistry {
     pub fn engine() -> Result<Self, TelemetryError> {
         let mut r = Self::new();
         r.extend(ENGINE_EVENTS)?;
+        Ok(r)
+    }
+
+    /// The engine's events, then a game's from its cooked [`EVENTS_ASSET`], so a game adds
+    /// events without code. The file may also list engine events (a cook that writes the whole
+    /// registry); each must equal the engine's declaration exactly, so a game can neither
+    /// change an engine event's props nor its ids.
+    pub fn from_cooked(ron_text: &str) -> Result<Self, TelemetryError> {
+        let mut r = Self::engine()?;
+        let list: Vec<EventSchema> =
+            ron::from_str(ron_text).map_err(|e| TelemetryError::Registry(e.to_string()))?;
+        let mut added = Vec::new();
+        for schema in list {
+            match r.id(&schema.name).and_then(|id| r.schema(id)) {
+                Some(engine) if *engine == schema => {}
+                Some(_) => {
+                    return Err(TelemetryError::Registry(format!(
+                        "{} is an engine event and differs from the engine's declaration",
+                        schema.name
+                    )))
+                }
+                None => added.push(schema),
+            }
+        }
+        let text = ron::to_string(&added).map_err(|e| TelemetryError::Registry(e.to_string()))?;
+        r.extend(&text)?;
         Ok(r)
     }
 
@@ -481,6 +511,37 @@ mod tests {
                 "device_kind"
             ]
         );
+    }
+
+    #[test]
+    fn registry_from_cooked_asset_equals_builtin() {
+        let builtin = EventRegistry::engine().unwrap();
+        // A cook that writes the whole registry gives the engine's, id for id.
+        let whole = EventRegistry::from_cooked(ENGINE_EVENTS).unwrap();
+        assert_eq!(whole.schemas(), builtin.schemas());
+        assert_eq!(
+            EventRegistry::from_cooked("[]").unwrap().schemas(),
+            builtin.schemas()
+        );
+
+        // A game's own events follow the engine's.
+        let game = r#"[(name: "game.door_opened", owner: "game", class: Gameplay, props: [("door", Int)])]"#;
+        let r = EventRegistry::from_cooked(game).unwrap();
+        assert_eq!(&r.schemas()[..builtin.schemas().len()], builtin.schemas());
+        let id = r.id("game.door_opened").unwrap();
+        assert_eq!(usize::from(id.0), builtin.schemas().len());
+        let both = format!("{}\n", ENGINE_EVENTS.trim_end_matches(']')) + &game[1..];
+        assert_eq!(
+            EventRegistry::from_cooked(&both).unwrap().schemas(),
+            r.schemas()
+        );
+
+        // An engine event with other props is refused: the seven settings props stay.
+        let changed = r#"[(name: "settings.applied", owner: "player-settings", class: Session, props: [("preset", Str)])]"#;
+        assert!(EventRegistry::from_cooked(changed).is_err());
+        let personal =
+            r#"[(name: "game.signup", owner: "game", class: Gameplay, props: [("email", Str)])]"#;
+        assert!(EventRegistry::from_cooked(personal).is_err());
     }
 
     #[test]
