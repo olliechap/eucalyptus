@@ -8,8 +8,13 @@
 #![forbid(unsafe_code)]
 
 pub mod culling;
+pub mod debug;
 
-pub use culling::{CullStats, CullStatsReader, CullingFeature, ERROR_THRESHOLD_PX, HZB};
+pub use culling::{
+    CullStats, CullStatsReader, CullingFeature, DEBUG_DRAW_BINS, ERROR_THRESHOLD_PX,
+    FREEZE_CULLING, HZB,
+};
+pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 
 use euc_math::Vec3;
 

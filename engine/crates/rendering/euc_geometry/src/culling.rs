@@ -7,8 +7,15 @@
 //! Occlusion uses only the previous frame's HZB, tested with the previous view-projection, so an
 //! instance that comes out from behind an occluder can appear one frame late. The two-pass
 //! scheme (`geo.two_pass_occlusion`) is not built.
+//!
+//! `geo.freeze_culling` keeps each main view's draw lists from the frame it was turned on and
+//! replays them, so the camera can move and show what was culled from where it stood. Shadow
+//! views always cull. A frozen view culls again when the scene's instance count or capacity
+//! changes, since its lists name instance slots. With [`crate::debug::GeometryDebugFeature`]
+//! showing occlusion, the cull also lists occlusion-culled instances in draw bins 2 and 3.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
@@ -29,6 +36,11 @@ use euc_rhi::{
 
 /// The setting that sets the LOD error threshold in pixels.
 pub const ERROR_THRESHOLD_PX: &str = "geo.error_threshold_px";
+/// The setting that keeps the current cull results while the camera moves.
+pub const FREEZE_CULLING: &str = "geo.freeze_culling";
+/// Draw bins with the occlusion-culled lists: the renderer's two, then static and skinned
+/// instances that occlusion culled.
+pub const DEBUG_DRAW_BINS: u32 = 4;
 /// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
 pub const HZB: &str = "geometry.hzb";
 
@@ -59,6 +71,8 @@ struct DrawArgs {
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
+// List occlusion-culled instances in bins 2 and 3, with 4 added to their LOD.
+const FLAG_LIST_CULLED: u32 = 4u;
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
 
@@ -151,13 +165,22 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             lod = i;
         }
     }
+    var bin = min(geometries[info.x].header.y, 1u);
     if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
+        if ((params.flags & FLAG_LIST_CULLED) == 0u) {
+            return;
+        }
+        bin = bin + 2u;
+        let index = atomicAdd(&counts[bin], 1u);
+        let at = bin * params.capacity + index;
+        let range = geometries[info.x].lods[lod];
+        args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
+        visible_out[at] = slot | ((lod + 4u) << 28u);
         return;
     }
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
-    let bin = min(geometries[info.x].header.y, 1u);
     let index = atomicAdd(&counts[bin], 1u);
     let at = bin * params.capacity + index;
     let range = geometries[info.x].lods[lod];
@@ -245,6 +268,45 @@ impl CullStatsReader {
     }
 }
 
+/// One frozen view's draw lists, copied from the frame freezing began.
+struct Snapshot {
+    args: Buffer,
+    counts: Buffer,
+    visible: Buffer,
+    /// Scene capacity, instance count and bins when captured; any change culls again.
+    key: (u32, u32, u32),
+}
+
+impl Snapshot {
+    fn new(device: &Device, sizes: [u64; 3], key: (u32, u32, u32)) -> Option<Self> {
+        let make = |label: &str, size: u64| {
+            device
+                .create_buffer(&BufferDesc::new(
+                    label,
+                    size.max(16),
+                    BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+                ))
+                .ok()
+        };
+        Some(Self {
+            args: make("geometry.frozen.args", sizes[0])?,
+            counts: make("geometry.frozen.counts", sizes[1])?,
+            visible: make("geometry.frozen.visible", sizes[2])?,
+            key,
+        })
+    }
+
+    fn buffers(&self) -> [Buffer; 3] {
+        [self.args, self.counts, self.visible]
+    }
+
+    fn destroy(self, device: &Device) {
+        for buffer in [self.args, self.counts, self.visible] {
+            device.destroy_buffer(buffer);
+        }
+    }
+}
+
 struct CullGpu {
     cull: PipelineHandle,
     hzb_copy: PipelineHandle,
@@ -264,8 +326,13 @@ pub struct CullingFeature {
     pub threshold_px: f32,
     /// Whether to test against the HZB at all.
     pub occlusion: bool,
+    /// Keep main views' draw lists from the frame this turned on (`geo.freeze_culling`).
+    pub freeze: bool,
     views: HashMap<ViewId, Buffer>,
+    frozen: HashMap<ViewId, Snapshot>,
     stats: CullStatsReader,
+    /// `geo.debug_view`, shared with the [`crate::debug::GeometryDebugFeature`].
+    pub(crate) debug: Arc<AtomicU32>,
 }
 
 impl Default for CullingFeature {
@@ -274,8 +341,11 @@ impl Default for CullingFeature {
             gpu: None,
             threshold_px: 1.0,
             occlusion: true,
+            freeze: false,
             views: HashMap::new(),
+            frozen: HashMap::new(),
             stats: CullStatsReader::default(),
+            debug: Arc::new(AtomicU32::new(0)),
         }
     }
 }
@@ -290,6 +360,11 @@ impl CullingFeature {
     /// The handle to read per-view [`CullStats`] through after the feature is added.
     pub fn stats(&self) -> CullStatsReader {
         self.stats.clone()
+    }
+
+    /// The feature that draws `geo.debug_view` over the output, sharing this feature's lists.
+    pub fn debug_feature(&self) -> crate::debug::GeometryDebugFeature {
+        crate::debug::GeometryDebugFeature::new(self.debug.clone())
     }
 
     fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<(Buffer, Buffer)> {
@@ -429,18 +504,48 @@ impl RenderFeature for CullingFeature {
         let Some((params_buffer, stats_buffer)) = self.view_buffers(ctx.device, view.id) else {
             return;
         };
-        let Some(gpu) = &self.gpu else { return };
+        if self.gpu.is_none() {
+            return;
+        }
         let capacity = ctx.scene.capacity();
-        let bins = DRAW_BINS as u64 * capacity as u64;
+        let instance_count = ctx.scene.len();
+        let shadow = view.kind == ViewKind::Shadow;
+        let list_culled = !shadow && crate::debug::lists_culled(&self.debug);
+        let bin_count = if list_culled {
+            DEBUG_DRAW_BINS
+        } else {
+            DRAW_BINS
+        };
+        let bins = bin_count as u64 * capacity as u64;
+        let sizes = [bins * DRAW_ARGS_STRIDE, bin_count as u64 * 4, bins * 4];
+        graph.create_buffer(DRAW_ARGS, GraphBufferDesc { size: sizes[0] });
         graph.create_buffer(
-            DRAW_ARGS,
+            DRAW_COUNTS,
             GraphBufferDesc {
-                size: bins * DRAW_ARGS_STRIDE,
+                size: sizes[1].max(16),
             },
         );
-        graph.create_buffer(DRAW_COUNTS, GraphBufferDesc { size: 16 });
-        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: bins * 4 });
-        let shadow = view.kind == ViewKind::Shadow;
+        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        // Frozen: replay this view's lists, or capture them this frame when there are none
+        // that fit the scene.
+        let key = (capacity, instance_count, bin_count);
+        let mut capture = None;
+        let mut replay = None;
+        if self.freeze && !shadow {
+            match self.frozen.get(&view.id) {
+                Some(snapshot) if snapshot.key == key => replay = Some(snapshot.buffers()),
+                _ => {
+                    if let Some(old) = self.frozen.remove(&view.id) {
+                        old.destroy(ctx.device);
+                    }
+                    if let Some(snapshot) = Snapshot::new(ctx.device, sizes, key) {
+                        capture = Some(snapshot.buffers());
+                        self.frozen.insert(view.id, snapshot);
+                    }
+                }
+            }
+        }
+        let Some(gpu) = &self.gpu else { return };
         let mips = TextureDesc::full_mip_count(view.width, view.height);
         let hzb = (!shadow && self.occlusion).then(|| {
             graph.history_texture(
@@ -451,7 +556,6 @@ impl RenderFeature for CullingFeature {
         });
         let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
-        let instance_count = ctx.scene.len();
         let threshold = self.threshold_px;
         let (width, height) = (view.width, view.height);
         graph.add_pass(
@@ -459,12 +563,16 @@ impl RenderFeature for CullingFeature {
             InsertionPoint::PreDepth,
             PassKind::Compute { async_ok: true },
             move |pass| {
-                let mut write = |name: &str| {
-                    pass.buffer(name)
-                        .map(|b| pass.write_buffer(b, BufferWrite::Storage))
+                let usage = if replay.is_some() {
+                    BufferWrite::Copy
+                } else {
+                    BufferWrite::Storage
                 };
+                let mut write = |name: &str| pass.buffer(name).map(|b| pass.write_buffer(b, usage));
                 let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
-                let previous = hzb.map(|h| pass.read_texture(h.previous, TextureRead::Sampled));
+                let previous = hzb
+                    .filter(|_| replay.is_none())
+                    .map(|h| pass.read_texture(h.previous, TextureRead::Sampled));
                 pass.side_effect();
                 Box::new(move |ctx| {
                     let (Some(args), Some(counts), Some(visible), Some(view_buffer)) = (
@@ -475,10 +583,20 @@ impl RenderFeature for CullingFeature {
                     ) else {
                         return;
                     };
+                    let lists = [args, counts, visible];
+                    if let Some(frozen) = replay {
+                        // The stats keep the frozen frame's counts.
+                        for ((from, to), size) in frozen.iter().zip(lists).zip(sizes) {
+                            ctx.encoder.copy_buffer(*from, 0, to, 0, size);
+                        }
+                        return;
+                    }
                     let hzb_texture = previous.and_then(|t| ctx.texture(t));
                     let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
                         && hzb_texture.is_some();
-                    let flags = u32::from(hzb_valid) | if shadow { 2 } else { 0 };
+                    let flags = u32::from(hzb_valid)
+                        | if shadow { 2 } else { 0 }
+                        | if list_culled { 4 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
                     for word in [instance_count, capacity, flags, mips as u32] {
                         bytes.extend(word.to_le_bytes());
@@ -520,6 +638,11 @@ impl RenderFeature for CullingFeature {
                     ctx.encoder
                         .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
                     ctx.encoder.end_compute_pass();
+                    if let Some(frozen) = capture {
+                        for ((from, to), size) in lists.iter().zip(frozen).zip(sizes) {
+                            ctx.encoder.copy_buffer(*from, 0, to, 0, size);
+                        }
+                    }
                 })
             },
         );
@@ -589,16 +712,34 @@ impl RenderFeature for CullingFeature {
         );
     }
 
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if !self.freeze {
+            for (_, snapshot) in self.frozen.drain() {
+                snapshot.destroy(ctx.device);
+            }
+        }
+        Ok(())
+    }
+
     fn settings(&self) -> &'static [&'static str] {
-        &[ERROR_THRESHOLD_PX]
+        &[ERROR_THRESHOLD_PX, FREEZE_CULLING]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        if key == ERROR_THRESHOLD_PX {
-            if let Some(px) = value.as_f64() {
-                self.threshold_px = (px as f32).max(0.0);
-                return true;
+        match key {
+            ERROR_THRESHOLD_PX => {
+                if let Some(px) = value.as_f64() {
+                    self.threshold_px = (px as f32).max(0.0);
+                    return true;
+                }
             }
+            FREEZE_CULLING => {
+                if let Some(on) = value.as_bool() {
+                    self.freeze = on;
+                    return true;
+                }
+            }
+            _ => {}
         }
         false
     }
