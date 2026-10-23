@@ -736,6 +736,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - Build, query and crowd settings are live; crowd LOD by viewer distance; `nav_bake`, `nav_find_path`, `nav_dump_tiles` and `nav_validate` engine tools (NAV-03, review).
 - Auto mantle links, ladder links from ladders and tagged colliders, gated doors, link costs and pace from the agent profile, traversal events in order (NAV-04, review).
 - Moving obstacles and runtime area marks in the tile cache, budgeted rebuilds on jobs swapped in whole batches, corridors mended in place (NAV-05, review).
+- Bounded path cost queries with node and cost limits and an exact expansion count, for behaviour's position queries (NAV-12, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).

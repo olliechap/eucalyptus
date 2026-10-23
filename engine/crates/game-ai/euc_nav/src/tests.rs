@@ -776,3 +776,180 @@ fn crowd_lod_follows_distance_to_the_nearest_viewer() {
         ]
     );
 }
+
+const NO_LIMIT: PathCostLimits = PathCostLimits {
+    max_nodes: usize::MAX,
+    max_cost: f32::INFINITY,
+};
+
+#[test]
+fn path_cost_matches_find_path_within_limits() {
+    // The wall of holes at x = 4 from the raycast test, with a costly band beyond it.
+    let blocked: Vec<(usize, usize)> = (0..6).map(|j| (4, j)).collect();
+    let tile = grid_tile(0, 0, 8.0, 8, &blocked, &|i, _| u8::from(i == 6) * 3);
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(Arc::new(tile)).unwrap();
+    let layer = NavLayer(0);
+    let f = QueryFilter::default().with_area_cost(AreaId(3), 4.0);
+    let mut query = PathCostQuery::new();
+    let mut again = PathCostQuery::new();
+    let mut rng = Rng::stream(3, StreamId::from_name("cost"));
+    let mut turned = 0;
+    for _ in 0..300 {
+        let (a, pa) = mesh
+            .random_point(layer, wp(4.0, 0.0, 4.0), 6.0, &f, &mut rng)
+            .unwrap();
+        let (_, pb) = mesh
+            .random_point(layer, wp(4.0, 0.0, 4.0), 6.0, &f, &mut rng)
+            .unwrap();
+        let (_, full, partial) = mesh
+            .find_path_to(layer, pa, &PathGoal::Point(pb), EXT, &f, None)
+            .unwrap();
+        assert!(!partial);
+        let got = query.run(&mesh, layer, pa, pb, EXT, &f, NO_LIMIT);
+        let cost = got.cost.unwrap();
+        // The node count is exact and the same from a fresh query.
+        assert_eq!(got, again.run(&mesh, layer, pa, pb, EXT, &f, NO_LIMIT));
+        assert_eq!(
+            got,
+            PathCostQuery::new().run(&mesh, layer, pa, pb, EXT, &f, NO_LIMIT)
+        );
+        // Where the goal is not in plain sight, the costs agree; where it is, find_path_to
+        // may take the straight line for less.
+        if mesh.raycast(a, pa, pb, &f).unwrap().hit {
+            turned += 1;
+            assert!((cost - full).abs() < 1e-3, "{cost} vs {full}");
+        } else {
+            assert!(full <= cost + 1e-3, "{full} > {cost}");
+        }
+        assert!(cost >= pa.distance(pb) as f32 - 1e-3);
+    }
+    assert!(turned > 30, "{turned}");
+}
+
+#[test]
+fn path_cost_stops_at_each_limit() {
+    let blocked: Vec<(usize, usize)> = (0..6).map(|j| (4, j)).collect();
+    let tile = grid_tile(0, 0, 8.0, 8, &blocked, &|_, _| 0);
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(Arc::new(tile)).unwrap();
+    let layer = NavLayer(0);
+    let f = QueryFilter::default();
+    let (from, to) = (wp(1.0, 0.0, 1.0), wp(7.0, 0.0, 1.0));
+    let mut query = PathCostQuery::new();
+    let full = query.run(&mesh, layer, from, to, EXT, &f, NO_LIMIT);
+    let cost = full.cost.unwrap();
+    assert!(cost > 12.0, "{cost}");
+    assert!(full.expanded > 4);
+    // The node limit: it stops after exactly that many expansions.
+    for max_nodes in [1, 2, full.expanded - 1] {
+        let got = query.run(
+            &mesh,
+            layer,
+            from,
+            to,
+            EXT,
+            &f,
+            PathCostLimits {
+                max_nodes,
+                max_cost: f32::INFINITY,
+            },
+        );
+        assert_eq!(got.cost, Err(PathCostStop::NodeLimit));
+        assert_eq!(got.expanded, max_nodes);
+    }
+    let exact = PathCostLimits {
+        max_nodes: full.expanded,
+        max_cost: f32::INFINITY,
+    };
+    assert_eq!(query.run(&mesh, layer, from, to, EXT, &f, exact), full);
+    // The cost limit: a path just over it is refused, sooner than the full search.
+    let under = query.run(
+        &mesh,
+        layer,
+        from,
+        to,
+        EXT,
+        &f,
+        PathCostLimits {
+            max_nodes: usize::MAX,
+            max_cost: cost - 0.01,
+        },
+    );
+    assert_eq!(under.cost, Err(PathCostStop::CostLimit));
+    assert!(under.expanded <= full.expanded);
+    let tight = query.run(
+        &mesh,
+        layer,
+        from,
+        to,
+        EXT,
+        &f,
+        PathCostLimits {
+            max_nodes: usize::MAX,
+            max_cost: 7.0,
+        },
+    );
+    assert_eq!(tight.cost, Err(PathCostStop::CostLimit));
+    assert!(tight.expanded < full.expanded, "{tight:?} {full:?}");
+    let at = query.run(
+        &mesh,
+        layer,
+        from,
+        to,
+        EXT,
+        &f,
+        PathCostLimits {
+            max_nodes: usize::MAX,
+            max_cost: cost,
+        },
+    );
+    assert_eq!(at, full);
+    // Nothing near the ends, and islands with no link, cost nothing to rule out.
+    let off = query.run(&mesh, layer, wp(50.0, 0.0, 50.0), to, EXT, &f, NO_LIMIT);
+    assert_eq!(
+        off.cost,
+        Err(PathCostStop::Failed(PathFailure::NoStartPoly))
+    );
+    assert_eq!(off.expanded, 0);
+    let mut islands = NavMesh::new();
+    islands.add_tile(plain(0, 0)).unwrap();
+    islands.add_tile(plain(2, 0)).unwrap();
+    let (a, b) = (wp(2.0, 0.0, 4.0), wp(20.0, 0.0, 4.0));
+    let apart = query.run(&islands, layer, a, b, EXT, &f, NO_LIMIT);
+    assert_eq!(
+        apart.cost,
+        Err(PathCostStop::Failed(PathFailure::Unreachable))
+    );
+    assert_eq!(apart.expanded, 0);
+    // A shut gate leaves the rooms connected, so the search runs; the node limit bounds it.
+    let mut door = NavLink::new(
+        NavLinkKind::Door,
+        wp(7.5, 0.0, 4.0),
+        wp(16.5, 0.0, 4.0),
+        true,
+    );
+    door.gate = Some(GateId(1));
+    islands.add_link(layer, door).unwrap();
+    islands.set_gate_open(GateId(1), false);
+    let shut = query.run(&islands, layer, a, b, EXT, &f, NO_LIMIT);
+    assert_eq!(
+        shut.cost,
+        Err(PathCostStop::Failed(PathFailure::Unreachable))
+    );
+    assert_eq!(shut.expanded, 64);
+    let bounded = query.run(
+        &islands,
+        layer,
+        a,
+        b,
+        EXT,
+        &f,
+        PathCostLimits {
+            max_nodes: 16,
+            max_cost: f32::INFINITY,
+        },
+    );
+    assert_eq!(bounded.cost, Err(PathCostStop::NodeLimit));
+    assert_eq!(bounded.expanded, 16);
+}

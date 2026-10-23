@@ -32,6 +32,8 @@
 - Dynamic obstacles and area marking (NAV-05, review): `move_obstacle`, `add_area`, budgeted
   `TileCache::rebuild` on jobs with whole-batch swaps, `PathCorridor::repair` and in-place crowd
   repair; tests in `euc_nav_build/tests/dynamic.rs`.
+- Bounded path cost (NAV-12, review): `PathCostQuery` with node and cost limits, an exact
+  expansion count and reused buffers, for behaviour's position queries.
 - **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
   renderer path for the debug draws. Settings: 19 keys, 10 live (`flowfield_min_agents` and the
   debug draws are not).
@@ -196,7 +198,7 @@ long-path budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | NAV-05 | todo |
+| P3a | S | NAV-05 | review |
 
 **Goal.** A path cost query for many short questions, such as behaviour's position queries. It
 stops at a node limit and a cost limit, reports how many nodes it expanded, and returns the cost or

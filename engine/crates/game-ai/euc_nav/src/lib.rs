@@ -32,8 +32,8 @@ pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat
 pub use format::{MNAV_EXTENSION, MNAV_VERSION};
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{
-    CorridorEvent, CorridorStep, PathCorridor, Waypoint, WaypointKind, MAX_SEARCH_NODES,
-    REPAIR_MAX_NODES,
+    CorridorEvent, CorridorStep, PathCorridor, PathCost, PathCostLimits, PathCostQuery,
+    PathCostStop, Waypoint, WaypointKind, MAX_SEARCH_NODES, REPAIR_MAX_NODES,
 };
 pub use profile::{AgentProfileAsset, LinkCostAsset};
 pub use query::NavRaycastHit;
