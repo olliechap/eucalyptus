@@ -60,7 +60,7 @@ pub enum DrawCmd {
     },
     /// A band along a circle with round ends: `radius` to the middle of the band, `width`
     /// across it, from `start` clockwise through `sweep` radians, where 0 is 12 o'clock. A
-    /// sweep of a full turn or more is a whole ring. Used by [`crate::RingMeter`].
+    /// sweep of a full turn or more is a whole ring. Used by `euc_ui`'s `RingMeter`.
     Arc {
         center: (f32, f32),
         radius: f32,

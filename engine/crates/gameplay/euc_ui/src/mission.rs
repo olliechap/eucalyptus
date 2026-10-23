@@ -23,6 +23,11 @@ use crate::tree::{UiNodeId, UiTree};
 use crate::widgets::{A11yRole, MeasureCx, PaintCx, PropValue, TextSource, Widget};
 use crate::UiError;
 
+pub use euc_ui_core::hud_data::{
+    DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
+    ScreenMarker, WorldMarkerKind,
+};
+
 macro_rules! any_impl {
     () => {
         fn as_any(&self) -> &dyn Any {
@@ -32,16 +37,6 @@ macro_rules! any_impl {
             self
         }
     };
-}
-
-/// List data for the mission HUD widgets, carried by [`PropValue::Hud`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum HudData {
-    Kills(Vec<KillEntry>),
-    Objectives(Vec<Objective>),
-    Damage(Vec<DamageArc>),
-    Map(MapView),
-    Markers(Vec<ScreenMarker>),
 }
 
 fn faded(c: Color, k: f32) -> Color {
@@ -351,14 +346,6 @@ impl HitMarkerFeed {
 
 // ----- damage direction -----
 
-/// One damage indicator: where the damage came from, in degrees clockwise from straight ahead,
-/// and how strongly it shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DamageArc {
-    pub bearing: f32,
-    pub alpha: f32,
-}
-
 /// Arcs around the centre pointing at where damage came from. Property: `arcs`
 /// ([`HudData::Damage`]). Style: `alert-color`, `stroke-width` for the band (8 when 0).
 #[derive(Clone, Debug, PartialEq)]
@@ -488,17 +475,6 @@ impl DamageFeed {
 }
 
 // ----- kill feed -----
-
-/// One kill feed row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct KillEntry {
-    pub killer: TextSource,
-    pub weapon: TextSource,
-    pub victim: TextSource,
-    /// The local player is involved: the row gets the style's background.
-    pub highlight: bool,
-    pub alpha: f32,
-}
 
 fn row_text(cx: &mut MeasureCx, parts: &[&TextSource], gap: f32) -> Size {
     let mut w = 0.0;
@@ -691,32 +667,6 @@ impl KillFeedModel {
 
 // ----- objectives -----
 
-/// Where an objective stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObjectiveState {
-    Active,
-    Done,
-    Failed,
-}
-
-/// One objective row: its text, its state and an optional count (`2/5`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Objective {
-    pub text: TextSource,
-    pub state: ObjectiveState,
-    pub progress: Option<(u32, u32)>,
-}
-
-impl Objective {
-    pub fn active(text: TextSource) -> Self {
-        Self {
-            text,
-            state: ObjectiveState::Active,
-            progress: None,
-        }
-    }
-}
-
 /// The mission's objectives, one row each: a box (filled in `accent-color` when done, in
 /// `alert-color` when failed), the text and its count. Done rows are dimmed. Property:
 /// `objectives` ([`HudData::Objectives`]).
@@ -832,50 +782,6 @@ impl MapFrame {
             (x - self.origin.0) / self.size_m.0.max(1e-6),
             (z - self.origin.1) / self.size_m.1.max(1e-6),
         )
-    }
-}
-
-/// How a map marker is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MarkerShape {
-    Dot,
-    Square,
-    /// A chevron pointing along a heading in degrees clockwise from north.
-    Arrow(f32),
-    Icon(ImageId),
-}
-
-/// A marker on the minimap at a world `(x, z)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MapMarker {
-    pub x: f64,
-    pub z: f64,
-    pub shape: MarkerShape,
-    /// `None` draws in the style's `accent-color`.
-    pub color: Option<Color>,
-    /// Kept on the map's edge when out of range (objectives); otherwise hidden.
-    pub clamp: bool,
-}
-
-/// What the minimap shows this frame.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MapView {
-    pub player: (f64, f64),
-    /// Degrees clockwise from north.
-    pub heading: f32,
-    /// Metres from the centre to the edge.
-    pub range_m: f64,
-    pub markers: Vec<MapMarker>,
-}
-
-impl Default for MapView {
-    fn default() -> Self {
-        Self {
-            player: (0.0, 0.0),
-            heading: 0.0,
-            range_m: 50.0,
-            markers: Vec::new(),
-        }
     }
 }
 
@@ -1061,16 +967,6 @@ impl Widget for Minimap {
 
 // ----- markers projected from the world -----
 
-/// What a world marker is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorldMarkerKind {
-    /// Always shown: on screen at its point with its distance, off screen as an arrow on the
-    /// edge pointing at it.
-    Waypoint,
-    /// Shown only on screen and in range, fading with distance, decluttered and capped.
-    Nameplate,
-}
-
 /// A marker at a world position.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldMarker {
@@ -1132,24 +1028,6 @@ impl ProjectionDesc {
         }
         self
     }
-}
-
-/// A marker placed on the screen.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScreenMarker {
-    pub kind: WorldMarkerKind,
-    pub x: f32,
-    pub y: f32,
-    /// Metres from the camera.
-    pub distance: f32,
-    pub label: TextSource,
-    pub color: Option<Color>,
-    pub health: Option<f32>,
-    pub alpha: f32,
-    /// A waypoint clamped to the edge; `angle` is the direction to it, degrees clockwise from
-    /// screen up.
-    pub offscreen: bool,
-    pub angle: f32,
 }
 
 /// Projects markers with the camera's `project` callback, clamps waypoints that are off screen

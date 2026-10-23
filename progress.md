@@ -147,9 +147,9 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
 | 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
 | 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
-| 35 | UI runtime | `euc_ui` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** `euc_ui_core` split, input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
+| 35 | UI runtime | `euc_ui`, `euc_ui_core` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), bitmap fonts, widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
 | 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, rebind rows, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
-| 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; a camera beat; text boxes that type, scroll, page and wait | **P3:** the closing beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** weekly live content. **P7:** v3 |
+| 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; a camera beat; text boxes that type, scroll, page, wait and ask a question | **P3:** the closing beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** weekly live content. **P7:** v3 |
 | **Networking** | | | | | | |
 | 38 | Transport | — | — | ⚪ | Not started | **P3 (v1):** sockets, tokens, channels, network conditioner, loopback, QUIC control plane, relay. **P6 (v2):** in-house, batched IO, hole punching. **P7:** shard links |
 | 39 | Replication | — | — | ⚪ | Not started | **P3 (v1):** registry, baselines and deltas, RPCs, relevancy, ownership, replay log. **P4:** cells. **P6 (v2):** interest management at 150 players. **P7:** server meshing |
@@ -800,7 +800,7 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - **P5 (v2):** WASM sandbox, WASM back end for graphs, mission scripting, mod loader, trial pipeline for agent code.
 - **P7 (v3):** console AOT for mods, signed UGC.
 
-#### 35. UI runtime: `euc_ui` (L4)
+#### 35. UI runtime: `euc_ui`, `euc_ui_core` (L4)
 
 Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 ↑ world map · P5 v2 localisation, accessibility · P6 ↑ · P7 v3
 
@@ -811,9 +811,11 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - Controller focus navigation, pointer input, screen stack, menu input bridge; string tables by `LocKey`.
 - GPU draw at the renderer's UI point with a CPU reference rasteriser; HUD prompts, meters, toasts, subtitles, compass.
 - Sample menu and HUD with GPU goldens on the software driver; `UiDriver` and the `ui_*` agent tools, which press keys through the menu input bridge.
+- Bitmap fonts from a glyph grid, picked by `font-family` and drawn at whole-pixel scale (UI-01, in review).
+- `euc_ui_core` split out: tree, signals, layout, styling and text with no renderer dependency, re-exported by `euc_ui` (UI-03, in review).
 
 **To do**
-- **P2–P4 (v1):** the `euc_ui_core` split; style inheritance; box shadows; `em` units; MSDF glyphs; templates; transitions; ECS and resource bindings; input glyph images; subtitle timing and line rules; captions; HDR paper white; per-layer draw lists; partial atlas uploads; more goldens; a measured GPU budget; debug overlay.
+- **P2–P4 (v1):** style inheritance; box shadows; `em` units; MSDF glyphs; templates; transitions; ECS and resource bindings; input glyph images; subtitle timing and line rules; captions; HDR paper white; per-layer draw lists; partial atlas uploads; more goldens; a measured GPU budget; debug overlay.
 - **P3:** mission HUD (minimap, kill feed, hit markers, damage indicators, crosshair, waypoints, nameplates), session browser.
 - **P4:** race boards, the world map, race HUD.
 - **P5 (v2):** ICU localisation for 10 languages, BiDi and RTL, text input and IME, accessibility and screen reader, pager and phone widgets; world-space UI.
@@ -843,6 +845,7 @@ Roadmap: P1 — · P2 S a camera beat · P3 ↑ the closing beat · P4 ↑ race 
 
 **Done**
 - Camera `Sequence` from versioned RON with shots, blends, cuts and checkpoints; `Sequencer` on the tick; `CinematicCamera`; `CameraBeat`.
+- Text boxes that type, scroll, page and wait, and end in a choice the player answers (NARR-01, review).
 
 **To do**
 - **P3:** the beat that closes the P3 mission.

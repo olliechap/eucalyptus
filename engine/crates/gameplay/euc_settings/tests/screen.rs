@@ -464,3 +464,50 @@ fn the_default_style_fits_a_short_window_with_back_on_screen() {
         assert!(ui.style(panel).unwrap().background.a > 0.5);
     }
 }
+
+#[test]
+fn the_screen_draws_in_a_bitmap_font_the_game_loads() {
+    let settings = settings();
+    let mut ui = tree(&settings, 1280.0, 720.0);
+    let mut cx = ReactiveCx::new();
+    let mut screen = SettingsScreen::new(ScreenStyle::default());
+    let audio = state(&settings, Page::Audio, &[]);
+    frame(
+        &mut screen,
+        &mut ui,
+        &mut cx,
+        &audio,
+        &UiFrameInput::default(),
+    );
+    // The game loads its font after start-up and styles every widget with it.
+    let (desc, image) = euc_ui::sample_bitmap_font();
+    ui.text_system()
+        .add_bitmap_font("game-pixel", desc, &image)
+        .unwrap();
+    ui.add_style_sheet("* { font-family: game-pixel; }")
+        .unwrap();
+    frame(
+        &mut screen,
+        &mut ui,
+        &mut cx,
+        &audio,
+        &UiFrameInput::default(),
+    );
+    let glyphs: Vec<euc_ui::Rect> = ui
+        .draw_list()
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            euc_ui::DrawCmd::Glyph { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert!(glyphs.len() > 20, "{} glyphs", glyphs.len());
+    for r in &glyphs {
+        assert!(
+            r.w % 8.0 == 0.0 && r.w == r.h,
+            "a whole multiple of the cell: {r:?}"
+        );
+        assert_eq!((r.x.fract(), r.y.fract()), (0.0, 0.0), "{r:?}");
+    }
+}

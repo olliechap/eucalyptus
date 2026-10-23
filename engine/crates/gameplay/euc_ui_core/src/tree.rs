@@ -17,7 +17,7 @@ use crate::style::{
     StyleTarget, Track, DEFAULT_THEME,
 };
 use crate::text::TextSystem;
-use crate::widgets::{
+use crate::widget::{
     A11yRole, AccessibilityNode, EventResult, MeasureCx, PaintCx, PropValue, Screen, UiEvent,
     Widget,
 };
@@ -64,7 +64,7 @@ impl Default for UiRootDesc {
     }
 }
 
-/// One frame of UI input, already mapped from actions (see [`crate::UiInputBridge`]).
+/// One frame of UI input, already mapped from actions (see `euc_ui::UiInputBridge`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiFrameInput {
     /// A navigation step this frame (already repeat-limited).
@@ -228,7 +228,7 @@ impl UiTree {
             debug_layout: false,
             stats: UiStats::default(),
         };
-        let root = tree.alloc(None, Box::new(crate::widgets::Panel));
+        let root = tree.alloc(None, Box::new(crate::widget::Panel));
         tree.nodes[root as usize].inline = vec![
             ("width".into(), "100%".into()),
             ("height".into(), "100%".into()),

@@ -1,0 +1,28 @@
+[package]
+name = "euc_ui_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = true
+
+[dependencies]
+euc_input = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+serde = { workspace = true }
+swash = { workspace = true }
+taffy = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# euc_ui_core is a client crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

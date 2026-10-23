@@ -16,6 +16,7 @@ euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
+euc_ui_core = { workspace = true }
 serde = { workspace = true }
 swash = { workspace = true }
 taffy = { workspace = true }

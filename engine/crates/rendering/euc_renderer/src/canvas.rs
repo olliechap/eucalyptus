@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use euc_math::GlyphGrid;
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, BufferDesc, BufferUsage, ColorTarget, Device, Format,
@@ -701,36 +702,30 @@ impl BitmapFont {
             .all(|c| c == '\n' || self.glyphs.contains_key(&c))
     }
 
+    /// The grid layout this font shares with the UI's bitmap fonts.
+    pub fn grid(&self) -> GlyphGrid {
+        GlyphGrid {
+            glyph_width: self.glyph_width,
+            glyph_height: self.glyph_height,
+            columns: self.columns,
+            line_gap: self.line_gap,
+        }
+    }
+
     /// Quads for `text` with its top-left at `x`, `y`; `\n` starts a new line.
     pub fn quads(&self, text: &str, x: i32, y: i32, tint: [f32; 4]) -> Vec<CanvasQuad> {
-        let mut out = Vec::with_capacity(text.len());
-        let (mut cx, mut cy) = (x, y);
-        for ch in text.chars() {
-            if ch == '\n' {
-                cx = x;
-                cy += (self.glyph_height + self.line_gap) as i32;
-                continue;
-            }
-            if let Some(index) = self.glyph(ch) {
-                let src = [
-                    (index % self.columns) * self.glyph_width,
-                    (index / self.columns) * self.glyph_height,
-                    self.glyph_width,
-                    self.glyph_height,
-                ];
-                out.push(CanvasQuad::new(self.texture, src, [cx, cy]).tinted(tint));
-            }
-            cx += self.glyph_width as i32;
-        }
-        out
+        let grid = self.grid();
+        grid.place(text, |ch| self.glyph(ch))
+            .into_iter()
+            .map(|g| {
+                CanvasQuad::new(self.texture, grid.cell(g.index), [x + g.x, y + g.y]).tinted(tint)
+            })
+            .collect()
     }
 
     /// The width of the longest line of `text`, in pixels.
     pub fn width(&self, text: &str) -> u32 {
-        text.split('\n')
-            .map(|l| l.chars().count() as u32 * self.glyph_width)
-            .max()
-            .unwrap_or(0)
+        self.grid().width(text)
     }
 }
 

@@ -7,11 +7,17 @@
 //! Each font knows its family, full name and weight from its own name and OS/2 tables, so a
 //! style's `font-family` and `font-weight` pick a font with [`TextSystem::find_font`]. The
 //! picked font is tried first for every character; the rest of the chain is the fallback.
+//!
+//! A bitmap font ([`TextSystem::add_bitmap_font`]) is a grid of fixed-size glyphs from an
+//! image, for pixel-art games. `font-family` picks it by the name it was added under; it draws at
+//! a whole multiple of its glyph size, every glyph on a whole pixel, and is never a fallback for
+//! other fonts.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 
+use euc_math::GlyphGrid;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
 use swash::text::cluster::Whitespace;
@@ -35,6 +41,44 @@ struct Font {
     data: Vec<u8>,
     offset: u32,
     key: CacheKey,
+}
+
+/// A bitmap font: glyphs in a grid of equal cells in an RGBA8 image whose width is
+/// `columns * glyph_w`. A glyph's ink is the image's alpha.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BitmapFontDesc {
+    pub glyph_w: u32,
+    pub glyph_h: u32,
+    /// Cells per row of the image.
+    pub columns: u32,
+    /// The character in the first cell; each later cell, row by row, is the next character.
+    pub first_char: char,
+    /// Characters drawn from other cells, which win over the `first_char` order.
+    pub map: Vec<(char, u16)>,
+}
+
+/// Bitmap fonts take the ids from here up, after the vector fonts' chain.
+const BITMAP_FONT_BASE: u16 = 0x8000;
+
+struct BitmapFace {
+    name: String,
+    grid: GlyphGrid,
+    cells: u32,
+    glyphs: HashMap<char, u16>,
+    /// The image's alpha, `width` texels a row.
+    coverage: Vec<u8>,
+    width: u32,
+}
+
+impl BitmapFace {
+    /// The whole multiple of the glyph height nearest `size_px`, at least 1, and small enough
+    /// that a glyph fits on an atlas page.
+    fn scale(&self, size_px: f32) -> u32 {
+        let largest = self.grid.glyph_width.max(self.grid.glyph_height);
+        let fits = (ATLAS_PAGE / (largest + 1)).max(1);
+        let want = (size_px / self.grid.glyph_height as f32).round();
+        (want.max(1.0) as u32).min(fits)
+    }
 }
 
 /// Family names that stand for "any font": they match the head of the chain.
@@ -232,6 +276,7 @@ type LayoutKey = (String, u32, Option<u32>, u8, Option<FontId>);
 /// Fonts, shaping, the layout cache and the glyph atlas.
 pub struct TextSystem {
     fonts: Vec<Font>,
+    bitmaps: Vec<BitmapFace>,
     shape: ShapeContext,
     scale: ScaleContext,
     layouts: HashMap<LayoutKey, Rc<TextLayout>>,
@@ -261,6 +306,7 @@ impl TextSystem {
     pub fn new() -> Self {
         Self {
             fonts: Vec::new(),
+            bitmaps: Vec::new(),
             shape: ShapeContext::new(),
             scale: ScaleContext::new(),
             layouts: HashMap::new(),
@@ -279,7 +325,7 @@ impl TextSystem {
         let family = name_string(&font, &[StringId::TypographicFamily, StringId::Family]);
         let full = name_string(&font, &[StringId::Full]);
         let weight = font.attributes().weight().0.clamp(1, 1000);
-        if self.fonts.len() >= usize::from(u16::MAX) {
+        if self.fonts.len() >= usize::from(BITMAP_FONT_BASE) {
             return Err(UiError::Font("too many fonts".into()));
         }
         self.fonts.push(Font {
@@ -295,6 +341,70 @@ impl TextSystem {
         Ok(FontId(self.fonts.len() as u16 - 1))
     }
 
+    /// Adds a bitmap font named `name`, the name a style's `font-family` picks it by. `image`
+    /// is RGBA8, `desc.columns * desc.glyph_w` texels wide.
+    pub fn add_bitmap_font(
+        &mut self,
+        name: &str,
+        desc: BitmapFontDesc,
+        image: &[u8],
+    ) -> Result<FontId, UiError> {
+        let bad = |why: &str| Err(UiError::Font(format!("{name}: {why}")));
+        if desc.glyph_w == 0 || desc.glyph_h == 0 || desc.columns == 0 {
+            return bad("glyph size and columns must be at least 1");
+        }
+        let width = desc.columns.saturating_mul(desc.glyph_w);
+        let row = width as usize * 4;
+        if image.is_empty() || !image.len().is_multiple_of(row) {
+            return bad("the image is not whole rows of columns * glyph_w RGBA8 texels");
+        }
+        let height = (image.len() / row) as u32;
+        let rows = height / desc.glyph_h;
+        if rows == 0 {
+            return bad("the image is shorter than one glyph");
+        }
+        if self.bitmaps.len() >= usize::from(u16::MAX - BITMAP_FONT_BASE) {
+            return Err(UiError::Font("too many bitmap fonts".into()));
+        }
+        let cells = (rows * desc.columns).min(u32::from(u16::MAX));
+        let mut glyphs = HashMap::new();
+        for i in 0..cells {
+            if let Some(ch) = char::from_u32(desc.first_char as u32 + i) {
+                glyphs.insert(ch, i as u16);
+            }
+        }
+        for (ch, cell) in &desc.map {
+            if u32::from(*cell) >= cells {
+                return bad(&format!("{ch:?} maps to cell {cell}, past the last"));
+            }
+            glyphs.insert(*ch, *cell);
+        }
+        self.bitmaps.push(BitmapFace {
+            name: name.to_string(),
+            grid: GlyphGrid::new(desc.glyph_w, desc.glyph_h, desc.columns),
+            cells,
+            glyphs,
+            coverage: image.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
+            width,
+        });
+        self.layouts.clear();
+        Ok(FontId(BITMAP_FONT_BASE + self.bitmaps.len() as u16 - 1))
+    }
+
+    fn bitmap(&self, font: FontId) -> Option<&BitmapFace> {
+        let i = font.0.checked_sub(BITMAP_FONT_BASE)?;
+        self.bitmaps.get(usize::from(i))
+    }
+
+    /// Whether `font` is a bitmap font.
+    pub fn is_bitmap(&self, font: FontId) -> bool {
+        self.bitmap(font).is_some()
+    }
+
+    fn known(&self, font: FontId) -> bool {
+        usize::from(font.0) < self.fonts.len() || self.bitmap(font).is_some()
+    }
+
     /// Reads a TTF or OTF file.
     pub fn load_font(&mut self, path: &Path) -> Result<FontId, UiError> {
         let data = std::fs::read(path)
@@ -306,14 +416,17 @@ impl TextSystem {
         self.fonts.iter().map(|f| f.name.as_str()).collect()
     }
 
-    /// A font's family name from its name table, such as `Ubuntu`.
+    /// A font's family name from its name table, such as `Ubuntu`; a bitmap font's name.
     pub fn font_family(&self, font: FontId) -> Option<&str> {
+        if let Some(face) = self.bitmap(font) {
+            return Some(face.name.as_str());
+        }
         self.fonts
             .get(usize::from(font.0))
             .map(|f| f.family.as_str())
     }
 
-    /// A font's weight from its OS/2 table: 400 is regular, 700 bold.
+    /// A font's weight from its OS/2 table: 400 is regular, 700 bold. `None` for a bitmap font.
     pub fn font_weight(&self, font: FontId) -> Option<u16> {
         self.fonts.get(usize::from(font.0)).map(|f| f.weight)
     }
@@ -322,7 +435,8 @@ impl TextSystem {
     /// the chain. Each name is tried in order against a font's full name and the name it was
     /// added under (or that file's stem), then its family; generic names such as `sans-serif`
     /// are skipped. Among a family's fonts the weight nearest `weight` (400 when unset) wins.
-    /// A weight with no family looks among the head font's family.
+    /// A weight with no family looks among the head font's family. A bitmap font matches by the
+    /// name it was added under, before any other font of that name.
     pub fn find_font(&self, families: &[String], weight: Option<u16>) -> Option<FontId> {
         let nearest = |candidates: Vec<usize>, want: u16| {
             candidates
@@ -337,6 +451,13 @@ impl TextSystem {
                 .any(|g| g.eq_ignore_ascii_case(family))
             {
                 continue;
+            }
+            if let Some(i) = self
+                .bitmaps
+                .iter()
+                .position(|b| b.name.eq_ignore_ascii_case(family))
+            {
+                return Some(FontId(BITMAP_FONT_BASE + i as u16));
             }
             let named: Vec<usize> = (0..self.fonts.len())
                 .filter(|i| {
@@ -391,8 +512,18 @@ impl TextSystem {
         self.metrics_in(None, size_px)
     }
 
-    /// Like [`Self::metrics`], for `font` (the head of the chain when `None`).
+    /// Like [`Self::metrics`], for `font` (the head of the chain when `None`). A bitmap font's
+    /// ascent is its scaled glyph height, with no descent.
     pub fn metrics_in(&self, font: Option<FontId>, size_px: f32) -> (f32, f32, f32) {
+        if let Some(face) = font.and_then(|f| self.bitmap(f)) {
+            let s = face.scale(size_px);
+            let grid = face.grid;
+            return (
+                (grid.glyph_height * s) as f32,
+                0.0,
+                (grid.line_gap * s) as f32,
+            );
+        }
         let font = font
             .and_then(|f| self.fonts.get(usize::from(f.0)))
             .or_else(|| self.fonts.first());
@@ -437,7 +568,7 @@ impl TextSystem {
         max_width: Option<f32>,
         align: TextAlign,
     ) -> Rc<TextLayout> {
-        let font = font.filter(|f| usize::from(f.0) < self.fonts.len());
+        let font = font.filter(|f| self.known(*f));
         let size_px = if size_px.is_finite() {
             size_px.max(1.0)
         } else {
@@ -479,6 +610,31 @@ impl TextSystem {
 
     fn shape_items(&mut self, text: &str, size_px: f32, font: Option<FontId>) -> Vec<Item> {
         let mut items = Vec::new();
+        if let Some(id) = font.filter(|f| self.is_bitmap(*f)) {
+            // Every character takes one cell of the grid, scaled by a whole number.
+            let face = &self.bitmaps[usize::from(id.0 - BITMAP_FONT_BASE)];
+            let advance = (face.grid.glyph_width * face.scale(size_px)) as f32;
+            for ch in text.chars() {
+                let newline = ch == '\n';
+                let space = ch == ' ' || ch == '\t';
+                let mut glyphs = Vec::new();
+                if !newline && !space && !ch.is_control() {
+                    match face.glyphs.get(&ch) {
+                        Some(cell) => glyphs.push((id, *cell, 0.0, 0.0, advance)),
+                        None => {
+                            self.missing.insert(ch);
+                        }
+                    }
+                }
+                items.push(Item {
+                    advance: if newline { 0.0 } else { advance },
+                    glyphs,
+                    space,
+                    newline,
+                });
+            }
+            return items;
+        }
         if self.fonts.is_empty() {
             for ch in text.chars() {
                 items.push(Item {
@@ -619,7 +775,20 @@ impl TextSystem {
 
     /// The atlas entry for a glyph at a size, rasterised on first use. `None` for glyphs with
     /// no ink (spaces).
+    ///
+    /// A bitmap font's glyph is its cell scaled up by whole texels, so it draws one atlas texel
+    /// per pixel and reads the same through nearest or linear sampling.
     pub fn glyph(&mut self, font: FontId, id: u16, size_px: f32) -> Option<AtlasGlyph> {
+        if let Some(face) = self.bitmap(font) {
+            let scale = face.scale(size_px);
+            let key = (font, id, scale);
+            if let Some(found) = self.atlas.glyphs.get(&key) {
+                return *found;
+            }
+            let entry = self.rasterize_bitmap(font, id, scale);
+            self.atlas.glyphs.insert(key, entry);
+            return entry;
+        }
         let size_q = (size_px * 4.0).round().max(4.0) as u32;
         let key = (font, id, size_q);
         if let Some(found) = self.atlas.glyphs.get(&key) {
@@ -628,6 +797,33 @@ impl TextSystem {
         let entry = self.rasterize(font, id, size_q as f32 / 4.0);
         self.atlas.glyphs.insert(key, entry);
         entry
+    }
+
+    fn rasterize_bitmap(&mut self, font: FontId, cell: u16, scale: u32) -> Option<AtlasGlyph> {
+        let face = self.bitmap(font)?;
+        if u32::from(cell) >= face.cells {
+            return None;
+        }
+        let [cx, cy, gw, gh] = face.grid.cell(u32::from(cell));
+        let (w, h) = (gw * scale, gh * scale);
+        let mut data = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let row = ((cy + y / scale) * face.width + cx) as usize;
+            data.extend((0..w).map(|x| face.coverage[row + (x / scale) as usize]));
+        }
+        if data.iter().all(|c| *c == 0) {
+            return None;
+        }
+        let (page, x, y) = self.atlas.insert(w, h, &data)?;
+        Some(AtlasGlyph {
+            page,
+            x,
+            y,
+            w,
+            h,
+            left: 0,
+            top: h as i32,
+        })
     }
 
     fn rasterize(&mut self, font: FontId, id: u16, size_px: f32) -> Option<AtlasGlyph> {

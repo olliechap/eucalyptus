@@ -45,6 +45,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_weather", 3),
     ("euc_tilemap", 3),
     ("euc_ui", 4),
+    ("euc_ui_core", 4),
     ("euc_settings", 4),
     ("euc_gameplay", 4),
     ("euc_gameplay_grid", 4),
@@ -108,6 +109,8 @@ const PEERS: &[(&str, &str)] = &[
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
     ("euc_settings", "euc_ui"),
+    // The game UI builds on the shared tree, layout, styling and text (UI-03).
+    ("euc_ui", "euc_ui_core"),
     // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
     // and packaging-deployment specs).
     ("euc_client", "euc_package"),

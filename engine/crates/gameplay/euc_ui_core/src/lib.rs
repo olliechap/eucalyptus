@@ -1,0 +1,68 @@
+//! `euc_ui_core`: the UI's tree, signals, layout, styling and text, with no renderer and no game
+//! code, so the editor can share them.
+//!
+//! A retained widget tree ([`UiTree`]) with style sheets, flex and grid layout (taffy), shaped
+//! text and bitmap fonts with a glyph atlas (swash), signals that update only the widgets bound
+//! to them ([`ReactiveCx`]), string tables keyed by [`LocKey`], the [`Widget`] trait with the
+//! containers, and the [`DrawList`] a frame produces with its CPU reference rasteriser
+//! ([`Canvas`]). The standard widgets, the HUD, input and the GPU pass are in `euc_ui`, which
+//! re-exports all of this.
+
+#![forbid(unsafe_code)]
+
+pub mod draw;
+pub mod geom;
+pub mod hud_data;
+pub mod loc;
+pub mod raster;
+pub mod reactive;
+pub mod style;
+pub mod text;
+pub mod tree;
+pub mod widget;
+
+pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use euc_reflect::LocKey;
+pub use geom::{Color, Dir, Edges, Rect, Size};
+pub use hud_data::{
+    DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
+    ScreenMarker, WorldMarkerKind,
+};
+pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use raster::Canvas;
+pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
+pub use style::{
+    Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
+    StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
+};
+pub use text::{
+    AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
+    TextSystem, ATLAS_PAGE,
+};
+pub use tree::{
+    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
+    UiRootDesc, UiStats, UiTree,
+};
+pub use widget::{
+    A11yRole, AccessibilityNode, EventResult, List, MeasureCx, PaintCx, Panel, PropValue, Screen,
+    TextSource, UiEvent, Widget,
+};
+
+/// Errors at the crate boundary.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum UiError {
+    #[error("string table: {0}")]
+    Strings(String),
+    #[error("no string table for locale {0}")]
+    UnknownLocale(String),
+    #[error("font: {0}")]
+    Font(String),
+    #[error("style sheet: {0}")]
+    Style(String),
+    #[error("layout: {0}")]
+    Layout(String),
+    #[error("the node was removed")]
+    DeadNode,
+    #[error("{0} cannot hold children")]
+    NotAContainer(&'static str),
+}
