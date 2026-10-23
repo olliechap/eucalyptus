@@ -144,7 +144,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** road traffic. **P5 (v2):** pedestrians, law response, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
-| 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
+| 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay, late-latched mouse look | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, gamepad and gyro late latch, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
 | 33 | Gameplay framework | `euc_gameplay`, `euc_gameplay_grid` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves, movement scenarios and their agent tools, hierarchical gameplay tags and attributes with order-independent aggregation; grid movement and wandering for tile games in `euc_gameplay_grid` | **P1:** a score and a saved result (game content, waits on a P1 game). **P3:** weapons, damage, effects and abilities, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, co-op activities |
 | 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload, compile and reload agent tools, `GamePlugin` ABI with full-swap reload and field migrations | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, graph debugger. **P5 (v2):** WASM sandbox. **P7:** mods |
 | 35 | UI runtime | `euc_ui`, `euc_ui_core` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), bitmap fonts, widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor, a text field with IME | **P2–P4 (v1):** input glyphs, style inheritance, MSDF text, transitions, subtitle timing, more goldens. **P3:** mission HUD. **P4:** the world map. **P5 (v2):** localisation with RTL, accessibility. **P7:** v3 |
@@ -236,7 +236,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Latency markers: input sample, sim start and end, render submit and present per frame, marked by the client and the frame loop and published as `euc.kernel.latency.*` gauges.
 - `AppStates<S>`: an app state stack over a game's own state enum, with entry and exit for one frame and run conditions.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
-- `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks; an `AgentSync` phase after `NetSend` for agents' world calls (MCP-05, review).
+- `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks; an `AgentSync` phase after `NetSend` for agents' world calls (MCP-05, review) and a `LateLatch` phase and marker before `Extract` (INPUT-02, review).
 - Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine. Windows take pause, step, eject and possess (`Client::play_ticks`, `Client::play_ejected`).
 - Agent surface (`kernel_*` in `euc_engine_mcp`): each headless session's status, job stats, latency markers and plugins; pause, resume, step ticks or frames, tick rate and time scale (`session.manage`).
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
@@ -770,11 +770,12 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - `HapticsPlayer` with prioritised effects, `HapticCue`, `LowWarning`; `DeviceManager`.
 - Bit-identical recording and replay; `InputPlugin` in the kernel's input phase.
 - `InputFrameAssembler`: one `InputFrame` per player per tick from the action map, edges past three spilling into the next frame, `InputFrameComponent`, and gameplay's `intent_from_frame` (INPUT-01, review).
+- Late-latched mouse look: `LookLatch` moves the camera at the kernel's `LateLatch` phase from motion still in the ring, and the next tick's frame carries the same view; `LatencyPoint::LateLatch` (INPUT-02, review).
 - `input` agent tools: actions, contexts, schema, action values, injection as `SYNTHESIZED` frames through `InjectedFrames`, frame recordings and diffs, and the `InputOverlay` debug page (INPUT-03, review).
 
 **To do**
 - **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.
-- **P3:** bit-packed network frames, sub-tick timing, aim assist with server audit, gyro and flick stick, mouse cm/360 and DPI, late latch, latency markers, `HapticEffect` as an asset with per-motor envelopes, adaptive triggers.
+- **P3:** bit-packed network frames, sub-tick timing, aim assist with server audit, gyro and flick stick, mouse cm/360 and DPI, late latch for gamepad and gyro, per-event latency stats, `HapticEffect` as an asset with per-motor envelopes, adaptive triggers.
 - **P4:** vehicle and mount controls.
 - **P5:** accessibility options, input glyphs.
 - **P6 (v2):** competitive tuning, split-screen.

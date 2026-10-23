@@ -264,7 +264,7 @@ mod tests {
         let log = lock(&log).clone();
         let at = log.iter().position(|e| e == "call").expect("the call ran");
         assert_eq!(log[at - 1], "AgentSync", "{log:?}");
-        assert_eq!(log[at + 1], "Extract", "{log:?}");
+        assert_eq!(log[at + 1], "LateLatch", "{log:?}");
         assert_eq!(ticket.try_take().unwrap().unwrap().value["ok"], true);
     }
 

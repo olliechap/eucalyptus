@@ -2,18 +2,22 @@
 //! the sample time, route them to players, evaluate actions, record, and drive haptics.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_kernel::{App, EnginePlugin, FramePhase};
 use euc_platform::{now_ns, DeviceEvent, RawInput, RawInputEvent};
+use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 
 use crate::assemble::InputFrameAssembler;
 use crate::device::DeviceManager;
 use crate::frame::InputFrame;
 use crate::haptics::HapticsPlayer;
+use crate::latch::{LatchedView, LookLatch};
 use crate::map::{ActionMap, PlayerSlot};
 use crate::modifier::InputTuning;
+use crate::modifier::LOOK_INVERT_Y_KEY;
 use crate::record::{InputRecorder, InputRecording};
 
 /// Everything input keeps between frames.
@@ -24,6 +28,10 @@ pub struct InputRuntime {
     pub recorder: InputRecorder,
     /// Builds each player's [`InputFrame`] per tick when set: every sample feeds it.
     pub frames: Option<InputFrameAssembler>,
+    /// The local player's late-latched look when set: samples feed it, each assembled frame
+    /// takes its view from it, and the `LateLatch` phase latches the camera's view.
+    pub look: Option<LookLatch>,
+    peeked: Vec<RawInputEvent>,
     events: Vec<RawInputEvent>,
     device_events: Vec<DeviceEvent>,
     now_ns: u64,
@@ -37,6 +45,8 @@ impl InputRuntime {
             haptics: HapticsPlayer::new(),
             recorder: InputRecorder::new(),
             frames: None,
+            look: None,
+            peeked: Vec::new(),
             events: Vec::new(),
             device_events: Vec::new(),
             now_ns: 0,
@@ -58,6 +68,20 @@ impl InputRuntime {
             self.map.set_preset(player, &tuning.bindings_preset);
         }
         self.map.set_default_tuning(tuning);
+        if let Some(look) = self.look.as_mut() {
+            let flag = |key: &str| {
+                cvars
+                    .get::<SettingValue>(key)
+                    .ok()
+                    .and_then(|value| value.as_bool())
+            };
+            if let Some(on) = flag(LATE_LATCH_KEY) {
+                look.enabled = on;
+            }
+            if let Some(invert) = flag(LOOK_INVERT_Y_KEY) {
+                look.invert_y = invert;
+            }
+        }
     }
 
     /// One frame: pump the platform, take events up to `now_ns`, evaluate, drive haptics.
@@ -94,6 +118,9 @@ impl InputRuntime {
             }
         }
         for (player, events) in by_player {
+            if let Some(look) = self.look.as_mut().filter(|look| look.player == player) {
+                look.observe(&events, now_ns);
+            }
             self.map.process(player, &events, now_ns);
             if let Some(frames) = self.frames.as_mut() {
                 frames.observe(&self.map, player, now_ns);
@@ -116,10 +143,31 @@ impl InputRuntime {
         players.extend(self.map.players());
         players.sort();
         players.dedup();
+        let look = &mut self.look;
         players
             .into_iter()
-            .map(|p| (p, frames.assemble(p, tick, tick_start_ns, tick_dt_ns)))
+            .map(|p| {
+                let mut frame = frames.assemble(p, tick, tick_start_ns, tick_dt_ns);
+                if let Some(look) = look.as_mut().filter(|look| look.player == p) {
+                    frame.view = look.cut();
+                }
+                (p, frame)
+            })
             .collect()
+    }
+
+    /// The `LateLatch` step at `now_ns`: the camera's view from the look player's motion so
+    /// far, including the motion still in `raw`'s ring, which stays there for the next sample.
+    /// Changes no action, edge or frame. `None` without a [`LookLatch`].
+    pub fn late_latch(&mut self, raw: &mut RawInput, now_ns: u64) -> Option<LatchedView> {
+        let look = self.look.as_mut()?;
+        raw.pump();
+        self.peeked.clear();
+        raw.peek_until(now_ns, &mut self.peeked);
+        let devices = &self.devices;
+        self.peeked
+            .retain(|event| devices.player_for(event.device) == Some(look.player));
+        Some(look.latch(&self.peeked, now_ns))
     }
 
     /// Replays a recording into this runtime and returns the action digest after each
@@ -150,7 +198,11 @@ pub enum InputClock {
     Simulated,
 }
 
-/// Registers `input.sample` in the kernel's `InputSample` phase.
+/// `input.late_latch`: whether look motion still in the ring reaches the camera at `LateLatch`.
+pub const LATE_LATCH_KEY: &str = "input.late_latch";
+
+/// Registers `input.sample` in the kernel's `InputSample` phase, and `input.late_latch` in its
+/// `LateLatch` phase for a runtime with a [`LookLatch`].
 pub struct InputPlugin {
     runtime: Arc<Mutex<InputRuntime>>,
     raw: Arc<Mutex<RawInput>>,
@@ -185,7 +237,8 @@ impl EnginePlugin for InputPlugin {
         let runtime = Arc::clone(&self.runtime);
         let raw = Arc::clone(&self.raw);
         let clock = self.clock;
-        let mut simulated_ns: u64 = 0;
+        let simulated = Arc::new(AtomicU64::new(0));
+        let sim = Arc::clone(&simulated);
         app.frame_loop_mut().add_phase_callback(
             FramePhase::InputSample,
             0,
@@ -194,8 +247,8 @@ impl EnginePlugin for InputPlugin {
                 let now = match clock {
                     InputClock::Platform => now_ns(),
                     InputClock::Simulated => {
-                        simulated_ns += (ctx.frame.dt.max(0.0) * 1e9) as u64;
-                        simulated_ns
+                        let step = (ctx.frame.dt.max(0.0) * 1e9) as u64;
+                        sim.fetch_add(step, Ordering::Relaxed) + step
                     }
                 };
                 // A poisoned lock means another thread panicked mid-frame; skip the sample.
@@ -203,6 +256,24 @@ impl EnginePlugin for InputPlugin {
                     return;
                 };
                 runtime.sample(&mut raw, now);
+            },
+        );
+        let runtime = Arc::clone(&self.runtime);
+        let raw = Arc::clone(&self.raw);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::LateLatch,
+            0,
+            "input.late_latch",
+            move |_| {
+                let now = match clock {
+                    InputClock::Platform => now_ns(),
+                    // Simulated time moves only with frames, so the latch sees the sample's.
+                    InputClock::Simulated => simulated.load(Ordering::Relaxed),
+                };
+                let (Ok(mut runtime), Ok(mut raw)) = (runtime.lock(), raw.lock()) else {
+                    return;
+                };
+                runtime.late_latch(&mut raw, now);
             },
         );
     }
