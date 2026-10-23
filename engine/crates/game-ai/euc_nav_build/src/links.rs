@@ -1,11 +1,15 @@
-//! The automatic link pass: scans wall edges for drops to lower ground (up to the drop limit)
-//! and jumps over gaps (up to the gap limit), checking the way is clear in the heightfield.
+//! The automatic link pass: scans wall edges for drops to lower ground (up to the drop limit),
+//! mantles up onto ledges (up to the mantle limit) and jumps over gaps (up to the gap limit),
+//! checking the way is clear in the heightfield.
 
 use euc_math::Vec3;
 use euc_nav::{AgentProfile, NavLink, NavLinkKind, TileParts};
 
 use crate::raster::Compact;
 use crate::AutoLinkConfig;
+
+/// How far past a wall edge the mantle search looks for the ledge's walkable top.
+const MANTLE_REACH_M: f32 = 1.5;
 
 fn dist_xz(a: Vec3, b: Vec3) -> f32 {
     ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt()
@@ -87,6 +91,33 @@ pub(crate) fn find(
                         }
                     }
                 }
+                if cfg.mantles {
+                    // The nearest walkable ledge top past the wall, low enough to climb onto
+                    // and with headroom all the way over.
+                    let mut d = profile.radius_m * 2.0 + s.cs;
+                    let mut ledge = None;
+                    while ledge.is_none() && d <= profile.radius_m * 2.0 + MANTLE_REACH_M {
+                        let q = p + out_dir * d;
+                        ledge = floors(q)
+                            .filter(|&(c, y)| {
+                                grid.alive(c)
+                                    && y > p.y + climb + 0.05
+                                    && y <= p.y + cfg.max_mantle_m
+                            })
+                            .map(|(_, y)| y)
+                            .fold(None, |m: Option<f32>, y| {
+                                Some(m.map_or(y, |m: f32| m.min(y)))
+                            })
+                            .filter(|&y| clear(p, q, y))
+                            .map(|y| Vec3::new(q.x, y, q.z));
+                        d += s.cs;
+                    }
+                    if let Some(top) = ledge {
+                        out.push(link(parts, NavLinkKind::Vault, start, top));
+                        placed.push(p);
+                        continue;
+                    }
+                }
                 if cfg.jumps {
                     let mut d = profile.radius_m * 2.0 + s.cs;
                     let mut gap = false;
@@ -124,6 +155,7 @@ fn link(parts: &TileParts, kind: NavLinkKind, a: Vec3, b: Vec3) -> NavLink {
     l.radius_m = 0.6;
     l.anim_tag = Some(match kind {
         NavLinkKind::Drop => "drop".into(),
+        NavLinkKind::Vault => "mantle".into(),
         _ => "jump".into(),
     });
     l

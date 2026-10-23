@@ -190,3 +190,44 @@ fn tags_mark_areas_and_trigger_volumes() {
     )
     .unwrap();
 }
+
+#[test]
+fn tagged_ladder_colliders_become_ladder_links() {
+    // A 3 m platform east of x = 12 and a ladder collider on its west face.
+    let mut map = test_maps::TestMap::default();
+    map.input.geometry.add_floor(0.0, 0.0, 30.0, 12.0, 0.0);
+    let (min, max) = (Vec3::new(12.0, 0.0, 0.0), Vec3::new(24.0, 3.0, 12.0));
+    map.input.geometry.add_box(min, max);
+    map.solids.push((min, max));
+    let mut world = world_of(&map);
+    let ladder = world
+        .create_body(&BodyDesc::new(
+            BodyKind::Static,
+            ORIGIN.offset(Vec3::new(11.75, 1.5, 5.5)),
+        ))
+        .unwrap();
+    world
+        .attach_collider(
+            ladder,
+            &ColliderDesc {
+                user_tag: 0b1000,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.25, 1.5, 0.5)))
+            },
+        )
+        .unwrap();
+    let query = world.query();
+    let untagged = NavInput::gather(&[&PhysicsSource::new(&query, ORIGIN)], bounds());
+    assert!(untagged.ladders.is_empty());
+    let source = PhysicsSource {
+        ladder_tags: 0b1000,
+        ..PhysicsSource::new(&query, ORIGIN)
+    };
+    let input = NavInput::gather(&[&source], bounds());
+    assert_eq!(input.ladders.len(), 1);
+    let mesh = bake_level(&input, ORIGIN, &AgentProfile::default(), &config())
+        .unwrap()
+        .into_mesh()
+        .unwrap();
+    let kinds: Vec<euc_nav::NavLinkKind> = mesh.links().filter(|l| l.2).map(|l| l.1.kind).collect();
+    assert_eq!(kinds, [euc_nav::NavLinkKind::Ladder]);
+}

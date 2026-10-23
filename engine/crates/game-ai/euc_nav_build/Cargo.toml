@@ -12,6 +12,7 @@ ships = true
 [dependencies]
 euc_math = { workspace = true }
 euc_nav = { workspace = true }
+euc_kernel = { workspace = true }
 euc_physics = { workspace = true, optional = true }
 
 [features]
@@ -21,6 +22,7 @@ physics = ["dep:euc_physics"]
 
 [dev-dependencies]
 euc_reflect = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

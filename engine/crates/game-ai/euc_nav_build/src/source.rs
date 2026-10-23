@@ -5,7 +5,7 @@
 use euc_math::{Aabb, Vec3};
 use euc_nav::AreaId;
 
-use crate::{AreaVolume, NavGeometry, NavInput};
+use crate::{AreaVolume, NavGeometry, NavInput, NavLadder};
 
 /// Feeds a bake. Bounds and output are in the level-local metres the bake uses.
 pub trait NavGeometrySource {
@@ -14,6 +14,9 @@ pub trait NavGeometrySource {
 
     /// Appends the area volumes that touch `bounds`.
     fn areas(&self, bounds: Aabb, out: &mut Vec<AreaVolume>);
+
+    /// Appends the ladders that touch `bounds`. Sources without ladders add none.
+    fn ladders(&self, _bounds: Aabb, _out: &mut Vec<NavLadder>) {}
 }
 
 fn touches(bounds: Aabb, min: Vec3, max: Vec3) -> bool {
@@ -76,6 +79,14 @@ impl NavGeometrySource for NavInput {
                 .filter(|v| touches(bounds, v.min, v.max)),
         );
     }
+
+    fn ladders(&self, bounds: Aabb, out: &mut Vec<NavLadder>) {
+        out.extend(
+            self.ladders
+                .iter()
+                .filter(|l| touches(bounds, l.min, l.max)),
+        );
+    }
 }
 
 impl NavInput {
@@ -86,6 +97,7 @@ impl NavInput {
         for source in sources {
             source.triangles(bounds, &mut input.geometry);
             source.areas(bounds, &mut input.volumes);
+            source.ladders(bounds, &mut input.ladders);
         }
         input
     }

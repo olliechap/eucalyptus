@@ -127,11 +127,17 @@ pub struct CrowdAgent {
     arrived_sent: bool,
     /// Distance to the next corner; nearer agents go first through narrow places.
     corner_dist: f32,
+    repairs: u32,
 }
 
 impl CrowdAgent {
     pub fn params(&self) -> &CrowdAgentParams {
         &self.params
+    }
+
+    /// Times its corridor was mended in place after the tiles under it changed.
+    pub fn repairs(&self) -> u32 {
+        self.repairs
     }
 
     pub fn position(&self) -> WorldPos {
@@ -416,6 +422,7 @@ impl Crowd {
             ticks: 0,
             arrived_sent: false,
             corner_dist: f32::MAX,
+            repairs: 0,
         };
         let id = match self.agents.iter().position(Option::is_none) {
             Some(i) => {
@@ -799,6 +806,15 @@ impl Crowd {
         if a.travel.is_some() {
             return;
         }
+        // Tiles under the corridor were swapped: mend it in place so the agent keeps walking,
+        // and plan from scratch only when that fails.
+        let filter = a.params.filter;
+        if let Some(c) = a.corridor.as_mut().filter(|c| !c.is_valid(mesh)) {
+            if c.repair(mesh, &filter, extents) {
+                a.repairs += 1;
+                a.walls_at = None;
+            }
+        }
         let invalid = a.corridor.as_ref().is_some_and(|c| !c.is_valid(mesh));
         let stale_partial = a.partial
             && a.retry_s <= 0.0
@@ -923,16 +939,8 @@ impl Crowd {
                             let reverse = corridor.next_link().is_some_and(|(_, _, r)| r);
                             let to = if reverse { s } else { e };
                             let length = a.pos.distance(to) as f32;
-                            let (pace, extra) = match kind {
-                                NavLinkKind::Ladder => (0.4, 0.5),
-                                NavLinkKind::Door => (0.6, 0.5),
-                                NavLinkKind::Jump | NavLinkKind::Drop | NavLinkKind::Vault => {
-                                    (1.0, 0.3)
-                                }
-                                NavLinkKind::Teleport => (1e6, 0.0),
-                                _ => (0.8, 0.2),
-                            };
-                            let duration = length / (speed * pace).max(0.1) + extra;
+                            let cost = a.params.filter.link_costs.get(kind);
+                            let duration = length / (speed * cost.pace).max(0.1) + cost.settle_s;
                             a.travel = Some(LinkTravel {
                                 link,
                                 from: a.pos,

@@ -6,14 +6,22 @@ use std::collections::BTreeMap;
 use crate::raster::{Compact, NONE};
 use crate::region::is_border;
 
-/// A traced corner: grid corner coordinates, height in voxels, and the region across the
-/// edge that ends here (0 for a wall).
+/// A traced corner: grid corner coordinates, height in voxels, the region across the edge that
+/// ends here (0 for a wall), and whether that region is of another area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RawVert {
     pub x: i32,
     pub y: i32,
     pub z: i32,
     pub r: u16,
+    pub area_edge: bool,
+}
+
+impl RawVert {
+    /// A wall or an edge between areas: simplified like a wall, so both sides agree.
+    fn refined(&self) -> bool {
+        self.r == 0 || self.area_edge
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +121,10 @@ pub(crate) fn trace(grid: &Compact, reg: &[u16]) -> (Vec<Contour>, BTreeMap<u16,
                     y: corner_height(grid, c, dir),
                     z: pz,
                     r: region_across(grid, reg, c, dir),
+                    area_edge: {
+                        let a = nbr_alive(grid, c, dir);
+                        a != NONE && grid.cells[a as usize].area != grid.cells[c as usize].area
+                    },
                 });
                 flags[c as usize] &= !(1 << dir);
                 dir = (dir + 1) & 3;
@@ -154,8 +166,8 @@ fn dist_pt_seg(px: i32, pz: i32, a: [i32; 3], b: [i32; 3]) -> f32 {
     qx * qx + qz * qz
 }
 
-/// Simplifies a contour: corners where the region across changes stay; walls get
-/// Douglas-Peucker points within `max_error` cells and are split past `max_len` cells.
+/// Simplifies a contour: corners where the region across changes stay; walls and edges between
+/// areas get Douglas-Peucker points within `max_error` cells and are split past `max_len` cells.
 pub(crate) fn simplify(c: &mut Contour, max_error: f32, max_len: i32) {
     let raw = &c.raw;
     let n = raw.len();
@@ -164,7 +176,7 @@ pub(crate) fn simplify(c: &mut Contour, max_error: f32, max_len: i32) {
     if connected {
         for i in 0..n {
             let ii = (i + 1) % n;
-            if raw[i].r != raw[ii].r {
+            if raw[i].r != raw[ii].r || raw[i].area_edge != raw[ii].area_edge {
                 out.push(([raw[i].x, raw[i].y, raw[i].z], i));
             }
         }
@@ -199,7 +211,7 @@ pub(crate) fn simplify(c: &mut Contour, max_error: f32, max_len: i32) {
             ((bi + n - 1) % n, ai, n - 1)
         };
         let mut best: Option<(f32, usize)> = None;
-        if raw[(ai + 1) % n].r == 0 {
+        if raw[(ai + 1) % n].refined() {
             while ci != endi {
                 let d = dist_pt_seg(raw[ci].x, raw[ci].z, a, b);
                 if d > err2 && best.is_none_or(|bst| d > bst.0) {
@@ -220,7 +232,7 @@ pub(crate) fn simplify(c: &mut Contour, max_error: f32, max_len: i32) {
             let (a, ai) = out[i];
             let (b, bi) = out[ii];
             let mut split = None;
-            if raw[(ai + 1) % n].r == 0 {
+            if raw[(ai + 1) % n].refined() {
                 let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
                 if dx * dx + dz * dz > max_len * max_len {
                     let pts = if bi < ai { bi + n - ai } else { bi - ai };

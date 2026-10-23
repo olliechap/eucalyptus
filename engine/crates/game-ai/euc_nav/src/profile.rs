@@ -1,8 +1,12 @@
 //! Agent profile assets in RON.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
-use crate::{AgentProfile, AreaId, NavError, NavLayer, QueryFilter};
+use crate::{
+    AgentProfile, AreaId, LinkCost, LinkCosts, NavError, NavLayer, NavLinkKind, QueryFilter,
+};
 
 /// An agent profile as authored:
 /// `(name: "Human", layer: 0, radius_m: 0.4, height_m: 1.8, max_step_m: 0.4, max_slope_deg: 45)`.
@@ -22,6 +26,35 @@ pub struct AgentProfileAsset {
     /// Areas the profile may walk; all when absent.
     #[serde(default)]
     pub areas_allowed: Option<Vec<u8>>,
+    /// Link costs by kind name (`jump`, `drop`, `vault`, `ladder`, `door`, `elevator`,
+    /// `vehicle_entry`, `teleport`, `custom`); kinds left out keep the `Human` costs.
+    #[serde(default)]
+    pub links: BTreeMap<String, LinkCostAsset>,
+}
+
+/// One link kind's cost as authored: `(extra_m: 3.0, pace: 0.4, settle_s: 0.5)`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkCostAsset {
+    pub extra_m: f32,
+    pub pace: f32,
+    #[serde(default)]
+    pub settle_s: f32,
+}
+
+fn link_kind(name: &str) -> Option<NavLinkKind> {
+    Some(match name {
+        "jump" => NavLinkKind::Jump,
+        "drop" => NavLinkKind::Drop,
+        "vault" => NavLinkKind::Vault,
+        "ladder" => NavLinkKind::Ladder,
+        "door" => NavLinkKind::Door,
+        "elevator" => NavLinkKind::Elevator,
+        "vehicle_entry" => NavLinkKind::VehicleEntry,
+        "teleport" => NavLinkKind::Teleport,
+        "custom" => NavLinkKind::Custom(0),
+        _ => return None,
+    })
 }
 
 impl AgentProfileAsset {
@@ -45,7 +78,45 @@ impl AgentProfileAsset {
                 )));
             }
         }
+        for (name, c) in &asset.links {
+            if link_kind(name).is_none() {
+                return Err(NavError::BadAsset(format!(
+                    "{}: unknown link kind {name}",
+                    asset.name
+                )));
+            }
+            let ok = c.extra_m.is_finite()
+                && c.extra_m >= 0.0
+                && c.pace.is_finite()
+                && c.pace > 0.0
+                && c.settle_s.is_finite()
+                && c.settle_s >= 0.0;
+            if !ok {
+                return Err(NavError::BadAsset(format!(
+                    "{}: link {name} needs extra_m and settle_s of 0 or more and a pace above 0",
+                    asset.name
+                )));
+            }
+        }
         Ok(asset)
+    }
+
+    /// The profile's link costs over the `Human` defaults.
+    pub fn link_costs(&self) -> LinkCosts {
+        let mut costs = LinkCosts::default();
+        for (name, c) in &self.links {
+            if let Some(kind) = link_kind(name) {
+                costs.set(
+                    kind,
+                    LinkCost {
+                        extra_m: c.extra_m,
+                        pace: c.pace,
+                        settle_s: c.settle_s,
+                    },
+                );
+            }
+        }
+        costs
     }
 
     /// The runtime profile.
@@ -62,9 +133,12 @@ impl AgentProfileAsset {
         Ok(p)
     }
 
-    /// A filter that allows only the profile's areas.
+    /// A filter that allows only the profile's areas, with its link costs.
     pub fn filter(&self) -> QueryFilter {
-        let mut f = QueryFilter::default();
+        let mut f = QueryFilter {
+            link_costs: self.link_costs(),
+            ..QueryFilter::default()
+        };
         if let Some(areas) = &self.areas_allowed {
             f.include = areas
                 .iter()

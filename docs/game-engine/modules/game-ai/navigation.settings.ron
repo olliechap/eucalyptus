@@ -157,6 +157,7 @@
             cost: [Cpu],
             phase: 5,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "nav.debug_draw.navmesh",
