@@ -22,7 +22,9 @@ fn leak_sampler_reports_unfreed_sample() {
     drop(freed);
     LeakTracker::mark("b");
     let after_b = leaky(800);
-    LeakTracker::set_sample_rate(0);
+    // Sampling stays on (rate 0 would clear the samples), so what the diffs below allocate
+    // lands after mark c.
+    LeakTracker::mark("c");
 
     let sites = LeakTracker::diff("a", Some("b")).unwrap();
     let tools: Vec<_> = sites.iter().filter(|s| s.tag == MemTag::Tools).collect();
@@ -53,8 +55,8 @@ fn leak_sampler_reports_unfreed_sample() {
         "the freed boxes left the live set: {untagged}"
     );
 
-    // Since b, only what came after it.
-    let since: u64 = LeakTracker::diff("b", None)
+    // From b to c, only what came after b.
+    let since: u64 = LeakTracker::diff("b", Some("c"))
         .unwrap()
         .iter()
         .map(|s| s.live_count_estimate)
@@ -63,7 +65,7 @@ fn leak_sampler_reports_unfreed_sample() {
     assert!(LeakTracker::diff("b", Some("a")).is_err());
     assert!(LeakTracker::diff("nope", None).is_err());
 
-    // Freeing removes samples even with sampling off.
+    // Freeing removes samples.
     let live = LeakTracker::stats().live_samples;
     drop((kept, large, after_b));
     assert!(LeakTracker::stats().live_samples < live);
@@ -72,4 +74,11 @@ fn leak_sampler_reports_unfreed_sample() {
         .iter()
         .all(|s| s.tag != MemTag::Tools));
     assert_eq!(LeakTracker::stats().dropped, 0);
+
+    // Rate 0 clears what is left, so frees stop looking.
+    let still = leaky(10);
+    LeakTracker::set_sample_rate(0);
+    assert_eq!(LeakTracker::stats().live_samples, 0);
+    assert!(LeakTracker::diff("a", None).unwrap().is_empty());
+    drop(still);
 }

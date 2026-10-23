@@ -9,9 +9,13 @@
 //! site whose estimate grows from one diff to the next.
 //!
 //! With the rate at 0 an allocation costs one relaxed load and a branch, and a free one more
-//! while the table is empty. Nothing here allocates on the allocation path: the table is a
-//! static array behind a spin lock, and a backtrace is walked into a stack buffer. Addresses are
-//! raw return addresses; diagnostics names them.
+//! while the table is empty. A free while samples are live reads a lock-free count of the
+//! samples whose home slot is its address's, and takes the table's lock only when that count is
+//! above 0, so frees of unsampled blocks do not contend on it. The table stops taking samples at
+//! three quarters full, so probe chains stay short. Setting the rate to 0 clears the table.
+//! Nothing here allocates on the allocation path: the table is a static array behind a spin
+//! lock, and a backtrace is walked into a stack buffer. Addresses are raw return addresses;
+//! diagnostics names them.
 
 use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -21,8 +25,12 @@ use crate::{MemTag, LARGE_ALLOCATION};
 
 /// Return addresses kept per sample.
 pub const MAX_FRAMES: usize = 16;
-/// Samples the live-set table holds; a sample that finds it full is dropped and counted.
+/// Slots in the live-set table.
 pub const LEAK_CAPACITY: usize = 1 << 13;
+/// Samples the table takes before it is full; a new sample past this is dropped and counted.
+pub const LEAK_LIMIT: usize = LEAK_CAPACITY / 4 * 3;
+/// Spins on the table's lock before a waiter yields its time slice.
+const SPINS_BEFORE_YIELD: u32 = 64;
 
 static RATE: AtomicU32 = AtomicU32::new(0);
 /// Samples in the table, so a free skips the lock while it is empty.
@@ -32,6 +40,9 @@ static TAKEN: AtomicU64 = AtomicU64::new(0);
 /// The current mark epoch: 0 before the first mark.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MARKS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+/// Samples in the table per home slot, written under the lock and read without it, so a free
+/// whose address has no sample at its home skips the lock.
+static HOMES: [AtomicU32; LEAK_CAPACITY] = [const { AtomicU32::new(0) }; LEAK_CAPACITY];
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -72,12 +83,19 @@ static TABLE: Table = Table {
 /// Runs `f` on the table with its lock held. `f` must not allocate: an allocation in it could
 /// try to sample and spin on the lock forever.
 fn with_table<R>(f: impl FnOnce(&mut [Sample; LEAK_CAPACITY]) -> R) -> R {
+    let mut spins = 0u32;
     while TABLE
         .lock
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        std::hint::spin_loop();
+        spins += 1;
+        if spins < SPINS_BEFORE_YIELD {
+            std::hint::spin_loop();
+        } else {
+            // The holder may be descheduled; sched_yield and SwitchToThread allocate nothing.
+            std::thread::yield_now();
+        }
     }
     // SAFETY: the lock is held, so no other reference to the slots exists.
     let result = f(unsafe { &mut *TABLE.slots.get() });
@@ -91,31 +109,37 @@ fn home(addr: usize) -> usize {
 
 fn insert(sample: Sample) {
     let stored = with_table(|slots| {
-        let mut i = home(sample.addr);
+        let start = home(sample.addr);
+        let mut i = start;
         for _ in 0..LEAK_CAPACITY {
-            if slots[i].addr == 0 || slots[i].addr == sample.addr {
-                let new = slots[i].addr == 0;
+            if slots[i].addr == sample.addr {
                 slots[i] = sample;
-                return Some(new);
+                return Some(false);
+            }
+            if slots[i].addr == 0 {
+                if LIVE.load(Ordering::Relaxed) >= LEAK_LIMIT {
+                    return None;
+                }
+                slots[i] = sample;
+                HOMES[start].fetch_add(1, Ordering::Relaxed);
+                LIVE.fetch_add(1, Ordering::Relaxed);
+                return Some(true);
             }
             i = (i + 1) % LEAK_CAPACITY;
         }
         None
     });
-    match stored {
-        Some(true) => {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-        }
-        Some(false) => {}
-        None => {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-        }
+    if stored.is_none() {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// Removes `addr`'s sample, keeping linear probing's chains whole (backward-shift delete).
 fn remove(addr: usize) -> Option<Sample> {
-    let removed = with_table(|slots| {
+    if HOMES[home(addr)].load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    with_table(|slots| {
         let mut i = home(addr);
         let mut found = None;
         for _ in 0..LEAK_CAPACITY {
@@ -131,6 +155,8 @@ fn remove(addr: usize) -> Option<Sample> {
         let mut hole = found?;
         let sample = slots[hole];
         slots[hole] = EMPTY;
+        HOMES[home(addr)].fetch_sub(1, Ordering::Relaxed);
+        LIVE.fetch_sub(1, Ordering::Relaxed);
         let mut j = hole;
         loop {
             j = (j + 1) % LEAK_CAPACITY;
@@ -151,11 +177,7 @@ fn remove(addr: usize) -> Option<Sample> {
             }
         }
         Some(sample)
-    });
-    if removed.is_some() {
-        LIVE.fetch_sub(1, Ordering::Relaxed);
-    }
-    removed
+    })
 }
 
 thread_local! {
@@ -326,7 +348,7 @@ pub struct LeakStats {
     pub live_samples: usize,
     /// Samples taken since the process started.
     pub taken: u64,
-    /// Samples dropped because the table was full.
+    /// Samples dropped because the table held [`LEAK_LIMIT`] samples.
     pub dropped: u64,
     pub epoch: u64,
 }
@@ -336,9 +358,23 @@ pub struct LeakTracker;
 
 impl LeakTracker {
     /// Samples one in `rate` allocations from now on (`mem.leak_sample_rate`); 0 stops
-    /// sampling. Samples already taken stay until their blocks are freed.
+    /// sampling and clears the samples taken, so frees stop looking for them.
     pub fn set_sample_rate(rate: u32) {
         RATE.store(rate, Ordering::Relaxed);
+        if rate == 0 {
+            Self::clear();
+        }
+    }
+
+    /// Forgets every sample. The marks and counters stay.
+    pub fn clear() {
+        with_table(|slots| {
+            for (slot, count) in slots.iter_mut().zip(&HOMES) {
+                *slot = EMPTY;
+                count.store(0, Ordering::Relaxed);
+            }
+            LIVE.store(0, Ordering::Relaxed);
+        });
     }
 
     pub fn sample_rate() -> u32 {
@@ -427,8 +463,12 @@ impl LeakTracker {
 mod tests {
     use super::*;
 
+    /// The table is process-wide: the tests here take turns with it.
+    static TURN: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_table_keeps_chains_whole_across_removes() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // Addresses that share a home slot, then removing from the middle of the chain.
         let base = 0x1000_0000usize;
         let same: Vec<usize> = (1..200_000usize)
@@ -450,5 +490,35 @@ mod tests {
             assert_eq!(remove(addr).map(|s| s.addr), Some(addr));
         }
         assert!(remove(same[1]).is_none());
+    }
+
+    #[test]
+    fn the_table_stops_at_its_limit_and_clears() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = 0x2000_0000usize;
+        let before = DROPPED.load(Ordering::Relaxed);
+        for n in 0..LEAK_CAPACITY {
+            insert(Sample {
+                addr: base + n * 64,
+                size: 8,
+                weight: 1,
+                ..EMPTY
+            });
+        }
+        assert!(LIVE.load(Ordering::Relaxed) <= LEAK_LIMIT);
+        assert!(DROPPED.load(Ordering::Relaxed) - before >= (LEAK_CAPACITY - LEAK_LIMIT) as u64);
+        // Replacing a live address still works at the limit.
+        let live = LIVE.load(Ordering::Relaxed);
+        insert(Sample {
+            addr: base,
+            size: 16,
+            weight: 1,
+            ..EMPTY
+        });
+        assert_eq!(LIVE.load(Ordering::Relaxed), live);
+        LeakTracker::clear();
+        assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+        assert!(HOMES.iter().all(|c| c.load(Ordering::Relaxed) == 0));
+        assert!(remove(base).is_none());
     }
 }
