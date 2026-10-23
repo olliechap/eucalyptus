@@ -219,7 +219,8 @@ flowchart TB
 
 - Replication owns per-client cell selection. Once per tick it calls world-partition's
   `SpatialQuery::cell_membership` with every client's **view position** (camera, not pawn, so
-  spectators and drones work); world-partition returns the cells in range and the entities in
+  spectators and drones work; for a client with a pawn, a view point the server derives from the
+  pawn's aim rig, since the client sends no camera position); world-partition returns the cells in range and the entities in
   each, keyed by `CellId` at 128 m resolution. Each client's candidate set is the union of cells
   within its largest class radius. World-partition publishes no per-client interest sets.
 - **Class radii** are data (per `NetClass`), with scopes: weapons fire VFX events have their own

@@ -17,10 +17,10 @@ use euc_physics::{
 
 use crate::anim;
 use crate::{
-    pawn_capsule, step_movement, ActiveGameMode, CameraRig, CameraView, CharacterMovement,
-    Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError, MovementMode,
-    MovementParams, Pawn, PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint,
-    RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
+    pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance, CameraPose,
+    CameraRig, CameraView, CharacterMovement, Checkpoint, CheckpointReached, ControllerInput,
+    FreeRoam, GameplayError, MovementMode, MovementParams, Pawn, PawnInput, PawnStep, Persistent,
+    PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -66,6 +66,8 @@ impl GameplayPlugin {
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
         world.register_reflected::<CameraView>("euc_gameplay::CameraView");
+        world.register_reflected::<AimRig>("euc_gameplay::AimRig");
+        world.register_reflected::<AimStance>("euc_gameplay::AimStance");
         world.register_reflected::<Persistent>("euc_gameplay::Persistent");
         let desc = |name| SystemDesc {
             name,
@@ -108,6 +110,7 @@ fn tick_dt(world: &World) -> f32 {
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn controllers(world: &mut World) {
+    let dt = tick_dt(world);
     let mut fed = Vec::new();
     for c in sorted(world.entities_with::<PlayerController>()) {
         let Some(pawn) = world.get::<PlayerController>(c).and_then(|pc| pc.pawn) else {
@@ -121,6 +124,13 @@ fn controllers(world: &mut World) {
             .map(|i| i.0)
             .unwrap_or_default();
         let _ = world.insert(pawn, PawnInput(intent));
+        // The replicated aim stance follows the aim action, before movement, weapons and the
+        // camera read it.
+        if let Some(rig) = world.get::<AimRig>(pawn).copied() {
+            let mut stance = world.get::<AimStance>(pawn).copied().unwrap_or_default();
+            stance.advance(&rig, intent.actions.aim, dt);
+            let _ = world.insert(pawn, stance);
+        }
         fed.push(pawn.to_bits());
     }
     for pawn in sorted(world.entities_with::<Pawn>()) {
@@ -346,16 +356,32 @@ fn camera(world: &mut World) {
         {
             filter = filter.exclude_body(body);
         }
-        let view = rig.update(
+        // The camera frames the authoritative shoulder point; a pawn without an aim rig gets
+        // the default one, which never aims in.
+        let aim_rig = world.get::<AimRig>(target).copied().unwrap_or_default();
+        let stance = world.get::<AimStance>(target).copied().unwrap_or_default();
+        let pose = shoulder_pose(
             &query,
             &filter,
+            &aim_rig,
+            &stance,
             t.position,
             intent.look_yaw,
-            intent.look_pitch,
             crouched,
-            intent.actions.aim,
-            dt,
         );
+        let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
+        let pose = CameraPose {
+            shoulder: pose.shoulder,
+            eye: t.position.offset(Vec3::UP * (rig.params.eye_height - drop)),
+            yaw: intent.look_yaw,
+            pitch: intent.look_pitch,
+            aim: if aim_rig.aim.is_some() {
+                stance.aim_t()
+            } else {
+                0.0
+            },
+        };
+        let view = rig.update(&query, &filter, &pose, dt);
         let _ = world.insert(e, rig);
         let _ = world.insert(e, view);
     }

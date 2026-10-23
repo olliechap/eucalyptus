@@ -148,7 +148,7 @@ The policy implements `RelevancyPolicy::filter`. Candidates the client cannot pe
 no line of sight, wrong team for hidden objectives) are `Drop`. A candidate that was relevant
 stays relevant for `anticheat.visibility_hysteresis_ms` (default 150) so a target stepping
 behind a post does not vanish for a single tick. The policy is pure: it only reads
-`ClientView` and the world. Cost is bounded by the candidate list replication already built,
+`ClientView` and the world. For a client with a pawn, the line-of-sight check runs from a view point the server derives from the pawn (its aim rig's shoulder point), never from a client-supplied camera position (delegated review of 2026-10-23). Cost is bounded by the candidate list replication already built,
 not by a scan of every entity.
 
 ### Integrity

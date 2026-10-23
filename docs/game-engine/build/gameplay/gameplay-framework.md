@@ -18,6 +18,8 @@
   `Wander`), moved out of `euc_gameplay` so the core framework has no genre code (RFC-002).
 - GAME-02 (review): `src/tags.rs` (`TagRegistry`, `TagSet`) and `src/attributes.rs`
   (`AttributeSet`, `aggregate`).
+- GAME-12 (review): `src/aim.rs` (`AimRig`, `AimStance`, `solve_aim`, `look_angles_to`), the converging
+  over-the-shoulder aim weapons and bots use, and the rigs in `euc_gameplay_camera`.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data, missions' fail and retry,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for

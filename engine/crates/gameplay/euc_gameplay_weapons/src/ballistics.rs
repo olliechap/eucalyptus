@@ -8,7 +8,7 @@ use euc_gameplay::{resolve_hit, send_damage, DamageRequest, DamageSource, Gamepl
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{PhysicsWorld, Projectile, QueryFilter, SweepHit};
 
-use crate::{aim_of, Delivery, ShotHit, WeaponId, WeaponLibrary};
+use crate::{look_from_eye, Delivery, ShotHit, WeaponId, WeaponLibrary};
 
 /// A projectile in flight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -339,7 +339,7 @@ pub(crate) fn run_swing(
         None => swing.open = elapsed + 1e-4 >= open_s && elapsed + 1e-4 < close_s,
     }
     if swing.open && swing.hit.iter().any(Option::is_none) {
-        if let Some((eye, dir)) = aim_of(world, owner) {
+        if let Some((eye, dir)) = look_from_eye(world, owner) {
             let p = Projectile {
                 from: eye,
                 velocity: dir * reach_m,

@@ -1,5 +1,6 @@
-//! Camera goldens per mode (GAME-12): where each rig puts the camera over open ground, how
-//! aiming and a shoulder swap blend, and how the sweep keeps the rig out of a wall.
+//! Camera goldens per mode (GAME-12): where each rig puts the camera for a given shoulder point
+//! and eye, how the aim fraction pulls it in, and how the sweep keeps it out of a wall. The
+//! shoulder point itself, and its blend and swap, are gameplay's authoritative aim rig.
 
 use euc_gameplay_camera::*;
 use euc_math::{Quat, Vec3, WorldPos};
@@ -11,24 +12,24 @@ use std::sync::Arc;
 
 const DT: f32 = 1.0 / 60.0;
 
-/// Open ground, or a wall whose face is at x = `wall_x`, running along z.
-fn scene(wall_x: Option<f32>) -> (PhysicsWorld, Arc<SceneQuery>) {
+/// Open ground, or a wall whose face is at z = `wall_z` behind the pawn, running along x.
+fn scene(wall_z: Option<f32>) -> (PhysicsWorld, Arc<SceneQuery>) {
     let mut physics = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
-    if let Some(x) = wall_x {
+    if let Some(z) = wall_z {
         let body = physics
             .create_body(&BodyDesc::new(
                 BodyKind::Static,
-                WorldPos::ORIGIN.offset(Vec3::new(x + 0.5, 1.5, 0.0)),
+                WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.5, z + 0.5)),
             ))
             .unwrap();
         physics
             .attach_collider(
                 body,
-                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 1.5, 20.0))),
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(20.0, 1.5, 0.5))),
             )
             .unwrap();
     }
@@ -36,23 +37,21 @@ fn scene(wall_x: Option<f32>) -> (PhysicsWorld, Arc<SceneQuery>) {
     (physics, query)
 }
 
+/// The default rig's hip shoulder point and eye for a pawn at the origin looking down -Z.
+fn pose(aim: f32) -> CameraPose {
+    CameraPose {
+        shoulder: WorldPos::ORIGIN.offset(Vec3::new(0.55, 1.6, 0.0)),
+        eye: WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.65, 0.0)),
+        yaw: 0.0,
+        pitch: 0.0,
+        aim,
+    }
+}
+
 fn aiming_rig() -> CameraRig {
     let mut rig = CameraRig::default();
     rig.params.aim = Some(AimParams::default());
     rig
-}
-
-fn step(rig: &mut CameraRig, q: &SceneQuery, yaw: f32, aiming: bool) -> CameraView {
-    rig.update(
-        q,
-        &QueryFilter::default(),
-        WorldPos::ORIGIN,
-        yaw,
-        0.0,
-        false,
-        aiming,
-        DT,
-    )
 }
 
 fn rel(v: &CameraView) -> Vec3 {
@@ -66,38 +65,36 @@ fn near(a: Vec3, b: Vec3) -> bool {
 #[test]
 fn goldens_per_mode() {
     let (_p, q) = scene(None);
-    // Yaw 0 looks down -Z: the camera sits behind (+Z) and right (+X).
-    let goldens: [(&str, CameraRig, bool, Vec3, f32); 6] = [
+    let f = QueryFilter::default();
+    // Yaw 0 looks down -Z: the camera sits behind the shoulder (+Z).
+    let goldens: [(&str, CameraRig, f32, Vec3, f32); 6] = [
         (
             "hip",
             CameraRig::default(),
-            false,
+            0.0,
             Vec3::new(0.55, 1.6, 3.2),
             70.0,
         ),
-        // Without an aiming rig, aiming changes nothing: existing games keep their camera.
+        // Without aim params, the aim fraction changes nothing: existing games keep their camera.
         (
-            "no aim rig",
+            "no aim params",
             CameraRig::default(),
-            true,
+            1.0,
             Vec3::new(0.55, 1.6, 3.2),
             70.0,
         ),
-        ("aimed", aiming_rig(), true, Vec3::new(0.7, 1.6, 1.4), 55.0),
+        ("aimed", aiming_rig(), 1.0, Vec3::new(0.55, 1.6, 1.4), 55.0),
         (
-            "left shoulder",
-            CameraRig {
-                shoulder: Shoulder::Left,
-                ..CameraRig::default()
-            },
-            false,
-            Vec3::new(-0.55, 1.6, 3.2),
-            70.0,
+            "half aimed",
+            aiming_rig(),
+            0.5,
+            Vec3::new(0.55, 1.6, 2.3),
+            62.5,
         ),
         (
             "first person",
             CameraRig::first_person(),
-            false,
+            0.0,
             Vec3::new(0.0, 1.65, 0.0),
             70.0,
         ),
@@ -107,15 +104,14 @@ fn goldens_per_mode() {
                 mode: CameraMode::FirstPerson,
                 ..aiming_rig()
             },
-            true,
+            1.0,
             Vec3::new(0.0, 1.65, 0.0),
             55.0,
         ),
     ];
-    for (name, mut rig, aiming, want, fov) in goldens {
-        // The first update snaps; later ones hold still.
+    for (name, mut rig, aim, want, fov) in goldens {
         for _ in 0..3 {
-            let v = step(&mut rig, &q, 0.0, aiming);
+            let v = rig.update(&q, &f, &pose(aim), DT);
             assert!(near(rel(&v), want), "{name}: {:?}", rel(&v));
             assert!((v.fov_deg - fov).abs() < 1e-4, "{name}: fov {}", v.fov_deg);
             assert_eq!(v.rotation, Quat::IDENTITY);
@@ -124,86 +120,45 @@ fn goldens_per_mode() {
 }
 
 #[test]
-fn aiming_blends_in_and_out() {
-    let (_p, q) = scene(None);
-    let mut rig = aiming_rig();
-    let hip = rel(&step(&mut rig, &q, 0.0, false));
-    // 0.12 s at 60 Hz: in over about seven ticks, closer each tick, and fully in after.
-    let mut last = hip.z;
-    let mut ticks = 0;
-    loop {
-        let v = step(&mut rig, &q, 0.0, true);
-        ticks += 1;
-        let z = rel(&v).z;
-        assert!(z <= last + 1e-6, "tick {ticks}: {z} after {last}");
-        last = z;
-        if near(rel(&v), Vec3::new(0.7, 1.6, 1.4)) {
-            break;
-        }
-        assert!(ticks < 20);
-    }
-    assert!((7..=8).contains(&ticks), "{ticks} ticks");
-    // Out again over the same time, ending exactly at the hip.
-    for _ in 0..8 {
-        step(&mut rig, &q, 0.0, false);
-    }
-    assert!(near(rel(&step(&mut rig, &q, 0.0, false)), hip));
-    // A zero blend time snaps.
-    rig.params.aim = Some(AimParams {
-        blend_s: 0.0,
-        ..AimParams::default()
-    });
-    assert!(near(
-        rel(&step(&mut rig, &q, 0.0, true)),
-        Vec3::new(0.7, 1.6, 1.4)
-    ));
-}
-
-#[test]
-fn shoulder_swap_moves_across_and_back() {
+fn the_camera_sits_on_the_aim_line() {
+    // Whatever the look, the camera is behind the shoulder along the look, so the screen centre
+    // is the line the shot converges on.
     let (_p, q) = scene(None);
     let mut rig = CameraRig::default();
-    step(&mut rig, &q, 0.0, false);
-    rig.swap_shoulder();
-    let mut xs = Vec::new();
-    for _ in 0..12 {
-        xs.push(rel(&step(&mut rig, &q, 0.0, false)).x);
+    for (yaw, pitch) in [(0.7f32, 0.2f32), (-2.0, -0.4), (3.0, 0.6)] {
+        let p = CameraPose {
+            yaw,
+            pitch,
+            ..pose(0.0)
+        };
+        let v = rig.update(&q, &QueryFilter::default(), &p, DT);
+        let look = v.rotation.rotate(Vec3::new(0.0, 0.0, -1.0));
+        let back = p.shoulder.relative_to(v.position);
+        assert!((back.length() - 3.2).abs() < 1e-4);
+        assert!(
+            (back.normalize_or_zero() - look).length() < 1e-4,
+            "{yaw} {pitch}"
+        );
     }
-    // 0.15 s: nine ticks from right to left, crossing the middle on the way.
-    assert!(xs.windows(2).all(|w| w[1] <= w[0] + 1e-6), "{xs:?}");
-    assert!(
-        (xs[8] + 0.55).abs() < 1e-4 && (xs[7] + 0.55).abs() > 1e-3,
-        "{xs:?}"
-    );
-    assert!(xs.iter().any(|x| x.abs() < 0.2));
-    rig.swap_shoulder();
-    for _ in 0..9 {
-        step(&mut rig, &q, 0.0, false);
-    }
-    assert!(near(
-        rel(&step(&mut rig, &q, 0.0, false)),
-        Vec3::new(0.55, 1.6, 3.2)
-    ));
 }
 
 #[test]
-fn walls_pull_the_aimed_and_swapped_rig_in() {
-    // A wall 0.4 m to the right: the shoulder offset stops short of it.
-    let (_p, q) = scene(Some(0.4));
-    let mut rig = aiming_rig();
-    let v = step(&mut rig, &q, 0.0, true);
-    let x = rel(&v).x;
-    assert!(x < 0.4 - 0.19 && x > 0.0, "{x}");
-    // Over the left shoulder the wall is behind the pawn's back, so the rig is free.
-    rig.params.aim.as_mut().unwrap().blend_s = 0.0;
-    rig.params.shoulder_swap_s = 0.0;
-    rig.swap_shoulder();
-    let v = step(&mut rig, &q, 0.0, true);
-    assert!(near(rel(&v), Vec3::new(-0.7, 1.6, 1.4)), "{:?}", rel(&v));
-    // Yaw +pi/2 looks down -X, which puts the wall behind the camera: the sweep stops it there.
-    let mut rig = aiming_rig();
-    let v = step(&mut rig, &q, std::f32::consts::FRAC_PI_2, false);
-    assert!(rel(&v).x < 0.4 - 0.19, "{:?}", rel(&v));
+fn walls_pull_the_camera_in_and_offsets_move_it() {
+    let (_p, q) = scene(Some(2.0));
+    let mut rig = CameraRig::default();
+    let v = rig.update(&q, &QueryFilter::default(), &pose(0.0), DT);
+    assert!(rel(&v).z < 2.0 - 0.19 && rel(&v).z > 1.0, "{:?}", rel(&v));
+    // Layers the rig does not collide with let it through.
+    rig.params.collision_layers = euc_physics::LayerMask::NONE;
+    let v = rig.update(&q, &QueryFilter::default(), &pose(0.0), DT);
+    assert!(near(rel(&v), Vec3::new(0.55, 1.6, 3.2)));
+    let (_p, q) = scene(None);
+    let mut rig = CameraRig {
+        pivot_offset: Vec3::new(0.0, 1.0, -0.5),
+        ..CameraRig::default()
+    };
+    let v = rig.update(&q, &QueryFilter::default(), &pose(0.0), DT);
+    assert!(near(rel(&v), Vec3::new(0.55, 2.6, 2.7)), "{:?}", rel(&v));
 }
 
 #[test]
@@ -216,13 +171,8 @@ fn params_validate() {
     assert!(p.validate().is_ok());
     p.aim.as_mut().unwrap().fov_deg = 0.0;
     assert!(p.validate().is_err());
-    p.aim = Some(AimParams {
-        blend_s: -1.0,
-        ..AimParams::default()
-    });
-    assert!(p.validate().is_err());
     let p = CameraParams {
-        shoulder_swap_s: f32::NAN,
+        follow_distance: f32::NAN,
         ..CameraParams::default()
     };
     assert!(p.validate().is_err());
@@ -230,20 +180,16 @@ fn params_validate() {
 
 #[test]
 fn rigs_round_trip_and_old_rigs_load() {
-    let mut rig = aiming_rig();
-    rig.swap_shoulder();
+    let rig = aiming_rig();
     let text = serde_json::to_string(&rig).unwrap();
     assert_eq!(serde_json::from_str::<CameraRig>(&text).unwrap(), rig);
-    // A rig saved before the aiming fields loads at the right shoulder, not aiming, with no
-    // aiming rig.
+    // A rig saved before GAME-12 carried the shoulder in its params and no aim: it still loads.
     let mut old: serde_json::Value = serde_json::to_value(CameraRig::default()).unwrap();
-    let map = old.as_object_mut().unwrap();
-    for key in ["shoulder", "side", "aim_blend"] {
-        map.remove(key);
-    }
-    let params = map["params"].as_object_mut().unwrap();
+    let params = old["params"].as_object_mut().unwrap();
     params.remove("aim");
-    params.remove("shoulder_swap_s");
+    params.insert("shoulder_offset".into(), 0.55.into());
+    params.insert("pivot_height".into(), 1.6.into());
+    params.insert("crouch_drop".into(), 0.7.into());
     assert_eq!(
         serde_json::from_value::<CameraRig>(old).unwrap(),
         CameraRig::default()

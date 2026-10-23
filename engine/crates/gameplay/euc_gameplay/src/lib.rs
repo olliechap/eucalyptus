@@ -38,6 +38,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aim;
 pub mod anim;
 mod attributes;
 mod bots;
@@ -61,6 +62,10 @@ mod save;
 pub mod scenario;
 mod tags;
 
+pub use aim::{
+    look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim, AimPose, AimRig,
+    AimSolve, AimStance, Shoulder, ShoulderPose,
+};
 pub use attributes::{
     aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,
     AttributeSetDef, AttributeSlot, ModOp,
@@ -69,7 +74,7 @@ pub use bots::{
     pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
     BOT_CONTROLLERS,
 };
-pub use camera::{AimParams, CameraMode, CameraParams, CameraRig, CameraView, Shoulder};
+pub use camera::{AimParams, CameraMode, CameraParams, CameraPose, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };

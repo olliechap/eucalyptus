@@ -696,7 +696,7 @@ variants and must flow through the same `InputFrame` model so netcode and replay
 - **Late latch confusing players when the server disagrees** (view snaps). Mitigation: only rotation is late-latched, never position; correction is impossible because view is client-authoritative and validated for rate only.
 - **Platform haptics divergence** (DualSense vs others). Mitigation: `HapticEffect` has per-platform fallbacks; tests per device class.
 - **Edge overflow per tick** (very fast clickers or macros). Mitigation: spill into next frame keeping original sub-tick; anti-cheat flags rates above human limits.
-- **Open question**: should `InputFrame` carry optional camera position for third-person aim-over-shoulder? Current lean: no; camera is derived from pawn state on the server.
+- **Decided (delegated review, 2026-10-23):** `InputFrame` carries no camera position. The server works out the aim line from replicated pawn state and `AimRig` (see [gameplay framework](gameplay-framework.md)), so a client cannot place its eye. Shoulder swap and aiming are game net buttons that set replicated pawn state, not new frame fields. View angles stay the only aim input. `HitClaim.origin` is only a check value against the server's own result (`OriginMismatch`) (project review file `reviews/open-questions-aim-cover.md`).
 
 ## Design decisions
 

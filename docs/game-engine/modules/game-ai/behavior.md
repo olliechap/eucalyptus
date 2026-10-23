@@ -842,8 +842,13 @@ competitive modes, so they can never exceed player rules.
   budget with priority; hearing-only updates for low-priority observers.
 - **Fairness vs challenge** for bots in competitive modes. Mitigation: same rules as players,
   difficulty only via reaction/aim models and tokens; anti-cheat validators also run on bot input.
-- **Open question**: should EQS/cover live in navigation instead? Current lean: keep in behaviour
-  (tactical semantics), with navigation providing the raw spatial queries.
+- **Decided (delegated review, 2026-10-23):** EQS and cover stay in behaviour. Navigation provides
+  only semantics-free spatial queries (`boundary_edges`, `nearest_poly`, `find_path`,
+  `PathCostQuery`, raycasts, random points) and never depends on behaviour. Cover classification,
+  claims, threat scoring and query assets stay in `euc_behavior`. Other consumers (population, a
+  game's player cover in gameplay) read `CoverIndex` through their existing edges and do not cook
+  their own. Any new query EQS needs is added to navigation's public API as a bounded, budgeted
+  query, as NAV-12 did. (project review file `reviews/open-questions-aim-cover.md`).
 - **Decided: `euc_inference`** (planned, L2, owned here): the engine's one ONNX runtime wrapper
   (README §7.2), with on-device NPU/GPU/CPU backends, model residency and budgets. The intent layer,
   `euc_post_ml` in [post-upscaling](../rendering/post-upscaling.md) and

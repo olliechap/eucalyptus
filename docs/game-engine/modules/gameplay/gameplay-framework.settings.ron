@@ -32,6 +32,32 @@
             spec: "Character movement",
         ),
         (
+            // The aim rig decides where shots land, so server and clients must agree: session
+            // scope. Pawns read AimRig from data until this is read (GAME-12).
+            key: "gameplay.aim.shoulder_offset_m",
+            name: "Shoulder offset",
+            help: "How far right (or left) of the character the over-the-shoulder aim line and camera sit. Shots converge on what the crosshair covers.",
+            section: "Aim",
+            kind: Float(min: 0.0, max: 1.5),
+            default: 0.55,
+            unit: "m",
+            scope: Session,
+            phase: 3,
+            spec: "Weapons and hit registration",
+        ),
+        (
+            key: "gameplay.aim.blend_s",
+            name: "Aim blend time",
+            help: "Seconds to move in to the aimed shoulder pose and back out.",
+            section: "Aim",
+            kind: Float(min: 0.0, max: 1.0),
+            default: 0.12,
+            unit: "s",
+            scope: Session,
+            phase: 3,
+            spec: "Weapons and hit registration",
+        ),
+        (
             key: "gameplay.abilities.max_pending_predictions",
             name: "Pending ability predictions",
             help: "Most client-predicted ability activations waiting for the server to confirm or reject them.",
