@@ -136,7 +136,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 24 | Physics | `euc_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots, body limit, debug draw, stats, ray and snapshot agent tools | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, the rest of the agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdolls, destruction hooks. **P7:** v3 |
 | 25 | Vehicles | — | — | ⚪ | Not started | **P4 (v1):** car, motorbike, gravity cart, ridden mount, road traffic. **P5:** launch list, boats. **P6 (v2):** networked in sessions. **P7:** aircraft |
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
-| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
+| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion with yaw, batched foot probes, skinning palettes, reflected graph state, `euc.animation.*` spans, skeleton and IK goal debug lines, `anim_*` tools | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
 | 28 | Audio engine | `euc_audio`, `euc_audio_chip` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
@@ -683,9 +683,10 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - Speed-synced in-place clips, root-motion deltas, once-per-crossing notifies.
 - `TwoBoneIk`; `FootIk` with sole clamp and narrow-support handling; `AnimationPlugin` on the fixed tick after physics; deterministic across worker counts.
 - Root-motion yaw turns the pawn; foot probes go out as one batch per tick; `reset_on_enter` restarts nested machines.
+- `AnimGraphInstance::state_view` is reflected graph state; `euc.animation.evaluate`, `foot_probes` and `ik` profiler zones; skeleton and foot IK goal debug lines; `anim_*` tools to spawn a fixture character, set parameters, read state, dump a pose and get debug lines (ANIM-02, review).
 
 **To do**
-- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; debug views, `euc.animation.*` spans, agent surface, `Reflect` on runtime types.
+- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip.
 - **P3:** `AnimNetState` (carrying eased values), aim offsets, montages and slots, look-at and hand IK.
 - **P4:** driving, mount, dismount and rider lean; sockets and retargeting; warp targets.
 - **P5 (v2):** motion matching, crowd phase-only LOD, physical animation, FABRIK and full-body IK, facial weights and lipsync.

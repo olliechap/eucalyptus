@@ -88,6 +88,25 @@ pub trait ProfilerHooks: Send + Sync + 'static {
     fn unpark(&self) {}
     /// A frame began.
     fn frame_mark(&self, _frame: u64) {}
+    /// A named zone of work opened on this thread ([`JobSystem::zone`]).
+    fn zone_begin(&self, _name: &'static str) {}
+    /// The zone that last opened on this thread closed.
+    fn zone_end(&self, _name: &'static str) {}
+}
+
+/// An open profiler zone; it closes when dropped. From [`JobSystem::zone`].
+#[must_use = "a zone closes when it is dropped"]
+pub struct Zone {
+    name: &'static str,
+    hooks: Option<Arc<dyn ProfilerHooks>>,
+}
+
+impl Drop for Zone {
+    fn drop(&mut self) {
+        if let Some(hooks) = &self.hooks {
+            hooks.zone_end(self.name);
+        }
+    }
 }
 
 /// The installed profiler, if any. `installed` lets the no-profiler path skip the lock.
@@ -427,6 +446,16 @@ impl JobSystem {
 
     pub fn profiler(&self) -> Option<Arc<dyn ProfilerHooks>> {
         self.shared.profiler.get()
+    }
+
+    /// Opens a zone named `name` on this thread until the returned guard drops, for spans of
+    /// work that are not one job. Without a profiler it does nothing and allocates nothing.
+    pub fn zone(&self, name: &'static str) -> Zone {
+        let hooks = self.shared.profiler.get();
+        if let Some(hooks) = &hooks {
+            hooks.zone_begin(name);
+        }
+        Zone { name, hooks }
     }
 
     /// Tells the installed profiler a frame began.
@@ -1372,6 +1401,7 @@ mod tests {
         ends: AtomicUsize,
         waits: AtomicUsize,
         frames: Mutex<Vec<u64>>,
+        zones: Mutex<Vec<String>>,
     }
 
     impl ProfilerHooks for Counting {
@@ -1388,6 +1418,33 @@ mod tests {
         fn frame_mark(&self, frame: u64) {
             lock(&self.frames).push(frame);
         }
+        fn zone_begin(&self, name: &'static str) {
+            lock(&self.zones).push(format!("+{name}"));
+        }
+        fn zone_end(&self, name: &'static str) {
+            lock(&self.zones).push(format!("-{name}"));
+        }
+    }
+
+    #[test]
+    fn zones_open_and_close_on_drop() {
+        let jobs = JobSystem::new(0);
+        drop(jobs.zone("euc.kernel.unseen"));
+        let hooks = Arc::new(Counting::default());
+        jobs.set_profiler(hooks.clone());
+        {
+            let _outer = jobs.zone("euc.kernel.outer");
+            let _inner = jobs.zone("euc.kernel.inner");
+        }
+        assert_eq!(
+            *lock(&hooks.zones),
+            [
+                "+euc.kernel.outer",
+                "+euc.kernel.inner",
+                "-euc.kernel.inner",
+                "-euc.kernel.outer"
+            ]
+        );
     }
 
     #[test]
