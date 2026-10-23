@@ -12,10 +12,12 @@
 
 - `EnvironmentFeature` draws the analytic sky and height fog in `env.sky_fog`, matched to lighting's
   sky light (`SkyBrightness`, `Hemispheres`); CPU references `sky_radiance`, `fog_amount_ray`,
-  `composite`; `WindVolume` on the CPU from `euc_weather`.
+  `composite`; `WindVolume` on the CPU from `euc_weather` and on the GPU as `WindTexture`; the
+  feature reads `r.env.fog_far_m`, `r.env.competitive_max_extinction` and the fog views of
+  `r.env.debug_view` (ENV-01).
 - **Missing:** Hillaire sky LUTs, aerial perspective, moon and stars, sky capture, volumetric clouds
-  and fog, water and `WaterQuery`, weather surface effects, the wind volume on the GPU, the
-  `r.env.*` surface. Settings: 14 keys, none live.
+  and fog, water and `WaterQuery`, weather surface effects, `env_wind()` in shaders, the rest
+  of the `r.env.*` surface. Settings: 14 keys, 2 live.
 
 ## Work packages
 
@@ -23,7 +25,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** The `r.env.*` keys that the analytic sky and height fog can honour are read and live, and
 the wind volume uploads as a GPU texture for VFX and foliage.
