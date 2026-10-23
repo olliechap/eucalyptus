@@ -19,10 +19,12 @@
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use euc_kernel::{JobDesc, JobSystem, TaskPriority};
+use euc_memory::MemTag;
 use euc_rhi::{
     AccessScope, Barrier, Buffer, BufferDesc, BufferUsage, ColorAttachment, CommandEncoder,
-    DepthAttachment, Device, Format, GpuTimestamp, LoadOp, RenderPassDesc, SplitPhase, StoreOp,
-    SubresourceRange, Texture, TextureDesc, TextureState, TextureUsage,
+    CommandList, DepthAttachment, Device, Format, GpuTimestamp, LoadOp, QueueKind, RenderPassDesc,
+    SplitPhase, StoreOp, SubresourceRange, Texture, TextureDesc, TextureState, TextureUsage,
 };
 
 use crate::view::{View, ViewId};
@@ -1602,6 +1604,144 @@ impl CompiledGraph {
         frame: &FrameContext,
         timestamps: Option<&mut PassTimer>,
     ) -> Result<ExecutedGraph, RenderError> {
+        let resolved = self.resolve(device, pool, frame)?;
+        let items = self.record_items(&resolved, frame);
+        let finals = self.final_rhi_barriers(&resolved);
+        let names = record_into(encoder, items, &resolved, frame, device, timestamps);
+        encoder.barriers(&finals);
+        let barrier_count = encoder.stats().barriers;
+        Ok(self.finish_execution(pool, &resolved, barrier_count, vec![names]))
+    }
+
+    /// [`Self::execute`] with passes recorded on `jobs` into up to `max_lists` command lists,
+    /// returned in graph order for one submit. Each list is a run of consecutive passes, cut
+    /// only where no split barrier is open, so the lists submitted in order are the same
+    /// commands as one serial encoder; which job records which list, and when, changes
+    /// nothing.
+    pub fn execute_parallel(
+        mut self,
+        device: &Device,
+        pool: &mut ResourcePool,
+        frame: &FrameContext,
+        jobs: &JobSystem,
+        max_lists: usize,
+    ) -> Result<(ExecutedGraph, Vec<CommandList>), RenderError> {
+        let resolved = self.resolve(device, pool, frame)?;
+        let starts = self.list_starts(max_lists);
+        self.close_splits_across(&starts);
+        let mut items = self.record_items(&resolved, frame);
+        let finals = self.final_rhi_barriers(&resolved);
+        // Split the items at the cuts, last run first so the indices stay valid.
+        let mut runs: Vec<Vec<RecordItem<'_>>> = Vec::with_capacity(starts.len());
+        for &start in starts.iter().rev() {
+            runs.push(items.split_off(start));
+        }
+        runs.reverse();
+        let count = runs.len();
+        let mut recorded: Vec<Option<(CommandList, Vec<String>, u32)>> =
+            (0..count).map(|_| None).collect();
+        let frame_index = frame.frame_index;
+        jobs.scope(|scope| {
+            for (index, (slot, run)) in recorded.iter_mut().zip(runs).enumerate() {
+                let (resolved, finals) = (&resolved, &finals);
+                scope.spawn(
+                    JobDesc {
+                        name: "renderer.record",
+                        priority: TaskPriority::High,
+                        tag: MemTag::Untagged,
+                    },
+                    move || {
+                        let mut encoder = device.encoder_labeled(
+                            QueueKind::Graphics,
+                            &format!("renderer.frame{frame_index}.list{index}"),
+                        );
+                        let names = record_into(&mut encoder, run, resolved, frame, device, None);
+                        if index + 1 == count {
+                            encoder.barriers(finals);
+                        }
+                        let barriers = encoder.stats().barriers;
+                        *slot = Some((encoder.finish(), names, barriers));
+                    },
+                );
+            }
+        });
+        let mut lists = Vec::with_capacity(count);
+        let mut names = Vec::with_capacity(count);
+        let mut barrier_count = 0;
+        for (list, recorded_names, barriers) in recorded.into_iter().flatten() {
+            lists.push(list);
+            names.push(recorded_names);
+            barrier_count += barriers;
+        }
+        Ok((
+            self.finish_execution(pool, &resolved, barrier_count, names),
+            lists,
+        ))
+    }
+
+    /// Where each command list starts: about `max_lists` even runs of consecutive passes.
+    pub fn list_starts(&self, max_lists: usize) -> Vec<usize> {
+        let n = self.executed.len();
+        let lists = max_lists.clamp(1, n.max(1));
+        let mut starts: Vec<usize> = (0..lists).map(|k| k * n / lists).collect();
+        starts.dedup();
+        starts
+    }
+
+    /// A split barrier whose halves land in different command lists becomes one full barrier
+    /// where its end half was: an encoder cannot end a split another began.
+    fn close_splits_across(&mut self, starts: &[usize]) {
+        let list_of = |position: usize| starts.partition_point(|&s| s <= position);
+        let mut begun: HashMap<u32, usize> = HashMap::new();
+        let n = self.barriers.len();
+        for position in 0..=n {
+            let barriers = if position < n {
+                &mut self.barriers[position]
+            } else {
+                &mut self.final_barriers
+            };
+            let list = if position < n {
+                list_of(position)
+            } else {
+                usize::MAX
+            };
+            let mut crossed = Vec::new();
+            for barrier in barriers.iter_mut() {
+                if let GraphBarrier::Texture {
+                    resource, split, ..
+                } = barrier
+                {
+                    match *split {
+                        SplitPhase::Begin => {
+                            begun.insert(*resource, position);
+                        }
+                        SplitPhase::End => {
+                            if let Some(at) = begun.remove(resource) {
+                                let same = position < n && list_of(at) == list;
+                                if !same && !(position == n && list_of(at) == starts.len()) {
+                                    *split = SplitPhase::Full;
+                                    crossed.push((*resource, at));
+                                }
+                            }
+                        }
+                        SplitPhase::Full => {}
+                    }
+                }
+            }
+            for (resource, at) in crossed {
+                self.barriers[at].retain(|b| {
+                    !matches!(*b, GraphBarrier::Texture { resource: r, split: SplitPhase::Begin, .. } if r == resource)
+                });
+            }
+        }
+    }
+
+    fn resolve(
+        &self,
+        device: &Device,
+        pool: &mut ResourcePool,
+        frame: &FrameContext,
+    ) -> Result<ResolvedResources, RenderError> {
         let mut resolved = ResolvedResources::default();
         let mut slot_textures = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
@@ -1670,51 +1810,54 @@ impl CompiledGraph {
             }
         }
 
-        let mut timer = timestamps;
-        let mut stats = euc_rhi::EncoderStats::default();
+        Ok(resolved)
+    }
+
+    /// What recording needs of each executed pass, in graph order. Takes the executors.
+    fn record_items<'f>(
+        &mut self,
+        resolved: &ResolvedResources,
+        frame: &'f FrameContext,
+    ) -> Vec<RecordItem<'f>> {
         let executed = std::mem::take(&mut self.executed);
-        for (position, &pass) in executed.iter().enumerate() {
-            let rhi_barriers: Vec<Barrier> = self.barriers[position]
-                .iter()
-                .filter_map(|b| to_rhi(b, &resolved))
-                .collect();
-            encoder.barriers(&rhi_barriers);
-            let name = self.names[pass].clone();
-            if let Some(timer) = timer.as_deref_mut() {
-                timer.begin(encoder, &name);
-            }
-            encoder.begin_marker(&name);
-            let view_index = self.pass_views[pass];
-            let view_id = view_index.map(|v| self.views[v]);
-            let view = view_id.and_then(|id| frame.views.iter().find(|v| v.id == id));
-            let view_buffer = view_id.and_then(|id| frame.view_buffer(id));
-            let (color, depth) = self.attachments[position].clone();
-            if let Some(executor) = self.executors[position].take() {
-                let mut context = PassContext {
-                    encoder,
-                    resources: &resolved,
-                    frame,
-                    device,
-                    view,
-                    view_buffer,
+        let items = executed
+            .iter()
+            .enumerate()
+            .map(|(position, &pass)| {
+                let view_id = self.pass_views[pass].map(|v| self.views[v]);
+                let (color, depth) = self.attachments[position].clone();
+                RecordItem {
+                    barriers: self.barriers[position]
+                        .iter()
+                        .filter_map(|b| to_rhi(b, resolved))
+                        .collect(),
+                    name: self.names[pass].clone(),
+                    view: view_id.and_then(|id| frame.views.iter().find(|v| v.id == id)),
+                    view_buffer: view_id.and_then(|id| frame.view_buffer(id)),
                     color,
                     depth,
-                    name: &name,
-                };
-                executor(&mut context);
-            }
-            encoder.end_marker();
-            if let Some(timer) = timer.as_deref_mut() {
-                timer.end(encoder);
-            }
-        }
-        let finals: Vec<Barrier> = self
-            .final_barriers
-            .iter()
-            .filter_map(|b| to_rhi(b, &resolved))
+                    executor: self.executors[position].take(),
+                }
+            })
             .collect();
-        encoder.barriers(&finals);
-        stats.barriers = encoder.stats().barriers;
+        self.executed = executed;
+        items
+    }
+
+    fn final_rhi_barriers(&self, resolved: &ResolvedResources) -> Vec<Barrier> {
+        self.final_barriers
+            .iter()
+            .filter_map(|b| to_rhi(b, resolved))
+            .collect()
+    }
+
+    fn finish_execution(
+        &self,
+        pool: &mut ResourcePool,
+        resolved: &ResolvedResources,
+        barrier_count: u32,
+        recorded: Vec<Vec<String>>,
+    ) -> ExecutedGraph {
         let mut exported = HashMap::new();
         for (id, resource) in self.resources.iter().enumerate() {
             if resource.export.is_some() {
@@ -1724,11 +1867,62 @@ impl CompiledGraph {
                 }
             }
         }
-        Ok(ExecutedGraph {
+        ExecutedGraph {
             exported,
-            barrier_count: stats.barriers,
-        })
+            barrier_count,
+            recorded,
+        }
     }
+}
+
+/// One executed pass, ready to record.
+struct RecordItem<'f> {
+    barriers: Vec<Barrier>,
+    name: String,
+    view: Option<&'f View>,
+    view_buffer: Option<Buffer>,
+    color: Vec<ColorTargetDecl>,
+    depth: Option<DepthTargetDecl>,
+    executor: Option<PassExecutor>,
+}
+
+/// Records `items` in order into `encoder`; returns their names.
+fn record_into(
+    encoder: &mut CommandEncoder,
+    items: Vec<RecordItem<'_>>,
+    resolved: &ResolvedResources,
+    frame: &FrameContext,
+    device: &Device,
+    mut timer: Option<&mut PassTimer>,
+) -> Vec<String> {
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        encoder.barriers(&item.barriers);
+        if let Some(timer) = timer.as_deref_mut() {
+            timer.begin(encoder, &item.name);
+        }
+        encoder.begin_marker(&item.name);
+        if let Some(executor) = item.executor {
+            let mut context = PassContext {
+                encoder,
+                resources: resolved,
+                frame,
+                device,
+                view: item.view,
+                view_buffer: item.view_buffer,
+                color: item.color,
+                depth: item.depth,
+                name: &item.name,
+            };
+            executor(&mut context);
+        }
+        encoder.end_marker();
+        if let Some(timer) = timer.as_deref_mut() {
+            timer.end(encoder);
+        }
+        names.push(item.name);
+    }
+    names
 }
 
 fn to_rhi(barrier: &GraphBarrier, resolved: &ResolvedResources) -> Option<Barrier> {
@@ -1768,6 +1962,9 @@ fn to_rhi(barrier: &GraphBarrier, resolved: &ResolvedResources) -> Option<Barrie
 pub struct ExecutedGraph {
     exported: HashMap<String, Texture>,
     pub barrier_count: u32,
+    /// The passes each command list recorded, in submit order: one list unless recorded in
+    /// parallel.
+    pub recorded: Vec<Vec<String>>,
 }
 
 impl ExecutedGraph {

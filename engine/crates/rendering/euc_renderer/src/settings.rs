@@ -10,6 +10,7 @@ pub const MAX_INSTANCES: &str = "r.max_instances";
 pub const TRANSIENT_HEAP_MB: &str = "r.graph.transient_heap_mb";
 pub const ALIAS_TRANSIENTS: &str = "r.graph.alias_transients";
 pub const VALIDATE_GRAPH: &str = "r.graph.validate";
+pub const PARALLEL_RECORD: &str = "r.graph.parallel_record";
 pub const DEBUG_VIEW: &str = "r.debug_view";
 
 /// Renderer settings. Missing or malformed values keep the defaults.
@@ -25,6 +26,9 @@ pub struct RendererSettings {
     pub alias_transients: bool,
     /// `r.graph.validate`: hazard checks at compile.
     pub validate_graph: bool,
+    /// `r.graph.parallel_record`: record runs of passes on the renderer's job system, when it
+    /// has one with workers.
+    pub parallel_record: bool,
     /// `r.debug_view`.
     pub debug_view: DebugView,
 }
@@ -37,6 +41,7 @@ impl Default for RendererSettings {
             transient_heap_mb: 1200,
             alias_transients: true,
             validate_graph: false,
+            parallel_record: true,
             debug_view: DebugView::None,
         }
     }
@@ -60,6 +65,9 @@ impl RendererSettings {
         }
         if let Some(on) = lookup(VALIDATE_GRAPH).and_then(|v| v.as_bool()) {
             s.validate_graph = on;
+        }
+        if let Some(on) = lookup(PARALLEL_RECORD).and_then(|v| v.as_bool()) {
+            s.parallel_record = on;
         }
         if let Some(view) =
             lookup(DEBUG_VIEW).and_then(|v| v.as_str().and_then(DebugView::from_key))

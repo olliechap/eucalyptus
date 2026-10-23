@@ -512,6 +512,7 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - Matrices are `euc_math::Mat4` (REND-01); `euc_renderer::math` keeps the reverse-Z projections, the view and instance matrices, `look_rotation` and the `Mat4Ext` GPU helpers.
 - Extraction into an owned `RenderWorld`: only `extract` sees the ECS `World`; `prepare` and `build` read the render world (REND-03).
 - `upload_cooked_texture`: cooked BC7, BC5 and RGBA16F mips go to the GPU as they are (APIPE-01).
+- Parallel pass recording on kernel jobs, submitted in graph order; `r.graph.parallel_record` (REND-02).
 
 **To do**
 - **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.
