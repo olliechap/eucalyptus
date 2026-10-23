@@ -717,6 +717,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 **Done**
 - `bake_tile` from 3D triangles (heightfield, slope, step, clearance, erosion, convex polygons, portals).
 - `.mnav` save and load; `NavMesh` nearest polygon, A* with a 3D funnel, random points, reachability, area lookup.
+- Bakes from any `NavGeometrySource`, with `PhysicsSource` over physics colliders (NAV-02, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; nav links and doors; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
