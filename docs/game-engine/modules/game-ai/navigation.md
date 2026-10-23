@@ -559,7 +559,7 @@ Measured on the console-baseline machine (README §2.1). Benchmarks live in `euc
 run as perf gates. Navigation's worker-time budget is ≤ 0.8 ms (queries) + ≤ 0.6 ms (crowd) at the P7 living-city
 load (2,000 active pedestrians, 800 vehicles). On the critical path, game AI together has 0.85 ms
 (README §2.3).
-The same limits apply at the P5 load (1,000 pedestrians, 400 vehicles, [roadmap P5](../../roadmap/phase-5-aus-vegas.md))
+The same limits apply at the P5 load (1,000 pedestrians, 400 vehicles, [roadmap P5](../../archive/roadmap/phase-5-aus-vegas.md))
 with the v2 implementation; v3 doubles the count inside the same budget. The P5 gate runs
 `bench_crowd_1000` against these same crowd limits.
 

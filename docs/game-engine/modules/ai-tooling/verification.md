@@ -708,5 +708,5 @@ The visual-bug ML classifier described above as "v2" lands with v2 (P4–P5), no
 | VER-D5 | Hidden variants live outside the repo | Agents that can read the seed can overfit it | A private directory inside the workspace |
 | VER-D6 | Suite selection is conservative | A missing impact hint runs the reverse-dependency closure | Trusting the agent's own test list |
 | VER-D7 | `#![forbid(unsafe_code)]` in all three crates | Not on the README allow-list | Hand-rolled image compare with SIMD `unsafe` in this crate |
-| VER-D8 | Version numbers follow the roadmap table | README §11 and the [roadmap](../../roadmap/README.md) module table. The header now says v2 by P4, v3 by P7 | Silently rewriting the header |
+| VER-D8 | Version numbers follow the roadmap table | README §11 and the [roadmap](../../archive/roadmap/README.md) module table. The header now says v2 by P4, v3 by P7 | Silently rewriting the header |
 

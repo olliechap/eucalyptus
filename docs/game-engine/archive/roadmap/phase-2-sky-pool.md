@@ -1,5 +1,9 @@
 # Phase 2: *Sky Pool Drop* (Skeleton Row crane)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -42,7 +46,7 @@
 
 **Out of scope**: networking, the rest of Skeleton Row, vehicles, the Sky Pool pass reward (that is the full game's 100% payout), dialogue beyond the night-run call and Lachie's one line.
 
-**Who makes it**: Agents generate Troy, the crane, the pool, the splash, the wind, the crowd call and the UI. One person approves each batch on the task board: the read of the drop, and that the landing is fair. There is no art or animation department. Agents write source meshes, textures, clips and sounds in their own harness, and nothing ships until that approval. The [asset pipeline](../modules/assets/asset-pipeline.md) imports them as `Origin::Generated` and cooks them, and the [asset database](../modules/assets/asset-database.md) records their provenance. [Animation](../modules/simulation/animation.md) plays the clips. The world editor is where the approved crane is placed. [Engine MCP](../modules/ai-tooling/engine-mcp.md) is how content agents dress and preview.
+**Who makes it**: Agents generate Troy, the crane, the pool, the splash, the wind, the crowd call and the UI. One person approves each batch on the task board: the read of the drop, and that the landing is fair. There is no art or animation department. Agents write source meshes, textures, clips and sounds in their own harness, and nothing ships until that approval. The [asset pipeline](../../modules/assets/asset-pipeline.md) imports them as `Origin::Generated` and cooks them, and the [asset database](../../modules/assets/asset-database.md) records their provenance. [Animation](../../modules/simulation/animation.md) plays the clips. The world editor is where the approved crane is placed. [Engine MCP](../../modules/ai-tooling/engine-mcp.md) is how content agents dress and preview.
 
 ## 3. Engine modules and maturity
 
@@ -50,37 +54,37 @@ Everything from P1 carries forward. New or hardened in P2:
 
 | Module | Level | What P2 needs |
 |---|---|---|
-| [Asset pipeline](../modules/assets/asset-pipeline.md) | v1 | glTF/FBX/PNG/EXR/WAV import; mesh optimisation; BC7/BC5 compression; animation compression; local derived-data cache; hot reload |
-| [IO and streaming](../modules/assets/io-streaming.md) | v1 | Async IO, priorities, `.mpak` packages for release builds, residency budgets |
-| [Asset database](../modules/assets/asset-database.md) | v1 | Metadata, dependencies, search, provenance, validation rules; provenance and budget rules for the agent-made crane, Troy, the pool and the sounds, approved on the task board before cook |
-| [Renderer](../modules/rendering/renderer.md) | v1 | Render graph with barriers and transient aliasing, views, deferred/visibility-buffer path, debug views |
-| [Geometry](../modules/rendering/geometry.md) | v1 | Instanced static/skinned meshes, frustum + HZB occlusion culling, discrete LODs |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | v1 | Material graph → shader, material instances, PSO cache, hot reload |
-| [Character rendering](../modules/rendering/character-rendering.md) | S | Troy, with simple skin shading on standard materials |
-| [Lighting and GI](../modules/rendering/lighting-gi.md) | v1 | Clustered lights, cascaded shadow maps, screen-space GI and AO, light probes; the night run's work lights |
-| [Time and weather](../modules/world/time-weather.md) | S | Wind field that picks up with height, for the upper jib |
-| [Environment rendering](../modules/rendering/environment.md) | S | Analytic sky, height fog, wind on the upper jib |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | v1 | TAA, tonemapping, exposure, bloom, colour grading |
-| [VFX](../modules/rendering/vfx.md) | v1 | GPU particles, the pool splash, dust off the slab |
-| [Physics](../modules/simulation/physics.md) | v1 | Rigid bodies, colliders, character-controller primitives, scene queries, fixed-tick determinism |
-| [Animation](../modules/simulation/animation.md) | v1 | Clips, blend trees, state machines, foot IK; animation follows the capsule |
-| [Audio engine](../modules/audio/audio-engine.md) | ↑ | 3D spatialisation, wind and crowd by height, the landing call |
-| [Navigation](../modules/game-ai/navigation.md) | S | Offline navmesh on the pool deck for the night-run crowd |
-| [Behaviour](../modules/game-ai/behavior.md) | S | The crowd that scores a landing; no combat AI |
-| [Input](../modules/gameplay/input.md) | ↑ | Contexts (climb, fall, menu), gamepad curves, haptics |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | v1 | Pawn/controller, movement modes from the feel spec (walk, jump, vault, climb, ladder, slide), checkpoints, saves |
-| [Scripting](../modules/gameplay/scripting.md) | v1 | Visual-script runtime for tier gates and the wind |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | v1 | Menus, HUD, data binding, controller navigation |
-| [Player settings](../modules/gameplay/player-settings.md) | v1 | Display with confirm and revert, presets and a GPU probe, graphics rows that exist, dead-zone visualizer, haptics intensity. Imports the ring's volume and binding files once |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | S | A camera beat at the top of tier three, before the jump |
+| [Asset pipeline](../../modules/assets/asset-pipeline.md) | v1 | glTF/FBX/PNG/EXR/WAV import; mesh optimisation; BC7/BC5 compression; animation compression; local derived-data cache; hot reload |
+| [IO and streaming](../../modules/assets/io-streaming.md) | v1 | Async IO, priorities, `.mpak` packages for release builds, residency budgets |
+| [Asset database](../../modules/assets/asset-database.md) | v1 | Metadata, dependencies, search, provenance, validation rules; provenance and budget rules for the agent-made crane, Troy, the pool and the sounds, approved on the task board before cook |
+| [Renderer](../../modules/rendering/renderer.md) | v1 | Render graph with barriers and transient aliasing, views, deferred/visibility-buffer path, debug views |
+| [Geometry](../../modules/rendering/geometry.md) | v1 | Instanced static/skinned meshes, frustum + HZB occlusion culling, discrete LODs |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | v1 | Material graph → shader, material instances, PSO cache, hot reload |
+| [Character rendering](../../modules/rendering/character-rendering.md) | S | Troy, with simple skin shading on standard materials |
+| [Lighting and GI](../../modules/rendering/lighting-gi.md) | v1 | Clustered lights, cascaded shadow maps, screen-space GI and AO, light probes; the night run's work lights |
+| [Time and weather](../../modules/world/time-weather.md) | S | Wind field that picks up with height, for the upper jib |
+| [Environment rendering](../../modules/rendering/environment.md) | S | Analytic sky, height fog, wind on the upper jib |
+| [Post and upscaling](../../modules/rendering/post-upscaling.md) | v1 | TAA, tonemapping, exposure, bloom, colour grading |
+| [VFX](../../modules/rendering/vfx.md) | v1 | GPU particles, the pool splash, dust off the slab |
+| [Physics](../../modules/simulation/physics.md) | v1 | Rigid bodies, colliders, character-controller primitives, scene queries, fixed-tick determinism |
+| [Animation](../../modules/simulation/animation.md) | v1 | Clips, blend trees, state machines, foot IK; animation follows the capsule |
+| [Audio engine](../../modules/audio/audio-engine.md) | ↑ | 3D spatialisation, wind and crowd by height, the landing call |
+| [Navigation](../../modules/game-ai/navigation.md) | S | Offline navmesh on the pool deck for the night-run crowd |
+| [Behaviour](../../modules/game-ai/behavior.md) | S | The crowd that scores a landing; no combat AI |
+| [Input](../../modules/gameplay/input.md) | ↑ | Contexts (climb, fall, menu), gamepad curves, haptics |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | v1 | Pawn/controller, movement modes from the feel spec (walk, jump, vault, climb, ladder, slide), checkpoints, saves |
+| [Scripting](../../modules/gameplay/scripting.md) | v1 | Visual-script runtime for tier gates and the wind |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | v1 | Menus, HUD, data binding, controller navigation |
+| [Player settings](../../modules/gameplay/player-settings.md) | v1 | Display with confirm and revert, presets and a GPU probe, graphics rows that exist, dead-zone visualizer, haptics intensity. Imports the ring's volume and binding files once |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | S | A camera beat at the top of tier three, before the jump |
 | Editor shell | v1 | Docking, inspector, content browser, undo/redo, PIE, project templates, agent integration v1 (Run and Launch open the user's harness in a terminal; the studio calls no model) |
 | World editor | v1 | Viewports, gizmos, snapping, surface placement, outliner, prefabs, lighting preview |
 | Graph tools | v1 | Material, animation and visual-script graphs on one framework |
 | Collaboration | v1 | Git + LFS, file locks for binary assets, in-editor change review |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | ↑ | Content agents (placement, dressing, lighting suggestions) working through the editor |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | ↑ | Editor automation (spawn, place, edit assets, run PIE) |
-| [Verification](../modules/ai-tooling/verification.md) | ↑ | Golden images per tier, a traversal bot that lands each round |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | v1 | PC store packages, install-time PSO cache warm-up |
+| [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | ↑ | Content agents (placement, dressing, lighting suggestions) working through the editor |
+| [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | ↑ | Editor automation (spawn, place, edit assets, run PIE) |
+| [Verification](../../modules/ai-tooling/verification.md) | ↑ | Golden images per tier, a traversal bot that lands each round |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | v1 | PC store packages, install-time PSO cache warm-up |
 
 ## Engine call surface
 
@@ -90,7 +94,7 @@ Phase 1 behaviour stays. Phase 2 has not shipped. Of the exit criteria in §7, o
 
 **The game.** *Sky Pool Drop* was playable from `engine/games/sky-pool-drop/`. It had the four rounds from the hoist to the pool; a stand-in Troy, GPU-skinned, with imported clips; the crane and the level-forty pool as a greybox scene in RON, dressed with CC0 meshes and textures; the wind and its gusts; the judges and the night-run crowd on a navmesh; the HUD, the menus and saved progress; the tier-three camera beat; the splash and the slab dust; the night-run work lights; and the post chain and the GPU sky. Its tests land every round from the hoist and from its checkpoint, and match replays across worker counts. `--headless --bot` runs the traversal bot. CI packages a dev-signed Linux playtest archive on each merge that changes the game, and Windows and macOS archives on demand from the Actions tab (`.github/workflows/playtest.yml`), after a playtest cook checks and cooks the content. Each carries the cooked `content.mpak`, which the game loads through the game client as it loads `content/` from cargo, with the content's licence texts and credits, and the PSO payload the game warms on first launch. They are not store builds. The engine changes the game asked for were in its `docs/engine-improvements.md`.
 
-**The studio and the agents.** The studio has the world editor v1 on World and graph tools v1 on Graphs. Play in World's header runs the game as its own program: Standalone in the game's window, or Simulate, where the traversal bot plays and the studio pauses, steps and stops it (editor shell). When a person lets agents drive it, a running studio serves its `editor_*` tools to them through a file mailbox in `.eucalyptus/studio/` ([engine MCP](../modules/ai-tooling/engine-mcp.md)). Placement, dressing and lighting [content agents](../modules/ai-tooling/agent-orchestration.md) work through those tools and leave one staged run for a person to accept or reject. [Verification](../modules/ai-tooling/verification.md) has a pre-merge bot gate and a nightly screenshot gate for each round. `euc-verify` runs them; CI does not run them yet. The studio still calls no model and opens no port: Play talks to the game over stdin and stdout, and agents reach the studio through files. Each module spec's Implementation status says what else it has.
+**The studio and the agents.** The studio has the world editor v1 on World and graph tools v1 on Graphs. Play in World's header runs the game as its own program: Standalone in the game's window, or Simulate, where the traversal bot plays and the studio pauses, steps and stops it (editor shell). When a person lets agents drive it, a running studio serves its `editor_*` tools to them through a file mailbox in `.eucalyptus/studio/` ([engine MCP](../../modules/ai-tooling/engine-mcp.md)). Placement, dressing and lighting [content agents](../../modules/ai-tooling/agent-orchestration.md) work through those tools and leave one staged run for a person to accept or reject. [Verification](../../modules/ai-tooling/verification.md) has a pre-merge bot gate and a nightly screenshot gate for each round. `euc-verify` runs them; CI does not run them yet. The studio still calls no model and opens no port: Play talks to the game over stdin and stdout, and agents reach the studio through files. Each module spec's Implementation status says what else it has.
 
 **How the studio shows it.** The Engine page measures modules against the phase of the latest game under `engine/games/`, which is now P2. It reads the version due from each spec's "Phase first needed", and whether a module is started from its **Done.** paragraph. It does not record which version a module has reached, so it never moves a ring. It shows no module that P2 needs as not started.
 
@@ -126,7 +130,7 @@ Where they stand: M1 is not met as written. Troy climbs the greybox crane, but t
 
 - *Engine implementers* build renderer, geometry, materials, physics and animation crates from their specs, with perf agents watching budgets on tier three.
 - *Editor agents* build the editor shell, world editor and graph tools from designer requests filed as tasks in the studio.
-- *Content agents* work inside the editor through [engine MCP](../modules/ai-tooling/engine-mcp.md): dress the crane from approved kits, propose lights, generate collision and LODs. Humans approve each batch.
+- *Content agents* work inside the editor through [engine MCP](../../modules/ai-tooling/engine-mcp.md): dress the crane from approved kits, propose lights, generate collision and LODs. Humans approve each batch.
 - *Tester agents* write the traversal bot, golden images per camera bookmark, and animation-state coverage for climb, jib and fall.
 
 **Key practice**: designers never wait on programmers for tooling. Every tool request goes to the task board with an acceptance test written by the designer in plain language.
@@ -134,7 +138,7 @@ Where they stand: M1 is not met as written. Troy climbs the greybox crane, but t
 **Example agent-sized tasks**
 
 - "Add climb as a `CharacterMovement` mode per the feel spec (1.5 m/s, stamina drain, hang on empty); include a replay test on the mast."
-- "Implement HZB occlusion culling per [geometry](../modules/rendering/geometry.md); gate on the tier-two culling benchmark."
+- "Implement HZB occlusion culling per [geometry](../../modules/rendering/geometry.md); gate on the tier-two culling benchmark."
 - "Place the level-forty pool and the overhanging diving board in world editor, with undo, and a bot test that a steered fall lands in the water."
 
 ## 6. Performance targets
@@ -160,7 +164,7 @@ Where they stand: M1 is not met as written. Troy climbs the greybox crane, but t
 - [x] Physics and animation deterministic at fixed tick (replay tests pass across worker counts).
 - [ ] P1 and P2 replay suites run in CI.
 
-The determinism box is ticked from `euc_physics/tests/determinism.rs` (0, 1, 2 and 4 workers) and `euc_animation/tests/ecs.rs` (0, 1, 2 and 4 workers), which pass. The rest are open. The game is not on a store. No budget is measured, and no nightly run exists. Nothing computes a crash-free rate across playtests yet ([telemetry](../modules/build-ops/telemetry-liveops.md)). The crane is a RON scene in the game's content, not built in the editor. CI's `cargo test` runs the *Sky Pool Drop* replays, but *Two-Up* is not written, so P1 has no replay suite.
+The determinism box is ticked from `euc_physics/tests/determinism.rs` (0, 1, 2 and 4 workers) and `euc_animation/tests/ecs.rs` (0, 1, 2 and 4 workers), which pass. The rest are open. The game is not on a store. No budget is measured, and no nightly run exists. Nothing computes a crash-free rate across playtests yet ([telemetry](../../modules/build-ops/telemetry-liveops.md)). The crane is a RON scene in the game's content, not built in the editor. CI's `cargo test` runs the *Sky Pool Drop* replays, but *Two-Up* is not written, so P1 has no replay suite.
 
 ## 8. Risks
 

@@ -1,5 +1,9 @@
 # Phase 4: *Scrub Derby* (emu racing on the fringe)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -45,7 +49,7 @@
 
 **Out of scope**: the Teeth, the Drag, on-foot missions, heat as a city system, the Drink, boats, the plane, *Emus Don’t Brake* itself (P5 tells that story; here the whistle is already in your hand). The Zone frame still streams, so a ride can cross it. Only the fringe and these courses are dressed. That greybox is not a place you are asked to play.
 
-**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. Agents write the props, the mount and the sounds in their own harness, and the [asset database](../modules/assets/asset-database.md) checks their provenance and budgets. [Procedural generation](../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks per cell. The world editor is where an approved course is laid. [Population](../modules/game-ai/population.md) spawns the haul-road traffic.
+**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. Agents write the props, the mount and the sounds in their own harness, and the [asset database](../../modules/assets/asset-database.md) checks their provenance and budgets. [Procedural generation](../../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../../modules/assets/asset-pipeline.md) cooks per cell. The world editor is where an approved course is laid. [Population](../../modules/game-ai/population.md) spawns the haul-road traffic.
 
 ## 3. Engine modules and maturity
 
@@ -53,48 +57,48 @@ Everything from P3 carries forward. New or hardened in P4:
 
 | Module | Level | What P4 needs |
 |---|---|---|
-| [Runtime kernel](../modules/core/runtime-kernel.md) | v2 | Streaming-aware job priorities with deadlines |
-| [Memory](../modules/core/memory.md) | v2 | Per-subsystem budgets with pressure events driving streaming eviction |
-| [Math](../modules/core/math.md) | v2 | `WorldPos` (`f64`) everywhere in storage and networking; camera-relative `f32` rendering |
-| [ECS](../modules/core/ecs.md) | v2 | In-house storage and scheduler per its evolution path; batched cell spawn/despawn |
-| [Reflection](../modules/core/reflection.md) | v2 | Fast binary path for cell data, migrations for world data |
-| [Diagnostics](../modules/core/diagnostics.md) | v2 | Streaming and hitch heatmaps by world location |
-| [Asset pipeline](../modules/assets/asset-pipeline.md) | v2 | Cook farm, shared remote derived-data cache, per-cell cooking, HLOD and meshlet processors |
-| [IO and streaming](../modules/assets/io-streaming.md) | v2 | Deadline-based scheduler, GPU decompression path, prefetch from the rider's velocity |
-| [Asset database](../modules/assets/asset-database.md) | ↑ | Provenance and budget rules for the agent-made bird, bikes, scrub props and race audio; a person approves each batch on the task board |
-| [World partition](../modules/world/world-partition.md) | v1 | Cells across the Zone frame, streaming sources with look-ahead, HLOD, data layers for race routes |
-| [Terrain and foliage](../modules/world/terrain-foliage.md) | v1 | The frame's heightfield, red dirt and saltbush, roads conformed to terrain, GPU foliage |
-| [Procedural generation](../modules/world/procedural-generation.md) | v1 | Scrub macro shape, the highway and the haul road, scatter along the fringe |
-| [Time and weather](../modules/world/time-weather.md) | v1 | World clock, weather state machine, wind, wetness for grip; the Derby night round |
-| [RHI](../modules/rendering/rhi.md) | v2 | Native Vulkan and D3D12 backends, bindless heaps, async compute |
-| [Renderer](../modules/rendering/renderer.md) | v2 | Persistent GPU scene, virtual texturing, multi-view |
-| [Geometry](../modules/rendering/geometry.md) | v2 | Virtualised geometry with streamed pages, GPU-driven two-pass culling, impostors |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | ↑ | Red dirt, salt pan, the bird, bike and ute |
-| [Lighting and GI](../modules/rendering/lighting-gi.md) | ↑ | Real-time GI, virtual shadow maps, night on the fringe |
-| [Environment rendering](../modules/rendering/environment.md) | v1 | Physically based sky, volumetric clouds and fog, the dry salt and the dust |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | v2 | Upscaler plugins, dynamic resolution, motion blur tuned for speed |
-| [Physics](../modules/simulation/physics.md) | v2 | Large-world broadphase, CCD for the bike and the ute, heightfield colliders |
-| [Vehicles](../modules/simulation/vehicles.md) | v1 | Ute and dirt bike: tyre model, suspension, drivetrain, damage states, AI riders, net state. The emu is a mount on the character controller (weight, heels, whistle, temper), not a wheeled vehicle |
-| [Animation](../modules/simulation/animation.md) | ↑ | Mount and dismount, rider lean, the buck |
-| [Audio engine](../modules/audio/audio-engine.md) | ↑ | The bird, the bike, tyre and wind, the whistle |
-| [Navigation](../modules/game-ai/navigation.md) | ↑ | Lane graph for the haul-road traffic; the Derby field follows the course |
-| [Population](../modules/game-ai/population.md) | v1 | Ambient traffic density on the haul road; spawn and despawn around streaming sources |
-| [Input](../modules/gameplay/input.md) | ↑ | Emu (weight, heels, whistle), bike and ute, wheel support where a wheel is fitted |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board; the replay viewer and photo mode (`euc_gameplay_camera`) |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | The board, the temper meter, a map of the fringe, race HUD |
-| [Player settings](../modules/gameplay/player-settings.md) | ↑ | View distance, foliage, volumetrics, shadow distance. Wheel rows only while a wheel is connected |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions |
-| [Replication](../modules/networking/replication.md) | ↑ | Cell-based relevancy on the streamed frame; 8-client soak, 2-player races |
-| [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | ↑ | Prediction for the bike, the ute and the emu mount |
-| [Online services](../modules/networking/online-services.md) | ↑ | Drop-in race sessions, friends, presence |
+| [Runtime kernel](../../modules/core/runtime-kernel.md) | v2 | Streaming-aware job priorities with deadlines |
+| [Memory](../../modules/core/memory.md) | v2 | Per-subsystem budgets with pressure events driving streaming eviction |
+| [Math](../../modules/core/math.md) | v2 | `WorldPos` (`f64`) everywhere in storage and networking; camera-relative `f32` rendering |
+| [ECS](../../modules/core/ecs.md) | v2 | In-house storage and scheduler per its evolution path; batched cell spawn/despawn |
+| [Reflection](../../modules/core/reflection.md) | v2 | Fast binary path for cell data, migrations for world data |
+| [Diagnostics](../../modules/core/diagnostics.md) | v2 | Streaming and hitch heatmaps by world location |
+| [Asset pipeline](../../modules/assets/asset-pipeline.md) | v2 | Cook farm, shared remote derived-data cache, per-cell cooking, HLOD and meshlet processors |
+| [IO and streaming](../../modules/assets/io-streaming.md) | v2 | Deadline-based scheduler, GPU decompression path, prefetch from the rider's velocity |
+| [Asset database](../../modules/assets/asset-database.md) | ↑ | Provenance and budget rules for the agent-made bird, bikes, scrub props and race audio; a person approves each batch on the task board |
+| [World partition](../../modules/world/world-partition.md) | v1 | Cells across the Zone frame, streaming sources with look-ahead, HLOD, data layers for race routes |
+| [Terrain and foliage](../../modules/world/terrain-foliage.md) | v1 | The frame's heightfield, red dirt and saltbush, roads conformed to terrain, GPU foliage |
+| [Procedural generation](../../modules/world/procedural-generation.md) | v1 | Scrub macro shape, the highway and the haul road, scatter along the fringe |
+| [Time and weather](../../modules/world/time-weather.md) | v1 | World clock, weather state machine, wind, wetness for grip; the Derby night round |
+| [RHI](../../modules/rendering/rhi.md) | v2 | Native Vulkan and D3D12 backends, bindless heaps, async compute |
+| [Renderer](../../modules/rendering/renderer.md) | v2 | Persistent GPU scene, virtual texturing, multi-view |
+| [Geometry](../../modules/rendering/geometry.md) | v2 | Virtualised geometry with streamed pages, GPU-driven two-pass culling, impostors |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | ↑ | Red dirt, salt pan, the bird, bike and ute |
+| [Lighting and GI](../../modules/rendering/lighting-gi.md) | ↑ | Real-time GI, virtual shadow maps, night on the fringe |
+| [Environment rendering](../../modules/rendering/environment.md) | v1 | Physically based sky, volumetric clouds and fog, the dry salt and the dust |
+| [Post and upscaling](../../modules/rendering/post-upscaling.md) | v2 | Upscaler plugins, dynamic resolution, motion blur tuned for speed |
+| [Physics](../../modules/simulation/physics.md) | v2 | Large-world broadphase, CCD for the bike and the ute, heightfield colliders |
+| [Vehicles](../../modules/simulation/vehicles.md) | v1 | Ute and dirt bike: tyre model, suspension, drivetrain, damage states, AI riders, net state. The emu is a mount on the character controller (weight, heels, whistle, temper), not a wheeled vehicle |
+| [Animation](../../modules/simulation/animation.md) | ↑ | Mount and dismount, rider lean, the buck |
+| [Audio engine](../../modules/audio/audio-engine.md) | ↑ | The bird, the bike, tyre and wind, the whistle |
+| [Navigation](../../modules/game-ai/navigation.md) | ↑ | Lane graph for the haul-road traffic; the Derby field follows the course |
+| [Population](../../modules/game-ai/population.md) | v1 | Ambient traffic density on the haul road; spawn and despawn around streaming sources |
+| [Input](../../modules/gameplay/input.md) | ↑ | Emu (weight, heels, whistle), bike and ute, wheel support where a wheel is fitted |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board; the replay viewer and photo mode (`euc_gameplay_camera`) |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | ↑ | The board, the temper meter, a map of the fringe, race HUD |
+| [Player settings](../../modules/gameplay/player-settings.md) | ↑ | View distance, foliage, volumetrics, shadow distance. Wheel rows only while a wheel is connected |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions |
+| [Replication](../../modules/networking/replication.md) | ↑ | Cell-based relevancy on the streamed frame; 8-client soak, 2-player races |
+| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | ↑ | Prediction for the bike, the ute and the emu mount |
+| [Online services](../../modules/networking/online-services.md) | ↑ | Drop-in race sessions, friends, presence |
 | World editor | v2 | Partition-aware editing, region loading, terrain sculpt/paint, road splines, one file per actor |
 | Graph tools | ↑ | Procedural generation graphs with live preview |
 | Collaboration | ↑ | One file per actor for the fringe |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v2 | Parallel content tasks per region, each reviewed on the task board |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v2 | World queries, region load control, streaming stats; spec search over world-data formats and procgen graphs |
-| [Verification](../modules/ai-tooling/verification.md) | v2 | Streaming gates: scripted runs at the 300 km/h engine gate, hitch detection, memory soak |
-| [Build system](../modules/build-ops/build-system.md) | v2 | Distributed builds and remote cache |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Delta patching with content-defined chunking |
+| [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | v2 | Parallel content tasks per region, each reviewed on the task board |
+| [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | v2 | World queries, region load control, streaming stats; spec search over world-data formats and procgen graphs |
+| [Verification](../../modules/ai-tooling/verification.md) | v2 | Streaming gates: scripted runs at the 300 km/h engine gate, hitch detection, memory soak |
+| [Build system](../../modules/build-ops/build-system.md) | v2 | Distributed builds and remote cache |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | ↑ | Delta patching with content-defined chunking |
 
 ## 4. Milestones
 
@@ -122,7 +126,7 @@ Everything from P3 carries forward. New or hardened in P4:
 
 **Example agent-sized tasks**
 
-- "Add velocity look-ahead to `StreamingSource` per [world partition](../modules/world/world-partition.md); prove on the scrub highway at the 300 km/h gate that no cell arrives after its deadline."
+- "Add velocity look-ahead to `StreamingSource` per [world partition](../../modules/world/world-partition.md); prove on the scrub highway at the 300 km/h gate that no cell arrives after its deadline."
 - "Implement the emu temper meter: mash, on-clock hi-vis, and nearby gunfire fill it; the whistle empties the brake and calls the nearest bird."
 - "Lay Scrub Derby's four rounds as race data on the fringe course, with a bot that finishes the calm round and falls off the night round when the meter is forced full."
 

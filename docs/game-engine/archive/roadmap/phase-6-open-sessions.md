@@ -1,5 +1,9 @@
 # Phase 6: *Open City Sessions* (the same city, with other people)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -46,7 +50,7 @@ This is Aus Vegas with another person in it, and a night of that is a finished s
 
 **Out of scope**: persistent properties, server meshing, a second map, battle-royale rules (no drop, no loot table, no shrinking zone, no last player standing). Those rules are not in the wiki. Persistence is P7.
 
-**Who makes it**: Almost nothing new is drawn. The city, the birds and the weapons are the P5 library. Agents generate the session UI, the weekly Swing Sheet headlines, and any prop the Monday board needs that the city does not already have. A person approves every live headline before Monday. The [asset database](../modules/assets/asset-database.md) checks those few new bits like any other agent-made asset. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) delivers the pager and the board. [Packaging and deployment](../modules/build-ops/packaging-deployment.md) ships the turnover. [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) is where a regression becomes a task. Live-ops agents work tasks from the [agent orchestration](../modules/ai-tooling/agent-orchestration.md) board. A person still approves the patch.
+**Who makes it**: Almost nothing new is drawn. The city, the birds and the weapons are the P5 library. Agents generate the session UI, the weekly Swing Sheet headlines, and any prop the Monday board needs that the city does not already have. A person approves every live headline before Monday. The [asset database](../../modules/assets/asset-database.md) checks those few new bits like any other agent-made asset. [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) delivers the pager and the board. [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) ships the turnover. [Telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) is where a regression becomes a task. Live-ops agents work tasks from the [agent orchestration](../../modules/ai-tooling/agent-orchestration.md) board. A person still approves the patch.
 
 ## 3. Engine modules and maturity
 
@@ -54,28 +58,28 @@ Everything from P5 carries forward. New or hardened in P6:
 
 | Module | Level | What P6 needs |
 |---|---|---|
-| [Runtime kernel](../modules/core/runtime-kernel.md) | ↑ | Server-mode scheduling tuned for 128 Hz; latency-critical lanes on clients |
-| [World partition](../modules/world/world-partition.md) | ↑ | Server-side spatial partition feeding interest management; data layers for the active Count Night casino and the race route |
-| [Terrain and foliage](../modules/world/terrain-foliage.md) | v2 | The Zone frame, with foliage LOD consistent across clients on a race |
-| [Time and weather](../modules/world/time-weather.md) | ↑ | Networked weather and time for the session, including the Derby night round |
-| [Character rendering](../modules/rendering/character-rendering.md) | ↑ | Other players at range, with a readable silhouette; the 150-participant LOD budget |
-| [Physics](../modules/simulation/physics.md) | ↑ | Server rewind for a full session within budget; batched hitscan |
-| [Vehicles](../modules/simulation/vehicles.md) | v2 | Networked ute, bike and emu at session scale; prediction for rider and passenger |
-| [Destruction](../modules/simulation/destruction.md) | v2 | Server-authoritative destruction log, deterministic replay, late-join catch-up |
-| [Audio engine](../modules/audio/audio-engine.md) | ↑ | Voice playback, the race mix, footstep priority when the session is full |
-| [Input](../modules/gameplay/input.md) | v2 | Cross-play aim assist fairness, input-device telemetry |
-| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Voice rows, push-to-talk, session lock reasons, the allow-listed settings event on dashboards |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Session join and leave, race starts, Count Night stages, the two crew seats, spectating a race |
-| [Transport](../modules/networking/transport.md) | v2 | Server socket scaling, congestion control under load, relay support |
-| [Replication](../modules/networking/replication.md) | v2 | Interest management and priority for 150 participants and the city's replicated entities, delta compression, per-client bandwidth budgets |
-| [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | v2 | 60/128 Hz tick, adaptive interpolation, bounded rewind, hit-claim validation throughput |
-| [Anti-cheat](../modules/networking/anti-cheat.md) | v2 | Statistical detection, client integrity plugin, replay review, enforcement |
-| [Online services](../modules/networking/online-services.md) | v2 | Fleet autoscaling, session finding, parties, cross-play identity, proximity voice, entitlements |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | The weekly Swing Sheet board and the Count Night pager, delivered live |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | ↑ | Live-ops tasks for harness agents: telemetry triage, bounty-board proposals, hotfix preparation (human-approved) |
-| [Verification](../modules/ai-tooling/verification.md) | ↑ | 150-client bot soaks, server tick gates at 60/128 Hz, exploit-finding bots, cross-play tests |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | v2 | Live patches without downtime, the weekly board as content, multi-platform submission |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | v2 | Real-time dashboards, remote config, regression auto-filing |
+| [Runtime kernel](../../modules/core/runtime-kernel.md) | ↑ | Server-mode scheduling tuned for 128 Hz; latency-critical lanes on clients |
+| [World partition](../../modules/world/world-partition.md) | ↑ | Server-side spatial partition feeding interest management; data layers for the active Count Night casino and the race route |
+| [Terrain and foliage](../../modules/world/terrain-foliage.md) | v2 | The Zone frame, with foliage LOD consistent across clients on a race |
+| [Time and weather](../../modules/world/time-weather.md) | ↑ | Networked weather and time for the session, including the Derby night round |
+| [Character rendering](../../modules/rendering/character-rendering.md) | ↑ | Other players at range, with a readable silhouette; the 150-participant LOD budget |
+| [Physics](../../modules/simulation/physics.md) | ↑ | Server rewind for a full session within budget; batched hitscan |
+| [Vehicles](../../modules/simulation/vehicles.md) | v2 | Networked ute, bike and emu at session scale; prediction for rider and passenger |
+| [Destruction](../../modules/simulation/destruction.md) | v2 | Server-authoritative destruction log, deterministic replay, late-join catch-up |
+| [Audio engine](../../modules/audio/audio-engine.md) | ↑ | Voice playback, the race mix, footstep priority when the session is full |
+| [Input](../../modules/gameplay/input.md) | v2 | Cross-play aim assist fairness, input-device telemetry |
+| [Player settings](../../modules/gameplay/player-settings.md) | ↑ | Voice rows, push-to-talk, session lock reasons, the allow-listed settings event on dashboards |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | ↑ | Session join and leave, race starts, Count Night stages, the two crew seats, spectating a race |
+| [Transport](../../modules/networking/transport.md) | v2 | Server socket scaling, congestion control under load, relay support |
+| [Replication](../../modules/networking/replication.md) | v2 | Interest management and priority for 150 participants and the city's replicated entities, delta compression, per-client bandwidth budgets |
+| [Prediction and lag compensation](../../modules/networking/prediction-lag-compensation.md) | v2 | 60/128 Hz tick, adaptive interpolation, bounded rewind, hit-claim validation throughput |
+| [Anti-cheat](../../modules/networking/anti-cheat.md) | v2 | Statistical detection, client integrity plugin, replay review, enforcement |
+| [Online services](../../modules/networking/online-services.md) | v2 | Fleet autoscaling, session finding, parties, cross-play identity, proximity voice, entitlements |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | ↑ | The weekly Swing Sheet board and the Count Night pager, delivered live |
+| [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | ↑ | Live-ops tasks for harness agents: telemetry triage, bounty-board proposals, hotfix preparation (human-approved) |
+| [Verification](../../modules/ai-tooling/verification.md) | ↑ | 150-client bot soaks, server tick gates at 60/128 Hz, exploit-finding bots, cross-play tests |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | v2 | Live patches without downtime, the weekly board as content, multi-platform submission |
+| [Telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) | v2 | Real-time dashboards, remote config, regression auto-filing |
 
 ## 4. Milestones
 
@@ -103,8 +107,8 @@ Everything from P5 carries forward. New or hardened in P6:
 
 **Example agent-sized tasks**
 
-- "Add distance- and visibility-based priority per [replication](../modules/networking/replication.md); keep downstream ≤ 64 KB/s average in the 150-bot *Open City* soak."
-- "Late-join a Count Night per [destruction](../modules/simulation/destruction.md): reconstruct the session's destruction log in ≤ 200 ms, and do not reset the count-room bar."
+- "Add distance- and visibility-based priority per [replication](../../modules/networking/replication.md); keep downstream ≤ 64 KB/s average in the 150-bot *Open City* soak."
+- "Late-join a Count Night per [destruction](../../modules/simulation/destruction.md): reconstruct the session's destruction log in ≤ 200 ms, and do not reset the count-room bar."
 - "A two-player Derby where the second rider is the punter Jarrod would have been: both finish, the book pays the winner, and a forced civilian hit fails the run."
 
 ## 6. Performance targets

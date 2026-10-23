@@ -620,7 +620,7 @@ client unless stated. Benches in `euc_transport/benches`; load tests in `euc_net
 | Memory per connection (server, excluding packet log) | ≤ 300 KB | 512 KB | `net.memory` metric |
 | Client transport CPU per tick | ≤ 0.05 ms | 0.1 ms | Client profile capture |
 
-Per-phase targets follow the [roadmap](../../roadmap/README.md): P3 runs 16 players at 60 Hz;
+Per-phase targets follow the [roadmap](../../archive/roadmap/README.md): P3 runs 16 players at 60 Hz;
 P6 runs 150-participant sessions at 60 Hz (12 ms server CPU per tick) and 128 Hz only in
 sessions of 48 or fewer (6 ms per tick); 150 participants at 128 Hz (README §2.4) is first
 required in P7, in the densest pockets. Transport aims to use ≤ 10% of the server tick in each case.

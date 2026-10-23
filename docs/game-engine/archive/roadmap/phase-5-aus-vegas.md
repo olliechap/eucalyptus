@@ -1,5 +1,9 @@
 # Phase 5: *Aus Vegas* (single-player open city)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -53,7 +57,7 @@ The first shippable chunk of P5 is the wiki's vertical slice, not a new layout: 
 
 **Out of scope for launch**: everything the wiki marks tier B or C (see the roadmap overview). Drop-in co-op is P6. A persistent online city is P7.
 
-**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. Agents in their own harness are the production path for meshes, textures, clips and draft dialogue, and the [asset database](../modules/assets/asset-database.md) holds their provenance and review state. [Procedural generation](../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks the city. The world editor and graph tools are where approved missions and districts are laid. [Character rendering](../modules/rendering/character-rendering.md) and the [audio engine](../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
+**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. Agents in their own harness are the production path for meshes, textures, clips and draft dialogue, and the [asset database](../../modules/assets/asset-database.md) holds their provenance and review state. [Procedural generation](../../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../../modules/assets/asset-pipeline.md) cooks the city. The world editor and graph tools are where approved missions and districts are laid. [Character rendering](../../modules/rendering/character-rendering.md) and the [audio engine](../../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
 
 ## 3. Engine modules and maturity
 
@@ -61,36 +65,36 @@ Everything from P4 carries forward. New or hardened in P5:
 
 | Module | Level | What P5 needs |
 |---|---|---|
-| [Platform](../modules/core/platform.md) | ↑ | First console backend, suspend/resume, platform services |
-| [Asset database](../modules/assets/asset-database.md) | v2 | Provenance and review state at the city's asset count, including the agent-made props, ambient people, vehicles and draft lines; search for agents. A person approves the district and signs the PA, the radio and Clem |
-| [World partition](../modules/world/world-partition.md) | v2 | Interiors (lolly fronts, count rooms, the donga), data layers per chapter build-out, repeated tower frames |
-| [Procedural generation](../modules/world/procedural-generation.md) | v2 | Teeth blocks and bare towers, the Drag's podiums, interior layouts, street dressing; the build-out state is data, not a second map |
-| [Time and weather](../modules/world/time-weather.md) | ↑ | Weather per chapter, the dust storm in *Camp Yellow Squeeze*, schedules on the world clock |
-| [RHI](../modules/rendering/rhi.md) | ↑ | Hardware ray tracing, the console backend |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | v2 | Layered materials, dust and neon, decals, bare concrete against glazed Glasshouse |
-| [Character rendering](../modules/rendering/character-rendering.md) | v2 | Skin, eyes, hair LOD, facial performance for the named cast, crowd rendering at the phase budget (1,000 active pedestrians plus impostors) |
-| [Lighting and GI](../modules/rendering/lighting-gi.md) | v2 | RT GI and reflections, neon and the unfinished towers at night |
-| [Environment rendering](../modules/rendering/environment.md) | v2 | Drink stage 1 filling the Cut, rain, dust, the imported palms on the Drag |
-| [VFX](../modules/rendering/vfx.md) | v2 | Explosions, fire, smoke, the C4 that must not go off, war overlays |
-| [Physics](../modules/simulation/physics.md) | ↑ | Cloth, ragdolls, props in the Teeth |
-| [Vehicles](../modules/simulation/vehicles.md) | ↑ | The tier A list, tinnies on stage 1 water, pursuit inputs for Redline |
-| [Destruction](../modules/simulation/destruction.md) | v1 | Pre-fractured cover and props, scripted collapses in the war set pieces, debris pooling, nav invalidation. Funded Teeth decks never gain glass |
-| [Animation](../modules/simulation/animation.md) | v2 | Motion matching, full-body IK, physical animation, facial animation and lipsync, crowd LOD |
-| [Audio engine](../modules/audio/audio-engine.md) | v2 | The Brochure PA, Red Dirt FM, urban occlusion, adaptive music, dialogue. The voice is never cut |
-| [Navigation](../modules/game-ai/navigation.md) | v2 | Sidewalks, the Strip, crowds, runtime tile rebuild after destruction |
-| [Behaviour](../modules/game-ai/behavior.md) | v2 | Perception, squads, Redline and casino security, ambient reactions. Aim assist never helps harm a civilian; trying is a fail state |
-| [Population](../modules/game-ai/population.md) | v2 | Pedestrians, traffic with rules, Redline response by chapter, the wanted-style heat hooks, virtual agents off-screen. Engine budget: 1,000 active pedestrians and 400 active vehicles near the player |
-| [Input](../modules/gameplay/input.md) | ↑ | The feel spec, accessibility remapping, aim assist tiers |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | v2 | Inventory, interaction, cover, heat, the economy of toys and cash, saves of world state, properties |
-| [Scripting](../modules/gameplay/scripting.md) | v2 | WASM sandbox for trial gameplay code; visual scripting for missions |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | v2 | Localisation budget (10 languages, including RTL, as the engine target), accessibility, the pager and the phone |
-| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Accessibility page, text and speech language, HDR calibration, ray tracing toggle, console Performance / Quality |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | v2 | Mission graphs for every Main, dialogue, the sequencer, cinematic cameras, pager messages |
+| [Platform](../../modules/core/platform.md) | ↑ | First console backend, suspend/resume, platform services |
+| [Asset database](../../modules/assets/asset-database.md) | v2 | Provenance and review state at the city's asset count, including the agent-made props, ambient people, vehicles and draft lines; search for agents. A person approves the district and signs the PA, the radio and Clem |
+| [World partition](../../modules/world/world-partition.md) | v2 | Interiors (lolly fronts, count rooms, the donga), data layers per chapter build-out, repeated tower frames |
+| [Procedural generation](../../modules/world/procedural-generation.md) | v2 | Teeth blocks and bare towers, the Drag's podiums, interior layouts, street dressing; the build-out state is data, not a second map |
+| [Time and weather](../../modules/world/time-weather.md) | ↑ | Weather per chapter, the dust storm in *Camp Yellow Squeeze*, schedules on the world clock |
+| [RHI](../../modules/rendering/rhi.md) | ↑ | Hardware ray tracing, the console backend |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | v2 | Layered materials, dust and neon, decals, bare concrete against glazed Glasshouse |
+| [Character rendering](../../modules/rendering/character-rendering.md) | v2 | Skin, eyes, hair LOD, facial performance for the named cast, crowd rendering at the phase budget (1,000 active pedestrians plus impostors) |
+| [Lighting and GI](../../modules/rendering/lighting-gi.md) | v2 | RT GI and reflections, neon and the unfinished towers at night |
+| [Environment rendering](../../modules/rendering/environment.md) | v2 | Drink stage 1 filling the Cut, rain, dust, the imported palms on the Drag |
+| [VFX](../../modules/rendering/vfx.md) | v2 | Explosions, fire, smoke, the C4 that must not go off, war overlays |
+| [Physics](../../modules/simulation/physics.md) | ↑ | Cloth, ragdolls, props in the Teeth |
+| [Vehicles](../../modules/simulation/vehicles.md) | ↑ | The tier A list, tinnies on stage 1 water, pursuit inputs for Redline |
+| [Destruction](../../modules/simulation/destruction.md) | v1 | Pre-fractured cover and props, scripted collapses in the war set pieces, debris pooling, nav invalidation. Funded Teeth decks never gain glass |
+| [Animation](../../modules/simulation/animation.md) | v2 | Motion matching, full-body IK, physical animation, facial animation and lipsync, crowd LOD |
+| [Audio engine](../../modules/audio/audio-engine.md) | v2 | The Brochure PA, Red Dirt FM, urban occlusion, adaptive music, dialogue. The voice is never cut |
+| [Navigation](../../modules/game-ai/navigation.md) | v2 | Sidewalks, the Strip, crowds, runtime tile rebuild after destruction |
+| [Behaviour](../../modules/game-ai/behavior.md) | v2 | Perception, squads, Redline and casino security, ambient reactions. Aim assist never helps harm a civilian; trying is a fail state |
+| [Population](../../modules/game-ai/population.md) | v2 | Pedestrians, traffic with rules, Redline response by chapter, the wanted-style heat hooks, virtual agents off-screen. Engine budget: 1,000 active pedestrians and 400 active vehicles near the player |
+| [Input](../../modules/gameplay/input.md) | ↑ | The feel spec, accessibility remapping, aim assist tiers |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | v2 | Inventory, interaction, cover, heat, the economy of toys and cash, saves of world state, properties |
+| [Scripting](../../modules/gameplay/scripting.md) | v2 | WASM sandbox for trial gameplay code; visual scripting for missions |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | v2 | Localisation budget (10 languages, including RTL, as the engine target), accessibility, the pager and the phone |
+| [Player settings](../../modules/gameplay/player-settings.md) | ↑ | Accessibility page, text and speech language, HDR calibration, ray tracing toggle, console Performance / Quality |
+| [Narrative and cinematics](../../modules/gameplay/narrative-cinematics.md) | v2 | Mission graphs for every Main, dialogue, the sequencer, cinematic cameras, pager messages |
 | Editor shell | v2 | Retained UI, scale to the city team, task board and tool-call views for many harness sessions at once (the studio calls no model) |
 | World editor | ↑ | District tools, build-out scrubber, interior editing, the Glasshouse glaze rule as a validator |
 | Graph tools | v2 | Quest and dialogue graphs, graph diff and merge |
 | Collaboration | v2 | Real-time multi-user editing with human and agent participants |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Console packaging and certification checklists |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | ↑ | Console packaging and certification checklists |
 
 ## 4. Milestones
 

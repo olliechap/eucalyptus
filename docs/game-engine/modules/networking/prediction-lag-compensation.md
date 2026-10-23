@@ -602,7 +602,7 @@ fn move_character(
 
 ## Performance budgets
 
-Per-phase targets follow the [roadmap](../../roadmap/README.md): P3 16 players at 60 Hz (server
+Per-phase targets follow the [roadmap](../../archive/roadmap/README.md): P3 16 players at 60 Hz (server
 tick ≤ 3 ms); P6 150 participants at 60 Hz (≤ 12 ms) and 128 Hz for sessions of 48 or fewer
 (≤ 6 ms); P7 150 participants at 128 Hz in the densest pockets (≤ 6 ms, README §2.4).
 
@@ -786,5 +786,5 @@ this module: same netcode, more callers.
 | NC-D3 | Sim state snaps; only `NetVisualOffset` eases | Gameplay and hit registration need the corrected pose immediately | Easing the authoritative position |
 | NC-D4 | Rewind is a query view | The live tick must not stall on a restore of 150 bodies | Mutate-and-restore of the physics world |
 | NC-D5 | Shooter history is predicted columns, not world snapshots | 64 KB per owned group fits the client; a world snapshot does not fit a 150-player re-sim | GGPO-style full snapshots on the 150-player path |
-| NC-D6 | P6 128 Hz is ≤ 48 players; 150 players at 128 Hz is P7 | Matches README §2.4 and the [roadmap](../../roadmap/README.md) phase table | A single 150-player 128 Hz budget used as the P6 gate |
+| NC-D6 | P6 128 Hz is ≤ 48 players; 150 players at 128 Hz is P7 | Matches README §2.4 and the [roadmap](../../archive/roadmap/README.md) phase table | A single 150-player 128 Hz budget used as the P6 gate |
 | NC-D7 | `RollbackSession` is a second mode | Fighting and arcade need different bounds (≤ 8 frames, deterministic world) | One rollback loop for shooters and fighting games |

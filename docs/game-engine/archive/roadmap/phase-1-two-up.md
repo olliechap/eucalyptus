@@ -1,5 +1,9 @@
 # Phase 1: *Two-Up* (Ange Kovac's ring)
 
+> **Archived.** This roadmap is superseded by the build plan, [`docs/game-engine/build/`](../../build/README.md),
+> which sets the order of work. It is kept because module specs and the build plan cite its phase
+> levels, budgets and gates (P1 to P7).
+
 | | |
 |---|---|
 | Created | 2026-10-14 |
@@ -37,52 +41,52 @@
 - Three rings, authored as data: the open ring (small stakes, every night), spinning (the ring bets heavier against the spinner; a wobbly toss is a no-spin), and Ange's Sunday high ring.
 - The kip, a flat wooden paddle, with two pennies. The spinner holds it.
 - Ange's double-header, once a night on the high ring: call heads and mean it. Get caught and the ring bars you for a week.
-- Screens: title, ring select, the toss, pause, the pot, settings (audio, key rebinding). The crate for later menus is not linked. Those two pages follow the P1 rules in [player settings](../modules/gameplay/player-settings.md): perceptual bus sliders, listen-and-conflict rebinding with keyboard and pad stored apart, saved on change.
+- Screens: title, ring select, the toss, pause, the pot, settings (audio, key rebinding). The crate for later menus is not linked. Those two pages follow the P1 rules in [player settings](../../modules/gameplay/player-settings.md): perceptual bus sliders, listen-and-conflict rebinding with keyboard and pad stored apart, saved on change.
 - Local two-player is the ring as it already works: one player spins, the other bets the other side. There is no second board.
 
 **Out of scope**: the rest of Neon Dirt, *Lucky Patrons*, casinos (keno, roulette, blackjack, craps, pokies), Dot's book, the pubs, 3D, networking, and any activity that is not this ring. Strings use `LocKey` from the first build.
 
-**Who makes it**: Agents generate the 2D art (the ring, the kip, the pennies, Ange, the crowd), the UI, and the sounds (the toss, the call, the PA bed). One person approves each batch before it ships: the look of the ring and whether the toss reads. There is no art department. [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) tracks each batch as a task. The [asset pipeline](../modules/assets/asset-pipeline.md) stub loads the PNG, WAV and RON, packs the atlas and hot-reloads. The [audio engine](../modules/audio/audio-engine.md) plays the buses. The [UI runtime](../modules/gameplay/ui-runtime.md) draws the screens. Agents make the files in their own harness; the engine runs no model. The files are agent-made source, approved by a person on the task board, then cooked by the stub.
+**Who makes it**: Agents generate the 2D art (the ring, the kip, the pennies, Ange, the crowd), the UI, and the sounds (the toss, the call, the PA bed). One person approves each batch before it ships: the look of the ring and whether the toss reads. There is no art department. [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) tracks each batch as a task. The [asset pipeline](../../modules/assets/asset-pipeline.md) stub loads the PNG, WAV and RON, packs the atlas and hot-reloads. The [audio engine](../../modules/audio/audio-engine.md) plays the buses. The [UI runtime](../../modules/gameplay/ui-runtime.md) draws the screens. Agents make the files in their own harness; the engine runs no model. The files are agent-made source, approved by a person on the task board, then cooked by the stub.
 
 ## 3. Engine modules and maturity
 
 | Module | Level | What P1 needs |
 |---|---|---|
-| [Runtime kernel](../modules/core/runtime-kernel.md) | v1 | Job system, fixed 120 Hz tick with variable render, `App` builder, plugins, frame pacing |
-| [Memory](../modules/core/memory.md) | v1 | Global allocator, frame arenas, tagged budgets and reports |
-| [Math](../modules/core/math.md) | v1 | 2D/3D vectors, transforms, AABB, `Rng` streams for the toss |
-| [ECS](../modules/core/ecs.md) | v1 | Full v1 per its Definition of done |
-| [Platform](../modules/core/platform.md) | v1 | Windows/Linux/macOS windows, keyboard, mouse, gamepad, timers, dynamic libraries |
-| [Reflection](../modules/core/reflection.md) | v1 | `Reflect` derive, RON/binary serialisation, cvars, JSON Schema export |
-| [Diagnostics](../modules/core/diagnostics.md) | v1 | Tracing, Tracy, metrics, budget monitors, debug draw, crash capture |
-| [Asset pipeline](../modules/assets/asset-pipeline.md) | S | Load PNG/WAV/RON directly; atlas packing as a build step; file-watch hot reload |
-| [IO and streaming](../modules/assets/io-streaming.md) | S | Synchronous loads at boot through the `Vfs` API |
-| [Asset database](../modules/assets/asset-database.md) | S | `AssetId` assignment and lookup by path |
-| [RHI](../modules/rendering/rhi.md) | v1 | `wgpu` backend, swapchain with low-latency present mode, buffers, textures, pipelines |
-| [Renderer](../modules/rendering/renderer.md) | S | Render graph with sprite, text and post passes; 2D camera |
-| [Materials and shaders](../modules/rendering/materials-shaders.md) | S | WGSL sprite shaders, shader hot reload |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | S | A simple glow on the coins and the ring lights |
-| [VFX](../modules/rendering/vfx.md) | S | CPU-simulated 2D particles (coin glint) |
-| [Physics](../modules/simulation/physics.md) | S | Planar motion of the two pennies through the `SceneQuery` API |
-| [Audio engine](../modules/audio/audio-engine.md) | v1 | Mixer, buses, the toss, the call, the crowd, volume settings |
-| [Input](../modules/gameplay/input.md) | v1 | Actions, contexts, rebinding, input recording and replay |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S | Game mode, the pot, a saved night's take |
-| [Scripting](../modules/gameplay/scripting.md) | S | Rust hot reload of the game crate with ECS state preserved |
-| [UI runtime](../modules/gameplay/ui-runtime.md) | S | Text, buttons, simple layout, controller navigation |
+| [Runtime kernel](../../modules/core/runtime-kernel.md) | v1 | Job system, fixed 120 Hz tick with variable render, `App` builder, plugins, frame pacing |
+| [Memory](../../modules/core/memory.md) | v1 | Global allocator, frame arenas, tagged budgets and reports |
+| [Math](../../modules/core/math.md) | v1 | 2D/3D vectors, transforms, AABB, `Rng` streams for the toss |
+| [ECS](../../modules/core/ecs.md) | v1 | Full v1 per its Definition of done |
+| [Platform](../../modules/core/platform.md) | v1 | Windows/Linux/macOS windows, keyboard, mouse, gamepad, timers, dynamic libraries |
+| [Reflection](../../modules/core/reflection.md) | v1 | `Reflect` derive, RON/binary serialisation, cvars, JSON Schema export |
+| [Diagnostics](../../modules/core/diagnostics.md) | v1 | Tracing, Tracy, metrics, budget monitors, debug draw, crash capture |
+| [Asset pipeline](../../modules/assets/asset-pipeline.md) | S | Load PNG/WAV/RON directly; atlas packing as a build step; file-watch hot reload |
+| [IO and streaming](../../modules/assets/io-streaming.md) | S | Synchronous loads at boot through the `Vfs` API |
+| [Asset database](../../modules/assets/asset-database.md) | S | `AssetId` assignment and lookup by path |
+| [RHI](../../modules/rendering/rhi.md) | v1 | `wgpu` backend, swapchain with low-latency present mode, buffers, textures, pipelines |
+| [Renderer](../../modules/rendering/renderer.md) | S | Render graph with sprite, text and post passes; 2D camera |
+| [Materials and shaders](../../modules/rendering/materials-shaders.md) | S | WGSL sprite shaders, shader hot reload |
+| [Post and upscaling](../../modules/rendering/post-upscaling.md) | S | A simple glow on the coins and the ring lights |
+| [VFX](../../modules/rendering/vfx.md) | S | CPU-simulated 2D particles (coin glint) |
+| [Physics](../../modules/simulation/physics.md) | S | Planar motion of the two pennies through the `SceneQuery` API |
+| [Audio engine](../../modules/audio/audio-engine.md) | v1 | Mixer, buses, the toss, the call, the crowd, volume settings |
+| [Input](../../modules/gameplay/input.md) | v1 | Actions, contexts, rebinding, input recording and replay |
+| [Gameplay framework](../../modules/gameplay/gameplay-framework.md) | S | Game mode, the pot, a saved night's take |
+| [Scripting](../../modules/gameplay/scripting.md) | S | Rust hot reload of the game crate with ECS state preserved |
+| [UI runtime](../../modules/gameplay/ui-runtime.md) | S | Text, buttons, simple layout, controller navigation |
 | Editor shell | S | Launcher, output log, entity inspector, cvar panel, agent integration (Run and Launch open the user's harness in a terminal; the studio calls no model), PIE |
 | Collaboration | S | Git integration for change review |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v1 | Task board, plans, approval gates, git-worktree workspaces, provenance |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`euc_knowledge`) |
-| [Verification](../modules/ai-tooling/verification.md) | v1 | Unit/property test harness, perf gates, golden frames, replay-based gameplay tests |
-| [Build system](../modules/build-ops/build-system.md) | v1 | Workspace, `xtask`, CI, `cargo-deny`, layer checks |
-| [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S | Desktop archives with signed binaries |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S | Reads the local crash report diagnostics writes, with symbols; no upload |
+| [Agent orchestration](../../modules/ai-tooling/agent-orchestration.md) | v1 | Task board, plans, approval gates, git-worktree workspaces, provenance |
+| [Engine MCP](../../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`euc_knowledge`) |
+| [Verification](../../modules/ai-tooling/verification.md) | v1 | Unit/property test harness, perf gates, golden frames, replay-based gameplay tests |
+| [Build system](../../modules/build-ops/build-system.md) | v1 | Workspace, `xtask`, CI, `cargo-deny`, layer checks |
+| [Packaging and deployment](../../modules/build-ops/packaging-deployment.md) | S | Desktop archives with signed binaries |
+| [Telemetry and live ops](../../modules/build-ops/telemetry-liveops.md) | S | Reads the local crash report diagnostics writes, with symbols; no upload |
 
 ## Engine call surface
 
 A game plugin can call the rows above from `engine/`. The studio module map shows that status. These rows are not in the tree, because they need the game:
 
-- **Packaging.** `euc_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up was never written; the phase 1 and 2 games were removed in October 2026.
+- **Packaging.** `euc_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../../modules/build-ops/packaging-deployment.md)). Two-Up was never written; the phase 1 and 2 games were removed in October 2026.
 - **Telemetry crash-rate.** `euc_telemetry` reads diagnostics' crash reports, uploads them to a local ingest and computes the crash-free figure; no real service receives them yet.
 - **Player-ship.** There is no release channel.
 
@@ -121,9 +125,9 @@ Modules not listed are not needed in P1.
 
 **Example agent-sized tasks**
 
-- "Implement `Rng` with stream splitting per [math](../modules/core/math.md); add property tests for distribution and determinism across platforms."
+- "Implement `Rng` with stream splitting per [math](../../modules/core/math.md); add property tests for distribution and determinism across platforms."
 - "Add the no-spin rule as data plus one system; write a replay test that a wobbly toss throws again and pays nobody."
-- "Expose `render.capture_frame` through [engine MCP](../modules/ai-tooling/engine-mcp.md) with a golden test on the open ring."
+- "Expose `render.capture_frame` through [engine MCP](../../modules/ai-tooling/engine-mcp.md) with a golden test on the open ring."
 
 **Process rules for P1**: humans write no engine code unless an agent is stuck for more than three attempts on a task; every such case becomes a note in the crate's spec so agents do better next time.
 
@@ -156,6 +160,6 @@ Modules not listed are not needed in P1.
 |---|---|
 | Agent loop immature; agents thrash on foundational crates | Start with the most specified crates (ECS, math); keep tasks small; keep engine MCP spec search working from day one |
 | Over-engineering the stub modules | Stubs implement only what the ring needs, behind the final public API from the module docs |
-| Wrapped ECS leaks third-party types | `xtask check-deps` forbids imports outside `euc_ecs` (see [ECS](../modules/core/ecs.md) risks) |
+| Wrapped ECS leaks third-party types | `xtask check-deps` forbids imports outside `euc_ecs` (see [ECS](../../modules/core/ecs.md) risks) |
 | Latency targets hard to measure | Build the latency measurement rig in M2, not at the end |
 | The toss is faked instead of simulated | Replay tests assert heads, tails and odds from the same `Rng` stream the player saw |

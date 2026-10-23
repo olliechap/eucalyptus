@@ -38,7 +38,7 @@ agents alive off-screen at low fidelity so the world stays consistent when the p
 It is the module that turns the README living-city target into budgets, tiers and code. The
 2,000 active pedestrians and 800 active vehicles are the P7 (v3) figures. P5 (v2) is 1,000
 pedestrians and 400 vehicles. It reaches those targets in steps that match the
-[roadmap](../../roadmap/README.md):
+[roadmap](../../archive/roadmap/README.md):
 
 | Phase | Version | Active pedestrians | Active vehicles | Virtual agents | CPU budget (critical path) |
 |---|---|---|---|---|---|
@@ -511,7 +511,7 @@ pub enum PopulationError {
 ## Performance budgets
 
 Measured on the console-baseline machine (README §2.1). Phase targets follow the
-[roadmap](../../roadmap/README.md): P5 (v2) 1,000 pedestrians and 400 vehicles; P7 (v3) 2,000 and
+[roadmap](../../archive/roadmap/README.md): P5 (v2) 1,000 pedestrians and 400 vehicles; P7 (v3) 2,000 and
 800, both within ≤ 2 ms CPU for active-agent population work and ≤ 0.5 ms for virtual agents.
 "Population work" here is this crate's systems (density, spawn/despawn, traffic, dispatch,
 Minimal-tier movement, virtual sim); brain decide time is budgeted in [behavior](behavior.md) and
