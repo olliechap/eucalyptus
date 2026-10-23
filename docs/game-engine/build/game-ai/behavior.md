@@ -4,16 +4,17 @@
 |---|---|
 | Module spec | [game-ai/behavior.md](../../modules/game-ai/behavior.md) |
 | Crates | `euc_behavior` (L3); `euc_behavior_intent` and `euc_inference` are specified, not built |
-| Level now | stub (crowd score and response curves) |
+| Level now | v1 in progress: brain runtime (scheduler, blackboard, trees, state machines, brain asset) |
 | Next level | v1 combat bots for the 3D slice (P3a), server bot fill (P3b), v2 civilians and the city (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-- `src/lib.rs` (123 lines, 3 tests): `ResponseCurve`, `CrowdScore::judge`, `combat_enabled`.
-- **Missing:** everything in v1: the brain runtime and scheduler, blackboard, behaviour trees, the
-  action interface, perception, cover and EQS, squads and combat, HSMs, the debugger. Settings:
-  19 keys, none live.
+- `src/lib.rs`: `ResponseCurve`, `CrowdScore::judge`, `combat_enabled`; `scheduler.rs` (BEH-01),
+  `blackboard.rs` (BEH-02), `tree.rs` (BEH-03), `hsm.rs`, `asset.rs` and `runtime.rs` (BEH-08),
+  `actions.rs` and `perception.rs` (the request and memory types BEH-04 and BEH-05 fill in).
+- **Missing:** perception, actions through gameplay, cover and EQS, squads and combat, the
+  debugger. Settings: the scheduler's three keys are live.
 
 The 3D slice's bots are the largest new piece of work in P3a. They use the same gameplay path as
 players (GAME-04), so a bot can never do what a player cannot.
@@ -24,7 +25,7 @@ players (GAME-04), so a bot can never do what a player cannot.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ECS-03 | todo |
+| P3a | M | ECS-03 | review |
 
 **Goal.** `Brain` components with LOD intervals and phase offsets, a decide budget per tick and
 event wake-up, as the frame everything else plugs into.
@@ -46,7 +47,7 @@ event wake-up, as the frame everything else plugs into.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-01, REFL-02 | todo |
+| P3a | M | BEH-01, REFL-02 | review |
 
 **Goal.** Typed blackboards with cooked layouts and offsets, change bits for observers, and squad
 blackboards.
@@ -61,7 +62,7 @@ blackboards.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-02 | todo |
+| P3a | L | BEH-02 | review |
 
 **Goal.** A cooker from RON to a flat binary tree, an interpreter that resumes running nodes, observer
 aborts, and a task registry games extend.
@@ -137,7 +138,7 @@ difficulty tiers, so the slice has fair, readable bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03 | todo |
+| P3a | M | BEH-03 | review |
 
 **Goal.** Data-driven hierarchical state machines and one brain asset format holding trees, machines
 and blackboard layouts.

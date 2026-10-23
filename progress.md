@@ -23,7 +23,7 @@
 | Transport (`euc_transport`) | **v1 done:** connect-token handshake, ChaCha20-Poly1305, unreliable, unreliable-sequenced and reliable-ordered channels, fragmentation to 256 KB, RTT/jitter/loss, delay-based congestion control, UDP and loopback IO, a network conditioner, kernel plugin, fuzz-style garbage-packet tests | Nothing above it: replication, prediction, anti-cheat and services are separate |
 | Phase 3 foundations | **done:** math quantisers, bit packing, determinism helpers, fixed point and an unbiased SplitMix RNG; timestamped `InputFrame` with a bit-packed codec, redundant packs and recordings; kernel net phases, `TickTime` and latency priorities; diagnostics net metrics registry | Aim assist and server batch decode (input); rollback snapshots, `EntityGuid` and parallel waves (ECS); rewind buffers, `step_subset` and batched queries (physics) |
 | Navigation | **v1 partial:** `euc_nav_build` offline bake, tiled navmesh runtime, `.mnav` save/load, sliced `PathRequests`, ORCA crowd and debug draw, with bake and runtime tests. The spec's implementation status is stale (the code is ahead of it) | Watershed/contour regions (polygons are merged rectangles now), detail mesh, BV-tree, tile stitching, off-mesh links, raycasts, dynamic obstacles, area costs/filters, lane graph, flight; 9 of 19 `nav.*` settings live, with `nav_*` engine tools (NAV-03, review) |
-| Behaviour | **not started:** `euc_behavior` has only the crowd score | Brain runtime, behaviour trees, blackboard, perception, cover, squads, bots, arena demo. The `euc_behavior -> euc_nav` PEERS edge was removed and returns when brains request paths |
+| Behaviour | **started:** brain scheduler, typed blackboards, behaviour trees, state machines and the brain asset are in review | Perception, actions through gameplay, cover, squads, bots, arena demo. The `euc_behavior -> euc_nav` PEERS edge was removed and returns when brains request paths |
 | Telemetry (`euc_telemetry`) | **v1 done:** event registry with schemas and a personal-data lint, consent, batching sink with ring and spool, plain-HTTP upload to a local ingest, crash reports and symbolication, crash-free sessions, signed remote config with rollout and kill switch | A real TLS transport, zstd batches, platform minidumps |
 | Client phase-3 rows | **done:** mission HUD set, session-locked settings, cm/360 and DPI, roaming profile, `settings.applied`, competitive audio cue bar (HRTF, occlusion, distance bands, duck cap, latency marker), competitive post profile, flash limiter and colour-vision filters | Character rendering v1 (LOD chain, culling, skin/eye/teeth shading, blendshapes) was not built |
 | Replication | **not started** | Registry, baselines and deltas, RPCs, relevancy, ownership (`docs/game-engine/modules/networking/replication.md`) |
@@ -141,7 +141,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 28 | Audio engine | `euc_audio`, `euc_audio_chip` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
 | 29 | Navigation | `euc_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
-| 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
+| 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves; the brain scheduler, typed blackboards, behaviour trees, state machines and the brain asset (in review) | **P3 (v1):** perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** road traffic. **P5 (v2):** pedestrians, law response, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
 | 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay, late-latched mouse look | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, gamepad and gyro late latch, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
@@ -747,9 +747,13 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 
 **Done**
 - `ResponseCurve` (linear, logistic, exponential, piecewise) and `CrowdScore::judge`. Combat is off.
+- Brain scheduler with LOD intervals, phase offsets, a decide budget and wake-ups (BEH-01, review).
+- Typed blackboards with cooked layouts and change bits (BEH-02, review).
+- Behaviour trees: RON cooked to a flat array and a versioned binary form, a resuming interpreter, observer aborts and a task registry (BEH-03, review).
+- Hierarchical state machines and the versioned brain asset; the `ai.decide` system (BEH-08, review).
 
 **To do**
-- **P3 (v1):** brain runtime with scheduler and LOD intervals, behaviour trees, HSM, blackboard, perception with batched rays, cover and EQS, squads and attack tokens, combat bots, debugger.
+- **P3 (v1):** perception with batched rays, cover and EQS, squads and attack tokens, combat bots, debugger.
 - **P5 (v2):** utility sets, GOAP, smart objects, threat maps, AI LOD, the on-device intent layer through `euc_inference` (needs a person's approval).
 - **P6:** server bot fill for sessions of 48 or fewer at 128 Hz.
 - **P7 (v3):** bot fill at 150 players, persistent NPC memory.
