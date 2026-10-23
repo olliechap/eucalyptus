@@ -20,12 +20,17 @@
 //! - [`harness`] is a public scripted-input harness and greybox builder for movement tests.
 //! - [`scenario`] runs `.scenario.ron` assets on the harness and checks what they expect.
 //!
+//! - Gameplay tags ([`TagRegistry`], [`TagSet`]) are hierarchical interned names; attributes
+//!   ([`AttributeSet`]) have a base and a current value aggregated from modifiers in a fixed
+//!   order. They are the base for effects, abilities and damage.
+//!
 //! Install [`GameplayPlugin`] after `euc_physics::PhysicsPlugin`. Stakes, pots and other game
 //! rules are game content and do not live here.
 
 #![forbid(unsafe_code)]
 
 pub mod anim;
+mod attributes;
 pub mod camera;
 mod checkpoint;
 mod error;
@@ -37,7 +42,12 @@ mod player;
 mod plugin;
 mod save;
 pub mod scenario;
+mod tags;
 
+pub use attributes::{
+    aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,
+    AttributeSetDef, AttributeSlot, ModOp,
+};
 pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
@@ -66,3 +76,4 @@ pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,
 };
+pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};

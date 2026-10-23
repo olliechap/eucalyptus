@@ -10,13 +10,15 @@
 
 ## Where the code stands
 
-- 5,892 lines, 52 tests: `PlayerController` (`ControllerKind::{LocalHuman, RemoteHuman, Bot, NpcBrain}`),
+- 6,548 lines, 57 tests: `PlayerController` (`ControllerKind::{LocalHuman, RemoteHuman, Bot, NpcBrain}`),
   pawns and possession, `GameMode`, `MoveIntent`, `CharacterMovement` (walk to ladder),
   riding moving bodies, `MovementParams` from RON, root motion and animation parameters, third- and
   first-person cameras, checkpoints, respawn, versioned `SaveGame`, the scripted-input harness.
 - `euc_gameplay_grid` (GAME-01, review) holds top-down tile movement for 2D games (`GridMover`,
   `Wander`), moved out of `euc_gameplay` so the core framework has no genre code (RFC-002).
-- **Missing:** tags and attributes, effects and abilities, damage and hit zones, weapons, interaction
+- GAME-02 (review): `src/tags.rs` (`TagRegistry`, `TagSet`) and `src/attributes.rs`
+  (`AttributeSet`, `aggregate`).
+- **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
@@ -48,7 +50,7 @@ core framework has no genre code (RFC-002 "when touched" item).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REFL-02 | todo |
+| M1 | M | REFL-02 | review |
 
 **Goal.** Hierarchical gameplay tags and attributes (base, modifiers, current) with aggregation, the
 base for damage, effects and abilities.
