@@ -2,23 +2,29 @@
 //!
 //! A crate may depend on crates in lower layers. Same-layer edges must be listed in its `peers`.
 //! Every `euc_*` workspace member must have a layer there, so a new crate cannot skip the check.
+//! The edges come from `cargo metadata`, so every form Cargo reads counts: `[dependencies]`,
+//! target-specific and build dependencies, table form and renames. Dev-dependencies do not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use euc_agents::LayerMap;
+use serde_json::Value;
 
 /// Checks the workspace at `root` (the `engine/` folder) against its layer map.
 pub fn check_layers(root: &Path) -> Result<(), String> {
     let map =
         LayerMap::load(&root.join("..")).map_err(|err| format!("read the layer map: {err}"))?;
-    check_layers_with(root, &map)
+    let crates = euc_crates(&crate::server::metadata(root)?)?;
+    check_layers_with(&crates, &map)
 }
 
-fn check_layers_with(root: &Path, map: &LayerMap) -> Result<(), String> {
+fn check_layers_with(
+    manifests: &BTreeMap<String, BTreeSet<String>>,
+    map: &LayerMap,
+) -> Result<(), String> {
     let layers: BTreeMap<&str, u8> = map.layers.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-    let manifests = euc_manifests(root)?;
     let mut errors = Vec::new();
     let mut used_peers = Vec::new();
     for name in manifests.keys() {
@@ -35,16 +41,16 @@ fn check_layers_with(root: &Path, map: &LayerMap) -> Result<(), String> {
             ));
         }
     }
-    for (name, text) in &manifests {
+    for (name, deps) in manifests {
         let Some(&from) = layers.get(name.as_str()) else {
             continue;
         };
-        for dep in euc_deps(text) {
+        for dep in deps {
             let Some(&to) = layers.get(dep.as_str()) else {
                 errors.push(format!("{name} depends on {dep}, which has no layer"));
                 continue;
             };
-            let peer = map.peers.iter().find(|(a, b)| a == name && b == &dep);
+            let peer = map.peers.iter().find(|(a, b)| a == name && b == dep);
             match (to < from, peer) {
                 (true, None) => {}
                 (true, Some(_)) => errors.push(format!(
@@ -72,15 +78,36 @@ fn check_layers_with(root: &Path, map: &LayerMap) -> Result<(), String> {
     }
 }
 
-/// `euc_*` package name to manifest text, for every workspace member.
-fn euc_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
-    let workspace = read(&root.join("Cargo.toml"))?;
+/// Every `euc_*` workspace member from `cargo metadata` output, with the `euc_*` packages it
+/// depends on as a normal or build dependency, on any target.
+fn euc_crates(json: &Value) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let members: BTreeSet<&str> = json["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata has no workspace_members")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let mut out = BTreeMap::new();
-    for member in workspace_members(&workspace) {
-        let text = read(&root.join(member).join("Cargo.toml"))?;
-        if let Some(name) = package_name(&text).filter(|name| name.starts_with("euc_")) {
-            out.insert(name, text);
+    for package in json["packages"]
+        .as_array()
+        .ok_or("cargo metadata has no packages")?
+    {
+        let (Some(id), Some(name)) = (package["id"].as_str(), package["name"].as_str()) else {
+            continue;
+        };
+        if !members.contains(id) || !name.starts_with("euc_") {
+            continue;
         }
+        let deps = package["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|dep| dep["kind"].as_str() != Some("dev"))
+            .filter_map(|dep| dep["name"].as_str())
+            .filter(|dep| dep.starts_with("euc_"))
+            .map(str::to_string)
+            .collect();
+        out.insert(name.to_string(), deps);
     }
     Ok(out)
 }
@@ -115,27 +142,6 @@ pub(crate) fn package_name(manifest: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `euc_*` entries of `[dependencies]`. Dev-dependencies are not checked.
-fn euc_deps(manifest: &str) -> Vec<String> {
-    let mut deps = Vec::new();
-    let mut in_deps = false;
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_deps = trimmed == "[dependencies]";
-            continue;
-        }
-        if !in_deps || trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        let name = trimmed.split('=').next().unwrap_or_default().trim();
-        if name.starts_with("euc_") {
-            deps.push(name.to_string());
-        }
-    }
-    deps
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,7 +170,8 @@ mod tests {
         let mut map = LayerMap::load(&root.join("..")).unwrap();
         map.layers.remove("euc_voxel");
         map.peers.insert(("euc_math".into(), "euc_memory".into()));
-        let err = check_layers_with(&root, &map).unwrap_err();
+        let crates = euc_crates(&crate::server::metadata(&root).unwrap()).unwrap();
+        let err = check_layers_with(&crates, &map).unwrap_err();
         assert!(err.contains("euc_voxel has no layer"), "{err}");
         assert!(
             err.contains("peer edge euc_math -> euc_memory is unused"),
@@ -180,8 +187,54 @@ mod tests {
             workspace_members(workspace),
             ["xtask", "crates/core/euc_math"]
         );
-        let krate = "[package]\nname = \"euc_ecs\"\n\n[dependencies]\neuc_kernel = { workspace = true }\nserde = \"1\"\n\n[dev-dependencies]\neuc_math = { workspace = true }\n";
+        let krate =
+            "[package]\nname = \"euc_ecs\"\n\n[dependencies]\neuc_kernel = { workspace = true }\n";
         assert_eq!(package_name(krate).as_deref(), Some("euc_ecs"));
-        assert_eq!(euc_deps(krate), ["euc_kernel"]);
+    }
+
+    #[test]
+    fn every_dependency_form_but_dev_is_an_edge() {
+        // As cargo metadata reports them: a target-specific dependency, a build dependency, a
+        // renamed table-form one (`[dependencies.ecs] package = "euc_ecs"`), and a dev one.
+        let dep = |name: &str, kind: Value, target: Value, rename: Value| serde_json::json!({"name": name, "kind": kind, "target": target, "rename": rename});
+        let json = serde_json::json!({
+            "workspace_members": ["math 0.1.0", "ecs 0.1.0"],
+            "packages": [
+                {"id": "math 0.1.0", "name": "euc_math", "dependencies": [
+                    dep("euc_ecs", Value::Null, "cfg(windows)".into(), Value::Null),
+                    dep("euc_kernel", "build".into(), Value::Null, Value::Null),
+                    dep("euc_ecs", Value::Null, Value::Null, "ecs".into()),
+                    dep("euc_world", "dev".into(), Value::Null, Value::Null),
+                    dep("serde", Value::Null, Value::Null, Value::Null),
+                ]},
+                {"id": "ecs 0.1.0", "name": "euc_ecs", "dependencies": []},
+                {"id": "kernel 0.1.0", "name": "euc_kernel", "dependencies": []},
+            ],
+        });
+        let crates = euc_crates(&json).unwrap();
+        assert_eq!(crates.len(), 2, "only workspace members");
+        assert_eq!(
+            crates["euc_math"].iter().collect::<Vec<_>>(),
+            ["euc_ecs", "euc_kernel"]
+        );
+        let map = LayerMap {
+            layers: [
+                ("euc_math".into(), 0),
+                ("euc_ecs".into(), 1),
+                ("euc_kernel".into(), 1),
+            ]
+            .into_iter()
+            .collect(),
+            ..LayerMap::default()
+        };
+        let err = check_layers_with(&crates, &map).unwrap_err();
+        assert!(
+            err.contains("euc_math (L0) depends on euc_ecs (L1)"),
+            "{err}"
+        );
+        assert!(
+            err.contains("euc_math (L0) depends on euc_kernel (L1)"),
+            "{err}"
+        );
     }
 }
