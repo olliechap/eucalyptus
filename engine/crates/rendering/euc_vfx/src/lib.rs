@@ -12,6 +12,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod attach;
 mod debug;
 mod feature;
 mod settings;
@@ -20,6 +21,7 @@ mod world;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
+pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
 pub use euc_vfx_graph::{
@@ -33,9 +35,9 @@ pub use feature::{
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
 pub use timing::PassTimings;
 pub use world::{
-    EmitterBounds, SpawnVfx, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId,
-    VfxInstanceInfo, VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, ViewFrustum,
-    BYTES_PER_PARTICLE, MAX_RECORDS, OFFSCREEN_GRACE_STEPS, PAGE_PARTICLES, PARTICLE_BYTES,
+    EmitterBounds, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,
+    VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, ViewFrustum, BYTES_PER_PARTICLE,
+    MAX_RECORDS, OFFSCREEN_GRACE_STEPS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 
 use euc_math::Vec2;

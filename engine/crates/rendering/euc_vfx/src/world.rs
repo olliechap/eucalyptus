@@ -4,6 +4,7 @@
 use euc_math::{Quat, Rng, StreamId, WorldPos};
 use euc_renderer::mesh::RangeAllocator;
 
+use crate::attach::{Attachment, SpawnVfx, VfxAttach};
 use crate::settings::VfxSettings;
 use crate::VfxError;
 use euc_vfx_graph::{CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES};
@@ -120,31 +121,6 @@ pub enum StopMode {
     StopSpawning,
 }
 
-/// A request to spawn an effect.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpawnVfx {
-    pub system: VfxSystemId,
-    pub position: WorldPos,
-    pub rotation: Quat,
-    pub seed: VfxSeed,
-    pub importance: VfxImportance,
-    /// The gameplay tick of the event, kept for seeding and logs.
-    pub tick: u64,
-}
-
-impl SpawnVfx {
-    pub fn new(system: VfxSystemId, position: WorldPos, seed: VfxSeed) -> Self {
-        Self {
-            system,
-            position,
-            rotation: Quat::IDENTITY,
-            seed,
-            importance: VfxImportance::Normal,
-            tick: 0,
-        }
-    }
-}
-
 /// Where an effect is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VfxState {
@@ -183,6 +159,12 @@ pub struct VfxStats {
     pub offscreen: u32,
     /// Offscreen effects past [`OFFSCREEN_GRACE_STEPS`], which are not simulated either.
     pub asleep: u32,
+    /// Running effects that follow an entity or have an owner ([`VfxWorld::sync_ecs`]).
+    pub attached: u32,
+    /// Effects stopped since start because their owner, target or `Emitter` went away.
+    pub orphaned_stopped: u64,
+    /// Effects stopped since start because their target lost its `WorldTransform`.
+    pub missing_transform: u64,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -243,22 +225,28 @@ struct Run {
 }
 
 #[derive(Clone, Debug)]
-struct Instance {
+pub(crate) struct Instance {
     spawn: SpawnVfx,
+    pub(crate) position: WorldPos,
+    pub(crate) rotation: Quat,
+    /// What [`VfxWorld::sync_ecs`] keeps this effect tied to.
+    pub(crate) attachment: Attachment,
     lod: u8,
     score: f64,
     start: Option<u64>,
-    stopped: bool,
+    pub(crate) stopped: bool,
     runs: Vec<Run>,
     /// Steps in a row the effect has been outside every view.
     unseen: u32,
 }
 
 #[derive(Clone, Debug, Default)]
-struct Slot {
-    generation: u32,
-    live: Option<Instance>,
-    ended: Option<VfxState>,
+pub(crate) struct Slot {
+    pub(crate) generation: u32,
+    pub(crate) live: Option<Instance>,
+    pub(crate) ended: Option<VfxState>,
+    /// The run buffer of the slot's last effect, kept so a reused slot does not allocate.
+    spare_runs: Vec<Run>,
 }
 
 /// Live effects and the particle heap.
@@ -266,7 +254,7 @@ pub struct VfxWorld {
     settings: VfxSettings,
     systems: Vec<CompiledSystem>,
     param_base: Vec<u32>,
-    slots: Vec<Slot>,
+    pub(crate) slots: Vec<Slot>,
     free_slots: Vec<u32>,
     pages: RangeAllocator,
     free_records: Vec<u32>,
@@ -278,6 +266,10 @@ pub struct VfxWorld {
     last_jobs: Vec<StepJob>,
     heap_generation: u64,
     page_limit: u32,
+    /// The instance of each `Emitter` entity, by `Entity::to_bits`.
+    pub(crate) emitters: std::collections::BTreeMap<u64, crate::attach::EmitterLink>,
+    pub(crate) orphaned_stopped: u64,
+    pub(crate) missing_transform: u64,
 }
 
 impl Default for VfxWorld {
@@ -305,6 +297,9 @@ impl VfxWorld {
             last_jobs: Vec::new(),
             heap_generation: 0,
             page_limit: u32::MAX,
+            emitters: std::collections::BTreeMap::new(),
+            orphaned_stopped: 0,
+            missing_transform: 0,
         }
     }
 
@@ -375,8 +370,27 @@ impl VfxWorld {
     }
 
     /// Spawns an effect. Over budget it may start at LOD 1, cull cheaper effects, or be culled
-    /// itself; [`VfxWorld::instance`] reports which.
+    /// itself; [`VfxWorld::instance`] reports which. An [`VfxAttach::Entity`] effect starts at
+    /// its offset from the origin until [`VfxWorld::sync_ecs`] moves it; the ECS drain resolves
+    /// the entity's pose first.
     pub fn spawn(&mut self, spawn: SpawnVfx) -> Result<VfxInstanceId, VfxError> {
+        let (position, rotation) = match spawn.at {
+            VfxAttach::World { position, rotation } => (position, rotation),
+            VfxAttach::Entity { offset, .. } => {
+                (WorldPos::ORIGIN.offset(offset.translation), offset.rotation)
+            }
+        };
+        self.spawn_posed(spawn, position, rotation, None)
+    }
+
+    /// Spawns an effect at a pose the caller resolved, with the attachment `sync_ecs` keeps.
+    pub(crate) fn spawn_posed(
+        &mut self,
+        spawn: SpawnVfx,
+        position: WorldPos,
+        rotation: Quat,
+        on_end: Option<StopMode>,
+    ) -> Result<VfxInstanceId, VfxError> {
         if self.systems.get(spawn.system.0 as usize).is_none() {
             return Err(VfxError::UnknownSystem(spawn.system));
         }
@@ -391,18 +405,22 @@ impl VfxWorld {
                 self.slots.len() as u32 - 1
             }
         };
-        let distance = spawn.position.distance(self.camera);
+        let distance = position.distance(self.camera);
         let score = spawn.importance.weight() / (1.0 + distance.max(0.0));
+        let attachment = Attachment::of(&spawn, on_end);
+        let slot = &mut self.slots[index as usize];
         let mut instance = Instance {
             spawn,
+            position,
+            rotation,
+            attachment,
             lod: 0,
             score,
             start: None,
             stopped: false,
-            runs: Vec::new(),
+            runs: std::mem::take(&mut slot.spare_runs),
             unseen: 0,
         };
-        let slot = &mut self.slots[index as usize];
         slot.ended = None;
         let id = VfxInstanceId {
             index,
@@ -412,10 +430,45 @@ impl VfxWorld {
             self.slots[index as usize].live = Some(instance);
         } else {
             self.culled += 1;
-            self.slots[index as usize].ended = Some(VfxState::Culled);
+            let slot = &mut self.slots[index as usize];
+            slot.ended = Some(VfxState::Culled);
+            instance.runs.clear();
+            slot.spare_runs = instance.runs;
             self.free_slots.push(index);
         }
         Ok(id)
+    }
+
+    /// Pre-sizes the slot table, its free list and each slot's run buffer for `n` live effects,
+    /// so spawning up to `n` never allocates a slot. The client calls it with its spawn limit.
+    pub fn reserve_instances(&mut self, n: u32) {
+        let emitters = self
+            .systems
+            .iter()
+            .map(|s| s.emitters.len())
+            .max()
+            .unwrap_or(1);
+        let have = self.slots.len() as u32;
+        if n > have {
+            self.slots.reserve((n - have) as usize);
+            self.free_slots.reserve((n - have) as usize);
+            for _ in have..n {
+                self.slots.push(Slot::default());
+            }
+            // Popped from the end, so the lowest new index is used first.
+            self.free_slots.extend((have..n).rev());
+        }
+        self.free_slots.reserve(self.slots.len());
+        for slot in &mut self.slots {
+            if slot.live.is_none() {
+                slot.spare_runs.reserve(emitters);
+            }
+        }
+    }
+
+    /// Slots in the table: live, ended and spare. Grows only when every slot is in use.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
     }
 
     pub fn stop(&mut self, id: VfxInstanceId, mode: StopMode) {
@@ -437,8 +490,8 @@ impl VfxWorld {
         if let Some(index) = self.live_index(id)
             && let Some(instance) = self.slots[index].live.as_mut()
         {
-            instance.spawn.position = position;
-            instance.spawn.rotation = rotation;
+            instance.position = position;
+            instance.rotation = rotation;
         }
     }
 
@@ -479,9 +532,10 @@ impl VfxWorld {
 
     pub fn stats(&self) -> VfxStats {
         let live = self.slots.iter().filter_map(|s| s.live.as_ref());
-        let (mut running, mut lod1, mut offscreen, mut asleep) = (0, 0, 0, 0);
+        let (mut running, mut lod1, mut offscreen, mut asleep, mut attached) = (0, 0, 0, 0, 0);
         for instance in live {
             running += 1;
+            attached += instance.attachment.is_attached() as u32;
             lod1 += (instance.lod == 1) as u32;
             offscreen += (instance.unseen > 0) as u32;
             asleep += (instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
@@ -496,6 +550,9 @@ impl VfxWorld {
             steps: self.step,
             offscreen,
             asleep,
+            attached,
+            orphaned_stopped: self.orphaned_stopped,
+            missing_transform: self.missing_transform,
         }
     }
 
@@ -507,7 +564,7 @@ impl VfxWorld {
                 continue;
             };
             let system = &self.systems[instance.spawn.system.0 as usize];
-            let at = instance.spawn.position;
+            let at = instance.position;
             for emitter in &system.emitters {
                 let (min, max) = emitter.local_bounds();
                 let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
@@ -564,7 +621,7 @@ impl VfxWorld {
             let seen = self.views.is_empty()
                 || system.emitters.iter().any(|emitter| {
                     let (min, max) = emitter.local_bounds();
-                    let at = instance.spawn.position;
+                    let at = instance.position;
                     let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
                     let (min, max) = (offset(min), offset(max));
                     self.views.iter().any(|view| view.sees_box(min, max))
@@ -607,8 +664,8 @@ impl VfxWorld {
                     params: params + k as u32,
                     spawn,
                     fresh: run.fresh,
-                    position: instance.spawn.position,
-                    rotation: instance.spawn.rotation,
+                    position: instance.position,
+                    rotation: instance.rotation,
                     key: run.key,
                     serial: run.serial,
                     drawn: seen,
@@ -628,17 +685,17 @@ impl VfxWorld {
         jobs
     }
 
-    fn live_index(&self, id: VfxInstanceId) -> Option<usize> {
+    pub(crate) fn live_index(&self, id: VfxInstanceId) -> Option<usize> {
         let slot = self.slots.get(id.index as usize)?;
         (slot.generation == id.generation && slot.live.is_some()).then_some(id.index as usize)
     }
 
-    /// Frees an effect's pages and records and ends it.
-    fn release(&mut self, index: usize, state: VfxState) {
+    /// Frees an effect's pages and records and ends it. The slot keeps its run buffer.
+    pub(crate) fn release(&mut self, index: usize, state: VfxState) {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
-        let Some(instance) = slot.live.take() else {
+        let Some(mut instance) = slot.live.take() else {
             return;
         };
         // The id still reads the end state until the slot is reused.
@@ -652,8 +709,11 @@ impl VfxWorld {
             self.free_records.push(run.record);
             self.category_use[category] -= run.capacity as u64;
         }
-        let records: Vec<u32> = instance.runs.iter().map(|r| r.record).collect();
-        self.last_jobs.retain(|j| !records.contains(&j.record));
+        let runs = &instance.runs;
+        self.last_jobs
+            .retain(|j| !runs.iter().any(|r| r.record == j.record));
+        instance.runs.clear();
+        self.slots[index].spare_runs = instance.runs;
         if state == VfxState::Culled {
             self.culled += 1;
         }
@@ -701,43 +761,45 @@ impl VfxWorld {
     }
 
     fn admit(&mut self, instance: &mut Instance) -> bool {
-        let system = self.systems[instance.spawn.system.0 as usize].clone();
+        let system_index = instance.spawn.system.0 as usize;
+        let category = self.systems[system_index].category;
         let critical = instance.spawn.importance == VfxImportance::Critical;
         loop {
             for lod in [0u8, 1] {
-                let capacities = self.capacities(&system, lod);
+                let capacities = self.capacities(&self.systems[system_index], lod);
                 let total: u64 = capacities.iter().map(|c| *c as u64).sum();
                 // Critical effects ignore the category budget at LOD 1 but never at LOD 0.
                 let exempt = critical && lod == 1;
-                if !exempt && self.over_budget(system.category, total) {
+                if !exempt && self.over_budget(category, total) {
                     continue;
                 }
                 if let Some(got) = self.try_allocate(&capacities) {
-                    self.category_use[system.category.index()] += total;
+                    self.category_use[category.index()] += total;
                     instance.lod = lod;
-                    instance.runs = got
-                        .into_iter()
-                        .zip(capacities)
-                        .enumerate()
-                        .map(|(k, ((page_first, pages, record), capacity))| Run {
-                            record,
-                            page_first,
-                            pages,
-                            capacity,
-                            key: instance.spawn.seed.emitter_key(k),
-                            serial: 0,
-                            last_spawn: None,
-                            fresh: true,
-                        })
-                        .collect();
+                    let seed = instance.spawn.seed;
+                    instance.runs.clear();
+                    instance
+                        .runs
+                        .extend(got.into_iter().zip(capacities).enumerate().map(
+                            |(k, ((page_first, pages, record), capacity))| Run {
+                                record,
+                                page_first,
+                                pages,
+                                capacity,
+                                key: seed.emitter_key(k),
+                                serial: 0,
+                                last_spawn: None,
+                                fresh: true,
+                            },
+                        ));
                     return true;
                 }
             }
             // Make room: cull the lowest-scoring effect that may be culled. A budget problem
             // only culls the same category; a full heap culls any category.
-            let capacities = self.capacities(&system, 1);
+            let capacities = self.capacities(&self.systems[system_index], 1);
             let total: u64 = capacities.iter().map(|c| *c as u64).sum();
-            let same_category = !critical && self.over_budget(system.category, total);
+            let same_category = !critical && self.over_budget(category, total);
             let victims: Vec<(usize, f64, u64, u32)> = self
                 .slots
                 .iter()
@@ -747,7 +809,7 @@ impl VfxWorld {
                 .filter(|(_, other)| critical || other.score < instance.score)
                 .filter(|(_, other)| {
                     !same_category
-                        || self.systems[other.spawn.system.0 as usize].category == system.category
+                        || self.systems[other.spawn.system.0 as usize].category == category
                 })
                 .map(|(index, other)| {
                     let particles = other.runs.iter().map(|r| r.capacity as u64).sum();
@@ -759,9 +821,9 @@ impl VfxWorld {
             let pages_needed: u32 = capacities.iter().map(|c| c.div_ceil(PAGE_PARTICLES)).sum();
             let freeable_pages: u32 = victims.iter().map(|v| v.3).sum();
             let freeable_particles: u64 = victims.iter().map(|v| v.2).sum();
-            let used = self.category_use[system.category.index()] + total;
+            let used = self.category_use[category.index()] + total;
             let budget_ok = !same_category
-                || self.settings.budgets[system.category.index()]
+                || self.settings.budgets[category.index()]
                     .is_none_or(|cap| used.saturating_sub(freeable_particles) <= cap as u64);
             let heap_ok = self.pages.free_units() + freeable_pages >= pages_needed
                 && self.free_records.len() + victims.len() >= capacities.len();
