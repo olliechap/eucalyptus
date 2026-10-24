@@ -15,8 +15,10 @@
   profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
   MCP server (POST-01, review). The reduced-motion profile and profile combining, the stricter
-  rule winning (POST-04, review). 9 of 30 settings live.
-- **Missing:** TAAU and `r.post.scale`, the `Upscaler` trait and plugins, ML upscaling, frame
+  rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
+  fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review). 11 of
+  30 settings live.
+- **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
   generation, DRS, DOF, motion blur, lens effects, HDR output, wider-gamut grading and a GPU LUT
   bake, post volumes, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
@@ -58,7 +60,7 @@ review; a person does it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** TAA upsamples from `r.post.scale` (50% to 100%) to the output, so the slice holds frame rate
 on lower GPUs.
@@ -68,6 +70,27 @@ on lower GPUs.
 **Settings.** `r.post.scale` live.
 
 **Done when.** `cargo test -p euc_post -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Notes (implementer).** Built to two binding design reviews, on render scale and on TAAU quality, kept with the project's review notes outside the repository and summarised here.
+
+- The renderer owns the sizes: during a frame `View::width/height` are the render size and `output_width/height` the output size, and features answer `RenderFeature::render_scale` before jitter. Post answers it from `r.post.scale` for main and editor views; the renderer never reads the key. `PostStack`'s own default stays 1.0, so tests, previews and captures that apply no settings stay native; games get the catalogue's 0.67 through `apply_settings`.
+- TAAU runs at the output size: a Gaussian filter of the 3x3 render samples in output pixels, history weight scaled by how near the nearest sample came, and `ceil(8 / ratio²)` jitter phases (8 to 32). Without TAA a scaled view is upscaled bilinearly (`post.upscale`).
+- Two fixes were needed for TAAU to beat bilinear, both only under render scale:
+  - **A nearer surface than last frame is not a disocclusion.** When a jittered sample hit a thin wire it missed last frame, the depth test reset the history, so 4 to 15% of pixels had a history of one frame even with a still camera. TAAU now keeps that history and clips it.
+  - **A thin-feature lock.** A ridge in the render samples locks the pixel's history against clipping and against reading a missed feature as a disocclusion. The lock decays 1/8 a frame and ends when the pixel's motion differs from the motion it was set with by over half an output pixel, so it does not trail a moving wire.
+- Native TAA is bit-for-bit unchanged: it is its own entry point (`fs_taa`) with the scale steps compiled out; TAAU is `fs_taau`. The lock lives in `post.taa_lock` (Rgba16Float), created only for a scaled view: 66 MB extra at a 4K output.
+- Before and after the fixes, mean FLIP over the last 8 frames (each against its own 16x supersampled pose), TAAU against bilinear:
+
+  | Scene | Scale | Before | After |
+  |---|---|---|---|
+  | ThinWires | 67% | 0.032 / 0.0375 | 0.0142 / 0.0375 |
+  | ThinWires | 50% | 0.046 to 0.049 / 0.0552 | 0.0270 / 0.0552 |
+  | Pan | 67% | 0.037 to 0.042 / 0.040 to 0.042 | 0.0269 / 0.0396 |
+  | Pan | 50% | 0.040 to 0.051 / 0.054 | 0.0350 / 0.0540 |
+  | MovingWire, ghost share | 67% | 2.1% / 0.8% | 0.69% / 0.81% |
+
+- **For a person to confirm:** the test bounds are the lavapipe measurements plus about 30% (each is commented in `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and `taau_does_not_trail_a_moving_thin_wire`), well inside the spec's 0.08 at 67%. The spec has no TAAU 50% bound, so 0.10 is proposed in its test table. The rules hash of the competitive profile changes, because it now keeps `r.post.scale` at 0.67 or more (also a settings rule). The "TAAU details" list in the spec does not yet name the thin-feature lock; a person may add it as step 6.
+- Out of scope: DRS (POST-05), the `Upscaler` trait and FSR (POST-06), mip bias, per-view scale overrides, and the same fixes at native resolution (POST-14).
 
 **Review.** Competitive rules (67% floor) still enforced.
 
@@ -184,6 +207,22 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### POST-14 TAA thin features and disocclusion at native resolution
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | POST-03 | todo |
+
+**Scope.** Run TAAU's nearer-surface rule, thin-feature lock and motion-divergence release at
+native resolution too, with one pipeline. Add the spec's temporal-stability test (still camera,
+per-pixel luminance spread after 30 frames) on the thin-wires scene. End locks where the reactive
+mask is set, with a reactive-mask rig. Re-check the moving-wire scene at native, which regressed
+slightly when the gates were removed in a probe (FLIP 0.0071 to 0.0083, ghost 0.45% to 0.54%).
+The probe measured native thin wires at 0.0285 to 0.0155 FLIP (flicker 0.0066 to 0.0008) and the
+pan at 0.0246 to 0.0205, with the existing native TAA tests still passing.
+
+**Spec.** TAAU details; Testing.
 
 ## Module rules for implementers
 

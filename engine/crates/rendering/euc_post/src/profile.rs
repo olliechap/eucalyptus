@@ -68,6 +68,7 @@ pub const COMPETITIVE_RULES: &str = r#"(
     ],
     ranges: [
         (key: "r.post.exposure_compensation", min: -1.0, max: 1.0),
+        (key: "r.post.scale", min: 0.67, max: 1.0),
         (key: "r.post.drs_min_scale", min: 0.67, max: 1.0),
         (key: "r.post.drs_target_ms", min: 1.0, max: 7.5),
     ],

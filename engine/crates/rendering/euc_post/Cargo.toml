@@ -29,6 +29,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
+# FLIP for the render-scale quality tests.
+euc_verify = { workspace = true }
 serde_json = { workspace = true }
 
 [lints.rust]

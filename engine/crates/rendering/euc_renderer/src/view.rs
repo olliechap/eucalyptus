@@ -58,8 +58,15 @@ pub struct View {
     /// The camera looks down its local −Z with +Y up.
     pub rotation: Quat,
     pub projection: Projection,
+    /// The render size: what the scene is drawn at. Callers set it to the output size; in a
+    /// frame the renderer scales it by [`crate::RenderFeature::render_scale`] and keeps the
+    /// output size in [`Self::output_width`] and [`Self::output_height`].
     pub width: u32,
     pub height: u32,
+    /// The size of the view's output (`scene.output`), set by the renderer from `width` and
+    /// `height` at the start of a frame. Equal to them at native scale.
+    pub output_width: u32,
+    pub output_height: u32,
     /// Sub-pixel jitter in pixels (+x right, +y down). The view uniforms shift the projection
     /// by it, so geometry lands `jitter` pixels away from where it would; motion vectors stay
     /// free of it. A feature sets it each frame through [`crate::RenderFeature::jitter`].
@@ -88,6 +95,8 @@ impl View {
             },
             width: width.max(1),
             height: height.max(1),
+            output_width: width.max(1),
+            output_height: height.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
         }
@@ -108,6 +117,8 @@ impl View {
             },
             width: size.max(1),
             height: size.max(1),
+            output_width: size.max(1),
+            output_height: size.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
         }
@@ -130,8 +141,23 @@ impl View {
         self
     }
 
+    /// From the output size, so rounding the render size never distorts the image and a scale
+    /// change never looks like camera motion.
     pub fn aspect(&self) -> f32 {
-        self.width as f32 / self.height.max(1) as f32
+        self.output_width.max(1) as f32 / self.output_height.max(1) as f32
+    }
+
+    /// `[output_width, output_height]`.
+    pub fn output_size(&self) -> [u32; 2] {
+        [self.output_width, self.output_height]
+    }
+
+    /// Render size over output size per axis: `[1, 1]` at native scale.
+    pub fn render_ratio(&self) -> [f32; 2] {
+        [
+            self.width as f32 / self.output_width.max(1) as f32,
+            self.height as f32 / self.output_height.max(1) as f32,
+        ]
     }
 
     /// Clip from view space.
@@ -177,7 +203,12 @@ impl View {
     }
 }
 
-/// The per-view uniform block every pass can bind at group 0. 496 bytes, std140-compatible.
+/// The render size for an output size at `scale`: rounded per axis, never 0.
+pub fn scaled_size(output: [u32; 2], scale: f32) -> [u32; 2] {
+    output.map(|n| ((n as f32 * scale).round() as u32).clamp(1, n.max(1)))
+}
+
+/// The per-view uniform block every pass can bind at group 0. 512 bytes, std140-compatible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewUniforms {
     pub view_proj: Mat4,
@@ -189,7 +220,7 @@ pub struct ViewUniforms {
     pub proj: Mat4,
     /// Camera position relative to the scene origin; `w` is 1 for perspective, 0 for ortho.
     pub camera_pos: [f32; 4],
-    /// `(width, height, 1/width, 1/height)`.
+    /// `(width, height, 1/width, 1/height)` at the render size.
     pub viewport: [f32; 4],
     /// `(near, far or 0 for infinite, time, frame)`.
     pub params: [f32; 4],
@@ -199,11 +230,14 @@ pub struct ViewUniforms {
     pub info: [u32; 4],
     /// Frustum planes from [`Mat4::frustum_planes`].
     pub planes: [[f32; 4]; 6],
+    /// `(output width, output height, render width / output width, render height / output
+    /// height)`: a pass that writes the output reads render-size inputs at `pos.xy * output.zw`.
+    pub output: [f32; 4],
 }
 
 impl ViewUniforms {
     /// Size of the uniform block in bytes.
-    pub const SIZE: u64 = 496;
+    pub const SIZE: u64 = 512;
 
     /// Uniforms for `view` this frame.
     ///
@@ -255,6 +289,10 @@ impl ViewUniforms {
             ],
             info: [debug_view, view.id.0, kind, 0],
             planes: view_proj.frustum_planes(),
+            output: {
+                let [rx, ry] = view.render_ratio();
+                [view.output_width as f32, view.output_height as f32, rx, ry]
+            },
         }
     }
 
@@ -283,6 +321,9 @@ impl ViewUniforms {
                 out.extend(f.to_le_bytes());
             }
         }
+        for f in self.output {
+            out.extend(f.to_le_bytes());
+        }
         out
     }
 }
@@ -297,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_are_496_bytes_and_camera_relative() {
+    fn uniforms_are_512_bytes_and_camera_relative() {
         let far = at(1.0e7, 0.0, 1.0e7);
         let view =
             View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
@@ -309,6 +350,56 @@ mod tests {
         let clip = uniforms.view_proj.clip_point(Vec3::new(0.0, 0.0, -10.0));
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         assert_eq!(uniforms.prev_view_proj, uniforms.view_proj);
+        assert_eq!(uniforms.output, [64.0, 32.0, 1.0, 1.0]);
+        let mut scaled = view.clone();
+        [scaled.width, scaled.height] = scaled_size(scaled.output_size(), 0.5);
+        let half = ViewUniforms::new(&scaled, far, None, 7, 0.5, 2);
+        assert_eq!(half.output, [64.0, 32.0, 0.5, 0.5]);
+        assert_eq!(half.viewport[..2], [32.0, 16.0]);
+        let tail: Vec<u8> = [64f32, 32.0, 0.5, 0.5]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        assert_eq!(half.to_bytes()[496..], tail[..]);
+    }
+
+    #[test]
+    fn scaled_size_rounds_per_axis_and_never_reaches_zero() {
+        assert_eq!(scaled_size([1920, 1080], 0.67), [1286, 724]);
+        assert_eq!(scaled_size([1920, 1080], 0.5), [960, 540]);
+        assert_eq!(scaled_size([1920, 1080], 1.0), [1920, 1080]);
+        assert_eq!(scaled_size([3, 1], 0.1), [1, 1]);
+        assert_eq!(
+            scaled_size([64, 48], 2.0),
+            [64, 48],
+            "never above the output"
+        );
+    }
+
+    #[test]
+    fn render_scale_keeps_the_projection() {
+        let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 1920, 1080)
+            .looking_at(at(1.0, 0.5, -10.0));
+        let mut scaled = view.clone();
+        [scaled.width, scaled.height] = scaled_size(view.output_size(), 0.67);
+        assert_eq!(
+            view.view_proj(WorldPos::ORIGIN),
+            scaled.view_proj(WorldPos::ORIGIN)
+        );
+        // A half-pixel jitter moves a projected point by half a render pixel.
+        let point = Vec3::new(0.3, 0.2, -5.0);
+        let base = ViewUniforms::new(&scaled, WorldPos::ORIGIN, None, 0, 0.0, 0);
+        scaled.jitter = [0.5, 0.0];
+        let moved = ViewUniforms::new(&scaled, WorldPos::ORIGIN, None, 0, 0.0, 0);
+        let px = |u: &ViewUniforms| {
+            let c = u.view_proj.clip_point(point);
+            (c[0] / c[3] * 0.5 + 0.5) * scaled.width as f32
+        };
+        assert!(
+            (px(&moved) - px(&base) - 0.5).abs() < 1e-3,
+            "{}",
+            px(&moved) - px(&base)
+        );
     }
 
     #[test]

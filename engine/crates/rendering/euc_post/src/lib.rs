@@ -30,7 +30,7 @@ pub use color::{
 pub use exposure::{ExposureMode, ExposureSettings, Metering, PhysicalCamera};
 pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
-    REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY,
+    REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
 };
 pub use profile::{
     Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,

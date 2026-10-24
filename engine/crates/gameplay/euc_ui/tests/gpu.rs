@@ -484,6 +484,63 @@ fn the_feature_draws_a_menu_only_frame_in_the_renderer() {
     assert!(counters.contains(&("instances", u64::from(stats.instances))));
 }
 
+/// Renders every view at half size, as post's upscaler does under `r.post.scale`.
+struct HalfScale;
+
+impl euc_renderer::RenderFeature for HalfScale {
+    fn name(&self) -> &'static str {
+        "test.half_scale"
+    }
+
+    fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(0.5)
+    }
+
+    fn build(
+        &mut self,
+        _view: &View,
+        _graph: &mut euc_renderer::RenderGraph,
+        _ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+    }
+}
+
+#[test]
+fn hud_lays_out_at_the_output_size_under_render_scale() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let desc = RendererDesc {
+        settings: RendererSettings {
+            pipeline: PipelineKind::Forward2d,
+            ..RendererSettings::default()
+        },
+        output_format: Format::Rgba8Unorm,
+    };
+    let mut r = Renderer::new(&device, desc).unwrap();
+    r.remove_feature(SpriteFeature::NAME);
+    r.add_feature(Box::new(HalfScale)).unwrap();
+    let feature = UiFeature::new();
+    let frame = feature.handle();
+    r.add_feature(Box::new(feature)).unwrap();
+    let text = text_tree("Menu 42");
+    let mut images = ImageStore::new();
+    let list = scene(&mut images, text.draw_list());
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(&list, text.text().atlas(), &images);
+    frame.submit_parts(&list, text.text().atlas(), &images);
+    let captured = r.render_and_capture(&[view()], ViewId(0)).unwrap();
+    assert_eq!(
+        (captured.width, captured.height),
+        (W, H),
+        "the output keeps its size"
+    );
+    let image = captured.to_rgba8().unwrap();
+    // The same pixels as at native scale: the UI is never drawn at the render size.
+    let (worst, over) = compare(&image, &canvas, 2);
+    assert_eq!(over, 0, "worst {worst}");
+}
+
 fn srgb(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         linear * 12.92

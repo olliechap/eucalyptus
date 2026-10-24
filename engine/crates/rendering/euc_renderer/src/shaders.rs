@@ -15,6 +15,8 @@ struct ViewUniforms {
     jitter: vec4<f32>,
     info: vec4<u32>,
     planes: array<vec4<f32>, 6>,
+    // (output width, output height, render / output per axis)
+    output: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u_view: ViewUniforms;
 "#;
@@ -389,7 +391,7 @@ pub const TONEMAP_WGSL: &str = r#"
 
 @fragment
 fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = textureLoad(hdr_tex, vec2<i32>(pos.xy), 0).rgb * tonemap.x;
+    let c = textureLoad(hdr_tex, vec2<i32>(pos.xy * u_view.output.zw), 0).rgb * tonemap.x;
     let mapped = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(mapped, 1.0);
 }
@@ -422,7 +424,8 @@ fn heat(t: f32) -> vec3<f32> {
 
 @fragment
 fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(pos.xy);
+    // The output may be larger than the G-buffer under render scale.
+    let p = vec2<i32>(pos.xy * u_view.output.zw);
     let mode = u_view.info.x;
     let depth = textureLoad(depth_tex, p, 0);
     let ids = textureLoad(ids_tex, p, 0).x;

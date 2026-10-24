@@ -21,7 +21,7 @@ use crate::math::Mat4;
 use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
-use crate::view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 use crate::{FrameContext, RenderError};
 
 /// Distance from the scene origin at which the renderer rebases to the main camera.
@@ -417,11 +417,23 @@ impl Renderer {
             }
         }
 
-        // Jitter from the feature that owns the sequence (post's TAA), then view uniforms with
-        // last frame's camera for motion vectors.
+        // Render scale and then jitter from the feature that owns them (post's upscaler), then
+        // view uniforms with last frame's camera for motion vectors.
         let mut views = input.views.to_vec();
         for view in &mut views {
             let frame = self.frame;
+            (view.output_width, view.output_height) = (view.width.max(1), view.height.max(1));
+            if view.kind != ViewKind::Shadow
+                && let Some(scale) = self
+                    .features
+                    .iter_mut()
+                    .filter(|slot| slot.enabled)
+                    .find_map(|slot| slot.feature.render_scale(view, frame))
+                && scale.is_finite()
+                && scale > 0.0
+            {
+                [view.width, view.height] = scaled_size(view.output_size(), scale.min(1.0));
+            }
             if let Some(jitter) = self
                 .features
                 .iter_mut()
@@ -451,7 +463,7 @@ impl Renderer {
                 prev.position = camera.position;
                 prev.rotation = camera.rotation;
                 prev.projection = camera.projection;
-                (prev.width, prev.height) = camera.size;
+                (prev.output_width, prev.output_height) = camera.size;
                 prev.view_proj(origin)
             });
             let uniforms = ViewUniforms::new(
@@ -480,7 +492,11 @@ impl Renderer {
                 let output = match view.target {
                     ViewTarget::Offscreen => graph.create_texture(
                         OUTPUT,
-                        GraphTextureDesc::new(view.width, view.height, self.output_format),
+                        GraphTextureDesc::new(
+                            view.output_width,
+                            view.output_height,
+                            self.output_format,
+                        ),
                     ),
                     ViewTarget::Texture(texture) => {
                         graph.import_texture(OUTPUT, texture, TextureState::Undefined)
@@ -576,7 +592,7 @@ impl Renderer {
                     position: view.position,
                     rotation: view.rotation,
                     projection: view.projection,
-                    size: (view.width, view.height),
+                    size: (view.output_width, view.output_height),
                 },
             );
         }

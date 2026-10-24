@@ -36,7 +36,7 @@ use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_
 use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL, TAA_WGSL, TONEMAP_WGSL,
 };
-use crate::stack::{jitter, PostDebug, PostStack, SETTINGS};
+use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, SETTINGS};
 use crate::timing::GpuTimer;
 use crate::PostError;
 
@@ -50,8 +50,14 @@ pub const HISTOGRAM: &str = "post.histogram";
 pub const TAA_HISTORY: &str = "post.taa";
 /// Per-view history of the depth TAA saw, for disocclusion.
 pub const TAA_DEPTH: &str = "post.taa_depth";
+/// Per-view history of TAAU's thin-feature lock (Rgba16Float: lock, then the motion it was set
+/// with), only under render scale.
+pub const TAA_LOCK: &str = "post.taa_lock";
 /// HDR after bloom, before exposure and grading (Rgba16Float).
 pub const POST_COLOR: &str = "post.color";
+/// The scene HDR upscaled bilinearly to the output size, when the view renders below it and
+/// TAA does not run.
+pub const UPSCALED: &str = "post.upscaled";
 /// Optional mask a translucent feature may write (red 0..1): raises the current frame's TAA
 /// weight where history would ghost (particles, animated textures).
 pub const REACTIVE_MASK: &str = "post.reactive_mask";
@@ -204,10 +210,13 @@ struct Gpu {
     exposure: PipelineHandle,
     exposure_layout: BindGroupLayout,
     taa: PipelineHandle,
+    /// TAA under render scale: `fs_taau`, which also writes the thin-feature lock.
+    taau: PipelineHandle,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
     down: PipelineHandle,
     up: PipelineHandle,
+    upscale: PipelineHandle,
     bloom_layout: BindGroupLayout,
     composite: PipelineHandle,
     composite_layout: BindGroupLayout,
@@ -396,12 +405,14 @@ fn fullscreen(
     entry: &str,
     layout: BindGroupLayout,
     target: ColorTarget,
-    extra: Option<ColorTarget>,
+    extra: &[ColorTarget],
 ) -> Result<PipelineHandle, RenderError> {
     let source = format!("{VIEW_WGSL}{COMMON_WGSL}{FULLSCREEN_WGSL}{body}");
     let mut desc = GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen"));
     desc.fragment = Some(ctx.shaders.stage(&source, entry));
-    desc.color_targets = std::iter::once(target).chain(extra).collect();
+    desc.color_targets = std::iter::once(target)
+        .chain(extra.iter().copied())
+        .collect();
     desc.layouts = vec![ctx.view_layout, layout];
     ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
 }
@@ -527,6 +538,7 @@ impl RenderFeature for PostFeature {
                 read_only,
                 uniform,
                 uniform,
+                UNFILTERED,
             ],
         )?;
         let bloom_layout = layout(
@@ -583,7 +595,19 @@ impl RenderFeature for PostFeature {
                 "fs_taa",
                 taa_layout,
                 hdr,
-                Some(ColorTarget::new(Format::R32Float)),
+                &[ColorTarget::new(Format::R32Float)],
+            )?,
+            taau: fullscreen(
+                ctx,
+                "post.taau",
+                TAA_WGSL,
+                "fs_taau",
+                taa_layout,
+                hdr,
+                &[
+                    ColorTarget::new(Format::R32Float),
+                    ColorTarget::new(Format::Rgba16Float),
+                ],
             )?,
             taa_layout,
             down_first: fullscreen(
@@ -593,7 +617,7 @@ impl RenderFeature for PostFeature {
                 "fs_down_first",
                 bloom_layout,
                 hdr,
-                None,
+                &[],
             )?,
             down: fullscreen(
                 ctx,
@@ -602,7 +626,7 @@ impl RenderFeature for PostFeature {
                 "fs_down",
                 bloom_layout,
                 hdr,
-                None,
+                &[],
             )?,
             up: fullscreen(
                 ctx,
@@ -611,7 +635,16 @@ impl RenderFeature for PostFeature {
                 "fs_up",
                 bloom_layout,
                 ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
-                None,
+                &[],
+            )?,
+            upscale: fullscreen(
+                ctx,
+                "post.upscale",
+                BLOOM_WGSL,
+                "fs_upscale",
+                bloom_layout,
+                hdr,
+                &[],
             )?,
             bloom_layout,
             composite: fullscreen(
@@ -621,7 +654,7 @@ impl RenderFeature for PostFeature {
                 "fs_composite",
                 composite_layout,
                 hdr,
-                None,
+                &[],
             )?,
             composite_layout,
             tonemap: fullscreen(
@@ -631,7 +664,7 @@ impl RenderFeature for PostFeature {
                 "fs_tonemap",
                 tonemap_layout,
                 ColorTarget::new(format),
-                None,
+                &[],
             )?,
             tonemap_layout,
             params: device.create_buffer(&BufferDesc::new(
@@ -698,10 +731,21 @@ impl RenderFeature for PostFeature {
         Ok(())
     }
 
+    /// `r.post.scale` for main and editor views below native. Capture and shadow views stay
+    /// native. With TAA off a scaled view is upscaled bilinearly.
+    fn render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
+        let scale = self.shared.lock().stack.upscale.scale;
+        (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
+    }
+
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {
         let taa = self.shared.lock().stack.taa;
+        let phases = jitter_phases(
+            taa.phases,
+            view.render_ratio()[0].min(view.render_ratio()[1]),
+        );
         (taa.enabled && matches!(view.kind, ViewKind::Main | ViewKind::Editor))
-            .then(|| jitter(frame, taa.phases))
+            .then(|| jitter(frame, phases))
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
@@ -718,7 +762,9 @@ impl RenderFeature for PostFeature {
         let Some(gpu) = &self.gpu else { return };
         let Some((lut, _)) = gpu.lut else { return };
         let stack = &self.frame_stack;
+        // The scene is at the render size; TAA, bloom and the tonemap run at the output size.
         let (w, h) = (view.width, view.height);
+        let [ow, oh] = view.output_size();
         let env = PassEnv {
             view_layout: ctx.view_layout,
             params: gpu.params,
@@ -737,7 +783,7 @@ impl RenderFeature for PostFeature {
             shared.lock().stats.history_resets += 1;
         }
         let bloom_levels = if stack.bloom.enabled && stack.bloom.intensity > 0.0 {
-            let fit = (w.min(h) / 8).max(1).ilog2();
+            let fit = (ow.min(oh) / 8).max(1).ilog2();
             stack.bloom.max_levels.min(fit)
         } else {
             0
@@ -853,14 +899,27 @@ impl RenderFeature for PostFeature {
         let taa_current = format!("{TAA_HISTORY}.current");
         let mut color_source = SCENE_HDR.to_string();
         if temporal {
-            let desc = GraphTextureDesc::new(w, h, Format::Rgba16Float);
+            let desc = GraphTextureDesc::new(ow, oh, Format::Rgba16Float);
             let history = graph.history_texture(view.id, TAA_HISTORY, desc);
             let depth_history = graph.history_texture(
                 view.id,
                 TAA_DEPTH,
-                GraphTextureDesc::new(w, h, Format::R32Float),
+                GraphTextureDesc::new(ow, oh, Format::R32Float),
             );
-            let (taa_pipe, taa_layout, dummy) = (gpu.taa, gpu.taa_layout, gpu.dummy);
+            // Under render scale TAAU also keeps the thin-feature lock.
+            let lock_history = ((w, h) != (ow, oh)).then(|| {
+                graph.history_texture(
+                    view.id,
+                    TAA_LOCK,
+                    GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
+                )
+            });
+            let taa_pipe = if lock_history.is_some() {
+                gpu.taau
+            } else {
+                gpu.taa
+            };
+            let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
             graph.add_pass(
                 "post.taa",
@@ -886,8 +945,12 @@ impl RenderFeature for PostFeature {
                         LoadOp::Clear([0.0; 4]),
                         StoreOp::Store,
                     );
+                    let previous_lock = lock_history.map(|lock| {
+                        pass.color_target(2, lock.current, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                        pass.read_texture(lock.previous, TextureRead::Sampled)
+                    });
                     Box::new(move |ctx| {
-                        let mut resources: Vec<BindingResource> = Vec::with_capacity(10);
+                        let mut resources: Vec<BindingResource> = Vec::with_capacity(11);
                         for input in inputs {
                             let Some(r) = texture(ctx, input) else { return };
                             resources.push(r);
@@ -898,9 +961,17 @@ impl RenderFeature for PostFeature {
                         ) else {
                             return;
                         };
+                        let prev_lock = match previous_lock {
+                            Some(lock) => match texture(ctx, Some(lock)) {
+                                Some(r) => Some(r),
+                                None => return,
+                            },
+                            None => None,
+                        };
                         let valid = !reset
                             && ctx.resources.history_valid(previous)
-                            && ctx.resources.history_valid(previous_depth);
+                            && ctx.resources.history_valid(previous_depth)
+                            && previous_lock.is_none_or(|l| ctx.resources.history_valid(l));
                         let reactive = texture(ctx, reactive);
                         let words: Vec<u8> = [
                             u32::from(valid),
@@ -919,6 +990,7 @@ impl RenderFeature for PostFeature {
                             BindingResource::buffer(env.exposure),
                             BindingResource::buffer(env.params),
                             BindingResource::buffer(env.flags),
+                            prev_lock.unwrap_or(BindingResource::Texture(dummy)),
                         ]);
                         let slot = {
                             let name = ctx.pass_name().to_string();
@@ -930,6 +1002,45 @@ impl RenderFeature for PostFeature {
                 },
             );
             color_source = taa_current.clone();
+        } else if (w, h) != (ow, oh) {
+            graph.create_texture(UPSCALED, GraphTextureDesc::new(ow, oh, Format::Rgba16Float));
+            let (pipe, layout) = (gpu.upscale, gpu.bloom_layout);
+            let t = timer.clone();
+            graph.add_pass(
+                "post.upscale",
+                InsertionPoint::Post,
+                PassKind::Raster,
+                move |pass| {
+                    let src = read(pass, SCENE_HDR);
+                    if let Some(b) = pass.buffer(EXPOSURE) {
+                        pass.read_buffer(b, BufferRead::Storage);
+                    }
+                    if let Some(dst) = pass.texture(UPSCALED) {
+                        pass.color_target(0, dst, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    }
+                    Box::new(move |ctx| {
+                        let Some(src) = texture(ctx, src) else { return };
+                        let slot = {
+                            let name = ctx.pass_name().to_string();
+                            t.begin(ctx.encoder, &name)
+                        };
+                        draw_fullscreen(
+                            ctx,
+                            &env,
+                            pipe,
+                            layout,
+                            vec![
+                                src,
+                                BindingResource::Sampler(env.sampler),
+                                BindingResource::buffer(env.exposure),
+                                BindingResource::buffer(env.params),
+                            ],
+                        );
+                        t.end(ctx.encoder, slot);
+                    })
+                },
+            );
+            color_source = UPSCALED.to_string();
         }
 
         // Bloom: downsample chain, upsample back up, composite at full resolution.
@@ -939,7 +1050,7 @@ impl RenderFeature for PostFeature {
                 .map(|i| format!("post.bloom.{i}"))
                 .collect();
             for (i, name) in names.iter().enumerate() {
-                let (lw, lh) = ((w >> (i + 1)).max(1), (h >> (i + 1)).max(1));
+                let (lw, lh) = ((ow >> (i + 1)).max(1), (oh >> (i + 1)).max(1));
                 graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
             }
             let (layout, pipes) = (gpu.bloom_layout, (gpu.down_first, gpu.down, gpu.up));
@@ -1010,7 +1121,10 @@ impl RenderFeature for PostFeature {
                     },
                 );
             }
-            graph.create_texture(POST_COLOR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.create_texture(
+                POST_COLOR,
+                GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
+            );
             let (composite, composite_layout) = (gpu.composite, gpu.composite_layout);
             let scene_name = color_source.clone();
             let first = names[0].clone();
