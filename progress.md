@@ -659,6 +659,7 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - `SceneQuery` snapshot: raycasts, batched raycasts on jobs, sweeps, overlaps, closest point; `move_and_slide`; `body_move` for riding platforms.
 - ECS sync plugin; `f64` world origin; bit-exact snapshot restore; replay hashes match across 0, 1, 2 and 4 workers.
 - `physics.max_active_bodies` enforced; collider, contact and query-ray debug draw; `physics_stats`, `physics_raycast`, `physics_snapshot`, `physics_spawn_test_body` agent tools; `physics.backend` defaults to `rapier` (PHYS-01, review).
+- The `physics_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (PHYS-15, review).
 - Batched projectile sweeps through the query snapshot with no tunnelling, results in input order, Morton-ordered inside (PHYS-03, review).
 - Per-triangle materials on triangle meshes, reported by ray, sweep and triangle queries (PHYS-02, review).
 - Ragdolls: capsule-per-bone bodies with limited ball joints (`JointKind::SphericalLimited`), spawned from a pose with its velocities; animation's `RagdollRig` builds them from a skeleton profile and reads them back into a pose; a pile of 20 settles in 5.6 s (PHYS-05, review).
@@ -1016,6 +1017,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - Streamable HTTP at `/mcp` (`serve --http`, `mcp.http_bind`): a session and registry per client, loopback unless a token is required (MCP-04, review).
 - `#[agent_tool]`: a tool as a doc-commented function, its schema from the argument type's reflection; `engine_*` ported with schemas unchanged (MCP-01, review).
 - ed25519 capability tokens with scopes, expiry and per-token quotas; `eucalyptus-mcp serve --task` issues one per run with a key it never stores (MCP-02, review).
+- Session access for module surfaces: `SessionAccess` and `SessionMut` in `euc_agent_surface`, implemented over the host's sessions, with `physics_*` as the first surface on it (MCP-15, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; `Process` sessions; game plugins in sessions; input injection; `run_until`; a live-world surface on the sync lane; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.

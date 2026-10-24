@@ -4,9 +4,17 @@
 //! agent steps it (EMCP-D6). It never touches the project. Its component types and systems come
 //! from a [`Sessions`] setup: [`Sessions::sandbox`] has `Name`, `Transform` and `Velocity` with a
 //! `motion` system, until games register their own.
+//!
+//! [`SessionStore`] is the host's [`SessionAccess`] (MCP-15): a module's own surface gets the
+//! [`SharedSessions`] as an `Arc<dyn SessionAccess>` and reaches a session's world, kernel and its
+//! own per-session parts through [`SessionMut`], without depending on this crate.
 
+use std::any::{Any, TypeId};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use euc_agent_surface::session::{SessionAccess, SessionMut};
 
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -23,7 +31,7 @@ use crate::kernel::SessionKernel;
 pub const TICK_HZ: u32 = 60;
 const MAX_SESSIONS: usize = 8;
 const MAX_ENTITIES: usize = 10_000;
-pub(crate) const MAX_STEP: u64 = 10_000;
+pub(crate) use euc_agent_surface::session::{session_arg, MAX_STEP};
 const MAX_SNAPSHOTS: usize = 16;
 
 /// A component type agents read and write by name, as JSON.
@@ -295,11 +303,14 @@ pub struct TickRate(pub u32);
 impl Resource for TickRate {}
 
 pub(crate) struct Session {
+    id: String,
     pub(crate) world: World,
     pub(crate) tick: u64,
     snapshots: Vec<(String, u64, String)>,
     next_snapshot: u32,
     pub(crate) kernel: SessionKernel,
+    /// What modules' surfaces keep on this session; dropped with it.
+    parts: BTreeMap<TypeId, Box<dyn Any + Send>>,
 }
 
 impl Session {
@@ -322,19 +333,32 @@ pub struct Sessions {
     next_id: u32,
 }
 
-pub type SharedSessions = Arc<Mutex<Sessions>>;
+pub type SharedSessions = Arc<SessionStore>;
+
+/// The open sessions behind their lock: the host's [`SessionAccess`] (MCP-15).
+pub struct SessionStore(Mutex<Sessions>);
+
+impl std::ops::Deref for SessionStore {
+    type Target = Mutex<Sessions>;
+
+    fn deref(&self) -> &Mutex<Sessions> {
+        &self.0
+    }
+}
 
 /// A system every new session gets: how it is scheduled, and the function it runs each tick.
 pub type SessionSystem = (SystemDesc, fn(&mut World));
 
 impl Sessions {
+    // Sessions are only ever shared, so `new` hands back the store surfaces hold.
+    #[allow(clippy::new_ret_no_self)]
     pub fn new(components: Vec<ComponentType>, systems: Vec<SessionSystem>) -> SharedSessions {
-        Arc::new(Mutex::new(Self {
+        Arc::new(SessionStore(Mutex::new(Self {
             components,
             systems,
             open: BTreeMap::new(),
             next_id: 1,
-        }))
+        })))
     }
 
     /// `Name`, `Transform` and `Velocity`, moved by a `motion` system.
@@ -403,24 +427,123 @@ impl Sessions {
     }
 }
 
+thread_local! {
+    /// Set while this thread runs a closure on a session, so a nested call fails, not hangs.
+    static IN_SESSION: Cell<bool> = const { Cell::new(false) };
+}
+
+impl SessionAccess for SessionStore {
+    fn ids(&self) -> Vec<String> {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    fn with_session_dyn(
+        &self,
+        id: &str,
+        f: &mut dyn FnMut(&mut dyn SessionMut) -> Result<(), ToolError>,
+    ) -> Result<(), ToolError> {
+        if IN_SESSION.get() {
+            return Err(ToolError::failed(
+                "a session tool called with_session inside with_session",
+            ));
+        }
+        let mut sessions = self.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = sessions.session(id)?;
+        // Cleared on drop, so a closure that panics does not lock this thread out.
+        struct Entered;
+        impl Drop for Entered {
+            fn drop(&mut self) {
+                IN_SESSION.set(false);
+            }
+        }
+        IN_SESSION.set(true);
+        let _entered = Entered;
+        f(session)
+    }
+}
+
+impl SessionMut for Session {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    fn tick_rate(&self) -> u32 {
+        self.kernel.app.clock().tick_rate()
+    }
+
+    fn step_ticks(&mut self, ticks: u64) {
+        Session::step_ticks(self, ticks);
+    }
+
+    fn step_frame(&mut self, frame_dt: f64) -> u64 {
+        let before = self.kernel.app.clock().tick().0;
+        self.kernel.app.step_frames(1, frame_dt);
+        let ticks = self.kernel.app.clock().tick().0 - before;
+        for _ in 0..ticks {
+            self.world.run_schedule();
+        }
+        self.tick += ticks;
+        ticks
+    }
+
+    fn set_tick_rate(&mut self, hz: u32) -> Result<(), ToolError> {
+        self.kernel
+            .app
+            .clock_mut()
+            .set_tick_rate(hz)
+            .map_err(|err| ToolError::invalid("/hz", err.to_string()))?;
+        self.world.insert_resource(TickRate(hz));
+        Ok(())
+    }
+
+    fn state_hash(&self) -> Result<String, ToolError> {
+        state_hash(&self.world)
+    }
+
+    fn part(&self, ty: TypeId) -> Option<&dyn Any> {
+        if ty == TypeId::of::<World>() {
+            return Some(&self.world);
+        }
+        self.parts.get(&ty).map(|part| &**part as &dyn Any)
+    }
+
+    fn part_mut(&mut self, ty: TypeId) -> Option<&mut dyn Any> {
+        if ty == TypeId::of::<World>() {
+            return Some(&mut self.world);
+        }
+        self.parts
+            .get_mut(&ty)
+            .map(|part| &mut **part as &mut dyn Any)
+    }
+
+    fn insert_part(&mut self, part: Box<dyn Any + Send>) {
+        let ty = (*part).type_id();
+        if ty != TypeId::of::<World>() {
+            self.parts.insert(ty, part);
+        }
+    }
+}
+
 pub(crate) fn lock(sessions: &SharedSessions) -> MutexGuard<'_, Sessions> {
     sessions.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `"3v1"`: index 3, generation 1.
 pub(crate) fn entity_id(entity: Entity) -> String {
-    format!("{}v{}", entity.index(), entity.generation())
+    entity.agent_id()
 }
 
 pub(crate) fn parse_entity(world: &World, id: &str) -> Result<Entity, ToolError> {
-    let entity = id
-        .split_once('v')
-        .and_then(|(index, generation)| {
-            Some((index.parse::<u32>().ok()?, generation.parse::<u32>().ok()?))
-        })
-        .and_then(|(index, generation)| {
-            Entity::from_bits((u64::from(generation) << 32) | u64::from(index))
-        })
+    let entity = Entity::from_agent_id(id)
         .ok_or_else(|| ToolError::invalid("/entity", "expected an entity id such as `0v1`"))?;
     if !world.is_alive(entity) {
         return Err(ToolError::not_found(
@@ -440,10 +563,6 @@ pub(crate) fn state_hash(world: &World) -> Result<String, ToolError> {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
     Ok(format!("{hash:016x}"))
-}
-
-pub(crate) fn session_arg() -> Value {
-    json!({ "type": "string", "description": "A session id from session_open, such as `s1`." })
 }
 
 /// Opens, steps, snapshots and closes sessions.
@@ -547,13 +666,15 @@ impl AgentSurface for SessionSurface {
                     "systems": systems
                 });
                 sessions.open.insert(
-                    id,
+                    id.clone(),
                     Session {
+                        id,
                         world,
                         tick: 0,
                         snapshots: Vec::new(),
                         next_snapshot: 1,
                         kernel,
+                        parts: BTreeMap::new(),
                     },
                 );
                 out
@@ -858,6 +979,31 @@ mod tests {
         registry
             .call(tool, &args, &CallContext::new("test"))
             .map(|out| out.value)
+    }
+
+    #[test]
+    fn module_surfaces_reach_sessions_through_session_access() {
+        let sessions = Sessions::sandbox();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let access: Arc<dyn SessionAccess> = sessions;
+        assert_eq!(access.ids(), ["s1"]);
+        let tick = access
+            .with_session("s1", |session| {
+                session.step_ticks(4);
+                *session.get_or_insert_with(|| 0u8) += 1;
+                assert!(session.get::<World>().is_some(), "the world is a part");
+                Ok(session.tick())
+            })
+            .unwrap();
+        assert_eq!(tick, 4);
+        let nested = access.with_session("s1", |_| access.with_session("s1", |_| Ok(())));
+        assert!(nested.is_err(), "a nested call fails rather than hang");
+        let missing = access.with_session("s9", |_| Ok(())).unwrap_err();
+        assert!(missing.to_string().contains("s1"), "{missing}");
+        let kept = access.with_session("s1", |session| Ok(session.get::<u8>().copied()));
+        assert_eq!(kept.unwrap(), Some(1), "a part stays with its session");
     }
 
     #[derive(Clone, Debug, PartialEq, Reflect)]

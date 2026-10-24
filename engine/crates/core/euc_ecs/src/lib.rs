@@ -81,6 +81,18 @@ impl Entity {
             generation,
         })
     }
+
+    /// The id agent tools show: `"3v1"` is index 3, generation 1.
+    pub fn agent_id(self) -> String {
+        format!("{}v{}", self.index, self.generation)
+    }
+
+    /// Reads an [`agent_id`](Self::agent_id). `None` for anything else, generation 0 included.
+    pub fn from_agent_id(id: &str) -> Option<Self> {
+        let (index, generation) = id.split_once('v')?;
+        let (index, generation) = (index.parse::<u32>().ok()?, generation.parse::<u32>().ok()?);
+        Self::from_bits((u64::from(generation) << 32) | u64::from(index))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

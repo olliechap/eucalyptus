@@ -30,6 +30,7 @@ mod reflect;
 #[cfg(feature = "host")]
 mod registry;
 mod schema;
+pub mod session;
 #[cfg(feature = "host")]
 pub mod token;
 

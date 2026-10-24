@@ -281,7 +281,7 @@ oversubscribe one adapter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Scope.** Half the module surfaces `euc_engine_mcp` hosts (`ai_*`, `anim_*`, `ecs_*`, `input_*`,
 `kernel_*`, `light_*`, `nav_*`, `physics_*`, `vfx_*`) work on a headless session through its
@@ -293,6 +293,12 @@ then hosts `mem_*`, `kernel_*` and `physics_*` without linking the whole MCP hos
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live" and
 EMCP-D6.
+
+**Note (2026-10-24).** The access is `euc_agent_surface::session` (`SessionAccess`, `SessionMut`),
+and `physics_*` is the proof (PHYS-15), not `kernel_*`: `euc_kernel` is at L0 like
+`euc_agent_surface`, so its port needs the peer edge `("euc_kernel", "euc_agent_surface")` in
+`engine/layers.ron`, a protected file whose change waits on the protected-file review. The
+`kernel_*` port is ready to apply once the edge is approved (KERN's migration WP).
 
 ## Module rules for implementers
 

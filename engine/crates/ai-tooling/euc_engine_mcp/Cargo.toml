@@ -28,7 +28,7 @@ euc_asset_db = { workspace = true }
 # Asset pipeline hosts the asset_* surface (APIPE-13); this crate registers it.
 euc_asset_pipeline = { workspace = true, features = ["tools"] }
 euc_renderer = { workspace = true }
-euc_physics = { workspace = true }
+euc_physics = { workspace = true, features = ["tools"] }
 euc_animation = { workspace = true }
 # Diagnostics hosts the mem_* surface (MEM-05); this crate registers it.
 euc_diagnostics = { workspace = true, features = ["tools"] }

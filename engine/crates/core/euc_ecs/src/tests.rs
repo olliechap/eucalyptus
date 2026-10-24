@@ -639,3 +639,15 @@ fn chunk_columns_are_64_byte_aligned() {
         .iter(&world)
         .all(|(small, wide)| wide.0[0] as u8 == small.0));
 }
+
+#[test]
+fn agent_ids_round_trip_and_refuse_junk() {
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    let id = entity.agent_id();
+    assert_eq!(id, format!("{}v{}", entity.index(), entity.generation()));
+    assert_eq!(Entity::from_agent_id(&id), Some(entity));
+    for junk in ["", "3", "v1", "3v", "3v0", "xv1", "3v1v2"] {
+        assert_eq!(Entity::from_agent_id(junk), None, "{junk}");
+    }
+}

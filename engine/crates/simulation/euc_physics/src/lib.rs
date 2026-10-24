@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod character;
 mod convert;
 mod debug;
@@ -28,6 +30,8 @@ pub mod serde_math;
 mod types;
 mod world;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::PhysicsSurface;
 pub use character::{
     move_and_slide, CharacterShape, GroundInfo, KinematicCharacter, MoveHits, MoveResult,
     MoveSettings,
