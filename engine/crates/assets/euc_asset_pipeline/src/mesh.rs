@@ -16,10 +16,127 @@ pub(crate) type VertexIndex =
     std::collections::HashMap<Vec<u32>, u32, BuildHasherDefault<DefaultHasher>>;
 
 /// The mesh processor's version. Bump it on any change to cooked mesh bytes.
-pub const MESH_PROCESSOR_VERSION: u32 = 1;
+pub const MESH_PROCESSOR_VERSION: u32 = 2;
 
 const MSH2_MAGIC: &[u8; 4] = b"MSH2";
-const MSH2_VERSION: u16 = 1;
+/// Version 2 adds the meshlet section; version 1 files still load, without meshlets.
+const MSH2_VERSION: u16 = 2;
+
+/// Most vertices in one meshlet.
+pub const MESHLET_MAX_VERTICES: usize = 64;
+/// Most triangles in one meshlet.
+pub const MESHLET_MAX_TRIANGLES: usize = 124;
+/// How much meshoptimizer favours tight normal cones over full meshlets (0 to 1).
+pub const MESHLET_CONE_WEIGHT: f32 = 0.25;
+
+/// One cluster of a cooked mesh, for cluster culling: a run of [`Meshlets::vertices`] (mesh
+/// vertex indices) and of [`Meshlets::triangles`] (three local indices each), its bounding
+/// sphere, and its normal cone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meshlet {
+    /// The submesh it belongs to; a meshlet never mixes materials.
+    pub submesh: u32,
+    pub vertex_offset: u32,
+    pub vertex_count: u32,
+    /// Offset into [`Meshlets::triangles`], in bytes (three per triangle).
+    pub triangle_offset: u32,
+    pub triangle_count: u32,
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub cone_apex: [f32; 3],
+    pub cone_axis: [f32; 3],
+    /// Cosine of the cone's half angle; a meshlet is back-facing from a view direction `d`
+    /// when `dot(normalize(apex - eye), axis) >= cutoff`. 1 or more means no useful cone.
+    pub cone_cutoff: f32,
+}
+
+/// A cooked mesh's meshlets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meshlets {
+    pub meshlets: Vec<Meshlet>,
+    pub vertices: Vec<u32>,
+    pub triangles: Vec<u8>,
+}
+
+impl Meshlets {
+    /// The mesh-vertex indices of meshlet `i`'s triangles, three per triangle.
+    pub fn triangle_indices(&self, i: usize) -> impl Iterator<Item = [u32; 3]> + '_ {
+        let m = self.meshlets[i];
+        let verts = &self.vertices[m.vertex_offset as usize..][..m.vertex_count as usize];
+        self.triangles[m.triangle_offset as usize..][..m.triangle_count as usize * 3]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(move |t| {
+                [
+                    verts[t[0] as usize],
+                    verts[t[1] as usize],
+                    verts[t[2] as usize],
+                ]
+            })
+    }
+}
+
+/// Splits each submesh (or the whole mesh, without submeshes) into meshlets of at most
+/// [`MESHLET_MAX_VERTICES`] vertices and [`MESHLET_MAX_TRIANGLES`] triangles, with bounds and
+/// normal cones. Deterministic for the same mesh.
+pub fn build_meshlets(mesh: &MeshIr) -> Meshlets {
+    let bytes: Vec<u8> = mesh
+        .positions
+        .iter()
+        .flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes()))
+        .collect();
+    let mut out = Meshlets::default();
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(&bytes, 12, 0) else {
+        return out;
+    };
+    let whole = [Submesh {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+        material: None,
+    }];
+    let ranges = if mesh.submeshes.is_empty() {
+        &whole[..]
+    } else {
+        &mesh.submeshes[..]
+    };
+    for (s, sub) in ranges.iter().enumerate() {
+        let start = sub.first_index as usize;
+        let Some(indices) = mesh.indices.get(start..start + sub.index_count as usize) else {
+            continue;
+        };
+        if indices.len() < 3 || mesh.positions.is_empty() {
+            continue;
+        }
+        let built = meshopt::build_meshlets(
+            indices,
+            &adapter,
+            MESHLET_MAX_VERTICES,
+            MESHLET_MAX_TRIANGLES,
+            MESHLET_CONE_WEIGHT,
+        );
+        for (k, raw) in built.meshlets.iter().enumerate() {
+            let b = meshopt::compute_meshlet_bounds(built.get(k), &adapter);
+            out.meshlets.push(Meshlet {
+                submesh: s as u32,
+                vertex_offset: out.vertices.len() as u32,
+                vertex_count: raw.vertex_count,
+                triangle_offset: out.triangles.len() as u32,
+                triangle_count: raw.triangle_count,
+                center: b.center,
+                radius: b.radius,
+                cone_apex: b.cone_apex,
+                cone_axis: b.cone_axis,
+                cone_cutoff: b.cone_cutoff,
+            });
+            let m = built.get(k);
+            out.vertices.extend_from_slice(m.vertices);
+            out.triangles
+                .extend_from_slice(&m.triangles[..raw.triangle_count as usize * 3]);
+        }
+    }
+    out
+}
 
 /// Area-weighted vertex normals. Vertices no triangle touches get +Y.
 pub fn generate_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
@@ -416,9 +533,24 @@ fn from_unorm16(v: u16) -> f32 {
 }
 
 /// Writes the cooked mesh: f32 positions and UVs, snorm16 normals and tangents, unorm16
-/// colours and weights, u16 joints, and u16 indices when they fit.
+/// colours and weights, u16 joints, u16 indices when they fit, and its meshlets
+/// ([`build_meshlets`]).
 pub fn encode_cooked_mesh(mesh: &MeshIr) -> Result<Vec<u8>, AssetError> {
     mesh.validate()?;
+    let meshlets = build_meshlets(mesh);
+    encode_mesh(mesh, Some(&meshlets))
+}
+
+/// [`encode_cooked_mesh`] with the meshlets given, or none.
+pub fn encode_cooked_mesh_with(
+    mesh: &MeshIr,
+    meshlets: Option<&Meshlets>,
+) -> Result<Vec<u8>, AssetError> {
+    mesh.validate()?;
+    encode_mesh(mesh, meshlets)
+}
+
+fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, AssetError> {
     let n = mesh.vertex_count();
     let mut flags = 0u8;
     for (has, flag) in [
@@ -484,12 +616,51 @@ pub fn encode_cooked_mesh(mesh: &MeshIr) -> Result<Vec<u8>, AssetError> {
             w.u16(*i as u16);
         }
     }
+    match meshlets {
+        None => w.u8(0),
+        Some(m) => {
+            w.u8(1);
+            w.len(m.meshlets.len());
+            for l in &m.meshlets {
+                for v in [
+                    l.submesh,
+                    l.vertex_offset,
+                    l.vertex_count,
+                    l.triangle_offset,
+                    l.triangle_count,
+                ] {
+                    w.u32(v);
+                }
+                w.put(&l.center);
+                w.f32(l.radius);
+                w.put(&l.cone_apex);
+                w.put(&l.cone_axis);
+                w.f32(l.cone_cutoff);
+            }
+            w.len(m.vertices.len());
+            for v in &m.vertices {
+                w.u32(*v);
+            }
+            w.len(m.triangles.len());
+            for t in &m.triangles {
+                w.u8(*t);
+            }
+        }
+    }
     Ok(w.finish())
 }
 
 /// Reads a cooked mesh back into [`MeshIr`] with dequantised streams.
 pub fn decode_cooked_mesh(bytes: &[u8]) -> Result<MeshIr, AssetError> {
-    let (mut r, _) = Reader::with_magic(bytes, MSH2_MAGIC, MSH2_VERSION, "cooked mesh")?;
+    decode_cooked_mesh_with_meshlets(bytes).map(|(mesh, _)| mesh)
+}
+
+/// Reads a cooked mesh and its meshlets: `None` for a version 1 file or one written without
+/// them. Every meshlet is checked against the mesh.
+pub fn decode_cooked_mesh_with_meshlets(
+    bytes: &[u8],
+) -> Result<(MeshIr, Option<Meshlets>), AssetError> {
+    let (mut r, version) = Reader::with_magic(bytes, MSH2_MAGIC, MSH2_VERSION, "cooked mesh")?;
     let name = r.str()?;
     let flags = r.u8()?;
     let _min: [f32; 3] = r.get()?;
@@ -544,9 +715,75 @@ pub fn decode_cooked_mesh(bytes: &[u8]) -> Result<MeshIr, AssetError> {
             }
         })
         .collect::<Result<_, _>>()?;
+    let meshlets = if version >= 2 && r.u8()? == 1 {
+        let count = r.len(20 + 12 * 3 + 8)?;
+        let mut m = Meshlets::default();
+        for _ in 0..count {
+            let mut u = [0u32; 5];
+            for v in &mut u {
+                *v = r.u32()?;
+            }
+            let center = r.get()?;
+            let radius = r.f32()?;
+            let cone_apex = r.get()?;
+            let cone_axis = r.get()?;
+            let cone_cutoff = r.f32()?;
+            m.meshlets.push(Meshlet {
+                submesh: u[0],
+                vertex_offset: u[1],
+                vertex_count: u[2],
+                triangle_offset: u[3],
+                triangle_count: u[4],
+                center,
+                radius,
+                cone_apex,
+                cone_axis,
+                cone_cutoff,
+            });
+        }
+        let nv = r.len(4)?;
+        m.vertices = (0..nv).map(|_| r.u32()).collect::<Result<_, _>>()?;
+        let nt = r.len(1)?;
+        m.triangles = (0..nt).map(|_| r.u8()).collect::<Result<_, _>>()?;
+        Some(m)
+    } else {
+        None
+    };
     r.end()?;
     mesh.validate()?;
-    Ok(mesh)
+    if let Some(m) = &meshlets {
+        check_meshlets(&mesh, m).map_err(|why| r.err(&why))?;
+    }
+    Ok((mesh, meshlets))
+}
+
+/// Every meshlet within its arrays and limits, pointing at vertices the mesh has.
+fn check_meshlets(mesh: &MeshIr, m: &Meshlets) -> Result<(), String> {
+    let n = mesh.vertex_count() as u32;
+    for (i, l) in m.meshlets.iter().enumerate() {
+        let verts = (l.vertex_offset as usize)
+            .checked_add(l.vertex_count as usize)
+            .filter(|end| *end <= m.vertices.len());
+        let tris = (l.triangle_offset as usize)
+            .checked_add(l.triangle_count as usize * 3)
+            .filter(|end| *end <= m.triangles.len());
+        if verts.is_none()
+            || tris.is_none()
+            || l.vertex_count as usize > MESHLET_MAX_VERTICES
+            || l.triangle_count as usize > MESHLET_MAX_TRIANGLES
+        {
+            return Err(format!("meshlet {i} is out of range"));
+        }
+        let local = &m.triangles[l.triangle_offset as usize..][..l.triangle_count as usize * 3];
+        if local.iter().any(|t| u32::from(*t) >= l.vertex_count) {
+            return Err(format!("meshlet {i} names a vertex it does not have"));
+        }
+        let own = &m.vertices[l.vertex_offset as usize..][..l.vertex_count as usize];
+        if own.iter().any(|v| *v >= n) {
+            return Err(format!("meshlet {i} names a vertex past the mesh"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -756,5 +993,112 @@ mod tests {
         for cut in [0, 5, bytes.len() / 2, bytes.len() - 1] {
             assert!(decode_cooked_mesh(&bytes[..cut]).is_err());
         }
+    }
+
+    /// Two submeshes: the grid's first half and second half of its triangles.
+    fn split_grid(n: usize) -> MeshIr {
+        let (mut mesh, _) = optimize_mesh(&grid(n)).unwrap();
+        let half = (mesh.indices.len() / 6) * 3;
+        mesh.submeshes = vec![
+            Submesh {
+                first_index: 0,
+                index_count: half as u32,
+                material: Some(0),
+            },
+            Submesh {
+                first_index: half as u32,
+                index_count: (mesh.indices.len() - half) as u32,
+                material: Some(1),
+            },
+        ];
+        mesh
+    }
+
+    /// A triangle with its smallest index first, so a rotated copy compares equal.
+    fn canonical(t: [u32; 3]) -> [u32; 3] {
+        let k = (0..3).min_by_key(|i| t[*i]).unwrap();
+        [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+    }
+
+    #[test]
+    fn meshlets_cover_every_triangle_once() {
+        let mesh = split_grid(24);
+        let m = build_meshlets(&mesh);
+        assert!(m.meshlets.len() > 1);
+        for (s, sub) in mesh.submeshes.iter().enumerate() {
+            let range = sub.first_index as usize..(sub.first_index + sub.index_count) as usize;
+            let mut want: Vec<[u32; 3]> = mesh.indices[range]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| canonical(*t))
+                .collect();
+            let mut got: Vec<[u32; 3]> = (0..m.meshlets.len())
+                .filter(|i| m.meshlets[*i].submesh == s as u32)
+                .flat_map(|i| m.triangle_indices(i).collect::<Vec<_>>())
+                .map(canonical)
+                .collect();
+            want.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, want, "submesh {s}");
+        }
+        // Deterministic.
+        assert_eq!(build_meshlets(&mesh), m);
+    }
+
+    #[test]
+    fn meshlet_limits_hold() {
+        let mesh = split_grid(24);
+        let m = build_meshlets(&mesh);
+        for (i, l) in m.meshlets.iter().enumerate() {
+            assert!(l.vertex_count as usize <= MESHLET_MAX_VERTICES);
+            assert!((1..=MESHLET_MAX_TRIANGLES).contains(&(l.triangle_count as usize)));
+            let verts = &m.vertices[l.vertex_offset as usize..][..l.vertex_count as usize];
+            let mut unique = verts.to_vec();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), verts.len(), "meshlet {i} repeats a vertex");
+            // The sphere holds every vertex, and the flat grid's cone is tight around +Y.
+            for v in verts {
+                let p = mesh.positions[*v as usize];
+                let d = (0..3)
+                    .map(|k| (p[k] - l.center[k]).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
+                assert!(d <= l.radius + 1e-3, "meshlet {i}: {d} > {}", l.radius);
+            }
+            assert!(l.cone_axis[1].abs() > 0.99, "{:?}", l.cone_axis);
+            assert!(l.cone_cutoff < 0.1, "{}", l.cone_cutoff);
+        }
+        // They survive the cooked file.
+        let bytes = encode_cooked_mesh(&mesh).unwrap();
+        let (back, meshlets) = decode_cooked_mesh_with_meshlets(&bytes).unwrap();
+        assert_eq!(meshlets.as_ref(), Some(&m));
+        assert_eq!(back.indices, mesh.indices);
+        // A meshlet that points past its own vertices is refused.
+        let mut bad = m.clone();
+        let t = bad.meshlets[0].triangle_offset as usize;
+        bad.triangles[t] = 200;
+        let bytes = encode_cooked_mesh_with(&mesh, Some(&bad)).unwrap();
+        assert!(decode_cooked_mesh_with_meshlets(&bytes).is_err());
+    }
+
+    #[test]
+    fn old_msh2_still_loads() {
+        let (mesh, _) = optimize_mesh(&grid(4)).unwrap();
+        // A version 1 file is a version 2 file without the meshlet byte.
+        let mut v1 = encode_cooked_mesh_with(&mesh, None).unwrap();
+        assert_eq!(v1.pop(), Some(0));
+        v1[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let (back, meshlets) = decode_cooked_mesh_with_meshlets(&v1).unwrap();
+        assert!(meshlets.is_none());
+        assert_eq!(
+            back,
+            decode_cooked_mesh(&encode_cooked_mesh(&mesh).unwrap()).unwrap()
+        );
+        // A version this build does not know is refused.
+        let mut v3 = v1.clone();
+        v3[4..6].copy_from_slice(&3u16.to_le_bytes());
+        assert!(decode_cooked_mesh(&v3).is_err());
     }
 }
