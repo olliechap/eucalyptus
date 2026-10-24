@@ -431,10 +431,11 @@ fn tampered_truncated_and_replayed_packets_are_rejected_and_recovered_from() {
     let mut now = START;
     for t in 0u32..2_000 {
         now = now.add_millis(10);
-        if let Some(c) = client.connection_mut(id).filter(|c| c.is_connected()) {
-            if t % 4 == 0 && t < 1_600 {
-                c.send(EVENTS, &t.to_le_bytes()).unwrap();
-            }
+        if let Some(c) = client.connection_mut(id).filter(|c| c.is_connected())
+            && t % 4 == 0
+            && t < 1_600
+        {
+            c.send(EVENTS, &t.to_le_bytes()).unwrap();
         }
         client.flush(now).unwrap();
         server.poll(now, &mut ev).unwrap();

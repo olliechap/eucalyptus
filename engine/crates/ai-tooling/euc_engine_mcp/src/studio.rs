@@ -701,10 +701,10 @@ fn serve(
     let mut last_beat = Instant::now();
     let mut last_prune: Option<Instant> = None;
     let note = |result: io::Result<()>| {
-        if let Err(err) = result {
-            if let Ok(mut shared) = shared.lock() {
-                shared.error = Some(err.to_string());
-            }
+        if let Err(err) = result
+            && let Ok(mut shared) = shared.lock()
+        {
+            shared.error = Some(err.to_string());
         }
     };
     loop {

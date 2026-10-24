@@ -229,11 +229,11 @@ impl Canvas2d {
 
     /// Frees a texture.
     pub fn remove_texture(&self, texture: CanvasTexture) {
-        if let Ok(mut s) = self.0.lock() {
-            if s.sizes.remove(&texture.0).is_some() {
-                s.uploads.retain(|p| p.id != texture.0);
-                s.removed.push(texture.0);
-            }
+        if let Ok(mut s) = self.0.lock()
+            && s.sizes.remove(&texture.0).is_some()
+        {
+            s.uploads.retain(|p| p.id != texture.0);
+            s.removed.push(texture.0);
         }
     }
 
@@ -480,10 +480,10 @@ impl RenderFeature for Canvas2dFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    if let Ok(gpu) = gpu.lock() {
-                        if !vertices.is_empty() {
-                            record(&gpu, ctx.encoder, &vertices, &batches);
-                        }
+                    if let Ok(gpu) = gpu.lock()
+                        && !vertices.is_empty()
+                    {
+                        record(&gpu, ctx.encoder, &vertices, &batches);
                     }
                     ctx.end_render_pass();
                 })

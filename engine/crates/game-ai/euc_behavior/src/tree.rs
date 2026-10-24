@@ -623,14 +623,14 @@ impl BtRunner<'_> {
     ) {
         for i in from..end {
             let n = &mut state.nodes[usize::from(i)];
-            if n.running {
-                if let BtNode::Task { task, params, .. } = tree.nodes[usize::from(i)] {
-                    ctx.scratch = n.scratch;
-                    if let Some(t) = self.registry.get(task) {
-                        t.abort(ctx, &tree.params[usize::from(params)]);
-                    }
-                    self.note(BtTrace::Abort(i));
+            if n.running
+                && let BtNode::Task { task, params, .. } = tree.nodes[usize::from(i)]
+            {
+                ctx.scratch = n.scratch;
+                if let Some(t) = self.registry.get(task) {
+                    t.abort(ctx, &tree.params[usize::from(params)]);
                 }
+                self.note(BtTrace::Abort(i));
             }
             state.nodes[usize::from(i)] = NodeState::default();
         }
@@ -693,13 +693,15 @@ impl BtRunner<'_> {
                     // takes over from the running child.
                     let mut j = first;
                     while j < c {
-                        if let BtNode::Condition { key, abort, .. } = tree.nodes[usize::from(j)] {
-                            if abort.lower() && changed.contains(key) && Self::cond(tree, ctx, j) {
-                                let run_end = tree.nodes[usize::from(c)].end();
-                                self.abort_range(tree, state, ctx, c, run_end);
-                                c = j;
-                                break;
-                            }
+                        if let BtNode::Condition { key, abort, .. } = tree.nodes[usize::from(j)]
+                            && abort.lower()
+                            && changed.contains(key)
+                            && Self::cond(tree, ctx, j)
+                        {
+                            let run_end = tree.nodes[usize::from(c)].end();
+                            self.abort_range(tree, state, ctx, c, run_end);
+                            c = j;
+                            break;
                         }
                         j = tree.nodes[usize::from(j)].end();
                     }

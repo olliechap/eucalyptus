@@ -238,10 +238,10 @@ fn check_option(
     {
         problems.at(at, "needs an id, a name and a says line".into());
     }
-    if let Some(phase) = option.phase {
-        if !(1..=LAST_PHASE).contains(&phase) {
-            problems.at(at, format!("phase {phase} is not a roadmap phase"));
-        }
+    if let Some(phase) = option.phase
+        && !(1..=LAST_PHASE).contains(&phase)
+    {
+        problems.at(at, format!("phase {phase} is not a roadmap phase"));
     }
     if let Some((question, answer)) = &option.when {
         match earlier.iter().find(|earlier| &earlier.id == question) {
@@ -262,10 +262,10 @@ fn check_option(
             problems.at(at, format!("{module} is tooling; every game has it"));
         }
     }
-    if let Some(template) = &option.template {
-        if data.template(template).is_none() {
-            problems.at(at, format!("no template is called {template}"));
-        }
+    if let Some(template) = &option.template
+        && data.template(template).is_none()
+    {
+        problems.at(at, format!("no template is called {template}"));
     }
     for (key, value) in &option.settings {
         let Some(setting) = catalogue.setting(key) else {
@@ -488,23 +488,23 @@ fn check_combinations(data: &NewGameData, catalogue: &Catalogue, problems: &mut 
         let mut merged: BTreeMap<&str, (&SettingValue, &str)> = BTreeMap::new();
         for option in &options {
             for (key, value) in &option.settings {
-                if let Some((other, by)) = merged.get(key.as_str()) {
-                    if *other != value {
-                        problems.at(
-                            key.as_str(),
-                            format!("{by} and {} set different values", option.name),
-                        );
-                    }
+                if let Some((other, by)) = merged.get(key.as_str())
+                    && *other != value
+                {
+                    problems.at(
+                        key.as_str(),
+                        format!("{by} and {} set different values", option.name),
+                    );
                 }
                 merged.insert(key, (value, &option.name));
             }
         }
         let mut values = Values::new();
         for (key, (value, _)) in &merged {
-            if let Some(setting) = catalogue.setting(key) {
-                if let Ok(value) = setting.kind.accept(value) {
-                    values.set(*key, value);
-                }
+            if let Some(setting) = catalogue.setting(key)
+                && let Ok(value) = setting.kind.accept(value)
+            {
+                values.set(*key, value);
             }
         }
         if !seen.insert(format!("{values:?}")) {

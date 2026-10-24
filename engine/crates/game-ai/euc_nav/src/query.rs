@@ -60,10 +60,10 @@ impl NavTile {
         let mut pts = [Vec3::ZERO; 6];
         let n = self.poly_points_into(poly, Vec3::ZERO, &mut pts);
         let pts = &pts[..n];
-        if inside_xz(pts, p) {
-            if let Some(y) = self.height_at(poly, p) {
-                return Vec3::new(p.x, y, p.z);
-            }
+        if inside_xz(pts, p)
+            && let Some(y) = self.height_at(poly, p)
+        {
+            return Vec3::new(p.x, y, p.z);
         }
         let mut best = pts[0];
         let mut best_d = f32::INFINITY;

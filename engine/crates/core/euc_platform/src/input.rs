@@ -520,19 +520,18 @@ impl RawInput {
             }
         }
         // 2. Merge the incoming motion into the newest queued event of the same control.
-        if incoming.kind.is_motion() {
-            if let Some(latest) = self
+        if incoming.kind.is_motion()
+            && let Some(latest) = self
                 .ring
                 .iter_mut()
                 .rev()
                 .find(|queued| same_motion(queued, incoming))
-            {
-                let mut merged = *incoming;
-                merge_motion(latest, &mut merged);
-                *latest = merged;
-                self.stats.coalesced += 1;
-                return;
-            }
+        {
+            let mut merged = *incoming;
+            merge_motion(latest, &mut merged);
+            *latest = merged;
+            self.stats.coalesced += 1;
+            return;
         }
         // 3. The ring is all presses: the oldest is lost.
         self.ring.pop_front();

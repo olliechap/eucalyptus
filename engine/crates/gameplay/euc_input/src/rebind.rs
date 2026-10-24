@@ -212,10 +212,10 @@ impl ActionMap {
 
     pub fn poll(&self, ticket: RebindTicket) -> RebindStatus {
         if let Some(pending) = self.rebind.as_ref().filter(|p| p.ticket == ticket) {
-            if pending.conflict.is_some() {
-                if let Some(status) = self.rebind_results.get(&ticket) {
-                    return status.clone();
-                }
+            if pending.conflict.is_some()
+                && let Some(status) = self.rebind_results.get(&ticket)
+            {
+                return status.clone();
             }
             if pending.cancel.is_some() {
                 return RebindStatus::CancelPending;
@@ -733,14 +733,13 @@ impl ActionMap {
     /// Ends a listen whose cancel window ran out.
     pub(crate) fn expire_rebind(&mut self, now_ns: u64) {
         let window = crate::trigger::secs_to_ns(self.rebind_options.cancel_window_secs);
-        if let Some(pending) = &self.rebind {
-            if let Some((_, t)) = pending.cancel {
-                if now_ns.saturating_sub(t) > window {
-                    let ticket = pending.ticket;
-                    self.rebind = None;
-                    self.rebind_results.insert(ticket, RebindStatus::Canceled);
-                }
-            }
+        if let Some(pending) = &self.rebind
+            && let Some((_, t)) = pending.cancel
+            && now_ns.saturating_sub(t) > window
+        {
+            let ticket = pending.ticket;
+            self.rebind = None;
+            self.rebind_results.insert(ticket, RebindStatus::Canceled);
         }
     }
 }

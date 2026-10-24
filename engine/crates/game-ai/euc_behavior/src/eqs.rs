@@ -530,10 +530,10 @@ impl EqsRun {
                     };
                     let c = &mut self.cands[next];
                     c.values.push(v);
-                    if let EqsMode::Filter { min, max } = def.mode {
-                        if v.is_nan() || v < min || v > max {
-                            c.alive = false;
-                        }
+                    if let EqsMode::Filter { min, max } = def.mode
+                        && (v.is_nan() || v < min || v > max)
+                    {
+                        c.alive = false;
                     }
                     spent += 1 + nodes;
                     self.stage = Stage::Test {

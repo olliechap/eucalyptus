@@ -92,10 +92,11 @@ impl DisplaySettings {
             .as_ref()
             .and_then(SettingValue::as_str)
             .and_then(parse_resolution);
-        if let Some(hz) = get(REFRESH_KEY).as_ref().and_then(SettingValue::as_f64) {
-            if hz.is_finite() && hz >= 0.0 {
-                out.refresh_hz = hz;
-            }
+        if let Some(hz) = get(REFRESH_KEY).as_ref().and_then(SettingValue::as_f64)
+            && hz.is_finite()
+            && hz >= 0.0
+        {
+            out.refresh_hz = hz;
         }
         out
     }

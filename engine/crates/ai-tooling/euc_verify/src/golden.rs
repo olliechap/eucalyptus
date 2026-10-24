@@ -634,10 +634,10 @@ impl FsGoldenStore {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if valid_proposal_id(&name) {
-                if let Ok(Some(proposal)) = self.proposal(&name) {
-                    out.push(proposal);
-                }
+            if valid_proposal_id(&name)
+                && let Ok(Some(proposal)) = self.proposal(&name)
+            {
+                out.push(proposal);
             }
         }
         out.sort_by(|a, b| (a.proposed_ms, &a.id).cmp(&(b.proposed_ms, &b.id)));

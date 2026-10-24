@@ -72,10 +72,10 @@ pub fn fp_environment() -> Result<(), FpProblem> {
 /// Panics in debug builds when this thread's floating-point environment is not the default
 /// (see [`fp_environment`]). Release builds skip the check.
 pub fn assert_fp_environment() {
-    if cfg!(debug_assertions) {
-        if let Err(problem) = fp_environment() {
-            panic!("the floating-point environment of this thread changed: {problem}");
-        }
+    if cfg!(debug_assertions)
+        && let Err(problem) = fp_environment()
+    {
+        panic!("the floating-point environment of this thread changed: {problem}");
     }
 }
 

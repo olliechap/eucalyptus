@@ -191,13 +191,13 @@ impl LightList {
     /// Frees every slot not set since [`Self::begin_frame`].
     pub fn end_frame(&mut self) {
         for slot in 0..self.slots.len() {
-            if !self.seen.get(slot).copied().unwrap_or(false) {
-                if let Some(key) = self.owners[slot].take() {
-                    self.keys.remove(&key);
-                    self.slots[slot] = GpuLight::EMPTY;
-                    self.free.push(slot as u32);
-                    self.dirty.push(slot as u32);
-                }
+            if !self.seen.get(slot).copied().unwrap_or(false)
+                && let Some(key) = self.owners[slot].take()
+            {
+                self.keys.remove(&key);
+                self.slots[slot] = GpuLight::EMPTY;
+                self.free.push(slot as u32);
+                self.dirty.push(slot as u32);
             }
         }
     }

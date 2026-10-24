@@ -276,13 +276,12 @@ pub(crate) fn filter(columns: &mut [Vec<Span>], climb: i32, height: i32) {
         let mut prev: Option<Span> = None;
         for span in column.iter_mut() {
             let original = *span;
-            if let Some(p) = prev {
-                if span.area == NULL_AREA
-                    && p.area != NULL_AREA
-                    && (span.smax - p.smax).abs() <= climb
-                {
-                    span.area = p.area;
-                }
+            if let Some(p) = prev
+                && span.area == NULL_AREA
+                && p.area != NULL_AREA
+                && (span.smax - p.smax).abs() <= climb
+            {
+                span.area = p.area;
             }
             prev = Some(original);
         }

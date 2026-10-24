@@ -531,11 +531,11 @@ impl PipelineCache {
         bytecode: &dyn BytecodeSource,
     ) -> PipelineHandle {
         let (index, job) = self.lookup_or_insert(desc, bytecode);
-        if let Some(job) = job {
-            if let Err(job) = self.send(Box::new(job)) {
-                // No worker thread: compile here rather than leave the pipeline pending.
-                self.inner.compile(*job, false);
-            }
+        if let Some(job) = job
+            && let Err(job) = self.send(Box::new(job))
+        {
+            // No worker thread: compile here rather than leave the pipeline pending.
+            self.inner.compile(*job, false);
         }
         PipelineHandle(index)
     }
@@ -726,15 +726,14 @@ impl PipelineCache {
                 ));
             }
         }
-        if let PipelineDesc::Graphics(graphics) = desc {
-            if graphics.raster.polygon == PolygonMode::Line
-                && !self
-                    .inner
-                    .features
-                    .contains(wgpu::Features::POLYGON_MODE_LINE)
-            {
-                return Err("line polygon mode is not supported on this adapter".into());
-            }
+        if let PipelineDesc::Graphics(graphics) = desc
+            && graphics.raster.polygon == PolygonMode::Line
+            && !self
+                .inner
+                .features
+                .contains(wgpu::Features::POLYGON_MODE_LINE)
+        {
+            return Err("line polygon mode is not supported on this adapter".into());
         }
         let mut sources = Vec::new();
         for stage in desc.stages() {
@@ -797,10 +796,10 @@ impl PipelineCache {
 
 impl CacheInner {
     fn module(&self, hash: ContentHash, source: &[u8]) -> wgpu::ShaderModule {
-        if let Ok(modules) = self.modules.lock() {
-            if let Some(module) = modules.get(&hash) {
-                return module.clone();
-            }
+        if let Ok(modules) = self.modules.lock()
+            && let Some(module) = modules.get(&hash)
+        {
+            return module.clone();
         }
         let text = String::from_utf8_lossy(source);
         let module = self
@@ -864,17 +863,17 @@ impl CacheInner {
                 format!("pipeline {}: {error}", job.desc.label()),
             );
         }
-        if let Ok(mut entries) = self.entries.lock() {
-            if let Some(entry) = entries.get_mut(job.index as usize) {
-                match error {
-                    None => {
-                        entry.status = PipelineStatus::Ready;
-                        entry.compiled = Some(compiled);
-                    }
-                    Some(error) => {
-                        entry.status = PipelineStatus::Failed;
-                        entry.error = Some(error.to_string());
-                    }
+        if let Ok(mut entries) = self.entries.lock()
+            && let Some(entry) = entries.get_mut(job.index as usize)
+        {
+            match error {
+                None => {
+                    entry.status = PipelineStatus::Ready;
+                    entry.compiled = Some(compiled);
+                }
+                Some(error) => {
+                    entry.status = PipelineStatus::Failed;
+                    entry.error = Some(error.to_string());
                 }
             }
         }

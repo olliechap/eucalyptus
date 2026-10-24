@@ -476,10 +476,10 @@ fn check_value(
             });
         }
     }
-    if let Prop::Float(f) = value {
-        if !f.is_finite() {
-            return bad(format!("{prop} is not a finite number"));
-        }
+    if let Prop::Float(f) = value
+        && !f.is_finite()
+    {
+        return bad(format!("{prop} is not a finite number"));
     }
     Ok(())
 }

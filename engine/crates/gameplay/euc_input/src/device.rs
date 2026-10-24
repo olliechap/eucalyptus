@@ -62,10 +62,10 @@ impl DeviceManager {
             DeviceEvent::Added(info) => {
                 self.kinds.insert(info.id, info.kind);
                 self.connected.insert(info.id, true);
-                if !self.assignments.contains_key(&info.id) {
-                    if let Some(player) = self.default_player {
-                        self.assignments.insert(info.id, player);
-                    }
+                if !self.assignments.contains_key(&info.id)
+                    && let Some(player) = self.default_player
+                {
+                    self.assignments.insert(info.id, player);
                 }
             }
             DeviceEvent::Removed(id) => {

@@ -77,11 +77,11 @@ impl GpuTimer {
     /// Resolves the stamps written since the last resolve.
     pub fn resolve(&self, encoder: &mut CommandEncoder) {
         let mut s = self.lock();
-        if let Some(pool) = s.pool {
-            if s.next > s.resolved {
-                encoder.resolve_timestamps(pool, s.resolved, s.next - s.resolved);
-                s.resolved = s.next;
-            }
+        if let Some(pool) = s.pool
+            && s.next > s.resolved
+        {
+            encoder.resolve_timestamps(pool, s.resolved, s.next - s.resolved);
+            s.resolved = s.next;
         }
     }
 

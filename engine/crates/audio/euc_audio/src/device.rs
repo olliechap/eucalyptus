@@ -42,14 +42,13 @@ pub fn list_output_devices() -> Result<Vec<String>, AudioError> {
 }
 
 fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
-    if !name.is_empty() {
-        if let Ok(mut devices) = host.output_devices() {
-            let found = devices.find(|d| {
-                device_name(d) == name || d.id().map(|id| id.id() == name).unwrap_or(false)
-            });
-            if found.is_some() {
-                return found;
-            }
+    if !name.is_empty()
+        && let Ok(mut devices) = host.output_devices()
+    {
+        let found = devices
+            .find(|d| device_name(d) == name || d.id().map(|id| id.id() == name).unwrap_or(false));
+        if found.is_some() {
+            return found;
         }
     }
     host.default_output_device()

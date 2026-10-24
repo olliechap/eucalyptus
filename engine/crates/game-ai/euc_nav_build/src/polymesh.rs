@@ -189,10 +189,10 @@ pub(crate) fn build(contours: &[Contour], spec: &GridSpec) -> PolyMesh {
             let mut best: Option<(i64, usize, usize, usize, usize)> = None;
             for i in 0..polys.len() {
                 for j in i + 1..polys.len() {
-                    if let Some((v, ea, eb)) = merge_value(&polys[i], &polys[j], &mesh.verts) {
-                        if best.is_none_or(|b| v > b.0) {
-                            best = Some((v, i, j, ea, eb));
-                        }
+                    if let Some((v, ea, eb)) = merge_value(&polys[i], &polys[j], &mesh.verts)
+                        && best.is_none_or(|b| v > b.0)
+                    {
+                        best = Some((v, i, j, ea, eb));
                     }
                 }
             }

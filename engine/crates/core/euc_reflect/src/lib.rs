@@ -155,14 +155,14 @@ impl CVarRegistry {
         value: &T,
     ) -> Result<(), ReflectError> {
         let name = name.into();
-        if let Some(existing) = self.values.get(&name) {
-            if existing.type_name != type_name {
-                return Err(ReflectError::Type {
-                    name,
-                    expected: existing.type_name.to_string(),
-                    found: type_name.to_string(),
-                });
-            }
+        if let Some(existing) = self.values.get(&name)
+            && existing.type_name != type_name
+        {
+            return Err(ReflectError::Type {
+                name,
+                expected: existing.type_name.to_string(),
+                found: type_name.to_string(),
+            });
         }
         let ron = to_ron(value)?;
         self.values.insert(name, CVarEntry { type_name, ron });

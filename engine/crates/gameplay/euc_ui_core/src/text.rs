@@ -702,18 +702,20 @@ impl TextSystem {
                 last_break = None;
                 continue;
             }
-            if let Some(max) = max_width {
-                if !item.space && !current.is_empty() && width + item.advance > max {
-                    let carry = match last_break {
-                        Some(b) if b < current.len() => current.split_off(b),
-                        Some(_) => Vec::new(),
-                        None => Vec::new(),
-                    };
-                    lines.push(std::mem::take(&mut current));
-                    width = carry.iter().map(|i| i.advance).sum();
-                    current = carry;
-                    last_break = None;
-                }
+            if let Some(max) = max_width
+                && !item.space
+                && !current.is_empty()
+                && width + item.advance > max
+            {
+                let carry = match last_break {
+                    Some(b) if b < current.len() => current.split_off(b),
+                    Some(_) => Vec::new(),
+                    None => Vec::new(),
+                };
+                lines.push(std::mem::take(&mut current));
+                width = carry.iter().map(|i| i.advance).sum();
+                current = carry;
+                last_break = None;
             }
             width += item.advance;
             let space = item.space;

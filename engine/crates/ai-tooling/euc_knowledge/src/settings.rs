@@ -123,14 +123,14 @@ pub fn load_values(dir: &Path, catalogue: &Catalogue) -> (Values, Vec<Problem>) 
         match parsed {
             Ok(found) => {
                 for (key, _) in found.iter() {
-                    if let Some(owner) = catalogue.owner(key) {
-                        if owner.module != module {
-                            problems.push(Problem {
-                                module: module.clone(),
-                                key: Some(key.clone()),
-                                message: format!("belongs in {}.ron", owner.module),
-                            });
-                        }
+                    if let Some(owner) = catalogue.owner(key)
+                        && owner.module != module
+                    {
+                        problems.push(Problem {
+                            module: module.clone(),
+                            key: Some(key.clone()),
+                            message: format!("belongs in {}.ron", owner.module),
+                        });
                     }
                 }
                 values.extend(found);

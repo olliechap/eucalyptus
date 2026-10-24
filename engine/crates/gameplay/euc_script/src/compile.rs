@@ -214,13 +214,13 @@ impl Analysis {
             }
             if var.ty == PinType::Exec {
                 self.variable_error(&var.name, format!("variable {} cannot be Exec", var.name));
-            } else if let Some(default) = &var.default {
-                if default.to_value(var.ty).is_none() {
-                    self.variable_error(
-                        &var.name,
-                        format!("variable {} default is not a {}", var.name, var.ty.name()),
-                    );
-                }
+            } else if let Some(default) = &var.default
+                && default.to_value(var.ty).is_none()
+            {
+                self.variable_error(
+                    &var.name,
+                    format!("variable {} default is not a {}", var.name, var.ty.name()),
+                );
             }
         }
     }

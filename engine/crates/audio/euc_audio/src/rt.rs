@@ -427,20 +427,20 @@ impl AudioRenderer {
                             self.end_voice(i, false);
                         }
                     }
-                    if let Some(entry) = self.media.get_mut(slot as usize) {
-                        if let Some(media) = entry.media.take() {
-                            match self.events.push(RtEvent::MediaDetached { slot, media }) {
-                                Ok(()) => {}
-                                Err(RtEvent::MediaDetached { media, .. }) => {
-                                    if entry.returning.is_none() {
-                                        entry.returning = Some(media);
-                                        self.pending_returns += 1;
-                                    } else {
-                                        entry.media = Some(media);
-                                    }
+                    if let Some(entry) = self.media.get_mut(slot as usize)
+                        && let Some(media) = entry.media.take()
+                    {
+                        match self.events.push(RtEvent::MediaDetached { slot, media }) {
+                            Ok(()) => {}
+                            Err(RtEvent::MediaDetached { media, .. }) => {
+                                if entry.returning.is_none() {
+                                    entry.returning = Some(media);
+                                    self.pending_returns += 1;
+                                } else {
+                                    entry.media = Some(media);
                                 }
-                                Err(_) => {}
                             }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -453,24 +453,23 @@ impl AudioRenderer {
                     lowpass,
                     hrtf,
                 } => {
-                    if let Some(v) = self.voices.get_mut(voice as usize) {
-                        if v.state == VoiceState::Playing && v.generation == generation {
-                            if let (Some(h), None) = (hrtf, v.hrtf) {
-                                v.ear_delay = h.delay;
-                            }
-                            v.hrtf = hrtf;
-                            v.target = gains;
-                            for ((step, to), from) in
-                                v.gain_step.iter_mut().zip(&gains).zip(&v.gains)
-                            {
-                                for ((st, t), f) in step.iter_mut().zip(to).zip(from) {
-                                    *st = (t - f) / RAMP_FRAMES as f32;
-                                }
-                            }
-                            v.ramp_left = RAMP_FRAMES;
-                            v.target_step = step;
-                            v.target_lowpass = lowpass;
+                    if let Some(v) = self.voices.get_mut(voice as usize)
+                        && v.state == VoiceState::Playing
+                        && v.generation == generation
+                    {
+                        if let (Some(h), None) = (hrtf, v.hrtf) {
+                            v.ear_delay = h.delay;
                         }
+                        v.hrtf = hrtf;
+                        v.target = gains;
+                        for ((step, to), from) in v.gain_step.iter_mut().zip(&gains).zip(&v.gains) {
+                            for ((st, t), f) in step.iter_mut().zip(to).zip(from) {
+                                *st = (t - f) / RAMP_FRAMES as f32;
+                            }
+                        }
+                        v.ramp_left = RAMP_FRAMES;
+                        v.target_step = step;
+                        v.target_lowpass = lowpass;
                     }
                 }
                 RtCommand::Stop {

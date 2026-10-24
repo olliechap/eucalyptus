@@ -31,11 +31,11 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Tool
             );
         }
     }
-    if let Some(Value::Array(options)) = schema.get("enum") {
-        if !options.contains(value) {
-            let list: Vec<String> = options.iter().map(Value::to_string).collect();
-            return fail(pointer, format!("expected one of {}", list.join(", ")));
-        }
+    if let Some(Value::Array(options)) = schema.get("enum")
+        && !options.contains(value)
+    {
+        let list: Vec<String> = options.iter().map(Value::to_string).collect();
+        return fail(pointer, format!("expected one of {}", list.join(", ")));
     }
     match value {
         Value::Object(map) => {
@@ -70,15 +70,15 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Tool
             }
         }
         Value::Array(items) => {
-            if let Some(min) = schema.get("minItems").and_then(Value::as_u64) {
-                if (items.len() as u64) < min {
-                    return fail(pointer, format!("expected at least {min} items"));
-                }
+            if let Some(min) = schema.get("minItems").and_then(Value::as_u64)
+                && (items.len() as u64) < min
+            {
+                return fail(pointer, format!("expected at least {min} items"));
             }
-            if let Some(max) = schema.get("maxItems").and_then(Value::as_u64) {
-                if items.len() as u64 > max {
-                    return fail(pointer, format!("expected at most {max} items"));
-                }
+            if let Some(max) = schema.get("maxItems").and_then(Value::as_u64)
+                && items.len() as u64 > max
+            {
+                return fail(pointer, format!("expected at most {max} items"));
             }
             if let Some(rule) = schema.get("items") {
                 for (index, item) in items.iter().enumerate() {
@@ -91,28 +91,28 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Tool
         }
         Value::String(text) => {
             let chars = text.chars().count() as u64;
-            if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
-                if chars < min {
-                    return fail(pointer, format!("expected at least {min} characters"));
-                }
+            if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
+                && chars < min
+            {
+                return fail(pointer, format!("expected at least {min} characters"));
             }
-            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
-                if chars > max {
-                    return fail(pointer, format!("expected at most {max} characters"));
-                }
+            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64)
+                && chars > max
+            {
+                return fail(pointer, format!("expected at most {max} characters"));
             }
         }
         Value::Number(number) => {
             let number = number.as_f64().unwrap_or(f64::NAN);
-            if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
-                if number < min {
-                    return fail(pointer, format!("expected a number >= {min}"));
-                }
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                && number < min
+            {
+                return fail(pointer, format!("expected a number >= {min}"));
             }
-            if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
-                if number > max {
-                    return fail(pointer, format!("expected a number <= {max}"));
-                }
+            if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
+                && number > max
+            {
+                return fail(pointer, format!("expected a number <= {max}"));
             }
         }
         Value::Null | Value::Bool(_) => {}

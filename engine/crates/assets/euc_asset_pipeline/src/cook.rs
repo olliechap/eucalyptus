@@ -1933,10 +1933,10 @@ fn copy_notices(content_root: &Path, dir: &Path) -> Result<Vec<String>, AssetErr
             }
             if path.is_dir() {
                 pending.push(path);
-            } else if is_notice_file(&name) {
-                if let Some(rel) = relative(content_root, &path) {
-                    found.push(rel);
-                }
+            } else if is_notice_file(&name)
+                && let Some(rel) = relative(content_root, &path)
+            {
+                found.push(rel);
             }
         }
     }

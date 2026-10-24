@@ -338,26 +338,26 @@ pub(crate) fn run_swing(
         }
         None => swing.open = elapsed + 1e-4 >= open_s && elapsed + 1e-4 < close_s,
     }
-    if swing.open && swing.hit.iter().any(Option::is_none) {
-        if let Some((eye, dir)) = look_from_eye(world, owner) {
-            let p = Projectile {
-                from: eye,
-                velocity: dir * reach_m,
-                radius: radius_m,
-                dt: 1.0,
+    if swing.open
+        && swing.hit.iter().any(Option::is_none)
+        && let Some((eye, dir)) = look_from_eye(world, owner)
+    {
+        let p = Projectile {
+            from: eye,
+            velocity: dir * reach_m,
+            radius: radius_m,
+            dt: 1.0,
+        };
+        if let Some(hit) = sweep_skipping(world, owner, &p, &swing.hit) {
+            let shot = ShotRef {
+                weapon,
+                owner,
+                def,
+                shot_seq: swing.shot_seq,
             };
-            if let Some(hit) = sweep_skipping(world, owner, &p, &swing.hit) {
-                let shot = ShotRef {
-                    weapon,
-                    owner,
-                    def,
-                    shot_seq: swing.shot_seq,
-                };
-                let target = impact(world, library, shot, &hit, dir, hit.distance);
-                if let (Some(t), Some(slot)) = (target, swing.hit.iter_mut().find(|s| s.is_none()))
-                {
-                    *slot = Some(t);
-                }
+            let target = impact(world, library, shot, &hit, dir, hit.distance);
+            if let (Some(t), Some(slot)) = (target, swing.hit.iter_mut().find(|s| s.is_none())) {
+                *slot = Some(t);
             }
         }
     }

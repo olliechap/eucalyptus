@@ -203,11 +203,11 @@ pub fn leak_diff_json(sites: &[LeakSite], limit: usize, stats: &LeakStats) -> Va
 /// the wrong type or out of range is skipped.
 pub fn apply_cvars(cvars: &CVarRegistry, memory: &MemorySetters) -> Vec<&'static str> {
     let mut applied = Vec::new();
-    if let Ok(rate) = cvars.get::<i64>("mem.leak_sample_rate") {
-        if let Ok(rate) = u32::try_from(rate) {
-            (memory.leak_sample_rate)(rate);
-            applied.push("mem.leak_sample_rate");
-        }
+    if let Ok(rate) = cvars.get::<i64>("mem.leak_sample_rate")
+        && let Ok(rate) = u32::try_from(rate)
+    {
+        (memory.leak_sample_rate)(rate);
+        applied.push("mem.leak_sample_rate");
     }
     if let Ok(strict) = cvars.get::<bool>("math.strict") {
         euc_math::apply_settings(strict);

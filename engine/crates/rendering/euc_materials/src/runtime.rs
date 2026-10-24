@@ -859,12 +859,12 @@ impl MaterialRuntime {
             strict,
         )?;
         for (name, value) in &resolved.values.values {
-            if let ParameterValue::Texture(TextureRef::Named(texture)) = value {
-                if !self.textures.contains_key(texture) {
-                    resolved.warnings.push(format!(
-                        "{name}: texture {texture} is not loaded; its default is drawn"
-                    ));
-                }
+            if let ParameterValue::Texture(TextureRef::Named(texture)) = value
+                && !self.textures.contains_key(texture)
+            {
+                resolved.warnings.push(format!(
+                    "{name}: texture {texture} is not loaded; its default is drawn"
+                ));
             }
         }
         Ok(resolved)
@@ -874,16 +874,16 @@ impl MaterialRuntime {
         let Some(def) = self.instances.get(name).map(|i| i.def.clone()) else {
             return;
         };
-        if let Ok(resolved) = self.resolve(&def, false) {
-            if let Some(entry) = self.instances.get_mut(name) {
-                entry.material = resolved.material;
-                entry.switches = resolved.switches;
-                entry.two_sided = resolved.two_sided;
-                entry.values = resolved.values;
-                entry.warnings = resolved.warnings;
-                entry.dirty = true;
-                entry.rebind = true;
-            }
+        if let Ok(resolved) = self.resolve(&def, false)
+            && let Some(entry) = self.instances.get_mut(name)
+        {
+            entry.material = resolved.material;
+            entry.switches = resolved.switches;
+            entry.two_sided = resolved.two_sided;
+            entry.values = resolved.values;
+            entry.warnings = resolved.warnings;
+            entry.dirty = true;
+            entry.rebind = true;
         }
     }
 

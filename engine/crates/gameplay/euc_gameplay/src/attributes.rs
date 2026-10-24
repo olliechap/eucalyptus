@@ -67,13 +67,13 @@ impl AttributeSetDef {
                     a.name
                 )));
             }
-            if let (Some(min), Some(max)) = (a.min, a.max) {
-                if min > max {
-                    return Err(GameplayError::Attribute(format!(
-                        "`{}` has min {min} above max {max}",
-                        a.name
-                    )));
-                }
+            if let (Some(min), Some(max)) = (a.min, a.max)
+                && min > max
+            {
+                return Err(GameplayError::Attribute(format!(
+                    "`{}` has min {min} above max {max}",
+                    a.name
+                )));
             }
         }
         Ok(())

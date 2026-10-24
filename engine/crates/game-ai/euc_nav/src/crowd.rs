@@ -809,11 +809,11 @@ impl Crowd {
         // Tiles under the corridor were swapped: mend it in place so the agent keeps walking,
         // and plan from scratch only when that fails.
         let filter = a.params.filter;
-        if let Some(c) = a.corridor.as_mut().filter(|c| !c.is_valid(mesh)) {
-            if c.repair(mesh, &filter, extents) {
-                a.repairs += 1;
-                a.walls_at = None;
-            }
+        if let Some(c) = a.corridor.as_mut().filter(|c| !c.is_valid(mesh))
+            && c.repair(mesh, &filter, extents)
+        {
+            a.repairs += 1;
+            a.walls_at = None;
         }
         let invalid = a.corridor.as_ref().is_some_and(|c| !c.is_valid(mesh));
         let stale_partial = a.partial
@@ -827,10 +827,10 @@ impl Crowd {
             || stale_partial
             || failed_retry
             || (a.corridor.is_none() && !matches!(a.state, AgentState::Failed(_)));
-        if a.replan {
-            if let Some(t) = a.ticket.take() {
-                requests.cancel(t);
-            }
+        if a.replan
+            && let Some(t) = a.ticket.take()
+        {
+            requests.cancel(t);
         }
         if a.ticket.is_none() && (a.replan || (need && a.state != AgentState::Arrived)) {
             let mut q = PathQuery::new(
@@ -1066,13 +1066,12 @@ impl Crowd {
                 }
             }
         }
-        if !moved {
-            if let Some(poly) = a.poly.filter(|p| mesh.is_valid(*p)) {
-                if let Ok((p, pos, _)) = mesh.move_along_surface(poly, a.pos, target, &filter) {
-                    a.pos = pos;
-                    a.poly = Some(p);
-                }
-            }
+        if !moved
+            && let Some(poly) = a.poly.filter(|p| mesh.is_valid(*p))
+            && let Ok((p, pos, _)) = mesh.move_along_surface(poly, a.pos, target, &filter)
+        {
+            a.pos = pos;
+            a.poly = Some(p);
         }
         let actual = a.pos.relative_to(before) * (1.0 / dt);
         a.vel = Vec3::new(actual.x, 0.0, actual.z);

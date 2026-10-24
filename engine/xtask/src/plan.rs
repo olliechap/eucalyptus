@@ -178,10 +178,10 @@ pub fn check(packages: &[WorkPackage]) -> Vec<String> {
             ));
         }
         let prefix = wp.id.split('-').next().unwrap_or_default();
-        if let Some(spec) = prefix_spec.insert(prefix, &wp.spec) {
-            if spec != wp.spec {
-                problems.push(format!("prefix {prefix} is used in {spec} and {}", wp.spec));
-            }
+        if let Some(spec) = prefix_spec.insert(prefix, &wp.spec)
+            && spec != wp.spec
+        {
+            problems.push(format!("prefix {prefix} is used in {spec} and {}", wp.spec));
         }
         if wp.milestone_rank() == usize::MAX {
             problems.push(format!(
@@ -260,10 +260,10 @@ fn find_cycle(packages: &[WorkPackage]) -> Option<Vec<String>> {
         state.insert(id, 1);
         stack.push(id);
         for dep in deps.get(id).into_iter().flatten() {
-            if deps.contains_key(dep) {
-                if let Some(cycle) = visit(dep, deps, state, stack) {
-                    return Some(cycle);
-                }
+            if deps.contains_key(dep)
+                && let Some(cycle) = visit(dep, deps, state, stack)
+            {
+                return Some(cycle);
             }
         }
         stack.pop();

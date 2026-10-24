@@ -57,5 +57,10 @@
             owners: ["architect", "qa-lead"],
             why: "CI: which checks run before a change merges.",
         ),
+        (
+            path: "engine/ci",
+            owners: ["qa-lead"],
+            why: "The pre-merge and nightly pipelines and build profiles: what `xtask ci` checks and how shipping builds are made.",
+        ),
     ],
 )
