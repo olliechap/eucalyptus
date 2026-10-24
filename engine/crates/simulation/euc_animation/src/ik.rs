@@ -517,11 +517,11 @@ impl FootIk {
         let mut want = [0.0f32; 3];
         let mut found = [false; 2];
         for i in 0..2 {
-            if let Some(hit) = ground[i] {
-                if hit.height.is_finite() {
-                    want[i] = hit.height.clamp(-s.max_drop, s.max_raise) * w;
-                    found[i] = true;
-                }
+            if let Some(hit) = ground[i]
+                && hit.height.is_finite()
+            {
+                want[i] = hit.height.clamp(-s.max_drop, s.max_raise) * w;
+                found[i] = true;
             }
         }
         want[2] = want[0].min(want[1]).min(0.0).max(-s.max_drop);

@@ -58,11 +58,11 @@ pub(crate) fn build(grid: &Compact, pts: &[Vec3], sample_dist: f32, max_error: f
                 break;
             }
             let p = a.lerp(b, k as f32 / segs as f32);
-            if let Some(h) = sample(grid, p.x, p.z, p.y) {
-                if (h - p.y).abs() > max_error {
-                    extra.push(Vec3::new(p.x, h, p.z));
-                    boundary.push(n + extra.len() - 1);
-                }
+            if let Some(h) = sample(grid, p.x, p.z, p.y)
+                && (h - p.y).abs() > max_error
+            {
+                extra.push(Vec3::new(p.x, h, p.z));
+                boundary.push(n + extra.len() - 1);
             }
         }
     }

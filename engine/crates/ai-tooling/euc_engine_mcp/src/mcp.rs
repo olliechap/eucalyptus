@@ -60,10 +60,10 @@ impl McpServer {
     /// Presents a token the transport carried, such as an HTTP `Authorization` header, when
     /// the registry needs one. A refused token is logged; calls then fail as unauthorised.
     pub fn present_token(&mut self, token: &str) {
-        if self.registry.needs_token() {
-            if let Err(error) = self.registry.present_token(token) {
-                eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
-            }
+        if self.registry.needs_token()
+            && let Err(error) = self.registry.present_token(token)
+        {
+            eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
         }
     }
 
@@ -98,10 +98,10 @@ impl McpServer {
                         stopped.recv_timeout(Duration::from_secs(1))
                     {
                         let name = client.lock().ok().and_then(|name| name.clone());
-                        if let Some(name) = name {
-                            if watch(&name) {
-                                let _ = write_line(TOOLS_CHANGED);
-                            }
+                        if let Some(name) = name
+                            && watch(&name)
+                        {
+                            let _ = write_line(TOOLS_CHANGED);
                         }
                     }
                 })?
@@ -193,12 +193,10 @@ impl McpServer {
         if let Some(token) = params
             .pointer("/_meta/eucalyptus~1token")
             .and_then(Value::as_str)
+            && self.registry.needs_token()
+            && let Err(error) = self.registry.present_token(token)
         {
-            if self.registry.needs_token() {
-                if let Err(error) = self.registry.present_token(token) {
-                    eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
-                }
-            }
+            eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
         }
         self.initialized = true;
         let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -382,24 +380,24 @@ fn task_brief(task: &Value) -> String {
     if !text("intent").is_empty() {
         brief.push_str(&format!("\nWhat done looks like:\n{}\n", text("intent")));
     }
-    if let Some(notes) = task.get("notes").and_then(Value::as_array) {
-        if !notes.is_empty() {
-            brief.push_str("\nHistory:\n");
-            for note in notes {
-                let author = note
-                    .get("author")
-                    .and_then(Value::as_str)
-                    .unwrap_or("someone");
-                let mut line = format!("- {author}");
-                if let Some(state) = note.get("state").and_then(Value::as_str) {
-                    line.push_str(&format!(" moved it to {state}"));
-                }
-                if let Some(said) = note.get("text").and_then(Value::as_str) {
-                    line.push_str(&format!(": {said}"));
-                }
-                brief.push_str(&line);
-                brief.push('\n');
+    if let Some(notes) = task.get("notes").and_then(Value::as_array)
+        && !notes.is_empty()
+    {
+        brief.push_str("\nHistory:\n");
+        for note in notes {
+            let author = note
+                .get("author")
+                .and_then(Value::as_str)
+                .unwrap_or("someone");
+            let mut line = format!("- {author}");
+            if let Some(state) = note.get("state").and_then(Value::as_str) {
+                line.push_str(&format!(" moved it to {state}"));
             }
+            if let Some(said) = note.get("text").and_then(Value::as_str) {
+                line.push_str(&format!(": {said}"));
+            }
+            brief.push_str(&line);
+            brief.push('\n');
         }
     }
     brief.push_str(

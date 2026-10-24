@@ -272,10 +272,10 @@ impl Content {
         };
         // An 8-bit image is sRGB when the scene uses it as colour, as the cook treats it.
         for texture in &mut scene.textures {
-            if let TextureSource::Embedded(image) = &mut texture.source {
-                if matches!(image.pixels, Pixels::Rgba8(_)) {
-                    image.srgb = texture.usage == TextureUsage::Color;
-                }
+            if let TextureSource::Embedded(image) = &mut texture.source
+                && matches!(image.pixels, Pixels::Rgba8(_))
+            {
+                image.srgb = texture.usage == TextureUsage::Color;
             }
         }
         Ok(scene)

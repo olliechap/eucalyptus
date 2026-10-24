@@ -584,10 +584,9 @@ pub(crate) fn delay_targets(program: &GraphProgram) -> Vec<Option<BlockId>> {
         if let IrTerm::Delay {
             slot, completed, ..
         } = &block.term
+            && let Some(target) = targets.get_mut(*slot as usize)
         {
-            if let Some(target) = targets.get_mut(*slot as usize) {
-                *target = *completed;
-            }
+            *target = *completed;
         }
     }
     targets

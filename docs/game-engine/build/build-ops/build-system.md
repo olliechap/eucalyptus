@@ -25,8 +25,8 @@
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
 - The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
-  style and the CI clippy step allows `collapsible_if` (let chains), each a style change of its
-  own. Environment writes go through `euc_platform::env::set_startup_var`.
+  style; the `collapsible_if` sites are let chains now and clippy denies every warning in the
+  pre-merge pipeline, `gate.clippy` and the workflow alike. Environment writes go through `euc_platform::env::set_startup_var`.
 - Nothing checks that sim and server crates stay free of window, GPU and audio code (README §7.1
   rule 5). `euc_platform` pulls `winit` and `gilrs` into every crate above it (PLAT-01 fixes the
   crate; BUILD-02 adds the check).

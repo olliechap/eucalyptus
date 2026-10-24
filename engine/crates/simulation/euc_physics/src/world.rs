@@ -701,10 +701,10 @@ impl PhysicsWorld {
             true,
         );
         st.body_meta.remove(&body);
-        if let Some(entity) = meta.entity {
-            if st.entity_bodies.get(&entity.to_bits()) == Some(&body) {
-                st.entity_bodies.remove(&entity.to_bits());
-            }
+        if let Some(entity) = meta.entity
+            && st.entity_bodies.get(&entity.to_bits()) == Some(&body)
+        {
+            st.entity_bodies.remove(&entity.to_bits());
         }
         let gone: Vec<ColliderHandle> = st
             .collider_meta
@@ -943,16 +943,16 @@ impl PhysicsWorld {
                 hit_relevant: desc.hit_relevant,
             },
         );
-        if meta.kind == BodyKind::Static {
-            if let Some(c) = self.state.colliders.get(raw) {
-                let aabb = self.parent_aabb(c);
-                self.geometry_changes.push(GeometryChanged {
-                    min: self.world_pos(aabb.0),
-                    max: self.world_pos(aabb.1),
-                    layers: desc.layer.mask(),
-                    tick: self.state.tick,
-                });
-            }
+        if meta.kind == BodyKind::Static
+            && let Some(c) = self.state.colliders.get(raw)
+        {
+            let aabb = self.parent_aabb(c);
+            self.geometry_changes.push(GeometryChanged {
+                min: self.world_pos(aabb.0),
+                max: self.world_pos(aabb.1),
+                layers: desc.layer.mask(),
+                tick: self.state.tick,
+            });
         }
         self.invalidate(meta.kind == BodyKind::Static);
         Ok(handle)
@@ -1041,10 +1041,10 @@ impl PhysicsWorld {
             ("break_force", desc.break_force),
             ("break_torque", desc.break_torque),
         ] {
-            if let Some(v) = v {
-                if !(v.is_finite() && v > 0.0) {
-                    return Err(PhysicsError::InvalidJoint(format!("{name} is {v}")));
-                }
+            if let Some(v) = v
+                && !(v.is_finite() && v > 0.0)
+            {
+                return Err(PhysicsError::InvalidJoint(format!("{name} is {v}")));
             }
         }
         let a = v3(desc.frame_a.translation);

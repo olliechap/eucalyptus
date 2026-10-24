@@ -325,21 +325,21 @@ impl FindingStore {
             }
             log
         };
-        if let Some(id) = self.index.get(&signature).map(str::to_string) {
-            if let Some(mut finding) = self.get(&id)? {
-                finding.occurrences += 1;
-                finding.last_seen_ms = now;
-                for item in draft.evidence {
-                    if !finding.evidence.contains(&item) {
-                        finding.evidence.push(item);
-                    }
+        if let Some(id) = self.index.get(&signature).map(str::to_string)
+            && let Some(mut finding) = self.get(&id)?
+        {
+            finding.occurrences += 1;
+            finding.last_seen_ms = now;
+            for item in draft.evidence {
+                if !finding.evidence.contains(&item) {
+                    finding.evidence.push(item);
                 }
-                if !draft.log.is_empty() {
-                    finding.log = trimmed(draft.log);
-                }
-                self.write(&finding)?;
-                return Ok((finding, Recorded::Duplicate));
             }
+            if !draft.log.is_empty() {
+                finding.log = trimmed(draft.log);
+            }
+            self.write(&finding)?;
+            return Ok((finding, Recorded::Duplicate));
         }
         let id = self.index.next_id(now);
         let repro = draft.repro.map(|mut repro| {
@@ -560,18 +560,17 @@ pub fn parse_test_failures(log: &str) -> Vec<FailedTest> {
         }
         if let Some(index) = current {
             let test = &mut failed[index];
-            if test.panic_at.is_none() {
-                if let Some(place) = trimmed
+            if test.panic_at.is_none()
+                && let Some(place) = trimmed
                     .split(" panicked at ")
                     .nth(1)
                     .map(|place| place.trim_end_matches(':'))
-                {
-                    let mut parts = place.rsplitn(3, ':');
-                    let _column = parts.next();
-                    let line = parts.next().and_then(|line| line.parse().ok());
-                    if let (Some(line), Some(file)) = (line, parts.next()) {
-                        test.panic_at = Some((file.replace('\\', "/"), line));
-                    }
+            {
+                let mut parts = place.rsplitn(3, ':');
+                let _column = parts.next();
+                let line = parts.next().and_then(|line| line.parse().ok());
+                if let (Some(line), Some(file)) = (line, parts.next()) {
+                    test.panic_at = Some((file.replace('\\', "/"), line));
                 }
             }
             test.output.push(line.to_string());

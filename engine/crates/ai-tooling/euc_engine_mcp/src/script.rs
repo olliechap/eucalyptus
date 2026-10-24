@@ -92,12 +92,10 @@ impl ScriptSurface {
             "nodes": graph.nodes.len(),
             "diagnostics": diags.iter().map(diagnostic_json).collect::<Vec<_>>(),
         });
-        if ok {
-            if let Ok(program) = GraphCompiler::compile(&graph, &api) {
-                out["entries"] = json!(program.entries.len());
-                out["blocks"] = json!(program.blocks.len());
-                out["host_items"] = json!(program.host_items);
-            }
+        if ok && let Ok(program) = GraphCompiler::compile(&graph, &api) {
+            out["entries"] = json!(program.entries.len());
+            out["blocks"] = json!(program.blocks.len());
+            out["host_items"] = json!(program.host_items);
         }
         Ok(out)
     }

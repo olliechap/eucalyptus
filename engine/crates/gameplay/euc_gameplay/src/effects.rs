@@ -631,10 +631,10 @@ pub fn tick_effects(world: &mut World) {
                 e.next_period = Some(next);
                 if next == 0 {
                     periods.push(*e);
-                    if let Ok(r) = library.resolved(e.effect) {
-                        if let EffectDuration::Periodic { period_secs, .. } = r.def.duration {
-                            e.next_period = Some(clock.ticks_for(period_secs));
-                        }
+                    if let Ok(r) = library.resolved(e.effect)
+                        && let EffectDuration::Periodic { period_secs, .. } = r.def.duration
+                    {
+                        e.next_period = Some(clock.ticks_for(period_secs));
                     }
                 }
             }

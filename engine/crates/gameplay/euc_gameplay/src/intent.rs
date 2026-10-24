@@ -136,12 +136,11 @@ pub fn intent_from_actions(
         axis_of(bindings.right, bindings.left),
         axis_of(bindings.forward, bindings.back),
     );
-    if let Some(id) = bindings.move_axis {
-        if let ActionValue::Axis2D(v) = map.state(slot, id).value {
-            if v.length() > axis.length() {
-                axis = v;
-            }
-        }
+    if let Some(id) = bindings.move_axis
+        && let ActionValue::Axis2D(v) = map.state(slot, id).value
+        && v.length() > axis.length()
+    {
+        axis = v;
     }
     MoveIntent {
         move_axis: axis,

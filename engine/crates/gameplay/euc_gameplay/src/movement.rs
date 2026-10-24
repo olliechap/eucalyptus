@@ -565,19 +565,19 @@ fn air_move(
     if try_grab(s, m, &r, intent) {
         return r.position;
     }
-    if m.velocity.y <= 0.0 {
-        if let Some(g) = r.grounded {
-            let pos = landed(&r, p.skin);
-            // Velocity on the ground is relative to what the pawn stands on.
-            m.velocity = flat(m.velocity - body_velocity(s, Some(g.body), pos));
-            m.grounded = true;
-            m.ground_normal = g.normal;
-            m.ground_body = Some(g.body);
-            m.coyote_left = p.coyote_time;
-            m.crouched = intent.crouch || (m.crouched && !headroom(s, pos));
-            m.mode = ground_mode(m, intent);
-            return pos;
-        }
+    if m.velocity.y <= 0.0
+        && let Some(g) = r.grounded
+    {
+        let pos = landed(&r, p.skin);
+        // Velocity on the ground is relative to what the pawn stands on.
+        m.velocity = flat(m.velocity - body_velocity(s, Some(g.body), pos));
+        m.grounded = true;
+        m.ground_normal = g.normal;
+        m.ground_body = Some(g.body);
+        m.coyote_left = p.coyote_time;
+        m.crouched = intent.crouch || (m.crouched && !headroom(s, pos));
+        m.mode = ground_mode(m, intent);
+        return pos;
     }
     m.grounded = false;
     r.position

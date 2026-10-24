@@ -349,10 +349,10 @@ impl SparseSet {
     }
 
     pub(crate) fn set_stamp(&mut self, entity_index: u32, stamp: u32) {
-        if let Some(slot) = self.slot(entity_index) {
-            if let Some(tick) = self.changed.get_mut(slot) {
-                *tick.get_mut() = stamp;
-            }
+        if let Some(slot) = self.slot(entity_index)
+            && let Some(tick) = self.changed.get_mut(slot)
+        {
+            *tick.get_mut() = stamp;
         }
     }
 

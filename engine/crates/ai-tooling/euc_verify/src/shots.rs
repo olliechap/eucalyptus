@@ -26,10 +26,10 @@ pub fn platform() -> &'static str {
 /// This machine's GPU class: `EUC_VERIFY_GPU_CLASS` when set, else the adapter a game would
 /// pick (`euc_rhi`'s best adapter; lavapipe on a machine with no GPU). `None` without one.
 pub fn machine_gpu_class() -> Option<String> {
-    if let Ok(class) = std::env::var(GPU_CLASS_ENV) {
-        if !class.trim().is_empty() {
-            return Some(gpu_class(class.trim()));
-        }
+    if let Ok(class) = std::env::var(GPU_CLASS_ENV)
+        && !class.trim().is_empty()
+    {
+        return Some(gpu_class(class.trim()));
     }
     let instance = euc_rhi::Instance::new(&euc_rhi::InstanceDesc::default()).ok()?;
     let best = instance.best_adapter()?;

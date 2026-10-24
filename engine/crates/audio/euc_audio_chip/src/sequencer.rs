@@ -475,10 +475,10 @@ impl ChipPlayer {
             };
             let t = &mut self.tracks[i];
             t.pc += 1;
-            if let Some(seen) = t.seen.get_mut(pc) {
-                if *seen == u64::MAX {
-                    *seen = frame;
-                }
+            if let Some(seen) = t.seen.get_mut(pc)
+                && *seen == u64::MAX
+            {
+                *seen = frame;
             }
             let channel = t.channel;
             match event {

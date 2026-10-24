@@ -1786,10 +1786,10 @@ impl Device {
                     }
                 }
                 Retired::Texture(h) => {
-                    if let Some(entry) = resources.textures.free(h) {
-                        if !entry.external {
-                            entry.raw.destroy();
-                        }
+                    if let Some(entry) = resources.textures.free(h)
+                        && !entry.external
+                    {
+                        entry.raw.destroy();
                     }
                 }
                 Retired::Sampler(h) => {
@@ -1849,14 +1849,13 @@ impl Device {
                 }
             }
         }
-        if let Some(oldest) = wait_for.into_iter().max() {
-            if let Err(err) = self
+        if let Some(oldest) = wait_for.into_iter().max()
+            && let Err(err) = self
                 .shared
                 .timeline
                 .wait(oldest, Some(Duration::from_secs(10)))
-            {
-                self.report(ValidationKind::Backend, format!("frame pacing wait: {err}"));
-            }
+        {
+            self.report(ValidationKind::Backend, format!("frame pacing wait: {err}"));
         }
         self.collect_garbage();
     }

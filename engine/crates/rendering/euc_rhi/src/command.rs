@@ -536,16 +536,16 @@ impl CommandEncoder {
             TextureState::CopyDst => Some(TextureUsage::COPY_DST),
             TextureState::Undefined | TextureState::Present => None,
         };
-        if let Some(usage) = needs {
-            if !desc.usage.contains(usage) {
-                self.report(
-                    ValidationKind::BarrierMismatch,
-                    format!(
-                        "barrier moves {} to {after:?}, but it lacks {usage:?}",
-                        desc.label
-                    ),
-                );
-            }
+        if let Some(usage) = needs
+            && !desc.usage.contains(usage)
+        {
+            self.report(
+                ValidationKind::BarrierMismatch,
+                format!(
+                    "barrier moves {} to {after:?}, but it lacks {usage:?}",
+                    desc.label
+                ),
+            );
         }
         let key = (texture, range);
         match split {
@@ -572,17 +572,18 @@ impl CommandEncoder {
             return;
         }
         for mip in range.base_mip..mip_end {
-            if let Some(current) = self.texture_states.get(&(texture, mip)) {
-                if before != TextureState::Undefined && *current != before {
-                    let current = *current;
-                    self.report(
-                        ValidationKind::BarrierMismatch,
-                        format!(
-                            "barrier on {} mip {mip} expects {before:?} but it is {current:?}",
-                            desc.label
-                        ),
-                    );
-                }
+            if let Some(current) = self.texture_states.get(&(texture, mip))
+                && before != TextureState::Undefined
+                && *current != before
+            {
+                let current = *current;
+                self.report(
+                    ValidationKind::BarrierMismatch,
+                    format!(
+                        "barrier on {} mip {mip} expects {before:?} but it is {current:?}",
+                        desc.label
+                    ),
+                );
             }
             self.texture_states.insert((texture, mip), after);
         }

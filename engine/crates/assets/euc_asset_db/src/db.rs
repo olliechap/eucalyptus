@@ -475,11 +475,11 @@ impl AssetDb {
 
     /// Replaces the extracted metadata (triangle counts, sizes, durations).
     pub fn set_metadata(&mut self, id: AssetId, metadata: MetadataMap) {
-        if let Some(record) = self.records.get_mut(&id) {
-            if record.metadata != metadata {
-                record.metadata = metadata;
-                self.changes.push(AssetRecordChanged::MetadataChanged(id));
-            }
+        if let Some(record) = self.records.get_mut(&id)
+            && record.metadata != metadata
+        {
+            record.metadata = metadata;
+            self.changes.push(AssetRecordChanged::MetadataChanged(id));
         }
     }
 
@@ -609,10 +609,10 @@ impl AssetDb {
             return false;
         }
         let path = self.display_path(record.id);
-        if let Some(prefix) = &q.path_prefix {
-            if !path.starts_with(prefix.as_str()) {
-                return false;
-            }
+        if let Some(prefix) = &q.path_prefix
+            && !path.starts_with(prefix.as_str())
+        {
+            return false;
         }
         if let Some(needle) = &q.name_contains {
             let needle = needle.to_lowercase();
@@ -631,32 +631,29 @@ impl AssetDb {
                 return false;
             }
         }
-        if let Some(severity) = q.validation {
-            if !record
+        if let Some(severity) = q.validation
+            && !record
                 .validation
                 .iter()
                 .any(|result| result.severity >= severity)
-            {
-                return false;
-            }
+        {
+            return false;
         }
-        if let Some(target) = q.references {
-            if !self
+        if let Some(target) = q.references
+            && !self
                 .graph
                 .dependencies(record.id, EdgeMask::ALL)
                 .contains(&target)
-            {
-                return false;
-            }
+        {
+            return false;
         }
-        if let Some(source) = q.referenced_by {
-            if !self
+        if let Some(source) = q.referenced_by
+            && !self
                 .graph
                 .dependencies(source, EdgeMask::ALL)
                 .contains(&record.id)
-            {
-                return false;
-            }
+        {
+            return false;
         }
         true
     }
@@ -1017,12 +1014,12 @@ impl WriteTxn<'_> {
                                 "no generated or third-party entry for {produced} on {id}"
                             ))
                         })?;
-                    if let Some(by) = &entry.approved_by {
-                        if by != &approver {
-                            return Err(AssetDbError::Approval(format!(
-                                "{produced} is already approved by {by}"
-                            )));
-                        }
+                    if let Some(by) = &entry.approved_by
+                        && by != &approver
+                    {
+                        return Err(AssetDbError::Approval(format!(
+                            "{produced} is already approved by {by}"
+                        )));
                     }
                     entry.approved_by = Some(approver);
                     entry.approved_at_unix_ms = Some(now_unix_ms());

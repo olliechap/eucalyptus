@@ -832,10 +832,10 @@ impl GpuScene {
     /// The scene bind group (group 1), rebuilt when a buffer was replaced.
     pub fn bind_group(&mut self, device: &Device) -> Result<BindGroup, RenderError> {
         let epoch = (self.epoch, self.meshes.epoch);
-        if let (Some(group), Some(bound)) = (self.bind_group, self.bound) {
-            if bound == epoch {
-                return Ok(group);
-            }
+        if let (Some(group), Some(bound)) = (self.bind_group, self.bound)
+            && bound == epoch
+        {
+            return Ok(group);
         }
         if let Some(old) = self.bind_group.take() {
             device.destroy_bind_group(old);
@@ -879,11 +879,11 @@ impl GpuScene {
     }
 
     fn mark(&mut self, slot: u32) {
-        if let Some(flag) = self.dirty.get_mut(slot as usize) {
-            if !*flag {
-                *flag = true;
-                self.dirty_slots.push(slot);
-            }
+        if let Some(flag) = self.dirty.get_mut(slot as usize)
+            && !*flag
+        {
+            *flag = true;
+            self.dirty_slots.push(slot);
         }
     }
 

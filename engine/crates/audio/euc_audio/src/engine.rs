@@ -661,10 +661,10 @@ impl AudioEngine {
             return;
         };
         self.media_bytes = self.media_bytes.saturating_sub(media.bytes());
-        if let Some(name) = name {
-            if self.media_names.get(name) == Some(&id) {
-                self.media_names.remove(name);
-            }
+        if let Some(name) = name
+            && self.media_names.get(name) == Some(&id)
+        {
+            self.media_names.remove(name);
         }
         for v in &mut self.voices {
             if v.media == id {
@@ -896,11 +896,12 @@ impl AudioEngine {
         };
         let limits = loaded.event.limits;
         let cooldown = u64::from(limits.cooldown_ms) * u64::from(self.config.sample_rate) / 1000;
-        if let Some(last) = loaded.last_post_frame {
-            if limits.cooldown_ms > 0 && now.saturating_sub(last) < cooldown {
-                self.stats.posts_refused += 1;
-                return Err(AudioError::Limited(event));
-            }
+        if let Some(last) = loaded.last_post_frame
+            && limits.cooldown_ms > 0
+            && now.saturating_sub(last) < cooldown
+        {
+            self.stats.posts_refused += 1;
+            return Err(AudioError::Limited(event));
         }
         // Instance limits come before voices compete.
         let over = |instances: &[Instance], per_emitter: bool, max: u16| -> Option<Vec<u64>> {
@@ -1532,10 +1533,10 @@ impl AudioEngine {
                 }
                 RtEvent::MediaDetached { slot, media } => {
                     drop(media);
-                    if let Some(entry) = self.media.get_mut(slot as usize) {
-                        if matches!(entry, MediaSlot::Returning) {
-                            *entry = MediaSlot::Free;
-                        }
+                    if let Some(entry) = self.media.get_mut(slot as usize)
+                        && matches!(entry, MediaSlot::Returning)
+                    {
+                        *entry = MediaSlot::Free;
                     }
                 }
             }
@@ -1947,30 +1948,32 @@ impl AudioEngine {
                     generation,
                     fade_frames: fade,
                 });
-            } else if selected[i] && !v.demoting && !v.stopping {
-                if let Some(mix) = mixes[i] {
-                    let (gains, hrtf) = send(&mix, use_hrtf[i]);
-                    let changed = match v.sent {
-                        Some((sent, step, lowpass)) => {
-                            !close(&sent, &gains)
-                                || (step - mix.step).abs() > 1e-6
-                                || (lowpass - mix.lowpass).abs() > 1e-4
-                                || !hrtf_close(v.hrtf_sent, hrtf)
-                        }
-                        None => true,
-                    };
-                    if changed {
-                        v.sent = Some((gains, mix.step, mix.lowpass));
-                        v.hrtf_sent = hrtf;
-                        commands.push(RtCommand::Update {
-                            voice: slot,
-                            generation,
-                            gains,
-                            step: mix.step,
-                            lowpass: mix.lowpass,
-                            hrtf,
-                        });
+            } else if selected[i]
+                && !v.demoting
+                && !v.stopping
+                && let Some(mix) = mixes[i]
+            {
+                let (gains, hrtf) = send(&mix, use_hrtf[i]);
+                let changed = match v.sent {
+                    Some((sent, step, lowpass)) => {
+                        !close(&sent, &gains)
+                            || (step - mix.step).abs() > 1e-6
+                            || (lowpass - mix.lowpass).abs() > 1e-4
+                            || !hrtf_close(v.hrtf_sent, hrtf)
                     }
+                    None => true,
+                };
+                if changed {
+                    v.sent = Some((gains, mix.step, mix.lowpass));
+                    v.hrtf_sent = hrtf;
+                    commands.push(RtCommand::Update {
+                        voice: slot,
+                        generation,
+                        gains,
+                        step: mix.step,
+                        lowpass: mix.lowpass,
+                        hrtf,
+                    });
                 }
             }
         }

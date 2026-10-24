@@ -164,10 +164,10 @@ where
             return;
         };
         // Raw mouse motion is for mouse look, so it counts only while the cursor is captured.
-        if client.cursor_captured() {
-            if let Some(raw) = raw_from_device_event(&event, now_ns()) {
-                client.input.push(raw);
-            }
+        if client.cursor_captured()
+            && let Some(raw) = raw_from_device_event(&event, now_ns())
+        {
+            client.input.push(raw);
         }
     }
 

@@ -485,10 +485,10 @@ mod unix {
     }
 
     extern "C" fn handle(signal: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
-        if !CRASHING.swap(true, Ordering::AcqRel) {
-            if let Some(state) = STATE.get() {
-                write_report(state, signal);
-            }
+        if !CRASHING.swap(true, Ordering::AcqRel)
+            && let Some(state) = STATE.get()
+        {
+            write_report(state, signal);
         }
         // SAFETY: putting the default action back and raising again are async-signal-safe; the
         // process then ends of the signal as it would have without the handler.

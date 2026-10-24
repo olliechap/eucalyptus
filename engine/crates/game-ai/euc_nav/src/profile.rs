@@ -62,21 +62,21 @@ impl AgentProfileAsset {
     pub fn from_ron(text: &str) -> Result<Self, NavError> {
         let asset: Self = ron::from_str(text).map_err(|e| NavError::BadAsset(e.to_string()))?;
         asset.profile()?;
-        if let Some(v) = asset.voxel_size_m {
-            if !(v.is_finite() && (0.05..=1.0).contains(&v)) {
-                return Err(NavError::BadAsset(format!(
-                    "{}: voxel_size_m must be 0.05 to 1",
-                    asset.name
-                )));
-            }
+        if let Some(v) = asset.voxel_size_m
+            && !(v.is_finite() && (0.05..=1.0).contains(&v))
+        {
+            return Err(NavError::BadAsset(format!(
+                "{}: voxel_size_m must be 0.05 to 1",
+                asset.name
+            )));
         }
-        if let Some(areas) = &asset.areas_allowed {
-            if let Some(a) = areas.iter().find(|a| usize::from(**a) >= AreaId::COUNT) {
-                return Err(NavError::BadAsset(format!(
-                    "{}: area {a} is not below 64",
-                    asset.name
-                )));
-            }
+        if let Some(areas) = &asset.areas_allowed
+            && let Some(a) = areas.iter().find(|a| usize::from(**a) >= AreaId::COUNT)
+        {
+            return Err(NavError::BadAsset(format!(
+                "{}: area {a} is not below 64",
+                asset.name
+            )));
         }
         for (name, c) in &asset.links {
             if link_kind(name).is_none() {

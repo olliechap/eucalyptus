@@ -141,17 +141,17 @@ impl InputFrameAssembler {
         for (i, &id) in self.buttons.iter().enumerate() {
             let state = map.state(player, id);
             held.push(matches!(state.value, ActionValue::Button(true)));
-            if let Some(t) = state.pressed_ns {
-                if frames.last_press[i].is_none_or(|last| t > last) {
-                    frames.last_press[i] = Some(t);
-                    seen.push((t, i as u8, true));
-                }
+            if let Some(t) = state.pressed_ns
+                && frames.last_press[i].is_none_or(|last| t > last)
+            {
+                frames.last_press[i] = Some(t);
+                seen.push((t, i as u8, true));
             }
-            if let Some(t) = state.released_ns {
-                if frames.last_release[i].is_none_or(|last| t > last) {
-                    frames.last_release[i] = Some(t);
-                    seen.push((t, i as u8, false));
-                }
+            if let Some(t) = state.released_ns
+                && frames.last_release[i].is_none_or(|last| t > last)
+            {
+                frames.last_release[i] = Some(t);
+                seen.push((t, i as u8, false));
             }
         }
         // Oldest first; a press and release at one instant is a tap, press first.

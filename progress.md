@@ -1035,7 +1035,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - Cargo workspace; `xtask check-deps` (layers and peers from `engine/layers.ron`, shared with the plan validator; BUILD-05, review), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
 - `euc_build` names the required checks.
-- Edition 2024 across the workspace, with the 2021 format style kept and `collapsible_if` allowed in CI (BUILD-06, review).
+- Edition 2024 across the workspace, with the 2021 format style kept (BUILD-06, review); `collapsible_if` is fixed and denied like every lint, and the workflow runs `xtask ci`.
 - `xtask ci` runs `engine/ci/pre-merge.ron` through `euc_build::run_pipeline`, stops at the first failure and writes a `CiReport`; `ci --affected` tests only the crates a change reaches (BUILD-08, review).
 - `engine/ci/nightly.ron` runs every Nightly gate through `euc-verify run --trigger nightly --all` (`xtask ci --pipeline ci/nightly.ron`); nothing schedules it yet.
 - Build profiles in `engine/ci/profiles.ron` (`dev`, `headless`, `client-ship`, `server-ship`) and `xtask build --profile`, which refuses an editor or tools feature in a shipping profile and a client or tool crate in a `server-ship` build, and puts sccache in front of rustc when it is installed (BUILD-07, review).

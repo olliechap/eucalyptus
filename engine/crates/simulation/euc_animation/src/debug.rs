@@ -110,13 +110,13 @@ pub fn draw_skeleton(
     pose.model_transforms(skeleton, scratch);
     let at = |p: Vec3| placement.to_world(p).relative_to(origin);
     for joint in 0..n {
-        if let Some(parent) = skeleton.parent(joint as u16) {
-            if (parent as usize) < n {
-                out.line(
-                    at(scratch[parent as usize].translation),
-                    at(scratch[joint].translation),
-                );
-            }
+        if let Some(parent) = skeleton.parent(joint as u16)
+            && (parent as usize) < n
+        {
+            out.line(
+                at(scratch[parent as usize].translation),
+                at(scratch[joint].translation),
+            );
         }
     }
 }

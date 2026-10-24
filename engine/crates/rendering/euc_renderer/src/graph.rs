@@ -679,10 +679,10 @@ impl RenderGraph {
                 let key = (access.resource, access.version);
                 if access.usage.is_write() {
                     let before = (access.resource, access.version.saturating_sub(1));
-                    if let Some(&p) = producer.get(&before) {
-                        if p != pass {
-                            edges.insert((p, pass));
-                        }
+                    if let Some(&p) = producer.get(&before)
+                        && p != pass
+                    {
+                        edges.insert((p, pass));
                     }
                     for &r in readers.get(&before).into_iter().flatten() {
                         if r != pass {
@@ -691,10 +691,10 @@ impl RenderGraph {
                     }
                     producer.insert(key, pass);
                 } else {
-                    if let Some(&p) = producer.get(&key) {
-                        if p != pass {
-                            edges.insert((p, pass));
-                        }
+                    if let Some(&p) = producer.get(&key)
+                        && p != pass
+                    {
+                        edges.insert((p, pass));
                     }
                     readers.entry(key).or_default().push(pass);
                 }
@@ -892,16 +892,16 @@ impl RenderGraph {
                         .get(&resource_id)
                         .copied()
                         .unwrap_or((initial, None, false));
-                    if let Some(&slot) = slot_of.get(&resource_id) {
-                        if last_position.is_none() {
-                            let members = &slots[slot].members;
-                            let at = members.iter().position(|m| *m == resource_id).unwrap_or(0);
-                            if at > 0 {
-                                barriers[position].push(GraphBarrier::Aliasing {
-                                    before: Some(members[at - 1]),
-                                    after: resource_id,
-                                });
-                            }
+                    if let Some(&slot) = slot_of.get(&resource_id)
+                        && last_position.is_none()
+                    {
+                        let members = &slots[slot].members;
+                        let at = members.iter().position(|m| *m == resource_id).unwrap_or(0);
+                        if at > 0 {
+                            barriers[position].push(GraphBarrier::Aliasing {
+                                before: Some(members[at - 1]),
+                                after: resource_id,
+                            });
                         }
                     }
                     let writes_now = !writes.is_empty();
@@ -974,17 +974,16 @@ impl RenderGraph {
         }
         let mut final_barriers = Vec::new();
         for (id, resource) in self.resources.iter().enumerate() {
-            if let Some(state) = resource.export {
-                if let Some((current, _, _)) = texture_state.get(&(id as u32)) {
-                    if *current != state {
-                        final_barriers.push(GraphBarrier::Texture {
-                            resource: id as u32,
-                            before: *current,
-                            after: state,
-                            split: SplitPhase::Full,
-                        });
-                    }
-                }
+            if let Some(state) = resource.export
+                && let Some((current, _, _)) = texture_state.get(&(id as u32))
+                && *current != state
+            {
+                final_barriers.push(GraphBarrier::Texture {
+                    resource: id as u32,
+                    before: *current,
+                    after: state,
+                    split: SplitPhase::Full,
+                });
             }
         }
 
@@ -1860,11 +1859,11 @@ impl CompiledGraph {
     ) -> ExecutedGraph {
         let mut exported = HashMap::new();
         for (id, resource) in self.resources.iter().enumerate() {
-            if resource.export.is_some() {
-                if let Some(texture) = resolved.textures.get(&(id as u32)) {
-                    exported.insert(resource.name.clone(), *texture);
-                    pool.keep_until_next_frame(*texture);
-                }
+            if resource.export.is_some()
+                && let Some(texture) = resolved.textures.get(&(id as u32))
+            {
+                exported.insert(resource.name.clone(), *texture);
+                pool.keep_until_next_frame(*texture);
             }
         }
         ExecutedGraph {
@@ -2211,11 +2210,9 @@ impl ResourcePool {
             .history
             .get(&key)
             .is_some_and(|pair| pair.desc != *desc);
-        if stale {
-            if let Some(pair) = self.history.remove(&key) {
-                device.destroy_texture(pair.a);
-                device.destroy_texture(pair.b);
-            }
+        if stale && let Some(pair) = self.history.remove(&key) {
+            device.destroy_texture(pair.a);
+            device.destroy_texture(pair.b);
         }
         if !self.history.contains_key(&key) {
             let target = if desc.format.is_depth() {

@@ -340,10 +340,10 @@ impl Renderer {
         self.settings.transient_heap_mb = read.transient_heap_mb;
         for slot in &mut self.features {
             for key in slot.feature.settings() {
-                if let Some(value) = lookup(key) {
-                    if slot.feature.apply_setting(key, &value) {
-                        used.push(key.to_string());
-                    }
+                if let Some(value) = lookup(key)
+                    && slot.feature.apply_setting(key, &value)
+                {
+                    used.push(key.to_string());
                 }
             }
         }
@@ -379,10 +379,10 @@ impl Renderer {
             }
         }
         // Keep GPU positions near the main camera.
-        if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main) {
-            if main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M {
-                self.scene.rebase(main.position);
-            }
+        if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main)
+            && main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M
+        {
+            self.scene.rebase(main.position);
         }
         let scene_stats = self.scene.upload(&device)?;
         let scene_group = self.scene.bind_group(&device)?;

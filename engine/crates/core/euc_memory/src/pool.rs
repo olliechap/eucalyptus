@@ -52,14 +52,15 @@ impl<T> Pool<T> {
     }
 
     pub fn acquire(&mut self, value: T) -> Result<PoolHandle<T>, MemoryError> {
-        if let Some(max) = self.max_capacity {
-            if self.live as u32 >= max && self.free.is_empty() {
-                return Err(MemoryError::OutOfMemory {
-                    tag: self.tag.name(),
-                    needed: self.live + 1,
-                    available: max as usize,
-                });
-            }
+        if let Some(max) = self.max_capacity
+            && self.live as u32 >= max
+            && self.free.is_empty()
+        {
+            return Err(MemoryError::OutOfMemory {
+                tag: self.tag.name(),
+                needed: self.live + 1,
+                available: max as usize,
+            });
         }
         let slot = if let Some(slot) = self.free.pop() {
             let entry = &mut self.slots[slot as usize];

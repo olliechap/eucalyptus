@@ -218,10 +218,10 @@ impl TestSuite {
             if gate.scope.always {
                 add(SelectionReason::AlwaysOn);
             }
-            if let Some(file) = &gate.source {
-                if changed.iter().any(|change| &change.path == file) {
-                    add(SelectionReason::GateFileChanged { file: file.clone() });
-                }
+            if let Some(file) = &gate.source
+                && changed.iter().any(|change| &change.path == file)
+            {
+                add(SelectionReason::GateFileChanged { file: file.clone() });
             }
             if let (Some(path), false) = (&workspace_path, gate.scope.crates.is_empty()) {
                 add(SelectionReason::Workspace { path: path.clone() });

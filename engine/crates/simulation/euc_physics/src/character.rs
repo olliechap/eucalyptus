@@ -360,33 +360,35 @@ pub fn move_and_slide(
         let walkable = ctx.walkable(n);
         if !walkable {
             let across = remaining - UP * remaining.dot(UP);
-            if was_grounded && !stepped_up {
-                if let Some(raised) = ctx.step_up(center, across, settings.step_height) {
-                    center = raised;
-                    stepped_up = true;
-                    remaining = Vector::ZERO;
-                    continue;
-                }
+            if was_grounded
+                && !stepped_up
+                && let Some(raised) = ctx.step_up(center, across, settings.step_height)
+            {
+                center = raised;
+                stepped_up = true;
+                remaining = Vector::ZERO;
+                continue;
             }
             hit_steep = true;
         }
         remaining = clip(remaining, n, walkable);
-        if let Some(pn) = prev_normal {
-            if remaining.dot(pn) < -1e-6 {
-                let crease = pn.cross(n).normalize_or_zero();
-                remaining = crease * remaining.dot(crease);
-            }
+        if let Some(pn) = prev_normal
+            && remaining.dot(pn) < -1e-6
+        {
+            let crease = pn.cross(n).normalize_or_zero();
+            remaining = crease * remaining.dot(crease);
         }
         prev_normal = Some(n);
     }
 
     // Settle onto the ground: down by up to `snap_down`, or up out of the skin.
-    if was_grounded && desired.dot(UP) <= 1e-6 {
-        if let Some(g) = ctx.ground(center, settings.snap_down.max(0.0) + ctx.skin) {
-            if g.walkable && g.gap <= settings.snap_down.max(0.0) + ctx.skin {
-                center -= UP * (g.gap - ctx.skin);
-            }
-        }
+    if was_grounded
+        && desired.dot(UP) <= 1e-6
+        && let Some(g) = ctx.ground(center, settings.snap_down.max(0.0) + ctx.skin)
+        && g.walkable
+        && g.gap <= settings.snap_down.max(0.0) + ctx.skin
+    {
+        center -= UP * (g.gap - ctx.skin);
     }
 
     let grounded = ctx

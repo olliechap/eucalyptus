@@ -434,11 +434,11 @@ impl VfxWorld {
 
     /// Moves an effect. Particles already spawned stay in world space.
     pub fn set_transform(&mut self, id: VfxInstanceId, position: WorldPos, rotation: Quat) {
-        if let Some(index) = self.live_index(id) {
-            if let Some(instance) = self.slots[index].live.as_mut() {
-                instance.spawn.position = position;
-                instance.spawn.rotation = rotation;
-            }
+        if let Some(index) = self.live_index(id)
+            && let Some(instance) = self.slots[index].live.as_mut()
+        {
+            instance.spawn.position = position;
+            instance.spawn.rotation = rotation;
         }
     }
 

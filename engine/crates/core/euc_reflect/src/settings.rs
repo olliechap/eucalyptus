@@ -822,22 +822,22 @@ impl Catalogue {
                             report(key, format!("{} tier: {err}", tier.as_str()));
                         }
                     }
-                    if let Some(tier) = default_tier {
-                        if !same(tiers.get(tier), &setting.default) {
-                            report(
-                                key,
-                                format!(
-                                    "default must equal the {} tier, the default preset",
-                                    tier.as_str()
-                                ),
-                            );
-                        }
+                    if let Some(tier) = default_tier
+                        && !same(tiers.get(tier), &setting.default)
+                    {
+                        report(
+                            key,
+                            format!(
+                                "default must equal the {} tier, the default preset",
+                                tier.as_str()
+                            ),
+                        );
                     }
                 }
-                if let Some(unit) = &setting.unit {
-                    if unit.trim().is_empty() {
-                        report(key, "unit is empty".into());
-                    }
+                if let Some(unit) = &setting.unit
+                    && unit.trim().is_empty()
+                {
+                    report(key, "unit is empty".into());
                 }
                 if setting.live && setting.scope == Scope::Session {
                     report(
@@ -991,13 +991,13 @@ impl Catalogue {
             }
             if !setting.live {
                 report("is not built yet, so the engine ignores it".into());
-            } else if let Some(choice) = value.as_str().and_then(|v| setting.kind.choice(v)) {
-                if !setting.option_live(choice) {
-                    report(format!(
-                        "{} is not built yet, so the engine ignores it",
-                        choice.name
-                    ));
-                }
+            } else if let Some(choice) = value.as_str().and_then(|v| setting.kind.choice(v))
+                && !setting.option_live(choice)
+            {
+                report(format!(
+                    "{} is not built yet, so the engine ignores it",
+                    choice.name
+                ));
             }
         }
         problems
