@@ -42,6 +42,7 @@ mod error;
 mod frame;
 mod frame_record;
 mod glyphs;
+mod haptic_asset;
 mod haptics;
 mod inject;
 mod latch;
@@ -69,6 +70,7 @@ pub use frame_record::{
     MREC_FRAMES_VERSION,
 };
 pub use glyphs::{glyph_label, Glyph, GlyphSet, InputGlyphs};
+pub use haptic_asset::{HapticAsset, HapticCaps, MotorTrack, TriggerEffect, TwoMotorFallback};
 pub use haptics::{
     HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
     HapticsSink, LowWarning,

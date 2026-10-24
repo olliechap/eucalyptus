@@ -29,8 +29,10 @@
   and `LookLatch::set_sensitivity` (INPUT-04, review).
 - `glyphs.rs`: `InputGlyphs` (glyphs by the player's last device family), `GlyphSet` art as data
   with a required licence, and `glyph_label` (INPUT-08, review).
-- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, haptic assets with
-  an envelope per motor, adaptive triggers, accessibility, late latch for gamepad and gyro look, per-event latency stats.
+- `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
+  fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, review).
+- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, haptic assets through the asset
+  database, accessibility, late latch for gamepad and gyro look, per-event latency stats.
   Settings: 45 keys, 16 live.
 
 ## Work packages
@@ -132,7 +134,7 @@ callback) whose output is the frame's `AimAssistDelta`, with audit hooks for the
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** `HapticEffect` as an asset with an envelope per motor and platform fallbacks, and adaptive
 trigger effects where platforms expose them.

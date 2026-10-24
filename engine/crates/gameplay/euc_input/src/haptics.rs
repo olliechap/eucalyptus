@@ -5,14 +5,18 @@
 //! [`HapticsPlayer::play_cue`]; [`LowWarning`] cues a rumble once as a value such as grip or
 //! health runs low. Everything else is here: the envelope over each effect's duration, the mix
 //! of what is playing, the `input.haptics.vibration` scale (0 is off: the pads stop and get
-//! nothing more), and sending each pad its rumble only when it changes.
+//! nothing more), and sending each pad its rumble only when it changes. Authored effects with a
+//! track per motor and adaptive-trigger effects are [`HapticAsset`]s
+//! ([`HapticsPlayer::play_asset`]); each pad gets what its [`HapticCaps`] can play.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use euc_platform::{DeviceId, HapticsCommand, PlatformError, RawInput};
+use euc_platform::{DeviceId, HapticsCommand, PadTriggerEffect, PlatformError, RawInput, Side};
 use serde::{Deserialize, Serialize};
 
 use crate::device::DeviceManager;
+use crate::haptic_asset::{HapticAsset, HapticCaps, TriggerEffect};
 use crate::map::PlayerSlot;
 
 /// How an effect's strength rises and falls over its duration: up from nothing over
@@ -52,7 +56,7 @@ impl HapticEnvelope {
 }
 
 /// A rumble: motor strengths 0 to 1 for a duration, shaped by an envelope. The low motor is the
-/// heavy one. Adaptive-trigger effects and per-platform fallbacks are phase 3.
+/// heavy one. A [`HapticAsset`] adds a track per motor, trigger motors and adaptive triggers.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HapticEffect {
     pub low: f32,
@@ -168,11 +172,11 @@ impl HapticsSink for RawInput {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Playing {
     handle: HapticHandle,
     player: PlayerSlot,
-    effect: HapticEffect,
+    asset: Arc<HapticAsset>,
     intensity: f32,
     priority: u8,
     start_ns: u64,
@@ -180,11 +184,48 @@ struct Playing {
 }
 
 impl Playing {
-    fn strength(&self, now_ns: u64) -> (f32, f32) {
-        let elapsed_ms = now_ns.saturating_sub(self.start_ns) as f32 / 1e6;
-        let (low, high) = self.effect.strength_at(elapsed_ms);
-        (low * self.intensity, high * self.intensity)
+    fn elapsed_ms(&self, now_ns: u64) -> f32 {
+        now_ns.saturating_sub(self.start_ns) as f32 / 1e6
     }
+
+    fn motors(&self, now_ns: u64) -> [f32; 4] {
+        self.asset
+            .motors_at(self.elapsed_ms(now_ns))
+            .map(|m| m * self.intensity)
+    }
+
+    fn two_motors(&self, now_ns: u64, adaptive: bool) -> [f32; 2] {
+        self.asset
+            .two_motors_at(self.elapsed_ms(now_ns), adaptive)
+            .map(|m| m * self.intensity)
+    }
+
+    fn effect(&self, side: Side) -> TriggerEffect {
+        match side {
+            Side::Left => self.asset.left_effect,
+            Side::Right => self.asset.right_effect,
+        }
+    }
+}
+
+/// What one pad was last sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PadState {
+    body: [f32; 2],
+    triggers: [f32; 2],
+    effects: [PadTriggerEffect; 2],
+}
+
+impl PadState {
+    fn is_off(&self) -> bool {
+        self.body == [0.0; 2]
+            && self.triggers == [0.0; 2]
+            && self.effects == [PadTriggerEffect::Off; 2]
+    }
+}
+
+fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
 }
 
 /// Plays effects and drives the pads. Call [`HapticsPlayer::update`] once per frame
@@ -198,7 +239,8 @@ pub struct HapticsPlayer {
     playing: Vec<Playing>,
     next: u64,
     vibration: BTreeMap<PlayerSlot, f32>,
-    sent: BTreeMap<DeviceId, (f32, f32)>,
+    caps: BTreeMap<DeviceId, HapticCaps>,
+    sent: BTreeMap<DeviceId, PadState>,
     errors: Vec<String>,
 }
 
@@ -218,18 +260,46 @@ impl HapticsPlayer {
         priority: u8,
         now_ns: u64,
     ) -> HapticHandle {
+        self.play_asset(
+            player,
+            Arc::new(HapticAsset::from(effect)),
+            intensity,
+            priority,
+            now_ns,
+        )
+    }
+
+    /// Starts an asset, mixed with everything else the same way as [`HapticsPlayer::play`].
+    pub fn play_asset(
+        &mut self,
+        player: PlayerSlot,
+        asset: Arc<HapticAsset>,
+        intensity: f32,
+        priority: u8,
+        now_ns: u64,
+    ) -> HapticHandle {
         self.next += 1;
         let handle = HapticHandle(self.next);
+        let end_ns = now_ns.saturating_add(u64::from(asset.duration_ms) * 1_000_000);
         self.playing.push(Playing {
             handle,
             player,
-            effect,
+            asset,
             intensity: intensity.clamp(0.0, 1.0),
             priority,
             start_ns: now_ns,
-            end_ns: now_ns.saturating_add(u64::from(effect.duration_ms) * 1_000_000),
+            end_ns,
         });
         handle
+    }
+
+    /// What a pad can play beyond two body motors. A pad without caps gets two motors.
+    pub fn set_caps(&mut self, pad: DeviceId, caps: HapticCaps) {
+        self.caps.insert(pad, caps);
+    }
+
+    pub fn caps(&self, pad: DeviceId) -> HapticCaps {
+        self.caps.get(&pad).copied().unwrap_or_default()
     }
 
     /// Starts a cue's effect at its intensity and priority.
@@ -280,17 +350,64 @@ impl HapticsPlayer {
             .filter(move |p| Some(p.priority) == top)
     }
 
-    /// Motor strengths a player's pads get now, after the envelopes, the mix and every scale.
+    /// Body motor strengths a player's pads get now, after the envelopes, the mix and every
+    /// scale.
     pub fn strength(&self, player: PlayerSlot, now_ns: u64) -> (f32, f32) {
+        let [low, high, _, _] = self.motors(player, now_ns);
+        (low, high)
+    }
+
+    /// All four motors (low, high, left and right trigger) after the mix and every scale.
+    pub fn motors(&self, player: PlayerSlot, now_ns: u64) -> [f32; 4] {
         let scale = self.vibration(player);
-        let (low, high) = self
-            .top(player, now_ns)
-            .map(|p| p.strength(now_ns))
-            .fold((0.0f32, 0.0f32), |(a, b), (l, h)| (a.max(l), b.max(h)));
-        (
-            (low * scale).clamp(0.0, 1.0),
-            (high * scale).clamp(0.0, 1.0),
-        )
+        let mut out = [0.0f32; 4];
+        for p in self.top(player, now_ns) {
+            for (o, m) in out.iter_mut().zip(p.motors(now_ns)) {
+                *o = o.max(m);
+            }
+        }
+        out.map(|m| (m * scale).clamp(0.0, 1.0))
+    }
+
+    /// What a pad with `caps` gets now.
+    fn pad_state(&self, player: PlayerSlot, now_ns: u64, caps: HapticCaps) -> PadState {
+        let scale = self.vibration(player);
+        let mut state = PadState::default();
+        if caps.trigger_motors {
+            let [low, high, left, right] = self.motors(player, now_ns);
+            state.body = [low, high];
+            state.triggers = [left, right];
+        } else {
+            for p in self.top(player, now_ns) {
+                for (o, m) in state
+                    .body
+                    .iter_mut()
+                    .zip(p.two_motors(now_ns, caps.adaptive_triggers))
+                {
+                    *o = o.max(m);
+                }
+            }
+            state.body = state.body.map(|m| (m * scale).clamp(0.0, 1.0));
+        }
+        // Each trigger takes the newest top-priority effect that does anything; without
+        // adaptive triggers a vibration goes to that trigger's motor instead.
+        for (i, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+            let Some(p) = self
+                .top(player, now_ns)
+                .filter(|p| p.effect(side) != TriggerEffect::Off)
+                .max_by_key(|p| (p.start_ns, p.handle))
+            else {
+                continue;
+            };
+            let k = p.intensity * scale;
+            if caps.adaptive_triggers {
+                state.effects[i] = p.effect(side).scaled(k);
+            } else if caps.trigger_motors {
+                let v = (p.effect(side).fallback_strength() * k).clamp(0.0, 1.0);
+                state.triggers[i] = state.triggers[i].max(v);
+            }
+        }
+        state
     }
 
     /// Ends finished effects and sends each pad the rumble it should have now. Unchanged
@@ -298,33 +415,52 @@ impl HapticsPlayer {
     /// `Stop`.
     pub fn update(&mut self, now_ns: u64, devices: &DeviceManager, sink: &mut dyn HapticsSink) {
         for player in devices.players() {
-            let (low, high) = self.strength(player, now_ns);
             let remaining_ms = self
                 .top(player, now_ns)
                 .map(|p| ((p.end_ns - now_ns) / 1_000_000).max(1) as u32)
                 .max()
                 .unwrap_or(0);
             for pad in devices.pads_for(player) {
-                let before = self.sent.get(&pad).copied().unwrap_or((0.0, 0.0));
-                let same = (before.0 - low).abs() < 1e-4 && (before.1 - high).abs() < 1e-4;
-                if same {
-                    continue;
-                }
-                let off = low <= 0.0 && high <= 0.0;
-                let command = if off {
-                    HapticsCommand::Stop
+                let want = self.pad_state(player, now_ns, self.caps(pad));
+                let before = self.sent.get(&pad).copied().unwrap_or_default();
+                let mut commands = Vec::new();
+                if want.is_off() {
+                    if !before.is_off() {
+                        commands.push(HapticsCommand::Stop);
+                    }
                 } else {
-                    HapticsCommand::Rumble {
-                        low,
-                        high,
-                        duration_ms: remaining_ms,
+                    if !near(before.body, want.body) {
+                        commands.push(HapticsCommand::Rumble {
+                            low: want.body[0],
+                            high: want.body[1],
+                            duration_ms: remaining_ms.max(1),
+                        });
                     }
-                };
-                match sink.send(pad, command) {
-                    Ok(()) => {
-                        self.sent.insert(pad, (low, high));
+                    if !near(before.triggers, want.triggers) {
+                        commands.push(HapticsCommand::TriggerRumble {
+                            left: want.triggers[0],
+                            right: want.triggers[1],
+                            duration_ms: remaining_ms.max(1),
+                        });
                     }
-                    Err(err) => self.errors.push(err.to_string()),
+                    for (i, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+                        if before.effects[i] != want.effects[i] {
+                            commands.push(HapticsCommand::TriggerEffect {
+                                side,
+                                effect: want.effects[i],
+                            });
+                        }
+                    }
+                }
+                let mut ok = true;
+                for command in commands {
+                    if let Err(err) = sink.send(pad, command) {
+                        self.errors.push(err.to_string());
+                        ok = false;
+                    }
+                }
+                if ok {
+                    self.sent.insert(pad, want);
                 }
             }
         }

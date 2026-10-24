@@ -276,7 +276,34 @@ pub enum HapticsCommand {
         high: f32,
         duration_ms: u32,
     },
+    /// Rumble in the triggers' own motors (impulse triggers), 0 to 1, on pads that have them.
+    TriggerRumble {
+        left: f32,
+        right: f32,
+        duration_ms: u32,
+    },
+    /// An adaptive trigger's resistance or vibration, on pads that have them. It holds until
+    /// the next effect for that trigger; [`PadTriggerEffect::Off`] releases it.
+    TriggerEffect {
+        side: Side,
+        effect: PadTriggerEffect,
+    },
+    /// Stops the motors and releases both triggers.
     Stop,
+}
+
+/// What an adaptive trigger does. Positions are 0 (released) to 1 (fully pulled); strengths
+/// and amplitudes 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PadTriggerEffect {
+    #[default]
+    Off,
+    /// Even resistance from `start` to the end of the pull.
+    Feedback { start: f32, strength: f32 },
+    /// Resistance from `start` that gives way at `end`, like a trigger's break.
+    Weapon { start: f32, end: f32, strength: f32 },
+    /// The trigger vibrates at `frequency_hz`.
+    Vibration { frequency_hz: f32, amplitude: f32 },
 }
 
 /// Which gamepad backend [`RawInput`] runs.
