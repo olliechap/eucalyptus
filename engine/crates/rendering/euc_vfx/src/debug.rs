@@ -224,7 +224,8 @@ pub(crate) fn budget_panel(rows: &[BudgetRow]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{SpawnVfx, VfxSeed, VfxWorld};
+    use crate::attach::SpawnVfx;
+    use crate::world::{VfxSeed, VfxWorld};
     use euc_vfx_graph::VfxSystem;
 
     #[test]

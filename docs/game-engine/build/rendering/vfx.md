@@ -93,7 +93,7 @@ attribute layout (Slang later, with MAT-09).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** An `Emitter` component attaches an effect to an entity or bone, stops when its owner dies,
 and gameplay spawns effects with ECS events; pooling keeps spawn latency inside a frame.
@@ -103,6 +103,8 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 **Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Gameplay never waits on the GPU.
+
+**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-16, which the animation build spec does not list yet.
 
 ### VFX-06 Ribbons, beams and mesh particles
 

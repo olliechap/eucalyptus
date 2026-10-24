@@ -43,6 +43,7 @@ use euc_rhi::{
     TextureDesc, TextureUsage,
 };
 
+use crate::attach::{AttachReport, SpawnVfx};
 use crate::debug::{
     bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
     VERTEX_FLOATS,
@@ -50,8 +51,8 @@ use crate::debug::{
 use crate::settings::VfxTier;
 use crate::timing::PassTimings;
 use crate::world::{
-    EmitterBounds, SpawnVfx, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo,
-    VfxStats, VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
+    EmitterBounds, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo, VfxStats,
+    VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
 use euc_vfx_graph::{VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
@@ -607,17 +608,57 @@ impl Vfx {
         self.lock().world.emitter_bounds()
     }
 
-    /// Live particles per emitter, as of the last frame. Blocks until the GPU is done.
-    pub fn read_alive(&self, device: &Device, id: VfxInstanceId) -> Result<Vec<u32>, VfxError> {
+    /// Drains the previous schedule run's [`SpawnVfx`] events; [`VfxPlugin`] calls it.
+    ///
+    /// [`VfxPlugin`]: crate::VfxPlugin
+    pub fn drain(&self, world: &euc_ecs::World) -> Result<u32, VfxError> {
+        self.lock().world.drain(world)
+    }
+
+    /// Reconciles `Emitter` entities and moves attached effects. The feature's `extract` calls
+    /// it each frame.
+    pub fn sync_ecs(&self, world: &euc_ecs::World) -> AttachReport {
+        self.lock().world.sync_ecs(world)
+    }
+
+    /// Pre-sizes the instance pool so up to `n` live effects spawn without growing it.
+    pub fn reserve_instances(&self, n: u32) {
+        self.lock().world.reserve_instances(n);
+    }
+
+    /// Runs `f` on the CPU world, for tools and tests.
+    pub fn with_world<R>(&self, f: impl FnOnce(&mut VfxWorld) -> R) -> R {
+        f(&mut self.lock().world)
+    }
+
+    /// The effect of an entity's `Emitter`.
+    pub fn emitter_instance(&self, entity: euc_ecs::Entity) -> Option<VfxInstanceId> {
+        self.lock().world.emitter_instance(entity)
+    }
+
+    /// An effect's records and one heap buffer, copied out so a readback never holds the lock
+    /// while it waits on the GPU.
+    #[allow(clippy::type_complexity)]
+    fn readback_of(
+        &self,
+        id: VfxInstanceId,
+        buffer: impl Fn(&Heap) -> Buffer,
+    ) -> Result<(Vec<(u32, u32, u32)>, Buffer), VfxError> {
         let state = self.lock();
         let records = state
             .world
             .records(id)
             .ok_or(VfxError::UnknownInstance(id))?;
         let heap = state.heap.as_ref().ok_or(VfxError::NotReady)?;
+        Ok((records, buffer(heap)))
+    }
+
+    /// Live particles per emitter, as of the last frame. Blocks until the GPU is done.
+    pub fn read_alive(&self, device: &Device, id: VfxInstanceId) -> Result<Vec<u32>, VfxError> {
+        let (records, counters) = self.readback_of(id, |heap| heap.counters)?;
         let mut out = Vec::new();
         for (record, _, _) in records {
-            let bytes = device.read_buffer(heap.counters, record as u64 * 16, 4)?;
+            let bytes = device.read_buffer(counters, record as u64 * 16, 4)?;
             let alive = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             out.push(alive.max(0) as u32);
         }
@@ -630,16 +671,11 @@ impl Vfx {
         device: &Device,
         id: VfxInstanceId,
     ) -> Result<Vec<ParticleSample>, VfxError> {
-        let state = self.lock();
-        let records = state
-            .world
-            .records(id)
-            .ok_or(VfxError::UnknownInstance(id))?;
-        let heap = state.heap.as_ref().ok_or(VfxError::NotReady)?;
+        let (records, particles) = self.readback_of(id, |heap| heap.particles)?;
         let mut out = Vec::new();
         for (_, base, capacity) in records {
             let bytes = device.read_buffer(
-                heap.particles,
+                particles,
                 base as u64 * PARTICLE_BYTES,
                 capacity as u64 * PARTICLE_BYTES,
             )?;
@@ -849,6 +885,11 @@ impl RenderFeature for VfxFeature {
             SCENE_HDR,
             UseKind::Modify,
         )]
+    }
+
+    /// Moves attached effects and reconciles `Emitter` entities, on the game thread.
+    fn extract(&mut self, world: &euc_ecs::World, _out: &mut euc_renderer::RenderWorld) {
+        self.lock().world.sync_ecs(world);
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
