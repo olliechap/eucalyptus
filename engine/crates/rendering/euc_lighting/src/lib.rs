@@ -18,6 +18,8 @@ mod feature;
 mod gpu;
 pub mod lights;
 pub mod probes;
+#[cfg(feature = "reference")]
+pub mod reference;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;

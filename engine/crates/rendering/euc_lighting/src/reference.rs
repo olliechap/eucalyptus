@@ -1,0 +1,979 @@
+//! The path-traced reference (LGT-03): ground truth for lighting goldens, never on a shipping
+//! path. It is behind the `reference` feature and no renderer feature calls it.
+//!
+//! A [`RefScene`] is triangles with Lambertian materials (an albedo and an emitted radiance), a
+//! uniform sky radiance and an optional sun. [`Bvh::build`] splits its triangles on the CPU at
+//! the median of the widest centroid axis, and the same flattened nodes are traced by
+//! [`trace_cpu`] and, in compute, by [`PathTracer`]. Both run the same unbiased estimator: camera
+//! rays jittered in the pixel, emission counted where a path hits it, the sun by a shadow ray
+//! at every bounce (it is a delta light, so no path hits it), the sky where a path escapes,
+//! cosine-weighted bounces, and Russian roulette from the fourth bounce. Every random number
+//! comes from a PCG hash of the pixel, the sample number and the seed, so a trace is the same on
+//! every run. Radiance is in the lighting module's units (nits, sun illuminance in lux).
+//!
+//! Positions are `f32` in the scene's own frame: put the scene near its origin.
+
+use euc_rhi::{
+    BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
+    BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, PipelineDesc,
+    PipelineHandle, ShaderLibrary, ShaderStages,
+};
+
+use crate::LightingError;
+
+/// Bounces after which every path ends. Russian roulette ends almost all of them sooner.
+pub const MAX_BOUNCES: u32 = 64;
+/// Bounces before Russian roulette starts.
+const ROULETTE_AFTER: u32 = 3;
+/// Most triangles in a BVH leaf.
+const LEAF_TRIANGLES: usize = 4;
+/// Ray offset off a surface, in metres.
+const EPSILON: f32 = 1e-4;
+/// Traversal stack depth in the kernel; the build never goes deeper.
+const STACK: usize = 32;
+/// How far a box's exit distance is widened, so rounding never culls a hit on its face.
+const SLAB_SLACK: f32 = 1.0 + 1e-5;
+/// Samples per pixel in one dispatch.
+const SAMPLES_PER_DISPATCH: u32 = 16;
+
+type V3 = [f32; 3];
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn mul(a: V3, b: V3) -> V3 {
+    [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+}
+fn scale(a: V3, s: f32) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn normalize(a: V3) -> V3 {
+    let len = dot(a, a).sqrt();
+    if len > 0.0 {
+        scale(a, 1.0 / len)
+    } else {
+        a
+    }
+}
+
+/// A Lambertian surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefMaterial {
+    /// Linear reflectance per channel, 0 to 1.
+    pub albedo: V3,
+    /// Emitted radiance in nits, the same from both sides.
+    pub emission: V3,
+}
+
+impl RefMaterial {
+    pub fn diffuse(albedo: V3) -> Self {
+        Self {
+            albedo,
+            emission: [0.0; 3],
+        }
+    }
+
+    pub fn emissive(emission: V3) -> Self {
+        Self {
+            albedo: [0.0; 3],
+            emission,
+        }
+    }
+}
+
+/// A directional light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefSun {
+    /// Unit direction toward the sun.
+    pub direction: V3,
+    /// Illuminance on a surface facing the sun, per channel, in lux.
+    pub illuminance: V3,
+}
+
+/// What the reference traces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RefScene {
+    /// Three corners per triangle.
+    pub triangles: Vec<[V3; 3]>,
+    /// The material of each triangle.
+    pub triangle_material: Vec<u32>,
+    pub materials: Vec<RefMaterial>,
+    /// Radiance of every direction a path escapes in, in nits.
+    pub sky: V3,
+    pub sun: Option<RefSun>,
+}
+
+impl RefScene {
+    pub fn material(&mut self, material: RefMaterial) -> u32 {
+        self.materials.push(material);
+        self.materials.len() as u32 - 1
+    }
+
+    pub fn triangle(&mut self, corners: [V3; 3], material: u32) {
+        self.triangles.push(corners);
+        self.triangle_material.push(material);
+    }
+
+    /// A quad of corners in order around its edge.
+    pub fn quad(&mut self, corners: [V3; 4], material: u32) {
+        let [a, b, c, d] = corners;
+        self.triangle([a, b, c], material);
+        self.triangle([a, c, d], material);
+    }
+
+    /// An axis-aligned box's six faces.
+    pub fn cuboid(&mut self, min: V3, max: V3, material: u32) {
+        let corner = |i: usize| {
+            [
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            ]
+        };
+        for face in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            self.quad(face.map(corner), material);
+        }
+    }
+
+    /// A convex UV sphere of `rings` latitude bands and `2 * rings` longitude segments.
+    pub fn sphere(&mut self, center: V3, radius: f32, rings: u32, material: u32) {
+        let segments = rings * 2;
+        let point = |ring: u32, segment: u32| {
+            let theta = std::f32::consts::PI * ring as f32 / rings as f32;
+            let phi = std::f32::consts::TAU * segment as f32 / segments as f32;
+            add(
+                center,
+                scale(
+                    [
+                        theta.sin() * phi.cos(),
+                        theta.cos(),
+                        theta.sin() * phi.sin(),
+                    ],
+                    radius,
+                ),
+            )
+        };
+        for ring in 0..rings {
+            for segment in 0..segments {
+                let (a, b) = (point(ring, segment), point(ring, segment + 1));
+                let (c, d) = (point(ring + 1, segment + 1), point(ring + 1, segment));
+                if ring > 0 {
+                    self.triangle([a, b, c], material);
+                }
+                if ring + 1 < rings {
+                    self.triangle([a, c, d], material);
+                }
+            }
+        }
+    }
+
+    /// The white furnace: a sphere of `albedo` alone under a sky of radiance 1. A convex
+    /// Lambertian sphere reflects `albedo` of the sky, so with albedo 1 it vanishes.
+    pub fn white_furnace(albedo: f32) -> Self {
+        let mut scene = Self {
+            sky: [1.0; 3],
+            ..Self::default()
+        };
+        let m = scene.material(RefMaterial::diffuse([albedo; 3]));
+        scene.sphere([0.0; 3], 1.0, 12, m);
+        scene
+    }
+
+    /// A closed box whose walls all emit `emission` and reflect `albedo`. Radiance inside is
+    /// `emission / (1 - albedo)` everywhere: every bounce of every path counts.
+    pub fn closed_furnace(albedo: f32, emission: f32) -> Self {
+        let mut scene = Self::default();
+        let m = scene.material(RefMaterial {
+            albedo: [albedo; 3],
+            emission: [emission; 3],
+        });
+        scene.cuboid([-1.0; 3], [1.0; 3], m);
+        scene
+    }
+
+    /// A Cornell box, 2 m on a side with its open side toward +z, a ceiling light, and two
+    /// blocks. Look at it from `cornell_camera`.
+    pub fn cornell_box() -> Self {
+        let mut scene = Self::default();
+        let white = scene.material(RefMaterial::diffuse([0.73, 0.73, 0.73]));
+        let red = scene.material(RefMaterial::diffuse([0.65, 0.05, 0.05]));
+        let green = scene.material(RefMaterial::diffuse([0.12, 0.45, 0.15]));
+        let light = scene.material(RefMaterial::emissive([15.0, 15.0, 15.0]));
+        let (l, h) = (-1.0, 1.0);
+        scene.quad([[l, l, l], [h, l, l], [h, l, h], [l, l, h]], white);
+        scene.quad([[l, h, l], [l, h, h], [h, h, h], [h, h, l]], white);
+        scene.quad([[l, l, l], [l, h, l], [h, h, l], [h, l, l]], white);
+        scene.quad([[l, l, l], [l, l, h], [l, h, h], [l, h, l]], red);
+        scene.quad([[h, l, l], [h, h, l], [h, h, h], [h, l, h]], green);
+        let s = 0.25;
+        let y = h - 1e-3;
+        scene.quad([[-s, y, -s], [s, y, -s], [s, y, s], [-s, y, s]], light);
+        scene.cuboid([-0.6, l, -0.5], [-0.05, 0.2, 0.1], white);
+        scene.cuboid([0.15, l, 0.0], [0.65, -0.4, 0.5], white);
+        scene
+    }
+
+    /// The camera that frames [`RefScene::cornell_box`].
+    pub fn cornell_camera(width: u32, height: u32) -> RefCamera {
+        RefCamera::looking_at([0.0, 0.0, 3.9], [0.0; 3], 0.7, width, height)
+    }
+}
+
+/// A pinhole camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefCamera {
+    pub position: V3,
+    /// Unit view direction.
+    pub forward: V3,
+    /// Unit up, at right angles to `forward`.
+    pub up: V3,
+    /// Vertical field of view in radians.
+    pub fov_y: f32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl RefCamera {
+    pub fn looking_at(position: V3, target: V3, fov_y: f32, width: u32, height: u32) -> Self {
+        let forward = normalize(sub(target, position));
+        let world_up = if forward[1].abs() > 0.99 {
+            [0.0, 0.0, -1.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let right = normalize(cross(forward, world_up));
+        Self {
+            position,
+            forward,
+            up: cross(right, forward),
+            fov_y,
+            width,
+            height,
+        }
+    }
+
+    /// `(right, up)` scaled to the image plane at distance 1.
+    fn plane(&self) -> (V3, V3) {
+        let tan = (self.fov_y * 0.5).tan();
+        let aspect = self.width as f32 / self.height as f32;
+        let right = normalize(cross(self.forward, self.up));
+        (scale(right, tan * aspect), scale(self.up, tan))
+    }
+}
+
+/// One flattened BVH node: an inner node's left child follows it and `next` is its right child;
+/// a leaf's triangles are `next..next + count` in [`Bvh::triangles`] order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BvhNode {
+    pub min: V3,
+    pub max: V3,
+    pub next: u32,
+    /// Triangles in a leaf, 0 for an inner node.
+    pub count: u32,
+}
+
+/// A bounding volume hierarchy over a scene's triangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bvh {
+    pub nodes: Vec<BvhNode>,
+    /// Scene triangle indices in leaf order.
+    pub triangles: Vec<u32>,
+}
+
+impl Bvh {
+    /// Splits at the median of the widest centroid axis down to [`LEAF_TRIANGLES`]. Ties keep
+    /// index order, so a scene always builds the same tree.
+    pub fn build(scene: &RefScene) -> Self {
+        let mut bvh = Self {
+            nodes: Vec::new(),
+            triangles: (0..scene.triangles.len() as u32).collect(),
+        };
+        if !scene.triangles.is_empty() {
+            let n = bvh.triangles.len();
+            bvh.split(scene, 0, n, 0);
+        }
+        bvh
+    }
+
+    fn split(&mut self, scene: &RefScene, first: usize, end: usize, depth: usize) {
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let (mut cmin, mut cmax) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &t in &self.triangles[first..end] {
+            let tri = scene.triangles[t as usize];
+            let c = centroid(&tri);
+            for k in 0..3 {
+                for p in tri {
+                    min[k] = min[k].min(p[k]);
+                    max[k] = max[k].max(p[k]);
+                }
+                cmin[k] = cmin[k].min(c[k]);
+                cmax[k] = cmax[k].max(c[k]);
+            }
+        }
+        let index = self.nodes.len();
+        self.nodes.push(BvhNode {
+            min,
+            max,
+            next: first as u32,
+            count: (end - first) as u32,
+        });
+        if end - first <= LEAF_TRIANGLES || depth + 2 >= STACK {
+            return;
+        }
+        let axis = (0..3)
+            .max_by(|&a, &b| (cmax[a] - cmin[a]).total_cmp(&(cmax[b] - cmin[b])))
+            .unwrap_or(0);
+        self.triangles[first..end].sort_by(|&a, &b| {
+            centroid(&scene.triangles[a as usize])[axis]
+                .total_cmp(&centroid(&scene.triangles[b as usize])[axis])
+                .then(a.cmp(&b))
+        });
+        let mid = first + (end - first) / 2;
+        self.nodes[index].count = 0;
+        self.split(scene, first, mid, depth + 1);
+        self.nodes[index].next = self.nodes.len() as u32;
+        self.split(scene, mid, end, depth + 1);
+    }
+
+    /// The nearest hit along a ray: `(distance, scene triangle)`.
+    pub fn intersect(
+        &self,
+        scene: &RefScene,
+        origin: V3,
+        dir: V3,
+        t_max: f32,
+    ) -> Option<(f32, u32)> {
+        let inv = dir.map(|d| 1.0 / d);
+        let mut best: Option<(f32, u32)> = None;
+        let mut stack = [0u32; STACK];
+        let mut top = 0;
+        if self.nodes.is_empty() {
+            return None;
+        }
+        stack[0] = 0;
+        top += 1;
+        while top > 0 {
+            top -= 1;
+            let at = stack[top];
+            let node = self.nodes[at as usize];
+            let limit = best.map_or(t_max, |b| b.0);
+            if !slab(&node, origin, inv, limit) {
+                continue;
+            }
+            if node.count > 0 {
+                for i in node.next..node.next + node.count {
+                    let t = self.triangles[i as usize];
+                    if let Some(d) = hit(&scene.triangles[t as usize], origin, dir)
+                        && d < best.map_or(t_max, |b| b.0)
+                    {
+                        best = Some((d, t));
+                    }
+                }
+            } else {
+                stack[top] = node.next;
+                stack[top + 1] = at + 1;
+                top += 2;
+            }
+        }
+        best
+    }
+}
+
+fn centroid(tri: &[V3; 3]) -> V3 {
+    scale(add(add(tri[0], tri[1]), tri[2]), 1.0 / 3.0)
+}
+
+fn slab(node: &BvhNode, origin: V3, inv: V3, t_max: f32) -> bool {
+    let (mut near, mut far) = (0.0f32, t_max);
+    for k in 0..3 {
+        let a = (node.min[k] - origin[k]) * inv[k];
+        let b = (node.max[k] - origin[k]) * inv[k];
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    // Widened so a hit on the box's own face is not lost to rounding.
+    near <= far * SLAB_SLACK
+}
+
+/// Möller–Trumbore, both sides.
+fn hit(tri: &[V3; 3], origin: V3, dir: V3) -> Option<f32> {
+    let e1 = sub(tri[1], tri[0]);
+    let e2 = sub(tri[2], tri[0]);
+    let p = cross(dir, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(origin, tri[0]);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(dir, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = dot(e2, q) * inv;
+    (t > EPSILON).then_some(t)
+}
+
+/// The PCG hash, as the kernel has it.
+fn pcg(v: u32) -> u32 {
+    let state = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    (word >> 22) ^ word
+}
+
+struct Rng(u32);
+
+impl Rng {
+    fn new(pixel: u32, sample: u32, seed: u32) -> Self {
+        Self(pcg(pixel ^ pcg(sample.wrapping_add(pcg(seed)))))
+    }
+
+    fn next(&mut self) -> f32 {
+        self.0 = pcg(self.0);
+        (self.0 >> 8) as f32 * (1.0 / 16_777_216.0)
+    }
+}
+
+/// A traced image: linear radiance per pixel, rows from the top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<V3>,
+}
+
+impl RefImage {
+    pub fn pixel(&self, x: u32, y: u32) -> V3 {
+        self.pixels[(y * self.width + x) as usize]
+    }
+
+    /// Mean radiance over a rectangle `[x0, x1) × [y0, y1)`.
+    pub fn mean_in(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> V3 {
+        let mut sum = [0.0f64; 3];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = self.pixel(x, y);
+                for k in 0..3 {
+                    sum[k] += p[k] as f64;
+                }
+            }
+        }
+        let n = ((x1 - x0) * (y1 - y0)).max(1) as f64;
+        sum.map(|s| (s / n) as f32)
+    }
+
+    pub fn mean(&self) -> V3 {
+        self.mean_in(0, 0, self.width, self.height)
+    }
+
+    /// Root mean square difference from a constant radiance, over every channel.
+    pub fn rms_from(&self, value: f32) -> f32 {
+        let sum: f64 = self
+            .pixels
+            .iter()
+            .flat_map(|p| p.iter())
+            .map(|c| ((c - value) as f64).powi(2))
+            .sum();
+        (sum / (self.pixels.len() * 3).max(1) as f64).sqrt() as f32
+    }
+}
+
+/// One path through pixel `(x, y)`.
+fn trace_path(
+    scene: &RefScene,
+    bvh: &Bvh,
+    camera: &RefCamera,
+    x: u32,
+    y: u32,
+    rng: &mut Rng,
+) -> V3 {
+    let (right, up) = camera.plane();
+    let nx = (x as f32 + rng.next()) / camera.width as f32 * 2.0 - 1.0;
+    let ny = 1.0 - (y as f32 + rng.next()) / camera.height as f32 * 2.0;
+    let mut origin = camera.position;
+    let mut dir = normalize(add(camera.forward, add(scale(right, nx), scale(up, ny))));
+    let mut throughput = [1.0f32; 3];
+    let mut radiance = [0.0f32; 3];
+    for bounce in 0..MAX_BOUNCES {
+        let Some((t, tri)) = bvh.intersect(scene, origin, dir, f32::MAX) else {
+            radiance = add(radiance, mul(throughput, scene.sky));
+            break;
+        };
+        let material = scene.materials[scene.triangle_material[tri as usize] as usize];
+        radiance = add(radiance, mul(throughput, material.emission));
+        let corners = scene.triangles[tri as usize];
+        let mut n = normalize(cross(
+            sub(corners[1], corners[0]),
+            sub(corners[2], corners[0]),
+        ));
+        if dot(n, dir) > 0.0 {
+            n = scale(n, -1.0);
+        }
+        let point = add(add(origin, scale(dir, t)), scale(n, EPSILON));
+        if let Some(sun) = scene.sun {
+            let cos = dot(n, sun.direction);
+            if cos > 0.0
+                && bvh
+                    .intersect(scene, point, sun.direction, f32::MAX)
+                    .is_none()
+            {
+                let lit = scale(
+                    mul(material.albedo, sun.illuminance),
+                    cos / std::f32::consts::PI,
+                );
+                radiance = add(radiance, mul(throughput, lit));
+            }
+        }
+        throughput = mul(throughput, material.albedo);
+        if bounce >= ROULETTE_AFTER {
+            let keep = throughput[0].max(throughput[1]).max(throughput[2]).min(1.0);
+            if rng.next() >= keep {
+                break;
+            }
+            throughput = scale(throughput, 1.0 / keep);
+        }
+        if throughput == [0.0; 3] {
+            break;
+        }
+        origin = point;
+        dir = cosine_sample(n, rng.next(), rng.next());
+    }
+    radiance
+}
+
+/// A cosine-weighted direction around `n`.
+fn cosine_sample(n: V3, u1: f32, u2: f32) -> V3 {
+    let r = u1.sqrt();
+    let phi = std::f32::consts::TAU * u2;
+    let (tx, ty) = (r * phi.cos(), r * phi.sin());
+    let tz = (1.0 - u1).max(0.0).sqrt();
+    let a = if n[0].abs() > 0.9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let t = normalize(cross(a, n));
+    let b = cross(n, t);
+    normalize(add(add(scale(t, tx), scale(b, ty)), scale(n, tz)))
+}
+
+/// Traces `samples` paths per pixel on the CPU: the oracle the GPU tracer is checked against.
+pub fn trace_cpu(
+    scene: &RefScene,
+    bvh: &Bvh,
+    camera: &RefCamera,
+    samples: u32,
+    seed: u32,
+) -> RefImage {
+    let mut pixels = Vec::with_capacity((camera.width * camera.height) as usize);
+    for y in 0..camera.height {
+        for x in 0..camera.width {
+            let mut sum = [0.0f32; 3];
+            for s in 0..samples {
+                let mut rng = Rng::new(y * camera.width + x, s, seed);
+                sum = add(sum, trace_path(scene, bvh, camera, x, y, &mut rng));
+            }
+            pixels.push(scale(sum, 1.0 / samples.max(1) as f32));
+        }
+    }
+    RefImage {
+        width: camera.width,
+        height: camera.height,
+        pixels,
+    }
+}
+
+const TRACE_WGSL: &str = r#"
+struct Params {
+    origin: vec4<f32>,
+    forward: vec4<f32>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    sky: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_e: vec4<f32>,
+    // width, height, first sample, samples
+    a: vec4<u32>,
+    // max bounces, has sun, seed, roulette after
+    b: vec4<u32>,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+// Three vec4 per triangle in leaf order: corners in xyz, the material in the first w.
+@group(0) @binding(1) var<storage, read> tris: array<vec4<f32>>;
+// Two vec4 per node: min and `next` in w, max and `count` in w (bit casts).
+@group(0) @binding(2) var<storage, read> nodes: array<vec4<f32>>;
+// Two vec4 per material: albedo, emission.
+@group(0) @binding(3) var<storage, read> materials: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
+
+const EPSILON: f32 = 1e-4;
+const BIG: f32 = 3.4e38;
+
+fn pcg(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+var<private> rng_state: u32;
+fn rnd() -> f32 {
+    rng_state = pcg(rng_state);
+    return f32(rng_state >> 8u) * (1.0 / 16777216.0);
+}
+
+fn slab(i: u32, o: vec3<f32>, inv: vec3<f32>, t_max: f32) -> bool {
+    let a = (nodes[i * 2u].xyz - o) * inv;
+    let b = (nodes[i * 2u + 1u].xyz - o) * inv;
+    let near = max(max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z)), 0.0);
+    let far = min(min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z)), t_max);
+    return near <= far * 1.00001;
+}
+
+fn hit(t: u32, o: vec3<f32>, d: vec3<f32>) -> f32 {
+    let p0 = tris[t * 3u].xyz;
+    let e1 = tris[t * 3u + 1u].xyz - p0;
+    let e2 = tris[t * 3u + 2u].xyz - p0;
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if (abs(det) < 1e-12) { return -1.0; }
+    let inv = 1.0 / det;
+    let s = o - p0;
+    let u = dot(s, p) * inv;
+    if (u < 0.0 || u > 1.0) { return -1.0; }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if (v < 0.0 || u + v > 1.0) { return -1.0; }
+    let dist = dot(e2, q) * inv;
+    if (dist > EPSILON) { return dist; }
+    return -1.0;
+}
+
+struct Hit {
+    // Negative for none.
+    dist: f32,
+    // In leaf order.
+    tri: u32,
+};
+
+fn intersect(o: vec3<f32>, d: vec3<f32>) -> Hit {
+    let inv = 1.0 / d;
+    var best = BIG;
+    var best_tri = 0u;
+    var found = false;
+    var stack: array<u32, 32>;
+    var top = 1u;
+    stack[0] = 0u;
+    loop {
+        if (top == 0u) { break; }
+        top -= 1u;
+        let at = stack[top];
+        if (!slab(at, o, inv, best)) { continue; }
+        let next = bitcast<u32>(nodes[at * 2u].w);
+        let count = bitcast<u32>(nodes[at * 2u + 1u].w);
+        if (count > 0u) {
+            for (var i = next; i < next + count; i++) {
+                let dist = hit(i, o, d);
+                if (dist > 0.0 && dist < best) {
+                    best = dist;
+                    best_tri = i;
+                    found = true;
+                }
+            }
+        } else {
+            stack[top] = next;
+            stack[top + 1u] = at + 1u;
+            top += 2u;
+        }
+    }
+    if (!found) { return Hit(-1.0, 0u); }
+    return Hit(best, best_tri);
+}
+
+fn cosine_sample(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
+    let r = sqrt(u1);
+    let phi = 6.28318530717958647692 * u2;
+    let tz = sqrt(max(1.0 - u1, 0.0));
+    var a = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(n.x) > 0.9) { a = vec3<f32>(0.0, 1.0, 0.0); }
+    let t = normalize(cross(a, n));
+    let b = cross(n, t);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * tz);
+}
+
+fn trace(x: u32, y: u32) -> vec3<f32> {
+    let w = params.a.x;
+    let h = params.a.y;
+    let nx = (f32(x) + rnd()) / f32(w) * 2.0 - 1.0;
+    let ny = 1.0 - (f32(y) + rnd()) / f32(h) * 2.0;
+    var o = params.origin.xyz;
+    var d = normalize(params.forward.xyz + params.right.xyz * nx + params.up.xyz * ny);
+    var throughput = vec3<f32>(1.0);
+    var radiance = vec3<f32>(0.0);
+    for (var bounce = 0u; bounce < params.b.x; bounce++) {
+        let found = intersect(o, d);
+        if (found.dist < 0.0) {
+            radiance += throughput * params.sky.xyz;
+            break;
+        }
+        let t = found.tri;
+        let m = u32(tris[t * 3u].w);
+        let albedo = materials[m * 2u].xyz;
+        radiance += throughput * materials[m * 2u + 1u].xyz;
+        let p0 = tris[t * 3u].xyz;
+        var n = normalize(cross(tris[t * 3u + 1u].xyz - p0, tris[t * 3u + 2u].xyz - p0));
+        if (dot(n, d) > 0.0) { n = -n; }
+        let point = o + d * found.dist + n * EPSILON;
+        if (params.b.y != 0u) {
+            let cos_sun = dot(n, params.sun_dir.xyz);
+            if (cos_sun > 0.0 && intersect(point, params.sun_dir.xyz).dist < 0.0) {
+                radiance += throughput * albedo * params.sun_e.xyz * (cos_sun / 3.14159265358979323846);
+            }
+        }
+        throughput *= albedo;
+        if (bounce >= params.b.w) {
+            let keep = min(max(max(throughput.x, throughput.y), throughput.z), 1.0);
+            if (rnd() >= keep) { break; }
+            throughput *= 1.0 / keep;
+        }
+        if (all(throughput == vec3<f32>(0.0))) { break; }
+        o = point;
+        let u1 = rnd();
+        let u2 = rnd();
+        d = cosine_sample(n, u1, u2);
+    }
+    return radiance;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let w = params.a.x;
+    if (id.x >= w || id.y >= params.a.y) { return; }
+    let pixel = id.y * w + id.x;
+    var sum = vec3<f32>(0.0);
+    for (var s = 0u; s < params.a.w; s++) {
+        rng_state = pcg(pixel ^ pcg((params.a.z + s) + pcg(params.b.z)));
+        sum += trace(id.x, id.y);
+    }
+    accum[pixel] += vec4<f32>(sum, 0.0);
+}
+"#;
+
+/// The compute path tracer over one scene. Each [`PathTracer::render`] traces from nothing and
+/// waits for the GPU: it is for tests and offline captures, not frames.
+pub struct PathTracer {
+    device: Device,
+    scene: RefScene,
+    pipeline: PipelineHandle,
+    layout: euc_rhi::BindGroupLayout,
+    params: Buffer,
+    tris: Buffer,
+    nodes: Buffer,
+    materials: Buffer,
+}
+
+fn bytes_f32(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+impl PathTracer {
+    /// Builds the scene's BVH and uploads it.
+    pub fn new(device: &Device, scene: &RefScene) -> Result<Self, LightingError> {
+        let bvh = Bvh::build(scene);
+        let mut tris = Vec::with_capacity(bvh.triangles.len() * 12);
+        for &t in &bvh.triangles {
+            let corners = scene.triangles[t as usize];
+            for (k, c) in corners.iter().enumerate() {
+                let w = if k == 0 {
+                    scene.triangle_material[t as usize] as f32
+                } else {
+                    0.0
+                };
+                tris.extend_from_slice(&[c[0], c[1], c[2], w]);
+            }
+        }
+        let mut nodes = Vec::with_capacity(bvh.nodes.len() * 8);
+        for n in &bvh.nodes {
+            nodes.extend_from_slice(&[n.min[0], n.min[1], n.min[2], f32::from_bits(n.next)]);
+            nodes.extend_from_slice(&[n.max[0], n.max[1], n.max[2], f32::from_bits(n.count)]);
+        }
+        let mut materials = Vec::with_capacity(scene.materials.len() * 8);
+        for m in &scene.materials {
+            materials.extend_from_slice(&[m.albedo[0], m.albedo[1], m.albedo[2], 0.0]);
+            materials.extend_from_slice(&[m.emission[0], m.emission[1], m.emission[2], 0.0]);
+        }
+        // Empty scenes still bind something.
+        for v in [&mut tris, &mut nodes, &mut materials] {
+            if v.is_empty() {
+                v.extend_from_slice(&[0.0; 8]);
+            }
+        }
+        let storage = |label: &str, data: &[f32]| {
+            device.create_buffer_init(
+                &BufferDesc::new(label, data.len() as u64 * 4, BufferUsage::STORAGE),
+                &bytes_f32(data),
+            )
+        };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "lighting.reference",
+            [
+                BindingType::UniformBuffer,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_RW,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, ShaderStages::COMPUTE, ty))
+            .collect(),
+        ))?;
+        let library = ShaderLibrary::new();
+        let pipeline = device.pipeline_cache().get_or_create_blocking(
+            &PipelineDesc::Compute(ComputePipelineDesc {
+                label: "lighting.reference".into(),
+                shader: library.stage(TRACE_WGSL, "main"),
+                layouts: vec![layout],
+                push_constant_bytes: 0,
+            }),
+            &library,
+        );
+        Ok(Self {
+            device: device.clone(),
+            scene: scene.clone(),
+            pipeline,
+            layout,
+            params: device.create_buffer(&BufferDesc::new(
+                "lighting.reference.params",
+                144,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            tris: storage("lighting.reference.triangles", &tris)?,
+            nodes: storage("lighting.reference.nodes", &nodes)?,
+            materials: storage("lighting.reference.materials", &materials)?,
+        })
+    }
+
+    /// Traces `samples` paths per pixel and reads the image back.
+    pub fn render(
+        &self,
+        camera: &RefCamera,
+        samples: u32,
+        seed: u32,
+    ) -> Result<RefImage, LightingError> {
+        let device = &self.device;
+        let pixels = (camera.width * camera.height) as u64;
+        let accum = device.create_buffer_init(
+            &BufferDesc::new(
+                "lighting.reference.accum",
+                pixels * 16,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ),
+            &vec![0; pixels as usize * 16],
+        )?;
+        let group = device.create_bind_group(&BindGroupDesc::sequential(
+            "lighting.reference",
+            self.layout,
+            vec![
+                BindingResource::buffer(self.params),
+                BindingResource::buffer(self.tris),
+                BindingResource::buffer(self.nodes),
+                BindingResource::buffer(self.materials),
+                BindingResource::buffer(accum),
+            ],
+        ))?;
+        let (right, up) = camera.plane();
+        let sun = self.scene.sun;
+        let mut first = 0;
+        while first < samples {
+            let count = SAMPLES_PER_DISPATCH.min(samples - first);
+            let mut bytes = bytes_f32(&[
+                camera.position[0],
+                camera.position[1],
+                camera.position[2],
+                0.0,
+                camera.forward[0],
+                camera.forward[1],
+                camera.forward[2],
+                0.0,
+                right[0],
+                right[1],
+                right[2],
+                0.0,
+                up[0],
+                up[1],
+                up[2],
+                0.0,
+                self.scene.sky[0],
+                self.scene.sky[1],
+                self.scene.sky[2],
+                0.0,
+            ]);
+            let (dir, e) = sun.map_or(([0.0; 3], [0.0; 3]), |s| (s.direction, s.illuminance));
+            bytes.extend(bytes_f32(&[
+                dir[0], dir[1], dir[2], 0.0, e[0], e[1], e[2], 0.0,
+            ]));
+            for v in [
+                camera.width,
+                camera.height,
+                first,
+                count,
+                MAX_BOUNCES,
+                sun.is_some() as u32,
+                seed,
+                ROULETTE_AFTER,
+            ] {
+                bytes.extend(v.to_le_bytes());
+            }
+            device.write_buffer(self.params, 0, &bytes)?;
+            device.submit_with("lighting.reference", |encoder| {
+                encoder.begin_compute_pass(&ComputePassDesc::new("lighting.reference"));
+                encoder.set_pipeline(self.pipeline);
+                encoder.set_bind_group(0, group);
+                encoder.dispatch(camera.width.div_ceil(8), camera.height.div_ceil(8), 1);
+                encoder.end_compute_pass();
+            });
+            first += count;
+        }
+        let data = device.read_buffer(accum, 0, pixels * 16)?;
+        let inv = 1.0 / samples.max(1) as f32;
+        let pixels = data
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|c| {
+                let f = |i: usize| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]) * inv;
+                [f(0), f(4), f(8)]
+            })
+            .collect();
+        Ok(RefImage {
+            width: camera.width,
+            height: camera.height,
+            pixels,
+        })
+    }
+}
