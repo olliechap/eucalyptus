@@ -55,6 +55,8 @@
 - GPU timestamps time the material pass where the adapter writes them inside encoders.
 - `MaterialLibrary` holds materials, instances and includes without a device: it resolves instance chains (with the same `resolve_chain` the runtime uses), checks parameters, compiles a graph per permutation and reports permutation and pipeline counts as the PSO cook makes them. The engine MCP server's `mat_*` tools read it from the standard materials and a project's `content/materials/`: `mat_list`, `mat_get`, `mat_compile` (errors by node and pin, or include and line, with cost) and `mat_permutation_report` need `asset.read`; `mat_set_parameter` and `mat_create_instance` write instance files and need `asset.write` (MAT-05, review). The `mat.pipelines`, `mat.prewarm` and `mat.uber_frames` commands, which need a running session, are not built.
 
+**Done (agent surface in this crate, MAT-14).** The `mat_*` tools (`mat_list`, `mat_get`, `mat_set_parameter`, `mat_create_instance`, `mat_compile`, `mat_permutation_report`) live in `MaterialSurface` behind the `tools` feature, over `euc_agent_surface` without `host`, and read the project's `mat.*` settings through reflection's settings files reader (REFL-09). `euc_engine_mcp` only registers it. Names, schemas and versions are unchanged, and a build without `tools` links none of it.
+
 **Still to do.**
 
 - Slang codegen and the `ShaderCompiler` cache, with SPIR-V, DXIL and MetalLib targets.

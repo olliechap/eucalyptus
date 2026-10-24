@@ -1,6 +1,8 @@
 //! `mat_*`: the project's materials and instances, their parameters, graph compiles with errors
 //! by node and pin, and permutation counts against the budgets (MAT-05).
 //!
+//! It lives here behind the `tools` feature (MAT-14); `euc_engine_mcp` registers it.
+//!
 //! The library is the standard materials plus the material and instance RON files and WGSL
 //! includes in `content/materials/`, read again on every call. Budgets and cost limits come
 //! from the project's `mat.*` settings. Writes change instance files there and need
@@ -10,15 +12,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_knowledge::settings::{config_dir, load_catalogue, load_values};
-use euc_materials::{
+use crate::{
     BuiltinTexture, Material, MaterialError, MaterialGraph, MaterialInstance, MaterialLibrary,
     MaterialSettings, ParamType, ParameterDecl, ParameterValue, SamplerAddress, SamplerFilter,
     SamplerValue, ShaderDiagnostic, TextureRef, GRAPH_VERSION,
 };
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+};
+use euc_reflect::settings::files::{config_dir, load_catalogue, load_values};
 use euc_reflect::settings::{Scope, Values};
 use serde_json::{json, Value};
 
@@ -724,8 +726,8 @@ impl AgentSurface for MaterialSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MaterialDomain, NodeOp, StaticSwitchDecl, STANDARD_OPAQUE};
     use euc_agent_surface::{Grants, Registry};
-    use euc_materials::{MaterialDomain, NodeOp, StaticSwitchDecl, STANDARD_OPAQUE};
 
     fn project(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("euc_mat_{name}_{}", std::process::id()));

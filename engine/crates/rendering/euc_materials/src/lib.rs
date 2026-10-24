@@ -23,6 +23,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod compile;
 pub mod feature;
 pub mod graph;
@@ -34,6 +36,8 @@ pub mod runtime;
 pub mod settings;
 pub mod shader;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
 pub use compile::{
     compile, switch_permutations, validate, wgsl_location, CompileOptions, CompiledGraph,
     CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, SourceMap,
