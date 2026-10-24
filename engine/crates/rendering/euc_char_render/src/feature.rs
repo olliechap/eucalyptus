@@ -58,7 +58,7 @@ use euc_geometry::PassTimings;
 
 /// The deformed vertex buffer's graph name: geometry's skinned buffer.
 pub const DEFORMED: &str = euc_geometry::SKINNED;
-/// Bytes per deformed vertex: position, normal, uv, previous position, padding.
+/// Bytes per deformed vertex: position, normal, uv, previous position, padding, tangent.
 pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
 

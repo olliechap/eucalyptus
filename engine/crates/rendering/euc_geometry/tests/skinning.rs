@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    skin_normal_dq, skin_point_dq, SkinSource, SkinWeights, Skinning, SkinningFeature,
-    SkinningMethod, SKIN_PASS,
+    skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, SkinSource, SkinWeights,
+    Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -47,6 +47,9 @@ fn bar() -> MeshData {
             mesh.uvs.push([x + 0.5, y * 0.5]);
             mesh.joints.push([0, 1, 0, 0]);
             mesh.weights.push([1.0 - w, w, 0.0, 0.0]);
+            // U runs along +X; the sign alternates so the skinned sign is checked.
+            mesh.tangents
+                .push([1.0, 0.0, 0.0, if ring % 2 == 0 { 1.0 } else { -1.0 }]);
         }
     }
     for ring in 0..6u32 {
@@ -97,7 +100,7 @@ fn reference(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= job.z) {
         return;
     }
-    let s = (job.y + i) * 16u;
+    let s = (job.y + i) * 20u;
     let p = bitcast<vec3<f32>>(vec3<u32>(source[s], source[s + 1u], source[s + 2u]));
     let n = bitcast<vec3<f32>>(vec3<u32>(source[s + 3u], source[s + 4u], source[s + 5u]));
     let joints = vec4<u32>(source[s + 8u] & 0xffffu, source[s + 8u] >> 16u, source[s + 9u] & 0xffffu, source[s + 9u] >> 16u);
@@ -326,6 +329,22 @@ fn compute_skinning_matches_vertex_skinning() {
                 "previous {i} at {angle}"
             );
             assert_eq!(got.uv, s.mesh.uvs[i]);
+            let t = s.mesh.tangents[i];
+            let weights = SkinWeights {
+                joints: s.mesh.joints[i],
+                weights: s.mesh.weights[i],
+            };
+            let along = skin_tangent(Vec3::new(t[0], t[1], t[2]), &pose(angle), weights);
+            assert!(
+                near(
+                    [got.tangent[0], got.tangent[1], got.tangent[2]],
+                    v3(along),
+                    1e-4
+                ),
+                "tangent {i} at {angle}: {:?} {along:?}",
+                got.tangent
+            );
+            assert_eq!(got.tangent[3], t[3], "the bitangent sign stays");
         }
     }
     let report = s.r.last_report();
@@ -392,6 +411,13 @@ fn dual_quaternion_skinning_matches_its_cpu_oracle() {
             near(v.normal, v3(skin_normal_dq(n, &second, weights)), 1e-4),
             "normal {i}"
         );
+        let t = s.mesh.tangents[i];
+        let along = skin_tangent_dq(Vec3::new(t[0], t[1], t[2]), &second, weights);
+        assert!(
+            near([v.tangent[0], v.tangent[1], v.tangent[2]], v3(along), 1e-4),
+            "tangent {i}"
+        );
+        assert_eq!(v.tangent[3], t[3]);
     }
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

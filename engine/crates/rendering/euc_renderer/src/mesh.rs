@@ -2,8 +2,8 @@
 //! first-fit suballocator, plus the geometry table that groups meshes into discrete LODs.
 //!
 //! Static vertices are 56 bytes (position, normal, uv, tangent, then the second UV set). Skinned
-//! vertices are 64 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
-//! then the second UV set; no tangent). Indices are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
+//! vertices are 80 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
+//! the second UV set, then the tangent, which skins with the normal; REND-05). Indices are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
 //!
 //! A tangent is `xyz` plus the bitangent sign in `w`, glTF's convention: the bitangent is
 //! `cross(normal, tangent) * w` and points where V decreases. A mesh without tangents stores
@@ -24,9 +24,11 @@ pub const STATIC_TANGENT_OFFSET: u64 = 32;
 /// Byte offset of the second UV set in a static vertex.
 pub const STATIC_UV1_OFFSET: u64 = 48;
 /// Bytes per skinned vertex.
-pub const SKINNED_STRIDE: u64 = 64;
+pub const SKINNED_STRIDE: u64 = 80;
 /// Byte offset of the second UV set in a skinned vertex.
 pub const SKINNED_UV1_OFFSET: u64 = 56;
+/// Byte offset of the tangent in a skinned vertex.
+pub const SKINNED_TANGENT_OFFSET: u64 = 64;
 /// Bytes per geometry table entry: `[lod_count, skinned, 0, 0]`, four
 /// `[index_count, first_index, base_vertex, 0]`, four LOD errors in metres, and the local
 /// bounding sphere `[x, y, z, radius]`.
@@ -48,7 +50,7 @@ pub struct MeshData {
     pub uv1: Vec<[f32; 2]>,
     /// Per-vertex tangents (`xyz`, bitangent sign in `w`) for normal maps, such as the asset
     /// pipeline's imported or generated ones. Empty stores zero: shaders fall back to a frame
-    /// from screen derivatives. Static meshes only; skinned vertices have no tangent yet.
+    /// from screen derivatives. Skinned vertices skin the tangent with the normal.
     pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     /// Up to four joint indices per vertex, into the instance's joint palette.
@@ -214,6 +216,12 @@ impl MeshData {
             let uv1 = self.uv1.get(i).copied().unwrap_or(uv);
             for f in uv1 {
                 out.extend(f.to_le_bytes());
+            }
+            if self.is_skinned() {
+                let tangent = self.tangents.get(i).copied().unwrap_or([0.0; 4]);
+                for f in tangent {
+                    out.extend(f.to_le_bytes());
+                }
             }
         }
         out
@@ -789,6 +797,34 @@ mod tests {
         assert!(short.validate().is_err());
         short.tangents.push([f32::NAN; 4]);
         assert!(short.validate().is_err());
+    }
+
+    #[test]
+    fn skinned_vertices_carry_tangents_after_the_second_uv_set() {
+        let mut mesh = MeshData::cube(0.5);
+        mesh.joints = vec![[0, 1, 0, 0]; mesh.positions.len()];
+        mesh.weights = vec![[0.75, 0.25, 0.0, 0.0]; mesh.positions.len()];
+        mesh.validate().unwrap();
+        let bytes = mesh.vertex_bytes();
+        assert_eq!(bytes.len(), 24 * SKINNED_STRIDE as usize);
+        let word = |v: usize, offset: u64, k: usize| {
+            let o = v * SKINNED_STRIDE as usize + offset as usize + k * 4;
+            f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap())
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(|k| word(7, SKINNED_TANGENT_OFFSET, k)),
+            mesh.tangents[7]
+        );
+        assert_eq!([0, 1].map(|k| word(7, SKINNED_UV1_OFFSET, k)), mesh.uvs[7]);
+        assert_eq!(word(7, 40, 0), 0.75, "the weights stay where they were");
+
+        // Old skinned data without tangents still uploads, with zero tangents.
+        mesh.tangents.clear();
+        mesh.validate().unwrap();
+        let bytes = mesh.vertex_bytes();
+        assert_eq!(bytes.len(), 24 * SKINNED_STRIDE as usize);
+        let o = SKINNED_TANGENT_OFFSET as usize;
+        assert!(bytes[o..o + 16].iter().all(|b| *b == 0));
     }
 
     #[test]
