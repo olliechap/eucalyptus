@@ -1,5 +1,6 @@
-//! Lighting and GI v1: light components in physical units, GPU clustered point and spot lights,
-//! cascaded sun shadows and local light shadows, GTAO, screen-space GI with a temporal and
+//! Lighting and GI v1: light components in physical units, GPU clustered point, spot and area
+//! lights (rectangles, discs and emissive meshes, shaded by LTC), cascaded sun shadows and local
+//! light shadows, GTAO, screen-space GI with a temporal and
 //! à-trous denoiser, SH light probes, and the deferred resolve that replaces the renderer's basic
 //! lighting pass. Spec: `docs/game-engine/modules/rendering/lighting-gi.md`.
 //!
@@ -14,9 +15,14 @@ pub mod bench;
 pub mod cluster;
 pub mod components;
 pub mod denoise;
+pub mod emitters;
 mod feature;
 mod gpu;
 pub mod lights;
+pub mod ltc;
+#[cfg(feature = "reference")]
+pub mod ltc_fit;
+mod ltc_table;
 pub mod probes;
 #[cfg(feature = "reference")]
 pub mod reference;
@@ -31,15 +37,17 @@ pub mod units;
 pub use agent_surface::LightSurface;
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
-    CelestialBody, DirectionalLight, LightCommon, LightDesc, LightImportance, LightKind,
-    LightMobility, PointLight, ShadowBias, SkyLight, SpotLight,
+    AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,
+    LightDesc, LightImportance, LightKind, LightMobility, PointLight, ShadowBias, SkyLight,
+    SpotLight,
 };
+pub use emitters::{EmitterId, EmitterMesh, EmitterPart};
 pub use feature::{
     LightingDebug, LightingExtract, LightingFeature, LightingHandle, LightingStats, SunState,
 };
 pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
-pub use settings::{AoMethod, GiMethod, LightingSettings, ReflectionMethod};
+pub use settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod};
 pub use shadow::cascade_splits;
 
 /// The lit HDR colour of a view after the resolve: the renderer's `scene.hdr`, Rgba16Float in
@@ -60,7 +68,12 @@ pub const REFLECTIONS: &str = "lighting.reflections";
 pub const SSR_TRACE: &str = "lighting.ssr_trace";
 /// Per-view history of the lit HDR, which screen-space GI and reflections read one frame late.
 pub const HDR_HISTORY: &str = "lighting.hdr_history";
-/// Packed point and spot lights (64 bytes each, [`GpuLight`]).
+/// The lit HDR as screen-space GI and reflections see it next frame: `scene.hdr` from the
+/// resolve, without the emission of surfaces that are lights themselves (emissive-mesh lights),
+/// so their light is not counted twice (Rgba16Float, render size).
+pub const GI_SOURCE: &str = "lighting.gi_source";
+/// Packed point and spot lights and area lights, including emissive-mesh parts (64 bytes each,
+/// [`GpuLight`]).
 pub const LIGHT_BUFFER: &str = "lighting.lights";
 /// Per froxel: `(first index, count)` into [`FROXEL_LIGHTS`].
 pub const FROXEL_GRID: &str = "lighting.froxel_grid";
@@ -81,6 +94,8 @@ pub enum LightingError {
     BadProbeVolume(String),
     #[error("capture failed: {0}")]
     Capture(String),
+    #[error("bad emitter: {0}")]
+    BadEmitter(String),
     #[error(transparent)]
     Render(#[from] euc_renderer::RenderError),
     #[error(transparent)]

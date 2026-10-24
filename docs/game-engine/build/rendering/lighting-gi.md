@@ -19,8 +19,12 @@
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
   materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, review).
+- Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
+  (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
+  (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
+  `bench_city_night_signs` (LGT-05, review).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, reflection captures and traced reflections, area/IES/emissive lights, night-city
+  the path-traced reference, reflection captures and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -94,7 +98,7 @@ with probe fallback, for the slice's wet night scene.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Rectangle and disc area lights (LTC) and emissive meshes counted as lights in the clustered
 list, for floodlights and signage.
@@ -102,6 +106,8 @@ list, for floodlights and signage.
 **Tests.** LTC against LGT-03 within tolerance; `emissive_mesh_lights_neighbour`.
 
 **Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Built.** `AreaLight` (rectangle or disc, in nits, one- or two-sided) and `LightDesc::rect`, `disc`, `quad` and `triangle`, packed into the same 64-byte `GpuLight` with kinds 2 to 4; the froxel test adds a one-sided light's half-space, on the GPU and in `assign_lights`. `ltc.rs` is the CPU twin of `LTC_WGSL`: the edge integral with Hill's fit, horizon clipping, the disc's sphere-clipped form factor, and `area_radiance` over the LTC table that `ltc_fit` fits to `brdf_cos` (`examples/fit_ltc.rs` regenerates it). `r.light.area_shading` (`ltc`, or `point` on Low) and `r.light.emissive_meshes`. `EmitterMesh`, `LightingHandle::add_emitter` and `EmissiveMeshLight` turn an instance's emission into at most 32 quad and triangle parts each frame; the resolve writes `lighting.gi_source` without drawn parts' emission, and the history copy, SSGI, SSR and probe bakes read it. Cube shadows from the centre for shadowed rectangles and discs. The reference gains `RefArea` with next-event estimation and per-light MIS. Tests in `tests/area_lights.rs` (the FLIP goldens share LGT-04's rig, now `tests/common`), three new GPU tests, five new reference tests and the LTC unit tests; `bench_city_night_signs`.
 
 **Review.** CPU oracle updated with the GPU path.
 

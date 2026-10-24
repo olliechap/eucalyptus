@@ -3,7 +3,7 @@
 //! Passes per main, capture or editor view (shadow views are left to the renderer):
 //!
 //! ```text
-//! PreDepth         lighting.clusters        compute: point and spot lights into froxels
+//! PreDepth         lighting.clusters        compute: point, spot and area lights into froxels
 //! VisibilityBuffer lighting.shadow_cascades sun cascades, one depth layer each
 //!                  lighting.shadow_local    spot maps and point cube faces
 //! Lighting         lighting.prepare         linear depth from the G-buffer depth
@@ -12,8 +12,10 @@
 //!                  lighting.ssr             screen-space reflections into `lighting.ssr_trace`
 //!                  lighting.reflections.*   the denoiser's temporal pass and copy for SSR
 //!                  lighting.resolve         every light over the G-buffer into `scene.hdr`,
-//!                                           with contact shadows traced inline
-//!                  lighting.hdr_history     lit HDR kept for next frame's SSGI and SSR
+//!                                           with contact shadows traced inline, and the same
+//!                                           without drawn emitters into `lighting.gi_source`
+//!                  lighting.hdr_history     `lighting.gi_source` kept for next frame's SSGI
+//!                                           and SSR
 //!                  lighting.depth_history   linear depth kept for reprojection
 //! PostOpaque       lighting.capture         copies requested textures for readback
 //!                  lighting.timestamps      resolves the GPU timestamps
@@ -50,17 +52,23 @@ use euc_rhi::{
 
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
-    DirectionalLight, LightCommon, LightDesc, LightKind, PointLight, SkyLight, SpotLight,
+    AreaLight, DirectionalLight, EmissiveMeshLight, LightCommon, LightDesc, LightKind, PointLight,
+    SkyLight, SpotLight,
 };
 use crate::denoise::{DenoiseInputs, DenoiseSignal, Denoiser, TemporalAtrous};
-use crate::gpu::{draw_fullscreen, f32_bytes, fullscreen_pipeline, layout, resolve, sampled};
+use crate::emitters::{decompose, EmitterId, EmitterMesh, EmitterPart};
+use crate::gpu::{
+    draw_fullscreen, draw_fullscreen_targets, f32_bytes, fullscreen_pipeline,
+    fullscreen_pipeline_targets, layout, resolve, sampled,
+};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
+use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probes::ProbeVolume;
 use crate::reflections::{add_ssr_pass, SsrPass};
-use crate::settings::{AoMethod, GiMethod, LightingSettings, ReflectionMethod, KEYS};
+use crate::settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, KEYS};
 use crate::shaders::{
-    AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SSGI_WGSL,
-    SSR_WGSL,
+    AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL,
+    SSGI_WGSL, SSR_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
@@ -69,8 +77,8 @@ use crate::shadow::{
 use crate::timing::GpuTimer;
 use crate::{
     LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
-    FROXEL_LIGHTS, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, REFLECTIONS, SSR_TRACE,
-    SUN,
+    FROXEL_LIGHTS, GI_SOURCE, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, REFLECTIONS,
+    SSR_TRACE, SUN,
 };
 
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
@@ -185,6 +193,10 @@ pub struct LightingStats {
     pub local_shadow_layers: u32,
     pub shadow_draws: u32,
     pub froxels: u32,
+    /// Area lights (rectangles, discs, triangles), emissive-mesh parts included.
+    pub area_lights: u32,
+    /// Emissive-mesh parts lit this frame.
+    pub emitter_parts: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -202,6 +214,15 @@ pub struct LightingExtract {
     pub lights: Vec<(u64, LightDesc)>,
     /// A [`SkyLight`]'s two hemisphere radiances in nits.
     pub sky: Option<([f32; 3], [f32; 3])>,
+    /// Each entity's bits and [`EmissiveMeshLight`].
+    pub emissive: Vec<(u64, EmissiveMeshLight)>,
+}
+
+/// A registered emitter: its parts in model space and whether both faces emit.
+#[derive(Clone)]
+struct Emitter {
+    parts: Vec<EmitterPart>,
+    two_sided: bool,
 }
 
 struct Shared {
@@ -210,6 +231,12 @@ struct Shared {
     debug: LightingDebug,
     user: BTreeMap<u64, LightDesc>,
     ecs: Vec<(u64, LightDesc)>,
+    emitters: BTreeMap<EmitterId, Emitter>,
+    next_emitter: u32,
+    user_emissive: BTreeMap<u64, EmissiveMeshLight>,
+    ecs_emissive: Vec<(u64, EmissiveMeshLight)>,
+    /// A probe bake is running: drawn emitters' emission is left out of `scene.hdr`.
+    baking: bool,
     sky: Option<([f32; 3], [f32; 3])>,
     ecs_sky: Option<([f32; 3], [f32; 3])>,
     probes: Option<ProbeVolume>,
@@ -231,6 +258,11 @@ impl Default for Shared {
             debug: LightingDebug::None,
             user: BTreeMap::new(),
             ecs: Vec::new(),
+            emitters: BTreeMap::new(),
+            next_emitter: 0,
+            user_emissive: BTreeMap::new(),
+            ecs_emissive: Vec::new(),
+            baking: false,
             sky: None,
             ecs_sky: None,
             probes: None,
@@ -273,8 +305,47 @@ impl LightingHandle {
         self.lock().user.remove(&key);
     }
 
+    /// Removes the caller's lights and emissive meshes (not the registered emitters).
     pub fn clear_lights(&self) {
-        self.lock().user.clear();
+        let mut s = self.lock();
+        s.user.clear();
+        s.user_emissive.clear();
+    }
+
+    /// Registers the emitting triangles of a mesh, merged into parts once, for emissive-mesh
+    /// lights to use.
+    pub fn add_emitter(&self, mesh: &EmitterMesh) -> Result<EmitterId, LightingError> {
+        let parts = decompose(mesh)?;
+        let mut s = self.lock();
+        let id = EmitterId(s.next_emitter);
+        s.next_emitter += 1;
+        s.emitters.insert(
+            id,
+            Emitter {
+                parts,
+                two_sided: mesh.two_sided,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Lights that use it stop shining.
+    pub fn remove_emitter(&self, id: EmitterId) {
+        self.lock().emitters.remove(&id);
+    }
+
+    /// An emitter's parts in model space.
+    pub fn emitter_parts(&self, id: EmitterId) -> Option<Vec<EmitterPart>> {
+        self.lock().emitters.get(&id).map(|e| e.parts.clone())
+    }
+
+    /// Adds or replaces an emissive-mesh light under `key`. ECS ones are kept apart.
+    pub fn set_emissive_mesh(&self, key: u64, light: EmissiveMeshLight) {
+        self.lock().user_emissive.insert(key, light);
+    }
+
+    pub fn remove_emissive_mesh(&self, key: u64) {
+        self.lock().user_emissive.remove(&key);
     }
 
     /// The sky's two hemispheres. A [`SkyLight`] component overrides it; without either the
@@ -408,6 +479,7 @@ impl LightingHandle {
             settings: s.settings,
             captures: s.captures.clone(),
         };
+        s.baking = true;
         s.settings.gi_method = GiMethod::Baked;
         s.settings.ao = AoMethod::Off;
         s.settings.reflections = ReflectionMethod::Probes;
@@ -424,6 +496,7 @@ impl LightingHandle {
         let mut s = self.lock();
         s.settings = restore.settings;
         s.captures = restore.captures;
+        s.baking = false;
     }
 }
 
@@ -590,6 +663,8 @@ struct Gpu {
     ssr: PipelineHandle,
     resolve: PipelineHandle,
     tex7_layout: BindGroupLayout,
+    ltc: [Texture; 2],
+    ltc_sampler: Sampler,
     data_layout: BindGroupLayout,
     shadow_layout: BindGroupLayout,
     scene: ScenePipelines,
@@ -830,6 +905,7 @@ impl RenderFeature for LightingFeature {
             dimension: ViewDimension::D2Array,
             multisampled: false,
         };
+        // The shadow maps, then the LTC table for area lights.
         let shadow_layout = layout(
             device,
             "lighting.shadow_maps",
@@ -837,6 +913,9 @@ impl RenderFeature for LightingFeature {
                 (f, depth_array),
                 (f, depth_array),
                 (f, BindingType::Sampler(SamplerKind::Comparison)),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::Sampler(SamplerKind::Filtering)),
             ],
         )?;
         let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CLUSTER_WGSL}");
@@ -887,15 +966,36 @@ impl RenderFeature for LightingFeature {
             vec![view, tex4_layout, ssgi_layout],
             hdr,
         )?;
-        let resolve = fullscreen_pipeline(
+        let resolve = fullscreen_pipeline_targets(
             device,
             ctx.shaders,
             "lighting.resolve",
-            &[AMBIENT_WGSL, RESOLVE_WGSL],
+            &[AMBIENT_WGSL, LTC_WGSL, RESOLVE_WGSL],
             "fs_resolve",
             vec![view, tex7_layout, data_layout, shadow_layout],
-            hdr,
+            &[hdr, hdr],
         )?;
+        // The LTC table as two textures: M⁻¹ (a, b, c, d) and the Fresnel weights.
+        let size = LTC_SIZE as u32;
+        let ltc_texture = |label: &str, texel: fn(&[f32; 6]) -> [f32; 4]| {
+            let texture = device.create_texture(&TextureDesc::d2(
+                label,
+                size,
+                size,
+                hdr,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))?;
+            let texels: Vec<u8> = LTC_TABLE
+                .iter()
+                .flat_map(|c| texel(c).map(|v| euc_rhi::f32_to_f16(v).to_le_bytes()))
+                .flatten()
+                .collect();
+            device.write_texture(texture, &TextureRegion::full(size, size), &texels, None)?;
+            Ok::<Texture, RenderError>(texture)
+        };
+        let ltc_1 = ltc_texture("lighting.ltc_1", |c| [c[0], c[1], c[2], c[3]])?;
+        let ltc_2 = ltc_texture("lighting.ltc_2", |c| [c[4], c[5], 0.0, 0.0])?;
+        let ltc_sampler = device.create_sampler(&SamplerDesc::linear("lighting.ltc"))?;
         let scene = ScenePipelines::new(device, ctx.shaders, view, ctx.scene.layout())?;
         let sampler = device.create_sampler(&SamplerDesc {
             label: "lighting.shadow".into(),
@@ -933,6 +1033,8 @@ impl RenderFeature for LightingFeature {
             ssr,
             resolve,
             tex7_layout,
+            ltc: [ltc_1, ltc_2],
+            ltc_sampler,
             data_layout,
             shadow_layout,
             scene,
@@ -971,6 +1073,18 @@ impl RenderFeature for LightingFeature {
                 LightDesc::from_spot(light, &common, t.position, t.rotation),
             ));
         }
+        for e in world.entities_with::<AreaLight>() {
+            let (Some(light), Some(t)) =
+                (world.get::<AreaLight>(e), world.get::<WorldTransform>(e))
+            else {
+                continue;
+            };
+            let common = world.get::<LightCommon>(e).copied().unwrap_or_default();
+            ecs.push((
+                e.to_bits(),
+                LightDesc::from_area(light, &common, t.position, t.rotation),
+            ));
+        }
         for e in world.entities_with::<DirectionalLight>() {
             let Some(light) = world.get::<DirectionalLight>(e) else {
                 continue;
@@ -989,7 +1103,16 @@ impl RenderFeature for LightingFeature {
             .entities_with::<SkyLight>()
             .into_iter()
             .find_map(|e| world.get::<SkyLight>(e).map(|s| s.radiance()));
-        out.insert(LightingExtract { lights: ecs, sky });
+        let emissive = world
+            .entities_with::<EmissiveMeshLight>()
+            .into_iter()
+            .filter_map(|e| world.get::<EmissiveMeshLight>(e).map(|l| (e.to_bits(), *l)))
+            .collect();
+        out.insert(LightingExtract {
+            lights: ecs,
+            sky,
+            emissive,
+        });
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -999,37 +1122,69 @@ impl RenderFeature for LightingFeature {
         self.timer.begin_frame();
         let device = ctx.device;
         let origin = ctx.scene.origin();
-        let (lights, probes) = {
+        let (lights, probes, emitter_parts) = {
             let mut s = self.shared.lock();
             // The ECS lights and sky from this frame's extract; none without one.
             let extracted = ctx.render_world.get::<LightingExtract>();
             s.ecs = extracted.map(|x| x.lights.clone()).unwrap_or_default();
             s.ecs_sky = extracted.and_then(|x| x.sky);
+            s.ecs_emissive = extracted.map(|x| x.emissive.clone()).unwrap_or_default();
             let mut all: Vec<(LightKey, LightDesc)> = s
                 .user
                 .iter()
                 .map(|(k, d)| (LightKey::User(*k), *d))
                 .collect();
             all.extend(s.ecs.iter().map(|(k, d)| (LightKey::Entity(*k), *d)));
+            // Emissive-mesh parts, posed by their instances this frame.
+            let before = all.len();
+            if s.settings.emissive_meshes {
+                let meshes = s
+                    .user_emissive
+                    .iter()
+                    .map(|(k, l)| (*k, *l, true))
+                    .chain(s.ecs_emissive.iter().map(|(k, l)| (*k, *l, false)));
+                for (key, light, user) in meshes {
+                    let Some(emitter) = s.emitters.get(&light.emitter) else {
+                        continue;
+                    };
+                    for (k, desc) in emitter_lights(ctx.scene, emitter, &light, origin)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let k = k as u32;
+                        let key = if user {
+                            LightKey::UserPart(key, k)
+                        } else {
+                            LightKey::EntityPart(key, k)
+                        };
+                        all.push((key, desc));
+                    }
+                }
+            }
+            let emitter_parts = (all.len() - before) as u32;
             let probes = if s.probes_dirty {
                 s.probes_dirty = false;
                 Some(s.probes.clone())
             } else {
                 None
             };
-            (all, probes)
+            (all, probes, emitter_parts)
         };
         self.lights.begin_frame();
         self.directional.clear();
         self.shadow_candidates.clear();
+        let mut area_lights = 0;
         for (key, desc) in lights {
             if desc.is_directional() {
                 self.directional.push(desc);
                 continue;
             }
+            area_lights += desc.is_area() as u32;
             if let Some(packed) = GpuLight::pack(&desc, origin) {
                 let slot = self.lights.set(key, packed);
-                if desc.casts_shadows {
+                // Triangles and emitter parts never cast shadows.
+                let shadowed = !matches!(desc.kind, LightKind::Triangle { .. });
+                if desc.casts_shadows && shadowed {
                     self.shadow_candidates.push((slot, desc));
                 }
             }
@@ -1112,6 +1267,8 @@ impl RenderFeature for LightingFeature {
         s.stats = LightingStats {
             local_lights: self.lights.count(),
             directional_lights: self.directional.len() as u32,
+            area_lights,
+            emitter_parts,
             ..LightingStats::default()
         };
         Ok(())
@@ -1149,6 +1306,8 @@ impl RenderFeature for LightingFeature {
             ("shadows.local_layers", s.local_shadow_layers as u64),
             ("shadows.draws", s.shadow_draws as u64),
             ("froxels", s.froxels as u64),
+            ("lights.area", s.area_lights as u64),
+            ("lights.emitter_parts", s.emitter_parts as u64),
         ]
     }
 }
@@ -1166,7 +1325,7 @@ impl LightingFeature {
         let device = ctx.device;
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
-        let (settings, config, debug, sky, probes, captures) = {
+        let (settings, config, debug, sky, probes, captures, baking) = {
             let s = self.shared.lock();
             let probes = s
                 .probes
@@ -1179,6 +1338,7 @@ impl LightingFeature {
                 s.ecs_sky.or(s.sky).unwrap_or(([0.0; 3], [0.0; 3])),
                 probes,
                 s.captures.clone(),
+                s.baking,
             )
         };
         let gi_screen = settings.gi_method == GiMethod::Screen;
@@ -1250,7 +1410,7 @@ impl LightingFeature {
                     (*slot, *d),
                     d.position.relative_to(origin),
                     d.range_m,
-                    d.intensity,
+                    d.peak_intensity_cd(),
                     d.importance.weight(),
                 )
             }),
@@ -1273,10 +1433,18 @@ impl LightingFeature {
                     d.range_m,
                     local_res,
                 )],
-                LightKind::Point => point_shadow(d.position, origin, d.range_m, local_res).to_vec(),
-                LightKind::Directional { .. } => Vec::new(),
+                // Area lights shadow from their centre, as lamps do.
+                LightKind::Point | LightKind::Quad { .. } | LightKind::Disc { .. } => {
+                    let extent = GpuLight::pack(d, origin).map_or(0.0, |l| l.center_extent().1);
+                    point_shadow(d.position, origin, d.range_m + extent, local_res).to_vec()
+                }
+                LightKind::Directional { .. } | LightKind::Triangle { .. } => Vec::new(),
             };
-            let point = if d.kind == LightKind::Point { 1.0 } else { 0.0 };
+            let cube = matches!(
+                d.kind,
+                LightKind::Point | LightKind::Quad { .. } | LightKind::Disc { .. }
+            );
+            let point = if cube { 1.0 } else { 0.0 };
             for map in maps {
                 let params = [map.texel_m, bias.normal, bias.constant, 0.0];
                 local.push((map, params, [p.x, p.y, p.z, point]));
@@ -1482,6 +1650,12 @@ impl LightingFeature {
         }
         if settings.contact_shadows && !local.is_empty() {
             flags |= 128;
+        }
+        if settings.area_shading == AreaShading::Point {
+            flags |= 256;
+        }
+        if baking {
+            flags |= 512;
         }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
@@ -1905,6 +2079,7 @@ impl LightingFeature {
         }
 
         // 7. The resolve.
+        graph.create_texture(GI_SOURCE, GraphTextureDesc::new(w, h, Format::Rgba16Float));
         let timer = self.timer.clone();
         let dummy = gpu.dummy_color;
         let cascade_view = cascade_view
@@ -1951,8 +2126,13 @@ impl LightingFeature {
                 let target = pass
                     .texture(SCENE_HDR)
                     .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store));
+                let gi_target = pass
+                    .texture(GI_SOURCE)
+                    .map(|t| pass.color_target(1, t, LoadOp::Clear([0.0; 4]), StoreOp::Store));
                 Box::new(move |ctx| {
-                    let (Some(target), Some(mut textures)) = (target, resolve(ctx, &inputs)) else {
+                    let (Some(target), Some(gi_target), Some(mut textures)) =
+                        (target, gi_target, resolve(ctx, &inputs))
+                    else {
                         return;
                     };
                     for (wanted, t) in [(ao_on, ao), (gi_screen, gi), (ssr_on, reflections)] {
@@ -1971,9 +2151,9 @@ impl LightingFeature {
                         return;
                     };
                     let stamps = timer.pass(ctx.pass_name());
-                    draw_fullscreen(
+                    draw_fullscreen_targets(
                         ctx,
-                        target,
+                        &[target, gi_target],
                         gpu.resolve,
                         view_layout,
                         &[
@@ -1998,6 +2178,9 @@ impl LightingFeature {
                                     BindingResource::View(cascade_view),
                                     BindingResource::View(local_view),
                                     BindingResource::Sampler(gpu.sampler),
+                                    BindingResource::Texture(gpu.ltc[0]),
+                                    BindingResource::Texture(gpu.ltc[1]),
+                                    BindingResource::Sampler(gpu.ltc_sampler),
                                 ],
                             ),
                         ],
@@ -2012,7 +2195,7 @@ impl LightingFeature {
         if hdr_history.is_some() {
             copies.push((
                 "lighting.hdr_history",
-                SCENE_HDR,
+                GI_SOURCE,
                 format!("{HDR_HISTORY}.current"),
             ));
         }
@@ -2130,4 +2313,85 @@ impl LightingFeature {
 pub(crate) fn target(pass: &mut euc_renderer::PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
     pass.texture(name)
         .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store))
+}
+
+/// The lights an emissive-mesh light's parts make this frame: posed by its instance's transform
+/// (scale and mirroring included) and lit by its emission (material plus override) times
+/// `scale`. None when the instance is gone, hidden or dark.
+fn emitter_lights(
+    scene: &euc_renderer::GpuScene,
+    emitter: &Emitter,
+    light: &EmissiveMeshLight,
+    origin: euc_math::WorldPos,
+) -> Vec<LightDesc> {
+    let id = light.instance;
+    let (Some(flags), Some(m)) = (scene.flags(id), scene.transform(id)) else {
+        return Vec::new();
+    };
+    if flags & euc_renderer::FLAG_HIDDEN != 0 {
+        return Vec::new();
+    }
+    let material = scene
+        .material_of(id)
+        .and_then(|mat| scene.material(mat))
+        .map_or([0.0; 3], |p| p.emissive);
+    let extra = scene.overrides(id).map_or([0.0; 3], |o| o.emissive);
+    let radiance: [f32; 3] = [0, 1, 2].map(|i| (material[i] + extra[i]) * light.scale[i]);
+    if radiance.iter().all(|c| *c <= 0.0) {
+        return Vec::new();
+    }
+    let nits = crate::units::luminance(radiance.map(|c| c.max(0.0)));
+    if nits <= 0.0 {
+        return Vec::new();
+    }
+    let color = radiance.map(|c| c.max(0.0) / nits);
+    let (x, y, z) = (
+        m.transform_vector(Vec3::X),
+        m.transform_vector(Vec3::Y),
+        m.transform_vector(Vec3::Z),
+    );
+    let mirrored = x.dot(y.cross(z)) < 0.0;
+    emitter
+        .parts
+        .iter()
+        .map(|part| {
+            let mut desc = match *part {
+                EmitterPart::Quad {
+                    center,
+                    half_u,
+                    half_v,
+                } => {
+                    let (mut u, mut v) = (m.transform_vector(half_u), m.transform_vector(half_v));
+                    if mirrored {
+                        std::mem::swap(&mut u, &mut v);
+                    }
+                    LightDesc::quad(
+                        origin.offset(m.transform_point(center)),
+                        u,
+                        v,
+                        nits,
+                        light.range_m,
+                    )
+                }
+                EmitterPart::Triangle { a, edge1, edge2 } => {
+                    let (mut e1, mut e2) = (m.transform_vector(edge1), m.transform_vector(edge2));
+                    if mirrored {
+                        std::mem::swap(&mut e1, &mut e2);
+                    }
+                    LightDesc::triangle(
+                        origin.offset(m.transform_point(a)),
+                        e1,
+                        e2,
+                        nits,
+                        light.range_m,
+                    )
+                }
+            };
+            desc.color = color;
+            desc.two_sided = emitter.two_sided;
+            desc.emitter_drawn = true;
+            desc.casts_shadows = false;
+            desc
+        })
+        .collect()
 }

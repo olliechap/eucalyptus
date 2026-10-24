@@ -37,13 +37,26 @@ pub(crate) fn fullscreen_pipeline(
     layouts: Vec<BindGroupLayout>,
     target: Format,
 ) -> Result<PipelineHandle, RenderError> {
+    fullscreen_pipeline_targets(device, shaders, label, parts, entry, layouts, &[target])
+}
+
+/// [`fullscreen_pipeline`] writing one colour target per format of `targets`, in order.
+pub(crate) fn fullscreen_pipeline_targets(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    label: &str,
+    parts: &[&str],
+    entry: &str,
+    layouts: Vec<BindGroupLayout>,
+    targets: &[Format],
+) -> Result<PipelineHandle, RenderError> {
     let source = format!(
         "{VIEW_WGSL}{FULLSCREEN_WGSL}{COMMON_WGSL}{BRDF_WGSL}{}",
         parts.concat()
     );
     let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs_fullscreen"));
     desc.fragment = Some(shaders.stage(&source, entry));
-    desc.color_targets = vec![ColorTarget::new(target)];
+    desc.color_targets = targets.iter().map(|f| ColorTarget::new(*f)).collect();
     desc.layouts = layouts;
     ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
 }
@@ -80,12 +93,31 @@ pub(crate) fn draw_fullscreen(
     groups: &[(u32, BindGroupLayout, Vec<BindingResource>)],
     timestamps: Option<PassTimestamps>,
 ) {
-    let (Some(view), Some(texture)) = (ctx.view_uniforms(), ctx.texture(target)) else {
+    draw_fullscreen_targets(ctx, &[target], pipeline, view_layout, groups, timestamps);
+}
+
+/// [`draw_fullscreen`] into several colour targets, each cleared first.
+pub(crate) fn draw_fullscreen_targets(
+    ctx: &mut PassContext<'_>,
+    targets: &[GraphTexture],
+    pipeline: PipelineHandle,
+    view_layout: BindGroupLayout,
+    groups: &[(u32, BindGroupLayout, Vec<BindingResource>)],
+    timestamps: Option<PassTimestamps>,
+) {
+    let Some(view) = ctx.view_uniforms() else {
+        return;
+    };
+    let Some(color) = targets
+        .iter()
+        .map(|t| ctx.texture(*t).map(|t| ColorAttachment::clear(t, [0.0; 4])))
+        .collect::<Option<Vec<_>>>()
+    else {
         return;
     };
     ctx.encoder.begin_render_pass(&RenderPassDesc {
         label: ctx.pass_name().to_string(),
-        color: vec![ColorAttachment::clear(texture, [0.0; 4])],
+        color,
         depth: None,
         timestamps,
     });

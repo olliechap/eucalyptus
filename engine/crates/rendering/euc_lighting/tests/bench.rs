@@ -121,12 +121,66 @@ fn bench_city_night_rain_competitive() {
     }
 }
 
+/// The wet city at night with LGT-05's area lights: 32 floodlights and 64 signs (384 parts) on
+/// top of the 200 street lights, at High and 1440p. The total is recorded; no budget row names
+/// this bench, so it gives no verdict. The medians with and without the area lights, their
+/// difference and the resolve's median are printed for a person to judge.
+fn city_night_signs() -> Result<Vec<f64>, Unmeasurable> {
+    let device = bench_device()?;
+    let samples = euc_verify_harness::bench::sample_count();
+    let settings = LightingSettings::for_tier(QualityTier::High);
+    let run = |signs: bool| {
+        let mut bench = LightingBench::city_night_wet(&device, settings, 2560, 1440, NIGHT_LAMPS)
+            .expect("the benchmark scene builds on a real GPU");
+        if signs {
+            bench
+                .add_signs_and_floodlights(&device, 32, 64)
+                .expect("the signs build");
+        }
+        bench
+            .measure_passes(&device, samples)
+            .expect("the benchmark renders")
+    };
+    let with = run(true);
+    let without = run(false);
+    let total = |frames: &[Vec<(String, f64)>]| -> Vec<f64> {
+        frames.iter().map(|f| sum_of(f, &[])).collect()
+    };
+    let samples = total(&with);
+    euc_verify_harness::bench::record("euc_lighting::bench_city_night_signs", "ms", &samples);
+    let resolve: Vec<f64> = with
+        .iter()
+        .map(|f| sum_of(f, &["lighting.resolve"]))
+        .collect();
+    let (a, b) = (median(samples.clone()), median(total(&without)));
+    println!(
+        "euc_lighting::bench_city_night_signs: {a:.3} ms with the signs and floodlights, \
+         {b:.3} ms without, {:.3} ms for them; lighting.resolve {:.3} ms",
+        a - b,
+        median(resolve)
+    );
+    Ok(samples)
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_night_signs() {
+    if let Err(why) = city_night_signs() {
+        println!("euc_lighting::bench_city_night_signs: not measured: {why}");
+    }
+}
+
 /// A benchmark body: its samples, or why this machine records none.
 type Bench = fn() -> Result<Vec<f64>, Unmeasurable>;
 
 #[test]
 fn benchmarks_skip_cleanly_without_hardware() {
-    let benches: [Bench; 3] = [city_day, city_night_rain, city_night_rain_competitive];
+    let benches: [Bench; 4] = [
+        city_day,
+        city_night_rain,
+        city_night_rain_competitive,
+        city_night_signs,
+    ];
     for bench in benches {
         match Device::headless() {
             Err(_) => assert!(matches!(bench(), Err(Unmeasurable::NoAdapter(_)))),
@@ -180,6 +234,22 @@ fn the_wet_night_bench_scene_runs_headless() {
             "{:?}",
             frames[0]
         );
+    } else {
+        assert!(frames.is_empty());
+    }
+}
+
+#[test]
+fn the_signs_bench_scene_runs_headless() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let settings = LightingSettings::for_tier(QualityTier::High);
+    let mut bench = LightingBench::city_night_wet(&device, settings, 64, 64, 40).unwrap();
+    bench.add_signs_and_floodlights(&device, 32, 64).unwrap();
+    let frames = bench.measure_passes(&device, 2).unwrap();
+    if device.caps().timestamp_period_ns > 0.0 {
+        assert!(!frames.is_empty());
     } else {
         assert!(frames.is_empty());
     }

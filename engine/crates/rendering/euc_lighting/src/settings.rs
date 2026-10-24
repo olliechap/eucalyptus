@@ -24,6 +24,8 @@ pub const SSR_MAX_ROUGHNESS: &str = "r.gi.ssr_max_roughness";
 pub const CONTACT_SHADOWS: &str = "r.shadow.contact";
 pub const CONTACT_LENGTH: &str = "r.shadow.contact_length_m";
 pub const CONTACT_STEPS: &str = "r.shadow.contact_steps";
+pub const AREA_SHADING: &str = "r.light.area_shading";
+pub const EMISSIVE_MESHES: &str = "r.light.emissive_meshes";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -48,6 +50,8 @@ pub const KEYS: &[&str] = &[
     CONTACT_SHADOWS,
     CONTACT_LENGTH,
     CONTACT_STEPS,
+    AREA_SHADING,
+    EMISSIVE_MESHES,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -113,6 +117,27 @@ impl ReflectionMethod {
     }
 }
 
+/// How area lights shade (`r.light.area_shading`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AreaShading {
+    /// Linearly transformed cosines: the emitter's shape and size, on diffuse and glossy
+    /// surfaces alike.
+    #[default]
+    Ltc,
+    /// A cosine-lobed point at the centre.
+    Point,
+}
+
+impl AreaShading {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ltc" => Some(AreaShading::Ltc),
+            "point" => Some(AreaShading::Point),
+            _ => None,
+        }
+    }
+}
+
 /// Everything the lighting feature reads from settings. Defaults are the High preset, as in the
 /// settings file.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,6 +165,9 @@ pub struct LightingSettings {
     pub contact_shadows: bool,
     pub contact_length_m: f32,
     pub contact_steps: u32,
+    pub area_shading: AreaShading,
+    /// Emissive-mesh lights light their surroundings; off, they only glow.
+    pub emissive_meshes: bool,
 }
 
 impl Default for LightingSettings {
@@ -184,6 +212,12 @@ impl LightingSettings {
             contact_shadows: tier != QualityTier::Low,
             contact_length_m: 0.3,
             contact_steps: pick([6, 8, 12, 16]),
+            area_shading: if tier == QualityTier::Low {
+                AreaShading::Point
+            } else {
+                AreaShading::Ltc
+            },
+            emissive_meshes: true,
         }
     }
 
@@ -244,6 +278,15 @@ impl LightingSettings {
                 .map(|v| self.contact_length_m = (v as f32).clamp(0.05, 0.5))
                 .is_some(),
             CONTACT_STEPS => set(&mut self.contact_steps, int(4, 32)),
+            AREA_SHADING => value
+                .as_str()
+                .and_then(AreaShading::parse)
+                .map(|m| self.area_shading = m)
+                .is_some(),
+            EMISSIVE_MESHES => value
+                .as_bool()
+                .map(|on| self.emissive_meshes = on)
+                .is_some(),
             _ => false,
         }
     }
@@ -328,6 +371,22 @@ mod tests {
     }
 
     #[test]
+    fn area_settings_parse_and_fall_back() {
+        let mut s = LightingSettings::for_tier(QualityTier::Low);
+        assert_eq!(s.area_shading, AreaShading::Point);
+        assert!(s.apply(AREA_SHADING, &SettingValue::Text("ltc".into())));
+        assert_eq!(s.area_shading, AreaShading::Ltc);
+        assert!(s.apply(AREA_SHADING, &SettingValue::Text("point".into())));
+        assert_eq!(s.area_shading, AreaShading::Point);
+        assert!(!s.apply(AREA_SHADING, &SettingValue::Text("nonsense".into())));
+        assert_eq!(s.area_shading, AreaShading::Point);
+        assert!(s.emissive_meshes);
+        assert!(s.apply(EMISSIVE_MESHES, &SettingValue::Bool(false)));
+        assert!(!s.emissive_meshes);
+        assert!(!s.apply(EMISSIVE_MESHES, &SettingValue::Text("on".into())));
+    }
+
+    #[test]
     fn competitive_rules_cap_the_screen_space_passes() {
         let module = module();
         let medium = |key: &str| -> Option<SettingValue> {
@@ -340,7 +399,13 @@ mod tests {
                 .find(|s| s.key == key)
                 .map(|s| s.at_tier(Tier::Medium).clone())
         };
-        let screen_keys = [REFLECTION_METHOD, CONTACT_SHADOWS, SSR_STEPS, CONTACT_STEPS];
+        let screen_keys = [
+            REFLECTION_METHOD,
+            CONTACT_SHADOWS,
+            SSR_STEPS,
+            CONTACT_STEPS,
+            AREA_SHADING,
+        ];
         for key in screen_keys {
             let rule = module
                 .rules

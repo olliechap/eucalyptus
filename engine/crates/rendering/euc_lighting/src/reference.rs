@@ -2,14 +2,19 @@
 //! path. It is behind the `reference` feature and no renderer feature calls it.
 //!
 //! A [`RefScene`] is triangles with materials (an albedo and an emitted radiance, Lambertian or,
-//! with [`RefSpecular`], the engine's own GGX BRDF), a uniform sky radiance, an optional sun and
-//! up to [`MAX_POINTS`] point lights. [`Bvh::build`] splits its triangles on the CPU at
-//! the median of the widest centroid axis, and the same flattened nodes are traced by
-//! [`trace_cpu`] and, in compute, by [`PathTracer`]. Both run the same unbiased estimator: camera
-//! rays jittered in the pixel, emission counted where a path hits it, the sun and the point
-//! lights by a shadow ray at every bounce (they are delta lights, so no path hits them), the sky
-//! where a path escapes, cosine-weighted bounces off Lambertian surfaces and a one-sample
-//! mixture of GGX and cosine sampling off GGX ones, and Russian roulette from the fourth bounce. Every random number
+//! with [`RefSpecular`], the engine's own GGX BRDF), a uniform sky radiance, an optional sun, up
+//! to [`MAX_POINTS`] point lights and up to [`MAX_AREAS`] area lights. [`Bvh::build`] splits its
+//! triangles on the CPU at the median of the widest centroid axis, and the same flattened nodes
+//! are traced by [`trace_cpu`] and, in compute, by [`PathTracer`]. Both run the same unbiased
+//! estimator: camera rays jittered in the pixel, emission counted where a path hits it, the sun
+//! and the point lights by a shadow ray at every bounce (they are delta lights, so no path hits
+//! them), the sky where a path escapes, cosine-weighted bounces off Lambertian surfaces and a
+//! one-sample mixture of GGX and cosine sampling off GGX ones, and Russian roulette from the
+//! fourth bounce. Area lights are glowing, transparent sheets that block nothing: at every
+//! bounce one of them, picked uniformly, is sampled uniformly over its area by a shadow ray
+//! (next-event estimation), and every path segment that crosses one on its emitting side counts
+//! its radiance, the two combined by per-light multiple importance sampling (the power
+//! heuristic). Camera rays see an area light only when it is `visible`. Every random number
 //! comes from a PCG hash of the pixel, the sample number and the seed, so a trace is the same on
 //! every run. Radiance is in the lighting module's units (nits, sun illuminance in lux).
 //!
@@ -41,6 +46,8 @@ const SLAB_SLACK: f32 = 1.0 + 1e-5;
 const SAMPLES_PER_DISPATCH: u32 = 16;
 /// Most point lights in a scene.
 pub const MAX_POINTS: usize = 16;
+/// Most area lights in a scene.
+pub const MAX_AREAS: usize = 16;
 
 type V3 = [f32; 3];
 
@@ -132,6 +139,106 @@ pub struct RefPoint {
     pub intensity: V3,
 }
 
+/// The shape of a [`RefArea`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RefAreaShape {
+    /// Corners at center ± u ± v; it faces u × v.
+    Quad { u: V3, v: V3 },
+    /// Faces the unit `normal`.
+    Disc { normal: V3, radius: f32 },
+}
+
+/// A flat emitter that lights the scene without blocking anything: a glowing, transparent
+/// sheet, as the raster `AreaLight` is (no geometry of its own).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefArea {
+    pub center: V3,
+    pub shape: RefAreaShape,
+    /// Radiance of its emitting face(s) per channel, in nits.
+    pub radiance: V3,
+    pub two_sided: bool,
+    /// Camera rays see it.
+    pub visible: bool,
+}
+
+impl RefArea {
+    fn normal(&self) -> V3 {
+        match self.shape {
+            RefAreaShape::Quad { u, v } => normalize(cross(u, v)),
+            RefAreaShape::Disc { normal, .. } => normalize(normal),
+        }
+    }
+
+    fn area(&self) -> f32 {
+        match self.shape {
+            RefAreaShape::Quad { u, v } => 4.0 * dot(cross(u, v), cross(u, v)).sqrt(),
+            RefAreaShape::Disc { radius, .. } => std::f32::consts::PI * radius * radius,
+        }
+    }
+
+    /// A point spread uniformly over its area.
+    fn sample(&self, u1: f32, u2: f32) -> V3 {
+        match self.shape {
+            RefAreaShape::Quad { u, v } => add(
+                self.center,
+                add(scale(u, 2.0 * u1 - 1.0), scale(v, 2.0 * u2 - 1.0)),
+            ),
+            RefAreaShape::Disc { normal, radius } => {
+                let (t, b) = basis(normalize(normal));
+                let r = radius * u1.sqrt();
+                let phi = std::f32::consts::TAU * u2;
+                add(
+                    self.center,
+                    add(scale(t, r * phi.cos()), scale(b, r * phi.sin())),
+                )
+            }
+        }
+    }
+
+    /// Where a ray meets it, `(distance, cosine of the ray to its normal)`.
+    fn hit(&self, origin: V3, dir: V3) -> Option<(f32, f32)> {
+        let n = self.normal();
+        let cos = dot(n, dir);
+        if cos.abs() < 1e-12 {
+            return None;
+        }
+        let t = dot(n, sub(self.center, origin)) / cos;
+        if t <= EPSILON {
+            return None;
+        }
+        let d = sub(add(origin, scale(dir, t)), self.center);
+        let inside = match self.shape {
+            RefAreaShape::Quad { u, v } => {
+                let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
+                let det = uu * vv - uv * uv;
+                let (du, dv) = (dot(d, u), dot(d, v));
+                let s = (vv * du - uv * dv) / det;
+                let r = (uu * dv - uv * du) / det;
+                s.abs() <= 1.0 && r.abs() <= 1.0
+            }
+            RefAreaShape::Disc { radius, .. } => dot(d, d) <= radius * radius,
+        };
+        inside.then_some((t, cos))
+    }
+
+    /// Whether light leaves it travelling along `dir` from a face that emits.
+    fn emits_along(&self, cos_to_normal: f32) -> bool {
+        self.two_sided || cos_to_normal > 0.0
+    }
+}
+
+/// The power heuristic's weight for a strategy of density `a` against one of density `b`.
+fn power(a: f32, b: f32) -> f32 {
+    let (a2, b2) = (a * a, b * b);
+    if a2 + b2 > 0.0 && (a2 + b2).is_finite() {
+        a2 / (a2 + b2)
+    } else if a.is_infinite() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// A directional light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RefSun {
@@ -154,6 +261,8 @@ pub struct RefScene {
     pub sun: Option<RefSun>,
     /// At most [`MAX_POINTS`]; the GPU tracer ignores the rest.
     pub points: Vec<RefPoint>,
+    /// At most [`MAX_AREAS`]; both tracers ignore the rest.
+    pub areas: Vec<RefArea>,
 }
 
 impl RefScene {
@@ -560,8 +669,29 @@ fn trace_path(
     let mut dir = normalize(add(camera.forward, add(scale(right, nx), scale(up, ny))));
     let mut throughput = [1.0f32; 3];
     let mut radiance = [0.0f32; 3];
+    let areas = &scene.areas[..scene.areas.len().min(MAX_AREAS)];
+    let count = areas.len() as f32;
+    // The density the last bounce chose `dir` with; none for the camera ray.
+    let mut prev_pdf: Option<f32> = None;
     for bounce in 0..MAX_BOUNCES {
-        let Some((t, tri)) = bvh.intersect(scene, origin, dir, f32::MAX) else {
+        let found = bvh.intersect(scene, origin, dir, f32::MAX);
+        // Area lights this segment crosses before its hit, on a face that emits towards it.
+        let end = found.map_or(f32::MAX, |(t, _)| t);
+        for area in areas {
+            let Some((t, cos)) = area.hit(origin, dir) else {
+                continue;
+            };
+            if t >= end || !area.emits_along(-cos) {
+                continue;
+            }
+            let weight = match prev_pdf {
+                None if area.visible => 1.0,
+                None => 0.0,
+                Some(p_b) => power(p_b, t * t / (count * area.area() * cos.abs())),
+            };
+            radiance = add(radiance, scale(mul(throughput, area.radiance), weight));
+        }
+        let Some((t, tri)) = found else {
             radiance = add(radiance, mul(throughput, scene.sky));
             break;
         };
@@ -606,16 +736,40 @@ fn trace_path(
                 radiance = add(radiance, mul(throughput, shade(l, arriving, cos)));
             }
         }
+        if !areas.is_empty() {
+            let (u_light, u1, u2) = (rng.next(), rng.next(), rng.next());
+            let area = &areas[((u_light * count) as usize).min(areas.len() - 1)];
+            let to = sub(area.sample(u1, u2), point);
+            let d2 = dot(to, to);
+            let dist = d2.sqrt();
+            let l = scale(to, 1.0 / dist.max(1e-12));
+            let cos_l = -dot(area.normal(), l);
+            let cos = dot(n, l);
+            if cos > 0.0
+                && area.emits_along(cos_l)
+                && cos_l != 0.0
+                && bvh.intersect(scene, point, l, dist).is_none()
+            {
+                let p_l = d2 / (count * area.area() * cos_l.abs());
+                let p_b = match material.specular {
+                    None => cos / std::f32::consts::PI,
+                    Some(spec) => surface_pdf(spec, n, v, l),
+                };
+                let lit = shade(l, area.radiance, cos);
+                radiance = add(radiance, scale(mul(throughput, lit), power(p_l, p_b) / p_l));
+            }
+        }
         let mut next = None;
         match material.specular {
             None => throughput = mul(throughput, material.albedo),
             Some(spec) => {
                 let (u0, u1, u2) = (rng.next(), rng.next(), rng.next());
-                let Some((l, weight)) = sample_surface(&material, spec, n, v, u0, u1, u2) else {
+                let Some((l, weight, pdf)) = sample_surface(&material, spec, n, v, u0, u1, u2)
+                else {
                     break;
                 };
                 throughput = mul(throughput, weight);
-                next = Some(l);
+                next = Some((l, pdf));
             }
         }
         if bounce >= ROULETTE_AFTER {
@@ -629,9 +783,12 @@ fn trace_path(
             break;
         }
         origin = point;
-        dir = match next {
-            Some(l) => l,
-            None => cosine_sample(n, rng.next(), rng.next()),
+        (dir, prev_pdf) = match next {
+            Some((l, pdf)) => (l, Some(pdf)),
+            None => {
+                let l = cosine_sample(n, rng.next(), rng.next());
+                (l, Some(dot(n, l).max(0.0) / std::f32::consts::PI))
+            }
         };
     }
     radiance
@@ -664,8 +821,16 @@ fn specular_odds(spec: RefSpecular) -> f32 {
     }
 }
 
+/// The density of `l` under [`sample_surface`]'s mixture.
+fn surface_pdf(spec: RefSpecular, n: V3, v: V3, l: V3) -> f32 {
+    let alpha = spec.roughness.clamp(0.045, 1.0).powi(2);
+    let odds = specular_odds(spec);
+    odds * ggx_pdf(n, v, l, alpha) + (1.0 - odds) * dot(n, l).max(0.0) / std::f32::consts::PI
+}
+
 /// A bounce off a GGX material: the lobe by `u0`, the direction by `u1` and `u2`. Returns the
-/// new direction and the throughput weight `bsdf_cos / pdf`, or `None` when the path ends.
+/// new direction, the throughput weight `bsdf_cos / pdf` and the pdf, or `None` when the path
+/// ends.
 fn sample_surface(
     material: &RefMaterial,
     spec: RefSpecular,
@@ -674,7 +839,7 @@ fn sample_surface(
     u0: f32,
     u1: f32,
     u2: f32,
-) -> Option<(V3, V3)> {
+) -> Option<(V3, V3, f32)> {
     let alpha = spec.roughness.clamp(0.045, 1.0).powi(2);
     let odds = specular_odds(spec);
     let l = if u0 < odds {
@@ -691,11 +856,11 @@ fn sample_surface(
     if pdf <= 0.0 || !pdf.is_finite() {
         return None;
     }
-    Some((l, scale(bsdf_cos(material, spec, n, v, l), 1.0 / pdf)))
+    Some((l, scale(bsdf_cos(material, spec, n, v, l), 1.0 / pdf), pdf))
 }
 
 /// A GGX half vector around `n` by its distribution (Walter et al. 2007).
-fn ggx_sample(n: V3, alpha: f32, u1: f32, u2: f32) -> V3 {
+pub(crate) fn ggx_sample(n: V3, alpha: f32, u1: f32, u2: f32) -> V3 {
     let a2 = alpha * alpha;
     let cos_t = ((1.0 - u1) / (1.0 + (a2 - 1.0) * u1)).max(0.0).sqrt();
     let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
@@ -708,7 +873,7 @@ fn ggx_sample(n: V3, alpha: f32, u1: f32, u2: f32) -> V3 {
 }
 
 /// The density of `l` under GGX half-vector sampling: `D(h)(n·h) / (4(v·h))`.
-fn ggx_pdf(n: V3, v: V3, l: V3, alpha: f32) -> f32 {
+pub(crate) fn ggx_pdf(n: V3, v: V3, l: V3, alpha: f32) -> f32 {
     let h = normalize(add(v, l));
     let nh = dot(n, h).clamp(0.0, 1.0);
     let vh = dot(v, h);
@@ -781,7 +946,7 @@ struct Params {
     a: vec4<u32>,
     // max bounces, has sun, seed, roulette after
     b: vec4<u32>,
-    // point lights, 0, 0, 0
+    // point lights, area lights, 0, 0
     c: vec4<u32>,
 };
 @group(0) @binding(0) var<uniform> params: Params;
@@ -794,6 +959,9 @@ struct Params {
 @group(0) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
 // Two vec4 per point light: position, intensity in candela.
 @group(0) @binding(5) var<storage, read> points: array<vec4<f32>>;
+// Four vec4 per area light: (centre, kind 0 quad / 1 disc), (u or normal, radius),
+// (v, two-sided), (radiance in nits, visible).
+@group(0) @binding(6) var<storage, read> areas: array<vec4<f32>>;
 
 const EPSILON: f32 = 1e-4;
 const BIG: f32 = 3.4e38;
@@ -914,6 +1082,86 @@ fn ggx_pdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, alpha: f32) -> f32 {
     return d * nh / (4.0 * vh);
 }
 
+fn area_normal(i: u32) -> vec3<f32> {
+    let a = areas[i * 4u + 1u].xyz;
+    if (areas[i * 4u].w < 0.5) {
+        return normalize(cross(a, areas[i * 4u + 2u].xyz));
+    }
+    return normalize(a);
+}
+
+fn area_size(i: u32) -> f32 {
+    if (areas[i * 4u].w < 0.5) {
+        return 4.0 * length(cross(areas[i * 4u + 1u].xyz, areas[i * 4u + 2u].xyz));
+    }
+    let r = areas[i * 4u + 1u].w;
+    return 3.14159265358979323846 * r * r;
+}
+
+fn area_sample(i: u32, u1: f32, u2: f32) -> vec3<f32> {
+    let c = areas[i * 4u].xyz;
+    if (areas[i * 4u].w < 0.5) {
+        return c + areas[i * 4u + 1u].xyz * (2.0 * u1 - 1.0) + areas[i * 4u + 2u].xyz * (2.0 * u2 - 1.0);
+    }
+    let n = normalize(areas[i * 4u + 1u].xyz);
+    let t = basis_t(n);
+    let b = cross(n, t);
+    let r = areas[i * 4u + 1u].w * sqrt(u1);
+    let phi = 6.28318530717958647692 * u2;
+    return c + t * (r * cos(phi)) + b * (r * sin(phi));
+}
+
+// Where a ray meets area light `i`: (distance, cosine of the ray to its normal); a negative
+// distance for none.
+fn area_hit(i: u32, o: vec3<f32>, d: vec3<f32>) -> vec2<f32> {
+    let n = area_normal(i);
+    let cos_d = dot(n, d);
+    if (abs(cos_d) < 1e-12) { return vec2<f32>(-1.0, 0.0); }
+    let c = areas[i * 4u].xyz;
+    let t = dot(n, c - o) / cos_d;
+    if (t <= EPSILON) { return vec2<f32>(-1.0, 0.0); }
+    let x = o + d * t - c;
+    var inside = false;
+    if (areas[i * 4u].w < 0.5) {
+        let u = areas[i * 4u + 1u].xyz;
+        let v = areas[i * 4u + 2u].xyz;
+        let uu = dot(u, u);
+        let vv = dot(v, v);
+        let uv = dot(u, v);
+        let det = uu * vv - uv * uv;
+        let du = dot(x, u);
+        let dv = dot(x, v);
+        let s = (vv * du - uv * dv) / det;
+        let r = (uu * dv - uv * du) / det;
+        inside = abs(s) <= 1.0 && abs(r) <= 1.0;
+    } else {
+        let r = areas[i * 4u + 1u].w;
+        inside = dot(x, x) <= r * r;
+    }
+    if (!inside) { return vec2<f32>(-1.0, 0.0); }
+    return vec2<f32>(t, cos_d);
+}
+
+fn emits_along(i: u32, cos_to_normal: f32) -> bool {
+    return areas[i * 4u + 2u].w > 0.5 || cos_to_normal > 0.0;
+}
+
+fn power(a: f32, b: f32) -> f32 {
+    let a2 = a * a;
+    let b2 = b * b;
+    if (a2 + b2 > 0.0 && a2 + b2 <= BIG) { return a2 / (a2 + b2); }
+    if (a > BIG) { return 1.0; }
+    return 0.0;
+}
+
+// The density of `l` under the GGX material's sampling mixture.
+fn surface_pdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, metallic: f32) -> f32 {
+    let alpha = pow(clamp(roughness, 0.045, 1.0), 2.0);
+    var odds = 0.5;
+    if (metallic >= 1.0) { odds = 1.0; }
+    return odds * ggx_pdf(n, v, l, alpha) + (1.0 - odds) * max(dot(n, l), 0.0) / 3.14159265358979323846;
+}
+
 // Outgoing radiance per unit of `light` arriving along `l` (n.l is `cos`).
 fn shade(m: u32, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, light: vec3<f32>, cos: f32) -> vec3<f32> {
     let albedo = materials[m * 3u].xyz;
@@ -933,8 +1181,25 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
     var d = normalize(params.forward.xyz + params.right.xyz * nx + params.up.xyz * ny);
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
+    let area_count = params.c.y;
+    let count = f32(area_count);
+    // The density the last bounce chose `d` with; negative for the camera ray.
+    var prev_pdf = -1.0;
     for (var bounce = 0u; bounce < params.b.x; bounce++) {
         let found = intersect(o, d);
+        var end = BIG;
+        if (found.dist >= 0.0) { end = found.dist; }
+        for (var i = 0u; i < area_count; i++) {
+            let h = area_hit(i, o, d);
+            if (h.x < 0.0 || h.x >= end || !emits_along(i, -h.y)) { continue; }
+            var weight = 0.0;
+            if (prev_pdf < 0.0) {
+                if (areas[i * 4u + 3u].w > 0.5) { weight = 1.0; }
+            } else {
+                weight = power(prev_pdf, h.x * h.x / (count * area_size(i) * abs(h.y)));
+            }
+            radiance += throughput * areas[i * 4u + 3u].xyz * weight;
+        }
         if (found.dist < 0.0) {
             radiance += throughput * params.sky.xyz;
             break;
@@ -969,8 +1234,31 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
                 }
             }
         }
+        if (area_count > 0u) {
+            let u_light = rnd();
+            let u1 = rnd();
+            let u2 = rnd();
+            let k = min(u32(u_light * count), area_count - 1u);
+            let to = area_sample(k, u1, u2) - point;
+            let d2 = dot(to, to);
+            let dist = sqrt(d2);
+            let l = to / max(dist, 1e-12);
+            let cos_l = -dot(area_normal(k), l);
+            let cos_n = dot(n, l);
+            if (cos_n > 0.0 && emits_along(k, cos_l) && cos_l != 0.0) {
+                let blocker = intersect(point, l);
+                if (blocker.dist < 0.0 || blocker.dist >= dist) {
+                    let p_l = d2 / (count * area_size(k) * abs(cos_l));
+                    var p_b = cos_n / 3.14159265358979323846;
+                    if (spec.z >= 0.5) { p_b = surface_pdf(n, v, l, spec.x, spec.y); }
+                    let lit = shade(m, n, v, l, areas[k * 4u + 3u].xyz, cos_n);
+                    radiance += throughput * lit * (power(p_l, p_b) / p_l);
+                }
+            }
+        }
         var next = vec3<f32>(0.0);
         var sampled = false;
+        var next_pdf = 0.0;
         if (spec.z < 0.5) {
             throughput *= albedo;
         } else {
@@ -993,6 +1281,7 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
             if (!(pdf > 0.0) || pdf > BIG) { break; }
             throughput *= brdf_cos(n, v, l, albedo, spec.x, spec.y) / pdf;
             next = l;
+            next_pdf = pdf;
             sampled = true;
         }
         if (bounce >= params.b.w) {
@@ -1004,10 +1293,12 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
         o = point;
         if (sampled) {
             d = next;
+            prev_pdf = next_pdf;
         } else {
             let u1 = rnd();
             let u2 = rnd();
             d = cosine_sample(n, u1, u2);
+            prev_pdf = max(dot(n, d), 0.0) / 3.14159265358979323846;
         }
     }
     return radiance;
@@ -1039,6 +1330,7 @@ pub struct PathTracer {
     nodes: Buffer,
     materials: Buffer,
     points: Buffer,
+    areas: Buffer,
 }
 
 fn bytes_f32(values: &[f32]) -> Vec<u8> {
@@ -1080,8 +1372,32 @@ impl PathTracer {
             points.extend_from_slice(&[p.position[0], p.position[1], p.position[2], 0.0]);
             points.extend_from_slice(&[p.intensity[0], p.intensity[1], p.intensity[2], 0.0]);
         }
+        let mut areas = Vec::with_capacity(MAX_AREAS * 16);
+        for a in scene.areas.iter().take(MAX_AREAS) {
+            let (kind, first, second) = match a.shape {
+                RefAreaShape::Quad { u, v } => (0.0, [u[0], u[1], u[2], 0.0], v),
+                RefAreaShape::Disc { normal, radius } => {
+                    (1.0, [normal[0], normal[1], normal[2], radius], [0.0; 3])
+                }
+            };
+            areas.extend_from_slice(&[a.center[0], a.center[1], a.center[2], kind]);
+            areas.extend_from_slice(&first);
+            areas.extend_from_slice(&[second[0], second[1], second[2], a.two_sided as u32 as f32]);
+            areas.extend_from_slice(&[
+                a.radiance[0],
+                a.radiance[1],
+                a.radiance[2],
+                a.visible as u32 as f32,
+            ]);
+        }
         // Empty scenes still bind something.
-        for v in [&mut tris, &mut nodes, &mut materials, &mut points] {
+        for v in [
+            &mut tris,
+            &mut nodes,
+            &mut materials,
+            &mut points,
+            &mut areas,
+        ] {
             if v.is_empty() {
                 v.extend_from_slice(&[0.0; 8]);
             }
@@ -1100,6 +1416,7 @@ impl PathTracer {
                 BindingType::STORAGE_READ,
                 BindingType::STORAGE_READ,
                 BindingType::STORAGE_RW,
+                BindingType::STORAGE_READ,
                 BindingType::STORAGE_READ,
             ]
             .into_iter()
@@ -1132,6 +1449,7 @@ impl PathTracer {
             nodes: storage("lighting.reference.nodes", &nodes)?,
             materials: storage("lighting.reference.materials", &materials)?,
             points: storage("lighting.reference.points", &points)?,
+            areas: storage("lighting.reference.areas", &areas)?,
         })
     }
 
@@ -1162,6 +1480,7 @@ impl PathTracer {
                 BindingResource::buffer(self.materials),
                 BindingResource::buffer(accum),
                 BindingResource::buffer(self.points),
+                BindingResource::buffer(self.areas),
             ],
         ))?;
         let (right, up) = camera.plane();
@@ -1205,7 +1524,7 @@ impl PathTracer {
                 seed,
                 ROULETTE_AFTER,
                 self.scene.points.len().min(MAX_POINTS) as u32,
-                0,
+                self.scene.areas.len().min(MAX_AREAS) as u32,
                 0,
                 0,
             ] {
