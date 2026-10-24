@@ -3,6 +3,7 @@
 // Tiers follow "What to build" 18: Low is baked GI with screen-space reflections, Medium adds
 // software (SDF) ray tracing, High uses hardware ray tracing for GI and reflections, Ultra adds
 // ReSTIR many-light sampling and ray-traced shadows. Path tracing is a separate choice of GI.
+// Low has no contact shadows ("VSM only" in What to build 18); every tier has SSR.
 (
     module: "lighting-gi",
     prefixes: ["r.light.", "r.shadow.", "r.gi."],
@@ -43,11 +44,13 @@
             spec: "What to build",
         ),
         (
+            // hybrid and hwrt run as ssr until LGT-09 and LGT-11 build them.
             key: "r.gi.reflections",
             name: "Reflections",
-            help: "How mirror and glossy reflections are traced. Rough reflections always reuse the GI probes.",
+            help: "How mirror and glossy reflections are found. Screen space reuses what is on screen and falls back to the light probes or the sky where it finds nothing. Rough surfaces always use the probes.",
             section: "Global illumination",
             kind: Choice([
+                (value: "probes", name: "Probes and sky only"),
                 (value: "ssr", name: "Screen space"),
                 (value: "hybrid", name: "Software ray tracing", phase: 4),
                 (value: "hwrt", name: "Hardware ray tracing", phase: 5),
@@ -58,6 +61,35 @@
             player: Machine,
             cost: [Gpu],
             phase: 2,
+            live: true,
+            spec: "Reflections",
+        ),
+        (
+            // The spec gives no step count; chosen here.
+            key: "r.gi.ssr_steps",
+            name: "Reflection steps",
+            help: "Depth samples each screen-space reflection ray takes on its way across the screen. More find thinner objects.",
+            section: "Global illumination",
+            kind: Int(min: 4, max: 64),
+            default: 24,
+            tiers: (low: 8, medium: 16, high: 24, ultra: 32),
+            scope: Game,
+            cost: [Gpu],
+            phase: 2,
+            live: true,
+            spec: "Phase 2 path",
+        ),
+        (
+            key: "r.gi.ssr_max_roughness",
+            name: "Reflection roughness limit",
+            help: "Surfaces rougher than this take reflections from the probes only. Screen-space reflections fade out over the upper half of the range.",
+            section: "Global illumination",
+            kind: Float(min: 0, max: 1),
+            default: 0.6,
+            scope: Game,
+            cost: [Gpu],
+            phase: 2,
+            live: true,
             spec: "Reflections",
         ),
         (
@@ -250,6 +282,51 @@
             tiers: (low: 1, medium: 2, high: 4, ultra: 8),
             scope: Game,
             cost: [Gpu, Vram],
+            phase: 2,
+            live: true,
+            spec: "Phase 2 path",
+        ),
+        (
+            key: "r.shadow.contact",
+            name: "Contact shadows",
+            help: "Short screen-space shadow rays add the small shadows where objects meet surfaces, which shadow maps miss. For the sun and the shadowed lamps near the camera.",
+            section: "Shadows",
+            kind: Toggle,
+            default: true,
+            tiers: (low: false, medium: true, high: true, ultra: true),
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 2,
+            live: true,
+            spec: "What to build",
+        ),
+        (
+            // The spec caps contact rays at 0.5 m and gives no default; 0.3 m is the chosen default.
+            key: "r.shadow.contact_length_m",
+            name: "Contact shadow length",
+            help: "How far each contact shadow ray reaches towards its light.",
+            section: "Shadows",
+            kind: Float(min: 0.05, max: 0.5),
+            default: 0.3,
+            unit: "m",
+            scope: Game,
+            cost: [Gpu],
+            phase: 2,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
+            // The spec gives no step count; chosen here.
+            key: "r.shadow.contact_steps",
+            name: "Contact shadow steps",
+            help: "Depth samples along each contact shadow ray.",
+            section: "Shadows",
+            kind: Int(min: 4, max: 32),
+            default: 12,
+            tiers: (low: 6, medium: 8, high: 12, ultra: 16),
+            scope: Game,
+            cost: [Gpu],
             phase: 2,
             live: true,
             spec: "Phase 2 path",
@@ -450,6 +527,26 @@
             when: On("gameplay.competitive"),
             then: Is("r.shadow.method", "vsm"),
             why: "Competitive modes use one fixed lighting tier, so shadows look the same on every machine.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: Is("r.gi.reflections", "ssr"),
+            why: "Competitive modes use one fixed lighting tier, so reflections, which can show a player around a corner, look the same on every machine.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: On("r.shadow.contact"),
+            why: "Competitive modes use one fixed lighting tier, so contact shadows under players look the same on every machine.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtMost("r.gi.ssr_steps", 16),
+            why: "Competitive modes keep screen-space reflections at the Medium preset's cost or less, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtMost("r.shadow.contact_steps", 8),
+            why: "Competitive modes keep contact shadows at the Medium preset's cost or less, inside the 2.5 ms lighting budget.",
         ),
     ],
 )

@@ -9,8 +9,11 @@
 //! Lighting         lighting.prepare         linear depth from the G-buffer depth
 //!                  lighting.gtao            AO, then the denoiser into `lighting.ao`
 //!                  lighting.ssgi            screen-space GI, then the denoiser
-//!                  lighting.resolve         every light over the G-buffer into `scene.hdr`
-//!                  lighting.hdr_history     lit HDR kept for next frame's SSGI
+//!                  lighting.ssr             screen-space reflections into `lighting.ssr_trace`
+//!                  lighting.reflections.*   the denoiser's temporal pass and copy for SSR
+//!                  lighting.resolve         every light over the G-buffer into `scene.hdr`,
+//!                                           with contact shadows traced inline
+//!                  lighting.hdr_history     lit HDR kept for next frame's SSGI and SSR
 //!                  lighting.depth_history   linear depth kept for reprojection
 //! PostOpaque       lighting.capture         copies requested textures for readback
 //!                  lighting.timestamps      resolves the GPU timestamps
@@ -53,9 +56,11 @@ use crate::denoise::{DenoiseInputs, DenoiseSignal, Denoiser, TemporalAtrous};
 use crate::gpu::{draw_fullscreen, f32_bytes, fullscreen_pipeline, layout, resolve, sampled};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::probes::ProbeVolume;
-use crate::settings::{AoMethod, GiMethod, LightingSettings, KEYS};
+use crate::reflections::{add_ssr_pass, SsrPass};
+use crate::settings::{AoMethod, GiMethod, LightingSettings, ReflectionMethod, KEYS};
 use crate::shaders::{
     AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SSGI_WGSL,
+    SSR_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
@@ -64,7 +69,8 @@ use crate::shadow::{
 use crate::timing::GpuTimer;
 use crate::{
     LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
-    FROXEL_LIGHTS, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, SUN,
+    FROXEL_LIGHTS, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, REFLECTIONS, SSR_TRACE,
+    SUN,
 };
 
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
@@ -103,6 +109,10 @@ pub enum LightingDebug {
     DiffuseIndirect,
     /// Sun visibility.
     SunShadow,
+    /// Reflected radiance before the BRDF's scale: SSR, the probes or the sky.
+    Reflections,
+    /// The sun's contact shadow alone (1 with contact shadows off or no sun).
+    ContactShadows,
 }
 
 impl LightingDebug {
@@ -114,6 +124,8 @@ impl LightingDebug {
             LightingDebug::Ao => 3,
             LightingDebug::DiffuseIndirect => 4,
             LightingDebug::SunShadow => 5,
+            LightingDebug::Reflections => 6,
+            LightingDebug::ContactShadows => 7,
         }
     }
 }
@@ -388,7 +400,8 @@ impl LightingHandle {
         timer.read(device)
     }
 
-    /// Bake mode: probes only, no AO, and the lit HDR and linear depth captured.
+    /// Bake mode: probes only, no AO or screen-space effects (they depend on the view and break
+    /// at cube-face seams), and the lit HDR and linear depth captured.
     pub(crate) fn begin_bake(&self) -> BakeRestore {
         let mut s = self.lock();
         let restore = BakeRestore {
@@ -397,6 +410,8 @@ impl LightingHandle {
         };
         s.settings.gi_method = GiMethod::Baked;
         s.settings.ao = AoMethod::Off;
+        s.settings.reflections = ReflectionMethod::Probes;
+        s.settings.contact_shadows = false;
         for name in [crate::LIT_HDR, LINEAR_DEPTH] {
             if !s.captures.iter().any(|n| n == name) {
                 s.captures.push(name.to_string());
@@ -476,7 +491,8 @@ impl ViewState {
             last_frame: frame,
             uniform: uniform("lighting.uniform", UNIFORM_SIZE)?,
             sun: uniform("lighting.sun", 32)?,
-            pass_params: uniform("lighting.pass_params", 256)?,
+            // SSGI's slot at 0, SSR's at 256.
+            pass_params: uniform("lighting.pass_params", 512)?,
             counter: device.create_buffer(&BufferDesc::new(
                 "lighting.froxel_counter",
                 16,
@@ -571,8 +587,9 @@ struct Gpu {
     ssgi: PipelineHandle,
     tex4_layout: BindGroupLayout,
     ssgi_layout: BindGroupLayout,
+    ssr: PipelineHandle,
     resolve: PipelineHandle,
-    tex6_layout: BindGroupLayout,
+    tex7_layout: BindGroupLayout,
     data_layout: BindGroupLayout,
     shadow_layout: BindGroupLayout,
     scene: ScenePipelines,
@@ -788,7 +805,7 @@ impl RenderFeature for LightingFeature {
         )?;
         let tex2_layout = layout(device, "lighting.tex2", &[(f, tex); 2])?;
         let tex4_layout = layout(device, "lighting.tex4", &[(f, tex); 4])?;
-        let tex6_layout = layout(device, "lighting.tex6", &[(f, tex); 6])?;
+        let tex7_layout = layout(device, "lighting.tex7", &[(f, tex); 7])?;
         let uniform_layout = layout(device, "lighting.uniform", &[(f, uniform)])?;
         let ssgi_layout = layout(
             device,
@@ -861,13 +878,22 @@ impl RenderFeature for LightingFeature {
             vec![view, tex4_layout, ssgi_layout],
             hdr,
         )?;
+        let ssr = fullscreen_pipeline(
+            device,
+            ctx.shaders,
+            "lighting.ssr",
+            &[AMBIENT_WGSL, SSR_WGSL],
+            "fs_ssr",
+            vec![view, tex4_layout, ssgi_layout],
+            hdr,
+        )?;
         let resolve = fullscreen_pipeline(
             device,
             ctx.shaders,
             "lighting.resolve",
             &[AMBIENT_WGSL, RESOLVE_WGSL],
             "fs_resolve",
-            vec![view, tex6_layout, data_layout, shadow_layout],
+            vec![view, tex7_layout, data_layout, shadow_layout],
             hdr,
         )?;
         let scene = ScenePipelines::new(device, ctx.shaders, view, ctx.scene.layout())?;
@@ -904,8 +930,9 @@ impl RenderFeature for LightingFeature {
             ssgi,
             tex4_layout,
             ssgi_layout,
+            ssr,
             resolve,
-            tex6_layout,
+            tex7_layout,
             data_layout,
             shadow_layout,
             scene,
@@ -1156,6 +1183,7 @@ impl LightingFeature {
         };
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
+        let ssr_on = settings.reflections == ReflectionMethod::Ssr;
         let state = match self.views.entry(view.id) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(ViewState::new(device, ctx.frame)?),
@@ -1445,6 +1473,16 @@ impl LightingFeature {
         if !local.is_empty() {
             flags |= 16;
         }
+        if ssr_on {
+            flags |= 32;
+        }
+        // Contact shadows for the first directional light, whether or not it has cascades.
+        if settings.contact_shadows && sun.is_some_and(|s| s.contact_shadows) {
+            flags |= 64;
+        }
+        if settings.contact_shadows && !local.is_empty() {
+            flags |= 128;
+        }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -1485,7 +1523,12 @@ impl LightingFeature {
             GI_TRACE_M,
             GI_THICKNESS_M,
         ]);
-        u.f([ctx.frame as f32, 0.0, 0.0, 0.0]);
+        u.f([
+            ctx.frame as f32,
+            settings.ssr_steps as f32,
+            settings.ssr_max_roughness,
+            0.0,
+        ]);
         match probes {
             Some((p_origin, spacing, dims, count)) => {
                 let o = p_origin.relative_to(origin);
@@ -1498,7 +1541,12 @@ impl LightingFeature {
             }
         }
         let sun_bias = sun.map(|s| s.shadow_bias).unwrap_or_default();
-        u.f([sun_bias.normal, sun_bias.constant, 0.0, 0.0]);
+        u.f([
+            sun_bias.normal,
+            sun_bias.constant,
+            settings.contact_length_m,
+            settings.contact_steps as f32,
+        ]);
         for i in 0..MAX_DIRECTIONAL {
             match self.directional.get(i) {
                 Some(d) => {
@@ -1688,7 +1736,7 @@ impl LightingFeature {
             },
         );
 
-        let denoise = ao_on || gi_screen;
+        let denoise = ao_on || gi_screen || ssr_on;
         if denoise {
             graph.history_texture(
                 view.id,
@@ -1747,13 +1795,17 @@ impl LightingFeature {
             );
         }
 
-        // 5. Screen-space GI.
-        if gi_screen {
-            let hdr_history = graph.history_texture(
+        // Last frame's lit HDR, which SSGI and SSR read.
+        let hdr_history = (gi_screen || ssr_on).then(|| {
+            graph.history_texture(
                 view.id,
                 HDR_HISTORY,
                 GraphTextureDesc::new(w, h, Format::Rgba16Float),
-            );
+            )
+        });
+
+        // 5. Screen-space GI.
+        if let Some(hdr_history) = hdr_history.filter(|_| gi_screen) {
             graph.create_texture(GI_RAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
             let timer = self.timer.clone();
             graph.add_pass(
@@ -1820,7 +1872,39 @@ impl LightingFeature {
             );
         }
 
-        // 6. The resolve.
+        // 6. Screen-space reflections.
+        if let Some(hdr_history) = hdr_history.filter(|_| ssr_on) {
+            graph.create_texture(SSR_TRACE, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            add_ssr_pass(
+                graph,
+                SsrPass {
+                    pipeline: gpu.ssr,
+                    view_layout,
+                    textures_layout: gpu.tex4_layout,
+                    data_layout: gpu.ssgi_layout,
+                    uniform,
+                    probes: probes_buffer,
+                    pass_params,
+                },
+                hdr_history,
+                self.timer.clone(),
+            );
+            self.denoiser.add_passes(
+                view,
+                graph,
+                ctx,
+                &DenoiseInputs {
+                    signal: DenoiseSignal::Specular,
+                    noisy: SSR_TRACE,
+                    output: REFLECTIONS,
+                    spatial_passes: 0,
+                    min_blend: 0.1,
+                    timer: Some(&self.timer),
+                },
+            );
+        }
+
+        // 7. The resolve.
         let timer = self.timer.clone();
         let dummy = gpu.dummy_color;
         let cascade_view = cascade_view
@@ -1847,6 +1931,11 @@ impl LightingFeature {
                 } else {
                     None
                 };
+                let reflections = if ssr_on {
+                    sampled(pass, &[REFLECTIONS])[0]
+                } else {
+                    None
+                };
                 for name in [CASCADE_SHADOWS, LOCAL_SHADOWS] {
                     if let Some(t) = pass.texture(name) {
                         pass.read_texture(t, TextureRead::Sampled);
@@ -1866,7 +1955,7 @@ impl LightingFeature {
                     let (Some(target), Some(mut textures)) = (target, resolve(ctx, &inputs)) else {
                         return;
                     };
-                    for (wanted, t) in [(ao_on, ao), (gi_screen, gi)] {
+                    for (wanted, t) in [(ao_on, ao), (gi_screen, gi), (ssr_on, reflections)] {
                         let texture = if wanted {
                             t.and_then(|t| ctx.texture(t))
                         } else {
@@ -1888,7 +1977,7 @@ impl LightingFeature {
                         gpu.resolve,
                         view_layout,
                         &[
-                            (1, gpu.tex6_layout, textures),
+                            (1, gpu.tex7_layout, textures),
                             (
                                 2,
                                 gpu.data_layout,
@@ -1918,9 +2007,9 @@ impl LightingFeature {
             },
         );
 
-        // 7. Histories for next frame.
+        // 8. Histories for next frame.
         let mut copies = Vec::new();
-        if gi_screen {
+        if hdr_history.is_some() {
             copies.push((
                 "lighting.hdr_history",
                 SCENE_HDR,
@@ -1959,7 +2048,7 @@ impl LightingFeature {
             );
         }
 
-        // 8. Captures for readback.
+        // 9. Captures for readback.
         if !captures.is_empty() {
             let mut targets = Vec::new();
             {
@@ -2020,7 +2109,7 @@ impl LightingFeature {
             );
         }
 
-        // 9. Timestamps.
+        // 10. Timestamps.
         if self.timer.enabled() {
             let timer = self.timer.clone();
             graph.add_pass(
@@ -2038,7 +2127,7 @@ impl LightingFeature {
 }
 
 /// Declares `name` as the pass's cleared colour target.
-fn target(pass: &mut euc_renderer::PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
+pub(crate) fn target(pass: &mut euc_renderer::PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
     pass.texture(name)
         .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store))
 }

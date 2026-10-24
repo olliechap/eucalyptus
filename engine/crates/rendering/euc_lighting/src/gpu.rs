@@ -10,7 +10,7 @@ use euc_rhi::{
     PassTimestamps, PipelineDesc, PipelineHandle, RenderPassDesc, ShaderLibrary, ShaderStages,
 };
 
-use crate::shaders::COMMON_WGSL;
+use crate::shaders::{BRDF_WGSL, COMMON_WGSL};
 
 /// A bind group layout with bindings numbered in order.
 pub(crate) fn layout(
@@ -26,7 +26,8 @@ pub(crate) fn layout(
     Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
 }
 
-/// A fullscreen-triangle pipeline: the view prelude, [`COMMON_WGSL`] and then `parts`.
+/// A fullscreen-triangle pipeline: the view prelude, [`COMMON_WGSL`], [`BRDF_WGSL`] and then
+/// `parts`.
 pub(crate) fn fullscreen_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
@@ -37,7 +38,7 @@ pub(crate) fn fullscreen_pipeline(
     target: Format,
 ) -> Result<PipelineHandle, RenderError> {
     let source = format!(
-        "{VIEW_WGSL}{FULLSCREEN_WGSL}{COMMON_WGSL}{}",
+        "{VIEW_WGSL}{FULLSCREEN_WGSL}{COMMON_WGSL}{BRDF_WGSL}{}",
         parts.concat()
     );
     let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs_fullscreen"));

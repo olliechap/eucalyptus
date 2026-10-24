@@ -63,6 +63,8 @@ pub trait Denoiser: Send {
 pub const MAX_SPATIAL_PASSES: u32 = 5;
 /// Longest temporal history in frames.
 pub const MAX_HISTORY: f32 = 32.0;
+/// Longest history for specular: reflections move with the view, so they keep less.
+pub const SPECULAR_MAX_HISTORY: f32 = 16.0;
 const PARAM_SLOT: u64 = 256;
 const PARAM_SLOTS: u64 = 16;
 
@@ -145,7 +147,10 @@ impl Denoiser for TemporalAtrous {
     }
 
     fn supports(&self, signal: DenoiseSignal) -> bool {
-        matches!(signal, DenoiseSignal::DiffuseIndirect | DenoiseSignal::Ao)
+        matches!(
+            signal,
+            DenoiseSignal::DiffuseIndirect | DenoiseSignal::Ao | DenoiseSignal::Specular
+        )
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -202,6 +207,12 @@ impl Denoiser for TemporalAtrous {
         let noisy = inputs.noisy.to_string();
         let min_blend = inputs.min_blend.clamp(0.01, 1.0);
         let timer = inputs.timer.cloned();
+        // Specular clips its history to the new frame's neighbourhood; the others do not.
+        let (max_history, clip) = if inputs.signal == DenoiseSignal::Specular {
+            (SPECULAR_MAX_HISTORY, 1.0)
+        } else {
+            (MAX_HISTORY, 0.0)
+        };
         let depth_previous = format!("{DEPTH_HISTORY}.previous");
 
         let Some((params, offset)) = self.slot(ctx, view.id) else {
@@ -224,7 +235,7 @@ impl Denoiser for TemporalAtrous {
                     pass.color_target(0, history.current, LoadOp::Clear([0.0; 4]), StoreOp::Store);
                 Box::new(move |ctx| {
                     let valid = ctx.resources.history_valid(history.previous);
-                    let values = [min_blend, MAX_HISTORY, if valid { 1.0 } else { 0.0 }, 0.0];
+                    let values = [min_blend, max_history, if valid { 1.0 } else { 0.0 }, clip];
                     ctx.encoder
                         .update_buffer(params, offset, &f32_bytes(&values));
                     let Some(resources) = resolve(ctx, &inputs) else {

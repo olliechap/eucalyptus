@@ -77,6 +77,9 @@ pub struct LightCommon {
     pub temperature_k: Option<f32>,
     pub mobility: LightMobility,
     pub casts_shadows: bool,
+    /// Short screen-space rays add the contact shadows a shadow map misses. Only acts on a light
+    /// that casts shadows (and, for point and spot lights, got a shadow map this view).
+    pub contact_shadows: bool,
     pub shadow_bias: ShadowBias,
     pub importance: LightImportance,
 }
@@ -88,6 +91,7 @@ impl Default for LightCommon {
             temperature_k: None,
             mobility: LightMobility::Movable,
             casts_shadows: true,
+            contact_shadows: true,
             shadow_bias: ShadowBias::default(),
             importance: LightImportance::Normal,
         }
@@ -232,6 +236,8 @@ pub struct LightDesc {
     pub range_m: f32,
     pub source_radius_m: f32,
     pub casts_shadows: bool,
+    /// Contact shadows for this light when it casts shadows ([`LightCommon::contact_shadows`]).
+    pub contact_shadows: bool,
     pub shadow_bias: ShadowBias,
     pub importance: LightImportance,
 }
@@ -248,6 +254,7 @@ impl LightDesc {
             range_m,
             source_radius_m: 0.02,
             casts_shadows: false,
+            contact_shadows: true,
             shadow_bias: ShadowBias::default(),
             importance: LightImportance::Normal,
         }
@@ -302,6 +309,12 @@ impl LightDesc {
         self
     }
 
+    /// Whether the light casts contact shadows when it casts shadows.
+    pub fn with_contact_shadows(mut self, on: bool) -> Self {
+        self.contact_shadows = on;
+        self
+    }
+
     pub fn with_bias(mut self, bias: ShadowBias) -> Self {
         self.shadow_bias = bias;
         self
@@ -319,6 +332,7 @@ impl LightDesc {
     fn with_common(mut self, common: &LightCommon) -> Self {
         self.color = common.linear_color();
         self.casts_shadows = common.casts_shadows;
+        self.contact_shadows = common.contact_shadows;
         self.shadow_bias = common.shadow_bias;
         self.importance = common.importance;
         self
@@ -503,6 +517,7 @@ reflect_struct!(LightCommon {
     temperature_k,
     mobility,
     casts_shadows,
+    contact_shadows,
     shadow_bias,
     importance
 });
@@ -540,6 +555,7 @@ mod tests {
             temperature_k: Some(3200.0),
             mobility: LightMobility::Static,
             casts_shadows: false,
+            contact_shadows: false,
             shadow_bias: ShadowBias {
                 constant: 2.0,
                 normal: 0.5,
@@ -595,5 +611,19 @@ mod tests {
         assert!((units::luminance(lamp.color) - 1.0).abs() < 1e-4);
         let red = LightDesc::point(WorldPos::ORIGIN, 1.0, 1.0).with_color([2.0, 0.0, 0.0]);
         assert!((units::luminance(red.color) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn descriptors_carry_contact_shadows() {
+        let lamp = LightDesc::point(WorldPos::ORIGIN, 100.0, 5.0);
+        assert!(lamp.contact_shadows, "on by default");
+        assert!(!lamp.with_contact_shadows(false).contact_shadows);
+        assert!(LightDesc::directional(Vec3::new(0.0, -1.0, 0.0), 1.0).contact_shadows);
+        let common = LightCommon {
+            contact_shadows: false,
+            ..LightCommon::default()
+        };
+        let from = LightDesc::from_point(&PointLight::default(), &common, WorldPos::ORIGIN);
+        assert!(!from.contact_shadows);
     }
 }

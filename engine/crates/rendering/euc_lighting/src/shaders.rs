@@ -1,9 +1,9 @@
 //! WGSL for the lighting passes. Every source is prefixed with the renderer's `VIEW_WGSL`
-//! (group 0, the view uniforms) and [`COMMON_WGSL`]; the SSGI and resolve shaders also take
-//! [`AMBIENT_WGSL`].
+//! (group 0, the view uniforms), [`COMMON_WGSL`] and [`BRDF_WGSL`]; the SSGI, SSR and resolve
+//! shaders also take [`AMBIENT_WGSL`].
 
 /// Shared declarations: the lighting uniform block, packed lights, shadow layers, depth and
-/// position helpers, noise and the BRDF.
+/// position helpers, noise and sampling.
 pub const COMMON_WGSL: &str = r#"
 const PI: f32 = 3.14159265;
 
@@ -38,13 +38,13 @@ struct Lighting {
     ao: vec4<f32>,
     // Rays, steps, trace distance (m), thickness (m).
     gi: vec4<f32>,
-    // Frame index, 0, 0, 0.
+    // Frame index, SSR steps, SSR roughness limit, 0.
     frame: vec4<f32>,
     // Probe volume origin (relative to the scene origin), spacing.
     probe_origin: vec4<f32>,
     // Probe counts x, y, z, total.
     probe_dims: vec4<u32>,
-    // Sun normal bias and constant bias in texels.
+    // Sun normal bias and constant bias in texels, contact shadow length (m), contact steps.
     sun_bias: vec4<f32>,
     dirs: array<DirLight, 4>,
     cascades: array<Cascade, 4>,
@@ -55,6 +55,9 @@ const FLAG_GI: u32 = 2u;
 const FLAG_PROBES: u32 = 4u;
 const FLAG_SUN_SHADOW: u32 = 8u;
 const FLAG_LOCAL_SHADOW: u32 = 16u;
+const FLAG_SSR: u32 = 32u;
+const FLAG_SUN_CONTACT: u32 = 64u;
+const FLAG_LOCAL_CONTACT: u32 = 128u;
 
 struct GpuLight {
     pos_range: vec4<f32>,
@@ -87,13 +90,89 @@ fn ndc_of(px: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(px.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - px.y * u_view.viewport.w * 2.0);
 }
 
-// View-space position of pixel `px` at view distance `d`.
+// View-space position of pixel `px` at view distance `d`. `proj` carries the TAA jitter in
+// [2][0] and [2][1], so `project_view` of the result lands back on `px`.
 fn view_pos(px: vec2<f32>, d: f32) -> vec3<f32> {
     let ndc = ndc_of(px);
     if (is_perspective()) {
-        return vec3<f32>(ndc.x * d / u_view.proj[0][0], ndc.y * d / u_view.proj[1][1], -d);
+        return vec3<f32>((ndc.x + u_view.proj[2][0]) * d / u_view.proj[0][0], (ndc.y + u_view.proj[2][1]) * d / u_view.proj[1][1], -d);
     }
     return vec3<f32>((ndc.x - u_view.proj[3][0]) / u_view.proj[0][0], (ndc.y - u_view.proj[3][1]) / u_view.proj[1][1], -d);
+}
+
+// The plane through view-space `pv` with normal `nv`, as the view distance `P = N / D` at which
+// each pixel's ray meets it: `N` and `D` are affine in the pixel position, so they are kept as
+// their value at pixel (0, 0) and their steps along x and y.
+struct ScreenPlane {
+    n: vec3<f32>,
+    d: vec3<f32>,
+};
+
+fn screen_plane(pv: vec3<f32>, nv: vec3<f32>) -> ScreenPlane {
+    var n = vec3<f32>(0.0);
+    var d = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i = i + 1) {
+        let px = vec2<f32>(select(0.0, 1.0, i == 1), select(0.0, 1.0, i == 2));
+        let a = view_pos(px, 0.0);
+        n[i] = dot(nv, pv - a);
+        d[i] = dot(nv, view_pos(px, 1.0) - a);
+    }
+    return ScreenPlane(vec3<f32>(n.x, n.y - n.x, n.z - n.x), vec3<f32>(d.x, d.y - d.x, d.z - d.x));
+}
+
+// The plane's view distance at pixel position `px` and its change across one pixel (x plus y);
+// a distance of 0 where the pixel's ray misses the plane in front of the camera.
+fn plane_depth(plane: ScreenPlane, px: vec2<f32>) -> vec2<f32> {
+    let n = plane.n.x + plane.n.y * px.x + plane.n.z * px.y;
+    let d = plane.d.x + plane.d.y * px.x + plane.d.z * px.y;
+    if (abs(d) < 1e-9) {
+        return vec2<f32>(0.0);
+    }
+    let p = n / d;
+    if (!(p > 0.0) || p > 1e9) {
+        return vec2<f32>(0.0);
+    }
+    let step = abs(plane.n.y * d - n * plane.d.y) + abs(plane.n.z * d - n * plane.d.z);
+    return vec2<f32>(p, step / (d * d));
+}
+
+// The surface's facet normal at pixel `px` (view space, towards the camera) from the linear
+// depth of its neighbours, so normal maps and smoothed normals do not tilt it; `fallback`
+// where a side has no surface or the result is degenerate.
+fn geometric_normal(depth: texture_2d<f32>, px: vec2<f32>, pv: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let size = vec2<i32>(u_view.viewport.xy);
+    let c = vec2<i32>(px);
+    let d0 = -pv.z;
+    var t: array<vec3<f32>, 2>;
+    for (var axis = 0; axis < 2; axis = axis + 1) {
+        let o = select(vec2<i32>(0, 1), vec2<i32>(1, 0), axis == 0);
+        let lo = clamp(c - o, vec2<i32>(0), size - vec2<i32>(1));
+        let hi = clamp(c + o, vec2<i32>(0), size - vec2<i32>(1));
+        let dl = select(0.0, textureLoad(depth, lo, 0).x, any(lo != c));
+        let dh = select(0.0, textureLoad(depth, hi, 0).x, any(hi != c));
+        let use_hi = dh > 0.0 && (dl <= 0.0 || abs(dh - d0) <= abs(dl - d0));
+        if (use_hi) {
+            t[axis] = view_pos(vec2<f32>(hi) + vec2<f32>(0.5), dh) - pv;
+        } else if (dl > 0.0) {
+            t[axis] = pv - view_pos(vec2<f32>(lo) + vec2<f32>(0.5), dl);
+        } else {
+            return fallback;
+        }
+    }
+    let g = cross(t[0], t[1]);
+    let len = length(g);
+    if (len < 1e-12) {
+        return fallback;
+    }
+    var n = g / len;
+    var to_eye = vec3<f32>(0.0, 0.0, 1.0);
+    if (is_perspective()) {
+        to_eye = -pv;
+    }
+    if (dot(n, to_eye) < 0.0) {
+        n = -n;
+    }
+    return n;
 }
 
 fn view_rot() -> mat3x3<f32> {
@@ -139,6 +218,27 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// A low-discrepancy 2D sequence (Roberts' R2).
+fn r2(i: f32) -> vec2<f32> {
+    return fract(vec2<f32>(0.5) + i * vec2<f32>(0.7548777, 0.5698403));
+}
+
+// An orthonormal frame with `n` as its z axis (Duff et al. 2017).
+fn tangent_frame(n: vec3<f32>) -> mat3x3<f32> {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    let bt = vec3<f32>(b, s + n.y * n.y * a, -n.y);
+    return mat3x3<f32>(t, bt, n);
+}
+"#;
+
+/// The engine's BRDF, shared by the resolve and the path-traced reference so they cannot drift.
+/// Self-contained: it declares nothing [`COMMON_WGSL`] does.
+pub const BRDF_WGSL: &str = r#"
+const BRDF_PI: f32 = 3.14159265;
+
 // Lambert diffuse plus GGX specular (height-correlated Smith, Schlick Fresnel), times n.l.
 // Matches `units::brdf_cos`.
 fn brdf_cos(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness_in: f32, metallic: f32) -> vec3<f32> {
@@ -154,13 +254,13 @@ fn brdf_cos(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness
     let a = roughness * roughness;
     let a2 = a * a;
     let f = (nh * a2 - nh) * nh + 1.0;
-    let d = a2 / (PI * f * f);
+    let d = a2 / (BRDF_PI * f * f);
     let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
     let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
     let vis = 0.5 / max(gv + gl, 1e-5);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-    let diffuse = base * (1.0 - metallic) / PI;
+    let diffuse = base * (1.0 - metallic) / BRDF_PI;
     return (diffuse + d * vis * fresnel) * nl;
 }
 "#;
@@ -515,19 +615,6 @@ pub const SSGI_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> probes: array<vec4<f32>>;
 @group(2) @binding(2) var<uniform> pass_params: vec4<f32>;
 
-fn r2(i: f32) -> vec2<f32> {
-    return fract(vec2<f32>(0.5) + i * vec2<f32>(0.7548777, 0.5698403));
-}
-
-fn tangent_frame(n: vec3<f32>) -> mat3x3<f32> {
-    let s = select(-1.0, 1.0, n.z >= 0.0);
-    let a = -1.0 / (s + n.z);
-    let b = n.x * n.y * a;
-    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
-    let bt = vec3<f32>(b, s + n.y * n.y * a, -n.y);
-    return mat3x3<f32>(t, bt, n);
-}
-
 @fragment
 fn fs_ssgi(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(pos.xy);
@@ -597,16 +684,220 @@ fn fs_ssgi(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Screen-space reflections: one GGX visible-normal ray per pixel marched linearly across the
+/// screen through the linear depth, refined by bisection. A hit takes last frame's lit HDR; a
+/// miss, or a surface past the roughness limit, the probes or the sky in the reflected
+/// direction. Output is that radiance and the hit confidence.
+pub const SSR_WGSL: &str = r#"
+@group(1) @binding(0) var depth_tex: texture_2d<f32>;
+@group(1) @binding(1) var normal_tex: texture_2d<f32>;
+@group(1) @binding(2) var motion_tex: texture_2d<f32>;
+@group(1) @binding(3) var history_tex: texture_2d<f32>;
+@group(2) @binding(0) var<uniform> lighting: Lighting;
+@group(2) @binding(1) var<storage, read> probes: array<vec4<f32>>;
+// History valid, 0, 0, 0.
+@group(2) @binding(2) var<uniform> pass_params: vec4<f32>;
+
+// The ray starts off its own surface: a floor, plus a share of view depth as precision falls.
+const SSR_START_OFFSET_M: f32 = 0.01;
+const SSR_START_OFFSET_SCALE: f32 = 0.002;
+// Longest ray in view space; clipping to the screen bounds the work, not this.
+const SSR_MAX_DISTANCE_M: f32 = 500.0;
+// How deep a depth-buffer surface is assumed to be, so rays pass behind thin objects.
+const SSR_THICKNESS_M: f32 = 0.15;
+const SSR_THICKNESS_SCALE: f32 = 0.02;
+// Bisection steps between the last miss and the first candidate step.
+const SSR_REFINE_STEPS: u32 = 4u;
+// Share of the screen over which hits fade out at its edges, where the trace runs out of data.
+const SSR_EDGE_FADE: f32 = 0.06;
+
+// A GGX visible normal around +z for view direction `v` in the same frame (spherical caps,
+// Dupuy and Benyoub 2023).
+fn sample_vndf(v: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
+    let vh = normalize(vec3<f32>(alpha * v.x, alpha * v.y, v.z));
+    let phi = 2.0 * PI * u.x;
+    let z = (1.0 - u.y) * (1.0 + vh.z) - vh.z;
+    let sin_t = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+    let h = vec3<f32>(sin_t * cos(phi), sin_t * sin(phi), z) + vh;
+    return normalize(vec3<f32>(alpha * h.x, alpha * h.y, max(h.z, 0.0)));
+}
+
+fn screen_of(ndc: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>((ndc.x * 0.5 + 0.5) * u_view.viewport.x, (0.5 - ndc.y * 0.5) * u_view.viewport.y);
+}
+
+@fragment
+fn fs_ssr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(pos.xy);
+    let d = textureLoad(depth_tex, pixel, 0).x;
+    if (d <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let nm = textureLoad(normal_tex, pixel, 0);
+    let n = oct_decode(nm.xy);
+    let roughness = clamp(nm.z, 0.045, 1.0);
+    let max_roughness = lighting.frame.z;
+    let pv = view_pos(pos.xy, d);
+    let pw = view_to_world(pv);
+    var v = normalize(u_view.camera_pos.xyz - pw);
+    if (!is_perspective()) {
+        v = transpose(view_rot()) * vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let mirror = reflect(-v, n);
+    if (roughness >= max_roughness) {
+        return vec4<f32>(ambient_radiance(pw, mirror), 0.0);
+    }
+
+    // Direction: a visible normal of the same lobe the resolve's BRDF uses.
+    let frame = tangent_frame(n);
+    var v_local = transpose(frame) * v;
+    v_local.z = max(v_local.z, 1e-4);
+    let xi = fract(r2(u_view.params.w) + vec2<f32>(ign(pos.xy, 41.0), ign(pos.xy, 43.0)));
+    let h = frame * sample_vndf(normalize(v_local), roughness * roughness, xi);
+    var r = reflect(-v, h);
+    if (dot(n, r) <= 0.0) {
+        r = mirror;
+    }
+    let fallback = ambient_radiance(pw, r);
+
+    // The ray in view space, kept in front of the near plane.
+    let rv = dir_to_view(r);
+    let near = max(u_view.params.x, 1e-3);
+    let p0 = pv + dir_to_view(n) * max(SSR_START_OFFSET_M, SSR_START_OFFSET_SCALE * d);
+    var len = SSR_MAX_DISTANCE_M;
+    if (p0.z + rv.z * len > -near) {
+        len = 0.99 * (-near - p0.z) / rv.z;
+    }
+    if (len <= 0.0) {
+        return vec4<f32>(fallback, 0.0);
+    }
+    let p1 = p0 + rv * len;
+
+    // Screen-space end points; 1/w and P/w interpolate linearly across the screen.
+    let h0 = u_view.proj * vec4<f32>(p0, 1.0);
+    let h1 = u_view.proj * vec4<f32>(p1, 1.0);
+    let k0 = 1.0 / h0.w;
+    var k1 = 1.0 / h1.w;
+    let q0 = p0 * k0;
+    var q1 = p1 * k1;
+    let s0 = screen_of(h0.xy * k0);
+    var s1 = screen_of(h1.xy * k1);
+    let lo = vec2<f32>(0.5);
+    let hi = u_view.viewport.xy - vec2<f32>(0.5);
+    let delta = s1 - s0;
+    var t_end = 1.0;
+    for (var a = 0; a < 2; a = a + 1) {
+        if (s1[a] > hi[a]) {
+            t_end = min(t_end, (hi[a] - s0[a]) / delta[a]);
+        }
+        if (s1[a] < lo[a]) {
+            t_end = min(t_end, (lo[a] - s0[a]) / delta[a]);
+        }
+    }
+    t_end = max(t_end, 0.0);
+    s1 = s0 + delta * t_end;
+    q1 = mix(q0, q1, t_end);
+    k1 = mix(k0, k1, t_end);
+    if (length(s1 - s0) < 1.0) {
+        return vec4<f32>(fallback, 0.0);
+    }
+
+    // March for the first step whose depth interval crosses a surface's assumed thickness.
+    let steps = max(u32(lighting.frame.y), 1u);
+    let jitter = ign(pos.xy, 47.0);
+    var prev_t = 0.0;
+    var prev_d = -q0.z / k0;
+    var hit_t = -1.0;
+    for (var i = 0u; i < steps; i = i + 1u) {
+        let t = (f32(i) + jitter) / f32(steps);
+        let sp = vec2<i32>(floor(mix(s0, s1, t)));
+        let ray_d = -mix(q0.z, q1.z, t) / mix(k0, k1, t);
+        let scene_d = textureLoad(depth_tex, sp, 0).x;
+        if (scene_d > 0.0 && any(sp != pixel)) {
+            let thickness = max(SSR_THICKNESS_M, SSR_THICKNESS_SCALE * scene_d);
+            if (max(prev_d, ray_d) >= scene_d && min(prev_d, ray_d) <= scene_d + thickness) {
+                hit_t = t;
+                break;
+            }
+        }
+        prev_t = t;
+        prev_d = ray_d;
+    }
+    if (hit_t < 0.0) {
+        return vec4<f32>(fallback, 0.0);
+    }
+    var lo_t = prev_t;
+    var hi_t = hit_t;
+    for (var k = 0u; k < SSR_REFINE_STEPS; k = k + 1u) {
+        let mid = 0.5 * (lo_t + hi_t);
+        let sp = vec2<i32>(floor(mix(s0, s1, mid)));
+        let ray_d = -mix(q0.z, q1.z, mid) / mix(k0, k1, mid);
+        let scene_d = textureLoad(depth_tex, sp, 0).x;
+        if (scene_d > 0.0 && ray_d >= scene_d) {
+            hi_t = mid;
+        } else {
+            lo_t = mid;
+        }
+    }
+    var hp = vec2<i32>(floor(mix(s0, s1, hi_t)));
+    if (textureLoad(depth_tex, hp, 0).x <= 0.0) {
+        hp = vec2<i32>(floor(mix(s0, s1, hit_t)));
+    }
+
+    // A back face is not what the ray saw.
+    let n_hit = oct_decode(textureLoad(normal_tex, hp, 0).xy);
+    if (dot(n_hit, -r) <= 0.0) {
+        return vec4<f32>(fallback, 0.0);
+    }
+    if (pass_params.x < 0.5) {
+        return vec4<f32>(fallback, 0.0);
+    }
+    let uv = (vec2<f32>(hp) + vec2<f32>(0.5)) * u_view.viewport.zw;
+    let prev_uv = uv - textureLoad(motion_tex, hp, 0).xy;
+    if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
+        return vec4<f32>(fallback, 0.0);
+    }
+    let hit_radiance = textureLoad(history_tex, vec2<i32>(prev_uv * u_view.viewport.xy), 0).rgb;
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let edge_fade = clamp(edge / SSR_EDGE_FADE, 0.0, 1.0);
+    let rough_fade = 1.0 - smoothstep(0.5 * max_roughness, max_roughness, roughness);
+    let conf = edge_fade * rough_fade;
+    return vec4<f32>(mix(fallback, hit_radiance, conf), conf);
+}
+"#;
+
 /// Temporal accumulation for one denoised signal: last frame's history reprojected with motion
-/// vectors, dropped where the reprojected depth disagrees.
+/// vectors, dropped where the reprojected depth disagrees. With `params.w` 1 (specular) the
+/// history is first clipped to the noisy signal's 3×3 neighbourhood (variance clipping, Salvi
+/// 2016), so a reflection that moved does not smear.
 pub const TEMPORAL_WGSL: &str = r#"
 @group(1) @binding(0) var noisy_tex: texture_2d<f32>;
 @group(1) @binding(1) var history_tex: texture_2d<f32>;
 @group(1) @binding(2) var depth_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_history_tex: texture_2d<f32>;
 @group(1) @binding(4) var motion_tex: texture_2d<f32>;
-// Smallest blend weight, longest history, history valid, 0.
+// Smallest blend weight, longest history, history valid, 1 to clip the history.
 @group(2) @binding(0) var<uniform> params: vec4<f32>;
+
+// Standard deviations either side of the neighbourhood mean that history may keep.
+const CLIP_GAMMA: f32 = 1.25;
+
+fn clip_to_neighbourhood(pixel: vec2<i32>, history: vec3<f32>) -> vec3<f32> {
+    let size = vec2<i32>(u_view.viewport.xy);
+    var m1 = vec3<f32>(0.0);
+    var m2 = vec3<f32>(0.0);
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let q = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
+            let c = textureLoad(noisy_tex, q, 0).rgb;
+            m1 = m1 + c;
+            m2 = m2 + c * c;
+        }
+    }
+    let mean = m1 / 9.0;
+    let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+    return clamp(history, mean - CLIP_GAMMA * sigma, mean + CLIP_GAMMA * sigma);
+}
 
 @fragment
 fn fs_temporal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -634,6 +925,9 @@ fn fs_temporal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let h = textureLoad(history_tex, pp, 0);
                 history = h.rgb;
                 hist_len = h.a;
+                if (params.w > 0.5) {
+                    history = clip_to_neighbourhood(pixel, history);
+                }
             }
         }
     }
@@ -698,6 +992,7 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
 @group(1) @binding(4) var ao_tex: texture_2d<f32>;
 @group(1) @binding(5) var gi_tex: texture_2d<f32>;
+@group(1) @binding(6) var reflections_tex: texture_2d<f32>;
 @group(2) @binding(0) var<uniform> lighting: Lighting;
 @group(2) @binding(1) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(2) var<storage, read> froxels: array<vec2<u32>>;
@@ -708,6 +1003,64 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
 @group(3) @binding(1) var local_tex: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
+
+// Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
+const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
+const CONTACT_NORMAL_OFFSET_SCALE: f32 = 0.001;
+// How deep a depth-buffer surface is assumed to be, so a ray passing behind it stays lit.
+const CONTACT_THICKNESS_M: f32 = 0.1;
+const CONTACT_THICKNESS_SCALE: f32 = 0.02;
+// A sample at or behind the receiver's own plane, less this tolerance, is the receiver itself:
+// depth is one value per pixel, so a low ray over a plane would otherwise find the plane in
+// front of it by up to half a pixel's depth step. A floor above the error of reverse-Z depth
+// and below any relief worth a contact shadow, and one pixel's depth step of the plane, which
+// covers the half-pixel offset twice over plus gentle curvature.
+const CONTACT_SAME_SURFACE_M: f32 = 0.002;
+const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
+
+// Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
+// toward the light (`lv`), up to `max_len` metres: 0 at the first sample behind the depth
+// buffer that is not the receiver's own `plane`.
+fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>, salt: f32) -> f32 {
+    let d = -pv.z;
+    let near = max(u_view.params.x, 1e-3);
+    let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
+    let end = origin + lv * max_len;
+    if (-end.z > near && length(project_view(end).xy - project_view(origin).xy) < 1.0) {
+        return 1.0;
+    }
+    let steps = max(u32(lighting.sun_bias.w), 1u);
+    let jitter = ign(pixel, salt);
+    let start = vec2<i32>(pixel);
+    for (var k = 0u; k < steps; k = k + 1u) {
+        let q = origin + lv * ((f32(k) + jitter) / f32(steps) * max_len);
+        if (-q.z <= near) {
+            return 1.0;
+        }
+        let at = project_view(q);
+        if (at.z < 0.5) {
+            return 1.0;
+        }
+        let sp = vec2<i32>(at.xy);
+        if (all(sp == start)) {
+            continue;
+        }
+        let sd = textureLoad(depth_tex, sp, 0).x;
+        if (sd <= 0.0) {
+            continue;
+        }
+        let own = plane_depth(plane, vec2<f32>(sp) + vec2<f32>(0.5));
+        let tol = max(CONTACT_SAME_SURFACE_M, CONTACT_SAME_SURFACE_PX * own.y);
+        if (own.x > 0.0 && sd >= own.x - tol) {
+            continue;
+        }
+        let gap = -q.z - sd;
+        if (gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd)) {
+            return 0.0;
+        }
+    }
+    return 1.0;
+}
 
 fn vogel(i: u32, count: u32, phi: f32) -> vec2<f32> {
     let r = sqrt((f32(i) + 0.5) / f32(count));
@@ -864,14 +1217,30 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         v = transpose(view_rot()) * vec3<f32>(0.0, 0.0, 1.0);
     }
     let phi = ign(pos.xy, 3.0) * 2.0 * PI;
+    let flags = lighting.counts.w;
+    let n_view = dir_to_view(n);
     var direct = vec3<f32>(0.0);
     var sun_visibility = 1.0;
+    var sun_contact = 1.0;
+    // The receiver's facet plane, built once by the first contact ray and shared by the rest.
+    var plane = ScreenPlane(vec3<f32>(0.0), vec3<f32>(0.0));
+    var plane_ready = false;
     for (var i = 0u; i < lighting.counts.x; i = i + 1u) {
         let light = lighting.dirs[i];
         let l = -light.dir.xyz;
         var shadow = 1.0;
         if (light.color.w > 0.5) {
             shadow = sun_shadow(p, n, l, d, phi);
+        }
+        if (i == 0u && (flags & FLAG_SUN_CONTACT) != 0u && shadow > 0.0 && dot(n, l) > 0.0) {
+            if (!plane_ready) {
+                plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
+                plane_ready = true;
+            }
+            sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, pos.xy, 53.0);
+            shadow = min(shadow, sun_contact);
+        }
+        if (light.color.w > 0.5) {
             sun_visibility = shadow;
         }
         direct = direct + brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * shadow;
@@ -899,7 +1268,16 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (attenuation <= 0.0) {
             continue;
         }
-        let shadow = local_shadow(slot, p, n, l, dist, phi);
+        var shadow = local_shadow(slot, p, n, l, dist, phi);
+        let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
+        if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
+            let len = min(lighting.sun_bias.z, 0.95 * dist);
+            if (!plane_ready) {
+                plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
+                plane_ready = true;
+            }
+            shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, pos.xy, 59.0 + f32(i)));
+        }
         direct = direct + brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
     }
     // The material's baked occlusion (the albedo target's alpha) times screen-space AO.
@@ -918,7 +1296,11 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
     let r = reflect(-v, n);
     let spec_occlusion = clamp(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    let specular_indirect = ambient_radiance(p, r) * env_brdf(f0, roughness, nv) * spec_occlusion;
+    var spec_radiance = ambient_radiance(p, r);
+    if ((flags & FLAG_SSR) != 0u && roughness < lighting.frame.z) {
+        spec_radiance = textureLoad(reflections_tex, pixel, 0).rgb;
+    }
+    let specular_indirect = spec_radiance * env_brdf(f0, roughness, nv) * spec_occlusion;
     let emissive = textureLoad(emissive_tex, pixel, 0).rgb;
     var color = emissive + direct + diffuse_indirect + specular_indirect;
     switch debug {
@@ -932,6 +1314,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         case 3u: { color = vec3<f32>(ao); }
         case 4u: { color = irradiance / PI; }
         case 5u: { color = vec3<f32>(sun_visibility); }
+        case 6u: { color = spec_radiance; }
+        case 7u: { color = vec3<f32>(sun_contact); }
         default: {}
     }
     return vec4<f32>(color, 1.0);

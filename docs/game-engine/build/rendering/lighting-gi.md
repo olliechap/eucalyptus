@@ -17,8 +17,10 @@
   `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, review).
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
-- **Missing:** VSM, contact and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, SSR and traced reflections, area/IES/emissive lights, night-city
+- Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
+  materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, review).
+- **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
+  the path-traced reference, reflection captures and traced reflections, area/IES/emissive lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -75,7 +77,7 @@ truth for every later lighting WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Screen-space contact shadows for the sun and nearby lights, and screen-space reflections
 with probe fallback, for the slice's wet night scene.
@@ -85,6 +87,8 @@ with probe fallback, for the slice's wet night scene.
 **Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** Both toggle by settings; the competitive preset keeps their cost in budget.
+
+**Built.** Contact shadows traced inline in `lighting.resolve` for the sun and the shadow-mapped local lights (`r.shadow.contact`, `contact_length_m`, `contact_steps`; `LightCommon::contact_shadows`), and `lighting.ssr` (`src/reflections.rs`, `SSR_WGSL`): a GGX visible-normal ray per pixel marched in screen space, last frame's HDR at hits, the probes or the sky elsewhere, denoised by the temporal pass with variance clipping into `lighting.reflections` (`r.gi.reflections` with a new `probes` option, `ssr_steps`, `ssr_max_roughness`). Four competitive rules fix both on and cap their steps at Medium. `view_pos` takes the TAA jitter into account; `brdf_cos` moved to `BRDF_WGSL`, which the reference kernel shares. The reference gains GGX materials and point lights on CPU and GPU. Goldens by FLIP against the reference in `tests/screen_space.rs`, five new reference tests, and the `bench_city_night_rain` benchmarks.
 
 ### LGT-05 Emissive and area lights
 

@@ -12,7 +12,7 @@ use euc_renderer::{
 };
 use euc_rhi::Device;
 
-use crate::{LightDesc, LightingFeature, LightingHandle, LightingSettings};
+use crate::{LightDesc, LightingFeature, LightingHandle, LightingSettings, SkyLight};
 
 /// Frames rendered before measuring, so caches, history and timers settle.
 pub const WARMUP_FRAMES: u32 = 8;
@@ -63,6 +63,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 
 /// A renderer with the lighting feature over a city block: a ground plane, a grid of
 /// buildings of varied heights, a sun, and `lamps` street lights along the streets.
+/// [`LightingBench::city_night_wet`] is the same block at night after rain.
 pub struct LightingBench {
     renderer: Renderer,
     lighting: LightingHandle,
@@ -80,6 +81,30 @@ impl LightingBench {
         sun_lux: f32,
         lamps: u32,
     ) -> Result<Self, String> {
+        Self::block(device, settings, width, height, sun_lux, lamps, false)
+    }
+
+    /// The city block at night: no sun, a dark sky, wet ground (base 0.04, roughness 0.12),
+    /// `lamps` shadow-casting street lights.
+    pub fn city_night_wet(
+        device: &Device,
+        settings: LightingSettings,
+        width: u32,
+        height: u32,
+        lamps: u32,
+    ) -> Result<Self, String> {
+        Self::block(device, settings, width, height, 0.0, lamps, true)
+    }
+
+    fn block(
+        device: &Device,
+        settings: LightingSettings,
+        width: u32,
+        height: u32,
+        sun_lux: f32,
+        lamps: u32,
+        wet: bool,
+    ) -> Result<Self, String> {
         let err = |e: &dyn std::fmt::Display| e.to_string();
         let mut renderer = Renderer::new(device, RendererDesc::default()).map_err(|e| err(&e))?;
         let feature = LightingFeature::new();
@@ -94,10 +119,18 @@ impl LightingBench {
             .upload(device, &MeshData::cube(0.5))
             .map_err(|e| err(&e))?;
         let cube = scene.meshes_mut().single(mesh).map_err(|e| err(&e))?;
-        let ground = scene.add_material(MaterialParams {
-            base_color: [0.3, 0.3, 0.32, 1.0],
-            roughness: 0.9,
-            ..MaterialParams::default()
+        let ground = scene.add_material(if wet {
+            MaterialParams {
+                base_color: [0.04, 0.04, 0.04, 1.0],
+                roughness: 0.12,
+                ..MaterialParams::default()
+            }
+        } else {
+            MaterialParams {
+                base_color: [0.3, 0.3, 0.32, 1.0],
+                roughness: 0.9,
+                ..MaterialParams::default()
+            }
         });
         let walls = scene.add_material(MaterialParams {
             base_color: [0.6, 0.55, 0.5, 1.0],
@@ -136,8 +169,15 @@ impl LightingBench {
             let z = f64::from(row % 10) * 20.0 - 96.0;
             lighting.set_light(
                 100 + u64::from(i),
-                LightDesc::point(at(x, 5.0, z), 3_000.0, 18.0),
+                LightDesc::point(at(x, 5.0, z), 3_000.0, 18.0).with_shadows(wet),
             );
+        }
+        if wet {
+            lighting.set_sky(SkyLight {
+                intensity_scale: 1.0,
+                upper_hemisphere_color: [0.005, 0.006, 0.01],
+                lower_hemisphere_color: [0.001; 3],
+            });
         }
         let view = View::perspective(ViewId(0), at(-60.0, 25.0, -60.0), 1.0, width, height)
             .looking_at(at(20.0, 0.0, 20.0));
@@ -159,6 +199,29 @@ impl LightingBench {
             .map_err(|e| e.to_string())?;
         let passes = self.lighting.pass_timings(device);
         Ok((!passes.is_empty()).then(|| passes.iter().map(|(_, ms)| ms).sum()))
+    }
+
+    /// Like [`LightingBench::measure`], but each frame's per-pass GPU milliseconds.
+    pub fn measure_passes(
+        &mut self,
+        device: &Device,
+        samples: usize,
+    ) -> Result<Vec<Vec<(String, f64)>>, String> {
+        for _ in 0..WARMUP_FRAMES {
+            self.frame_ms(device)?;
+        }
+        let mut out = Vec::with_capacity(samples);
+        for _ in 0..samples * 2 {
+            if out.len() == samples {
+                break;
+            }
+            self.frame_ms(device)?;
+            let passes = self.lighting.pass_timings(device);
+            if !passes.is_empty() {
+                out.push(passes);
+            }
+        }
+        Ok(out)
     }
 
     /// [`WARMUP_FRAMES`] frames, then `samples` measured frames: each frame's total lighting

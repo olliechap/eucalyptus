@@ -20,6 +20,7 @@ pub mod lights;
 pub mod probes;
 #[cfg(feature = "reference")]
 pub mod reference;
+mod reflections;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
@@ -38,7 +39,7 @@ pub use feature::{
 };
 pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
-pub use settings::{AoMethod, GiMethod, LightingSettings};
+pub use settings::{AoMethod, GiMethod, LightingSettings, ReflectionMethod};
 pub use shadow::cascade_splits;
 
 /// The lit HDR colour of a view after the resolve: the renderer's `scene.hdr`, Rgba16Float in
@@ -52,7 +53,12 @@ pub const AO: &str = "lighting.ao";
 pub const DIFFUSE_INDIRECT: &str = "lighting.diffuse_indirect";
 /// Per-view history of [`LINEAR_DEPTH`]; read `"lighting.depth_history.previous"`.
 pub const DEPTH_HISTORY: &str = "lighting.depth_history";
-/// Per-view history of the lit HDR, which screen-space GI reads one frame late.
+/// Reflected radiance per pixel before the BRDF's scale: SSR where it hit, the probes or the sky
+/// where it did not (Rgba16Float), when reflections are `ssr`.
+pub const REFLECTIONS: &str = "lighting.reflections";
+/// The SSR trace before denoising: rgb as in [`REFLECTIONS`], a = hit confidence.
+pub const SSR_TRACE: &str = "lighting.ssr_trace";
+/// Per-view history of the lit HDR, which screen-space GI and reflections read one frame late.
 pub const HDR_HISTORY: &str = "lighting.hdr_history";
 /// Packed point and spot lights (64 bytes each, [`GpuLight`]).
 pub const LIGHT_BUFFER: &str = "lighting.lights";

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-24 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -41,10 +41,12 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Done (path-traced reference, LGT-03).** `reference` (behind the crate's `reference` feature, which only its own tests turn on, so no shipping build carries it and no renderer feature calls it) is an unbiased progressive path tracer for ground truth. A `RefScene` holds triangles with Lambertian materials (albedo and emitted radiance in nits), a uniform sky radiance and an optional sun in lux, with builders for quads, boxes, convex spheres, the white furnace, a closed emissive furnace and a Cornell box. `Bvh::build` splits on the CPU at the median of the widest centroid axis into flattened nodes, deterministically. `trace_cpu` is the CPU oracle and `PathTracer` traces the same nodes in one compute kernel, sixteen samples per pixel per dispatch into an accumulation buffer. Both run the same estimator: jittered camera rays, emission where a path hits it, the sun by a shadow ray at every bounce, the sky where a path escapes, cosine-weighted bounces and Russian roulette from the fourth bounce, with every random number from a PCG hash of pixel, sample and seed, so a seed always traces the same image. Tests: `white_furnace_returns_the_sky` (albedo 1 and 0.5, within 2%, CPU and GPU), `closed_furnace_converges_to_emission_over_one_minus_albedo` (radiance 2 within 2% at 256 samples, and the error at 256 samples under a third of that at 16), `sun_on_a_plane_is_lambert`, `bvh_finds_the_nearest_hit` (against brute force), and `gpu_matches_the_cpu_oracle_on_the_cornell_box` (quarter means within 5%, same seed same image).
 
-**Still to do.** Virtual shadow maps, contact shadows, ray-traced shadows, cached static shadow
+**Done (contact shadows and SSR, LGT-04).** Contact shadows are traced inline in the resolve for the sun and for the local lights that have a shadow map this view, when `r.shadow.contact` is on and the light has `contact_shadows` (on by default, `LightCommon::contact_shadows` and `LightDesc::with_contact_shadows`; a light that casts no shadows casts no contact shadows). Each ray marches `r.shadow.contact_steps` jittered steps up to `r.shadow.contact_length_m` (0.95 of the distance for a lamp) through the linear depth, skips samples at or behind the receiver's own facet plane (rebuilt from the neighbouring depths, so normal maps do not tilt it, within one pixel's depth step), and is combined with the shadow map by `min`. SSR is a new pass at render size, `lighting.ssr`, after SSGI: one GGX visible-normal ray per pixel (spherical caps) below `r.gi.ssr_max_roughness`, a linear screen-space march of `r.gi.ssr_steps` steps with an interval test and four bisection steps, hits read from last frame's lit HDR reprojected with motion vectors, and a confidence from the screen edge and roughness that blends to the fallback: the L2 SH probe volume in the reflected direction, or the sky hemispheres. The denoiser's temporal pass accumulates it with variance clipping (`DenoiseSignal::Specular`, history of 16) into `lighting.reflections`, which the resolve uses in place of the probe lookup. `r.gi.reflections` gains `probes`, and `hybrid` and `hwrt` run as `ssr`; competitive rules fix both effects on and cap their steps at the Medium values. Probe bakes turn both off. `view_pos` now reconstructs view positions with the TAA jitter, so short screen-space rays do not self-shadow under jitter, and `brdf_cos` lives in `BRDF_WGSL`, shared by the resolve and the reference. Debug views `Reflections` and `ContactShadows`. Limits: off-screen reflections are L2 SH and so soft until reflection captures arrive; hits are one frame late and miss translucents and particles drawn after lighting; the march is full-resolution and linear, without Hi-Z. The reference gains GGX materials (`RefMaterial::surface`, one-sample GGX and cosine mixture through the engine's BRDF on CPU and GPU) and point lights (`RefPoint`, up to `MAX_POINTS`). Tests: `contact_shadows_match_the_reference`, `wet_night_street_matches_the_reference`, `ssr_falls_back_offscreen`, `screen_space_effects_toggle_by_settings`, `contact_shadows_leave_open_ground_lit_under_jitter`, and in the reference `point_light_on_a_plane_is_inverse_square`, `ggx_under_the_sun_matches_the_brdf`, `smooth_metal_reflects_the_sky_by_schlick`, `ggx_furnace_never_gains_energy` and `gpu_matches_the_cpu_oracle_on_the_wet_street`. `LightingBench::city_night_wet` and the ignored `bench_city_night_rain` (total and reflections rows) and `bench_city_night_rain_competitive` measure them on real GPUs.
+
+**Still to do.** Virtual shadow maps, ray-traced shadows, cached static shadow
 pages and the `r.shadow.method` `baked` option (lightmaps). The SDF
 and HWRT GI paths, surface and radiance caches, ReSTIR DI and GI; for the path-traced
-reference, GGX specular materials, point, spot and area lights by shadow rays, scenes taken from the renderer's GPU scene, an image denoiser, and ground-truth images of the reference scenes for goldens. Reflections: SSR and traced reflections; specular comes from probes or the sky only.
+reference, spot and area lights by shadow rays, scenes taken from the renderer's GPU scene, an image denoiser, and ground-truth images of the reference scenes for goldens. Reflections: reflection captures, Hi-Z and half-resolution SSR, and traced reflections; off screen, SSR falls back to the L2 SH probes or the sky.
 Area, IES and emissive-mesh lights; night-city light aggregation. Half-resolution GTAO and the
 SVGF variance guide. Probe relighting at runtime, probe placement tools, and the separate
 `euc_lighting_bake` crate (the baker lives in `euc_lighting`). The rest of the `light.*` agent surface (`set_settings`, `set_tier`, `capture`, `debug_view`,
@@ -258,10 +260,18 @@ Phase 2 runs on the `wgpu` backend with no ray tracing, so v1 lighting is one `R
 5. **Denoise**: the `Denoiser` v1 implementation accumulates GI and AO over time (history
    reprojected with motion vectors and rejected on depth change), then runs
    `r.gi.denoise_passes` à-trous passes with depth and normal edge stops.
-6. **Resolve** (fullscreen): a GGX and Lambert BRDF over the G-buffer for every directional
-   light and every light in the pixel's froxel, times shadows; plus emissive, diffuse indirect
-   times AO, and specular from the probes' radiance. It writes `scene.hdr`, the lit HDR target
-   post reads, and keeps a copy as next frame's GI input.
+6. **Screen-space reflections** (`r.gi.reflections` `ssr`): one GGX visible-normal ray per
+   pixel below `r.gi.ssr_max_roughness` marches `r.gi.ssr_steps` steps across the screen
+   through the linear depth. A hit takes last frame's lit HDR, reprojected with motion vectors;
+   a miss or a rough surface takes the probes or the sky in the reflected direction. The
+   denoiser accumulates the result over time, clipping history to the new frame's
+   neighbourhood.
+7. **Resolve** (fullscreen): a GGX and Lambert BRDF over the G-buffer for every directional
+   light and every light in the pixel's froxel, times shadows and, for the sun and the
+   shadow-mapped lamps, contact shadows traced through the depth buffer; plus emissive, diffuse
+   indirect times AO, and specular from the reflections (or the probes' radiance without SSR).
+   It writes `scene.hdr`, the lit HDR target post reads, and keeps a copy as next frame's GI
+   and reflection input.
 
 **Light probes**: a `ProbeVolume` is a grid of L2 spherical-harmonic radiance probes, baked by
 rendering a small cube map at every probe through the full lighting path and projecting it,
@@ -274,6 +284,7 @@ cascaded shadow maps until virtual shadow maps arrive.
 Other features find the outputs by graph name in each view: `scene.hdr` (the lit HDR,
 `LIT_HDR`), `lighting.sun` (a 32-byte uniform: direction to the sun and angular radius, then
 linear colour and lux), `lighting.linear_depth`, `lighting.ao`, `lighting.diffuse_indirect`,
+`lighting.reflections`, `lighting.ssr_trace`,
 `lighting.lights`, `lighting.froxel_grid`, `lighting.froxel_lights`, `lighting.shadow_cascades`
 and `lighting.shadow_local`. `LightingHandle::sun` gives the same sun on the CPU. The AO signal
 takes at most two à-trous passes; SSGI rays reach 4 m and treat surfaces as 0.25 m thick.
@@ -439,7 +450,7 @@ pub enum LightingError {
 - **Mesh distance fields**: cooked 3D `R8_SNORM` bricks (8³) with a sparse brick index; ≤ 2% of mesh cooked size on average.
 - **Night light point cloud**: per cell `{count u32, points: [{pos_cell_local: [u16;3], intensity: f16, color: rgb9e5, schedule_id: u8}]}`, zstd-compressed.
 - **Baked GI**: per cell `ProbeVolume { origin, spacing, dims, sh_l2: [f16; 27] per probe, validity mask }` per time key; lightmaps as BC6H atlases.
-- **CVars owned** (prefix `r.light.`, `r.shadow.`, `r.gi.`): `r.gi.method`, `r.gi.probe_spacing`, `r.gi.rays_per_probe`, `r.gi.surface_cache_budget`, `r.shadow.method`, `r.shadow.vsm_pages`, `r.shadow.smrt_samples`, `r.light.max_per_froxel` (256), `r.light.restir` (bool), `r.light.night_cloud_far_m` (300), `r.gi.debug_view`; for the phase 2 path, `r.shadow.resolution`, `r.shadow.cascades`, `r.shadow.distance_m`, `r.shadow.pcf_samples`, `r.shadow.local_resolution`, `r.shadow.max_local_lights`, `r.gi.ao_directions`, `r.gi.ao_steps`, `r.gi.ao_radius_m`, `r.gi.screen_rays`, `r.gi.screen_steps` and `r.gi.denoise_passes`.
+- **CVars owned** (prefix `r.light.`, `r.shadow.`, `r.gi.`): `r.gi.method`, `r.gi.probe_spacing`, `r.gi.rays_per_probe`, `r.gi.surface_cache_budget`, `r.shadow.method`, `r.shadow.vsm_pages`, `r.shadow.smrt_samples`, `r.light.max_per_froxel` (256), `r.light.restir` (bool), `r.light.night_cloud_far_m` (300), `r.gi.debug_view`; for the phase 2 path, `r.shadow.resolution`, `r.shadow.cascades`, `r.shadow.distance_m`, `r.shadow.pcf_samples`, `r.shadow.local_resolution`, `r.shadow.max_local_lights`, `r.gi.ao_directions`, `r.gi.ao_steps`, `r.gi.ao_radius_m`, `r.gi.screen_rays`, `r.gi.screen_steps`, `r.gi.denoise_passes`, `r.gi.reflections`, `r.gi.ssr_steps`, `r.gi.ssr_max_roughness`, `r.shadow.contact`, `r.shadow.contact_length_m` and `r.shadow.contact_steps`.
 
 ## Integration points
 
