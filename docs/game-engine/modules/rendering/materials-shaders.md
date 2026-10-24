@@ -177,7 +177,8 @@ fallback is SPIR-V → `naga` → WGSL.
   `axis HAS_DETAIL_NORMAL: bool (dynamic)`. Static axes create separate bytecode; dynamic axes
   become uniform branches (cheap on modern GPUs when coherent).
 - **Budgets**: each module declares `max_permutations` (default 16); the global budget per domain
-  is enforced at cook time (default 4,096 compiled permutations for Surface). Exceeding a budget
+  is enforced at cook time (default 4,096 compiled permutations for Surface, 512 for Decal and
+  1,024 for Particle, where particle permutations count once per vertex stage). Exceeding a budget
   fails the cook with a report listing the axes to demote to dynamic.
 - **Reducer**: playtest/bot telemetry counts which static combinations are actually used; unused
   combinations are dropped from the manifest, rare ones (< 0.1% of draws) are served by a more
@@ -525,6 +526,8 @@ Console baseline. Material resolve is part of the GPU frame (README §2.3, ≤ 1
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | Surface permutations compiled per cook | ≤ 4,096 | 4,096 | cook report; overflow fails the cook |
+| Decal permutations compiled per cook | ≤ 512 | 512 | cook report; overflow fails the cook. 1/8 of Surface: 32 decal materials × 16 permutations, or about 128 with two switches |
+| Particle permutations × vertex stages per cook | ≤ 1,024 | 1,024 | cook report; overflow fails the cook. 256 per stage for the four planned renderer kinds (sprite, mesh, ribbon, beam) |
 | Per-module static permutations | ≤ 16 | 16 | module manifest |
 | Surface shader cost | ≤ 16 texture samples, ≤ 256 ALU | 24 samples, 384 ALU | `ShaderCost` at cook |
 | Parameter buffer | 64 MB | 96 MB | `MemTag::Materials` |

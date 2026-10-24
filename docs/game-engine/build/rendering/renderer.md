@@ -25,7 +25,8 @@
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d` and translucency, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
-  client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
+  client handing the renderer the kernel's job pool, mirrored instances drawing their outer faces
+  (REND-13). Settings: 12 keys, 5 live.
 
 ## Work packages
 
@@ -120,7 +121,7 @@ vertices carry the tangent for when it does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | XL | REND-03, GEOM-02, MAT-03 | todo |
+| P3a | XL | REND-03, GEOM-02, MAT-03, REND-13 | todo |
 
 **Goal.** The `visbuffer` pipeline: geometry writes instance and triangle ids, a classify pass bins
 pixels by material, and each bin resolves into the G-buffer; `r.pipeline = visbuffer` stops falling
@@ -129,8 +130,8 @@ back to `deferred`.
 **Read first.** Module spec visibility-buffer section; geometry and materials specs' sections on
 binning.
 
-**Steps.** 1. Id target and the classify pass with one material. 2. Bins with indirect dispatch per
-material. 3. Derivatives for texture sampling from barycentrics. 4. Deferred stays a fallback.
+**Steps.** 1. Id target and the classify pass with one material. 2. Bins with indirect draws over 8×8
+tiles (`euc_renderer::vis`). 3. Derivatives for texture sampling from barycentrics. 4. Deferred stays a fallback.
 
 **Tests.** Goldens match the deferred path within FLIP ≤ 0.01 on the test scenes; a 64-material
 binning test.
@@ -221,6 +222,35 @@ compile budgets.
 that predicts feature cost.
 
 **Spec.** Evolution path v3.
+
+### REND-13 Mirrored instances
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Instances with a negative-determinant transform (mirrored prefabs, glTF nodes with
+negative scale) show their outer faces. Today a mirror flips the winding while every pipeline culls
+back faces with counter-clockwise fronts, so the outer faces are culled and the far inner faces
+draw; `front_facing` and the resolve's `bary.front` are wrong for two-sided materials too. Raster
+and resolve share the bug, so their comparisons pass.
+
+**Steps.** 1. `GpuScene` sets `FLAG_MIRRORED = 8` when det(3×3) < 0, on spawn and in
+`set_transform`; `SCENE_WGSL` publishes it as `INSTANCE_MIRRORED`. 2. `DRAW_BINS` goes from 2 to
+4: static and skinned, each upright and mirrored; geometry's `DEBUG_DRAW_BINS` (now 2 and 3) moves
+after the new bins. 3. The mirrored bins draw with `FrontFace::Cw` pipeline variants, in the PSO
+manifest, with `PsoCook` in parity. 4. The resolve's front-facing is `(det > 0) != mirrored`.
+5. Id rasters split clusters by upright or mirrored as well as one- or two-sided.
+
+**Tests.** `mirrored_instances_show_their_outer_faces`: a mirrored cube matches an unmirrored twin
+in id coverage, depth and normals. `resolve_matches_the_raster_gbuffer` gains a check that on
+Glow's pixels `dot(n, camera − world) > 0` in both runs. A unit test that the flag follows the sign
+of the determinant.
+
+**Done when.** `cargo test -p euc_renderer -p euc_geometry -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** Renderer spec Implementation status and the renderer row in `progress.md`. Decided in
+`reviews/mat03-mat07-mirrored-decisions.md` item 3.
 
 ## Module rules for implementers
 

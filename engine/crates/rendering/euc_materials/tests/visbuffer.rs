@@ -819,11 +819,11 @@ fn resolve_derivatives_track_hardware_derivatives() {
         let mut all: Vec<f64> = pixels.iter().map(|&i| delta(i)).collect();
         let all_mean = all.iter().sum::<f64>() / all.len().max(1) as f64;
         let all_p99 = quantile(&mut all, 0.99);
-        // Lavapipe's derivatives are coarse: one forward difference per 2 × 2 quad, taken at
-        // its top-left pixel. The resolve's are the exact forward difference at every pixel,
-        // so the two agree term for term only at a quad's top-left pixel, and the ceilings
-        // are checked there. All pixels are printed: the rest differ by the quad's second
-        // difference, which is the raster's error, not the resolve's.
+        // The reference samples with implicit LOD, whose derivatives every API lets an
+        // implementation take once per 2 × 2 quad; how is implementation-defined. The
+        // resolve's are the exact forward difference at every pixel. At a quad's top-left
+        // pixel coarse and fine derivatives are both that forward difference, so the two agree
+        // term for term there, and the ceilings are checked there.
         let quad: Vec<usize> = pixels
             .iter()
             .copied()
@@ -832,6 +832,32 @@ fn resolve_derivatives_track_hardware_derivatives() {
         let mut diffs: Vec<f64> = quad.iter().map(|&i| delta(i)).collect();
         let mean = diffs.iter().sum::<f64>() / diffs.len().max(1) as f64;
         let p99 = quantile(&mut diffs, 0.99);
+        // Every pixel: the reference's LOD lies within the resolve's LOD range over the
+        // pixel's 2 × 2 quad, up to the same ceilings. Only quads wholly compared count.
+        let set: BTreeSet<usize> = pixels.iter().copied().collect();
+        let mut envelope = Vec::new();
+        for &i in &pixels {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let (qx, qy) = (x & !1, y & !1);
+            let members: Vec<usize> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .iter()
+                .map(|(dx, dy)| ((qy + dy) * w + qx + dx) as usize)
+                .collect();
+            if !members.iter().all(|m| set.contains(m)) {
+                continue;
+            }
+            let lods = members.iter().map(|&m| lod(&b, m));
+            let lo = lods.clone().fold(f64::INFINITY, f64::min);
+            let hi = lods.fold(f64::NEG_INFINITY, f64::max);
+            let r = lod(&a, i);
+            envelope.push((lo - r).max(r - hi).max(0.0));
+        }
+        let envelope_mean = envelope.iter().sum::<f64>() / envelope.len().max(1) as f64;
+        let envelope_p99 = quantile(&mut envelope, 0.99);
+        println!(
+            "tile {tile}: {} envelope pixels, mean {envelope_mean:.4}, p99 {envelope_p99:.4}",
+            envelope.len()
+        );
         let mut raster: Vec<f64> = pixels.iter().map(|&i| lod(&a, i)).collect();
         let spread = quantile(&mut raster, 0.95) - quantile(&mut raster, 0.05);
         // The floor recedes up the screen: the top third of its rows is its farthest third.
@@ -855,6 +881,21 @@ fn resolve_derivatives_track_hardware_derivatives() {
         assert!(mean <= bound(0.048, 0.15), "tile {tile}: mean {mean}");
         // Measured at most 0.221 (ceiling 0.6).
         assert!(p99 <= bound(0.221, 0.6), "tile {tile}: p99 {p99}");
+        assert!(
+            envelope.len() >= 20,
+            "tile {tile} has {} envelope pixels",
+            envelope.len()
+        );
+        // Measured at most 0.0099 (ceiling 0.15).
+        assert!(
+            envelope_mean <= bound(0.0099, 0.15),
+            "tile {tile}: envelope mean {envelope_mean}"
+        );
+        // Measured at most 0.0855 (ceiling 0.6).
+        assert!(
+            envelope_p99 <= bound(0.0855, 0.6),
+            "tile {tile}: envelope p99 {envelope_p99}"
+        );
         assert!(spread >= 1.5, "tile {tile}: raster LOD spread {spread}");
         assert!(far_mean >= 1.0, "tile {tile}: resolve far LOD {far_mean}");
     }

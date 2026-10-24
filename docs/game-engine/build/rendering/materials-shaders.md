@@ -126,9 +126,12 @@ WebGPU cannot write the G-buffer's sRGB and `Rg16Float` targets from compute. Th
 and the shared test scene (`test-scene` feature) are in the renderer. `MaterialRuntime::set_resolve`,
 `MATERIAL_FLAG_RESOLVED` and `MATERIAL_FLAG_TWO_SIDED`, resolve records in the manifest and
 `PsoCook::set_resolve`; masked and pending materials stay on the raster. The id raster and
-classification are REND-06's; `tests/visbuffer.rs` uses a test-only id raster. Lavapipe's
-derivatives are per 2 × 2 quad, so the derivative test checks its ceilings at each quad's
-top-left pixel, where coarse and exact forward differences agree, and prints all pixels.
+classification are REND-06's; `tests/visbuffer.rs` uses a test-only id raster. The fragment
+resolve is the only v1 path (ratified in `reviews/mat03-mat07-mirrored-decisions.md`). The
+reference's implicit-LOD derivatives may be taken once per 2 × 2 quad, which every API allows, so
+the derivative test checks its ceilings at each quad's top-left pixel, where coarse and fine
+derivatives are the forward difference, and at every pixel that the reference's LOD lies within
+the resolve's range over its quad.
 
 ### MAT-06 Prewarm gate on the 3D slice
 
@@ -149,7 +152,7 @@ recording and counts fallback draws.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | L | — | review |
 
 **Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
 domains, which VFX's decals and lit particles use.
