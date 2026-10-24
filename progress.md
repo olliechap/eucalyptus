@@ -827,6 +827,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Cameras in `euc_gameplay_camera`, a peer of `euc_gameplay` that re-exports it; converging over-the-shoulder aim (`AimRig`, `AimStance`, `solve_aim`) so third-person shots land on the reticle, with weapons and bots on the aim solve and the camera cosmetic (GAME-12, review).
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
+- The `gameplay_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (GAME-25, review).
 - Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).
 - Controller actions (fire, aim, reload, use, melee) in the one `ControllerInput`, and `PawnCommand` for bots and NPC brains through the same path (GAME-04, review).
 - Gameplay effects: instant, duration, infinite and periodic `.effect.ron` assets with tag rules and stacking policies, run on the fixed tick by `CombatPlugin` (GAME-05, review).
@@ -854,6 +855,7 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - `GamePlugin` ABI with `export_plugin!`, a build fingerprint check, and the full-swap reload that keeps the old plugin on failure (SCRIPT-01, review).
 - Reflected components migrate on a swap: renamed, defaulted and declared-removed fields, `script.migration_policy` for the rest, lossy migrations reported (SCRIPT-02, review).
 - Diagnostics by site (graph, variable, node, pin); `script.graph.interpret_in_pie` read; `script_compile`, `script_errors`, `script_reload` agent tools (SCRIPT-03, review).
+- The `script_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (SCRIPT-12, review).
 
 **To do**
 - **P1 debt:** the under-2 s reload on the P1 game (no game yet).
@@ -872,6 +874,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - Controller focus navigation, pointer input, screen stack, menu input bridge; string tables by `LocKey`.
 - GPU draw at the renderer's UI point with a CPU reference rasteriser; HUD prompts, meters, toasts, subtitles, compass.
 - Sample menu and HUD with GPU goldens on the software driver; `UiDriver` and the `ui_*` agent tools, which press keys through the menu input bridge.
+- The `ui_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (UI-14, review).
 - Bitmap fonts from a glyph grid, picked by `font-family` and drawn at whole-pixel scale (UI-01, in review).
 - `euc_ui_core` split out: tree, signals, layout, styling and text with no renderer dependency, re-exported by `euc_ui` (UI-03, in review).
 - `TextField` with caret, selection, IME composition and a tree clipboard, fed by `TextInput` from platform text events (UI-02, in review).

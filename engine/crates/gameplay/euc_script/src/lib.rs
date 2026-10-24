@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod api;
 pub mod compile;
 pub mod graph;
@@ -28,6 +30,8 @@ use euc_ecs::World;
 use euc_platform::DynLib;
 use euc_reflect::settings::SettingValue;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::ScriptSurface;
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
 pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
 pub use graph::{

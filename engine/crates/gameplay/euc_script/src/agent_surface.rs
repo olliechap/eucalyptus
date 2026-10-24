@@ -1,6 +1,8 @@
 //! `script_*`: compile the project's visual-script graphs, list their errors, and hot-reload them
 //! into a script host of the server's own.
 //!
+//! It lives here behind the `tools` feature (SCRIPT-12); `euc_engine_mcp` registers it.
+//!
 //! Graphs are `.mgraph` files (`euc_script`). They compile against the engine's nodes and an
 //! API of the version the graph names with no host items, since the items a game binds are only
 //! known in the game: a `host.*` node reports an unknown item here.
@@ -9,12 +11,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_script::{
+use crate::{
     DiagnosticSite, GraphCompiler, GraphDiagnostic, ScriptApi, ScriptGraph, ScriptHost,
     ScriptModuleId, Severity, GRAPH_EXTENSION,
+};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use serde_json::{json, Value};
 
@@ -293,8 +295,8 @@ impl AgentSurface for ScriptSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ApiVersion, Literal, PinType};
     use euc_agent_surface::{Grants, Registry};
-    use euc_script::{ApiVersion, Literal, PinType};
 
     fn good() -> String {
         let mut g = ScriptGraph::new(ApiVersion::new(1, 0));

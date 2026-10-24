@@ -1,7 +1,9 @@
 //! `ui_*`: the engine's sample menu and HUD, which agents read and drive as a player does.
 //!
+//! It lives here behind the `tools` feature (UI-14); `euc_engine_mcp` registers it.
+//!
 //! The surface holds its own UI tree, drawn in the engine font. `ui_press` sends a key down and
-//! up through the menu input context and [`UiInputBridge`](euc_ui::UiInputBridge), the path a
+//! up through the menu input context and [`UiInputBridge`](crate::UiInputBridge), the path a
 //! player's keyboard takes, so focus moves and buttons activate by the same bindings. A UI tree
 //! holds its signals in `Rc`s, so it lives on a thread of the surface's own and calls reach it
 //! over a channel.
@@ -9,12 +11,12 @@
 use std::sync::mpsc;
 use std::thread;
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_ui::{
+use crate::{
     sample_hud, sample_menu, ReactiveCx, UiAction, UiCommand, UiDriver, UiKey, UiNodeInfo, UiTree,
     SAMPLE_HEIGHT, SAMPLE_WIDTH,
+};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use serde_json::{json, Value};
 

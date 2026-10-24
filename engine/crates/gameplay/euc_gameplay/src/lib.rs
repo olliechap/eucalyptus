@@ -38,6 +38,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod aim;
 pub mod anim;
 mod attributes;
@@ -62,6 +64,8 @@ mod save;
 pub mod scenario;
 mod tags;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use aim::{
     look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim, AimPose, AimRig,
     AimSolve, AimStance, Shoulder, ShoulderPose,
