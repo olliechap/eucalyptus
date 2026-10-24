@@ -42,7 +42,6 @@
 mod engine;
 mod games;
 mod http;
-mod kernel;
 mod mcp;
 mod sessions;
 pub mod studio;
@@ -63,6 +62,7 @@ pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use euc_io::IoSurface;
+pub use euc_kernel::KernelSurface;
 pub use euc_lighting::LightSurface;
 pub use euc_materials::MaterialSurface;
 pub use euc_nav_build::NavSurface;
@@ -75,7 +75,6 @@ pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
-pub use kernel::KernelSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
@@ -128,7 +127,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(PackageSurface::new(root))?;
     registry.register(SessionSurface(sessions.clone()))?;
     registry.register(EcsSurface(sessions.clone()))?;
-    registry.register(KernelSurface(sessions.clone()))?;
+    registry.register(KernelSurface::new(sessions.clone()))?;
     registry.register(MemorySurface)?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;

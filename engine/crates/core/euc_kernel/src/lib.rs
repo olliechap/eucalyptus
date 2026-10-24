@@ -11,11 +11,15 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod latency;
 pub mod pie;
 mod scope;
 mod states;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{KernelSurface, SessionKernel};
 pub use latency::{LatencyLog, LatencyMarkers, LatencyPoint, LATENCY_SPANS};
 pub use scope::Scope;
 pub use states::{AppStateKind, AppStates};

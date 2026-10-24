@@ -15,7 +15,9 @@
         "euc_kernel": 0,
         "euc_diagnostics": 0,
         "euc_ecs": 0,
-        // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
+        // At L0 by EMCP-D1 so any module may implement the agent surface; an L0 crate still needs a
+        // peer edge, optional under its `tools` feature. It depends on no euc_* crate but
+        // euc_reflect and its macros.
         "euc_agent_surface": 0,
         "euc_agent_surface_macros": 0,
         // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
@@ -80,6 +82,8 @@
         ("euc_diagnostics", "euc_reflect"),
         // The mem_* agent surface, behind diagnostics' `tools` feature (DIAG-D10, MEMORY-D8, EMCP-D1).
         ("euc_diagnostics", "euc_agent_surface"),
+        // The kernel_* agent surface, behind the kernel's `tools` feature (KERN-14, EMCP-D1, MCP-15).
+        ("euc_kernel", "euc_agent_surface"),
         ("euc_kernel", "euc_memory"),
         // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
         ("euc_kernel", "euc_math"),

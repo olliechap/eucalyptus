@@ -371,7 +371,8 @@ Conventions:
 4. L6 tooling may depend on anything; nothing in L0–L5 may depend on L6.
 5. Server builds must compile without `euc_renderer`, `euc_audio` and `euc_ui`; code that needs
    them is behind the `client` feature.
-6. `euc_agent_surface` sits at L0 so any crate can implement `AgentSurface` (EMCP-D1);
+6. `euc_agent_surface` sits at L0 so any crate can implement `AgentSurface` (EMCP-D1); an L0
+   crate that implements it lists a peer edge, optional under `tools`;
    `euc_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
 
 `xtask check-deps` checks rules 1, 2 and 4 in CI. It reads each crate's `[dependencies]` (not

@@ -298,7 +298,22 @@ EMCP-D6.
 and `physics_*` is the proof (PHYS-15), not `kernel_*`: `euc_kernel` is at L0 like
 `euc_agent_surface`, so its port needs the peer edge `("euc_kernel", "euc_agent_surface")` in
 `engine/layers.ron`, a protected file whose change waits on the protected-file review. The
-`kernel_*` port is ready to apply once the edge is approved (KERN's migration WP).
+`kernel_*` port is ready to apply once the edge is approved (KERN's migration WP). The edge was
+approved and the port applied in KERN-14.
+
+### MCP-16 Agent code stays out of shipping and server builds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Scope.** `xtask check-deps` refuses a non-dev dependency on `euc_agent_surface` from a crate
+below L6 unless it is `optional = true` and only a `tools` feature turns it on, so "shipping and
+server builds carry no agent code" is a rule CI enforces. Every current crate already complies.
+Recorded by the protected-file review of the kernel and ECS edges (KERN-14, ECS-15).
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live";
+README §7.1 rule 6.
 
 ## Module rules for implementers
 
