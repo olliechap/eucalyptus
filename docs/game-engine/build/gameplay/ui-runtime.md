@@ -118,7 +118,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Nameplates drawn in the 3D pass with a depth test and measured decluttering, a minimap that
 turns with the player with a round mask.

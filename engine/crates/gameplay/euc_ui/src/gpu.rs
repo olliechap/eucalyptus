@@ -32,7 +32,7 @@ use euc_rhi::{
 };
 
 use crate::draw::{
-    arc_frame, line_area, shadow_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage,
+    arc_frame, line_area, shadow_area, turned_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -40,8 +40,8 @@ use crate::tree::{ScreenLayer, UiTree};
 
 const SHADER: &str = include_str!("ui.wgsl");
 
-/// Bytes per instance: six `vec4<f32>`.
-pub const INSTANCE_BYTES: u64 = 96;
+/// Bytes per instance: seven `vec4<f32>`.
+pub const INSTANCE_BYTES: u64 = 112;
 
 const KIND_RECT: f32 = 0.0;
 const KIND_ROUNDED: f32 = 1.0;
@@ -51,11 +51,15 @@ const KIND_IMAGE: f32 = 4.0;
 const KIND_GLYPH_SHADOW: f32 = 5.0;
 const KIND_ARC: f32 = 6.0;
 const KIND_LINE: f32 = 7.0;
+const KIND_TURNED_IMAGE: f32 = 8.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
 /// Screen layers, each with its own draw list and instance buffer.
-const LAYERS: usize = 3;
+const LAYERS: usize = ScreenLayer::ALL.len();
+
+/// Globals bytes: size, mode, white, then the projection terms for occlusion.
+const GLOBALS_BYTES: u64 = 32;
 
 /// Linear 1.0 on a float target, in nits (scRGB).
 const SCRGB_WHITE_NITS: f32 = 80.0;
@@ -89,7 +93,7 @@ pub struct UiRenderStats {
     pub image_uploads: u64,
     /// Times a layer's instance buffer was rebuilt, ever. Unchanged layers reuse theirs.
     pub instance_uploads: u64,
-    /// Rebuilds of each screen layer's instances (HUD, menu, modal), ever.
+    /// Rebuilds of each screen layer's instances (world, HUD, menu, modal), ever.
     pub layer_rebuilds: [u64; LAYERS],
     /// Glyph atlas bytes uploaded, ever: only the changed box of a page.
     pub page_upload_bytes: u64,
@@ -156,15 +160,14 @@ impl UiFrameHandle {
 
     /// Hands over this frame of `ui`: each layer's draw list, the glyph atlas and images.
     pub fn submit(&self, ui: &UiTree) {
-        let layers = [ScreenLayer::Hud, ScreenLayer::Menu, ScreenLayer::Modal]
-            .map(|layer| ui.layer_list(layer).0);
+        let layers = ScreenLayer::ALL.map(|layer| ui.layer_list(layer).0);
         self.submit_layers(layers, ui.text().atlas(), ui.images());
     }
 
     /// Hands over a draw list with the atlas and images it refers to, as one layer.
     pub fn submit_parts(&self, list: &DrawList, atlas: &GlyphAtlas, images: &ImageStore) {
         let empty = DrawList::new();
-        self.submit_layers([list, &empty, &empty], atlas, images);
+        self.submit_layers([&empty, list, &empty, &empty], atlas, images);
     }
 
     fn submit_layers(&self, lists: [&DrawList; LAYERS], atlas: &GlyphAtlas, images: &ImageStore) {
@@ -287,6 +290,9 @@ pub struct UiDraw {
     globals: BindGroup,
     batches: Arc<[DrawBatch]>,
     timing: Option<TimestampPool>,
+    /// Group 2 with no scene depth: nothing is hidden.
+    no_depth: BindGroup,
+    depth_layout: BindGroupLayout,
 }
 
 impl UiDraw {
@@ -296,6 +302,30 @@ impl UiDraw {
             return;
         }
         encoder.set_pipeline(self.pipeline);
+        encoder.set_bind_group(2, self.no_depth);
+        self.record_batches(encoder);
+    }
+
+    /// Records the draws, hiding the runs under [`DrawCmd::Occlude`] whose anchor `depth` (a
+    /// reverse-Z depth texture of the scene, any size) says the scene is in front. Needs a
+    /// draw made with the view's projection ([`UiRenderer::draw_layers`]).
+    pub fn record_occluded(&self, encoder: &mut CommandEncoder, depth: Texture) {
+        if self.batches.is_empty() {
+            return;
+        }
+        encoder.set_pipeline(self.pipeline);
+        encoder.bind_transient(
+            2,
+            &BindGroupDesc::sequential(
+                "euc_ui.scene_depth",
+                self.depth_layout,
+                vec![BindingResource::Texture(depth)],
+            ),
+        );
+        self.record_batches(encoder);
+    }
+
+    fn record_batches(&self, encoder: &mut CommandEncoder) {
         encoder.set_bind_group(0, self.globals);
         for batch in self.batches.iter() {
             encoder.set_bind_group(1, batch.group);
@@ -350,20 +380,21 @@ pub struct UiRenderer {
     pipeline: PipelineHandle,
     globals_layout: BindGroupLayout,
     textures_layout: BindGroupLayout,
-    /// Uniforms per target size: width, height, buffer, group.
-    globals: Vec<(u32, u32, Buffer, BindGroup)>,
+    depth_layout: BindGroupLayout,
+    /// Uniforms per target size and projection terms.
+    globals: Vec<(GlobalsKey, Buffer, BindGroup)>,
     generation: u64,
     pages: Vec<Option<Texture>>,
     images: HashMap<u32, ImageTexture>,
     blank_page: Texture,
     blank_image: Texture,
+    blank_depth: Texture,
+    no_depth: BindGroup,
     groups: HashMap<(Option<u16>, Option<u32>), BindGroup>,
     layers: [LayerInstances; LAYERS],
     bytes: Vec<u8>,
     clips: Vec<Rect>,
     open: Vec<OpenBatch>,
-    /// Every layer's batches, bottom to top.
-    batches: Arc<[DrawBatch]>,
     /// Linear white on a float target, from the paper white; 1.0 elsewhere.
     white: f32,
     handle: Option<usize>,
@@ -394,13 +425,21 @@ impl UiRenderer {
                 BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
             ],
         ))?;
+        let depth_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "euc_ui.scene_depth",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX,
+                BindingType::DEPTH_2D,
+            )],
+        ))?;
         let library = ShaderLibrary::new();
         let mut desc = GraphicsPipelineDesc::new("euc_ui.quads", library.stage(SHADER, "vs"));
         desc.fragment = Some(library.stage(SHADER, "fs"));
         desc.vertex_buffers = vec![VertexBufferLayout {
             stride: INSTANCE_BYTES,
             step: VertexStepMode::Instance,
-            attributes: (0..6)
+            attributes: (0..7)
                 .map(|i| VertexAttribute {
                     location: i,
                     format: VertexFormat::Float32x4,
@@ -409,7 +448,7 @@ impl UiRenderer {
                 .collect(),
         }];
         desc.color_targets = vec![ColorTarget::blended(format, BlendMode::Alpha)];
-        desc.layouts = vec![globals_layout, textures_layout];
+        desc.layouts = vec![globals_layout, textures_layout, depth_layout];
         let cache = device.pipeline_cache();
         let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
         if cache.status(pipeline) != PipelineStatus::Ready {
@@ -432,6 +471,19 @@ impl UiRenderer {
         };
         let blank_page = blank("euc_ui.blank_page", Format::R8Unorm, &[0])?;
         let blank_image = blank("euc_ui.blank_image", Format::Rgba8Unorm, &[0; 4])?;
+        // Never read: a draw without the view's projection hides nothing.
+        let blank_depth = device.create_texture(&TextureDesc::d2(
+            "euc_ui.blank_depth",
+            1,
+            1,
+            Format::Depth32Float,
+            TextureUsage::SAMPLED | TextureUsage::DEPTH_STENCIL,
+        ))?;
+        let no_depth = device.create_bind_group(&BindGroupDesc::sequential(
+            "euc_ui.scene_depth",
+            depth_layout,
+            vec![BindingResource::Texture(blank_depth)],
+        ))?;
         let linear = format.is_srgb()
             || matches!(format.class(), FormatClass::Float16 | FormatClass::Float32);
         Ok(Self {
@@ -441,18 +493,20 @@ impl UiRenderer {
             pipeline,
             globals_layout,
             textures_layout,
+            depth_layout,
             globals: Vec::new(),
             generation: 0,
             pages: Vec::new(),
             images: HashMap::new(),
             blank_page,
             blank_image,
+            blank_depth,
+            no_depth,
             groups: HashMap::new(),
             layers: Default::default(),
             bytes: Vec::new(),
             clips: Vec::new(),
             open: Vec::new(),
-            batches: Arc::from(Vec::new()),
             white: 1.0,
             handle: None,
             id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
@@ -485,7 +539,7 @@ impl UiRenderer {
         };
         if white != self.white {
             self.white = white;
-            for (_, _, buffer, group) in self.globals.drain(..) {
+            for (_, buffer, group) in self.globals.drain(..) {
                 self.device.destroy_bind_group(group);
                 self.device.destroy_buffer(buffer);
             }
@@ -645,23 +699,44 @@ impl UiRenderer {
             }
         }
         if rebuilt {
-            let batches: Vec<DrawBatch> = self
-                .layers
-                .iter()
-                .flat_map(|l| l.batches.iter().copied())
-                .collect();
-            self.batches = Arc::from(batches);
             self.stats.instances = self.layers.iter().map(|l| l.count).sum();
-            self.stats.draw_calls = self.batches.len() as u32;
+            self.stats.draw_calls = self.layers.iter().map(|l| l.batches.len() as u32).sum();
         }
         self.stats.frames += 1;
         slot.stats = self.stats;
         Ok(())
     }
 
-    /// The draws for a `width`×`height` target, ready to record.
+    /// True when `layer` drew nothing in the last synced frame.
+    pub fn layer_is_empty(&self, layer: ScreenLayer) -> bool {
+        self.layers[layer as usize].batches.is_empty()
+    }
+
+    /// The draws of every layer for a `width`×`height` target, ready to record.
     pub fn draw_for(&mut self, width: u32, height: u32) -> Result<UiDraw, UiRenderError> {
-        let globals = self.globals(width.max(1), height.max(1))?;
+        self.draw_layers(width, height, &ScreenLayer::ALL, None)
+    }
+
+    /// The draws of `layers` for a `width`×`height` target. With the view's projection matrix
+    /// terms `[m[2].z, m[3].z, m[2].w, m[3].w]` (column, row), [`UiDraw::record_occluded`]
+    /// hides what [`DrawCmd::Occlude`] puts behind the scene.
+    pub fn draw_layers(
+        &mut self,
+        width: u32,
+        height: u32,
+        layers: &[ScreenLayer],
+        projection: Option<[f32; 4]>,
+    ) -> Result<UiDraw, UiRenderError> {
+        let key = GlobalsKey {
+            width: width.max(1),
+            height: height.max(1),
+            projection: projection.unwrap_or([0.0; 4]).map(f32::to_bits),
+        };
+        let globals = self.globals(key)?;
+        let batches: Vec<DrawBatch> = layers
+            .iter()
+            .flat_map(|&l| self.layers[l as usize].batches.iter().copied())
+            .collect();
         let timing = if self.timing_handed_out {
             None
         } else {
@@ -674,8 +749,10 @@ impl UiRenderer {
         Ok(UiDraw {
             pipeline: self.pipeline,
             globals,
-            batches: self.batches.clone(),
+            batches: Arc::from(batches),
             timing,
+            no_depth: self.no_depth,
+            depth_layout: self.depth_layout,
         })
     }
 
@@ -694,27 +771,26 @@ impl UiRenderer {
         }
     }
 
-    fn globals(&mut self, width: u32, height: u32) -> Result<BindGroup, UiRenderError> {
-        if let Some((_, _, _, group)) = self
-            .globals
-            .iter()
-            .find(|(w, h, _, _)| *w == width && *h == height)
-        {
+    fn globals(&mut self, key: GlobalsKey) -> Result<BindGroup, UiRenderError> {
+        if let Some((_, _, group)) = self.globals.iter().find(|(k, _, _)| *k == key) {
             return Ok(*group);
         }
-        // Keep a few sizes (views and windows); drop the oldest.
-        if self.globals.len() >= 4 {
-            let (_, _, buffer, group) = self.globals.remove(0);
+        // Keep a few sizes and projections (views and windows); drop the oldest.
+        if self.globals.len() >= 6 {
+            let (_, buffer, group) = self.globals.remove(0);
             self.device.destroy_bind_group(group);
             self.device.destroy_buffer(buffer);
         }
-        let mut bytes = Vec::with_capacity(16);
-        bytes.extend((width as f32).to_le_bytes());
-        bytes.extend((height as f32).to_le_bytes());
+        let mut bytes = Vec::with_capacity(GLOBALS_BYTES as usize);
+        bytes.extend((key.width as f32).to_le_bytes());
+        bytes.extend((key.height as f32).to_le_bytes());
         bytes.extend(u32::from(self.linear).to_le_bytes());
         bytes.extend(self.white.to_le_bytes());
+        for bits in key.projection {
+            bytes.extend(bits.to_le_bytes());
+        }
         let buffer = self.device.create_buffer_init(
-            &BufferDesc::new("euc_ui.globals", 16, BufferUsage::UNIFORM),
+            &BufferDesc::new("euc_ui.globals", GLOBALS_BYTES, BufferUsage::UNIFORM),
             &bytes,
         )?;
         let group = self.device.create_bind_group(&BindGroupDesc::sequential(
@@ -722,7 +798,7 @@ impl UiRenderer {
             self.globals_layout,
             vec![BindingResource::buffer(buffer)],
         ))?;
-        self.globals.push((width, height, buffer, group));
+        self.globals.push((key, buffer, group));
         Ok(group)
     }
 
@@ -837,9 +913,17 @@ impl UiRenderer {
         self.clips.clear();
         self.clips.push(NO_CLIP);
         let mut count = 0_u32;
+        let mut occluder = [0.0_f32; 4];
         for cmd in &list.cmds {
             let clip = self.clips.last().copied().unwrap_or(NO_CLIP);
             match cmd {
+                DrawCmd::Occlude(o) => {
+                    occluder = match o {
+                        Some(o) if o.depth > 0.0 => [o.anchor.0, o.anchor.1, o.depth, 1.0],
+                        _ => [0.0; 4],
+                    };
+                    continue;
+                }
                 DrawCmd::PushClip(rect) => {
                     self.clips.push(clip.intersect(*rect));
                     continue;
@@ -887,6 +971,7 @@ impl UiRenderer {
                 .chain([c.r, c.g, c.b, c.a])
                 .chain([c2.r, c2.g, c2.b, c2.a])
                 .chain(quad.params)
+                .chain(occluder)
             {
                 self.bytes.extend(v.to_le_bytes());
             }
@@ -1117,7 +1202,35 @@ impl UiRenderer {
                     image: None,
                 }
             }
-            DrawCmd::PushClip(_) | DrawCmd::PopClip => return None,
+            DrawCmd::TurnedImage {
+                rect,
+                pivot,
+                angle,
+                image,
+                uv,
+                tint,
+                mask,
+            } => {
+                if !self.images.contains_key(&image.0) || rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                let (mask_at, mask_r, masked) = match mask {
+                    Some((c, r)) => (*c, *r, 1.0),
+                    None => ((0.0, 0.0), 0.0, 0.0),
+                };
+                Quad {
+                    area: turned_area(*rect, *pivot, *angle, *mask),
+                    a: rect4(rect),
+                    b: rect4(uv),
+                    color: *tint,
+                    // Not a colour: the mask's centre, radius and whether there is one.
+                    color2: Color::rgba(mask_at.0, mask_at.1, mask_r, masked),
+                    params: [KIND_TURNED_IMAGE, *angle, pivot.0, pivot.1],
+                    page: None,
+                    image: Some(image.0),
+                }
+            }
+            DrawCmd::PushClip(_) | DrawCmd::PopClip | DrawCmd::Occlude(_) => return None,
         })
     }
 }
@@ -1125,10 +1238,12 @@ impl UiRenderer {
 impl Drop for UiRenderer {
     fn drop(&mut self) {
         self.reset_textures();
-        for (_, _, buffer, group) in self.globals.drain(..) {
+        for (_, buffer, group) in self.globals.drain(..) {
             self.device.destroy_bind_group(group);
             self.device.destroy_buffer(buffer);
         }
+        self.device.destroy_bind_group(self.no_depth);
+        self.device.destroy_texture(self.blank_depth);
         for layer in &mut self.layers {
             if let Some(buffer) = layer.buffer.take() {
                 self.device.destroy_buffer(buffer);
@@ -1140,6 +1255,14 @@ impl Drop for UiRenderer {
         self.device.destroy_texture(self.blank_page);
         self.device.destroy_texture(self.blank_image);
     }
+}
+
+/// What a globals buffer was written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GlobalsKey {
+    width: u32,
+    height: u32,
+    projection: [u32; 4],
 }
 
 struct Quad {

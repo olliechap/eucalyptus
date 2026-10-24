@@ -1,15 +1,17 @@
 //! The UI as a renderer feature: draws the frame handed to its [`UiFrameHandle`] over each main
 //! view's output at the renderer's `Ui` insertion point, after post-processing, at the
-//! output's resolution and in its colour space.
+//! output's resolution and in its colour space. The world layer (nameplates) draws first, as
+//! its own pass right after post's output, hiding runs the scene's depth puts behind it.
 
 use euc_renderer::{
     BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, UseKind, View, ViewKind, OUTPUT,
+    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewKind, GBUFFER_DEPTH, OUTPUT,
 };
 use euc_rhi::{LoadOp, StoreOp};
 
 use crate::geom::Color;
 use crate::gpu::{UiFrameHandle, UiRenderError, UiRenderer};
+use crate::tree::ScreenLayer;
 
 /// The UI render feature. Add it to a `euc_renderer::Renderer` and hand it frames through
 /// [`UiFeature::handle`]; see the crate docs for the frame loop.
@@ -29,6 +31,8 @@ impl Default for UiFeature {
 
 impl UiFeature {
     pub const NAME: &'static str = "ui.render";
+    /// The world layer's pass.
+    pub const WORLD_PASS: &'static str = "ui.world";
 
     pub fn new() -> Self {
         Self::with_handle(UiFrameHandle::new())
@@ -71,11 +75,10 @@ impl RenderFeature for UiFeature {
 
     /// Draws over the output, clearing it first when nothing has drawn there.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(
-            InsertionPoint::Ui,
-            OUTPUT,
-            UseKind::Modify,
-        )]
+        vec![
+            ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Modify),
+            ResourceUse::new(InsertionPoint::Ui, OUTPUT, UseKind::Modify),
+        ]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -102,10 +105,51 @@ impl RenderFeature for UiFeature {
         let Some(gpu) = &mut self.gpu else {
             return;
         };
-        let Ok(draw) = gpu.draw_for(view.width, view.height) else {
+        let clear = gpu.clear_value(self.clear);
+        if !gpu.layer_is_empty(ScreenLayer::World) {
+            let m = view.projection_matrix();
+            let projection = [m.cols[2].z, m.cols[3].z, m.cols[2].w, m.cols[3].w];
+            if let Ok(draw) = gpu.draw_layers(
+                view.width,
+                view.height,
+                &[ScreenLayer::World],
+                Some(projection),
+            ) {
+                graph.add_pass(
+                    Self::WORLD_PASS,
+                    InsertionPoint::Post,
+                    PassKind::Raster,
+                    move |pass| {
+                        if let Some(output) = pass.texture(OUTPUT) {
+                            let load = if pass.has_contents(output) {
+                                LoadOp::Load
+                            } else {
+                                LoadOp::Clear(clear)
+                            };
+                            pass.color_target(0, output, load, StoreOp::Store);
+                        }
+                        let depth = pass.texture(GBUFFER_DEPTH);
+                        if let Some(depth) = depth {
+                            pass.read_texture(depth, TextureRead::Sampled);
+                        }
+                        Box::new(move |ctx| {
+                            let depth = depth.and_then(|d| ctx.texture(d));
+                            if ctx.begin_render_pass() {
+                                match depth {
+                                    Some(depth) => draw.record_occluded(ctx.encoder, depth),
+                                    None => draw.record(ctx.encoder),
+                                }
+                                ctx.end_render_pass();
+                            }
+                        })
+                    },
+                );
+            }
+        }
+        let screen = [ScreenLayer::Hud, ScreenLayer::Menu, ScreenLayer::Modal];
+        let Ok(draw) = gpu.draw_layers(view.width, view.height, &screen, None) else {
             return;
         };
-        let clear = gpu.clear_value(self.clear);
         graph.add_pass(
             Self::NAME,
             InsertionPoint::Ui,

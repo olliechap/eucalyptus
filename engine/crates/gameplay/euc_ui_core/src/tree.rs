@@ -34,12 +34,31 @@ pub struct UiNodeId {
 /// Screen layers, drawn bottom to top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ScreenLayer {
+    /// Nameplates and world prompts, under the HUD. A renderer that runs the UI after the 3D
+    /// scene draws this layer before post's output is overlaid with the rest, hiding what
+    /// [`crate::DrawCmd::Occlude`] says is behind the scene. Never takes input or focus.
+    World,
     /// Always drawn, never takes input or focus.
     Hud,
     /// Pages of a menu. Only the top one is drawn and focused.
     Menu,
     /// Dialogs over a menu. All are drawn; the top one traps focus.
     Modal,
+}
+
+impl ScreenLayer {
+    /// Every layer, bottom to top.
+    pub const ALL: [ScreenLayer; 4] = [
+        ScreenLayer::World,
+        ScreenLayer::Hud,
+        ScreenLayer::Menu,
+        ScreenLayer::Modal,
+    ];
+
+    /// Menus and modals take input and focus; the world and HUD layers never do.
+    pub fn takes_focus(self) -> bool {
+        matches!(self, ScreenLayer::Menu | ScreenLayer::Modal)
+    }
 }
 
 /// A pushed screen.
@@ -194,7 +213,7 @@ pub struct UiTree {
     draw: DrawList,
     /// The draw list of each screen layer, bottom to top, and a revision that bumps when it
     /// changes, so a renderer rebuilds only the layers that changed.
-    layers: [(DrawList, u64); 3],
+    layers: [(DrawList, u64); ScreenLayer::ALL.len()],
     /// `ui.reduced_motion`: style changes take effect at once.
     reduced_motion: bool,
     stats: UiStats,
@@ -709,7 +728,7 @@ impl UiTree {
             node: i,
             focus: None,
         });
-        if layer != ScreenLayer::Hud {
+        if layer.takes_focus() {
             self.focus = None;
             self.restyle_all();
         }
@@ -725,7 +744,7 @@ impl UiTree {
         let entry = self.screens.remove(pos);
         let node = self.id_of(entry.node);
         self.remove(node);
-        if entry.layer != ScreenLayer::Hud {
+        if entry.layer.takes_focus() {
             self.focus = self
                 .focus_screen_index()
                 .and_then(|s| self.screens[s].focus)
@@ -1383,7 +1402,7 @@ impl UiTree {
         }
         self.emit_dirty = false;
         let generation = self.text.atlas().generation();
-        let mut lists: [DrawList; 3] = Default::default();
+        let mut lists: [DrawList; ScreenLayer::ALL.len()] = Default::default();
         let screens = self.visible_screens_by_layer();
         for &(layer, s) in &screens {
             self.emit(s, Placement::IDENTITY, &mut lists[layer as usize]);

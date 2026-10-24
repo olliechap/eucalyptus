@@ -77,9 +77,111 @@ pub enum DrawCmd {
         width: f32,
         color: Color,
     },
+    /// An image as in [`DrawCmd::Image`], then turned `angle` radians clockwise about `pivot`.
+    /// With `mask`, only the part inside the disc `(centre, radius)` shows, with one pixel of
+    /// anti-aliasing at its edge. Used by the rotating minimap.
+    TurnedImage {
+        rect: Rect,
+        pivot: (f32, f32),
+        angle: f32,
+        image: ImageId,
+        uv: Rect,
+        tint: Color,
+        mask: Option<((f32, f32), f32)>,
+    },
     /// Intersects the clip rectangle with `rect` until the matching [`DrawCmd::PopClip`].
     PushClip(Rect),
     PopClip,
+    /// The commands after this belong to a point in the world until the next `Occlude`: when
+    /// a renderer draws them after the 3D scene, it hides them where the scene's depth at the
+    /// anchor is nearer than the point (one tap). `None` ends it. Screen-only drawing, such
+    /// as [`crate::Canvas`], ignores it.
+    Occlude(Option<Occluder>),
+}
+
+/// A world point a run of draw commands belongs to: its pixel on screen and its depth in front
+/// of the camera, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occluder {
+    pub anchor: (f32, f32),
+    pub depth: f32,
+}
+
+/// Turns `v` by `angle` radians clockwise on a y-down screen.
+pub fn turn(v: (f32, f32), angle: f32) -> (f32, f32) {
+    let (s, c) = angle.sin_cos();
+    (c * v.0 - s * v.1, s * v.0 + c * v.1)
+}
+
+/// The box a [`DrawCmd::TurnedImage`] can touch: its turned corners, cut to its mask.
+pub fn turned_area(
+    rect: Rect,
+    pivot: (f32, f32),
+    angle: f32,
+    mask: Option<((f32, f32), f32)>,
+) -> Rect {
+    let corners = [
+        (rect.x, rect.y),
+        (rect.right(), rect.y),
+        (rect.x, rect.bottom()),
+        (rect.right(), rect.bottom()),
+    ]
+    .map(|(x, y)| {
+        let d = turn((x - pivot.0, y - pivot.1), angle);
+        (pivot.0 + d.0, pivot.1 + d.1)
+    });
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in corners {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let area = Rect::new(
+        x0.floor(),
+        y0.floor(),
+        x1.ceil() - x0.floor(),
+        y1.ceil() - y0.floor(),
+    );
+    match mask {
+        Some((c, r)) => {
+            let r = r + 1.0;
+            area.intersect(Rect::new(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r))
+        }
+        None => area,
+    }
+}
+
+/// Where a pixel centre `(x, y)` reads a [`DrawCmd::TurnedImage`]: `(u, v)` in the image, or
+/// `None` outside its rect; and the mask's coverage there.
+pub fn turned_sample(
+    rect: Rect,
+    pivot: (f32, f32),
+    angle: f32,
+    uv: Rect,
+    mask: Option<((f32, f32), f32)>,
+    x: f32,
+    y: f32,
+) -> Option<((f32, f32), f32)> {
+    let d = turn((x - pivot.0, y - pivot.1), -angle);
+    let (px, py) = (pivot.0 + d.0, pivot.1 + d.1);
+    if px < rect.x || py < rect.y || px >= rect.right() || py >= rect.bottom() {
+        return None;
+    }
+    let coverage = match mask {
+        Some((c, r)) => {
+            let dist = ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
+            (r - dist + 0.5).clamp(0.0, 1.0)
+        }
+        None => 1.0,
+    };
+    Some((
+        (
+            uv.x + (px - rect.x) / rect.w * uv.w,
+            uv.y + (py - rect.y) / rect.h * uv.h,
+        ),
+        coverage,
+    ))
 }
 
 /// A draw-time transform: a point `p` goes to `p * scale + offset`. Elements with a
@@ -175,7 +277,18 @@ impl DrawCmd {
                 *to = p.point(*to);
                 *width *= s;
             }
-            DrawCmd::PopClip => {}
+            DrawCmd::TurnedImage {
+                rect, pivot, mask, ..
+            } => {
+                *rect = p.rect(*rect);
+                *pivot = p.point(*pivot);
+                if let Some((c, r)) = mask {
+                    *c = p.point(*c);
+                    *r *= s;
+                }
+            }
+            DrawCmd::Occlude(Some(o)) => o.anchor = p.point(o.anchor),
+            DrawCmd::PopClip | DrawCmd::Occlude(None) => {}
         }
         cmd
     }
@@ -248,9 +361,9 @@ impl DrawList {
                 | DrawCmd::Arc { .. }
                 | DrawCmd::Line { .. } => out.0 += 1,
                 DrawCmd::Glyph { .. } | DrawCmd::GlyphShadow { .. } => out.1 += 1,
-                DrawCmd::Image { .. } => out.2 += 1,
+                DrawCmd::Image { .. } | DrawCmd::TurnedImage { .. } => out.2 += 1,
                 DrawCmd::PushClip(_) => out.3 += 1,
-                DrawCmd::PopClip => {}
+                DrawCmd::PopClip | DrawCmd::Occlude(_) => {}
             }
         }
         out

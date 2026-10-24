@@ -22,7 +22,7 @@ pub mod text;
 pub mod tree;
 pub mod widget;
 
-pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, Placement, UiImage};
+pub use draw::{turn, DrawCmd, DrawList, ImageId, ImageStore, Occluder, Placement, UiImage};
 pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{

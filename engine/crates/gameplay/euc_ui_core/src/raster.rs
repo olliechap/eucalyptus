@@ -5,8 +5,8 @@
 //! nearest. A GPU render feature should match it to within a few levels per channel.
 
 use crate::draw::{
-    arc_distance, arc_frame, line_area, line_distance, shadow_area, shadow_coverage, DrawCmd,
-    DrawList, ImageStore,
+    arc_distance, arc_frame, line_area, line_distance, shadow_area, shadow_coverage, turned_area,
+    turned_sample, DrawCmd, DrawList, ImageStore,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -168,6 +168,40 @@ impl Canvas {
                         )
                     });
                 }
+                DrawCmd::TurnedImage {
+                    rect,
+                    pivot,
+                    angle,
+                    image,
+                    uv,
+                    tint,
+                    mask,
+                } => {
+                    let Some(img) = images.get(*image) else {
+                        continue;
+                    };
+                    if rect.w <= 0.0 || rect.h <= 0.0 {
+                        continue;
+                    }
+                    let area = turned_area(*rect, *pivot, *angle, *mask);
+                    self.fill(area, clip, |x, y| {
+                        let Some(((u, v), cover)) =
+                            turned_sample(*rect, *pivot, *angle, *uv, *mask, x, y)
+                        else {
+                            return (Color::TRANSPARENT, 0.0);
+                        };
+                        let t = img.texel(
+                            (u * img.width as f32).floor() as i64,
+                            (v * img.height as f32).floor() as i64,
+                        );
+                        let c = Color::rgba8(t[0], t[1], t[2], t[3]);
+                        (
+                            Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, 1.0),
+                            c.a * tint.a * cover,
+                        )
+                    });
+                }
+                DrawCmd::Occlude(_) => {}
                 DrawCmd::Line {
                     from,
                     to,

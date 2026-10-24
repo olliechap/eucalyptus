@@ -10,11 +10,15 @@ struct Globals {
     mode: u32,
     // Linear white in mode 1: 1.0, or on a float target the paper white over 80 nits.
     white: f32,
+    // The view's projection terms m[2].z, m[3].z, m[2].w, m[3].w, for hiding occluded runs;
+    // all zero when there is no scene depth to test.
+    proj: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var page: texture_2d<f32>;
 @group(1) @binding(1) var image: texture_2d<f32>;
+@group(2) @binding(0) var scene_depth: texture_depth_2d;
 
 struct Instance {
     // Shape rect (x, y, w, h); a circle's centre, radius and stroke; an arc's centre, radius
@@ -29,8 +33,10 @@ struct Instance {
     // A rounded box's border colour.
     @location(4) color2: vec4<f32>,
     // Kind, then per kind: radius, inner radius, border width; a glyph shadow's blur; 1 for an
-    // arc that is a whole ring.
+    // arc that is a whole ring; a turned image's angle and pivot.
     @location(5) params: vec4<f32>,
+    // `DrawCmd::Occlude`: anchor x, y, depth in metres, 1 when set.
+    @location(6) occluder: vec4<f32>,
 }
 
 struct VsOut {
@@ -54,6 +60,10 @@ fn vs(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
     let hi = inst.region.zw + vec2<f32>(1.0);
     let px = mix(lo, hi, corners[index]);
     var out: VsOut;
+    if hidden(inst.occluder) {
+        out.pos = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return out;
+    }
     out.pos = vec4<f32>(
         px.x / globals.size.x * 2.0 - 1.0,
         1.0 - px.y / globals.size.y * 2.0,
@@ -67,6 +77,24 @@ fn vs(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
     out.color2 = inst.color2;
     out.params = inst.params;
     return out;
+}
+
+// One tap of the scene's reverse-Z depth at the anchor: true when the scene is nearer.
+fn hidden(o: vec4<f32>) -> bool {
+    let p = globals.proj;
+    if o.w < 0.5 || all(p == vec4<f32>(0.0)) {
+        return false;
+    }
+    // View space z is -depth: clip z = p.x * z + p.y, clip w = p.z * z + p.w.
+    let w = p.w - p.z * o.z;
+    if w <= 0.0 {
+        return false;
+    }
+    let ndc = (p.y - p.x * o.z) / w;
+    let dims = vec2<f32>(textureDimensions(scene_depth));
+    let at = clamp(o.xy / globals.size * dims, vec2<f32>(0.0), dims - vec2<f32>(1.0));
+    let scene = textureLoad(scene_depth, vec2<i32>(at), 0);
+    return scene > ndc * 1.0001;
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -221,6 +249,27 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             }
             let d = length(w - e * t) - in.params.y * 0.5;
             out = vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
+        }
+        case 8u: {
+            // `draw::turned_sample`: undo the turn about the pivot, then read as an image.
+            let a = in.params.y;
+            let s = sin(a);
+            let c = cos(a);
+            let d = p - in.params.zw;
+            let q = in.params.zw + vec2<f32>(c * d.x + s * d.y, -s * d.x + c * d.y);
+            if inside(in.a, q) {
+                let u = in.b.x + (q.x - in.a.x) / in.a.z * in.b.z;
+                let v = in.b.y + (q.y - in.a.y) / in.a.w * in.b.w;
+                let dims = vec2<i32>(textureDimensions(image));
+                let x = clamp(i32(floor(u * f32(dims.x))), 0, dims.x - 1);
+                let y = clamp(i32(floor(v * f32(dims.y))), 0, dims.y - 1);
+                let t = textureLoad(image, vec2<i32>(x, y), 0);
+                var cover = 1.0;
+                if in.color2.w > 0.5 {
+                    cover = clamp(in.color2.z - length(p - in.color2.xy) + 0.5, 0.0, 1.0);
+                }
+                out = vec4<f32>(t.rgb * in.color.rgb, t.a * in.color.a * cover);
+            }
         }
         default: {}
     }

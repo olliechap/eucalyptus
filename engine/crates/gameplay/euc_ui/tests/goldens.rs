@@ -182,3 +182,83 @@ fn sample_hud_on_an_hdr_target_is_scaled_to_paper_white() {
         .collect();
     against_golden(&device, "sample_hud_hdr", &encoded);
 }
+
+/// A 16×16 map: a grey grid with a yellow patch north-east of the middle and a red one to the
+/// south.
+fn rotated_minimap() -> UiTree {
+    let mut ui = UiTree::new(euc_ui::UiRootDesc {
+        width: W as f32,
+        height: H as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    ui.add_style_sheet(
+        "Minimap { width: 120; height: 120; margin: 20; padding: 0; background: #101418; border-width: 2; border-color: #c0c8d0; color: #ffffff; accent-color: #40e040; }",
+    )
+    .unwrap();
+    let (_, screen) = ui.push_screen(euc_ui::ScreenLayer::Hud);
+    ui.set_style(screen, "align-items", "start");
+    ui.set_style(screen, "padding", "0");
+    let mut rgba = Vec::new();
+    for y in 0..16 {
+        for x in 0..16 {
+            rgba.extend(match (x, y) {
+                (10..=11, 4..=5) => [255, 220, 0, 255],
+                (7..=8, 12..=13) => [220, 40, 40, 255],
+                _ if (x + y) % 2 == 0 => [70, 80, 90, 255],
+                _ => [50, 58, 66, 255],
+            });
+        }
+    }
+    let image = ui.images_mut().add(16, 16, rgba).unwrap();
+    let frame = euc_ui::MapFrame {
+        origin: (0.0, 0.0),
+        size_m: (160.0, 160.0),
+    };
+    let node = ui
+        .insert(
+            screen,
+            euc_ui::Minimap::new(Some(image), frame).rotating().round(),
+        )
+        .unwrap();
+    let marker = |x, z, clamp| euc_ui::MapMarker {
+        x,
+        z,
+        shape: euc_ui::MarkerShape::Dot,
+        color: None,
+        clamp,
+    };
+    ui.set_prop(
+        node,
+        "view",
+        euc_ui::PropValue::Hud(euc_ui::HudData::Map(euc_ui::MapView {
+            player: (80.0, 80.0),
+            heading: 30.0,
+            range_m: 60.0,
+            markers: vec![marker(110.0, 50.0, false), marker(400.0, 80.0, true)],
+        })),
+    );
+    ui.update(&mut ReactiveCx::new(), &euc_ui::UiFrameInput::default());
+    ui
+}
+
+#[test]
+fn rotated_round_minimap_matches_its_golden() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let ui = rotated_minimap();
+    let gpu = render(&device, &ui);
+    assert!(device.take_validation_errors().is_empty());
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
+    let cpu: Vec<u8> = canvas.pixels.iter().flatten().copied().collect();
+    // The turn's sine and cosine can differ in the last bit between the GPU and the CPU, which
+    // moves a texel edge by a pixel here and there.
+    let (worst, over) = diff(&gpu, &cpu);
+    assert!(
+        over <= 12,
+        "GPU and canvas differ at {over} pixels, worst {worst}"
+    );
+    against_golden(&device, "rotated_minimap", &gpu);
+}
