@@ -4,7 +4,9 @@
 //! nothing, so a CPU's timings never pass or fail a GPU budget.
 
 use euc_lighting::bench::{bench_device, measurable, LightingBench, Unmeasurable};
+use euc_lighting::settings::{CONTACT_SHADOWS, REFLECTION_METHOD};
 use euc_lighting::LightingSettings;
+use euc_reflect::settings::SettingValue;
 use euc_renderer::QualityTier;
 use euc_rhi::Device;
 
@@ -32,19 +34,112 @@ fn bench_city_day() {
     }
 }
 
+/// Street lights in the wet night city.
+const NIGHT_LAMPS: u32 = 200;
+
+/// A frame's passes whose names (after the `view0/` prefix) start with one of `prefixes`,
+/// summed; every pass when `prefixes` is empty.
+fn sum_of(frame: &[(String, f64)], prefixes: &[&str]) -> f64 {
+    let pass = |name: &str| name.rsplit('/').next().unwrap_or(name).to_string();
+    frame
+        .iter()
+        .filter(|(name, _)| {
+            prefixes.is_empty() || prefixes.iter().any(|p| pass(name).starts_with(p))
+        })
+        .map(|(_, ms)| ms)
+        .sum()
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Total lighting GPU and reflections GPU, single-player High, the wet city at night: 1440p
+/// internal, 200 shadowed street lights.
+fn city_night_rain() -> Result<Vec<f64>, Unmeasurable> {
+    let device = bench_device()?;
+    let settings = LightingSettings::for_tier(QualityTier::High);
+    let mut bench = LightingBench::city_night_wet(&device, settings, 2560, 1440, NIGHT_LAMPS)
+        .expect("the benchmark scene builds on a real GPU");
+    let frames = bench
+        .measure_passes(&device, euc_verify_harness::bench::sample_count())
+        .expect("the benchmark renders");
+    let total: Vec<f64> = frames.iter().map(|f| sum_of(f, &[])).collect();
+    let reflections: Vec<f64> = frames
+        .iter()
+        .map(|f| sum_of(f, &["lighting.ssr", "lighting.reflections"]))
+        .collect();
+    euc_verify_harness::bench::record("euc_lighting::bench_city_night_rain", "ms", &total);
+    // The budget's second row on this bench: "Reflections (High, wet city)".
+    euc_verify_harness::bench::record("euc_lighting::bench_city_night_rain#2", "ms", &reflections);
+    Ok(total)
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_night_rain() {
+    if let Err(why) = city_night_rain() {
+        println!("euc_lighting::bench_city_night_rain: not measured: {why}");
+    }
+}
+
+/// The wet city at 1080p on the Medium tier, which the competitive rules fix, with SSR and
+/// contact shadows on and then off: the medians and their difference are printed for a person
+/// to judge against the 2.5 ms competitive lighting budget. No budget row names this bench.
+fn city_night_rain_competitive() -> Result<Vec<f64>, Unmeasurable> {
+    let device = bench_device()?;
+    let samples = euc_verify_harness::bench::sample_count();
+    let run = |settings: LightingSettings| {
+        let mut bench = LightingBench::city_night_wet(&device, settings, 1920, 1080, NIGHT_LAMPS)
+            .expect("the benchmark scene builds on a real GPU");
+        bench
+            .measure(&device, samples)
+            .expect("the benchmark renders")
+    };
+    let medium = LightingSettings::for_tier(QualityTier::Medium);
+    let on = run(medium);
+    let mut off = medium;
+    assert!(off.apply(REFLECTION_METHOD, &SettingValue::Text("probes".into())));
+    assert!(off.apply(CONTACT_SHADOWS, &SettingValue::Bool(false)));
+    let off = run(off);
+    euc_verify_harness::bench::record("euc_lighting::bench_city_night_rain_competitive", "ms", &on);
+    let (with, without) = (median(on.clone()), median(off));
+    println!(
+        "euc_lighting::bench_city_night_rain_competitive: {with:.3} ms with SSR and contact \
+         shadows, {without:.3} ms without, {:.3} ms for the two",
+        with - without
+    );
+    Ok(on)
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_night_rain_competitive() {
+    if let Err(why) = city_night_rain_competitive() {
+        println!("euc_lighting::bench_city_night_rain_competitive: not measured: {why}");
+    }
+}
+
+/// A benchmark body: its samples, or why this machine records none.
+type Bench = fn() -> Result<Vec<f64>, Unmeasurable>;
+
 #[test]
 fn benchmarks_skip_cleanly_without_hardware() {
-    match Device::headless() {
-        Err(_) => assert!(matches!(city_day(), Err(Unmeasurable::NoAdapter(_)))),
-        Ok(device) => match measurable(&device) {
-            // This machine cannot measure: the benchmark says why and records nothing.
-            Err(why) => assert_eq!(city_day(), Err(why)),
-            Ok(()) => {
-                let samples = city_day().expect("a real GPU measures");
-                assert!(!samples.is_empty());
-                assert!(samples.iter().all(|ms| ms.is_finite() && *ms > 0.0));
-            }
-        },
+    let benches: [Bench; 3] = [city_day, city_night_rain, city_night_rain_competitive];
+    for bench in benches {
+        match Device::headless() {
+            Err(_) => assert!(matches!(bench(), Err(Unmeasurable::NoAdapter(_)))),
+            Ok(device) => match measurable(&device) {
+                // This machine cannot measure: the benchmark says why and records nothing.
+                Err(why) => assert_eq!(bench(), Err(why)),
+                Ok(()) => {
+                    let samples = bench().expect("a real GPU measures");
+                    assert!(!samples.is_empty());
+                    assert!(samples.iter().all(|ms| ms.is_finite() && *ms > 0.0));
+                }
+            },
+        }
     }
 }
 
@@ -64,5 +159,28 @@ fn the_bench_scene_runs_headless() {
         assert!(samples.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
     } else {
         assert!(samples.is_empty());
+    }
+}
+
+#[test]
+fn the_wet_night_bench_scene_runs_headless() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let settings = LightingSettings::for_tier(QualityTier::High);
+    let mut bench = LightingBench::city_night_wet(&device, settings, 64, 64, 40).unwrap();
+    let frames = bench.measure_passes(&device, 2).unwrap();
+    if device.caps().timestamp_period_ns > 0.0 {
+        assert!(!frames.is_empty());
+        // SSR runs at High, so its passes are timed.
+        assert!(
+            frames[0]
+                .iter()
+                .any(|(name, _)| name.ends_with("/lighting.ssr")),
+            "{:?}",
+            frames[0]
+        );
+    } else {
+        assert!(frames.is_empty());
     }
 }

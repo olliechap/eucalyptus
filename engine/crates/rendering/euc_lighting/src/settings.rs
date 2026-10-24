@@ -18,6 +18,12 @@ pub const AO_RADIUS: &str = "r.gi.ao_radius_m";
 pub const SCREEN_RAYS: &str = "r.gi.screen_rays";
 pub const SCREEN_STEPS: &str = "r.gi.screen_steps";
 pub const DENOISE_PASSES: &str = "r.gi.denoise_passes";
+pub const REFLECTION_METHOD: &str = "r.gi.reflections";
+pub const SSR_STEPS: &str = "r.gi.ssr_steps";
+pub const SSR_MAX_ROUGHNESS: &str = "r.gi.ssr_max_roughness";
+pub const CONTACT_SHADOWS: &str = "r.shadow.contact";
+pub const CONTACT_LENGTH: &str = "r.shadow.contact_length_m";
+pub const CONTACT_STEPS: &str = "r.shadow.contact_steps";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -36,6 +42,12 @@ pub const KEYS: &[&str] = &[
     SCREEN_RAYS,
     SCREEN_STEPS,
     DENOISE_PASSES,
+    REFLECTION_METHOD,
+    SSR_STEPS,
+    SSR_MAX_ROUGHNESS,
+    CONTACT_SHADOWS,
+    CONTACT_LENGTH,
+    CONTACT_STEPS,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -79,6 +91,28 @@ impl AoMethod {
     }
 }
 
+/// Specular indirect light (`r.gi.reflections`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ReflectionMethod {
+    /// The probe volume, or the sky where there is none.
+    Probes,
+    /// Screen-space reflections, falling back to the probes; `hybrid` and `hwrt` run as this.
+    #[default]
+    Ssr,
+}
+
+impl ReflectionMethod {
+    /// Parses `r.gi.reflections`. Methods not built yet (`hybrid`, `hwrt`) run as
+    /// [`ReflectionMethod::Ssr`].
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "probes" => Some(ReflectionMethod::Probes),
+            "ssr" | "hybrid" | "hwrt" => Some(ReflectionMethod::Ssr),
+            _ => None,
+        }
+    }
+}
+
 /// Everything the lighting feature reads from settings. Defaults are the High preset, as in the
 /// settings file.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +132,14 @@ pub struct LightingSettings {
     pub screen_rays: u32,
     pub screen_steps: u32,
     pub denoise_passes: u32,
+    pub reflections: ReflectionMethod,
+    /// Depth samples along each screen-space reflection ray.
+    pub ssr_steps: u32,
+    /// Surfaces rougher than this take reflections from the probes only.
+    pub ssr_max_roughness: f32,
+    pub contact_shadows: bool,
+    pub contact_length_m: f32,
+    pub contact_steps: u32,
 }
 
 impl Default for LightingSettings {
@@ -136,6 +178,12 @@ impl LightingSettings {
             screen_rays: pick([1, 2, 4, 8]),
             screen_steps: pick([8, 12, 16, 24]),
             denoise_passes: pick([1, 2, 3, 4]),
+            reflections: ReflectionMethod::Ssr,
+            ssr_steps: pick([8, 16, 24, 32]),
+            ssr_max_roughness: 0.6,
+            contact_shadows: tier != QualityTier::Low,
+            contact_length_m: 0.3,
+            contact_steps: pick([6, 8, 12, 16]),
         }
     }
 
@@ -177,6 +225,25 @@ impl LightingSettings {
             SCREEN_RAYS => set(&mut self.screen_rays, int(1, 16)),
             SCREEN_STEPS => set(&mut self.screen_steps, int(4, 64)),
             DENOISE_PASSES => set(&mut self.denoise_passes, int(0, 5)),
+            REFLECTION_METHOD => value
+                .as_str()
+                .and_then(ReflectionMethod::parse)
+                .map(|m| self.reflections = m)
+                .is_some(),
+            SSR_STEPS => set(&mut self.ssr_steps, int(4, 64)),
+            SSR_MAX_ROUGHNESS => value
+                .as_f64()
+                .map(|v| self.ssr_max_roughness = (v as f32).clamp(0.0, 1.0))
+                .is_some(),
+            CONTACT_SHADOWS => value
+                .as_bool()
+                .map(|on| self.contact_shadows = on)
+                .is_some(),
+            CONTACT_LENGTH => value
+                .as_f64()
+                .map(|v| self.contact_length_m = (v as f32).clamp(0.05, 0.5))
+                .is_some(),
+            CONTACT_STEPS => set(&mut self.contact_steps, int(4, 32)),
             _ => false,
         }
     }
@@ -233,5 +300,54 @@ mod tests {
         assert_eq!(s.cascades, 4);
         assert!(!s.apply(SHADOW_CASCADES, &SettingValue::Text("x".into())));
         assert!(!s.apply("r.unknown", &SettingValue::Int(1)));
+    }
+
+    #[test]
+    fn screen_space_settings_parse_clamp_and_fall_back() {
+        let mut s = LightingSettings::default();
+        for (value, method) in [
+            ("hwrt", ReflectionMethod::Ssr),
+            ("probes", ReflectionMethod::Probes),
+            ("hybrid", ReflectionMethod::Ssr),
+        ] {
+            assert!(s.apply(REFLECTION_METHOD, &SettingValue::Text(value.into())));
+            assert_eq!(s.reflections, method, "{value}");
+        }
+        assert!(!s.apply(REFLECTION_METHOD, &SettingValue::Text("nonsense".into())));
+        assert!(s.apply(SSR_STEPS, &SettingValue::Int(1000)));
+        assert_eq!(s.ssr_steps, 64);
+        assert!(s.apply(SSR_MAX_ROUGHNESS, &SettingValue::Float(2.0)));
+        assert_eq!(s.ssr_max_roughness, 1.0);
+        assert!(s.apply(CONTACT_LENGTH, &SettingValue::Float(0.0)));
+        assert_eq!(s.contact_length_m, 0.05);
+        assert!(s.apply(CONTACT_STEPS, &SettingValue::Int(1)));
+        assert_eq!(s.contact_steps, 4);
+        assert!(s.apply(CONTACT_SHADOWS, &SettingValue::Bool(false)));
+        assert!(!s.contact_shadows);
+        assert!(!s.apply(CONTACT_SHADOWS, &SettingValue::Int(1)));
+    }
+
+    #[test]
+    fn competitive_rules_cap_the_screen_space_passes() {
+        let module = module();
+        let medium = |key: &str| -> Option<SettingValue> {
+            if key == "gameplay.competitive" {
+                return Some(SettingValue::Bool(true));
+            }
+            module
+                .settings
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.at_tier(Tier::Medium).clone())
+        };
+        let screen_keys = [REFLECTION_METHOD, CONTACT_SHADOWS, SSR_STEPS, CONTACT_STEPS];
+        for key in screen_keys {
+            let rule = module
+                .rules
+                .iter()
+                .find(|r| r.when.holds(&medium) && r.then.keys().contains(&key))
+                .unwrap_or_else(|| panic!("no competitive rule on {key}"));
+            assert!(rule.then.holds(&medium), "{key} breaks its rule at Medium");
+        }
     }
 }

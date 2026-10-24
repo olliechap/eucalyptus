@@ -1,13 +1,15 @@
 //! The path-traced reference (LGT-03): ground truth for lighting goldens, never on a shipping
 //! path. It is behind the `reference` feature and no renderer feature calls it.
 //!
-//! A [`RefScene`] is triangles with Lambertian materials (an albedo and an emitted radiance), a
-//! uniform sky radiance and an optional sun. [`Bvh::build`] splits its triangles on the CPU at
+//! A [`RefScene`] is triangles with materials (an albedo and an emitted radiance, Lambertian or,
+//! with [`RefSpecular`], the engine's own GGX BRDF), a uniform sky radiance, an optional sun and
+//! up to [`MAX_POINTS`] point lights. [`Bvh::build`] splits its triangles on the CPU at
 //! the median of the widest centroid axis, and the same flattened nodes are traced by
 //! [`trace_cpu`] and, in compute, by [`PathTracer`]. Both run the same unbiased estimator: camera
-//! rays jittered in the pixel, emission counted where a path hits it, the sun by a shadow ray
-//! at every bounce (it is a delta light, so no path hits it), the sky where a path escapes,
-//! cosine-weighted bounces, and Russian roulette from the fourth bounce. Every random number
+//! rays jittered in the pixel, emission counted where a path hits it, the sun and the point
+//! lights by a shadow ray at every bounce (they are delta lights, so no path hits them), the sky
+//! where a path escapes, cosine-weighted bounces off Lambertian surfaces and a one-sample
+//! mixture of GGX and cosine sampling off GGX ones, and Russian roulette from the fourth bounce. Every random number
 //! comes from a PCG hash of the pixel, the sample number and the seed, so a trace is the same on
 //! every run. Radiance is in the lighting module's units (nits, sun illuminance in lux).
 //!
@@ -19,6 +21,8 @@ use euc_rhi::{
     PipelineHandle, ShaderLibrary, ShaderStages,
 };
 
+use crate::shaders::BRDF_WGSL;
+use crate::units::{brdf_cos, SurfaceParams};
 use crate::LightingError;
 
 /// Bounces after which every path ends. Russian roulette ends almost all of them sooner.
@@ -35,6 +39,8 @@ const STACK: usize = 32;
 const SLAB_SLACK: f32 = 1.0 + 1e-5;
 /// Samples per pixel in one dispatch.
 const SAMPLES_PER_DISPATCH: u32 = 16;
+/// Most point lights in a scene.
+pub const MAX_POINTS: usize = 16;
 
 type V3 = [f32; 3];
 
@@ -69,13 +75,23 @@ fn normalize(a: V3) -> V3 {
     }
 }
 
-/// A Lambertian surface.
+/// The GGX part of a surface: the engine's roughness and metalness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefSpecular {
+    /// Perceptual roughness, clamped to 0.045..=1 as the engine's BRDF does.
+    pub roughness: f32,
+    pub metallic: f32,
+}
+
+/// A surface: Lambertian, or the engine's BRDF when it has `specular`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RefMaterial {
-    /// Linear reflectance per channel, 0 to 1.
+    /// Linear reflectance per channel, 0 to 1; the base colour of a GGX surface.
     pub albedo: V3,
     /// Emitted radiance in nits, the same from both sides.
     pub emission: V3,
+    /// `None` is Lambertian.
+    pub specular: Option<RefSpecular>,
 }
 
 impl RefMaterial {
@@ -83,6 +99,7 @@ impl RefMaterial {
         Self {
             albedo,
             emission: [0.0; 3],
+            specular: None,
         }
     }
 
@@ -90,8 +107,29 @@ impl RefMaterial {
         Self {
             albedo: [0.0; 3],
             emission,
+            specular: None,
         }
     }
+
+    /// A surface shaded with the engine's BRDF (`units::brdf_cos`).
+    pub fn surface(base: V3, roughness: f32, metallic: f32) -> Self {
+        Self {
+            albedo: base,
+            emission: [0.0; 3],
+            specular: Some(RefSpecular {
+                roughness,
+                metallic,
+            }),
+        }
+    }
+}
+
+/// A point light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefPoint {
+    pub position: V3,
+    /// Luminous intensity per channel, in candela.
+    pub intensity: V3,
 }
 
 /// A directional light.
@@ -114,6 +152,8 @@ pub struct RefScene {
     /// Radiance of every direction a path escapes in, in nits.
     pub sky: V3,
     pub sun: Option<RefSun>,
+    /// At most [`MAX_POINTS`]; the GPU tracer ignores the rest.
+    pub points: Vec<RefPoint>,
 }
 
 impl RefScene {
@@ -206,6 +246,7 @@ impl RefScene {
         let m = scene.material(RefMaterial {
             albedo: [albedo; 3],
             emission: [emission; 3],
+            specular: None,
         });
         scene.cuboid([-1.0; 3], [1.0; 3], m);
         scene
@@ -535,6 +576,12 @@ fn trace_path(
             n = scale(n, -1.0);
         }
         let point = add(add(origin, scale(dir, t)), scale(n, EPSILON));
+        let v = scale(dir, -1.0);
+        // Outgoing radiance per unit of light arriving along `l`, times n·l.
+        let shade = |l: V3, light: V3, cos: f32| match material.specular {
+            None => scale(mul(material.albedo, light), cos / std::f32::consts::PI),
+            Some(spec) => mul(bsdf_cos(&material, spec, n, v, l), light),
+        };
         if let Some(sun) = scene.sun {
             let cos = dot(n, sun.direction);
             if cos > 0.0
@@ -542,14 +589,35 @@ fn trace_path(
                     .intersect(scene, point, sun.direction, f32::MAX)
                     .is_none()
             {
-                let lit = scale(
-                    mul(material.albedo, sun.illuminance),
-                    cos / std::f32::consts::PI,
+                radiance = add(
+                    radiance,
+                    mul(throughput, shade(sun.direction, sun.illuminance, cos)),
                 );
-                radiance = add(radiance, mul(throughput, lit));
             }
         }
-        throughput = mul(throughput, material.albedo);
+        for light in scene.points.iter().take(MAX_POINTS) {
+            let to = sub(light.position, point);
+            let d2 = dot(to, to);
+            let dist = d2.sqrt();
+            let l = scale(to, 1.0 / dist.max(1e-12));
+            let cos = dot(n, l);
+            if cos > 0.0 && bvh.intersect(scene, point, l, dist).is_none() {
+                let arriving = scale(light.intensity, 1.0 / d2.max(1e-12));
+                radiance = add(radiance, mul(throughput, shade(l, arriving, cos)));
+            }
+        }
+        let mut next = None;
+        match material.specular {
+            None => throughput = mul(throughput, material.albedo),
+            Some(spec) => {
+                let (u0, u1, u2) = (rng.next(), rng.next(), rng.next());
+                let Some((l, weight)) = sample_surface(&material, spec, n, v, u0, u1, u2) else {
+                    break;
+                };
+                throughput = mul(throughput, weight);
+                next = Some(l);
+            }
+        }
         if bounce >= ROULETTE_AFTER {
             let keep = throughput[0].max(throughput[1]).max(throughput[2]).min(1.0);
             if rng.next() >= keep {
@@ -561,9 +629,107 @@ fn trace_path(
             break;
         }
         origin = point;
-        dir = cosine_sample(n, rng.next(), rng.next());
+        dir = match next {
+            Some(l) => l,
+            None => cosine_sample(n, rng.next(), rng.next()),
+        };
     }
     radiance
+}
+
+fn v3(a: V3) -> euc_math::Vec3 {
+    euc_math::Vec3::new(a[0], a[1], a[2])
+}
+
+/// The engine's BRDF times n·l for a GGX material.
+fn bsdf_cos(material: &RefMaterial, spec: RefSpecular, n: V3, v: V3, l: V3) -> V3 {
+    brdf_cos(
+        v3(n),
+        v3(v),
+        v3(l),
+        &SurfaceParams {
+            base_color: material.albedo,
+            roughness: spec.roughness,
+            metallic: spec.metallic,
+        },
+    )
+}
+
+/// The odds of sampling the GGX lobe rather than the cosine one.
+fn specular_odds(spec: RefSpecular) -> f32 {
+    if spec.metallic >= 1.0 {
+        1.0
+    } else {
+        0.5
+    }
+}
+
+/// A bounce off a GGX material: the lobe by `u0`, the direction by `u1` and `u2`. Returns the
+/// new direction and the throughput weight `bsdf_cos / pdf`, or `None` when the path ends.
+fn sample_surface(
+    material: &RefMaterial,
+    spec: RefSpecular,
+    n: V3,
+    v: V3,
+    u0: f32,
+    u1: f32,
+    u2: f32,
+) -> Option<(V3, V3)> {
+    let alpha = spec.roughness.clamp(0.045, 1.0).powi(2);
+    let odds = specular_odds(spec);
+    let l = if u0 < odds {
+        let h = ggx_sample(n, alpha, u1, u2);
+        sub(scale(h, 2.0 * dot(v, h)), v)
+    } else {
+        cosine_sample(n, u1, u2)
+    };
+    let nl = dot(n, l);
+    if nl <= 0.0 {
+        return None;
+    }
+    let pdf = odds * ggx_pdf(n, v, l, alpha) + (1.0 - odds) * nl / std::f32::consts::PI;
+    if pdf <= 0.0 || !pdf.is_finite() {
+        return None;
+    }
+    Some((l, scale(bsdf_cos(material, spec, n, v, l), 1.0 / pdf)))
+}
+
+/// A GGX half vector around `n` by its distribution (Walter et al. 2007).
+fn ggx_sample(n: V3, alpha: f32, u1: f32, u2: f32) -> V3 {
+    let a2 = alpha * alpha;
+    let cos_t = ((1.0 - u1) / (1.0 + (a2 - 1.0) * u1)).max(0.0).sqrt();
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let phi = std::f32::consts::TAU * u2;
+    let (t, b) = basis(n);
+    normalize(add(
+        add(scale(t, sin_t * phi.cos()), scale(b, sin_t * phi.sin())),
+        scale(n, cos_t),
+    ))
+}
+
+/// The density of `l` under GGX half-vector sampling: `D(h)(n·h) / (4(v·h))`.
+fn ggx_pdf(n: V3, v: V3, l: V3, alpha: f32) -> f32 {
+    let h = normalize(add(v, l));
+    let nh = dot(n, h).clamp(0.0, 1.0);
+    let vh = dot(v, h);
+    if vh <= 0.0 {
+        return 0.0;
+    }
+    let a2 = alpha * alpha;
+    let f = (nh * a2 - nh) * nh + 1.0;
+    let d = a2 / (std::f32::consts::PI * f * f);
+    d * nh / (4.0 * vh)
+}
+
+/// Two unit vectors at right angles to `n` and each other.
+fn basis(n: V3) -> (V3, V3) {
+    let a = if n[0].abs() > 0.9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let t = normalize(cross(a, n));
+    (t, cross(n, t))
 }
 
 /// A cosine-weighted direction around `n`.
@@ -572,13 +738,7 @@ fn cosine_sample(n: V3, u1: f32, u2: f32) -> V3 {
     let phi = std::f32::consts::TAU * u2;
     let (tx, ty) = (r * phi.cos(), r * phi.sin());
     let tz = (1.0 - u1).max(0.0).sqrt();
-    let a = if n[0].abs() > 0.9 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let t = normalize(cross(a, n));
-    let b = cross(n, t);
+    let (t, b) = basis(n);
     normalize(add(add(scale(t, tx), scale(b, ty)), scale(n, tz)))
 }
 
@@ -621,15 +781,19 @@ struct Params {
     a: vec4<u32>,
     // max bounces, has sun, seed, roulette after
     b: vec4<u32>,
+    // point lights, 0, 0, 0
+    c: vec4<u32>,
 };
 @group(0) @binding(0) var<uniform> params: Params;
 // Three vec4 per triangle in leaf order: corners in xyz, the material in the first w.
 @group(0) @binding(1) var<storage, read> tris: array<vec4<f32>>;
 // Two vec4 per node: min and `next` in w, max and `count` in w (bit casts).
 @group(0) @binding(2) var<storage, read> nodes: array<vec4<f32>>;
-// Two vec4 per material: albedo, emission.
+// Three vec4 per material: albedo, emission, (roughness, metallic, 1 for GGX, 0).
 @group(0) @binding(3) var<storage, read> materials: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
+// Two vec4 per point light: position, intensity in candela.
+@group(0) @binding(5) var<storage, read> points: array<vec4<f32>>;
 
 const EPSILON: f32 = 1e-4;
 const BIG: f32 = 3.4e38;
@@ -714,15 +878,50 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Hit {
     return Hit(best, best_tri);
 }
 
+fn basis_t(n: vec3<f32>) -> vec3<f32> {
+    var a = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(n.x) > 0.9) { a = vec3<f32>(0.0, 1.0, 0.0); }
+    return normalize(cross(a, n));
+}
+
 fn cosine_sample(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
     let r = sqrt(u1);
     let phi = 6.28318530717958647692 * u2;
     let tz = sqrt(max(1.0 - u1, 0.0));
-    var a = vec3<f32>(1.0, 0.0, 0.0);
-    if (abs(n.x) > 0.9) { a = vec3<f32>(0.0, 1.0, 0.0); }
-    let t = normalize(cross(a, n));
+    let t = basis_t(n);
     let b = cross(n, t);
     return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * tz);
+}
+
+fn ggx_sample(n: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let a2 = alpha * alpha;
+    let cos_t = sqrt(max((1.0 - u1) / (1.0 + (a2 - 1.0) * u1), 0.0));
+    let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+    let phi = 6.28318530717958647692 * u2;
+    let t = basis_t(n);
+    let b = cross(n, t);
+    return normalize(t * (sin_t * cos(phi)) + b * (sin_t * sin(phi)) + n * cos_t);
+}
+
+fn ggx_pdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, alpha: f32) -> f32 {
+    let h = normalize(v + l);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let vh = dot(v, h);
+    if (vh <= 0.0) { return 0.0; }
+    let a2 = alpha * alpha;
+    let f = (nh * a2 - nh) * nh + 1.0;
+    let d = a2 / (3.14159265358979323846 * f * f);
+    return d * nh / (4.0 * vh);
+}
+
+// Outgoing radiance per unit of `light` arriving along `l` (n.l is `cos`).
+fn shade(m: u32, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, light: vec3<f32>, cos: f32) -> vec3<f32> {
+    let albedo = materials[m * 3u].xyz;
+    let spec = materials[m * 3u + 2u];
+    if (spec.z < 0.5) {
+        return albedo * light * (cos / 3.14159265358979323846);
+    }
+    return brdf_cos(n, v, l, albedo, spec.x, spec.y) * light;
 }
 
 fn trace(x: u32, y: u32) -> vec3<f32> {
@@ -742,19 +941,60 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
         }
         let t = found.tri;
         let m = u32(tris[t * 3u].w);
-        let albedo = materials[m * 2u].xyz;
-        radiance += throughput * materials[m * 2u + 1u].xyz;
+        let albedo = materials[m * 3u].xyz;
+        let spec = materials[m * 3u + 2u];
+        radiance += throughput * materials[m * 3u + 1u].xyz;
         let p0 = tris[t * 3u].xyz;
         var n = normalize(cross(tris[t * 3u + 1u].xyz - p0, tris[t * 3u + 2u].xyz - p0));
         if (dot(n, d) > 0.0) { n = -n; }
         let point = o + d * found.dist + n * EPSILON;
+        let v = -d;
         if (params.b.y != 0u) {
             let cos_sun = dot(n, params.sun_dir.xyz);
             if (cos_sun > 0.0 && intersect(point, params.sun_dir.xyz).dist < 0.0) {
-                radiance += throughput * albedo * params.sun_e.xyz * (cos_sun / 3.14159265358979323846);
+                radiance += throughput * shade(m, n, v, params.sun_dir.xyz, params.sun_e.xyz, cos_sun);
             }
         }
-        throughput *= albedo;
+        for (var i = 0u; i < params.c.x; i++) {
+            let to = points[i * 2u].xyz - point;
+            let d2 = dot(to, to);
+            let dist = sqrt(d2);
+            let l = to / max(dist, 1e-12);
+            let cos_l = dot(n, l);
+            if (cos_l > 0.0) {
+                let blocker = intersect(point, l);
+                if (blocker.dist < 0.0 || blocker.dist >= dist) {
+                    let arriving = points[i * 2u + 1u].xyz / max(d2, 1e-12);
+                    radiance += throughput * shade(m, n, v, l, arriving, cos_l);
+                }
+            }
+        }
+        var next = vec3<f32>(0.0);
+        var sampled = false;
+        if (spec.z < 0.5) {
+            throughput *= albedo;
+        } else {
+            let alpha = pow(clamp(spec.x, 0.045, 1.0), 2.0);
+            var odds = 0.5;
+            if (spec.y >= 1.0) { odds = 1.0; }
+            let u0 = rnd();
+            let u1 = rnd();
+            let u2 = rnd();
+            var l = vec3<f32>(0.0);
+            if (u0 < odds) {
+                let h = ggx_sample(n, alpha, u1, u2);
+                l = h * (2.0 * dot(v, h)) - v;
+            } else {
+                l = cosine_sample(n, u1, u2);
+            }
+            let nl = dot(n, l);
+            if (nl <= 0.0) { break; }
+            let pdf = odds * ggx_pdf(n, v, l, alpha) + (1.0 - odds) * nl / 3.14159265358979323846;
+            if (!(pdf > 0.0) || pdf > BIG) { break; }
+            throughput *= brdf_cos(n, v, l, albedo, spec.x, spec.y) / pdf;
+            next = l;
+            sampled = true;
+        }
         if (bounce >= params.b.w) {
             let keep = min(max(max(throughput.x, throughput.y), throughput.z), 1.0);
             if (rnd() >= keep) { break; }
@@ -762,9 +1002,13 @@ fn trace(x: u32, y: u32) -> vec3<f32> {
         }
         if (all(throughput == vec3<f32>(0.0))) { break; }
         o = point;
-        let u1 = rnd();
-        let u2 = rnd();
-        d = cosine_sample(n, u1, u2);
+        if (sampled) {
+            d = next;
+        } else {
+            let u1 = rnd();
+            let u2 = rnd();
+            d = cosine_sample(n, u1, u2);
+        }
     }
     return radiance;
 }
@@ -794,6 +1038,7 @@ pub struct PathTracer {
     tris: Buffer,
     nodes: Buffer,
     materials: Buffer,
+    points: Buffer,
 }
 
 fn bytes_f32(values: &[f32]) -> Vec<u8> {
@@ -821,13 +1066,22 @@ impl PathTracer {
             nodes.extend_from_slice(&[n.min[0], n.min[1], n.min[2], f32::from_bits(n.next)]);
             nodes.extend_from_slice(&[n.max[0], n.max[1], n.max[2], f32::from_bits(n.count)]);
         }
-        let mut materials = Vec::with_capacity(scene.materials.len() * 8);
+        let mut materials = Vec::with_capacity(scene.materials.len() * 12);
         for m in &scene.materials {
             materials.extend_from_slice(&[m.albedo[0], m.albedo[1], m.albedo[2], 0.0]);
             materials.extend_from_slice(&[m.emission[0], m.emission[1], m.emission[2], 0.0]);
+            materials.extend_from_slice(&match m.specular {
+                Some(s) => [s.roughness, s.metallic, 1.0, 0.0],
+                None => [0.0; 4],
+            });
+        }
+        let mut points = Vec::with_capacity(MAX_POINTS * 8);
+        for p in scene.points.iter().take(MAX_POINTS) {
+            points.extend_from_slice(&[p.position[0], p.position[1], p.position[2], 0.0]);
+            points.extend_from_slice(&[p.intensity[0], p.intensity[1], p.intensity[2], 0.0]);
         }
         // Empty scenes still bind something.
-        for v in [&mut tris, &mut nodes, &mut materials] {
+        for v in [&mut tris, &mut nodes, &mut materials, &mut points] {
             if v.is_empty() {
                 v.extend_from_slice(&[0.0; 8]);
             }
@@ -846,6 +1100,7 @@ impl PathTracer {
                 BindingType::STORAGE_READ,
                 BindingType::STORAGE_READ,
                 BindingType::STORAGE_RW,
+                BindingType::STORAGE_READ,
             ]
             .into_iter()
             .enumerate()
@@ -853,10 +1108,11 @@ impl PathTracer {
             .collect(),
         ))?;
         let library = ShaderLibrary::new();
+        let source = format!("{BRDF_WGSL}{TRACE_WGSL}");
         let pipeline = device.pipeline_cache().get_or_create_blocking(
             &PipelineDesc::Compute(ComputePipelineDesc {
                 label: "lighting.reference".into(),
-                shader: library.stage(TRACE_WGSL, "main"),
+                shader: library.stage(&source, "main"),
                 layouts: vec![layout],
                 push_constant_bytes: 0,
             }),
@@ -869,12 +1125,13 @@ impl PathTracer {
             layout,
             params: device.create_buffer(&BufferDesc::new(
                 "lighting.reference.params",
-                144,
+                160,
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))?,
             tris: storage("lighting.reference.triangles", &tris)?,
             nodes: storage("lighting.reference.nodes", &nodes)?,
             materials: storage("lighting.reference.materials", &materials)?,
+            points: storage("lighting.reference.points", &points)?,
         })
     }
 
@@ -904,6 +1161,7 @@ impl PathTracer {
                 BindingResource::buffer(self.nodes),
                 BindingResource::buffer(self.materials),
                 BindingResource::buffer(accum),
+                BindingResource::buffer(self.points),
             ],
         ))?;
         let (right, up) = camera.plane();
@@ -946,6 +1204,10 @@ impl PathTracer {
                 sun.is_some() as u32,
                 seed,
                 ROULETTE_AFTER,
+                self.scene.points.len().min(MAX_POINTS) as u32,
+                0,
+                0,
+                0,
             ] {
                 bytes.extend(v.to_le_bytes());
             }

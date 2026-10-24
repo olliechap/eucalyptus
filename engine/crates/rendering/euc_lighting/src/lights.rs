@@ -25,7 +25,8 @@ pub enum LightKey {
 /// pos_range: position relative to the GPU scene origin, range in metres (0: empty slot)
 /// color:     linear colour times intensity in candela, source radius
 /// dir_kind:  spot axis (the way the light travels), kind (0 point, 1 spot)
-/// cone:      cos(outer angle), cone scale, cone offset, 0
+/// cone:      cos(outer angle), cone scale, cone offset, contact shadows (1 when the light casts
+///            shadows and wants contact shadows, else 0)
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuLight {
@@ -49,13 +50,18 @@ impl GpuLight {
         let range = light.range_m.max(1e-3);
         let c = light.color.map(|c| c * light.intensity.max(0.0));
         let d = light.direction.normalize_or_zero();
-        let (kind, cone) = match light.kind {
+        let (kind, mut cone) = match light.kind {
             LightKind::Point => (0.0, [-1.0, 0.0, 1.0, 0.0]),
             LightKind::Spot { inner, outer } => {
                 let (scale, offset) = units::spot_scale_offset(inner, outer);
                 (1.0, [outer.cos(), scale, offset, 0.0])
             }
             LightKind::Directional { .. } => return None,
+        };
+        cone[3] = if light.casts_shadows && light.contact_shadows {
+            1.0
+        } else {
+            0.0
         };
         Some(Self {
             pos_range: [p.x, p.y, p.z, range],
@@ -243,6 +249,27 @@ impl LightList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_marks_contact_shadows() {
+        let lamp = LightDesc::point(WorldPos::ORIGIN, 100.0, 5.0);
+        let pack = |d: LightDesc| GpuLight::pack(&d, WorldPos::ORIGIN).unwrap().cone[3];
+        assert_eq!(pack(lamp), 0.0, "casts no shadows");
+        assert_eq!(pack(lamp.with_shadows(true)), 1.0);
+        assert_eq!(
+            pack(lamp.with_shadows(true).with_contact_shadows(false)),
+            0.0
+        );
+        let spot = LightDesc::spot(
+            WorldPos::ORIGIN,
+            Vec3::new(0.0, -1.0, 0.0),
+            100.0,
+            5.0,
+            0.2,
+            0.4,
+        );
+        assert_eq!(pack(spot.with_shadows(true)), 1.0);
+    }
 
     #[test]
     fn slots_persist_and_only_changes_upload() {

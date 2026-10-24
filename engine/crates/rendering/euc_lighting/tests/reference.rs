@@ -1,9 +1,12 @@
-//! The path-traced reference (LGT-03): the furnace tests, convergence, and the GPU tracer
-//! against the CPU oracle. GPU tests return early when there is no adapter.
+//! The path-traced reference (LGT-03, extended by LGT-04): the furnace tests, convergence, GGX
+//! materials and point lights against closed forms, and the GPU tracer against the CPU oracle.
+//! GPU tests return early when there is no adapter.
 
 use euc_lighting::reference::{
-    trace_cpu, Bvh, PathTracer, RefCamera, RefMaterial, RefScene, RefSun,
+    trace_cpu, Bvh, PathTracer, RefCamera, RefImage, RefMaterial, RefPoint, RefScene, RefSun,
 };
+use euc_lighting::units::{brdf_cos, point_intensity_cd, SurfaceParams};
+use euc_math::Vec3;
 use euc_rhi::Device;
 
 fn gpu() -> Option<Device> {
@@ -198,5 +201,205 @@ fn gpu_matches_the_cpu_oracle_on_the_cornell_box() {
     assert_eq!(
         trace_cpu(&scene, &Bvh::build(&scene), &camera, 2, 9),
         trace_cpu(&scene, &Bvh::build(&scene), &camera, 2, 9)
+    );
+}
+
+/// Traces `scene` on the CPU and, when there is an adapter, the GPU, and runs `check` on each.
+fn both(scene: &RefScene, camera: &RefCamera, samples: u32, check: impl Fn(&str, &RefImage)) {
+    check(
+        "cpu",
+        &trace_cpu(scene, &Bvh::build(scene), camera, samples, 5),
+    );
+    if let Some(device) = gpu() {
+        let image = PathTracer::new(&device, scene)
+            .unwrap()
+            .render(camera, samples, 5)
+            .unwrap();
+        check("gpu", &image);
+    }
+}
+
+/// Where the ray through the centre of pixel `(x, y)` meets the plane y = 0, and the unit
+/// direction back to the eye.
+fn on_ground(camera: &RefCamera, x: u32, y: u32) -> Option<(Vec3, Vec3)> {
+    let v = |a: [f32; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (forward, up) = (v(camera.forward), v(camera.up));
+    let tan = (camera.fov_y * 0.5).tan();
+    let aspect = camera.width as f32 / camera.height as f32;
+    let right = forward.cross(up).normalize_or_zero() * (tan * aspect);
+    let nx = (x as f32 + 0.5) / camera.width as f32 * 2.0 - 1.0;
+    let ny = 1.0 - (y as f32 + 0.5) / camera.height as f32 * 2.0;
+    let dir = (forward + right * nx + up * (ny * tan)).normalize_or_zero();
+    let origin = v(camera.position);
+    let t = -origin.y / dir.y;
+    (t > 0.0).then(|| (origin + dir * t, dir * -1.0))
+}
+
+/// A ground plane of `material` 100 m across at y = 0.
+fn ground(scene: &mut RefScene, material: RefMaterial) {
+    let m = scene.material(material);
+    let s = 50.0;
+    scene.quad([[-s, 0.0, -s], [-s, 0.0, s], [s, 0.0, s], [s, 0.0, -s]], m);
+}
+
+#[test]
+fn point_light_on_a_plane_is_inverse_square() {
+    let mut scene = RefScene::default();
+    ground(&mut scene, RefMaterial::diffuse([0.5; 3]));
+    let intensity = 100.0;
+    let lamp = Vec3::new(0.0, 1.0, 0.0);
+    scene.points.push(RefPoint {
+        position: [lamp.x, lamp.y, lamp.z],
+        intensity: [intensity; 3],
+    });
+    let camera = RefCamera::looking_at([0.0, 3.0, 1.0], [0.0; 3], 0.8, 24, 24);
+    // Enough samples that the jitter inside each pixel averages out against its centre.
+    both(&scene, &camera, 64, |who, image| {
+        for y in 4..20 {
+            for x in 4..20 {
+                let (p, _) = on_ground(&camera, x, y).unwrap();
+                let to = lamp - p;
+                let cos = to.y / to.length();
+                let expected = 0.5 / std::f32::consts::PI * intensity * cos / to.dot(to);
+                let got = image.pixel(x, y)[0];
+                assert!(
+                    within(got, expected, 0.02),
+                    "{who} {x},{y}: {got} {expected}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn ggx_under_the_sun_matches_the_brdf() {
+    let mut scene = RefScene::default();
+    ground(&mut scene, RefMaterial::surface([0.5; 3], 0.5, 0.0));
+    let elevation = 40f32.to_radians();
+    let lux = 10_000.0;
+    let l = Vec3::new(0.0, elevation.sin(), -elevation.cos());
+    scene.sun = Some(RefSun {
+        direction: [l.x, l.y, l.z],
+        illuminance: [lux; 3],
+    });
+    // Looking towards the sun, so the specular highlight is in view.
+    let camera = RefCamera::looking_at([0.0, 2.0, 3.0], [0.0, 0.0, -1.0], 0.6, 24, 24);
+    let surface = SurfaceParams {
+        base_color: [0.5; 3],
+        roughness: 0.5,
+        metallic: 0.0,
+    };
+    both(&scene, &camera, 8, |who, image| {
+        for y in 4..20 {
+            for x in 4..20 {
+                let (_, v) = on_ground(&camera, x, y).unwrap();
+                let expected = brdf_cos(Vec3::Y, v, l, &surface)[0] * lux;
+                let got = image.pixel(x, y)[0];
+                assert!(
+                    within(got, expected, 0.02),
+                    "{who} {x},{y}: {got} {expected}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn smooth_metal_reflects_the_sky_by_schlick() {
+    let mut scene = RefScene {
+        sky: [1.0; 3],
+        ..RefScene::default()
+    };
+    ground(&mut scene, RefMaterial::surface([0.9; 3], 0.045, 1.0));
+    let camera = RefCamera::looking_at([0.0, 1.0, 2.0], [0.0, 0.0, -2.0], 0.8, 24, 24);
+    both(&scene, &camera, 16, |who, image| {
+        // Rows of the ground: each one sees it at one angle, so its mean is Schlick's Fresnel.
+        for y in 14..24 {
+            let (_, v) = on_ground(&camera, 12, y).unwrap();
+            let expected = 0.9 + 0.1 * (1.0 - v.y).powi(5);
+            let got = image.mean_in(8, y, 16, y + 1)[0];
+            assert!(
+                within(got, expected, 0.02),
+                "{who} row {y}: {got} {expected}"
+            );
+        }
+    });
+}
+
+#[test]
+fn ggx_furnace_never_gains_energy() {
+    // A metal sphere of base colour 1 under a sky of 1 reflects at most the sky: single-scatter
+    // GGX loses energy as roughness grows and never gains it.
+    let camera = furnace_camera(32);
+    for (roughness, low, high) in [
+        (0.045, 0.97, 1.01),
+        (0.1, 0.0, 1.01),
+        (0.5, 0.0, 1.01),
+        (1.0, 0.0, 1.01),
+    ] {
+        let mut scene = RefScene {
+            sky: [1.0; 3],
+            ..RefScene::default()
+        };
+        let m = scene.material(RefMaterial::surface([1.0; 3], roughness, 1.0));
+        scene.sphere([0.0; 3], 1.0, 12, m);
+        let image = trace_cpu(&scene, &Bvh::build(&scene), &camera, 64, 6);
+        // The middle of the image is all sphere.
+        let mean = image.mean_in(8, 8, 24, 24)[0];
+        assert!(
+            (low..=high).contains(&mean),
+            "roughness {roughness}: {mean}"
+        );
+    }
+}
+
+/// LGT-04's wet night street: a wet ground, a wall with two signs, a bollard and a lamp.
+fn wet_street() -> RefScene {
+    let mut scene = RefScene {
+        sky: [0.005; 3],
+        ..RefScene::default()
+    };
+    let wet = scene.material(RefMaterial::surface([0.05; 3], 0.12, 0.0));
+    let wall = scene.material(RefMaterial::surface([0.3; 3], 0.8, 0.0));
+    let bollard = scene.material(RefMaterial::surface([0.4; 3], 0.6, 0.0));
+    let warm = scene.material(RefMaterial::emissive([8.0, 2.0, 1.5]));
+    let cool = scene.material(RefMaterial::emissive([1.0, 4.0, 8.0]));
+    scene.cuboid([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], wet);
+    scene.cuboid([-10.0, 0.0, -12.5], [10.0, 6.0, -11.5], wall);
+    scene.cuboid([-3.5, 1.6, -11.5], [-0.5, 2.4, -11.4], warm);
+    scene.cuboid([2.25, 0.45, -11.5], [3.75, 1.95, -11.4], cool);
+    scene.cuboid([-1.15, 0.0, -4.15], [-0.85, 0.9, -3.85], bollard);
+    scene.points.push(RefPoint {
+        position: [1.5, 4.0, -6.0],
+        intensity: [point_intensity_cd(4000.0); 3],
+    });
+    scene
+}
+
+#[test]
+fn gpu_matches_the_cpu_oracle_on_the_wet_street() {
+    let Some(device) = gpu() else {
+        return;
+    };
+    let scene = wet_street();
+    let camera = RefCamera::looking_at([0.0, 1.7, 4.0], [0.0, 0.8, -10.0], 1.0, 32, 32);
+    let cpu = trace_cpu(&scene, &Bvh::build(&scene), &camera, 64, 7);
+    let tracer = PathTracer::new(&device, &scene).unwrap();
+    let gpu = tracer.render(&camera, 64, 7).unwrap();
+    for (x0, y0) in [(0, 0), (16, 0), (0, 16), (16, 16)] {
+        let (a, b) = (
+            cpu.mean_in(x0, y0, x0 + 16, y0 + 16),
+            gpu.mean_in(x0, y0, x0 + 16, y0 + 16),
+        );
+        for k in 0..3 {
+            assert!(
+                within(b[k], a[k], 0.05),
+                "quarter {x0},{y0} channel {k}: {a:?} {b:?}"
+            );
+        }
+    }
+    assert_eq!(
+        tracer.render(&camera, 16, 9).unwrap(),
+        tracer.render(&camera, 16, 9).unwrap()
     );
 }

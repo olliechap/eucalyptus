@@ -31,6 +31,8 @@ thiserror = { workspace = true }
 euc_lighting = { path = ".", features = ["reference"] }
 # The budget benchmarks record their samples for the perf gate.
 euc_verify_harness = { workspace = true }
+# FLIP for the screen-space goldens (LGT-04).
+euc_verify = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
