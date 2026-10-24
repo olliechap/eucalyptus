@@ -96,7 +96,7 @@ return errors by node and pin, report permutation counts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | todo |
+| P3a | L | — | doing |
 
 **Goal.** Each material compiles a resolve shader that reads the visibility buffer's ids,
 reconstructs attributes and derivatives, and writes the G-buffer, for REND-06's bins.
