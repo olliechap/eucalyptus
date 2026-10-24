@@ -98,7 +98,7 @@ with probe fallback, for the slice's wet night scene.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | doing |
+| P3a | M | — | review |
 
 **Goal.** Rectangle and disc area lights (LTC) and emissive meshes counted as lights in the clustered
 list, for floodlights and signage.
