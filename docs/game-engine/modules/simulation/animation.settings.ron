@@ -18,6 +18,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -31,6 +32,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -44,6 +46,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

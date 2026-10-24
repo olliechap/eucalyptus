@@ -22,6 +22,9 @@ pub const EXPOSURE_COMPENSATION: &str = "r.post.exposure_compensation";
 pub const TONEMAPPER: &str = "r.post.tonemapper";
 /// `r.post.lut_size`: `33` or `65` texels per side of the grading LUT.
 pub const LUT_SIZE: &str = "r.post.lut_size";
+/// `ui.reduced_motion`: the player's reduced-motion choice, which adds the reduced-motion
+/// profile's rules over the stack's profile.
+pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 
 /// Every setting key the post feature reads.
 pub const SETTINGS: &[&str] = &[
@@ -35,6 +38,7 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_FILTER,
     COLORBLIND_STRENGTH,
     COLORBLIND_SIMULATION,
+    REDUCED_MOTION,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -127,7 +131,11 @@ pub struct PostStack {
     pub debug: PostDebug,
     /// Sharpening and the accessibility filters.
     pub access: AccessSettings,
-    /// The profile's rules, when it has any: settings outside them are refused.
+    /// The player asked for reduced motion: [`PostProfileRules::reduced_motion`] applies on top
+    /// of the profile.
+    pub reduced_motion: bool,
+    /// The profile's rules, with reduced motion's when it is on, when there are any: settings
+    /// outside them are refused.
     pub rules: Option<PostProfileRules>,
 }
 
@@ -142,6 +150,7 @@ impl Default for PostStack {
             lut_size: 33,
             debug: PostDebug::Off,
             access: AccessSettings::default(),
+            reduced_motion: false,
             rules: None,
         }
     }
@@ -149,18 +158,39 @@ impl Default for PostStack {
 
 impl PostStack {
     /// Sets the profile. Competitive installs [`PostProfileRules::competitive`] and pulls the
-    /// stack inside them; the others drop any rules.
+    /// stack inside them; the others have no rules of their own. Reduced motion stays as it was.
     pub fn set_profile(&mut self, profile: PostProfile) {
         self.profile = profile;
-        self.rules = (profile == PostProfile::Competitive).then(PostProfileRules::competitive);
+        self.install_rules();
+    }
+
+    /// Turns reduced motion on or off over the profile, pulling the stack inside the combined
+    /// rules (the flash limiter turns back on).
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        self.install_rules();
+    }
+
+    fn install_rules(&mut self) {
+        let profile =
+            (self.profile == PostProfile::Competitive).then(PostProfileRules::competitive);
+        let motion = self.reduced_motion.then(PostProfileRules::reduced_motion);
+        self.rules = match (profile, motion) {
+            (Some(p), Some(m)) => Some(p.combine(&m)),
+            (p, m) => p.or(m),
+        };
         self.enforce();
     }
 
-    /// Pulls the stack's values inside its rules (exposure compensation into its range).
+    /// Pulls the stack's values inside its rules (exposure compensation into its range, a kept
+    /// toggle on).
     pub fn enforce(&mut self) {
         let Some(rules) = &self.rules else {
             return;
         };
+        if rules.keep_on.iter().any(|k| k == FLASH_LIMITER) {
+            self.access.flash_limiter = true;
+        }
         let comp = SettingValue::Float(f64::from(self.exposure.compensation_ev));
         if let Some(v) = rules
             .nearest(EXPOSURE_COMPENSATION, &comp)
@@ -177,6 +207,12 @@ impl PostStack {
         key: &str,
         value: &SettingValue,
     ) -> Result<bool, ProfileViolation> {
+        if key == REDUCED_MOTION {
+            return Ok(value.as_bool().is_some_and(|on| {
+                self.set_reduced_motion(on);
+                true
+            }));
+        }
         if let Some(rules) = &self.rules {
             rules.check(key, value)?;
         }
@@ -257,6 +293,40 @@ pub fn jitter(frame: u64, phases: u32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_motion_applies_over_any_profile() {
+        let mut stack = PostStack::default();
+        stack.access.flash_limiter = false;
+        stack.exposure.compensation_ev = 3.0;
+        assert!(stack.apply_setting(REDUCED_MOTION, &SettingValue::Bool(true)));
+        assert!(
+            stack.reduced_motion && stack.access.flash_limiter,
+            "kept on"
+        );
+        assert_eq!(stack.exposure.compensation_ev, 3.0, "no range of its own");
+        assert!(!stack.apply_setting(FLASH_LIMITER, &SettingValue::Bool(false)));
+        assert!(stack.access.flash_limiter);
+        // Competitive on top: both profiles' rules, and switching back keeps reduced motion.
+        stack.set_profile(PostProfile::Competitive);
+        assert_eq!(stack.exposure.compensation_ev, 1.0);
+        let rules = stack.rules.clone().unwrap();
+        assert_eq!(rules.name, "competitive and reduced motion");
+        assert!(stack
+            .try_setting(FLASH_LIMITER, &SettingValue::Bool(false))
+            .is_err());
+        stack.set_profile(PostProfile::SinglePlayer);
+        assert_eq!(
+            stack.rules.as_ref().map(|r| r.name.as_str()),
+            Some("reduced motion")
+        );
+        // Off again: no rules, and the player may turn the limiter off.
+        assert!(stack.apply_setting(REDUCED_MOTION, &SettingValue::Bool(false)));
+        assert!(stack.rules.is_none());
+        assert!(stack.apply_setting(FLASH_LIMITER, &SettingValue::Bool(false)));
+        assert!(!stack.access.flash_limiter);
+        assert!(!stack.apply_setting(REDUCED_MOTION, &SettingValue::Int(1)));
+    }
 
     #[test]
     fn halton_sequence() {

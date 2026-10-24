@@ -78,7 +78,7 @@
         (
             key: "ui.reduced_motion",
             name: "Reduced motion",
-            help: "Turns off non-essential interface animation. Starts on when the operating system asks for reduced motion.",
+            help: "Turns off non-essential interface animation, and motion blur, film grain and lens flare, and keeps the flash limiter on. Starts on when the operating system asks for reduced motion.",
             section: "Accessibility",
             kind: Toggle,
             default: false,

@@ -18,10 +18,12 @@
   as one batch grouped by filter, and `reset_on_enter` restarts nested machines (ANIM-01, review).
   `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
   goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, review).
+  Far characters evaluate at half or quarter rate and blend between turns, by distance to the
+  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
   graph hot reload, `AnimNetState`, motion matching, FABRIK, look-at, hand and full-body IK, physical
-  animation, facial weights, LOD rates, warp targets.
-  Settings: 10 keys, 3 live.
+  animation, facial weights, warp targets.
+  Settings: 10 keys, 6 live.
 
 ## Work packages
 
@@ -125,7 +127,7 @@ random-bytes robustness; `graph_hot_reload_keeps_state`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** Far or unseen characters evaluate at lower rates (every 2nd or 4th tick, interpolated), and
 bots fill a match without the animation budget blowing.

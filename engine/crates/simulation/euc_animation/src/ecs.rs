@@ -5,7 +5,9 @@
 //!
 //! 1. Evaluate the graph (kernel jobs, or the calling thread with `anim.deterministic`). The
 //!    root motion goes to the entity's [`RootMotionDelta`] for gameplay's next movement step,
-//!    and notifies are sent as [`AnimNotifyEvent`]s.
+//!    and notifies are sent as [`AnimNotifyEvent`]s. A character at a reduced rate
+//!    ([`crate::AnimLod`]) runs only on its turn and blends between evaluations otherwise;
+//!    crowd [`PhaseOnly`] phases advance.
 //! 2. Gather foot probes for entities with a [`FootIk`] (within `anim.ik_budget_per_tick`) and
 //!    raycast them through physics as one batch ([`cast_foot_probes`]), before any solve.
 //! 3. Solve foot IK on the gathered hits (kernel jobs again), keeping the goals as [`IkGoals`].
@@ -26,11 +28,14 @@ use euc_physics::{
     TRANSFORM_ACCESS,
 };
 
-use crate::clip::AnimNotify;
+use crate::clip::{AnimNotify, RootMotionDelta};
 use crate::debug::IkGoals;
 use crate::ik::{FootIk, FootProbe, GroundHit};
 use crate::pose::{Placement, SkinningPalette};
-use crate::{AnimConfig, AnimError, AnimGraphInstance, Pose};
+use crate::{
+    AnimConfig, AnimError, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin, AnimLodState,
+    AnimLodViewer, PhaseOnly, Pose,
+};
 
 /// System names, for ordering other systems around them.
 pub const EVALUATE: &str = "anim.evaluate";
@@ -68,6 +73,10 @@ pub struct AnimStats {
     /// Characters skipped this tick because of a content error (they keep last tick's pose).
     pub errors: u32,
     pub last_error: Option<String>,
+    /// Characters at each rate this tick, by [`AnimLod::index`] (PhaseOnly counts crowds).
+    pub lods: [u32; 4],
+    /// Reduced-rate characters that blended this tick instead of evaluating.
+    pub interpolated: u32,
 }
 
 impl Resource for AnimStats {}
@@ -113,6 +122,8 @@ impl AnimationPlugin {
 
 struct Job {
     entity: Entity,
+    dt: f32,
+    lod: Option<AnimLodState>,
     instance: AnimGraphInstance,
     pose: Pose,
     placement: Placement,
@@ -153,23 +164,82 @@ fn evaluate_system(world: &mut World) {
     let dt = world
         .resource::<PhysicsWorld>()
         .map_or(1.0 / 60.0, |p| p.desc().tick_dt());
+    let tick = world.resource::<AnimLodClock>().map_or(0, |c| c.0);
+    world.insert_resource(AnimLodClock(tick + 1));
+    let viewer = world.resource::<AnimLodViewer>().map(|v| v.0);
+    let mut stats = AnimStats::default();
+
+    let mut crowd = world.entities_with::<PhaseOnly>();
+    crowd.sort_by_key(|e| e.to_bits());
+    for entity in crowd {
+        if let Some(p) = world.get_mut::<PhaseOnly>(entity) {
+            p.advance(dt);
+            stats.lods[AnimLod::PhaseOnly.index()] += 1;
+        }
+    }
+
     let mut entities = world.entities_with::<AnimGraphInstance>();
     entities.sort_by_key(|e| e.to_bits());
-    let jobs: Vec<Job> = entities
-        .into_iter()
-        .filter_map(|entity| {
-            let mut instance = world.get::<AnimGraphInstance>(entity)?.clone();
-            instance.root_motion_enabled = config.root_motion;
-            Some(Job {
-                entity,
-                instance,
-                pose: world.get::<Pose>(entity).cloned().unwrap_or_default(),
-                placement: placement_of(world, entity),
-                foot: world.get::<FootIk>(entity).cloned(),
+    let mut jobs = Vec::with_capacity(entities.len());
+    for entity in entities {
+        let Some(instance) = world.get::<AnimGraphInstance>(entity) else {
+            continue;
+        };
+        let mut instance = instance.clone();
+        instance.root_motion_enabled = config.root_motion;
+        // A character with a graph never drops below Quarter.
+        let lod = world
+            .get::<AnimLodPin>(entity)
+            .map(|p| p.0)
+            .or_else(|| {
+                let at = placement_of(world, entity).position;
+                viewer.map(|v| config.lod.lod_at(at.relative_to(v).length() as f64))
             })
-        })
-        .collect();
+            .unwrap_or(AnimLod::Full)
+            .min(AnimLod::Quarter);
+        stats.lods[lod.index()] += 1;
+        let state = world.get::<AnimLodState>(entity).cloned();
+        let (job_dt, lod_state) = if lod == AnimLod::Full {
+            if state.is_some() {
+                let _ = world.remove::<AnimLodState>(entity);
+            }
+            (dt + state.map_or(0.0, |s| s.pending_dt), None)
+        } else {
+            let mut state = state.unwrap_or_default();
+            if state.lod != lod {
+                state.lod = lod;
+            }
+            state.pending_dt += dt;
+            if !state.due(entity, tick) {
+                // Not this character's turn: blend toward the latest evaluation.
+                state.since += 1;
+                let mut pose = world.get::<Pose>(entity).cloned().unwrap_or_default();
+                state.shown(&mut pose);
+                let _ = world.insert(entity, pose);
+                let _ = world.insert(entity, RootMotionDelta::default());
+                let _ = world.insert(entity, AnimNotifies::default());
+                let _ = world.insert(entity, state);
+                stats.interpolated += 1;
+                continue;
+            }
+            (state.pending_dt, Some(state))
+        };
+        jobs.push(Job {
+            entity,
+            dt: job_dt,
+            foot: if lod_state.is_none() {
+                world.get::<FootIk>(entity).cloned()
+            } else {
+                None
+            },
+            lod: lod_state,
+            instance,
+            pose: world.get::<Pose>(entity).cloned().unwrap_or_default(),
+            placement: placement_of(world, entity),
+        });
+    }
     if jobs.is_empty() {
+        world.insert_resource(stats);
         return;
     }
     let pool = world
@@ -186,7 +256,7 @@ fn evaluate_system(world: &mut World) {
                 let mut notifies = Vec::new();
                 let error = job
                     .instance
-                    .evaluate(dt, &mut job.pose, &mut notifies)
+                    .evaluate(job.dt, &mut job.pose, &mut notifies)
                     .err();
                 let skeleton = &job.instance.graph().skeleton;
                 let probes = match (&job.foot, &error) {
@@ -268,10 +338,7 @@ fn evaluate_system(world: &mut World) {
     });
     drop(zone);
 
-    let mut stats = AnimStats {
-        ik_solves: config.ik_budget_per_tick - budget,
-        ..AnimStats::default()
-    };
+    stats.ik_solves = config.ik_budget_per_tick - budget;
     for e in solved {
         let entity = e.job.entity;
         stats.evaluated += 1;
@@ -283,7 +350,14 @@ fn evaluate_system(world: &mut World) {
             continue;
         }
         let delta = e.job.instance.root_motion();
-        let _ = world.insert(entity, e.job.pose);
+        let mut pose = e.job.pose;
+        if let Some(mut state) = e.job.lod {
+            let current = world.get::<Pose>(entity).cloned().unwrap_or_default();
+            state.push(&pose, &current);
+            state.shown(&mut pose);
+            let _ = world.insert(entity, state);
+        }
+        let _ = world.insert(entity, pose);
         if let Some(foot) = e.job.foot {
             let _ = world.insert(entity, foot);
         }
