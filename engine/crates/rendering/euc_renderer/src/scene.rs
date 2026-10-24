@@ -591,6 +591,11 @@ impl GpuScene {
         Ok(())
     }
 
+    /// The `FLAG_*` bits of an instance.
+    pub fn flags(&self, id: InstanceId) -> Option<u32> {
+        Some(self.instances[self.slot(id)? as usize].flags)
+    }
+
     pub fn set_flags(&mut self, id: InstanceId, flags: u32) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         self.instances[slot as usize].flags = flags;
@@ -1040,6 +1045,8 @@ mod tests {
         let d = scene.spawn(InstanceDesc::new(geometry, at(4.0))).unwrap();
         assert_ne!(d, a);
         assert_eq!(scene.slot(d), Some(2));
+        scene.set_flags(d, FLAG_HIDDEN).unwrap();
+        assert_eq!((scene.flags(d), scene.flags(a)), (Some(FLAG_HIDDEN), None));
     }
 
     #[test]

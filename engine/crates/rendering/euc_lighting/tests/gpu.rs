@@ -2,16 +2,19 @@
 //! renders offscreen, reads the result back and checks values; it returns early without an
 //! adapter.
 
+use euc_lighting::settings::{AREA_SHADING, REFLECTION_METHOD};
 use euc_lighting::shadow::{cascade_splits, select_cascade, split_near};
 use euc_lighting::units::{brdf_cos, distance_attenuation, luminance, SurfaceParams};
 use euc_lighting::{
-    assign_lights, AoMethod, ClusterView, GiMethod, LightDesc, LightingDebug, LightingFeature,
-    LightingHandle, LightingSettings, ShadowBias, SkyLight, LINEAR_DEPTH, LIT_HDR,
+    assign_lights, ltc, AoMethod, ClusterView, EmissiveMeshLight, EmitterMesh, GiMethod, GpuLight,
+    LightDesc, LightingDebug, LightingFeature, LightingHandle, LightingSettings, ShadowBias,
+    SkyLight, LINEAR_DEPTH, LIT_HDR,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
+use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     FrameInput, GeometryId, InstanceDesc, Mat4Ext, MaterialParams, MeshData, Renderer,
-    RendererDesc, View, ViewId,
+    RendererDesc, View, ViewId, GBUFFER_ALBEDO, GBUFFER_NORMAL,
 };
 use euc_rhi::Device;
 
@@ -677,4 +680,262 @@ fn prepare_runs_without_world() {
     assert_eq!(lamps(&s.lighting), 0);
     assert_eq!(s.lighting.sky_radiance(), None);
     assert!(dark[1] < lit[1] * 0.5, "{dark:?} vs {lit:?}");
+}
+
+/// An sRGB8 G-buffer texel (as `to_f32` reads it, still encoded) to linear.
+fn decode_srgb(s: f32) -> f32 {
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Test 6's three area lights: a one-sided quad, a two-sided disc and a triangle, each of range
+/// 25 so the window is exercised.
+fn three_area_lights() -> [LightDesc; 3] {
+    [
+        LightDesc::rect(
+            at(-1.0, 1.2, 0.0),
+            Vec3::new(0.3, -1.0, 0.0),
+            Vec3::Z,
+            1.5,
+            0.8,
+            800.0,
+            25.0,
+        ),
+        LightDesc::disc(at(1.0, 0.6, 0.5), Vec3::X, 0.4, 1500.0, 25.0).with_two_sided(true),
+        LightDesc::triangle(
+            at(0.0, 1.0, -1.5),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.5, 0.6),
+            600.0,
+            25.0,
+        ),
+    ]
+}
+
+/// The CPU twin of the area-light shading: LIT_HDR on floor pixels against `predict` summed over
+/// the packed lights, within `tolerance` where the prediction is above 1% of the largest.
+fn area_shading_matches(
+    settings: LightingSettings,
+    tolerance: f32,
+    predict: fn(&GpuLight, Vec3, Vec3, Vec3, &SurfaceParams) -> [f32; 3],
+) {
+    let Some(mut s) = Scene::new() else { return };
+    s.lighting.set_settings(settings);
+    s.lighting
+        .request_capture(&[GBUFFER_ALBEDO, GBUFFER_NORMAL]);
+    let scene = s.r.scene_mut();
+    let material = scene.add_material(MaterialParams {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        roughness: 0.4,
+        metallic: 0.3,
+        ..MaterialParams::default()
+    });
+    let mut desc = InstanceDesc::new(s.cube, at(0.0, -0.5, 0.0));
+    desc.scale = Vec3::new(60.0, 1.0, 60.0);
+    desc.material = material;
+    scene.spawn(desc).expect("floor");
+    for (i, light) in three_area_lights().into_iter().enumerate() {
+        s.lighting.set_light(i as u64, light);
+    }
+    let view = camera(at(0.0, 3.0, 3.5), at(0.0, 0.0, -0.3));
+    let frame = s.render(&view, 1);
+    let normals = s
+        .lighting
+        .read_capture(s.r.device(), view.id, GBUFFER_NORMAL)
+        .expect("G-buffer normal")
+        .to_f32()
+        .expect("float texels");
+    let albedo = s
+        .lighting
+        .read_capture(s.r.device(), view.id, GBUFFER_ALBEDO)
+        .expect("G-buffer albedo")
+        .to_f32()
+        .expect("float texels");
+    let packed: Vec<GpuLight> = s
+        .lighting
+        .packed_lights()
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(packed.len(), 3);
+    let eye = view.position.relative_to(WorldPos::ORIGIN);
+    let mut cases = Vec::new();
+    for y in (4..SIZE).step_by(6) {
+        for x in (4..SIZE).step_by(6) {
+            let d = frame.depth(x, y);
+            if d <= 0.0 {
+                continue;
+            }
+            let p = world_at(&view, x, y, d);
+            assert!(p.y.abs() < 0.05, "pixel {x},{y} is not on the floor: {p:?}");
+            let g = normals[(y * SIZE + x) as usize];
+            // The albedo as stored: lavapipe encodes 0.5 one sRGB8 code below `stored(0.5)`,
+            // 1.3% darker, which the point-light test's 4% absorbs.
+            let a = decode_srgb(albedo[(y * SIZE + x) as usize][0]);
+            let surface = SurfaceParams {
+                base_color: [a; 3],
+                roughness: g[2],
+                metallic: g[3],
+            };
+            let v = (eye - p).normalize_or_zero();
+            let mut want = [0.0f32; 3];
+            for light in &packed {
+                let c = predict(light, p, Vec3::Y, v, &surface);
+                for k in 0..3 {
+                    want[k] += c[k];
+                }
+            }
+            cases.push((x, y, luminance(frame.hdr(x, y)), luminance(want)));
+        }
+    }
+    let max = cases.iter().map(|c| c.3).fold(0.0, f32::max);
+    let mut checked = 0;
+    for (x, y, got, want) in cases {
+        if want > 0.01 * max {
+            assert!(
+                rel(got, want) < tolerance,
+                "pixel {x},{y}: got {got}, the CPU twin predicts {want}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "only {checked} lit floor pixels");
+}
+
+#[test]
+fn area_lights_shade_as_the_cpu_twin_predicts() {
+    let base = || {
+        let mut settings = LightingSettings {
+            ao: AoMethod::Off,
+            gi_method: GiMethod::Baked,
+            ..LightingSettings::default()
+        };
+        assert!(settings.apply(REFLECTION_METHOD, &SettingValue::Text("probes".into())));
+        settings
+    };
+    // The f16 tables and their filtering.
+    area_shading_matches(base(), 0.02, ltc::area_radiance);
+    let mut point = base();
+    assert!(point.apply(AREA_SHADING, &SettingValue::Text("point".into())));
+    area_shading_matches(point, 0.01, ltc::area_radiance_point);
+}
+
+#[test]
+fn area_lights_land_in_the_right_froxels() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    let mut rng = euc_math::Rng::stream(12, euc_math::StreamId(3));
+    for i in 0..300u64 {
+        let p = at(
+            (rng.f32() * 40.0 - 20.0) as f64,
+            (rng.f32() * 6.0) as f64,
+            (rng.f32() * -40.0 + 5.0) as f64,
+        );
+        let range = 0.5 + rng.f32() * 4.0;
+        let normal = Vec3::new(rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5);
+        let (w, h) = (0.2 + rng.f32() * 2.0, 0.2 + rng.f32() * 2.0);
+        let light = match i % 6 {
+            0 => LightDesc::spot(p, Vec3::new(0.0, -1.0, 0.2), 500.0, range, 0.3, 0.6),
+            1 => LightDesc::point(p, 500.0, range),
+            2 => LightDesc::rect(p, normal, Vec3::Y, w, h, 200.0, range),
+            3 => LightDesc::rect(p, normal, Vec3::Y, w, h, 200.0, range).with_two_sided(true),
+            4 => LightDesc::disc(p, normal, w * 0.5, 200.0, range),
+            _ => LightDesc::triangle(
+                p,
+                Vec3::new(w, 0.0, 0.0),
+                Vec3::new(0.0, h, 0.3),
+                200.0,
+                range,
+            ),
+        };
+        s.lighting.set_light(i, light);
+    }
+    let view = camera(at(0.0, 3.0, 4.0), at(0.0, 0.0, -10.0));
+    s.render(&view, 1);
+    let config = s.lighting.cluster_config();
+    let max = s.lighting.settings().max_per_froxel;
+    let packed = s.lighting.packed_lights();
+    assert_eq!(packed.len(), 300);
+    let (cpu_grid, cpu) = assign_lights(
+        &ClusterView::new(&view, WorldPos::ORIGIN),
+        &config,
+        &packed,
+        max,
+    );
+    let (gpu_grid, gpu) = s
+        .lighting
+        .read_froxels(s.r.device(), view.id)
+        .expect("froxels");
+    assert_eq!(cpu_grid, gpu_grid);
+    let mut differ = 0;
+    let mut assigned = 0;
+    for (a, b) in cpu.iter().zip(&gpu) {
+        assigned += b.len();
+        if a != b {
+            differ += 1;
+        }
+    }
+    assert!(assigned > 300, "only {assigned} assignments");
+    assert_eq!(differ, 0, "{differ} of {} froxels differ", cpu.len());
+}
+
+/// The radiance a probe 1 m in front of a glowing sign sees towards it; the sign registered as
+/// an emissive-mesh light or not.
+fn probe_towards_sign(registered: bool) -> Option<f32> {
+    let s = Scene::new()?;
+    let Scene {
+        mut r,
+        lighting,
+        cube,
+    } = s;
+    let scene = r.scene_mut();
+    let grey = scene.add_material(MaterialParams {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        roughness: 1.0,
+        ..MaterialParams::default()
+    });
+    let glow = scene.add_material(MaterialParams {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        emissive: [30.0, 9.0, 3.0],
+        roughness: 1.0,
+        ..MaterialParams::default()
+    });
+    let mut floor = InstanceDesc::new(cube, at(0.0, -0.5, 0.0));
+    floor.scale = Vec3::new(12.0, 1.0, 12.0);
+    floor.material = grey;
+    scene.spawn(floor).expect("floor");
+    let mut sign = InstanceDesc::new(cube, at(0.0, 1.4, -2.5));
+    sign.scale = Vec3::new(1.2, 0.6, 0.06);
+    sign.material = glow;
+    let sign = scene.spawn(sign).expect("sign");
+    if registered {
+        let emitter = lighting
+            .add_emitter(&EmitterMesh::from_mesh(&MeshData::cube(0.5)))
+            .expect("emitter");
+        lighting.set_emissive_mesh(1, EmissiveMeshLight::new(emitter, sign, 200.0));
+    }
+    let mut desc = euc_lighting::ProbeBakeDesc::new(at(0.0, 1.4, -1.5), 1.0, [1, 1, 1]);
+    desc.face_size = 16;
+    desc.bounces = 1;
+    let volume = euc_lighting::bake_probes(&mut r, &lighting, &desc).expect("bake");
+    Some(luminance(
+        volume.probes[0].radiance(Vec3::new(0.0, 0.0, -1.0)),
+    ))
+}
+
+#[test]
+fn probe_bakes_leave_out_emissive_mesh_lights() {
+    let Some(unregistered) = probe_towards_sign(false) else {
+        return;
+    };
+    let registered = probe_towards_sign(true).unwrap();
+    eprintln!("probe towards the sign: {registered} registered, {unregistered} not");
+    assert!(unregistered > 0.0);
+    assert!(
+        registered <= 0.1 * unregistered,
+        "the bake counts the registered sign's emission: {registered} against {unregistered}"
+    );
 }

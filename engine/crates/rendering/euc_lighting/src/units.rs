@@ -58,6 +58,20 @@ pub fn sphere_luminance_nits(lumens: f32, radius_m: f32) -> f32 {
     lumens / (4.0 * PI * PI * (radius_m * radius_m).max(1e-8))
 }
 
+/// Luminance of a flat Lambertian emitter of `area_m2` per face giving `lumens` in total:
+/// `L = Φ / (π A sides)`.
+pub fn area_luminance_nits(lumens: f32, area_m2: f32, two_sided: bool) -> f32 {
+    let sides = if two_sided { 2.0 } else { 1.0 };
+    lumens / (PI * area_m2.max(1e-8) * sides)
+}
+
+/// Luminous power of a flat Lambertian emitter of `nits` and `area_m2` per face:
+/// `Φ = π L A sides`.
+pub fn area_lumens(nits: f32, area_m2: f32, two_sided: bool) -> f32 {
+    let sides = if two_sided { 2.0 } else { 1.0 };
+    PI * nits * area_m2 * sides
+}
+
 /// Rec. 709 luminance of a linear colour.
 pub fn luminance(rgb: [f32; 3]) -> f32 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
@@ -186,6 +200,17 @@ mod tests {
         assert!(rel(lux_for_luminance(0.18, nits), 100_000.0) < 1e-5);
         // A 1 cm sphere of 1000 lm.
         assert!(rel(sphere_luminance_nits(1000.0, 0.01), 253_302.97) < 1e-4);
+    }
+
+    #[test]
+    fn area_units_round_trip() {
+        // A 2 m² one-sided panel of 1000 lm shows 159.15 nits.
+        let nits = area_luminance_nits(1000.0, 2.0, false);
+        assert!(rel(nits, 159.154_94) < 1e-5);
+        assert!(rel(area_lumens(nits, 2.0, false), 1000.0) < 1e-5);
+        // Two faces share the power.
+        assert!(rel(area_luminance_nits(1000.0, 2.0, true), nits * 0.5) < 1e-6);
+        assert!(rel(area_lumens(nits, 2.0, true), 2000.0) < 1e-5);
     }
 
     #[test]

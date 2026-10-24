@@ -1,5 +1,5 @@
-//! The GPU light list: point and spot lights packed 64 bytes each into persistent slots, so a
-//! light that does not change costs nothing per frame. Directional lights travel in the
+//! The GPU light list: point, spot and area lights packed 64 bytes each into persistent slots,
+//! so a light that does not change costs nothing per frame. Directional lights travel in the
 //! per-view lighting uniform instead.
 
 use std::collections::HashMap;
@@ -17,17 +17,38 @@ pub const LIGHT_STRIDE: u64 = 64;
 pub enum LightKey {
     Entity(u64),
     User(u64),
+    /// Part `n` of an entity's emissive-mesh light.
+    EntityPart(u64, u32),
+    /// Part `n` of the caller's emissive mesh `key`.
+    UserPart(u64, u32),
 }
 
-/// A packed point or spot light, as the shaders read it.
+pub const KIND_POINT: u32 = 0;
+pub const KIND_SPOT: u32 = 1;
+pub const KIND_QUAD: u32 = 2;
+pub const KIND_DISC: u32 = 3;
+pub const KIND_TRIANGLE: u32 = 4;
+/// Area light flag (in `color.w`): both faces emit.
+pub const AREA_TWO_SIDED: u32 = 1;
+/// Area light flag (in `color.w`): the emitter is drawn, so GI leaves its emission out.
+pub const AREA_DRAWN: u32 = 2;
+
+/// A packed light, as the shaders read it. Positions are relative to the GPU scene origin; a
+/// range of 0 is an empty slot. `contact` is 1 when the light casts shadows and wants contact
+/// shadows, else 0.
 ///
 /// ```text
-/// pos_range: position relative to the GPU scene origin, range in metres (0: empty slot)
-/// color:     linear colour times intensity in candela, source radius
-/// dir_kind:  spot axis (the way the light travels), kind (0 point, 1 spot)
-/// cone:      cos(outer angle), cone scale, cone offset, contact shadows (1 when the light casts
-///            shadows and wants contact shadows, else 0)
+/// kind          pos_range        color                dir_kind        cone
+/// point (0)     position, range  rgb × cd, src radius  (0,0,-1), 0     -1, 0, 1, contact
+/// spot (1)      position, range  rgb × cd, src radius  axis, 1         cos(outer), cone scale,
+///                                                                      cone offset, contact
+/// quad (2)      centre, range    rgb × nits, flags     half_v, 2       half_u, contact
+/// disc (3)      centre, range    rgb × nits, flags     unit normal, 3  radius, 0, 0, contact
+/// triangle (4)  vertex a, range  rgb × nits, flags     edge1, 4        edge2, contact
 /// ```
+///
+/// The spot axis is the way the light travels. `flags` are [`AREA_TWO_SIDED`] plus
+/// [`AREA_DRAWN`], as a float. A quad faces half_u × half_v and a triangle edge1 × edge2.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuLight {
     pub pos_range: [f32; 4],
@@ -50,24 +71,39 @@ impl GpuLight {
         let range = light.range_m.max(1e-3);
         let c = light.color.map(|c| c * light.intensity.max(0.0));
         let d = light.direction.normalize_or_zero();
-        let (kind, mut cone) = match light.kind {
-            LightKind::Point => (0.0, [-1.0, 0.0, 1.0, 0.0]),
-            LightKind::Spot { inner, outer } => {
-                let (scale, offset) = units::spot_scale_offset(inner, outer);
-                (1.0, [outer.cos(), scale, offset, 0.0])
-            }
-            LightKind::Directional { .. } => return None,
-        };
-        cone[3] = if light.casts_shadows && light.contact_shadows {
+        let contact = if light.casts_shadows && light.contact_shadows {
             1.0
         } else {
             0.0
         };
+        let flags = (light.two_sided as u32 * AREA_TWO_SIDED
+            + light.emitter_drawn as u32 * AREA_DRAWN) as f32;
+        let area = |dir: Vec3, kind: u32, cone: [f32; 3]| Self {
+            pos_range: [p.x, p.y, p.z, range],
+            color: [c[0], c[1], c[2], flags],
+            dir_kind: [dir.x, dir.y, dir.z, kind as f32],
+            cone: [cone[0], cone[1], cone[2], contact],
+        };
+        let (kind, cone) = match light.kind {
+            LightKind::Point => (KIND_POINT, [-1.0, 0.0, 1.0]),
+            LightKind::Spot { inner, outer } => {
+                let (scale, offset) = units::spot_scale_offset(inner, outer);
+                (KIND_SPOT, [outer.cos(), scale, offset])
+            }
+            LightKind::Directional { .. } => return None,
+            LightKind::Quad { half_u, half_v } => {
+                return Some(area(half_v, KIND_QUAD, [half_u.x, half_u.y, half_u.z]));
+            }
+            LightKind::Disc { radius } => return Some(area(d, KIND_DISC, [radius, 0.0, 0.0])),
+            LightKind::Triangle { edge1, edge2 } => {
+                return Some(area(edge1, KIND_TRIANGLE, [edge2.x, edge2.y, edge2.z]));
+            }
+        };
         Some(Self {
             pos_range: [p.x, p.y, p.z, range],
             color: [c[0], c[1], c[2], light.source_radius_m],
-            dir_kind: [d.x, d.y, d.z, kind],
-            cone,
+            dir_kind: [d.x, d.y, d.z, kind as f32],
+            cone: [cone[0], cone[1], cone[2], contact],
         })
     }
 
@@ -79,23 +115,97 @@ impl GpuLight {
         self.pos_range[3]
     }
 
+    /// The `KIND_*` code.
+    pub fn kind_code(&self) -> u32 {
+        (self.dir_kind[3] + 0.5) as u32
+    }
+
     pub fn is_spot(&self) -> bool {
-        self.dir_kind[3] > 0.5
+        self.kind_code() == KIND_SPOT
+    }
+
+    /// Quad, disc and triangle lights.
+    pub fn is_area(&self) -> bool {
+        self.kind_code() >= KIND_QUAD
+    }
+
+    fn area_flags(&self) -> u32 {
+        if self.is_area() {
+            (self.color[3] + 0.5) as u32
+        } else {
+            0
+        }
+    }
+
+    /// Both faces of an area light emit.
+    pub fn two_sided(&self) -> bool {
+        self.area_flags() & AREA_TWO_SIDED != 0
+    }
+
+    /// An area light that is a drawn emissive-mesh part.
+    pub fn emitter_drawn(&self) -> bool {
+        self.area_flags() & AREA_DRAWN != 0
+    }
+
+    fn axis(&self) -> Vec3 {
+        Vec3::new(self.dir_kind[0], self.dir_kind[1], self.dir_kind[2])
+    }
+
+    fn cone_axis(&self) -> Vec3 {
+        Vec3::new(self.cone[0], self.cone[1], self.cone[2])
+    }
+
+    /// Unit face normal of an area light.
+    pub fn face_normal(&self) -> Option<Vec3> {
+        match self.kind_code() {
+            KIND_QUAD => Some(self.cone_axis().cross(self.axis()).normalize_or_zero()),
+            KIND_DISC => Some(self.axis().normalize_or_zero()),
+            KIND_TRIANGLE => Some(self.axis().cross(self.cone_axis()).normalize_or_zero()),
+            _ => None,
+        }
+    }
+
+    /// An area light's centre (the centroid for a triangle) and the largest distance from it to
+    /// the emitter's edge. `(position, 0)` for point and spot lights.
+    pub fn center_extent(&self) -> (Vec3, f32) {
+        let p = self.position();
+        match self.kind_code() {
+            KIND_QUAD => {
+                let (u, v) = (self.cone_axis(), self.axis());
+                (p, (u + v).length().max((u - v).length()))
+            }
+            KIND_DISC => (p, self.cone[0].max(0.0)),
+            KIND_TRIANGLE => {
+                let (e1, e2) = (self.axis(), self.cone_axis());
+                let g = p + (e1 + e2) * (1.0 / 3.0);
+                let e = [p, p + e1, p + e2]
+                    .iter()
+                    .map(|q| (*q - g).length())
+                    .fold(0.0, f32::max);
+                (g, e)
+            }
+            _ => (p, 0.0),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.pos_range[3] <= 0.0
     }
 
-    /// The sphere that bounds what the light can reach: its range sphere, or the cone's
-    /// bounding sphere for spot lights. Same maths as `light_sphere` in the cluster shader.
+    /// The sphere that bounds what the light can reach: its range sphere, the cone's bounding
+    /// sphere for spot lights, or the range around the emitter for area lights (centre, range
+    /// plus extent). Same maths as `light_sphere` in the cluster shader.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         let p = self.position();
         let r = self.range();
+        if self.is_area() {
+            let (c, e) = self.center_extent();
+            return (c, r + e);
+        }
         if !self.is_spot() {
             return (p, r);
         }
-        let axis = Vec3::new(self.dir_kind[0], self.dir_kind[1], self.dir_kind[2]);
+        let axis = self.axis();
         let cos_outer = self.cone[0].clamp(-1.0, 1.0);
         if cos_outer <= 0.0 {
             // 90° or wider reaches behind the apex.
@@ -269,6 +379,116 @@ mod tests {
             0.4,
         );
         assert_eq!(pack(spot.with_shadows(true)), 1.0);
+    }
+
+    #[test]
+    fn pack_area_kinds() {
+        let at = WorldPos::ORIGIN.offset(Vec3::new(1.0, 2.0, 3.0));
+        let origin = WorldPos::ORIGIN.offset(Vec3::new(1.0, 0.0, 0.0));
+        let (u, v) = (Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.25));
+        let quad = LightDesc::quad(at, u, v, 100.0, 9.0)
+            .with_color([1.0, 0.0, 0.0])
+            .with_shadows(true);
+        let q = GpuLight::pack(&quad, origin).unwrap();
+        assert_eq!(q.pos_range, [0.0, 2.0, 3.0, 9.0]);
+        let c = quad.color.map(|c| c * 100.0);
+        assert_eq!(q.color, [c[0], c[1], c[2], 0.0]);
+        assert_eq!(q.dir_kind, [0.0, 0.0, -0.25, 2.0]);
+        assert_eq!(q.cone, [0.5, 0.0, 0.0, 1.0]);
+        assert_eq!(q.kind_code(), KIND_QUAD);
+        assert!(q.is_area() && !q.is_spot() && !q.two_sided() && !q.emitter_drawn());
+        let n = q.face_normal().unwrap();
+        assert!((n - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-6, "{n:?}");
+
+        let mut drawn =
+            LightDesc::disc(at, Vec3::new(0.0, -1.0, 0.0), 0.3, 50.0, 4.0).with_two_sided(true);
+        drawn.emitter_drawn = true;
+        let d = GpuLight::pack(&drawn, WorldPos::ORIGIN).unwrap();
+        assert_eq!(d.color[3], 3.0);
+        assert_eq!(d.dir_kind, [0.0, -1.0, 0.0, 3.0]);
+        assert_eq!(d.cone, [0.3, 0.0, 0.0, 0.0]);
+        assert!(d.two_sided() && d.emitter_drawn());
+        assert_eq!(d.face_normal(), Some(Vec3::new(0.0, -1.0, 0.0)));
+
+        let (e1, e2) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let t = GpuLight::pack(
+            &LightDesc::triangle(at, e1, e2, 10.0, 2.0),
+            WorldPos::ORIGIN,
+        )
+        .unwrap();
+        assert_eq!(t.pos_range, [1.0, 2.0, 3.0, 2.0]);
+        assert_eq!(t.dir_kind, [1.0, 0.0, 0.0, 4.0]);
+        assert_eq!(t.cone, [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(t.face_normal(), Some(Vec3::Z));
+        // Point lights keep their source radius in color.w and read no flags from it.
+        let lamp = GpuLight::pack(&LightDesc::point(at, 1.0, 1.0), WorldPos::ORIGIN).unwrap();
+        assert!(!lamp.two_sided() && lamp.face_normal().is_none());
+    }
+
+    #[test]
+    fn area_bounds_contain_the_shape_and_its_range() {
+        let at = WorldPos::ORIGIN.offset(Vec3::new(0.0, 3.0, 0.0));
+        let (u, v) = (Vec3::new(1.0, 0.2, 0.0), Vec3::new(0.0, 0.3, -0.6));
+        let (e1, e2) = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(-0.5, 1.5, 0.0));
+        let n = Vec3::new(0.0, -1.0, 0.0);
+        let range = 4.0;
+        let cases = [
+            (
+                LightDesc::quad(at, u, v, 1.0, range),
+                vec![u + v, u - v, v - u, (u + v) * -1.0],
+            ),
+            (
+                LightDesc::disc(at, n, 0.7, 1.0, range),
+                vec![Vec3::X * 0.7, Vec3::Z * -0.7, Vec3::new(0.49, 0.0, 0.49)],
+            ),
+            (
+                LightDesc::triangle(at, e1, e2, 1.0, range),
+                vec![Vec3::ZERO, e1, e2],
+            ),
+        ];
+        let dirs = [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::X * -1.0,
+            Vec3::Y * -1.0,
+            Vec3::Z * -1.0,
+            Vec3::new(0.577, 0.577, 0.577),
+        ];
+        for (desc, corners) in cases {
+            let packed = GpuLight::pack(&desc, WorldPos::ORIGIN).unwrap();
+            let (c, r) = packed.bounding_sphere();
+            for corner in corners {
+                for d in dirs {
+                    let q = at.relative_to(WorldPos::ORIGIN) + corner + d * range;
+                    assert!((q - c).length() <= r + 1e-4, "{:?}", desc.kind);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spots_are_kind_one_only() {
+        let at = WorldPos::ORIGIN;
+        let kinds = [
+            (LightDesc::point(at, 1.0, 1.0), KIND_POINT),
+            (
+                LightDesc::spot(at, Vec3::FORWARD, 1.0, 1.0, 0.1, 0.2),
+                KIND_SPOT,
+            ),
+            (LightDesc::quad(at, Vec3::X, Vec3::Y, 1.0, 1.0), KIND_QUAD),
+            (LightDesc::disc(at, Vec3::Y, 1.0, 1.0, 1.0), KIND_DISC),
+            (
+                LightDesc::triangle(at, Vec3::X, Vec3::Y, 1.0, 1.0),
+                KIND_TRIANGLE,
+            ),
+        ];
+        for (desc, kind) in kinds {
+            let packed = GpuLight::pack(&desc, at).unwrap();
+            assert_eq!(packed.kind_code(), kind);
+            assert_eq!(packed.is_spot(), kind == KIND_SPOT, "{kind}");
+            assert_eq!(packed.is_area(), kind >= KIND_QUAD, "{kind}");
+        }
     }
 
     #[test]

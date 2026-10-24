@@ -1,14 +1,17 @@
 //! Light components and the resolved [`LightDesc`] the feature uploads.
 //!
-//! An entity is a light when it has [`PointLight`], [`SpotLight`] or [`DirectionalLight`] and a
-//! `euc_physics::WorldTransform`; [`LightCommon`] is optional. A light points along its
-//! entity's local −Z, like a camera: spot lights shine that way and the sun's light travels
-//! that way. [`SkyLight`] on any entity sets the ambient sky.
+//! An entity is a light when it has [`PointLight`], [`SpotLight`], [`AreaLight`] or
+//! [`DirectionalLight`] and a `euc_physics::WorldTransform`; [`LightCommon`] is optional. A
+//! light points along its entity's local −Z, like a camera: spot and area lights shine that way
+//! and the sun's light travels that way. [`SkyLight`] on any entity sets the ambient sky.
+//! [`EmissiveMeshLight`] makes a drawn GPU-scene instance a light.
 
 use euc_ecs::Component;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::{Reflect, ReflectError, Value};
+use euc_renderer::InstanceId;
 
+use crate::emitters::EmitterId;
 use crate::units;
 
 /// How often a light changes. Only a hint until static shadow caching arrives.
@@ -201,7 +204,77 @@ impl SkyLight {
     }
 }
 
+/// The shape of an [`AreaLight`] in its entity's local XY plane, centred on the entity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AreaShape {
+    /// `width` along local X, `height` along local Y.
+    Rect {
+        width: f32,
+        height: f32,
+    },
+    Disc {
+        radius: f32,
+    },
+}
+
+/// A flat emitter that shines along its entity's local −Z, like a spot light.
+///
+/// It has no geometry of its own, so nothing draws it and screen-space GI cannot tell its light
+/// apart from what it lights. A game that draws a panel for a floodlight registers the panel as
+/// an [`EmissiveMeshLight`] instead of adding an `AreaLight`, so its light is not counted twice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaLight {
+    pub shape: AreaShape,
+    /// Luminance of the emitting face in nits (cd/m²): what an emissive surface of the same
+    /// brightness shows. `units::area_luminance_nits` converts from lumens.
+    pub luminance_nits: f32,
+    /// Distance from the emitter at which its light fades to nothing.
+    pub range_m: f32,
+    /// Both faces emit (each at `luminance_nits`); otherwise only the −Z face.
+    pub two_sided: bool,
+}
+
+impl Default for AreaLight {
+    fn default() -> Self {
+        Self {
+            shape: AreaShape::Rect {
+                width: 1.0,
+                height: 1.0,
+            },
+            luminance_nits: 500.0,
+            range_m: 15.0,
+            two_sided: false,
+        }
+    }
+}
+
+/// Makes a GPU-scene instance with an emissive material a light. Its emitter's parts are posed
+/// by the instance's transform and shine with the instance's emission (material plus
+/// override) times `scale`. Not `Reflect`: it holds runtime handles, like `SkinnedCharacter`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmissiveMeshLight {
+    pub emitter: EmitterId,
+    pub instance: InstanceId,
+    /// Multiplies the instance's emission, for example by the mean of an emissive map.
+    pub scale: [f32; 3],
+    pub range_m: f32,
+}
+
+impl EmissiveMeshLight {
+    /// A light of the instance's own emission (scale 1) that fades out at `range_m`.
+    pub fn new(emitter: EmitterId, instance: InstanceId, range_m: f32) -> Self {
+        Self {
+            emitter,
+            instance,
+            scale: [1.0; 3],
+            range_m,
+        }
+    }
+}
+
 impl Component for LightCommon {}
+impl Component for AreaLight {}
+impl Component for EmissiveMeshLight {}
 impl Component for PointLight {}
 impl Component for SpotLight {}
 impl Component for DirectionalLight {}
@@ -219,6 +292,21 @@ pub enum LightKind {
     Directional {
         angular_diameter: f32,
     },
+    /// A parallelogram centred on `position`: corners at ±half_u ±half_v. It faces
+    /// half_u × half_v.
+    Quad {
+        half_u: Vec3,
+        half_v: Vec3,
+    },
+    /// A disc of `radius` centred on `position`, facing `direction`.
+    Disc {
+        radius: f32,
+    },
+    /// The triangle position, position + edge1, position + edge2. It faces edge1 × edge2.
+    Triangle {
+        edge1: Vec3,
+        edge2: Vec3,
+    },
 }
 
 /// One light in world space, ready to upload. Built from components by extraction, or directly
@@ -227,11 +315,13 @@ pub enum LightKind {
 pub struct LightDesc {
     pub kind: LightKind,
     pub position: WorldPos,
-    /// Unit direction the light travels: the spot axis, or the sun's rays.
+    /// Unit direction the light travels: the spot axis, or the sun's rays. The unit face
+    /// normal for quad, disc and triangle lights.
     pub direction: Vec3,
     /// Linear colour at luminance 1.
     pub color: [f32; 3],
-    /// Candela for point and spot lights, lux for directional lights.
+    /// Candela for point and spot lights, lux for directional lights, nits for quad, disc and
+    /// triangle lights.
     pub intensity: f32,
     pub range_m: f32,
     pub source_radius_m: f32,
@@ -240,6 +330,11 @@ pub struct LightDesc {
     pub contact_shadows: bool,
     pub shadow_bias: ShadowBias,
     pub importance: LightImportance,
+    /// Area kinds only: both faces emit.
+    pub two_sided: bool,
+    /// Area kinds only: the emitter is drawn (an emissive-mesh part), so GI, reflections and
+    /// bakes leave its emission out and do not count its light twice.
+    pub emitter_drawn: bool,
 }
 
 impl LightDesc {
@@ -257,7 +352,74 @@ impl LightDesc {
             contact_shadows: true,
             shadow_bias: ShadowBias::default(),
             importance: LightImportance::Normal,
+            two_sided: false,
+            emitter_drawn: false,
         }
+    }
+
+    /// A white one-sided rectangle `width` × `height` of `nits`, centred at `position`, facing
+    /// `normal`, its width along `tangent` (orthogonalised against `normal`).
+    pub fn rect(
+        position: WorldPos,
+        normal: Vec3,
+        tangent: Vec3,
+        width: f32,
+        height: f32,
+        nits: f32,
+        range_m: f32,
+    ) -> Self {
+        let n = normal.normalize_or_zero();
+        let mut t = (tangent - n * n.dot(tangent)).normalize_or_zero();
+        if t.length() < 0.5 {
+            t = basis(n).0;
+        }
+        Self::quad(
+            position,
+            t * (width * 0.5),
+            n.cross(t) * (height * 0.5),
+            nits,
+            range_m,
+        )
+    }
+
+    /// A white one-sided disc of `radius` and `nits`, centred at `position`, facing `normal`.
+    pub fn disc(position: WorldPos, normal: Vec3, radius: f32, nits: f32, range_m: f32) -> Self {
+        Self {
+            kind: LightKind::Disc {
+                radius: radius.max(0.0),
+            },
+            direction: normal.normalize_or_zero(),
+            intensity: nits,
+            ..Self::point(position, 0.0, range_m)
+        }
+    }
+
+    /// A white one-sided parallelogram of `nits` centred at `position`, with corners at
+    /// ±half_u ±half_v; it faces half_u × half_v.
+    pub fn quad(position: WorldPos, half_u: Vec3, half_v: Vec3, nits: f32, range_m: f32) -> Self {
+        Self {
+            kind: LightKind::Quad { half_u, half_v },
+            direction: half_u.cross(half_v).normalize_or_zero(),
+            intensity: nits,
+            ..Self::point(position, 0.0, range_m)
+        }
+    }
+
+    /// A white one-sided triangle of `nits` with corners `position`, `position + edge1` and
+    /// `position + edge2`; it faces edge1 × edge2.
+    pub fn triangle(position: WorldPos, edge1: Vec3, edge2: Vec3, nits: f32, range_m: f32) -> Self {
+        Self {
+            kind: LightKind::Triangle { edge1, edge2 },
+            direction: edge1.cross(edge2).normalize_or_zero(),
+            intensity: nits,
+            ..Self::point(position, 0.0, range_m)
+        }
+    }
+
+    /// Whether both faces of an area light emit.
+    pub fn with_two_sided(mut self, on: bool) -> Self {
+        self.two_sided = on;
+        self
     }
 
     /// A white spot light of `lumens` shining along `direction`.
@@ -329,6 +491,34 @@ impl LightDesc {
         matches!(self.kind, LightKind::Directional { .. })
     }
 
+    /// Quad, disc and triangle lights.
+    pub fn is_area(&self) -> bool {
+        matches!(
+            self.kind,
+            LightKind::Quad { .. } | LightKind::Disc { .. } | LightKind::Triangle { .. }
+        )
+    }
+
+    /// One face's area in m², 0 for point, spot and directional lights.
+    pub fn area_m2(&self) -> f32 {
+        match self.kind {
+            LightKind::Quad { half_u, half_v } => 4.0 * half_u.cross(half_v).length(),
+            LightKind::Disc { radius } => std::f32::consts::PI * radius * radius,
+            LightKind::Triangle { edge1, edge2 } => 0.5 * edge1.cross(edge2).length(),
+            _ => 0.0,
+        }
+    }
+
+    /// Candela for point and spot lights; L·A (the on-axis intensity of a flat emitter) for
+    /// area kinds; the intensity field for directional lights.
+    pub fn peak_intensity_cd(&self) -> f32 {
+        if self.is_area() {
+            self.intensity * self.area_m2()
+        } else {
+            self.intensity
+        }
+    }
+
     fn with_common(mut self, common: &LightCommon) -> Self {
         self.color = common.linear_color();
         self.casts_shadows = common.casts_shadows;
@@ -364,6 +554,34 @@ impl LightDesc {
         desc.with_common(common)
     }
 
+    /// An area light component at `position`, turned by `rotation`: a rectangle's width along
+    /// local X and height along local Y, facing local −Z.
+    pub fn from_area(
+        light: &AreaLight,
+        common: &LightCommon,
+        position: WorldPos,
+        rotation: Quat,
+    ) -> Self {
+        let nits = light.luminance_nits.max(0.0);
+        let desc = match light.shape {
+            AreaShape::Rect { width, height } => Self::quad(
+                position,
+                rotation.rotate(Vec3::X) * (width.max(0.0) * 0.5),
+                rotation.rotate(Vec3::Y * -1.0) * (height.max(0.0) * 0.5),
+                nits,
+                light.range_m,
+            ),
+            AreaShape::Disc { radius } => Self::disc(
+                position,
+                rotation.rotate(Vec3::FORWARD),
+                radius,
+                nits,
+                light.range_m,
+            ),
+        };
+        desc.with_two_sided(light.two_sided).with_common(common)
+    }
+
     /// A directional light component turned by `rotation`.
     pub fn from_directional(
         light: &DirectionalLight,
@@ -379,6 +597,13 @@ impl LightDesc {
         };
         desc.with_common(common)
     }
+}
+
+/// Two unit vectors at right angles to unit `n` and each other.
+pub(crate) fn basis(n: Vec3) -> (Vec3, Vec3) {
+    let a = if n.x.abs() > 0.9 { Vec3::Y } else { Vec3::X };
+    let t = a.cross(n).normalize_or_zero();
+    (t, n.cross(t))
 }
 
 // ---------- Reflection ----------
@@ -471,6 +696,49 @@ enum_field!(LightImportance {
 });
 enum_field!(CelestialBody { Sun, Moon });
 
+impl Field for AreaShape {
+    fn to_value(&self) -> Value {
+        let (name, fields) = match self {
+            AreaShape::Rect { width, height } => (
+                "Rect",
+                vec![
+                    ("width".to_string(), Value::F32(*width)),
+                    ("height".to_string(), Value::F32(*height)),
+                ],
+            ),
+            AreaShape::Disc { radius } => {
+                ("Disc", vec![("radius".to_string(), Value::F32(*radius))])
+            }
+        };
+        Value::Struct {
+            name: name.to_string(),
+            fields,
+        }
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        let Value::Struct { name, fields } = value else {
+            return Err(bad("AreaShape"));
+        };
+        let find = |field: &str| {
+            fields
+                .iter()
+                .find(|(n, _)| n == field)
+                .map(|(_, v)| v)
+                .ok_or_else(|| ReflectError::Missing { name: field.into() })
+        };
+        match name.as_str() {
+            "Rect" => Ok(AreaShape::Rect {
+                width: Field::from_value(find("width")?)?,
+                height: Field::from_value(find("height")?)?,
+            }),
+            "Disc" => Ok(AreaShape::Disc {
+                radius: Field::from_value(find("radius")?)?,
+            }),
+            _ => Err(bad("AreaShape")),
+        }
+    }
+}
+
 macro_rules! reflect_struct {
     ($ty:ident { $($field:ident),+ $(,)? }) => {
         impl Field for $ty {
@@ -533,6 +801,12 @@ reflect_struct!(SpotLight {
     outer_angle_rad,
     source_radius_m
 });
+reflect_struct!(AreaLight {
+    shape,
+    luminance_nits,
+    range_m,
+    two_sided
+});
 reflect_struct!(DirectionalLight {
     illuminance_lux,
     angular_diameter_rad,
@@ -584,6 +858,101 @@ mod tests {
             PointLight::default()
         );
         assert!(<PointLight as Reflect>::from_value(&Value::Unit).is_err());
+        for area in [
+            AreaLight::default(),
+            AreaLight {
+                shape: AreaShape::Disc { radius: 0.4 },
+                luminance_nits: 2000.0,
+                range_m: 8.0,
+                two_sided: true,
+            },
+        ] {
+            let bytes = euc_reflect::to_binary(&Reflect::to_value(&area));
+            let value = euc_reflect::from_binary(&bytes).unwrap();
+            assert_eq!(<AreaLight as Reflect>::from_value(&value).unwrap(), area);
+        }
+        let bad_shape = Value::Struct {
+            name: "AreaLight".into(),
+            fields: vec![
+                (
+                    "shape".into(),
+                    Value::Struct {
+                        name: "Tube".into(),
+                        fields: Vec::new(),
+                    },
+                ),
+                ("luminance_nits".into(), Value::F32(1.0)),
+                ("range_m".into(), Value::F32(1.0)),
+                ("two_sided".into(), Value::Bool(false)),
+            ],
+        };
+        assert!(<AreaLight as Reflect>::from_value(&bad_shape).is_err());
+    }
+
+    #[test]
+    fn area_descriptors_face_local_minus_z() {
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-5;
+        let common = LightCommon {
+            color: [1.0, 0.5, 0.25],
+            ..LightCommon::default()
+        };
+        let rect = AreaLight {
+            shape: AreaShape::Rect {
+                width: 2.0,
+                height: 1.0,
+            },
+            luminance_nits: 100.0,
+            ..AreaLight::default()
+        };
+        let desc = LightDesc::from_area(&rect, &common, WorldPos::ORIGIN, Quat::IDENTITY);
+        let LightKind::Quad { half_u, half_v } = desc.kind else {
+            panic!("{:?}", desc.kind);
+        };
+        assert!(
+            close(half_u, Vec3::new(1.0, 0.0, 0.0)),
+            "width along local X"
+        );
+        assert!(close(half_v, Vec3::new(0.0, -0.5, 0.0)));
+        assert!(close(desc.direction, Vec3::FORWARD), "faces local -Z");
+        assert!((desc.area_m2() - 2.0).abs() < 1e-5);
+        assert!((desc.peak_intensity_cd() - 200.0).abs() < 1e-3);
+        assert_eq!(desc.color, common.linear_color());
+        assert!(desc.is_area() && !desc.two_sided && !desc.emitter_drawn);
+        // Turned -90° about X, local -Z points down.
+        let rotation = Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2);
+        let down = LightDesc::from_area(&rect, &common, WorldPos::ORIGIN, rotation);
+        assert!(
+            close(down.direction, Vec3::new(0.0, -1.0, 0.0)),
+            "{:?}",
+            down.direction
+        );
+        let disc = AreaLight {
+            shape: AreaShape::Disc { radius: 0.5 },
+            two_sided: true,
+            ..AreaLight::default()
+        };
+        let d = LightDesc::from_area(&disc, &common, WorldPos::ORIGIN, rotation);
+        assert!(close(d.direction, Vec3::new(0.0, -1.0, 0.0)) && d.two_sided);
+        assert!((d.area_m2() - std::f32::consts::PI * 0.25).abs() < 1e-5);
+        // `rect` orthogonalises its tangent and faces its normal.
+        let r = LightDesc::rect(
+            WorldPos::ORIGIN,
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.5, 0.0),
+            2.0,
+            1.0,
+            10.0,
+            5.0,
+        );
+        let LightKind::Quad { half_u, half_v } = r.kind else {
+            panic!();
+        };
+        assert!(close(half_u, Vec3::new(1.0, 0.0, 0.0)));
+        assert!(close(half_u.cross(half_v).normalize_or_zero(), r.direction));
+        assert!(close(r.direction, Vec3::new(0.0, -1.0, 0.0)));
+        let tri = LightDesc::triangle(WorldPos::ORIGIN, Vec3::X, Vec3::Y, 1.0, 1.0);
+        assert!((tri.area_m2() - 0.5).abs() < 1e-6 && close(tri.direction, Vec3::Z));
+        assert_eq!(LightDesc::point(WorldPos::ORIGIN, 1.0, 1.0).area_m2(), 0.0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Clustered light assignment: the view is cut into froxels (screen tiles times log-depth
 //! slices) and each froxel gets the list of lights whose bounding sphere touches its view-space
-//! box. The GPU builds the lists in a compute pass (`build_clusters` in [`crate::shaders`]);
+//! box and, for a one-sided area light, whose lit half-space the box reaches. The GPU builds the lists in a compute pass (`build_clusters` in [`crate::shaders`]);
 //! [`assign_lights`] is the same algorithm on the CPU, the oracle for tests and tools.
 
 use euc_math::{Vec3, WorldPos};
@@ -158,6 +158,30 @@ impl ClusterView {
         let (center, radius) = light.bounding_sphere();
         (self.view.transform_point(center), radius)
     }
+
+    /// The half-space a one-sided area light shines into, in view space: unit normal `n` and
+    /// offset `o`, lit where n·x > o. None for every other light.
+    pub fn light_half_space(&self, light: &GpuLight) -> Option<(Vec3, f32)> {
+        if !light.is_area() || light.two_sided() {
+            return None;
+        }
+        let n = self
+            .view
+            .transform_vector(light.face_normal()?)
+            .normalize_or_zero();
+        Some((n, n.dot(self.view.transform_point(light.position()))))
+    }
+}
+
+/// True when part of the box lies on the lit side: n·s ≥ o at the box's support point s along n.
+pub fn box_reaches_half_space(normal: Vec3, offset: f32, lo: Vec3, hi: Vec3) -> bool {
+    let pick = |n: f32, lo: f32, hi: f32| if n >= 0.0 { hi } else { lo };
+    let s = Vec3::new(
+        pick(normal.x, lo.x, hi.x),
+        pick(normal.y, lo.y, hi.y),
+        pick(normal.z, lo.z, hi.z),
+    );
+    normal.dot(s) >= offset
 }
 
 /// True when the sphere touches the box.
@@ -180,21 +204,24 @@ pub fn assign_lights(
     max_per_froxel: u32,
 ) -> (ClusterGrid, Vec<Vec<u32>>) {
     let grid = ClusterGrid::for_view(config, view.width, view.height);
-    let spheres: Vec<Option<(Vec3, f32)>> = lights
+    // Each light's bounding sphere and, one-sided, the half-space it lights.
+    type Bounds = ((Vec3, f32), Option<(Vec3, f32)>);
+    let bounds: Vec<Option<Bounds>> = lights
         .iter()
-        .map(|l| (!l.is_empty()).then(|| view.light_sphere(l)))
+        .map(|l| (!l.is_empty()).then(|| (view.light_sphere(l), view.light_half_space(l))))
         .collect();
     let mut out = Vec::with_capacity(grid.len() as usize);
     for z in 0..grid.z {
         for y in 0..grid.y {
             for x in 0..grid.x {
                 let (lo, hi) = view.froxel_box(config, &grid, x, y, z);
-                let list: Vec<u32> = spheres
+                let list: Vec<u32> = bounds
                     .iter()
                     .enumerate()
-                    .filter_map(|(slot, s)| {
-                        let (c, r) = (*s)?;
-                        sphere_touches_box(c, r, lo, hi).then_some(slot as u32)
+                    .filter_map(|(slot, b)| {
+                        let ((c, r), half) = (*b)?;
+                        let lit = half.is_none_or(|(n, o)| box_reaches_half_space(n, o, lo, hi));
+                        (sphere_touches_box(c, r, lo, hi) && lit).then_some(slot as u32)
                     })
                     .take(max_per_froxel as usize)
                     .collect();
@@ -306,14 +333,25 @@ mod tests {
             let target = eye.offset(Vec3::new(f() - 0.5, f() * 0.4 - 0.2, -1.0));
             let view = View::perspective(ViewId(0), eye, 1.1, 64, 48).looking_at(target);
             let cv = ClusterView::new(&view, WorldPos::ORIGIN);
-            let lights: Vec<GpuLight> = (0..24)
+            let lights: Vec<GpuLight> = (0..36)
                 .map(|i| {
                     let p = eye.offset(Vec3::new(
                         (f() - 0.5) * 30.0,
                         (f() - 0.5) * 10.0,
                         -f() * 50.0,
                     ));
-                    let desc = if i % 3 == 0 {
+                    let mut dir = || Vec3::new(f() - 0.5, f() - 0.5, f() - 0.5);
+                    let (a, b) = (dir(), dir());
+                    let two_sided = i % 2 == 0;
+                    let range = 0.5 + f() * 5.0;
+                    let desc = if i >= 24 {
+                        match i % 3 {
+                            0 => LightDesc::quad(p, a * 2.0, b * 2.0, 1.0, range),
+                            1 => LightDesc::disc(p, a, 0.2 + f(), 1.0, range),
+                            _ => LightDesc::triangle(p, a * 3.0, b * 3.0, 1.0, range),
+                        }
+                        .with_two_sided(two_sided)
+                    } else if i % 3 == 0 {
                         LightDesc::spot(
                             p,
                             Vec3::new(f() - 0.5, -1.0, f() - 0.5),
@@ -354,7 +392,15 @@ mod tests {
                 let p_world = inv.transform_point(p_view);
                 let list = &lists[grid.index(x, y, z) as usize];
                 for (slot, light) in lights.iter().enumerate() {
-                    let reach = (p_world - light.position()).length() < light.range();
+                    let reach = if light.is_area() {
+                        let (c, e) = light.center_extent();
+                        let d_w = ((p_world - c).length() - e).max(0.0);
+                        let front = light.two_sided()
+                            || light.face_normal().unwrap().dot(p_world - light.position()) > 0.0;
+                        d_w < light.range() && front
+                    } else {
+                        (p_world - light.position()).length() < light.range()
+                    };
                     let in_cone = !light.is_spot() || {
                         let axis =
                             Vec3::new(light.dir_kind[0], light.dir_kind[1], light.dir_kind[2]);
@@ -366,5 +412,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn one_sided_area_lights_skip_froxels_behind_them() {
+        let config = ClusterConfig {
+            tile_px: 16,
+            slices: 12,
+            near_m: 0.1,
+            far_m: 60.0,
+        };
+        let eye = WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.5, 6.0));
+        let view = View::perspective(ViewId(0), eye, 1.1, 64, 48)
+            .looking_at(WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.5, 0.0)));
+        let cv = ClusterView::new(&view, WorldPos::ORIGIN);
+        // A sign facing the camera from 6 m away, on a wall at z = 0.
+        let at = WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.5, 0.0));
+        let facing = LightDesc::rect(at, Vec3::Z, Vec3::X, 2.0, 1.0, 100.0, 8.0);
+        let away = LightDesc::rect(at, Vec3::Z * -1.0, Vec3::X, 2.0, 1.0, 100.0, 8.0);
+        let lights: Vec<GpuLight> = [facing, away, away.with_two_sided(true)]
+            .iter()
+            .map(|d| GpuLight::pack(d, WorldPos::ORIGIN).unwrap())
+            .collect();
+        let (_, lists) = assign_lights(&cv, &config, &lights, 64);
+        let count = |slot: u32| lists.iter().filter(|l| l.contains(&slot)).count();
+        let (front, back, both) = (count(0), count(1), count(2));
+        assert!(front > 0 && both > 0);
+        assert_eq!(
+            both,
+            back + front
+                - lists
+                    .iter()
+                    .filter(|l| l.contains(&0) && l.contains(&1))
+                    .count()
+        );
+        assert!(back < front, "front {front} back {back}");
+        let (n, o) = cv.light_half_space(&lights[0]).unwrap();
+        assert!(cv.light_half_space(&lights[2]).is_none());
+        // The camera is in front of the sign.
+        assert!(n.dot(Vec3::ZERO) > o);
+        assert!(box_reaches_half_space(
+            n,
+            o,
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0)
+        ));
     }
 }

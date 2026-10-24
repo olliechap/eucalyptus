@@ -1,6 +1,6 @@
 //! WGSL for the lighting passes. Every source is prefixed with the renderer's `VIEW_WGSL`
 //! (group 0, the view uniforms), [`COMMON_WGSL`] and [`BRDF_WGSL`]; the SSGI, SSR and resolve
-//! shaders also take [`AMBIENT_WGSL`].
+//! shaders also take [`AMBIENT_WGSL`], and the resolve [`LTC_WGSL`].
 
 /// Shared declarations: the lighting uniform block, packed lights, shadow layers, depth and
 /// position helpers, noise and sampling.
@@ -58,6 +58,18 @@ const FLAG_LOCAL_SHADOW: u32 = 16u;
 const FLAG_SSR: u32 = 32u;
 const FLAG_SUN_CONTACT: u32 = 64u;
 const FLAG_LOCAL_CONTACT: u32 = 128u;
+// Area lights shade as cosine-lobed points (`r.light.area_shading = point`).
+const FLAG_AREA_POINT: u32 = 256u;
+// A probe bake: drawn emitters' emission is left out of `scene.hdr` too.
+const FLAG_NO_DRAWN_EMISSION: u32 = 512u;
+
+// Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
+const KIND_SPOT: u32 = 1u;
+const KIND_QUAD: u32 = 2u;
+const KIND_DISC: u32 = 3u;
+const KIND_TRIANGLE: u32 = 4u;
+const AREA_TWO_SIDED: u32 = 1u;
+const AREA_DRAWN: u32 = 2u;
 
 struct GpuLight {
     pos_range: vec4<f32>,
@@ -65,6 +77,45 @@ struct GpuLight {
     dir_kind: vec4<f32>,
     cone: vec4<f32>,
 };
+
+fn light_kind(light: GpuLight) -> u32 {
+    return u32(light.dir_kind.w + 0.5);
+}
+
+fn area_flags(light: GpuLight) -> u32 {
+    return u32(light.color.w + 0.5);
+}
+
+// The unit face normal of an area light. Same maths as `GpuLight::face_normal`.
+fn area_normal(light: GpuLight) -> vec3<f32> {
+    let kind = light_kind(light);
+    if (kind == KIND_QUAD) {
+        return normalize(cross(light.cone.xyz, light.dir_kind.xyz));
+    }
+    if (kind == KIND_TRIANGLE) {
+        return normalize(cross(light.dir_kind.xyz, light.cone.xyz));
+    }
+    return normalize(light.dir_kind.xyz);
+}
+
+// An area light's centre (a triangle's centroid) and the largest distance from it to the
+// emitter's edge. Same maths as `GpuLight::center_extent`.
+fn area_center_extent(light: GpuLight) -> vec4<f32> {
+    let p = light.pos_range.xyz;
+    let kind = light_kind(light);
+    if (kind == KIND_QUAD) {
+        let u = light.cone.xyz;
+        let v = light.dir_kind.xyz;
+        return vec4<f32>(p, max(length(u + v), length(u - v)));
+    }
+    if (kind == KIND_TRIANGLE) {
+        let e1 = light.dir_kind.xyz;
+        let e2 = light.cone.xyz;
+        let g = p + (e1 + e2) * (1.0 / 3.0);
+        return vec4<f32>(g, max(max(length(p - g), length(p + e1 - g)), length(p + e2 - g)));
+    }
+    return vec4<f32>(p, max(light.cone.x, 0.0));
+}
 
 struct ShadowLayer {
     view_proj: mat4x4<f32>,
@@ -374,6 +425,335 @@ fn ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 "#;
 
+/// Area lights by linearly transformed cosines, for the resolve: the table lookup, the polygon
+/// and disc integrals, and one area light's shading. The GPU twin of `ltc.rs`, term for term.
+pub const LTC_WGSL: &str = r#"
+@group(3) @binding(3) var ltc_1: texture_2d<f32>;
+@group(3) @binding(4) var ltc_2: texture_2d<f32>;
+@group(3) @binding(5) var ltc_sampler: sampler;
+
+struct Ltc {
+    minv: mat3x3<f32>,
+    // (1 - F, F) weights.
+    w: vec2<f32>,
+};
+
+// M^-1 = [[a, 0, b], [0, 1, 0], [c, 0, d]] from the table, as columns.
+fn ltc_lookup(roughness: f32, nv: f32) -> Ltc {
+    let uv = vec2<f32>(roughness, sqrt(max(1.0 - nv, 0.0))) * (63.0 / 64.0) + vec2<f32>(0.5 / 64.0);
+    let t1 = textureSampleLevel(ltc_1, ltc_sampler, uv, 0.0);
+    let t2 = textureSampleLevel(ltc_2, ltc_sampler, uv, 0.0);
+    let minv = mat3x3<f32>(vec3<f32>(t1.x, 0.0, t1.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(t1.y, 0.0, t1.w));
+    return Ltc(minv, t2.xy);
+}
+
+// Hill's fitted θ/sinθ (it holds Lambert's 1/2π) times a × b, for unit `a` and `b`.
+fn edge_integral(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let x = dot(a, b);
+    let y = abs(x);
+    let t = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
+    var theta_sin = t;
+    if (x <= 0.0) {
+        theta_sin = 0.5 / sqrt(max(1.0 - x * x, 1e-7)) - t;
+    }
+    return cross(a, b) * theta_sin;
+}
+
+struct Polygon {
+    v: array<vec3<f32>, 6>,
+    n: u32,
+}
+
+// A polygon clipped to z >= 0 (Sutherland-Hodgman): a quad gives at most five vertices, and a
+// clipped quad clipped again at most six.
+fn clip_horizon(poly: Polygon) -> Polygon {
+    var out: Polygon;
+    out.n = 0u;
+    for (var k = 0u; k < poly.n; k = k + 1u) {
+        let a = poly.v[k];
+        let b = poly.v[(k + 1u) % poly.n];
+        if (a.z >= 0.0 && out.n < 6u) {
+            out.v[out.n] = a;
+            out.n = out.n + 1u;
+        }
+        if ((a.z >= 0.0) != (b.z >= 0.0) && out.n < 6u) {
+            var c = a + (b - a) * (a.z / (a.z - b.z));
+            c.z = 0.0;
+            out.v[out.n] = c;
+            out.n = out.n + 1u;
+        }
+    }
+    return out;
+}
+
+// The clamped-cosine integral over a polygon relative to the shading point in the lobe's
+// space, clipped to z >= 0: a form factor.
+fn polygon_integral(poly: Polygon) -> f32 {
+    let clipped = clip_horizon(poly);
+    let n = clipped.n;
+    if (n < 3u) {
+        return 0.0;
+    }
+    var sum = 0.0;
+    for (var k = 0u; k < n; k = k + 1u) {
+        let a = clipped.v[k];
+        let b = clipped.v[(k + 1u) % n];
+        sum = sum + edge_integral(safe_normalize(a), safe_normalize(b)).z;
+    }
+    return abs(sum);
+}
+
+fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
+    let len = length(v);
+    if (len > 0.0) {
+        return v / len;
+    }
+    return v;
+}
+
+// The three real roots of x³ + c2 x² + c1 x + c0, smallest first (trigonometric form).
+fn cubic_roots(c2: f32, c1: f32, c0: f32) -> vec3<f32> {
+    let shift = c2 / 3.0;
+    let p = c1 - c2 * shift;
+    let q = 2.0 * shift * shift * shift - shift * c1 + c0;
+    let m = sqrt(max(-p / 3.0, 0.0));
+    if (m <= 1e-12) {
+        let r = -sign(q) * pow(abs(q), 1.0 / 3.0) - shift;
+        return vec3<f32>(r);
+    }
+    let arg = clamp(-q / (2.0 * m * m * m), -1.0, 1.0);
+    let phi = acos(arg) / 3.0;
+    let r0 = 2.0 * m * cos(phi) - shift;
+    let r1 = 2.0 * m * cos(phi - 2.0 * PI / 3.0) - shift;
+    let r2 = 2.0 * m * cos(phi + 2.0 * PI / 3.0) - shift;
+    return vec3<f32>(r2, r1, r0);
+}
+
+// The cosine-weighted share of a spherical cap of `form_factor` (sin² of its half-angle) at
+// `cos_elevation` from the normal, cut at the horizon (Snyder 1996).
+fn sphere_horizon_clip(form_factor: f32, cos_elevation: f32) -> f32 {
+    let s = clamp(form_factor, 0.0, 1.0);
+    let z = clamp(cos_elevation, -1.0, 1.0);
+    if (s <= 0.0) {
+        return 0.0;
+    }
+    let sigma = asin(sqrt(s));
+    let omega = acos(z);
+    if (omega >= PI / 2.0 + sigma) {
+        return 0.0;
+    }
+    let e = s * z;
+    if (omega < PI / 2.0 - sigma) {
+        return e;
+    }
+    let sin2_omega = 1.0 - z * z;
+    let cos2_sigma = 1.0 - s;
+    let sin_g = sqrt(clamp(cos2_sigma / max(sin2_omega, 1e-12), 0.0, 1.0));
+    let cos_g = sqrt(max(1.0 - sin_g * sin_g, 0.0));
+    let gamma = asin(sin_g);
+    let g = (-2.0 * sqrt(sin2_omega * cos2_sigma) + sin_g) * cos_g + (PI / 2.0 - gamma);
+    let h = z * (cos_g * sqrt(clamp(s - cos_g * cos_g, 0.0, 1.0)) + s * asin(clamp(cos_g / sqrt(s), 0.0, 1.0)));
+    if (omega < PI / 2.0) {
+        return clamp(e + (g - h) / PI, 0.0, 1.0);
+    }
+    return clamp((g + h) / PI, 0.0, 1.0);
+}
+
+// The same over the ellipse center ± axis1, center ± axis2 in the lobe's space: its equivalent
+// sphere (Heitz and Hill 2017), clipped to the horizon.
+fn disc_integral(center: vec3<f32>, axis1: vec3<f32>, axis2: vec3<f32>) -> f32 {
+    let d11 = dot(axis1, axis1);
+    let d22 = dot(axis2, axis2);
+    let d12 = dot(axis1, axis2);
+    var a = 0.0;
+    var b = 0.0;
+    var v1 = axis1;
+    var v2 = axis2;
+    if (abs(d12) / sqrt(max(d11 * d22, 1e-30)) > 1e-4) {
+        let tr = d11 + d22;
+        let det = sqrt(max(d11 * d22 - d12 * d12, 0.0));
+        let u = 0.5 * sqrt(max(tr - 2.0 * det, 0.0));
+        let v = 0.5 * sqrt(tr + 2.0 * det);
+        let e_max = (u + v) * (u + v);
+        let e_min = (u - v) * (u - v);
+        var p1 = axis2 * d12 + axis1 * (e_max - d22);
+        var p2 = axis2 * d12 + axis1 * (e_min - d22);
+        if (d11 > d22) {
+            p1 = axis1 * d12 + axis2 * (e_max - d11);
+            p2 = axis1 * d12 + axis2 * (e_min - d11);
+        }
+        a = 1.0 / e_max;
+        b = 1.0 / max(e_min, 1e-30);
+        v1 = safe_normalize(p1);
+        v2 = safe_normalize(p2);
+    } else {
+        a = 1.0 / max(d11, 1e-30);
+        b = 1.0 / max(d22, 1e-30);
+        v1 = axis1 * sqrt(a);
+        v2 = axis2 * sqrt(b);
+    }
+    var v3 = cross(v1, v2);
+    if (dot(center, v3) < 0.0) {
+        v3 = -v3;
+    }
+    let l = dot(v3, center);
+    if (abs(l) < 1e-12) {
+        return 0.0;
+    }
+    let x0 = dot(v1, center) / l;
+    let y0 = dot(v2, center) / l;
+    a = a * l * l;
+    b = b * l * l;
+    let c0 = a * b;
+    let c1 = a * b * (1.0 + x0 * x0 + y0 * y0) - a - b;
+    let c2 = 1.0 - a * (1.0 + x0 * x0) - b * (1.0 + y0 * y0);
+    let roots = cubic_roots(c2, c1, c0);
+    let e2 = roots.x;
+    let e1 = roots.y;
+    let e3 = roots.z;
+    let avg = safe_normalize(v1 * (a * x0 / (a - e2)) + v2 * (b * y0 / (b - e2)) + v3);
+    let l1 = sqrt(max(-e2 / e3, 0.0));
+    let l2 = sqrt(max(-e2 / e1, 0.0));
+    let ff = l1 * l2 / sqrt((1.0 + l1 * l1) * (1.0 + l2 * l2));
+    return sphere_horizon_clip(ff, avg.z);
+}
+
+// Whether `p` lies on a drawn emitter part: within `tol` of its plane and inside it with a
+// margin of `tol` metres. Same maths as `ltc::on_emitter`.
+fn on_emitter(light: GpuLight, p: vec3<f32>, tol: f32) -> bool {
+    let n = area_normal(light);
+    let d = p - light.pos_range.xyz;
+    if (abs(dot(n, d)) > tol) {
+        return false;
+    }
+    let kind = light_kind(light);
+    if (kind == KIND_DISC) {
+        return length(d - n * dot(n, d)) <= light.cone.x + tol;
+    }
+    var a = light.cone.xyz;
+    var b = light.dir_kind.xyz;
+    if (kind == KIND_TRIANGLE) {
+        a = light.dir_kind.xyz;
+        b = light.cone.xyz;
+    }
+    let aa = dot(a, a);
+    let bb = dot(b, b);
+    let ab = dot(a, b);
+    let det = max(aa * bb - ab * ab, 1e-20);
+    let da = dot(d, a);
+    let db = dot(d, b);
+    let s = (bb * da - ab * db) / det;
+    let t = (aa * db - ab * da) / det;
+    if (kind == KIND_QUAD) {
+        return abs(s) <= 1.0 + tol / sqrt(aa) && abs(t) <= 1.0 + tol / sqrt(bb);
+    }
+    let m = -tol / max(sqrt(max(max(aa, bb), dot(a - b, a - b))), 1e-12);
+    return s >= m && t >= m && 1.0 - s - t >= m;
+}
+
+// The light's falloff at `p` from its centre and extent `ce`: 1 near the emitter, 0 at its
+// bounding sphere.
+fn area_window(ce: vec4<f32>, range: f32, p: vec3<f32>) -> f32 {
+    let d = max(length(p - ce.xyz) - ce.w, 0.0);
+    let ratio = d * d / max(range * range, 1e-8);
+    let w = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+    return w * w;
+}
+
+// The form factor of an area light's shape seen from `p`, through the lobe `minv` in the frame
+// whose rows are `frame`'s columns. A polygon is clipped to the shading horizon before `minv`
+// maps it and again after (a deliberate deviation from Heitz et al. 2016: at grazing views the
+// lobe reaches below the surface). A disc wholly below the horizon gives 0; one that straddles
+// it keeps the single clip. `ltc::integral` is its CPU twin.
+fn area_integral(light: GpuLight, p: vec3<f32>, frame: mat3x3<f32>, minv: mat3x3<f32>) -> f32 {
+    let to_frame = transpose(frame);
+    let to_lobe = minv * to_frame;
+    let c = light.pos_range.xyz;
+    let kind = light_kind(light);
+    if (kind == KIND_DISC) {
+        let n_l = area_normal(light);
+        let tb = tangent_frame(n_l);
+        let r = light.cone.x;
+        let n = frame[2];
+        let cos_nl = dot(n, n_l);
+        if (dot(n, c - p) + r * sqrt(max(1.0 - cos_nl * cos_nl, 0.0)) <= 0.0) {
+            return 0.0;
+        }
+        return disc_integral(to_lobe * (c - p), to_lobe * (tb[0] * r), to_lobe * (tb[1] * r));
+    }
+    var poly: Polygon;
+    poly.n = 4u;
+    if (kind == KIND_QUAD) {
+        let u = light.cone.xyz;
+        let v = light.dir_kind.xyz;
+        poly.v[0] = to_frame * (c - u - v - p);
+        poly.v[1] = to_frame * (c + u - v - p);
+        poly.v[2] = to_frame * (c + u + v - p);
+        poly.v[3] = to_frame * (c - u + v - p);
+    } else {
+        poly.v[0] = to_frame * (c - p);
+        poly.v[1] = to_frame * (c + light.dir_kind.xyz - p);
+        poly.v[2] = to_frame * (c + light.cone.xyz - p);
+        poly.n = 3u;
+    }
+    var mapped = clip_horizon(poly);
+    if (mapped.n < 3u) {
+        return 0.0;
+    }
+    for (var k = 0u; k < mapped.n; k = k + 1u) {
+        mapped.v[k] = minv * mapped.v[k];
+    }
+    return polygon_integral(mapped);
+}
+
+// The frame the table's lobe lives in: T1 towards the view in the tangent plane, T2 = n × T1.
+fn view_frame(n: vec3<f32>, v: vec3<f32>) -> mat3x3<f32> {
+    let along = v - n * dot(n, v);
+    var t1 = tangent_frame(n)[0];
+    if (length(along) >= 1e-4) {
+        t1 = normalize(along);
+    }
+    return mat3x3<f32>(t1, cross(n, t1), n);
+}
+
+// What an area light sends towards `v` from `p` by LTC, without its window or shadow: Lambert
+// with the frame alone, GGX through the table's lobe.
+fn area_ltc(light: GpuLight, p: vec3<f32>, frame: mat3x3<f32>, lobe: Ltc, base: vec3<f32>, metallic: f32) -> vec3<f32> {
+    let identity = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    let fd = area_integral(light, p, frame, identity);
+    let fs = area_integral(light, p, frame, lobe.minv);
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    return light.color.rgb * (base * (1.0 - metallic) * fd + (f0 * lobe.w.x + lobe.w.y) * fs);
+}
+
+// One face's area of an area light.
+fn area_size(light: GpuLight) -> f32 {
+    let kind = light_kind(light);
+    if (kind == KIND_QUAD) {
+        return 4.0 * length(cross(light.cone.xyz, light.dir_kind.xyz));
+    }
+    if (kind == KIND_TRIANGLE) {
+        return 0.5 * length(cross(light.dir_kind.xyz, light.cone.xyz));
+    }
+    return PI * light.cone.x * light.cone.x;
+}
+
+// The same light as a cosine-lobed point of L·A candela on axis at its centre, without its
+// window or shadow (`r.light.area_shading = point`).
+fn area_point(light: GpuLight, p: vec3<f32>, center: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> vec3<f32> {
+    let to = center - p;
+    let d2 = max(dot(to, to), 1e-8);
+    let l = to / sqrt(d2);
+    var cos_l = -dot(area_normal(light), l);
+    if ((area_flags(light) & AREA_TWO_SIDED) != 0u) {
+        cos_l = abs(cos_l);
+    } else {
+        cos_l = max(cos_l, 0.0);
+    }
+    return brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * (area_size(light) * cos_l / d2);
+}
+"#;
+
 /// Linear view distance from the G-buffer depth, 0 where nothing was drawn.
 pub const PREPARE_WGSL: &str = r#"
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
@@ -416,7 +796,12 @@ fn slice_range(k: u32) -> vec2<f32> {
 fn light_sphere(light: GpuLight) -> vec4<f32> {
     var c = light.pos_range.xyz;
     var r = light.pos_range.w;
-    if (light.dir_kind.w > 0.5) {
+    let kind = light_kind(light);
+    if (kind >= KIND_QUAD) {
+        let ce = area_center_extent(light);
+        c = ce.xyz;
+        r = r + ce.w;
+    } else if (kind == KIND_SPOT) {
         let axis = light.dir_kind.xyz;
         let cos_o = clamp(light.cone.x, -1.0, 1.0);
         if (cos_o <= 0.0) {
@@ -436,6 +821,22 @@ fn light_sphere(light: GpuLight) -> vec4<f32> {
 fn touches(s: vec4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     let d = s.xyz - clamp(s.xyz, lo, hi);
     return dot(d, d) <= s.w * s.w;
+}
+
+// Whether the box reaches the half-space a one-sided area light shines into: true for every
+// other light. Same maths as `ClusterView::light_half_space` and `box_reaches_half_space`.
+fn reaches(light: GpuLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    if (light_kind(light) < KIND_QUAD || (area_flags(light) & AREA_TWO_SIDED) != 0u) {
+        return true;
+    }
+    let n = normalize((u_view.view_m * vec4<f32>(area_normal(light), 0.0)).xyz);
+    let o = dot(n, (u_view.view_m * vec4<f32>(light.pos_range.xyz, 1.0)).xyz);
+    let s = select(lo, hi, n >= vec3<f32>(0.0));
+    return dot(n, s) >= o;
+}
+
+fn in_froxel(light: GpuLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    return touches(light_sphere(light), lo, hi) && reaches(light, lo, hi);
 }
 
 @compute @workgroup_size(64)
@@ -478,7 +879,7 @@ fn build_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (light.pos_range.w <= 0.0) {
             continue;
         }
-        if (touches(light_sphere(light), lo, hi)) {
+        if (in_froxel(light, lo, hi)) {
             count = count + 1u;
             if (count >= cap) {
                 break;
@@ -505,7 +906,7 @@ fn build_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (light.pos_range.w <= 0.0) {
             continue;
         }
-        if (touches(light_sphere(light), lo, hi)) {
+        if (in_froxel(light, lo, hi)) {
             froxel_lights[offset + n] = i;
             n = n + 1u;
         }
@@ -984,7 +1385,8 @@ fn fs_atrous(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The resolve: every light over the G-buffer, shadows, indirect light and emissive into HDR.
+/// The resolve: every light over the G-buffer, shadows, indirect light and emissive into HDR,
+/// and the same without drawn emitters' emission into `lighting.gi_source`. Takes [`LTC_WGSL`].
 pub const RESOLVE_WGSL: &str = r#"
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -1003,6 +1405,7 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
 @group(3) @binding(1) var local_tex: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
+// Bindings 3 to 5 of group 3 are the LTC table, declared in `LTC_WGSL`.
 
 // Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
 const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
@@ -1191,8 +1594,19 @@ fn heat(t: f32) -> vec3<f32> {
     return clamp(vec3<f32>(x * 3.0, x * 3.0 - 1.0, x * 3.0 - 2.0), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// A drawn emitter part's own pixels: within this of its plane, or this share of view depth.
+const EMITTER_TOLERANCE_M: f32 = 0.01;
+const EMITTER_TOLERANCE_SCALE: f32 = 0.005;
+
+struct ResolveOut {
+    // `scene.hdr`.
+    @location(0) hdr: vec4<f32>,
+    // `lighting.gi_source`: the same without the emission of drawn emitters.
+    @location(1) gi: vec4<f32>,
+};
+
 @fragment
-fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     let pixel = vec2<i32>(pos.xy);
     let d = textureLoad(depth_tex, pixel, 0).x;
     let debug = lighting.misc.w;
@@ -1201,8 +1615,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (is_perspective()) {
             ray = normalize(view_pos(pos.xy, 1.0));
         }
-        let sky = sky_radiance(transpose(view_rot()) * ray);
-        return vec4<f32>(select(sky, vec3<f32>(0.0), debug != 0u), 1.0);
+        let sky = vec4<f32>(select(sky_radiance(transpose(view_rot()) * ray), vec3<f32>(0.0), debug != 0u), 1.0);
+        return ResolveOut(sky, sky);
     }
     let albedo = textureLoad(albedo_tex, pixel, 0);
     let base = albedo.rgb;
@@ -1247,9 +1661,60 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let froxel = froxels[froxel_of(pos.xy, d)];
     let count = min(froxel.y, lighting.grid.w);
+    // Area lights: the table's lobe and its frame, looked up by the first one.
+    var lobe = Ltc(mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0)), vec2<f32>(0.0));
+    var frame = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var lobe_ready = false;
+    var on_drawn = false;
+    let emitter_tol = max(EMITTER_TOLERANCE_M, EMITTER_TOLERANCE_SCALE * d);
     for (var i = 0u; i < count; i = i + 1u) {
         let slot = froxel_lights[froxel.x + i];
         let light = lights[slot];
+        let kind = light_kind(light);
+        if (kind >= KIND_QUAD) {
+            let area = area_flags(light);
+            if ((area & AREA_DRAWN) != 0u && on_emitter(light, p, emitter_tol)) {
+                on_drawn = true;
+                continue;
+            }
+            if ((area & AREA_TWO_SIDED) == 0u && dot(area_normal(light), p - light.pos_range.xyz) <= 0.0) {
+                continue;
+            }
+            let ce = area_center_extent(light);
+            let window = area_window(ce, light.pos_range.w, p);
+            if (window <= 0.0) {
+                continue;
+            }
+            let to_c = ce.xyz - p;
+            let dist_c = max(length(to_c), 1e-5);
+            let l_c = to_c / dist_c;
+            var shadow = local_shadow(slot, p, n, l_c, dist_c, phi);
+            let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
+            if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l_c) > 0.0) {
+                let len = min(lighting.sun_bias.z, 0.95 * dist_c);
+                if (!plane_ready) {
+                    plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
+                    plane_ready = true;
+                }
+                shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l_c), len, pos.xy, 59.0 + f32(i)));
+            }
+            if (shadow <= 0.0) {
+                continue;
+            }
+            var radiance = vec3<f32>(0.0);
+            if ((flags & FLAG_AREA_POINT) != 0u) {
+                radiance = area_point(light, p, ce.xyz, n, v, base, roughness, metallic);
+            } else {
+                if (!lobe_ready) {
+                    lobe = ltc_lookup(roughness, max(dot(n, v), 1e-4));
+                    frame = view_frame(n, v);
+                    lobe_ready = true;
+                }
+                radiance = area_ltc(light, p, frame, lobe, base, metallic);
+            }
+            direct = direct + radiance * (window * shadow);
+            continue;
+        }
         let to_light = light.pos_range.xyz - p;
         let dist2 = dot(to_light, to_light);
         let range = light.pos_range.w;
@@ -1261,7 +1726,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let ratio = dist2 / (range * range);
         let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
         var attenuation = window * window / max(dist2, 1e-4);
-        if (light.dir_kind.w > 0.5) {
+        if (kind == KIND_SPOT) {
             let a = clamp(dot(-l, light.dir_kind.xyz) * light.cone.y + light.cone.z, 0.0, 1.0);
             attenuation = attenuation * a * a;
         }
@@ -1318,6 +1783,16 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         case 7u: { color = vec3<f32>(sun_contact); }
         default: {}
     }
-    return vec4<f32>(color, 1.0);
+    // GI and reflections see a drawn emitter's light through its parts, so they read its
+    // pixels without their emission; so does a probe bake's `scene.hdr`.
+    var gi = color;
+    if (debug == 0u && on_drawn) {
+        gi = max(color - emissive, vec3<f32>(0.0));
+    }
+    var hdr = color;
+    if ((flags & FLAG_NO_DRAWN_EMISSION) != 0u) {
+        hdr = gi;
+    }
+    return ResolveOut(vec4<f32>(hdr, 1.0), vec4<f32>(gi, 1.0));
 }
 "#;
