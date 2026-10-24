@@ -53,7 +53,6 @@ mod materials;
 mod mcp;
 mod nav;
 mod physics;
-mod post;
 mod script;
 mod sessions;
 mod settings;
@@ -76,6 +75,7 @@ pub use euc_asset_pipeline::AssetSurface;
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use euc_io::IoSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
+pub use euc_post::PostSurface;
 pub use gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
@@ -86,7 +86,6 @@ pub use materials::MaterialSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use nav::NavSurface;
 pub use physics::PhysicsSurface;
-pub use post::PostSurface;
 pub use script::ScriptSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,

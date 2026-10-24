@@ -617,6 +617,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - Histogram auto exposure (metering modes, adaptation), manual and physical camera.
 - Bloom chain; baked colour-grading LUT with AgX, ACES fitted and PBR Neutral, `.cube` LUTs; CPU references for each.
 - Sharpening before the grade, one LUT read a pixel; `post_get_stack`, `post_pass_timings` and `post_capture` in the engine MCP server (POST-01, review).
+- The `post_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (POST-13, review).
 - An accessibility review packet with the flash limiter's and colour-vision filters' numbers, test clips and questions, for a person's review (POST-02, review).
 
 **To do**

@@ -9,7 +9,15 @@ publish.workspace = true
 side = "client"
 ships = true
 
+[features]
+# The `post_*` agent surface (POST-13): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+# PNG encoding for `post_capture`.
+euc_asset_pipeline = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -17,6 +25,11 @@ euc_rhi = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
