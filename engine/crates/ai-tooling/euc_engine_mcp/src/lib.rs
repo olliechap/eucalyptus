@@ -51,7 +51,6 @@ mod mcp;
 mod nav;
 mod physics;
 mod sessions;
-mod settings;
 pub mod studio;
 mod sync_lane;
 mod tasks;
@@ -74,6 +73,7 @@ pub use euc_materials::MaterialSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_post::PostSurface;
 pub use euc_script::ScriptSurface;
+pub use euc_settings::SettingsSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
@@ -87,7 +87,6 @@ pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
 };
-pub use settings::SettingsSurface;
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
 pub use tasks::TaskSurface;

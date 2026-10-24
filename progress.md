@@ -899,6 +899,7 @@ Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look un
 - GPU probe from adapter facts and the RHI's timed pass, cached by GPU name.
 - Settings menu model and screen for any game; input application (dead zones, curves, invert, vibration, bindings); one-time P1 import.
 - Controls page rebind rows (listen, conflict swap, bindings lock) and the `settings_*` player tools over a headless store (SET-01, review).
+- The `settings_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (SET-10, review).
 
 **To do**
 - **P2:** check the Ultra timed-pass band on a desktop card faster than the reference (the reference GPU and an integrated Iris Xe calibrated the rest, SET-02, review); first-launch card and brightness pattern; the `settings.applied` event; rebinding and whole-profile tools. Adapter memory waits on RHI v2 (P4).
