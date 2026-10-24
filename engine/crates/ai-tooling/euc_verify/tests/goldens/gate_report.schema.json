@@ -317,8 +317,7 @@
     "results",
     "verdict",
     "hash",
-    "signature",
-    "quarantined"
+    "signature"
   ],
   "type": "object"
 }
