@@ -44,7 +44,7 @@ euc_settings = { workspace = true }
 euc_ui = { workspace = true, features = ["tools"] }
 euc_lighting = { workspace = true }
 euc_post = { workspace = true, features = ["tools"] }
-euc_materials = { workspace = true }
+euc_materials = { workspace = true, features = ["tools"] }
 euc_vfx = { workspace = true }
 euc_rhi = { workspace = true }
 euc_math = { workspace = true }

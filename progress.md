@@ -551,6 +551,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Permutation budgets; PSO cache; cooked PSO manifest and `.mpso` blobs; GPU-less `PsoCook`; `euc-materials pso-payload`; first-launch warm-up.
 - Hot reload keeping the last good pipeline; fallback material while compiling; `r.mat.debug_bins`.
 - A device-free `MaterialLibrary` and the `mat_*` agent tools: list, read, set parameters, create instances, compile with errors by node and pin, permutation report (MAT-05, review).
+- The `mat_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (MAT-14, review).
 - Material occlusion in the G-buffer's albedo alpha, from glTF occlusion maps on UV set 0 or 1; meshes carry a second UV set; lighting multiplies it with GTAO (MAT-02, review).
 - Run-time removal of materials and instances, and per-entity tint and emissive overrides in the GPU scene (MAT-04, review).
 
