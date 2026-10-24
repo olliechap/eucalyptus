@@ -41,8 +41,6 @@
 
 mod ai;
 mod anim;
-mod asset_db;
-mod assets;
 mod audio;
 mod engine;
 mod gameplay;
@@ -74,9 +72,9 @@ use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
 pub use ai::AiSurface;
 pub use anim::AnimSurface;
-pub use assets::AssetSurface;
 pub use audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use engine::EngineSurface;
+pub use euc_asset_pipeline::AssetSurface;
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
@@ -104,6 +102,36 @@ pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
 pub use ui::{UiSurface, UI_SCREENS};
 pub use vfx::VfxSurface;
 
+/// The `asset_*` surface for the project at `root`, drawing mesh previews with the renderer's
+/// CPU preview.
+pub fn asset_surface(root: &Path) -> AssetSurface {
+    AssetSurface::new(root)
+        .with_mesh_preview(mesh_preview, "CPU preview: one point light, no materials")
+}
+
+fn mesh_preview(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    yaw: f32,
+    pitch: f32,
+    size: u32,
+) -> euc_asset_pipeline::PreviewFrame {
+    use euc_renderer::{draw_mesh, fit_unit_box, MeshCamera, MeshLight};
+    let frame = draw_mesh(
+        &fit_unit_box(positions),
+        indices,
+        MeshCamera::orbit(yaw, pitch),
+        MeshLight::in_front_of_unit_box(),
+        size,
+        size,
+    );
+    euc_asset_pipeline::PreviewFrame {
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba,
+    }
+}
+
 /// Every engine surface for the project at `root`. Calls are audited to
 /// `<root>/.eucalyptus/audit.jsonl`, in segments sized by the project's `mcp.audit_*` values.
 pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
@@ -111,7 +139,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     let mut registry = Registry::new(grants).with_audit(audit);
     let sessions = Sessions::sandbox();
     registry.register(EngineSurface::new(root))?;
-    registry.register(AssetSurface::new(root))?;
+    registry.register(asset_surface(root))?;
     registry.register(IoSurface::new(root))?;
     registry.register(PackageSurface::new(root))?;
     registry.register(SessionSurface(sessions.clone()))?;

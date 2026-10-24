@@ -25,7 +25,8 @@ euc_io = { workspace = true }
 euc_input = { workspace = true }
 euc_platform = { workspace = true }
 euc_asset_db = { workspace = true }
-euc_asset_pipeline = { workspace = true }
+# Asset pipeline hosts the asset_* surface (APIPE-13); this crate registers it.
+euc_asset_pipeline = { workspace = true, features = ["tools"] }
 euc_renderer = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }

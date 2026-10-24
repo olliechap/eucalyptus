@@ -10,10 +10,10 @@ use euc_asset_db::{
     types, AssetDb, AssetId, AssetQuery, AssetRecord, ContentHash, DbSettings, EdgeKind, EdgeMask,
     ImporterMeta, NewAsset, Origin, OriginKind, Severity,
 };
-use euc_asset_pipeline::importer_for;
 use serde_json::{json, Value};
 
-use crate::assets::{fail, AssetSurface};
+use super::{fail, AssetSurface};
+use crate::importer_for;
 
 /// The most nodes a dependency walk returns.
 const MAX_GRAPH_NODES: usize = 500;
