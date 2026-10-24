@@ -84,6 +84,7 @@ fn vs_material_skinned(
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
     @location(5) uv1: vec2<f32>,
+    @location(6) tangent: vec4<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = entry & SLOT_MASK;
@@ -91,12 +92,14 @@ fn vs_material_skinned(
     var local = position;
     var prev_local = position;
     var local_normal = normal;
+    var local_tangent = tangent;
     if (base != NO_SKIN) {
         local = skin_point(base, joints, weights, position, false);
         prev_local = skin_point(base, joints, weights, position, true);
         local_normal = skin_normal(base, joints, weights, normal);
+        local_tangent = skin_tangent(base, joints, weights, tangent);
     }
-    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, uv1, vec4<f32>(0.0));
+    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, uv1, instance_tangent(slot, local_tangent));
 }
 
 struct SurfaceContext {
@@ -336,7 +339,7 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
 }
 
 /// The renderer's vertex layouts: position, normal, UV; static adds the tangent, skinned adds
-/// joints and weights; both end with the second UV set.
+/// joints and weights; both then have the second UV set, and skinned ends with its tangent.
 pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
     let attr = |location, format, offset| VertexAttribute {
         location,
@@ -371,6 +374,13 @@ pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
             euc_renderer::mesh::SKINNED_UV1_OFFSET,
         ),
     });
+    if path == VertexPath::Skinned {
+        attributes.push(attr(
+            6,
+            VertexFormat::Float32x4,
+            euc_renderer::mesh::SKINNED_TANGENT_OFFSET,
+        ));
+    }
     VertexBufferLayout {
         stride: match path {
             VertexPath::Static => euc_renderer::mesh::STATIC_STRIDE,

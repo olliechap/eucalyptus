@@ -34,8 +34,9 @@ use crate::timing::PassTimings;
 
 /// The skinned vertex buffer's render-graph name.
 pub const SKINNED: &str = "geo.skinned";
-/// Bytes per skinned vertex: position, normal, uv, previous position, padding.
-pub const SKINNED_STRIDE: u64 = 48;
+/// Bytes per skinned vertex: position, normal, uv, previous position, padding, then the tangent
+/// (`xyz`, bitangent sign in `w`; zero when the mesh has none).
+pub const SKINNED_STRIDE: u64 = 64;
 /// The compute pass's name.
 pub const SKIN_PASS: &str = "geo.skin";
 /// Bytes per skinning job.
@@ -83,8 +84,8 @@ struct SkinJob {
     pad: u32,
 };
 @group(0) @binding(0) var<storage, read> jobs: array<SkinJob>;
-// The mesh pool's skinned vertices, 16 words each: position, normal, uv, packed joints,
-// weights, second uv.
+// The mesh pool's skinned vertices, 20 words each: position, normal, uv, packed joints,
+// weights, second uv, tangent.
 @group(0) @binding(1) var<storage, read> source: array<u32>;
 @group(0) @binding(2) var<storage, read_write> skinned: array<f32>;
 @group(0) @binding(3) var<uniform> skin_params: vec4<u32>;
@@ -143,9 +144,9 @@ fn rigid(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> Rigid {
     return Rigid(normalize(q), s, vec3<f32>(r0.w, r1.w, r2.w));
 }
 
-// Dual-quaternion blend of the joints a vertex names; `.x` of the result is unused when no
-// weight applies. Returns the point and the normal.
-fn skin_dq(base: u32, joints: vec4<u32>, w: vec4<f32>, count: u32, p: vec3<f32>, n: vec3<f32>, previous: bool) -> array<vec3<f32>, 2> {
+// Dual-quaternion blend of the joints a vertex names. Returns the point, the normal and the
+// tangent's direction, unchanged when no weight applies.
+fn skin_dq(base: u32, joints: vec4<u32>, w: vec4<f32>, count: u32, p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, previous: bool) -> array<vec3<f32>, 3> {
     var real = vec4<f32>(0.0);
     var dual = vec4<f32>(0.0);
     var scale = 0.0;
@@ -176,12 +177,12 @@ fn skin_dq(base: u32, joints: vec4<u32>, w: vec4<f32>, count: u32, p: vec3<f32>,
     }
     let len = length(real);
     if (!any || len < 1e-12) {
-        return array<vec3<f32>, 2>(p, n);
+        return array<vec3<f32>, 3>(p, n, t);
     }
     let qr = real / len;
     let qd = dual / len;
-    let t = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
-    return array<vec3<f32>, 2>(qrotate(qr, p * scale) + t, qrotate(qr, n));
+    let offset = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+    return array<vec3<f32>, 3>(qrotate(qr, p * scale) + offset, qrotate(qr, n), qrotate(qr, t));
 }
 
 @compute @workgroup_size(64)
@@ -192,30 +193,34 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let job = jobs[find_job(i)];
     let v = i - job.start;
-    let s = (job.src + v) * 16u;
+    let s = (job.src + v) * 20u;
     let p = word3(s);
     let n = word3(s + 3u);
     let uv = bitcast<vec2<f32>>(vec2<u32>(source[s + 6u], source[s + 7u]));
     let packed = vec2<u32>(source[s + 8u], source[s + 9u]);
     let joints = vec4<u32>(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu, packed.y >> 16u);
     var w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
+    let t = bitcast<vec4<f32>>(vec4<u32>(source[s + 16u], source[s + 17u], source[s + 18u], source[s + 19u]));
     let base = instance_info[job.slot].w;
     var pos = p;
     var prev = p;
     var normal = n;
+    var tangent = t.xyz;
     let sum = w.x + w.y + w.z + w.w;
     if (base != NO_SKIN && sum > 1e-6) {
         w = w / sum;
         if (job.method == 1u) {
-            let now = skin_dq(base, joints, w, job.joints, p, n, false);
-            let before = skin_dq(base, joints, w, job.joints, p, n, true);
+            let now = skin_dq(base, joints, w, job.joints, p, n, t.xyz, false);
+            let before = skin_dq(base, joints, w, job.joints, p, n, t.xyz, true);
             pos = now[0];
             normal = now[1];
+            tangent = now[2];
             prev = before[0];
         } else {
             pos = vec3<f32>(0.0);
             prev = vec3<f32>(0.0);
             normal = vec3<f32>(0.0);
+            tangent = vec3<f32>(0.0);
             for (var k = 0u; k < 4u; k = k + 1u) {
                 if (joints[k] >= job.joints || w[k] == 0.0) {
                     continue;
@@ -224,6 +229,7 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
                 pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
                 prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
                 normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
+                tangent = tangent + w[k] * affine_vector(palette[j], palette[j + 1u], palette[j + 2u], t.xyz);
             }
         }
     }
@@ -233,7 +239,14 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         normal = n;
     }
-    let o = (job.dst + v) * 12u;
+    // A tangent skins as a direction, by the joints' linear part, and keeps its sign.
+    let along = length(tangent);
+    if (along > 1e-12) {
+        tangent = tangent / along;
+    } else {
+        tangent = t.xyz;
+    }
+    let o = (job.dst + v) * 16u;
     skinned[o] = pos.x;
     skinned[o + 1u] = pos.y;
     skinned[o + 2u] = pos.z;
@@ -246,6 +259,10 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     skinned[o + 9u] = prev.y;
     skinned[o + 10u] = prev.z;
     skinned[o + 11u] = 0.0;
+    skinned[o + 12u] = tangent.x;
+    skinned[o + 13u] = tangent.y;
+    skinned[o + 14u] = tangent.z;
+    skinned[o + 15u] = t.w;
 }
 "#;
 
@@ -301,6 +318,9 @@ pub struct SkinnedVertex {
     pub uv: [f32; 2],
     /// Where the vertex was last frame, for motion vectors.
     pub previous: [f32; 3],
+    /// The tangent skinned with the normal (`xyz`, bitangent sign in `w`); zero when the mesh
+    /// has none.
+    pub tangent: [f32; 4],
 }
 
 /// Counters of the last prepared frame.
@@ -528,7 +548,7 @@ impl Skinning {
             .map(|b| f32::from_le_bytes(*b))
             .collect();
         Ok(floats
-            .as_chunks::<12>()
+            .as_chunks::<16>()
             .0
             .iter()
             .map(|v| SkinnedVertex {
@@ -536,6 +556,7 @@ impl Skinning {
                 normal: [v[3], v[4], v[5]],
                 uv: [v[6], v[7]],
                 previous: [v[8], v[9], v[10]],
+                tangent: [v[12], v[13], v[14], v[15]],
             })
             .collect())
     }
@@ -929,6 +950,34 @@ pub fn skin_normal(normal: Vec3, joints: &[Transform], weights: SkinWeights) -> 
     }
 }
 
+/// Linear-blend skinning of one tangent direction on the CPU, by each joint's rotation and
+/// scale, normalised. A tangent's bitangent sign does not change. Returns `tangent` unchanged
+/// when no weight applies.
+pub fn skin_tangent(tangent: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    let sum = weights.weights.iter().copied().sum::<f32>();
+    if sum <= f32::EPSILON {
+        return tangent;
+    }
+    let mut out = Vec3::ZERO;
+    for (joint, weight) in weights.joints.iter().zip(weights.weights) {
+        let Some(t) = joints.get(*joint as usize) else {
+            continue;
+        };
+        let scaled = Vec3::new(
+            tangent.x * t.scale.x,
+            tangent.y * t.scale.y,
+            tangent.z * t.scale.z,
+        );
+        out = out + t.rotation.rotate(scaled) * (weight / sum);
+    }
+    let along = out.normalize_or_zero();
+    if along == Vec3::ZERO {
+        tangent
+    } else {
+        along
+    }
+}
+
 fn safe_inverse(v: f32) -> f32 {
     if v.abs() <= f32::EPSILON {
         0.0
@@ -1012,6 +1061,14 @@ pub fn skin_normal_dq(normal: Vec3, joints: &[Transform], weights: SkinWeights) 
     match dq_blend(joints, weights) {
         Some((r, _, _)) => qrotate(r, normal).normalize_or_zero(),
         None => normal,
+    }
+}
+
+/// Dual-quaternion skinning of one tangent direction on the CPU.
+pub fn skin_tangent_dq(tangent: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    match dq_blend(joints, weights) {
+        Some((r, _, _)) => qrotate(r, tangent).normalize_or_zero(),
+        None => tangent,
     }
 }
 

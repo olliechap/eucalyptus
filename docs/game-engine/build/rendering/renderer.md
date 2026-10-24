@@ -98,7 +98,7 @@ deferred and canvas goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** Skinned meshes carry tangents, skinned with the normal, so character normal maps use the
 mesh frame instead of screen derivatives.
@@ -106,6 +106,12 @@ mesh frame instead of screen derivatives.
 **Tests.** `skinned_tangent_follows_rotation`; a character golden with a normal map.
 
 **Done when.** `cargo test -p euc_renderer -p euc_char_render -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Note (2026-10-24).** `skinned_tangent_follows_rotation` is in euc_materials' GPU tests, and
+geometry's compute skinning checks its skinned tangents against `skin_tangent` and
+`skin_tangent_dq`. The character golden with a normal map is not added: goldens are protected,
+so it waits on a person. Character rendering's own draw has no normal maps yet; its deformed
+vertices carry the tangent for when it does.
 
 **Review.** Old skinned mesh data without tangents still loads.
 

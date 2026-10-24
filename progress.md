@@ -518,9 +518,10 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - Extraction into an owned `RenderWorld`: only `extract` sees the ECS `World`; `prepare` and `build` read the render world (REND-03).
 - `upload_cooked_texture`: cooked BC7, BC5 and RGBA16F mips go to the GPU as they are (APIPE-01).
 - Parallel pass recording on kernel jobs, submitted in graph order; `r.graph.parallel_record` (REND-02).
+- Skinned vertices carry a tangent that skins with the normal, through vertex and compute skinning, so skinned normal maps use the mesh frame; old data without tangents still loads (REND-05, review).
 
 **To do**
-- **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.
+- **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature.
 - **P4 (v2):** async compute scheduling, compact static instances, scatter uploads, virtual texturing, aliasing heaps (with RHI v2).
 - **P7 (v3):** GPU-generated passes, sampler-feedback VT.
 

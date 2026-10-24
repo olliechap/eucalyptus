@@ -57,6 +57,11 @@ fn affine_point(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> ve
     return vec3<f32>(dot(r0, h), dot(r1, h), dot(r2, h));
 }
 
+// A direction, such as a tangent, by an affine transform's 3x3 part.
+fn affine_vector(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+}
+
 // Inverse-transpose of the 3x3 part times n, up to scale: right for non-uniform scale.
 fn affine_normal(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, n: vec3<f32>) -> vec3<f32> {
     let c0 = vec3<f32>(r0.x, r1.x, r2.x);
@@ -111,6 +116,16 @@ fn skin_normal(base: u32, joints: vec4<u32>, weights: vec4<f32>, n: vec3<f32>) -
         out = out + weights[i] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
     }
     return out;
+}
+
+// A tangent (xyz, bitangent sign in w) skinned as a direction; the sign stays. Zero stays zero.
+fn skin_tangent(base: u32, joints: vec4<u32>, weights: vec4<f32>, t: vec4<f32>) -> vec4<f32> {
+    var out = vec3<f32>(0.0);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let j = (base + joints[i]) * 3u;
+        out = out + weights[i] * affine_vector(palette[j], palette[j + 1u], palette[j + 2u], t.xyz);
+    }
+    return vec4<f32>(out, t.w);
 }
 
 fn oct_wrap(v: vec2<f32>) -> vec2<f32> {
