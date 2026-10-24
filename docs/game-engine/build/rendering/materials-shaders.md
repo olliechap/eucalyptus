@@ -18,13 +18,17 @@
   materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
-  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 7 of 8 settings live.
+  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 9 of 10 settings live.
 - Visibility-buffer resolve (MAT-03, review): a resolve variant of every Surface material from the
   same compile, with chain-rule texture gradients, drawn over each bin's tiles by
   `MaterialFeature` when `set_resolve` is on and the visibility resources are in the graph.
+- Decal and particle domains (MAT-07, review): box decals drawn by `MaterialFeature` after the
+  resolve into each material's selected G-buffer channels, with a normal merge; particle
+  materials drawn by their caller over registered vertex stages, with a fallback while compiling;
+  two permutation budgets.
 - **Missing:** Slang and the compiler service, bindless parameters, masked materials in the
-  visibility buffer, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
-  particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
+  visibility buffer, a forward translucent pass (REND-07 draws it), terrain, volume, post and UI
+  domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
   commands of the agent surface.
 
 ## Work packages
@@ -145,7 +149,7 @@ recording and counts fallback draws.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | doing |
+| P3a | M | — | review |
 
 **Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
 domains, which VFX's decals and lit particles use.
@@ -155,6 +159,22 @@ domains, which VFX's decals and lit particles use.
 **Done when.** `cargo test -p euc_materials -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Permutation budgets updated in the settings file.
+
+**Built.** Decal and Particle are Raster-only domains. `MATERIAL_COMMON_WGSL` keeps what every
+domain shares and `MATERIAL_GBUFFER_WGSL` the G-buffer write; `DECAL_TEMPLATE_WGSL`,
+`DECAL_MERGE_WGSL`, `FORWARD_WGSL` and `PARTICLE_TEMPLATE_WGSL` are the new templates. Decals:
+`DecalDesc` and the `Decals` table, records rebased to the scene origin and uploaded in coalesced
+ranges, runs ordered by sort, material and age, `materials.decal` then `materials.decal_copy` and
+`materials.decal_merge` after `materials.gbuffer`, write masks from `DecalChannels`, receiver
+flags from the renderer (`FLAG_NO_DECALS`, `MATERIAL_FLAG_NO_DECALS`,
+`MATERIAL_FLAG_NO_DECAL_NORMALS`), pending and invalid decals counted and skipped. Particles:
+`ParticleVertexStage` and `add_particle_stage`, one pipeline per module and stage,
+`particle_draw` with the `standard.particle` fallback, lighting and blend in the block header.
+Nodes `material.vertex_color` and `material.particle_data`; settings
+`mat.decal_permutation_budget` and `mat.particle_permutation_budget`, which the cook reads. The
+decal golden's camera is closer than the design's, which covered too few pixels at 64 × 64, and
+`decals_apply_after_the_resolve` centres its decal on Bender for the same reason; no tolerance
+changed.
 
 ### MAT-08 Bindless parameters
 
