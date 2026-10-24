@@ -26,9 +26,11 @@ required-features = ["prewarm", "tools"]
 
 [features]
 default = ["tools"]
-# The packer: archives, chunking, notices, signing keys, store layouts and the CLI. Games that
+# The packer: archives, chunking, notices, signing keys, store layouts, the CLI and the
+# `package_*` agent surface (PKG-12), which `euc_engine_mcp` registers. Games that
 # only verify an install and run the PSO warm-up build without it.
 tools = [
+    "dep:euc_agent_surface",
     "dep:fastcdc",
     "dep:getrandom",
     "dep:euc_kernel",
@@ -43,6 +45,7 @@ prewarm = ["dep:euc_materials", "dep:euc_platform", "dep:euc_rhi"]
 
 [dependencies]
 blake3 = { workspace = true }
+euc_agent_surface = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 fastcdc = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
@@ -59,6 +62,8 @@ thiserror = { workspace = true }
 zip = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
 euc_asset_db = { workspace = true }
 # The PSO warm-up tests run the materials cook's payload through `PsoWarmup` on a real device.
 euc_materials = { workspace = true }
