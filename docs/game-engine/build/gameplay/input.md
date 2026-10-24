@@ -220,7 +220,7 @@ per-player calibration.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | todo |
+| P3a | S | MCP-15 | review |
 
 **Scope.** The `input_*` tools live in `euc_engine_mcp/src/input.rs` today. Move them into `euc_input`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

@@ -215,7 +215,7 @@ is exact and deterministic.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15, REFL-09 | todo |
+| P3a | S | MCP-15, REFL-09 | review |
 
 **Scope.** The `nav_*` tools live in `euc_engine_mcp/src/nav.rs` today. Move them into `euc_nav`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -224,6 +224,11 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Note (2026-10-24).** The surface lives in `euc_nav_build`, not `euc_nav`: `nav_bake` runs the
+bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` feature turns on
+`physics` and reads settings through reflection's files reader (REFL-09). Review:
+`/mnt/project-files/reviews/nav13-surface-home.md`.
 
 ## Module rules for implementers
 

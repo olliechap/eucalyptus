@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** A crowd score with `ResponseCurve` (linear, logistic, exponential, piecewise) and `CrowdScore::judge` to score a moment such as a landing. Combat is off.
+**Done.** A crowd score with `ResponseCurve` (linear, logistic, exponential, piecewise) and `CrowdScore::judge` to score a moment such as a landing. Combat is off. The `ai_*` surface lives in `euc_behavior` behind its `tools` feature and reaches a session through `euc_agent_surface`'s session access; `euc_engine_mcp` registers it (BEH-19).
 
 **Done (brain scheduler, BEH-01).** `Brain` (asset, `AiLod`, optional interval, faction, squad, flags, next and last think) and the `BrainScheduler` resource. Full brains decide every tick, Reduced every `ai.reduced_interval`, Minimal every `ai.minimal_interval`, at a phase mixed from the entity index; `wake(entity, reason)` runs a brain at once. The decide budget (`ai.decide_budget_ms`) is spent against a fixed cost model in estimated microseconds per brain asset, not the wall clock, so the order is the same everywhere: wakes, then combat brains, then the most overdue, then the rest in entity order. Wakes and combat brains are never skipped, and deferred brains go first next tick. The three keys are live. With 5,000 brains (200 Full, 1,800 Reduced, 3,000 Minimal at 1 µs each) every brain thinks on its slot inside the 1 ms budget.
 

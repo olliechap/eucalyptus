@@ -9,7 +9,13 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `anim_*` agent surface (ANIM-15): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }

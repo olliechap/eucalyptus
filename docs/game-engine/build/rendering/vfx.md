@@ -240,7 +240,7 @@ any VDB library before adding it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | todo |
+| P3a | S | MCP-15 | review |
 
 **Scope.** The `vfx_*` tools live in `euc_engine_mcp/src/vfx.rs` today. Move them into `euc_vfx`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

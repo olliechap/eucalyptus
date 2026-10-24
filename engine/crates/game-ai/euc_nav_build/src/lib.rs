@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod cache;
 mod contour;
 mod detail;
@@ -31,6 +33,8 @@ use euc_nav::{
     RegionPartition, TileParts, MAX_VERTS_PER_POLY,
 };
 
+#[cfg(feature = "tools")]
+pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
 #[cfg(feature = "physics")]
 pub use physics::PhysicsSource;

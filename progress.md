@@ -589,6 +589,7 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - GPU pass timings; all 15 read settings live; GPU tests on lavapipe.
 - Slope-scaled raster bias on shadow casters; `light_list`, `light_get_settings` and `light_pass_timings` agent tools (LGT-01, review).
 - A city-block benchmark scene and `bench_city_day`, which records total lighting GPU time for the perf gate on a real GPU and records nothing on a software rasteriser or without timestamps (LGT-02, review).
+- The `light_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (LGT-13, review).
 
 **To do**
 - **P2–P4 (v1 window):** contact shadows; SSR; half-resolution GTAO and SVGF; path-traced reference; probe relighting and placement tools; `euc_lighting_bake` split; the rest of the `light.*` agent surface and editor panels; the other budget benchmarks, and samples from the reference GPU (needs a person with it).
@@ -639,6 +640,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools: list effects, spawn and stop in a session, budgets, debug-view captures (VFX-02, review).
 - Sprites interpolated toward the next step; effects outside every view are not drawn and sleep after a one-second grace time (VFX-01, review).
 - `euc_vfx_graph` (shared, GPU-free): `.mvfx` version 2 graphs of emitters with Spawn, Init, Update and Render stages, the fifteen modules as typed nodes in a registry, and user parameters; version 1 files convert, graphs round-trip through RON and lower deterministically to the shared kernel's module lists (VFX-03, review).
+- The `vfx_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (VFX-16, review).
 
 **To do**
 - **P2–P4 (v1):** the graph compiler (fused kernels, links between module outputs); user parameters on running effects; entity attachment and auto-stop; ECS events; lit particles; flipbook, ribbon, mesh and volume renderers; decals and `DecalPool`; VFX lights; HZB culling; LOD changes for running effects; a page-use view and the rest of the `vfx.*` surface.
@@ -707,6 +709,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - LOD update rates: far characters evaluate every 2nd or 4th tick by distance to the viewer or a pin and blend between turns; no viewer (a server) means full rate; `PhaseOnly` crowd phases (ANIM-07, review).
 - Sockets and the humanoid retarget map from a `SkeletonRig` (RON); socket model and world transforms; `Retarget` by slot with a hip-height proportion scale; `AnimClip::retarget` bakes a clip for another biped at cook time (ANIM-05, review).
 - Montages on slot nodes: one-shot clips over the graph with blend in and out, sections that chain, loop and jump, notifies once per crossing, `ActionFinished` at the end, root motion by weight, restorable `MontageState` (ANIM-03, review).
+- The `anim_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (ANIM-15, review).
 
 **To do**
 - **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip.
@@ -752,6 +755,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - Auto mantle links, ladder links from ladders and tagged colliders, gated doors, link costs and pace from the agent profile, traversal events in order (NAV-04, review).
 - Moving obstacles and runtime area marks in the tile cache, budgeted rebuilds on jobs swapped in whole batches, corridors mended in place (NAV-05, review).
 - Bounded path cost queries with node and cost limits and an exact expansion count, for behaviour's position queries (NAV-12, review).
+- The `nav_*` agent surface lives in `euc_nav_build`, beside the bake it runs, behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (NAV-13, review).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
@@ -775,6 +779,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Squads with attack tokens, combat trees, recoil compensation, and difficulty tiers that change only reaction and aim error; a ten-minute bot soak (BEH-07, review).
 - Brain traces, inspection, debug draw and the `ai_*` engine tools (BEH-09, review).
 - Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, review).
+- The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, review).
 
 **To do**
 - **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.
@@ -810,6 +815,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - Mouse look in cm/360 with a DPI setting over raw counts, with no acceleration (INPUT-04, review).
 - HUD glyphs that follow the player's last device, with glyph art as licensed data (INPUT-08, review).
 - Haptic assets with a track per motor, adaptive trigger effects and a two-motor fallback, sent per pad by its capabilities (INPUT-07, review).
+- The `input_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (INPUT-14, review).
 
 **To do**
 - **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.

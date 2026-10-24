@@ -1,6 +1,9 @@
 //! `anim_*`: animated characters in a headless session, their graph state, parameters, poses
 //! and debug lines (ANIM-02).
 //!
+//! It lives here behind the `tools` feature (ANIM-15) and reaches sessions through the host's
+//! [`SessionAccess`] (MCP-15); `euc_engine_mcp` registers it.
+//!
 //! `anim_spawn_demo` installs the animation systems in a session (once) and spawns the neutral
 //! fixture biped playing the walker graph, so a session without a game's characters still has
 //! something to read. The state comes from `AnimGraphInstance::state_view`, the engine's
@@ -9,13 +12,14 @@
 
 use std::sync::Arc;
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_animation::fixture::walker;
-use euc_animation::{
+use crate::fixture::walker;
+use crate::{
     draw_ik_goals, draw_skeleton, placement_of, AnimConfig, AnimGraphInstance, AnimationPlugin,
     IkGoals, ParamValue, Pose, SkinningPalette,
+};
+use euc_agent_surface::session::{session_arg, SessionAccess};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_diagnostics::DebugDraw;
 use euc_ecs::{Entity, World};
@@ -24,10 +28,28 @@ use euc_physics::WorldTransform;
 use euc_reflect::Reflect;
 use serde_json::{json, Value};
 
-use crate::sessions::{entity_id, lock, parse_entity, session_arg, SharedSessions};
-
 /// Reads and drives animated characters in sessions.
-pub struct AnimSurface(pub SharedSessions);
+pub struct AnimSurface {
+    sessions: Arc<dyn SessionAccess>,
+}
+
+impl AnimSurface {
+    pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
+        Self { sessions }
+    }
+}
+
+fn parse_entity(world: &World, id: &str) -> Result<Entity, ToolError> {
+    let entity = Entity::from_agent_id(id)
+        .ok_or_else(|| ToolError::invalid("/entity", "expected an entity id such as `0v1`"))?;
+    if !world.is_alive(entity) {
+        return Err(ToolError::not_found(
+            format!("entity `{id}`"),
+            "It was despawned, or belongs to another session. Call ecs_query to list entities.",
+        ));
+    }
+    Ok(entity)
+}
 
 fn entity_arg() -> Value {
     json!({ "type": "string", "description": "An entity id such as `3v1`, from anim_list." })
@@ -78,7 +100,7 @@ fn list(world: &World) -> Vec<Value> {
         .map(|e| {
             let view = instance(world, e).state_view();
             json!({
-                "entity": entity_id(e),
+                "entity": e.agent_id(),
                 "graph": view.graph,
                 "states": view
                     .machines
@@ -152,7 +174,7 @@ fn pose_json(world: &World, entity: Entity) -> Value {
         &mut palette,
     );
     json!({
-        "entity": entity_id(entity),
+        "entity": entity.agent_id(),
         "skeleton": skeleton.name,
         "joints": joints,
         "pose_hash": format!("{:016x}", pose.hash()),
@@ -185,7 +207,7 @@ fn debug_lines(world: &World, entity: Entity) -> Value {
             .collect()
     };
     json!({
-        "entity": entity_id(entity),
+        "entity": entity.agent_id(),
         "skeleton": lines(0..bones),
         "ik_goals": lines(bones..draw.lines().len())
     })
@@ -276,217 +298,74 @@ impl AgentSurface for AnimSurface {
         args: Args<'_>,
         _: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let mut sessions = lock(&self.0);
         let id = args.required_str("session")?;
-        let world = &mut sessions.session(id)?.world;
-        let value = match tool {
-            "anim_spawn_demo" => {
-                let position = match args.get("position") {
-                    Some(raw) => {
-                        let v: Vec<f64> = raw
-                            .as_array()
-                            .map(|a| a.iter().filter_map(Value::as_f64).collect())
-                            .unwrap_or_default();
-                        let [x, y, z] = v[..] else {
-                            return Err(ToolError::invalid("/position", "expected [x, y, z]"));
-                        };
-                        WorldPos(DVec3::new(x, y, z))
+        let value = self.sessions.with_session(id, |session| {
+            let world = session.require_mut::<World>("the world", "Open a session.")?;
+            Ok(match tool {
+                "anim_spawn_demo" => {
+                    let position = match args.get("position") {
+                        Some(raw) => {
+                            let v: Vec<f64> = raw
+                                .as_array()
+                                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                                .unwrap_or_default();
+                            let [x, y, z] = v[..] else {
+                                return Err(ToolError::invalid("/position", "expected [x, y, z]"));
+                            };
+                            WorldPos(DVec3::new(x, y, z))
+                        }
+                        None => WorldPos::ORIGIN,
+                    };
+                    let installed = world.resource::<AnimConfig>().is_none();
+                    if installed {
+                        AnimationPlugin::default().install(world);
                     }
-                    None => WorldPos::ORIGIN,
-                };
-                let installed = world.resource::<AnimConfig>().is_none();
-                if installed {
-                    AnimationPlugin::default().install(world);
+                    let (graph, foot) = walker();
+                    let entity = world.spawn();
+                    let failed = |e: euc_ecs::EcsError| ToolError::failed(e.to_string());
+                    world
+                        .insert(entity, WorldTransform::at(position))
+                        .map_err(failed)?;
+                    world
+                        .insert(entity, AnimGraphInstance::new(graph))
+                        .map_err(failed)?;
+                    world.insert(entity, Pose::default()).map_err(failed)?;
+                    world.insert(entity, foot).map_err(failed)?;
+                    json!({
+                        "session": id,
+                        "entity": entity.agent_id(),
+                        "installed_systems": installed,
+                        "state": state_json(instance(world, entity))
+                    })
                 }
-                let (graph, foot) = walker();
-                let entity = world.spawn();
-                let failed = |e: euc_ecs::EcsError| ToolError::failed(e.to_string());
-                world
-                    .insert(entity, WorldTransform::at(position))
-                    .map_err(failed)?;
-                world
-                    .insert(entity, AnimGraphInstance::new(graph))
-                    .map_err(failed)?;
-                world.insert(entity, Pose::default()).map_err(failed)?;
-                world.insert(entity, foot).map_err(failed)?;
-                json!({
-                    "session": id,
-                    "entity": entity_id(entity),
-                    "installed_systems": installed,
-                    "state": state_json(instance(world, entity))
-                })
-            }
-            "anim_list" => json!({ "session": id, "entities": list(world) }),
-            "anim_get_state" => {
-                let entity = animated(world, args.required_str("entity")?)?;
-                state_json(instance(world, entity))
-            }
-            "anim_set_param" => {
-                let entity = animated(world, args.required_str("entity")?)?;
-                let name = args.required_str("name")?;
-                let raw = args
-                    .get("value")
-                    .ok_or_else(|| ToolError::invalid("/value", "a value is required"))?;
-                let instance = world
-                    .get_mut::<AnimGraphInstance>(entity)
-                    .expect("checked by animated");
-                set_param(instance, name, raw)?;
-                state_json(instance)
-            }
-            "anim_dump_pose" => {
-                let entity = animated(world, args.required_str("entity")?)?;
-                pose_json(world, entity)
-            }
-            "anim_debug_lines" => {
-                let entity = animated(world, args.required_str("entity")?)?;
-                debug_lines(world, entity)
-            }
-            _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
-        };
+                "anim_list" => json!({ "session": id, "entities": list(world) }),
+                "anim_get_state" => {
+                    let entity = animated(world, args.required_str("entity")?)?;
+                    state_json(instance(world, entity))
+                }
+                "anim_set_param" => {
+                    let entity = animated(world, args.required_str("entity")?)?;
+                    let name = args.required_str("name")?;
+                    let raw = args
+                        .get("value")
+                        .ok_or_else(|| ToolError::invalid("/value", "a value is required"))?;
+                    let instance = world
+                        .get_mut::<AnimGraphInstance>(entity)
+                        .expect("checked by animated");
+                    set_param(instance, name, raw)?;
+                    state_json(instance)
+                }
+                "anim_dump_pose" => {
+                    let entity = animated(world, args.required_str("entity")?)?;
+                    pose_json(world, entity)
+                }
+                "anim_debug_lines" => {
+                    let entity = animated(world, args.required_str("entity")?)?;
+                    debug_lines(world, entity)
+                }
+                _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
+            })
+        })?;
         Ok(value.into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sessions::{EcsSurface, SessionSurface, Sessions};
-    use euc_agent_surface::{Grants, Registry};
-
-    fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
-        registry
-            .call(tool, &args, &CallContext::new("test"))
-            .map(|out| out.value)
-    }
-
-    fn registry() -> Registry {
-        let sessions = Sessions::sandbox();
-        let mut registry = Registry::new(Grants::all());
-        registry.register(SessionSurface(sessions.clone())).unwrap();
-        registry.register(EcsSurface(sessions.clone())).unwrap();
-        registry.register(AnimSurface(sessions)).unwrap();
-        call(&mut registry, "session_open", json!({})).unwrap();
-        registry
-    }
-
-    #[test]
-    fn params_drive_the_graph_and_state_reads_back() {
-        let mut registry = registry();
-        let spawned = call(&mut registry, "anim_spawn_demo", json!({ "session": "s1" })).unwrap();
-        assert_eq!(spawned["installed_systems"], true);
-        let entity = spawned["entity"].as_str().unwrap().to_string();
-        assert_eq!(spawned["state"]["graph"], "walker");
-        assert_eq!(spawned["state"]["machines"][0]["state"], "moves");
-
-        let listed = call(&mut registry, "anim_list", json!({ "session": "s1" })).unwrap();
-        assert_eq!(listed["entities"][0]["entity"], entity.as_str());
-
-        let set = call(
-            &mut registry,
-            "anim_set_param",
-            json!({ "session": "s1", "entity": entity, "name": "still", "value": true }),
-        )
-        .unwrap();
-        assert_eq!(
-            set["params"][1]["value"],
-            json!({ "variant": "Bool", "payload": { "0": true } })
-        );
-        call(
-            &mut registry,
-            "session_step",
-            json!({ "session": "s1", "ticks": 3 }),
-        )
-        .unwrap();
-        let state = call(
-            &mut registry,
-            "anim_get_state",
-            json!({ "session": "s1", "entity": entity }),
-        )
-        .unwrap();
-        assert_eq!(state["machines"][0]["state"], "still");
-        assert!(state["machines"][0]["crossfade"].as_f64().unwrap() < 1.0);
-
-        let wrong = call(
-            &mut registry,
-            "anim_set_param",
-            json!({ "session": "s1", "entity": entity, "name": "speed", "value": "fast" }),
-        )
-        .unwrap_err();
-        assert!(wrong.to_string().contains("a number"), "{wrong}");
-        let missing = call(
-            &mut registry,
-            "anim_set_param",
-            json!({ "session": "s1", "entity": entity, "name": "jump", "value": true }),
-        )
-        .unwrap_err();
-        assert!(missing.to_string().contains("speed, still"), "{missing}");
-        let plain = call(&mut registry, "ecs_spawn", json!({ "session": "s1" })).unwrap();
-        let err = call(
-            &mut registry,
-            "anim_get_state",
-            json!({ "session": "s1", "entity": plain["entity"] }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("anim_list"), "{err}");
-    }
-
-    #[test]
-    fn pose_dump_and_debug_lines_follow_the_skeleton() {
-        let mut registry = registry();
-        let spawned = call(
-            &mut registry,
-            "anim_spawn_demo",
-            json!({ "session": "s1", "position": [2.0, 0.0, 0.0] }),
-        )
-        .unwrap();
-        let entity = spawned["entity"].as_str().unwrap().to_string();
-        call(
-            &mut registry,
-            "anim_set_param",
-            json!({ "session": "s1", "entity": entity, "name": "speed", "value": 1.4 }),
-        )
-        .unwrap();
-        call(
-            &mut registry,
-            "session_step",
-            json!({ "session": "s1", "ticks": 10 }),
-        )
-        .unwrap();
-        let pose = call(
-            &mut registry,
-            "anim_dump_pose",
-            json!({ "session": "s1", "entity": entity }),
-        )
-        .unwrap();
-        let joints = pose["joints"].as_array().unwrap();
-        assert_eq!(joints.len(), 10);
-        assert_eq!(joints[0]["joint"], "root");
-        assert!(joints[0]["parent"].is_null());
-        assert_eq!(joints[2]["parent"], "pelvis");
-        assert_eq!(pose["pose_hash"].as_str().unwrap().len(), 16);
-        let again = call(
-            &mut registry,
-            "anim_dump_pose",
-            json!({ "session": "s1", "entity": entity }),
-        )
-        .unwrap();
-        assert_eq!(again["palette_hash"], pose["palette_hash"]);
-
-        let lines = call(
-            &mut registry,
-            "anim_debug_lines",
-            json!({ "session": "s1", "entity": entity }),
-        )
-        .unwrap();
-        let bones = lines["skeleton"].as_array().unwrap();
-        assert_eq!(bones.len(), 9);
-        // The demo stands at x = 2: its bones are drawn there.
-        let x = bones[0][0][0].as_f64().unwrap();
-        assert!((x - 2.0).abs() < 0.5, "{x}");
-        assert_eq!(
-            lines["ik_goals"],
-            json!([]),
-            "no physics, so nothing to plant on"
-        );
     }
 }

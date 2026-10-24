@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 mod actions;
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod asset;
 mod blackboard;
 mod combat;
@@ -23,6 +25,8 @@ mod tasks;
 mod tree;
 
 pub use actions::{ActionOutcome, ActionResult, BrainActions};
+#[cfg(feature = "tools")]
+pub use agent_surface::AiSurface;
 pub use asset::{BrainAsset, BrainAssetDef, BrainLibrary, BRAIN_FORMAT_VERSION};
 pub use blackboard::{BbChangeMask, BbDyn, BbKey, BbKeyDef, BbLayout, BbType, BbValue, Blackboard};
 pub use combat::{
