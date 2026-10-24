@@ -172,7 +172,8 @@ fn gpu_skinning_matches_the_cpu_skinning_for_a_two_bone_mesh() {
         assert!(near(v.previous, before, 1e-4), "previous {i}");
     }
     let report = r.last_report();
-    for pass in ["view0/char.skin", "view0/char.gbuffer"] {
+    // Geometry skins the characters; character rendering only draws them (GEOM-04).
+    for pass in ["view0/geo.skin", "view0/char.gbuffer"] {
         assert!(
             report.passes.iter().any(|p| p == pass),
             "{:?}",

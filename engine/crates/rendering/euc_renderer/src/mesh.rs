@@ -356,10 +356,11 @@ impl MeshPool {
                 INITIAL_VERTICES as u64 * STATIC_STRIDE,
                 vertex_usage,
             ))?,
+            // Storage too: geometry's compute skinning reads it (GEOM-04).
             skinned_vertices: device.create_buffer(&BufferDesc::new(
                 "renderer.mesh.skinned",
                 INITIAL_VERTICES as u64 * SKINNED_STRIDE,
-                vertex_usage,
+                vertex_usage | BufferUsage::STORAGE,
             ))?,
             indices: device.create_buffer(&BufferDesc::new(
                 "renderer.mesh.indices",

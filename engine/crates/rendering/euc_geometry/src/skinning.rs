@@ -1,0 +1,1194 @@
+//! Compute skinning (GEOM-04): one dispatch skins every registered skinned instance from the
+//! mesh pool's skinned vertices into one shared buffer ([`SKINNED`]), by linear blending or
+//! dual quaternions ([`SkinningMethod`], `geo.skinning_method`). Each instance's bounding sphere
+//! follows its pose, so views cull it where it is now.
+//!
+//! The joint palettes are the GPU scene's ([`GpuScene::set_skin`]). [`Skinning`] is the shared
+//! handle: character rendering registers its characters and draws from the buffer, and
+//! [`SkinningFeature`] runs the pass for anything else. The pass runs once per frame however
+//! many features hold the handle. The renderer's own vertex-skinned bin stays as the reference
+//! the tests compare against, and as the path for skinned instances nobody registers.
+//!
+//! The CPU functions ([`skin_point`], [`skin_normal`], [`skin_point_dq`], [`skin_normal_dq`])
+//! follow the GPU's rules, for tests and tools.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use euc_math::{Quat, Transform, Vec3};
+use euc_reflect::settings::SettingValue;
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::mesh::RangeAllocator;
+use euc_renderer::shaders::SCENE_WGSL;
+use euc_renderer::{
+    BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceId, Mat4, MeshData, MeshHandle,
+    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, View,
+};
+use euc_rhi::{
+    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
+    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderStages,
+};
+
+use crate::timing::PassTimings;
+
+/// The skinned vertex buffer's render-graph name.
+pub const SKINNED: &str = "geo.skinned";
+/// Bytes per skinned vertex: position, normal, uv, previous position, padding.
+pub const SKINNED_STRIDE: u64 = 48;
+/// The compute pass's name.
+pub const SKIN_PASS: &str = "geo.skin";
+/// Bytes per skinning job.
+const JOB_STRIDE: u64 = 32;
+const INITIAL_VERTICES: u32 = 1 << 14;
+const KEYS: &[&str] = &["geo.skinning_method"];
+
+/// How skinned vertices blend their joints (`geo.skinning_method`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkinningMethod {
+    /// Linear blend of the joint matrices.
+    #[default]
+    Linear,
+    /// Dual quaternions: keeps volume at twisting joints. Joints are taken as rigid with a
+    /// uniform scale (the mean of the three).
+    DualQuat,
+}
+
+impl SkinningMethod {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "linear" => Some(Self::Linear),
+            "dualquat" => Some(Self::DualQuat),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::DualQuat => "dualquat",
+        }
+    }
+}
+
+const SKIN_WGSL: &str = r#"
+struct SkinJob {
+    slot: u32,
+    src: u32,
+    count: u32,
+    dst: u32,
+    joints: u32,
+    start: u32,
+    method: u32,
+    pad: u32,
+};
+@group(0) @binding(0) var<storage, read> jobs: array<SkinJob>;
+// The mesh pool's skinned vertices, 16 words each: position, normal, uv, packed joints,
+// weights, second uv.
+@group(0) @binding(1) var<storage, read> source: array<u32>;
+@group(0) @binding(2) var<storage, read_write> skinned: array<f32>;
+@group(0) @binding(3) var<uniform> skin_params: vec4<u32>;
+
+// The job whose vertex range holds vertex `i` of the dispatch.
+fn find_job(i: u32) -> u32 {
+    var lo = 0u;
+    var hi = skin_params.x;
+    while (lo + 1u < hi) {
+        let mid = (lo + hi) / 2u;
+        if (jobs[mid].start <= i) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+fn word3(s: u32) -> vec3<f32> {
+    return bitcast<vec3<f32>>(vec3<u32>(source[s], source[s + 1u], source[s + 2u]));
+}
+
+fn qrotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+// A joint's rotation (scale removed), uniform scale and translation from its affine rows.
+struct Rigid {
+    q: vec4<f32>,
+    scale: f32,
+    t: vec3<f32>,
+};
+
+fn rigid(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> Rigid {
+    let s = (length(vec3<f32>(r0.x, r1.x, r2.x)) + length(vec3<f32>(r0.y, r1.y, r2.y)) + length(vec3<f32>(r0.z, r1.z, r2.z))) / 3.0;
+    let k = select(0.0, 1.0 / s, s > 1e-12);
+    let m00 = r0.x * k; let m01 = r0.y * k; let m02 = r0.z * k;
+    let m10 = r1.x * k; let m11 = r1.y * k; let m12 = r1.z * k;
+    let m20 = r2.x * k; let m21 = r2.y * k; let m22 = r2.z * k;
+    let trace = m00 + m11 + m22;
+    var q: vec4<f32>;
+    if (trace > 0.0) {
+        let t = sqrt(trace + 1.0) * 2.0;
+        q = vec4<f32>((m21 - m12) / t, (m02 - m20) / t, (m10 - m01) / t, 0.25 * t);
+    } else if (m00 > m11 && m00 > m22) {
+        let t = sqrt(1.0 + m00 - m11 - m22) * 2.0;
+        q = vec4<f32>(0.25 * t, (m01 + m10) / t, (m02 + m20) / t, (m21 - m12) / t);
+    } else if (m11 > m22) {
+        let t = sqrt(1.0 + m11 - m00 - m22) * 2.0;
+        q = vec4<f32>((m01 + m10) / t, 0.25 * t, (m12 + m21) / t, (m02 - m20) / t);
+    } else {
+        let t = sqrt(1.0 + m22 - m00 - m11) * 2.0;
+        q = vec4<f32>((m02 + m20) / t, (m12 + m21) / t, 0.25 * t, (m10 - m01) / t);
+    }
+    return Rigid(normalize(q), s, vec3<f32>(r0.w, r1.w, r2.w));
+}
+
+// Dual-quaternion blend of the joints a vertex names; `.x` of the result is unused when no
+// weight applies. Returns the point and the normal.
+fn skin_dq(base: u32, joints: vec4<u32>, w: vec4<f32>, count: u32, p: vec3<f32>, n: vec3<f32>, previous: bool) -> array<vec3<f32>, 2> {
+    var real = vec4<f32>(0.0);
+    var dual = vec4<f32>(0.0);
+    var scale = 0.0;
+    var first = vec4<f32>(0.0);
+    var any = false;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        if (joints[k] >= count || w[k] == 0.0) {
+            continue;
+        }
+        let j = (base + joints[k]) * 3u;
+        var r: Rigid;
+        if (previous) {
+            r = rigid(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u]);
+        } else {
+            r = rigid(palette[j], palette[j + 1u], palette[j + 2u]);
+        }
+        var q = r.q;
+        if (!any) {
+            first = q;
+            any = true;
+        } else if (dot(q, first) < 0.0) {
+            q = -q;
+        }
+        let d = vec4<f32>(0.5 * (r.t * q.w + cross(r.t, q.xyz)), -0.5 * dot(r.t, q.xyz));
+        real = real + w[k] * q;
+        dual = dual + w[k] * d;
+        scale = scale + w[k] * r.scale;
+    }
+    let len = length(real);
+    if (!any || len < 1e-12) {
+        return array<vec3<f32>, 2>(p, n);
+    }
+    let qr = real / len;
+    let qd = dual / len;
+    let t = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+    return array<vec3<f32>, 2>(qrotate(qr, p * scale) + t, qrotate(qr, n));
+}
+
+@compute @workgroup_size(64)
+fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= skin_params.y) {
+        return;
+    }
+    let job = jobs[find_job(i)];
+    let v = i - job.start;
+    let s = (job.src + v) * 16u;
+    let p = word3(s);
+    let n = word3(s + 3u);
+    let uv = bitcast<vec2<f32>>(vec2<u32>(source[s + 6u], source[s + 7u]));
+    let packed = vec2<u32>(source[s + 8u], source[s + 9u]);
+    let joints = vec4<u32>(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu, packed.y >> 16u);
+    var w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
+    let base = instance_info[job.slot].w;
+    var pos = p;
+    var prev = p;
+    var normal = n;
+    let sum = w.x + w.y + w.z + w.w;
+    if (base != NO_SKIN && sum > 1e-6) {
+        w = w / sum;
+        if (job.method == 1u) {
+            let now = skin_dq(base, joints, w, job.joints, p, n, false);
+            let before = skin_dq(base, joints, w, job.joints, p, n, true);
+            pos = now[0];
+            normal = now[1];
+            prev = before[0];
+        } else {
+            pos = vec3<f32>(0.0);
+            prev = vec3<f32>(0.0);
+            normal = vec3<f32>(0.0);
+            for (var k = 0u; k < 4u; k = k + 1u) {
+                if (joints[k] >= job.joints || w[k] == 0.0) {
+                    continue;
+                }
+                let j = (base + joints[k]) * 3u;
+                pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
+                prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
+                normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
+            }
+        }
+    }
+    let len = length(normal);
+    if (len > 1e-12) {
+        normal = normal / len;
+    } else {
+        normal = n;
+    }
+    let o = (job.dst + v) * 12u;
+    skinned[o] = pos.x;
+    skinned[o + 1u] = pos.y;
+    skinned[o + 2u] = pos.z;
+    skinned[o + 3u] = normal.x;
+    skinned[o + 4u] = normal.y;
+    skinned[o + 5u] = normal.z;
+    skinned[o + 6u] = uv.x;
+    skinned[o + 7u] = uv.y;
+    skinned[o + 8u] = prev.x;
+    skinned[o + 9u] = prev.y;
+    skinned[o + 10u] = prev.z;
+    skinned[o + 11u] = 0.0;
+}
+"#;
+
+/// Where a skinned mesh sits in the mesh pool, and what its bounds need.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinSource {
+    /// First vertex in the pool's skinned vertex buffer.
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    /// Joints its vertices name (the largest index plus one).
+    pub joints: u32,
+    /// Model-space bounding sphere of the bind pose.
+    pub sphere: (Vec3, f32),
+    /// Some vertex has no weight, so it stays at its bind position whatever the pose.
+    pub unweighted: bool,
+}
+
+impl SkinSource {
+    /// The source of `data`, uploaded to the scene's mesh pool as `mesh`.
+    pub fn new(scene: &GpuScene, mesh: MeshHandle, data: &MeshData) -> Result<Self, RenderError> {
+        if !data.is_skinned() {
+            return Err(RenderError::BadMesh(
+                "a skinned instance needs joints and weights".into(),
+            ));
+        }
+        let range = scene
+            .meshes()
+            .range(mesh)
+            .filter(|r| r.skinned)
+            .ok_or_else(|| RenderError::UnknownHandle("skinned mesh".into()))?;
+        let joints = data
+            .joints
+            .iter()
+            .map(|j| j.iter().copied().max().unwrap_or(0) as u32 + 1)
+            .max()
+            .unwrap_or(0);
+        let sphere = data.bounding_sphere();
+        Ok(Self {
+            first_vertex: range.base_vertex as u32,
+            vertex_count: data.positions.len() as u32,
+            joints,
+            sphere,
+            unweighted: data.weights.iter().any(|w| w.iter().sum::<f32>() <= 1e-6),
+        })
+    }
+}
+
+/// One skinned vertex read back from the GPU, in the instance's model space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinnedVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// Where the vertex was last frame, for motion vectors.
+    pub previous: [f32; 3],
+}
+
+/// Counters of the last prepared frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkinningStats {
+    pub instances: u32,
+    pub vertices: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    instance: InstanceId,
+    source: SkinSource,
+    /// First vertex in [`SKINNED`].
+    out_first: u32,
+    /// Joints in the current palette.
+    joints: u32,
+    /// Model-space bounding sphere of the current pose.
+    sphere: (Vec3, f32),
+}
+
+struct Gpu {
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    params: Buffer,
+    jobs: Option<(Buffer, u32)>,
+}
+
+struct State {
+    entries: Vec<Entry>,
+    index: HashMap<InstanceId, usize>,
+    output: Option<Buffer>,
+    output_alloc: RangeAllocator,
+    method: SkinningMethod,
+    gpu: Option<Gpu>,
+    total_vertices: u32,
+    prepared_frame: Option<u64>,
+    built_frame: Option<u64>,
+    stats: SkinningStats,
+    timings: PassTimings,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+            output: None,
+            output_alloc: RangeAllocator::new(INITIAL_VERTICES),
+            method: SkinningMethod::default(),
+            gpu: None,
+            total_vertices: 0,
+            prepared_frame: None,
+            built_frame: None,
+            stats: SkinningStats::default(),
+            timings: PassTimings::default(),
+        }
+    }
+}
+
+/// The skinning pass's shared handle: which instances it skins, where their vertices land in
+/// [`SKINNED`], and their posed bounds. Clones share one pass.
+#[derive(Clone, Default)]
+pub struct Skinning(Arc<Mutex<State>>);
+
+impl Skinning {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Skins `instance` from `source` every frame from now on, and returns where its vertices
+    /// land in [`SKINNED`]. Adding an instance again replaces its source. The instance's
+    /// palette is whatever [`GpuScene::set_skin`] gave it; until then it stays in bind pose.
+    pub fn add(&self, instance: InstanceId, source: SkinSource) -> u32 {
+        self.remove(instance);
+        let mut state = self.lock();
+        let out_first = loop {
+            if let Some(first) = state.output_alloc.alloc(source.vertex_count) {
+                break first;
+            }
+            let grown = (state.output_alloc.capacity() + source.vertex_count).next_power_of_two();
+            state.output_alloc.grow(grown);
+        };
+        let at = state.entries.len();
+        state.entries.push(Entry {
+            instance,
+            source,
+            out_first,
+            joints: source.joints,
+            sphere: source.sphere,
+        });
+        state.index.insert(instance, at);
+        out_first
+    }
+
+    /// Stops skinning `instance` and frees its vertices.
+    pub fn remove(&self, instance: InstanceId) {
+        let mut state = self.lock();
+        let Some(at) = state.index.remove(&instance) else {
+            return;
+        };
+        let entry = state.entries.swap_remove(at);
+        if let Some(moved) = state.entries.get(at).map(|e| e.instance) {
+            state.index.insert(moved, at);
+        }
+        state
+            .output_alloc
+            .free(entry.out_first, entry.source.vertex_count);
+    }
+
+    pub fn contains(&self, instance: InstanceId) -> bool {
+        self.lock().index.contains_key(&instance)
+    }
+
+    /// Sets `instance`'s joint matrices in the scene ([`GpuScene::set_skin`]) and moves its
+    /// bounding sphere with the pose.
+    pub fn set_pose(
+        &self,
+        scene: &mut GpuScene,
+        instance: InstanceId,
+        joints: &[Mat4],
+    ) -> Result<(), RenderError> {
+        scene.set_skin(instance, joints)?;
+        let mut state = self.lock();
+        let Some(at) = state.index.get(&instance).copied() else {
+            return Ok(());
+        };
+        let entry = &mut state.entries[at];
+        entry.joints = joints.len() as u32;
+        entry.sphere = posed_sphere(
+            entry.source.sphere,
+            joints,
+            entry.source.joints,
+            entry.source.unweighted,
+        );
+        Ok(())
+    }
+
+    /// What `instance` is skinned from.
+    pub fn source(&self, instance: InstanceId) -> Option<SkinSource> {
+        let state = self.lock();
+        state
+            .index
+            .get(&instance)
+            .map(|at| state.entries[*at].source)
+    }
+
+    /// The first vertex of `instance` in [`SKINNED`].
+    pub fn first_vertex(&self, instance: InstanceId) -> Option<u32> {
+        let state = self.lock();
+        state
+            .index
+            .get(&instance)
+            .map(|at| state.entries[*at].out_first)
+    }
+
+    /// Model-space bounding sphere of `instance`'s current pose.
+    pub fn local_bounds(&self, instance: InstanceId) -> Option<(Vec3, f32)> {
+        let state = self.lock();
+        state
+            .index
+            .get(&instance)
+            .map(|at| state.entries[*at].sphere)
+    }
+
+    /// World bounding sphere of `instance`'s current pose, relative to the scene origin.
+    pub fn bounds(&self, scene: &GpuScene, instance: InstanceId) -> Option<(Vec3, f32)> {
+        world_sphere(scene, instance, self.local_bounds(instance)?)
+    }
+
+    pub fn method(&self) -> SkinningMethod {
+        self.lock().method
+    }
+
+    pub fn set_method(&self, method: SkinningMethod) {
+        self.lock().method = method;
+    }
+
+    /// The skinned vertex buffer, once a frame was prepared.
+    pub fn buffer(&self) -> Option<Buffer> {
+        self.lock().output
+    }
+
+    /// Counters of the last prepared frame.
+    pub fn stats(&self) -> SkinningStats {
+        self.lock().stats
+    }
+
+    /// GPU time of [`SKIN_PASS`].
+    pub fn timings(&self) -> PassTimings {
+        self.lock().timings.clone()
+    }
+
+    /// Reads `instance`'s skinned vertices back from the last frame. Blocks until the GPU is
+    /// done, so it is for tests and tools.
+    pub fn read(
+        &self,
+        device: &Device,
+        instance: InstanceId,
+    ) -> Result<Vec<SkinnedVertex>, RenderError> {
+        let state = self.lock();
+        let entry = state
+            .index
+            .get(&instance)
+            .map(|at| state.entries[*at])
+            .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
+        let output = state.output.ok_or_else(|| {
+            RenderError::UnknownHandle("skinned buffer (render a frame first)".into())
+        })?;
+        let bytes = device.read_buffer(
+            output,
+            entry.out_first as u64 * SKINNED_STRIDE,
+            entry.source.vertex_count as u64 * SKINNED_STRIDE,
+        )?;
+        let floats: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        Ok(floats
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|v| SkinnedVertex {
+                position: [v[0], v[1], v[2]],
+                normal: [v[3], v[4], v[5]],
+                uv: [v[6], v[7]],
+                previous: [v[8], v[9], v[10]],
+            })
+            .collect())
+    }
+
+    /// Creates the pipeline, once.
+    pub fn register(&self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
+        let mut state = self.lock();
+        if state.gpu.is_some() {
+            return Ok(());
+        }
+        let device = ctx.device;
+        let compute = ShaderStages::COMPUTE;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            SKIN_PASS,
+            vec![
+                BindGroupLayoutEntry::new(0, compute, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(1, compute, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(2, compute, BindingType::STORAGE_RW),
+                BindGroupLayoutEntry::new(3, compute, BindingType::UniformBuffer),
+            ],
+        ))?;
+        let source = format!("{SCENE_WGSL}{SKIN_WGSL}");
+        let pipeline = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: SKIN_PASS.into(),
+                shader: ctx.shaders.stage(&source, "skin"),
+                layouts: vec![layout, ctx.scene.layout()],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let params = device.create_buffer(&BufferDesc::new(
+            "geo.skin.params",
+            16,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        state.timings.create(device, &[SKIN_PASS]);
+        state.gpu = Some(Gpu {
+            pipeline,
+            layout,
+            params,
+            jobs: None,
+        });
+        Ok(())
+    }
+
+    /// Writes this frame's jobs, once per frame: every registered instance still in the scene.
+    /// Instances despawned behind the handle's back are dropped.
+    pub fn prepare(&self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.prepared_frame == Some(ctx.frame) {
+            return Ok(());
+        }
+        state.prepared_frame = Some(ctx.frame);
+        let device = ctx.device;
+        let needed = state.output_alloc.capacity() as u64 * SKINNED_STRIDE;
+        if state
+            .output
+            .and_then(|b| device.buffer_desc(b))
+            .is_none_or(|d| d.size < needed)
+        {
+            let buffer = device.create_buffer(&BufferDesc::new(
+                SKINNED,
+                needed,
+                BufferUsage::STORAGE | BufferUsage::VERTEX | BufferUsage::COPY_SRC,
+            ))?;
+            if let Some(old) = state.output.replace(buffer) {
+                device.destroy_buffer(old);
+            }
+        }
+        let scene = &*ctx.scene;
+        let stale: Vec<InstanceId> = state
+            .entries
+            .iter()
+            .filter(|e| scene.slot(e.instance).is_none())
+            .map(|e| e.instance)
+            .collect();
+        drop(guard);
+        for instance in stale {
+            self.remove(instance);
+        }
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let method = state.method as u32;
+        let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
+        let mut start = 0u32;
+        let mut count = 0u32;
+        for e in &state.entries {
+            let Some(slot) = scene.slot(e.instance) else {
+                continue;
+            };
+            for word in [
+                slot,
+                e.source.first_vertex,
+                e.source.vertex_count,
+                e.out_first,
+                e.joints,
+                start,
+                method,
+                0,
+            ] {
+                jobs.extend(word.to_le_bytes());
+            }
+            start += e.source.vertex_count;
+            count += 1;
+        }
+        state.total_vertices = start;
+        state.stats = SkinningStats {
+            instances: count,
+            vertices: start,
+        };
+        let Some(gpu) = &mut state.gpu else {
+            return Ok(());
+        };
+        if count == 0 {
+            return Ok(());
+        }
+        let job_buffer = match gpu.jobs {
+            Some((buffer, capacity)) if capacity >= count => buffer,
+            _ => {
+                let capacity = count.max(64).next_power_of_two();
+                let buffer = device.create_buffer(&BufferDesc::new(
+                    "geo.skin.jobs",
+                    capacity as u64 * JOB_STRIDE,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                ))?;
+                if let Some((old, _)) = gpu.jobs.replace((buffer, capacity)) {
+                    device.destroy_buffer(old);
+                }
+                buffer
+            }
+        };
+        device.write_buffer(job_buffer, 0, &jobs)?;
+        let params: Vec<u8> = [count, start, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        device.write_buffer(gpu.params, 0, &params)?;
+        Ok(())
+    }
+
+    /// Imports [`SKINNED`] into `graph`, and adds [`SKIN_PASS`] at
+    /// [`InsertionPoint::PreDepth`] in the frame's first view. Returns the buffer when there is
+    /// something skinned to draw.
+    pub fn build(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) -> Option<Buffer> {
+        let mut state = self.lock();
+        let output = state.output?;
+        if state.total_vertices == 0 {
+            return None;
+        }
+        let gpu = state.gpu.as_ref()?;
+        let (jobs, _) = gpu.jobs?;
+        let (pipeline, layout, params) = (gpu.pipeline, gpu.layout, gpu.params);
+        if graph.buffer(SKINNED).is_none() {
+            graph.import_buffer(SKINNED, output, AccessScope::VERTEX);
+        }
+        if state.built_frame == Some(ctx.frame) {
+            return Some(output);
+        }
+        state.built_frame = Some(ctx.frame);
+        let source = ctx.scene.meshes().skinned_vertices();
+        let scene_group = ctx.scene_group;
+        let groups = state.total_vertices.div_ceil(64);
+        let timings = state.timings.clone();
+        graph.add_pass(
+            SKIN_PASS,
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                if let Some(out) = pass.buffer(SKINNED) {
+                    pass.write_buffer(out, BufferWrite::Storage);
+                }
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let mut desc = ComputePassDesc::new(SKIN_PASS);
+                    desc.timestamps = timings.pass(SKIN_PASS);
+                    ctx.encoder.begin_compute_pass(&desc);
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            SKIN_PASS,
+                            layout,
+                            vec![
+                                BindingResource::buffer(jobs),
+                                BindingResource::buffer(source),
+                                BindingResource::buffer(output),
+                                BindingResource::buffer(params),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.dispatch(groups, 1, 1);
+                    ctx.encoder.end_compute_pass();
+                    timings.resolve(ctx.encoder, SKIN_PASS);
+                })
+            },
+        );
+        Some(output)
+    }
+
+    /// Applies `geo.skinning_method`. Unknown values are refused.
+    pub fn apply_setting(&self, key: &str, value: &SettingValue) -> bool {
+        match (key, value) {
+            ("geo.skinning_method", SettingValue::Text(text)) => {
+                match SkinningMethod::parse(text) {
+                    Some(method) => {
+                        self.set_method(method);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The settings the skinning pass reads.
+    pub fn settings() -> &'static [&'static str] {
+        KEYS
+    }
+}
+
+/// Runs the skinning pass for a [`Skinning`] handle. Add it when skinned instances that no
+/// other feature draws should be skinned; character rendering runs the pass itself.
+#[derive(Default)]
+pub struct SkinningFeature {
+    skinning: Skinning,
+}
+
+impl SkinningFeature {
+    pub const NAME: &'static str = "geo.skinning";
+
+    pub fn new(skinning: Skinning) -> Self {
+        Self { skinning }
+    }
+
+    pub fn skinning(&self) -> Skinning {
+        self.skinning.clone()
+    }
+}
+
+impl RenderFeature for SkinningFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.skinning.register(ctx)
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.skinning.prepare(ctx)
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        self.skinning.build(graph, ctx);
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        KEYS
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.skinning.apply_setting(key, value)
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        let stats = self.skinning.stats();
+        vec![
+            ("skinned_instances", stats.instances as u64),
+            ("skinned_vertices", stats.vertices as u64),
+        ]
+    }
+}
+
+/// The largest factor `m` scales a length by: its longest basis column.
+fn max_scale(m: &Mat4) -> f32 {
+    (0..3)
+        .map(|c| (0..3).map(|r| m.at(r, c) * m.at(r, c)).sum::<f32>().sqrt())
+        .fold(0.0, f32::max)
+}
+
+/// The sphere around `spheres`, centred on their bounding box.
+fn enclosing(spheres: &[(Vec3, f32)]) -> (Vec3, f32) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for (c, r) in spheres {
+        for (i, v) in [c.x, c.y, c.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(v - r);
+            hi[i] = hi[i].max(v + r);
+        }
+    }
+    let center = Vec3::new(
+        (lo[0] + hi[0]) * 0.5,
+        (lo[1] + hi[1]) * 0.5,
+        (lo[2] + hi[2]) * 0.5,
+    );
+    let radius = spheres
+        .iter()
+        .map(|(c, r)| (*c - center).length() + r)
+        .fold(0.0, f32::max);
+    (center, radius)
+}
+
+/// A model-space sphere holding every vertex of a mesh with bind sphere `bind` and
+/// `mesh_joints` joints, skinned by `joints` as the skinning pass does. Weights are normalised,
+/// so a skinned vertex is a blend of where each of its joints puts it, and each joint puts the
+/// bind sphere inside a moved sphere. A joint the palette lacks adds nothing, which blends
+/// toward the model origin, and a vertex with no weight stays where it was bound. Dual
+/// quaternion blends stay inside the same spheres for rigid joints.
+pub fn posed_sphere(
+    bind: (Vec3, f32),
+    joints: &[Mat4],
+    mesh_joints: u32,
+    unweighted: bool,
+) -> (Vec3, f32) {
+    let used = &joints[..joints.len().min(mesh_joints as usize)];
+    let mut spheres: Vec<(Vec3, f32)> = used
+        .iter()
+        .map(|m| (m.transform_point(bind.0), bind.1 * max_scale(m)))
+        .collect();
+    if used.len() < mesh_joints as usize {
+        spheres.push((Vec3::ZERO, 0.0));
+    }
+    if unweighted || used.is_empty() {
+        spheres.push(bind);
+    }
+    enclosing(&spheres)
+}
+
+/// A model-space sphere placed by the instance's transform, relative to the scene origin.
+pub fn world_sphere(
+    scene: &GpuScene,
+    instance: InstanceId,
+    sphere: (Vec3, f32),
+) -> Option<(Vec3, f32)> {
+    let m = scene.transform(instance)?;
+    Some((m.transform_point(sphere.0), sphere.1 * max_scale(&m)))
+}
+
+/// Up to four joint influences of one vertex.
+#[derive(Clone, Copy, Debug)]
+pub struct SkinWeights {
+    pub joints: [u16; 4],
+    pub weights: [f32; 4],
+}
+
+/// Linear-blend skinning of one point on the CPU. Weights are normalised by their sum; joints
+/// past the end of `joints` are skipped. The GPU pass follows the same rules.
+pub fn skin_point(point: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    let sum = weights.weights.iter().copied().sum::<f32>();
+    if sum <= f32::EPSILON {
+        return point;
+    }
+    let mut out = Vec3::ZERO;
+    for (joint, weight) in weights.joints.iter().zip(weights.weights) {
+        let Some(transform) = joints.get(*joint as usize) else {
+            continue;
+        };
+        out = out + transform.transform_point(point) * (weight / sum);
+    }
+    out
+}
+
+/// Linear-blend skinning of one normal on the CPU, by each joint's rotation and inverse scale,
+/// normalised. Returns `normal` unchanged when no weight applies.
+pub fn skin_normal(normal: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    let sum = weights.weights.iter().copied().sum::<f32>();
+    if sum <= f32::EPSILON {
+        return normal;
+    }
+    let mut out = Vec3::ZERO;
+    for (joint, weight) in weights.joints.iter().zip(weights.weights) {
+        let Some(t) = joints.get(*joint as usize) else {
+            continue;
+        };
+        let scaled = Vec3::new(
+            normal.x * safe_inverse(t.scale.x),
+            normal.y * safe_inverse(t.scale.y),
+            normal.z * safe_inverse(t.scale.z),
+        );
+        out = out + t.rotation.rotate(scaled) * (weight / sum);
+    }
+    let n = out.normalize_or_zero();
+    if n == Vec3::ZERO {
+        normal
+    } else {
+        n
+    }
+}
+
+fn safe_inverse(v: f32) -> f32 {
+    if v.abs() <= f32::EPSILON {
+        0.0
+    } else {
+        1.0 / v
+    }
+}
+
+/// `q` as `[x, y, z, w]`, unit length.
+fn q4(q: Quat) -> [f32; 4] {
+    let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+    if len <= f32::EPSILON {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    [q.x / len, q.y / len, q.z / len, q.w / len]
+}
+
+fn qrotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let u = Vec3::new(q[0], q[1], q[2]);
+    v + u.cross(u.cross(v) + v * q[3]) * 2.0
+}
+
+/// The blended rotation, dual part and scale of the joints `weights` names, or `None` when no
+/// weight applies.
+fn dq_blend(joints: &[Transform], weights: SkinWeights) -> Option<([f32; 4], Vec3, f32)> {
+    let sum = weights.weights.iter().copied().sum::<f32>();
+    if sum <= 1e-6 {
+        return None;
+    }
+    let (mut real, mut dual, mut scale) = ([0.0f32; 4], [0.0f32; 4], 0.0f32);
+    let mut first: Option<[f32; 4]> = None;
+    for (joint, weight) in weights.joints.iter().zip(weights.weights) {
+        let w = weight / sum;
+        let Some(t) = joints.get(*joint as usize) else {
+            continue;
+        };
+        if w == 0.0 {
+            continue;
+        }
+        let mut q = q4(t.rotation);
+        match first {
+            None => first = Some(q),
+            Some(f) if q.iter().zip(f).map(|(a, b)| a * b).sum::<f32>() < 0.0 => {
+                q = q.map(|v| -v);
+            }
+            Some(_) => {}
+        }
+        let tr = t.translation;
+        let u = Vec3::new(q[0], q[1], q[2]);
+        let dv = (tr * q[3] + tr.cross(u)) * 0.5;
+        let d = [dv.x, dv.y, dv.z, -0.5 * tr.dot(u)];
+        for i in 0..4 {
+            real[i] += w * q[i];
+            dual[i] += w * d[i];
+        }
+        scale += w * (t.scale.x + t.scale.y + t.scale.z) / 3.0;
+    }
+    first?;
+    let len = real.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if len < 1e-12 {
+        return None;
+    }
+    let (r, d) = (real.map(|v| v / len), dual.map(|v| v / len));
+    let (ru, du) = (Vec3::new(r[0], r[1], r[2]), Vec3::new(d[0], d[1], d[2]));
+    let t = (du * r[3] - ru * d[3] + ru.cross(du)) * 2.0;
+    Some((r, t, scale))
+}
+
+/// Dual-quaternion skinning of one point on the CPU: each joint as its rotation, translation
+/// and mean scale. Weights are normalised; joints past the end of `joints` are skipped. The
+/// GPU pass follows the same rules.
+pub fn skin_point_dq(point: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    match dq_blend(joints, weights) {
+        Some((r, t, s)) => qrotate(r, point * s) + t,
+        None => point,
+    }
+}
+
+/// Dual-quaternion skinning of one normal on the CPU.
+pub fn skin_normal_dq(normal: Vec3, joints: &[Transform], weights: SkinWeights) -> Vec3 {
+    match dq_blend(joints, weights) {
+        Some((r, _, _)) => qrotate(r, normal).normalize_or_zero(),
+        None => normal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joint(translation: Vec3, rotation: Quat, scale: f32) -> Transform {
+        Transform {
+            translation,
+            rotation,
+            scale: Vec3::new(scale, scale, scale),
+        }
+    }
+
+    #[test]
+    fn the_posed_sphere_holds_every_skinned_vertex() {
+        // Points of a 2 m bar, and its bind sphere.
+        let points: Vec<Vec3> = (0..9)
+            .flat_map(|i| {
+                let y = i as f32 * 0.25;
+                [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)]
+                    .map(|(x, z)| Vec3::new(x, y, z))
+            })
+            .collect();
+        let bind = (Vec3::new(0.0, 1.0, 0.0), (1.0f32 + 0.08).sqrt());
+        assert!(points
+            .iter()
+            .all(|p| (*p - bind.0).length() <= bind.1 + 1e-5));
+        let pose = [
+            joint(Vec3::new(3.0, 0.0, 0.0), Quat::IDENTITY, 1.0),
+            joint(
+                Vec3::new(-1.0, 2.0, 0.5),
+                Quat::from_axis_angle(Vec3::Z, 1.2),
+                1.5,
+            ),
+        ];
+        let matrices: Vec<Mat4> = pose
+            .iter()
+            .map(|t| euc_renderer::math::instance_matrix(t, Vec3::ZERO))
+            .collect();
+        let weights = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.3, 0.7, 0.0, 0.0],
+            [0.1, 0.3, 0.0, 0.0],
+            [0.5, 0.0, 0.5, 0.0], // joint 2 is not in the pose
+            [0.0, 0.0, 0.0, 0.0], // stays bound
+        ];
+        let inside = |sphere: (Vec3, f32), p: Vec3| (p - sphere.0).length() <= sphere.1 + 1e-4;
+        for (unweighted, palette) in [(false, 2), (true, 2), (false, 1)] {
+            let sphere = posed_sphere(bind, &matrices[..palette], 3, unweighted);
+            for w in &weights {
+                if !unweighted && w.iter().sum::<f32>() == 0.0 {
+                    continue;
+                }
+                let skin = SkinWeights {
+                    joints: [0, 1, 2, 0],
+                    weights: *w,
+                };
+                for p in &points {
+                    let skinned = if w.iter().sum::<f32>() == 0.0 {
+                        *p
+                    } else {
+                        skin_point(*p, &pose[..palette], skin)
+                    };
+                    assert!(
+                        inside(sphere, skinned),
+                        "{skinned:?} outside {sphere:?} ({w:?}, palette {palette})"
+                    );
+                }
+            }
+        }
+        // The identity pose keeps the bind sphere.
+        let still = posed_sphere(bind, &[Mat4::IDENTITY; 2], 2, false);
+        assert!((still.0 - bind.0).length() < 1e-6 && (still.1 - bind.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn skin_follows_the_joint() {
+        let mut transform = Transform::IDENTITY;
+        transform.translation = Vec3::new(1.0, 0.0, 0.0);
+        let weights = SkinWeights {
+            joints: [0, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        assert!((skin_point(Vec3::ZERO, &[transform], weights).x - 1.0).abs() < 1e-4);
+        assert!((skin_point_dq(Vec3::ZERO, &[transform], weights).x - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn normals_turn_with_the_joint_and_ignore_translation() {
+        let transform = Transform {
+            translation: Vec3::new(5.0, 0.0, 0.0),
+            rotation: Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2),
+            scale: Vec3::ONE,
+        };
+        // Joint 3 does not exist, so it is skipped and the result is still unit length.
+        let weights = SkinWeights {
+            joints: [0, 3, 0, 0],
+            weights: [1.0, 1.0, 0.0, 0.0],
+        };
+        for n in [
+            skin_normal(Vec3::X, &[transform], weights),
+            skin_normal_dq(Vec3::X, &[transform], weights),
+        ] {
+            assert!((n.y - 1.0).abs() < 1e-5 && n.x.abs() < 1e-5, "{n:?}");
+        }
+        let none = SkinWeights {
+            joints: [0; 4],
+            weights: [0.0; 4],
+        };
+        assert_eq!(skin_normal(Vec3::Z, &[transform], none), Vec3::Z);
+        assert_eq!(skin_normal_dq(Vec3::Z, &[transform], none), Vec3::Z);
+    }
+
+    #[test]
+    fn dual_quaternions_keep_volume_where_linear_blending_collapses() {
+        // A point 0.1 m off a joint's axis, half bound to a joint twisted half a turn.
+        let twist = joint(
+            Vec3::ZERO,
+            Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI),
+            1.0,
+        );
+        let joints = [Transform::IDENTITY, twist];
+        let weights = SkinWeights {
+            joints: [0, 1, 0, 0],
+            weights: [0.5, 0.5, 0.0, 0.0],
+        };
+        let p = Vec3::new(0.1, 0.5, 0.0);
+        let linear = skin_point(p, &joints, weights);
+        let dq = skin_point_dq(p, &joints, weights);
+        let radius = |v: Vec3| (v.x * v.x + v.z * v.z).sqrt();
+        assert!(
+            radius(linear) < 1e-4,
+            "linear collapses to the axis: {linear:?}"
+        );
+        assert!(
+            (radius(dq) - 0.1).abs() < 1e-4,
+            "dual quaternions keep it: {dq:?}"
+        );
+        assert!((dq.y - 0.5).abs() < 1e-5);
+        // Rigid joints with one weight agree between the methods.
+        let moved = joint(
+            Vec3::new(1.0, 2.0, 3.0),
+            Quat::from_axis_angle(Vec3::X, 0.7),
+            2.0,
+        );
+        let one = SkinWeights {
+            joints: [0, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        let (a, b) = (
+            skin_point(p, &[moved], one),
+            skin_point_dq(p, &[moved], one),
+        );
+        assert!((a - b).length() < 1e-5, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn methods_parse_from_the_setting() {
+        assert_eq!(
+            SkinningMethod::parse("linear"),
+            Some(SkinningMethod::Linear)
+        );
+        assert_eq!(
+            SkinningMethod::parse("dualquat"),
+            Some(SkinningMethod::DualQuat)
+        );
+        assert_eq!(SkinningMethod::parse("cubic"), None);
+        let skinning = Skinning::new();
+        assert!(skinning.apply_setting(
+            "geo.skinning_method",
+            &SettingValue::Text("dualquat".into())
+        ));
+        assert_eq!(skinning.method(), SkinningMethod::DualQuat);
+        assert!(!skinning.apply_setting("geo.skinning_method", &SettingValue::Text("cubic".into())));
+        assert_eq!(skinning.method().as_str(), "dualquat");
+    }
+}

@@ -11,6 +11,8 @@ ships = true
 
 [dependencies]
 euc_ecs = { workspace = true }
+# Geometry skins characters and keeps their posed bounds (GEOM-04).
+euc_geometry = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_reflect = { workspace = true }

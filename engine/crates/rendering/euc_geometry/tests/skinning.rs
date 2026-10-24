@@ -1,0 +1,455 @@
+//! Compute skinning (GEOM-04) on whatever adapter is present (lavapipe in CI): the compute pass
+//! against the renderer's vertex skinning, dual quaternions against their CPU oracle, the
+//! `geo.skinning_method` setting, and one dispatch for a crowd. Each test returns early when
+//! there is no adapter.
+
+use std::sync::{Arc, Mutex};
+
+use euc_geometry::{
+    skin_normal_dq, skin_point_dq, SkinSource, SkinWeights, Skinning, SkinningFeature,
+    SkinningMethod, SKIN_PASS,
+};
+use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use euc_reflect::settings::SettingValue;
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::shaders::SCENE_WGSL;
+use euc_renderer::{
+    BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, InstanceId, Mat4,
+    MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer,
+    RendererDesc, View, ViewId,
+};
+use euc_rhi::{
+    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
+    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderStages,
+};
+
+const SIZE: u32 = 64;
+
+fn at(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn camera() -> View {
+    View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE).looking_at(WorldPos::ORIGIN)
+}
+
+/// A bar 2 m tall: rings of four vertices at seven heights, blending from joint 0 at the bottom
+/// to joint 1 at the top. Weights sum to one and name joints the pose has, as the renderer's
+/// vertex skinning assumes.
+fn bar() -> MeshData {
+    let mut mesh = MeshData::default();
+    for ring in 0..7 {
+        let y = ring as f32 / 3.0;
+        let w = (ring as f32 / 6.0).clamp(0.0, 1.0);
+        for (x, z) in [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)] {
+            mesh.positions.push([x, y, z]);
+            mesh.uvs.push([x + 0.5, y * 0.5]);
+            mesh.joints.push([0, 1, 0, 0]);
+            mesh.weights.push([1.0 - w, w, 0.0, 0.0]);
+        }
+    }
+    for ring in 0..6u32 {
+        for side in 0..4 {
+            let a = ring * 4 + side;
+            let b = ring * 4 + (side + 1) % 4;
+            mesh.indices.extend([a, a + 4, b, b, a + 4, b + 4]);
+        }
+    }
+    mesh.normals = mesh.computed_normals();
+    mesh
+}
+
+/// Joint 1 bends and twists about the bar's middle; joint 0 shifts and grows a little.
+fn pose(angle: f32) -> [Transform; 2] {
+    let pivot = Vec3::new(0.0, 1.0, 0.0);
+    let rotation = Quat::from_axis_angle(Vec3::new(0.3, 1.0, 0.6).normalize_or_zero(), angle);
+    [
+        Transform {
+            translation: Vec3::new(0.1, 0.0, 0.05),
+            rotation: Quat::from_axis_angle(Vec3::Y, angle * 0.25),
+            scale: Vec3::new(1.1, 1.1, 1.1),
+        },
+        Transform {
+            translation: pivot - rotation.rotate(pivot),
+            rotation,
+            scale: Vec3::ONE,
+        },
+    ]
+}
+
+fn matrices(pose: &[Transform]) -> Vec<Mat4> {
+    pose.iter()
+        .map(|t| euc_renderer::math::instance_matrix(t, Vec3::ZERO))
+        .collect()
+}
+
+/// The renderer's vertex skinning (`skin_point` and `skin_normal` from its scene shader) run in
+/// compute over one instance's vertices: the reference the compute pass must match.
+const REFERENCE_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> source: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> job: vec4<u32>;
+
+@compute @workgroup_size(64)
+fn reference(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= job.z) {
+        return;
+    }
+    let s = (job.y + i) * 16u;
+    let p = bitcast<vec3<f32>>(vec3<u32>(source[s], source[s + 1u], source[s + 2u]));
+    let n = bitcast<vec3<f32>>(vec3<u32>(source[s + 3u], source[s + 4u], source[s + 5u]));
+    let joints = vec4<u32>(source[s + 8u] & 0xffffu, source[s + 8u] >> 16u, source[s + 9u] & 0xffffu, source[s + 9u] >> 16u);
+    let w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
+    let base = instance_info[job.x].w;
+    let now = skin_point(base, joints, w, p, false);
+    let before = skin_point(base, joints, w, p, true);
+    let normal = normalize(skin_normal(base, joints, w, n));
+    let o = i * 12u;
+    out[o] = now.x; out[o + 1u] = now.y; out[o + 2u] = now.z;
+    out[o + 3u] = normal.x; out[o + 4u] = normal.y; out[o + 5u] = normal.z;
+    out[o + 8u] = before.x; out[o + 9u] = before.y; out[o + 10u] = before.z;
+}
+"#;
+
+#[derive(Default)]
+struct ReferenceState {
+    instance: Option<(InstanceId, u32, u32)>,
+    out: Option<Buffer>,
+}
+
+/// Runs [`REFERENCE_WGSL`] for one instance every frame.
+struct ReferenceFeature {
+    state: Arc<Mutex<ReferenceState>>,
+    gpu: Option<(PipelineHandle, BindGroupLayout, Buffer)>,
+}
+
+impl RenderFeature for ReferenceFeature {
+    fn name(&self) -> &'static str {
+        "test.vertex_skinning"
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let compute = ShaderStages::COMPUTE;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "test.vertex_skinning",
+            vec![
+                BindGroupLayoutEntry::new(0, compute, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(1, compute, BindingType::STORAGE_RW),
+                BindGroupLayoutEntry::new(2, compute, BindingType::UniformBuffer),
+            ],
+        ))?;
+        let source = format!("{SCENE_WGSL}{REFERENCE_WGSL}");
+        let pipeline = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: "test.vertex_skinning".into(),
+                shader: ctx.shaders.stage(&source, "reference"),
+                layouts: vec![layout, ctx.scene.layout()],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let job = device.create_buffer(&BufferDesc::new(
+            "test.vertex_skinning.job",
+            16,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        self.gpu = Some((pipeline, layout, job));
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let mut state = self.state.lock().unwrap();
+        let Some((instance, first, count)) = state.instance else {
+            return Ok(());
+        };
+        let Some((_, _, job)) = self.gpu else {
+            return Ok(());
+        };
+        if state.out.is_none() {
+            state.out = Some(ctx.device.create_buffer(&BufferDesc::new(
+                "test.vertex_skinning.out",
+                count as u64 * 48,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            ))?);
+        }
+        let slot = ctx.scene.slot(instance).unwrap();
+        let words: Vec<u8> = [slot, first, count, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        ctx.device.write_buffer(job, 0, &words)?;
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let state = self.state.lock().unwrap();
+        let (Some((pipeline, layout, job)), Some(out), Some((_, _, count))) =
+            (self.gpu, state.out, state.instance)
+        else {
+            return;
+        };
+        let source = ctx.scene.meshes().skinned_vertices();
+        let scene_group = ctx.scene_group;
+        graph.import_buffer("test.vertex_skinning.out", out, AccessScope::VERTEX);
+        graph.add_pass(
+            "test.vertex_skinning",
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                if let Some(b) = pass.buffer("test.vertex_skinning.out") {
+                    pass.write_buffer(b, BufferWrite::Storage);
+                }
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("test.vertex_skinning"));
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "test.vertex_skinning",
+                            layout,
+                            vec![
+                                BindingResource::buffer(source),
+                                BindingResource::buffer(out),
+                                BindingResource::buffer(job),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.dispatch(count.div_ceil(64), 1, 1);
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+    }
+}
+
+fn floats(device: &Device, buffer: Buffer, count: u32) -> Vec<[f32; 12]> {
+    let bytes = device.read_buffer(buffer, 0, count as u64 * 48).unwrap();
+    let f: Vec<f32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    f.as_chunks::<12>().0.to_vec()
+}
+
+fn near(a: [f32; 3], b: [f32; 3], tolerance: f32) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance)
+}
+
+fn v3(v: Vec3) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+struct Setup {
+    r: Renderer,
+    skinning: Skinning,
+    instance: InstanceId,
+    geometry: euc_renderer::GeometryId,
+    mesh: MeshData,
+}
+
+/// A renderer with the skinning feature, and one bar instance it skins (also drawn by the
+/// renderer's own vertex-skinned bin).
+fn setup(reference: Option<Arc<Mutex<ReferenceState>>>) -> Option<Setup> {
+    let device = Device::headless().ok()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = SkinningFeature::default();
+    let skinning = feature.skinning();
+    r.add_feature(Box::new(feature)).unwrap();
+    let mesh = bar();
+    let scene = r.scene_mut();
+    let handle = scene.meshes_mut().upload(&device, &mesh).unwrap();
+    let geometry = scene.meshes_mut().single(handle).unwrap();
+    let instance = scene
+        .spawn(InstanceDesc::new(geometry, at(0.0, -1.0, 0.0)))
+        .unwrap();
+    let source = SkinSource::new(scene, handle, &mesh).unwrap();
+    assert_eq!((source.vertex_count, source.joints), (28, 2));
+    skinning.add(instance, source);
+    if let Some(state) = reference {
+        state.lock().unwrap().instance = Some((instance, source.first_vertex, source.vertex_count));
+        r.add_feature(Box::new(ReferenceFeature { state, gpu: None }))
+            .unwrap();
+    }
+    Some(Setup {
+        r,
+        skinning,
+        instance,
+        geometry,
+        mesh,
+    })
+}
+
+fn frame(r: &mut Renderer) {
+    r.render(&FrameInput {
+        views: &[camera()],
+        time: 0.0,
+    })
+    .expect("frame");
+}
+
+#[test]
+fn compute_skinning_matches_vertex_skinning() {
+    let reference = Arc::new(Mutex::new(ReferenceState::default()));
+    let Some(mut s) = setup(Some(reference.clone())) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    for angle in [0.4f32, -0.9, 1.3] {
+        s.skinning
+            .set_pose(s.r.scene_mut(), s.instance, &matrices(&pose(angle)))
+            .unwrap();
+        frame(&mut s.r);
+        let skinned = s.skinning.read(&device, s.instance).unwrap();
+        let out = reference.lock().unwrap().out.unwrap();
+        let expected = floats(&device, out, s.mesh.positions.len() as u32);
+        assert_eq!(skinned.len(), expected.len());
+        for (i, (got, want)) in skinned.iter().zip(&expected).enumerate() {
+            let pos = [want[0], want[1], want[2]];
+            let normal = [want[3], want[4], want[5]];
+            let previous = [want[8], want[9], want[10]];
+            assert!(
+                near(got.position, pos, 1e-4),
+                "vertex {i} at {angle}: {got:?} {want:?}"
+            );
+            assert!(near(got.normal, normal, 1e-4), "normal {i} at {angle}");
+            assert!(
+                near(got.previous, previous, 1e-4),
+                "previous {i} at {angle}"
+            );
+            assert_eq!(got.uv, s.mesh.uvs[i]);
+        }
+    }
+    let report = s.r.last_report();
+    assert_eq!(
+        report
+            .passes
+            .iter()
+            .filter(|p| p.ends_with(SKIN_PASS))
+            .count(),
+        1,
+        "{:?}",
+        report.passes
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn dual_quaternion_skinning_matches_its_cpu_oracle() {
+    let Some(mut s) = setup(None) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    // The setting reaches the pass.
+    let changed = s.r.apply_settings(&|key| {
+        (key == "geo.skinning_method").then(|| SettingValue::Text("dualquat".into()))
+    });
+    assert!(
+        changed.iter().any(|k| k == "geo.skinning_method"),
+        "{changed:?}"
+    );
+    assert_eq!(s.skinning.method(), SkinningMethod::DualQuat);
+    let (first, second) = (pose(0.5), pose(1.4));
+    for p in [&first, &second] {
+        s.skinning
+            .set_pose(s.r.scene_mut(), s.instance, &matrices(p))
+            .unwrap();
+        frame(&mut s.r);
+    }
+    let skinned = s.skinning.read(&device, s.instance).unwrap();
+    for (i, v) in skinned.iter().enumerate() {
+        let weights = SkinWeights {
+            joints: s.mesh.joints[i],
+            weights: s.mesh.weights[i],
+        };
+        let p = Vec3::new(
+            s.mesh.positions[i][0],
+            s.mesh.positions[i][1],
+            s.mesh.positions[i][2],
+        );
+        let n = Vec3::new(
+            s.mesh.normals[i][0],
+            s.mesh.normals[i][1],
+            s.mesh.normals[i][2],
+        );
+        assert!(
+            near(v.position, v3(skin_point_dq(p, &second, weights)), 1e-4),
+            "vertex {i}: {v:?}"
+        );
+        assert!(
+            near(v.previous, v3(skin_point_dq(p, &first, weights)), 1e-4),
+            "previous {i}"
+        );
+        assert!(
+            near(v.normal, v3(skin_normal_dq(n, &second, weights)), 1e-4),
+            "normal {i}"
+        );
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_crowd_skins_in_one_dispatch_and_bounds_follow_the_pose() {
+    let Some(mut s) = setup(None) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    let geometry = s.geometry;
+    let source = s.skinning.source(s.instance).unwrap();
+    let scene = s.r.scene_mut();
+    let mut crowd = vec![s.instance];
+    for k in 1..64 {
+        let instance = scene
+            .spawn(InstanceDesc::new(
+                geometry,
+                at(k as f64 * 0.5 - 16.0, -1.0, -6.0),
+            ))
+            .unwrap();
+        s.skinning.add(instance, source);
+        crowd.push(instance);
+    }
+    for (k, instance) in crowd.iter().enumerate() {
+        s.skinning
+            .set_pose(
+                s.r.scene_mut(),
+                *instance,
+                &matrices(&pose(k as f32 * 0.05)),
+            )
+            .unwrap();
+    }
+    frame(&mut s.r);
+    let stats = s.skinning.stats();
+    assert_eq!((stats.instances, stats.vertices), (64, 64 * 28));
+    let report = s.r.last_report();
+    assert_eq!(
+        report
+            .passes
+            .iter()
+            .filter(|p| p.ends_with(SKIN_PASS))
+            .count(),
+        1
+    );
+    // Every skinned vertex lies in its instance's posed sphere.
+    for instance in &crowd {
+        let (centre, radius) = s.skinning.local_bounds(*instance).unwrap();
+        for v in s.skinning.read(&device, *instance).unwrap() {
+            let p = Vec3::new(v.position[0], v.position[1], v.position[2]);
+            assert!((p - centre).length() <= radius + 1e-4);
+        }
+    }
+    // Removed instances stop being skinned.
+    for instance in &crowd[32..] {
+        s.skinning.remove(*instance);
+    }
+    frame(&mut s.r);
+    assert_eq!(s.skinning.stats().instances, 32);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

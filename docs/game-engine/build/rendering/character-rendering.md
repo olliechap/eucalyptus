@@ -10,8 +10,9 @@
 
 ## Where the code stands
 
-- `CharacterFeature`: compute skinning (`char.skin`, linear blend, four joints), G-buffer and shadow
-  passes, per-view frustum culling by a pose-following sphere, `Characters` handle (`set_pose`,
+- `CharacterFeature`: G-buffer and shadow passes drawing from geometry's compute skinning
+  (`geo.skin` into `geo.skinned`, linear or dual quaternion; GEOM-04), per-view frustum culling by
+  geometry's pose-following sphere, `Characters` handle (`set_pose`,
   `set_pose_rows`, `bounds`, `drawn`).
 - ECS characters (`components.rs`, CHAR-01): `SkinnedCharacter`, `WorldTransform` and
   `CharacterPose` are extracted into the render world and synced to the scene in `update_scene`.
