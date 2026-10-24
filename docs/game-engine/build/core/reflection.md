@@ -190,6 +190,28 @@ tests for field-id reuse; optional generated codecs for replication.
 
 **Spec.** [Evolution path](../../modules/core/reflection.md#evolution-path) v3.
 
+### REFL-09 Settings files reader in reflection
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | review |
+
+**Scope.** Move the settings files reader and writer (`load_catalogue`, `LoadedCatalogue`,
+`load_values`, `save_value`, `config_dir`, `games`, `MODULES_DIR`, `SETTINGS_SUFFIX`, `GAMES_DIR`,
+`PROJECT_CONFIG_DIR`) from `euc_knowledge::settings` into `euc_reflect::settings::files`, behind a
+new non-default `project-files` feature. `euc_knowledge` re-exports them under their old paths and
+keeps `check_project` and `settings_path`, which need the module specs. Module surfaces below
+layer 6 that read settings (MAT-14, SET-10, NAV-13) then move without `euc_knowledge`. Behaviour
+does not change, and a saved value's file header stays byte-identical. Chosen by a design review
+on 2026-10-24 over host injection and splitting the surfaces.
+
+**Tests.** `reads_the_catalogue_and_reports_strays`, `saves_and_removes_values_per_module` (in
+`euc_reflect`, over a small project in a temp folder); `the_engine_settings_catalogue_is_sound`
+stays in `euc_knowledge`.
+
+**Spec.** [Reflection](../../modules/core/reflection.md), Interface requests;
+[settings](../../settings.md).
+
 ## Module rules for implementers
 
 1. Decoding untrusted bytes never panics and never allocates without a bound.

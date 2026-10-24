@@ -144,7 +144,7 @@ platform.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | REFL-09 | todo |
 
 **Scope.** The `settings_*` tools live in `euc_engine_mcp/src/settings.rs` today. Move them into `euc_settings`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

@@ -15,7 +15,8 @@ Every engine module says what can be configured about it in one file beside its 
 MCP server's `settings_*` tools and the engine crates all read those files, so a setting has one
 name, one default, one range and one set of rules everywhere. This is README principle 8
 ("everything reflectable") for settings: [reflection](modules/core/reflection.md) owns the
-format, in `euc_reflect::settings`.
+format, in `euc_reflect::settings`, and the reader and writer of the files, in
+`euc_reflect::settings::files` behind its `project-files` feature (REFL-09).
 
 A setting that the engine does not read yet is still declared. The studio shows it greyed out
 with the phase it arrives in, and the tools refuse to change it, so the full set is visible from

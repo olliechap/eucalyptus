@@ -8,7 +8,11 @@
 //!
 //! This module parses declarations ([`ModuleSettings`]), checks a whole [`Catalogue`], resolves
 //! saved [`Values`] against it (default, then the quality preset, then the saved value), and
-//! evaluates the [`Rule`]s that keep modules consistent with each other. It reads no files.
+//! evaluates the [`Rule`]s that keep modules consistent with each other. It reads no files;
+//! [`files`], behind the `project-files` feature, finds and reads them for tools (REFL-09).
+
+#[cfg(feature = "project-files")]
+pub mod files;
 
 use std::collections::BTreeMap;
 use std::fmt;
