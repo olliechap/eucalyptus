@@ -1,20 +1,21 @@
 //! `post_*`: the post stack a profile gives, and the post feature's exposure, GPU pass timings
-//! and stage captures on this machine's adapter (POST-01).
+//! and stage captures on this machine's adapter (POST-01). It lives here behind the `tools`
+//! feature (POST-13); `euc_engine_mcp` registers it.
 //!
 //! `post_get_stack` reads the stack a profile installs. `post_pass_timings` and `post_capture`
 //! render a small built-in scene through the post feature and return its GPU milliseconds per
 //! pass, or one stage as a PNG, with the exposure the view settled on. On a software adapter
 //! the timings say nothing about a frame budget.
 
+use crate::color::srgb_encode;
+use crate::{
+    ExposureMode, ExposureReadout, PostFeature, PostHandle, PostProfile, PostStack, Stage,
+};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_asset_pipeline::encode_png;
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_post::color::srgb_encode;
-use euc_post::{
-    ExposureMode, ExposureReadout, PostFeature, PostHandle, PostProfile, PostStack, Stage,
-};
 use euc_renderer::{
     FrameInput, InstanceDesc, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
 };

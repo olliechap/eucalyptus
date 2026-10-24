@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod color;
 pub mod exposure;
 mod feature;
@@ -20,6 +22,8 @@ pub use access::{
     cas_sharpen, cas_sharpen_hdr, sharpen_proxy, sharpen_unproxy, AccessSettings, ColorVision,
     FlashLimiter, Mat3, FLASH_MAX_RISE,
 };
+#[cfg(feature = "tools")]
+pub use agent_surface::{PostSurface, MAX_POST_FRAMES};
 pub use color::{
     aces_fitted, agx, bake_lut, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d, Tonemapper,
 };
