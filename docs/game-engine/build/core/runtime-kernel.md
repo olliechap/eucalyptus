@@ -359,7 +359,7 @@ critical-path reports for agents.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | todo |
+| P3a | S | MCP-15 | review |
 
 **Scope.** The `kernel_*` tools live in `euc_engine_mcp/src/kernel.rs` today. Move them into `euc_kernel`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -368,6 +368,8 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Notes (implementer).** Ollie approved the peer edge `("euc_kernel", "euc_agent_surface")` on 2026-10-24, after the protected-file review approved it with conditions; the edge, its comment and the reworded `euc_agent_surface` comment in `engine/layers.ron` follow them. The surface is `euc_kernel/src/agent_surface.rs`: `KernelSurface::new(Arc<dyn SessionAccess>)`, `SessionKernel` (the host's part; `SessionKernel::headless` builds it) and `KernelControl` (pause and time scale, the surface's own part). Its unit tests drive it over a small fake host; the old host tests moved unchanged to `euc_engine_mcp/tests/kernel.rs`. Tool names, schemas and versions are unchanged. The ECS edge (ECS-15) is not part of this change.
 
 ## Module rules for implementers
 

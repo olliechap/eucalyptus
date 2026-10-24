@@ -20,7 +20,7 @@ euc_agents = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }
 euc_ecs = { workspace = true }
-euc_kernel = { workspace = true }
+euc_kernel = { workspace = true, features = ["tools"] }
 euc_io = { workspace = true, features = ["tools"] }
 euc_input = { workspace = true, features = ["tools"] }
 euc_platform = { workspace = true }

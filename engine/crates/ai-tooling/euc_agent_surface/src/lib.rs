@@ -19,8 +19,9 @@
 //! Tool names are `<namespace>_<verb>` in lower case (`asset_inspect`). That shape is a
 //! valid tool name for every model API, including those that reject dots.
 //!
-//! This crate is layer-exempt (EMCP-D1 in `docs/game-engine/modules/ai-tooling/engine-mcp.md`):
-//! a module at any layer may implement [`AgentSurface`] without depending on tooling crates.
+//! This crate sits at L0 (EMCP-D1 in `docs/game-engine/modules/ai-tooling/engine-mcp.md`), so a
+//! module at any layer may implement [`AgentSurface`] without depending on tooling crates; an L0
+//! crate that implements it still lists a peer edge, optional under its `tools` feature.
 
 #![forbid(unsafe_code)]
 

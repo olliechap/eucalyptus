@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::kernel::SessionKernel;
+use euc_kernel::SessionKernel;
 
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
@@ -513,12 +513,18 @@ impl SessionMut for Session {
         if ty == TypeId::of::<World>() {
             return Some(&self.world);
         }
+        if ty == TypeId::of::<SessionKernel>() {
+            return Some(&self.kernel);
+        }
         self.parts.get(&ty).map(|part| &**part as &dyn Any)
     }
 
     fn part_mut(&mut self, ty: TypeId) -> Option<&mut dyn Any> {
         if ty == TypeId::of::<World>() {
             return Some(&mut self.world);
+        }
+        if ty == TypeId::of::<SessionKernel>() {
+            return Some(&mut self.kernel);
         }
         self.parts
             .get_mut(&ty)
@@ -655,7 +661,8 @@ impl AgentSurface for SessionSurface {
                 let id = format!("s{}", sessions.next_id);
                 sessions.next_id += 1;
                 let mut world = sessions.new_world();
-                let kernel = SessionKernel::new(TICK_HZ)?;
+                let kernel = SessionKernel::headless(TICK_HZ)
+                    .map_err(|err| ToolError::failed(err.to_string()))?;
                 world.set_job_system(Arc::clone(&kernel.jobs));
                 let systems: Vec<&str> = world.system_names().collect();
                 let out = json!({
