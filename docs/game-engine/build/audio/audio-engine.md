@@ -182,7 +182,7 @@ doors and interiors.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `audio_*` tools live in `euc_engine_mcp/src/audio.rs` today. Move them into `euc_audio`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

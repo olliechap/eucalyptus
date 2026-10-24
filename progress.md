@@ -724,6 +724,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - Voice management with stealing and virtual voices; parameters driving events and buses; `post_at_tick`.
 - Allocation-free mixer on a cpal device thread or headless; mono, night mode, focus mute, bus volumes.
 - WAV capture of the mix off the real-time thread; `audio_*` agent tools over a headless engine (AUD-04, review).
+- The `audio_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (AUD-11, review).
 - The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, review).
 
 **To do**
