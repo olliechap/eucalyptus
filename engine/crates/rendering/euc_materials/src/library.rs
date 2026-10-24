@@ -306,6 +306,7 @@ impl MaterialLibrary {
                     switches: switches.clone(),
                     includes: self.includes.clone(),
                     limits: Some(self.settings.cost_limits()),
+                    ..CompileOptions::default()
                 };
                 match graph.compile(&options) {
                     Ok(compiled) => PermutationCompile {

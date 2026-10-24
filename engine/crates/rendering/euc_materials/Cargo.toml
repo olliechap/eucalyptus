@@ -29,6 +29,8 @@ serde_json = { workspace = true }
 euc_asset_pipeline = { workspace = true }
 euc_lighting = { workspace = true }
 euc_math = { workspace = true }
+# The shared visibility-buffer test scene (MAT-03).
+euc_renderer = { workspace = true, features = ["test-scene"] }
 
 [lints.rust]
 unsafe_code = "forbid"

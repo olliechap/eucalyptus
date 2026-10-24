@@ -1,5 +1,7 @@
 //! Mesh storage: one vertex buffer per vertex layout and one index buffer, carved up by a
 //! first-fit suballocator, plus the geometry table that groups meshes into discrete LODs.
+//! The vertex and index pools are also storage buffers, so the visibility buffer's fetch
+//! ([`crate::shaders::VIS_FETCH_WGSL`]) reads them.
 //!
 //! Static vertices are 56 bytes (position, normal, uv, tangent, then the second UV set). Skinned
 //! vertices are 80 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
@@ -357,23 +359,30 @@ pub struct MeshPool {
 
 impl MeshPool {
     pub fn new(device: &Device) -> Result<Self, RenderError> {
-        let vertex_usage = BufferUsage::VERTEX | BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
+        // Storage too: the visibility buffer's fetch reads the vertices and indices.
+        let vertex_usage = BufferUsage::VERTEX
+            | BufferUsage::STORAGE
+            | BufferUsage::COPY_SRC
+            | BufferUsage::COPY_DST;
         Ok(Self {
             static_vertices: device.create_buffer(&BufferDesc::new(
                 "renderer.mesh.static",
                 INITIAL_VERTICES as u64 * STATIC_STRIDE,
                 vertex_usage,
             ))?,
-            // Storage too: geometry's compute skinning reads it (GEOM-04).
+            // Geometry's compute skinning reads it too (GEOM-04).
             skinned_vertices: device.create_buffer(&BufferDesc::new(
                 "renderer.mesh.skinned",
                 INITIAL_VERTICES as u64 * SKINNED_STRIDE,
-                vertex_usage | BufferUsage::STORAGE,
+                vertex_usage,
             ))?,
             indices: device.create_buffer(&BufferDesc::new(
                 "renderer.mesh.indices",
                 INITIAL_INDICES as u64 * 4,
-                BufferUsage::INDEX | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+                BufferUsage::INDEX
+                    | BufferUsage::STORAGE
+                    | BufferUsage::COPY_SRC
+                    | BufferUsage::COPY_DST,
             ))?,
             geometry_table: device.create_buffer(&BufferDesc::new(
                 "renderer.geometry_table",
@@ -831,5 +840,48 @@ mod tests {
     fn grown_doubles_at_least() {
         assert_eq!(grown(1024, 10).unwrap(), 2048);
         assert_eq!(grown(1024, 5000).unwrap(), 8192);
+    }
+
+    #[test]
+    fn mesh_pool_buffers_bind_as_storage() {
+        use crate::vis::vis_fetch_layout_desc;
+        use euc_rhi::{BindGroupDesc, BindingResource, BufferDesc};
+        let Ok(device) = Device::headless() else {
+            return;
+        };
+        let mut pool = MeshPool::new(&device).unwrap();
+        let records = device
+            .create_buffer(&BufferDesc::new("test.records", 64, BufferUsage::STORAGE))
+            .unwrap();
+        let layout = device
+            .create_bind_group_layout(&vis_fetch_layout_desc())
+            .unwrap();
+        let bind = |pool: &MeshPool| {
+            device
+                .create_bind_group(&BindGroupDesc::sequential(
+                    "test.vis_fetch",
+                    layout,
+                    vec![
+                        BindingResource::buffer(records),
+                        BindingResource::buffer(pool.static_vertices()),
+                        BindingResource::buffer(pool.skinned_vertices()),
+                        BindingResource::buffer(pool.indices()),
+                    ],
+                ))
+                .unwrap()
+        };
+        bind(&pool);
+        // Grow both pools past their first size: the new buffers bind as storage too.
+        let mut big = MeshData::cube(0.5);
+        let n = INITIAL_VERTICES as usize + 8;
+        big.positions = (0..n).map(|i| [i as f32, 0.0, 0.0]).collect();
+        big.normals.clear();
+        big.uvs.clear();
+        big.tangents.clear();
+        big.indices = (0..INITIAL_INDICES + 2).map(|i| i % n as u32).collect();
+        pool.upload(&device, &big).unwrap();
+        assert!(pool.usage()[0].1 > INITIAL_VERTICES && pool.usage()[2].1 > INITIAL_INDICES);
+        bind(&pool);
+        assert_eq!(device.take_validation_errors(), Vec::new());
     }
 }

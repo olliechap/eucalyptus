@@ -9,6 +9,11 @@ publish.workspace = true
 side = "client"
 ships = true
 
+[features]
+# The shared test scene of the visibility-buffer work (MAT-03, REND-06, GEOM-02); never in a
+# shipping build.
+test-scene = []
+
 [dependencies]
 euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
@@ -21,6 +26,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_io = { workspace = true }
+euc_renderer = { path = ".", features = ["test-scene"] }
 
 [lints.rust]
 unsafe_code = "forbid"

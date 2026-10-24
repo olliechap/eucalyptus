@@ -49,6 +49,9 @@ const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
 // `MATERIAL_FLAG_FEATURE_DRAWN`, in `Material.params.z` as raw bits.
 const MATERIAL_FEATURE_DRAWN: u32 = 1u;
+// `MATERIAL_FLAG_RESOLVED` and `MATERIAL_FLAG_TWO_SIDED`, in the same bits.
+const MATERIAL_RESOLVED: u32 = 2u;
+const MATERIAL_TWO_SIDED: u32 = 4u;
 
 fn material_flags(material: u32) -> u32 {
     return bitcast<u32>(materials[material].params.z);
@@ -145,6 +148,241 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
     n.x = n.x + select(t, -t, n.x >= 0.0);
     n.y = n.y + select(t, -t, n.y >= 0.0);
     return normalize(n);
+}
+"#;
+
+/// The visibility buffer's fetch ([`crate::vis`]): group 2 bindings 0 to 3 hold the view's
+/// cluster records and the mesh pool's static vertices, skinned vertices and indices. It follows
+/// [`VIEW_WGSL`] and [`SCENE_WGSL`]: it rebuilds a cluster's triangles in world space as the
+/// scene's vertex shaders place them, and computes perspective-correct barycentrics with their
+/// one-pixel differences (the CPU twin is [`crate::vis::barycentrics`]).
+pub const VIS_FETCH_WGSL: &str = r#"
+@group(2) @binding(0) var<storage, read> vis_clusters: array<vec4<u32>>;
+@group(2) @binding(1) var<storage, read> vis_static: array<u32>;
+@group(2) @binding(2) var<storage, read> vis_skinned: array<u32>;
+@group(2) @binding(3) var<storage, read> vis_indices: array<u32>;
+
+const VIS_TRIANGLE_BITS: u32 = 7u;
+const VIS_SOURCE_STATIC: u32 = 0u;
+const VIS_SOURCE_SKINNED: u32 = 1u;
+// Words per vertex in the mesh pool (STATIC_STRIDE and SKINNED_STRIDE over 4).
+const VIS_STATIC_WORDS: u32 = 14u;
+const VIS_SKINNED_WORDS: u32 = 20u;
+
+struct VisCluster {
+    slot: u32,
+    lod: u32,
+    first_index: u32,
+    base_vertex: i32,
+    triangles: u32,
+    source: u32,
+};
+
+fn vis_cluster(index: u32) -> VisCluster {
+    let w = vis_clusters[index];
+    var c: VisCluster;
+    c.slot = w.x & SLOT_MASK;
+    c.lod = w.x >> 28u;
+    c.first_index = w.y;
+    c.base_vertex = bitcast<i32>(w.z);
+    c.triangles = w.w & 0xffu;
+    c.source = (w.w >> 8u) & 0xfu;
+    return c;
+}
+
+struct VisVertex {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    uv1: vec2<f32>,
+    tangent: vec4<f32>,
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+};
+
+fn vis_word(source: u32, word: u32) -> u32 {
+    if (source == VIS_SOURCE_SKINNED) {
+        return vis_skinned[word];
+    }
+    return vis_static[word];
+}
+
+fn vis_f2(source: u32, word: u32) -> vec2<f32> {
+    return vec2<f32>(bitcast<f32>(vis_word(source, word)), bitcast<f32>(vis_word(source, word + 1u)));
+}
+
+fn vis_f3(source: u32, word: u32) -> vec3<f32> {
+    return vec3<f32>(vis_f2(source, word), bitcast<f32>(vis_word(source, word + 2u)));
+}
+
+fn vis_f4(source: u32, word: u32) -> vec4<f32> {
+    return vec4<f32>(vis_f2(source, word), vis_f2(source, word + 2u));
+}
+
+// Static: words 0-2 position, 3-5 normal, 6-7 uv, 8-11 tangent, 12-13 uv1. Skinned: 0-2
+// position, 3-5 normal, 6-7 uv, 8-9 joints (u16 pairs, low half first), 10-13 weights, 14-15
+// uv1, 16-19 tangent.
+fn vis_vertex(source: u32, vertex: u32) -> VisVertex {
+    var v: VisVertex;
+    if (source == VIS_SOURCE_SKINNED) {
+        let o = vertex * VIS_SKINNED_WORDS;
+        v.position = vis_f3(source, o);
+        v.normal = vis_f3(source, o + 3u);
+        v.uv = vis_f2(source, o + 6u);
+        let j01 = vis_skinned[o + 8u];
+        let j23 = vis_skinned[o + 9u];
+        v.joints = vec4<u32>(j01 & 0xffffu, j01 >> 16u, j23 & 0xffffu, j23 >> 16u);
+        v.weights = vis_f4(source, o + 10u);
+        v.uv1 = vis_f2(source, o + 14u);
+        v.tangent = vis_f4(source, o + 16u);
+    } else {
+        let o = vertex * VIS_STATIC_WORDS;
+        v.position = vis_f3(source, o);
+        v.normal = vis_f3(source, o + 3u);
+        v.uv = vis_f2(source, o + 6u);
+        v.tangent = vis_f4(source, o + 8u);
+        v.uv1 = vis_f2(source, o + 12u);
+        v.joints = vec4<u32>(0u);
+        v.weights = vec4<f32>(0.0);
+    }
+    return v;
+}
+
+struct VisWorldVertex {
+    world: vec3<f32>,
+    prev_world: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+    uv: vec2<f32>,
+    uv1: vec2<f32>,
+};
+
+// One vertex as the scene's vertex shaders place it: skinned when the slot has a palette and the
+// source is skinned, then the instance transform. `normal` is `instance_normal`'s unnormalised
+// result and `tangent` `instance_tangent`'s, what the raster pipelines pass to their fragments.
+fn vis_world_vertex(slot: u32, source: u32, vertex: u32) -> VisWorldVertex {
+    let v = vis_vertex(source, vertex);
+    let base = instance_info[slot].w;
+    var local = v.position;
+    var prev_local = v.position;
+    var local_normal = v.normal;
+    var local_tangent = v.tangent;
+    if (source == VIS_SOURCE_SKINNED && base != NO_SKIN) {
+        local = skin_point(base, v.joints, v.weights, v.position, false);
+        prev_local = skin_point(base, v.joints, v.weights, v.position, true);
+        local_normal = skin_normal(base, v.joints, v.weights, v.normal);
+        local_tangent = skin_tangent(base, v.joints, v.weights, v.tangent);
+    }
+    var out: VisWorldVertex;
+    out.world = instance_point(slot, local);
+    out.prev_world = prev_instance_point(slot, prev_local);
+    out.normal = instance_normal(slot, local_normal);
+    out.tangent = instance_tangent(slot, local_tangent);
+    out.uv = v.uv;
+    out.uv1 = v.uv1;
+    return out;
+}
+
+// Absolute vertex indices of `triangle` in a cluster.
+fn vis_triangle(c: VisCluster, triangle: u32) -> vec3<u32> {
+    let i = c.first_index + 3u * triangle;
+    return vec3<u32>(
+        u32(i32(vis_indices[i]) + c.base_vertex),
+        u32(i32(vis_indices[i + 1u]) + c.base_vertex),
+        u32(i32(vis_indices[i + 2u]) + c.base_vertex),
+    );
+}
+
+// For id rasters drawn as `draw(384, clusters, 0, first)`: the clip position of corner `corner`
+// (0..383) of record `cluster`; vec4(0) (degenerate) past the record's triangles.
+fn vis_cluster_clip(cluster: u32, corner: u32) -> vec4<f32> {
+    let c = vis_cluster(cluster);
+    if (corner / 3u >= c.triangles) {
+        return vec4<f32>(0.0);
+    }
+    let vertex = u32(i32(vis_indices[c.first_index + corner]) + c.base_vertex);
+    let w = vis_world_vertex(c.slot, c.source, vertex);
+    return u_view.view_proj * vec4<f32>(w.world, 1.0);
+}
+
+struct VisBarycentrics {
+    b: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    front: bool,
+    ok: bool,
+};
+
+// 2D homogeneous rasterisation (Olano and Greer 1997): right for triangles that cross the
+// camera plane. `pixel` is @builtin(position).xy, a pixel centre.
+fn vis_barycentrics(c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32>, pixel: vec2<f32>) -> VisBarycentrics {
+    let h0 = c0.xyw;
+    let h1 = c1.xyw;
+    let h2 = c2.xyw;
+    let r0 = cross(h1, h2);
+    let r1 = cross(h2, h0);
+    let r2 = cross(h0, h1);
+    let det = dot(r0, h0);
+    let sx = u_view.viewport.z;
+    let sy = u_view.viewport.w;
+    let q = vec3<f32>(pixel.x * 2.0 * sx - 1.0, 1.0 - pixel.y * 2.0 * sy, 1.0);
+    let qx = vec3<f32>(q.x + 2.0 * sx, q.y, 1.0);
+    let qy = vec3<f32>(q.x, q.y - 2.0 * sy, 1.0);
+    let e = vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q));
+    let ex = vec3<f32>(dot(r0, qx), dot(r1, qx), dot(r2, qx));
+    let ey = vec3<f32>(dot(r0, qy), dot(r1, qy), dot(r2, qy));
+    let sum = e.x + e.y + e.z;
+    var out: VisBarycentrics;
+    out.ok = abs(det) >= 1e-20 && abs(sum) >= 1e-20;
+    if (!out.ok) {
+        return out;
+    }
+    out.b = e / sum;
+    out.dx = ex / (ex.x + ex.y + ex.z) - out.b;
+    out.dy = ey / (ey.x + ey.y + ey.z) - out.b;
+    out.front = det > 0.0;
+    return out;
+}
+
+fn vis_interp2(b: vec3<f32>, a0: vec2<f32>, a1: vec2<f32>, a2: vec2<f32>) -> vec2<f32> {
+    return a0 * b.x + a1 * b.y + a2 * b.z;
+}
+
+fn vis_interp3(b: vec3<f32>, a0: vec3<f32>, a1: vec3<f32>, a2: vec3<f32>) -> vec3<f32> {
+    return a0 * b.x + a1 * b.y + a2 * b.z;
+}
+
+fn vis_interp4(b: vec3<f32>, a0: vec4<f32>, a1: vec4<f32>, a2: vec4<f32>) -> vec4<f32> {
+    return a0 * b.x + a1 * b.y + a2 * b.z;
+}
+"#;
+
+/// A material resolve's view of the visibility buffer: group 2 bindings 4 (the ids) and 5 (the
+/// packed tile list). It follows [`VIS_FETCH_WGSL`].
+pub const VIS_RESOLVE_WGSL: &str = r#"
+@group(2) @binding(4) var vis_ids: texture_2d<u32>;
+@group(2) @binding(5) var<storage, read> material_tiles: array<u32>;
+
+const VIS_TILE_SIZE: u32 = 8u;
+
+// Clip position of corner `corner` (0..5, two counter-clockwise triangles) of the 8x8 tile
+// material_tiles[tile]: pixels [8x, 8x + 8) x [8y, 8y + 8) of the render size, at depth 0.
+fn vis_tile_corner(tile: u32, corner: u32) -> vec4<f32> {
+    let packed = material_tiles[tile];
+    let corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0));
+    let pixel = (vec2<f32>(f32(packed & 0xffffu), f32(packed >> 16u)) + corners[corner % 6u]) * f32(VIS_TILE_SIZE);
+    return vec4<f32>(pixel.x * 2.0 * u_view.viewport.z - 1.0, 1.0 - pixel.y * 2.0 * u_view.viewport.w, 0.0, 1.0);
+}
+
+fn vis_id_at(pixel: vec2<i32>) -> u32 {
+    return textureLoad(vis_ids, pixel, 0).x;
+}
+
+// (cluster, triangle) of a non-empty id.
+fn vis_decode(id: u32) -> vec2<u32> {
+    return vec2<u32>((id >> VIS_TRIANGLE_BITS) - 1u, id & ((1u << VIS_TRIANGLE_BITS) - 1u));
 }
 "#;
 

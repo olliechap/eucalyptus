@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-17 |
+| Last updated | 2026-10-24 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -57,11 +57,13 @@
 
 **Done (agent surface in this crate, MAT-14).** The `mat_*` tools (`mat_list`, `mat_get`, `mat_set_parameter`, `mat_create_instance`, `mat_compile`, `mat_permutation_report`) live in `MaterialSurface` behind the `tools` feature, over `euc_agent_surface` without `host`, and read the project's `mat.*` settings through reflection's settings files reader (REFL-09). `euc_engine_mcp` only registers it. Names, schemas and versions are unchanged, and a build without `tools` links none of it.
 
+**Done (visibility-buffer resolve, MAT-03).** Each Surface material compiles a second variant from the same graph walk (`ShaderVariant::Resolve`): one `compile()`, the same `evaluate_material` text, and only the template, the sample emission and the entries differ. The resolve variant samples with `textureSampleGrad` and derives each sampled uv's screen gradients by the chain rule from the barycentric gradients, so it uses no `dpdx`, `dpdy` or `fwidth`. A sample whose uv comes from another sample (a dependent read) or from custom WGSL samples at zero gradient and gets a warning naming the sample, its `uv` pin and the blocking node. The resolve is a fragment entry (`fs_material_resolve`) drawn over the 8 × 8 tile quads of the material's bin with `draw_indirect`, reading the renderer's visibility-buffer contract (`euc_renderer::vis`, `VIS_FETCH_WGSL` and `VIS_RESOLVE_WGSL`); it writes the same G-buffer through the same encoder as the raster. `MaterialRuntime::set_resolve` turns it on (off by default): each Surface module then keeps a resolve pipeline, and an instance whose resolve pipeline is ready gets `MATERIAL_FLAG_RESOLVED`; `MATERIAL_FLAG_TWO_SIDED` mirrors two-sidedness for id rasters. `MaterialFeature` resolves those instances when the visibility resources are in the graph and raster-draws the rest in the same pass. Masked materials, and materials whose resolve is still compiling or failed, stay on the raster path. With resolve on, the PSO manifest and `PsoCook::set_resolve` add one resolve record per Surface permutation; off, both are unchanged. The id raster, the GPU classification and the `visbuffer` pipeline are the renderer's (REND-06): the tests use a test-only id raster over the shared test scene (`euc_renderer::test_scene`). Tests: `resolve_matches_the_raster_gbuffer`, `resolve_derivatives_track_hardware_derivatives`, `resolve_leaves_masked_and_pending_materials_on_the_raster_path`, `resolve_pipelines_enter_the_manifest_only_when_on`, `debug_bins_colour_resolved_pixels_as_raster_does`, `every_node_kind_compiles_in_the_resolve_variant`, and the compiler's `resolve_*` tests.
+
 **Still to do.**
 
 - Slang codegen and the `ShaderCompiler` cache, with SPIR-V, DXIL and MetalLib targets.
 - Bindless parameters. v1 binds one group per instance and replays the scene draw for each.
-- The visibility-buffer classify and resolve passes, and material bins in that sense.
+- Masked materials in the visibility buffer (an alpha-tested id raster), and resolve bins per pipeline with bindless parameters. Classification and bins are the renderer's (REND-06).
 - A forward pass for the translucent domain. Translucent materials compile but are not drawn.
 - The decal, terrain, volume, post-process, UI and particle domains, and layered BSDFs.
 - Masked surfaces in the renderer's `renderer.shadow_depth` pass, whose draws are GPU-culled and not split by material.
@@ -120,7 +122,7 @@ The two hard requirements are **no shader-compile hitches ever** (competitive re
 13. **Layered BSDF**: slab model (base: diffuse + specular GGX with multiple-scattering compensation; optional coat, sheen, transmission, subsurface hook, anisotropy, thin-film); operators `Mix(a, b, w)` and `Coat(top, bottom, thickness)`; compiled to a bounded closure (≤ 4 slabs after flattening) in the thin G-buffer plus an extended-data buffer for complex pixels.
 14. **Shading-model extension point**: crates register `ShadingModel`s (skin, hair, eye, cloth, foliage two-sided) with their G-buffer encoding and evaluation functions; IDs fit in 4 bits of the G-buffer material flags.
 15. **Material domains (`MaterialDomain`)**: each domain defines required outputs, allowed nodes, entry points and passes: Surface, Masked (alpha test), Translucent (forward+), Decal (deferred decals, DBuffer), Terrain (layered blend, VT), Volume (fog/clouds density functions used by [environment](environment.md)), PostProcess, Ui, Particle ([vfx](vfx.md)).
-16. **Visibility-buffer resolve passes**: per material bin, a compute entry that reconstructs barycentrics and derivatives from the visibility buffer, fetches vertex attributes (geometry-provided functions), evaluates the material, encodes the thin G-buffer; one pipeline per (material, shading model) combination.
+16. **Visibility-buffer resolve passes**: per material bin, an entry that reconstructs barycentrics and derivatives from the visibility buffer, fetches vertex attributes (geometry-provided functions), evaluates the material, encodes the thin G-buffer; one pipeline per (material, shading model) combination. On the wgpu backend the entry is a fragment shader drawn over each bin's tiles, because WebGPU cannot write `Rgba8UnormSrgb` or `Rg16Float` from compute; a compute entry may replace it where typed storage writes allow.
 17. **Masked and WPO hooks**: compiled alpha-test and world-position-offset functions callable from geometry's cull/raster shaders through a function table (by `masked_shader_index`).
 18. **Uber-material fallback**: one precompiled pipeline per domain that evaluates any material instance of the "standard" shading model via parameters only; used while a specific PSO is pending, and as the default for generated or low-importance content.
 19. **PSO key enumeration**: compute the set of `PipelineDesc`s each material needs (domain × passes × vertex path × shading model × target formats) without running the game.
@@ -230,6 +232,9 @@ for each bin (one dispatch, pipeline = (material, shading model, permutation)):
 
 - Analytic derivatives from barycentrics replace hardware quad derivatives so texture LOD and
   filtering are correct in compute.
+- On the wgpu backend the resolve is a fragment entry drawn over each bin's 8 × 8 tile quads
+  (`draw_indirect`), not a compute dispatch, because WebGPU cannot write `Rgba8UnormSrgb` or
+  `Rg16Float` from compute. A compute entry may replace it where typed storage writes allow.
 - Pipelines pending in the RHI cache fall back to the uber-material for their bin; the frame
   never stalls.
 

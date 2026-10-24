@@ -445,7 +445,7 @@ pub enum GeometryBuildError {
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `ValidationRule` | Geometry validation rules, cook reports |
 | [io-streaming](../assets/io-streaming.md) | `IoRequest`, `IoPriority`, `Deadline`, `PrefetchHint`, `ResidencyManager` | Page requests |
 | [world-partition](../world/world-partition.md) | Loaded `CellId` list, `PrefetchHint`s, `HlodSet` meshes | Per-cell instance culling; HLOD meshes render as `ClusterMesh`; imposters for far HLOD levels |
-| [materials-shaders](materials-shaders.md) | Masked/WPO material evaluation hooks (shader functions called from cull/raster) | Visibility buffer contents (instance, cluster, triangle IDs) and attribute fetch functions for resolve |
+| [materials-shaders](materials-shaders.md) | Masked/WPO material evaluation hooks (shader functions called from cull/raster) | Visibility-buffer ids and cluster records in the renderer's contract (renderer, Data formats). The mesh pool's attribute fetch is the renderer's `VIS_FETCH_WGSL`. |
 | [lighting-gi](lighting-gi.md) | VSM page requests as views | Shadow-view culling + raster, fallback meshes for BLAS |
 | [character-rendering](character-rendering.md) | Its `ClothDeformSource` implementation (positions and rebuilt normals) | Skinning path, `SkinnedMesh`, the `ClothDeformSource` trait, deformed buffers, cluster pipeline for hero characters |
 | [animation](../simulation/animation.md) | `SkinningPalette` written in extract | — |

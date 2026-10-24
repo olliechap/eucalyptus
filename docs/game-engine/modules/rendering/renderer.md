@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-19 |
+| Last updated | 2026-10-24 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -27,6 +27,8 @@
 **Done (pixel canvas).** `Canvas2dFeature` and its `Canvas2d` handle (`canvas.rs`) draw 2D games on the `forward2d` pipeline, where they replace the sprite feature. A game uploads RGBA textures once (`add_texture`, `update_texture`, `remove_texture`) and submits a `CanvasFrame` each frame: quads cut from those textures, placed in canvas pixels at a fixed logical resolution (such as 160 by 144), with flips and linear tints, drawn in order in one pass batched by texture. `CanvasScale` fits the canvas to the window by whole pixels with borders (`Integer`, the default), by aspect (`Fit`) or stretched; `canvas_viewport` is the CPU reference. Sampling is nearest, so pixel art stays sharp. The canvas writes the whole output at the UI point, so the UI still draws on top. `BitmapFont` lays text out as quads from a grid of fixed-size glyphs, with the `euc_math::GlyphGrid` layout the UI's bitmap fonts share. A GPU test checks scaled pixels, borders and transparency. The canvas can also draw over a 3D world: `Canvas2dFeature::over_world` declares a `Modify` of the output at the UI point instead of a `Write`, so it builds after post and before the UI, and a frame marked `CanvasFrame::overlay` (`over_world()`) loads the output and draws only its quads, with no background and no borders; a frame that is not an overlay still covers the world, so one game switches between a 2D view and a 3D view with 2D text boxes and menus on top. `GpuScene::set_geometry` swaps an instance's geometry in place, as an animated figure swaps meshes per frame.
 
 **Done (render scale, POST-03).** A view has a render size and an output size. Before it asks for jitter, the renderer asks each feature `RenderFeature::render_scale` (main and editor views only; the first finite answer above 0 wins, at most 1), and for the frame `View::width`/`height` become the render size from `scaled_size` (rounded per axis, at least 1) while `output_width`/`output_height` keep the view's own size. So everything that draws the scene (G-buffer, lighting, VFX, culling, the exposure histogram) runs at the render size with no change, and only output-side code reads `output_size()`: the output texture, the fallback tonemap, the canvas and the UI. `aspect()` uses the output size, so rounding never distorts the image and a scale change is not camera motion. `ViewUniforms` gains `output` (output size and the render-to-output ratio). The renderer never reads `r.post.scale`; post answers the hook. The geometry debug views (`GeometryDebugFeature`) skip a scaled view, since they draw into the output against the G-buffer depth. Tests: `render_scale_sizes_scene_textures_and_keeps_the_output`, `no_answer_renders_native`, `fallback_tonemap_covers_the_output_at_any_scale`, `canvas_lays_out_at_the_output_size`, `scaled_size_rounds_per_axis_and_never_reaches_zero` and `render_scale_keeps_the_projection`.
+
+**Done (visibility-buffer contract, MAT-03).** `euc_renderer::vis` holds the contract the visibility-buffer passes share: the graph names `vis.ids`, `vis.clusters`, `material.bins` and `material.tiles`; the 32-bit id `((cluster + 1) << 7) | triangle`, 0 for empty; 16-byte cluster records and `clusters_of` (128-triangle runs of a mesh range); 16-byte material bins (non-indexed indirect draws of tile quads) and 8 × 8 tiles packed `x | y << 16`; and the two group 2 layouts. `VIS_FETCH_WGSL` fetches records, vertices and indices and reconstructs perspective-correct barycentrics and their screen gradients by 2D homogeneous rasterisation, right for triangles that cross the camera plane; `vis::barycentrics` is its CPU twin, term for term. `VIS_RESOLVE_WGSL` reads the id texture and the tile list. The static and skinned vertex pools and the index pool bind as storage. `MATERIAL_FLAG_RESOLVED` and `MATERIAL_FLAG_TWO_SIDED` mark materials a feature resolves and two-sided ones, for id rasters. The `test-scene` feature (never in a shipping build) holds the shared test scene of the visibility-buffer work (`test_scene::SharedScene`), which MAT-03's tests use and REND-06 and GEOM-02 test against. The id raster, the classification and the `visbuffer` pipeline are not built.
 
 **Still to do.** The visibility buffer, material classification and binning, and custom material shaders (only the default opaque material exists); `forward3d`; `visbuffer`, the default `r.pipeline` value, falls back to `deferred`. Async compute scheduling, extension columns, scatter-shader uploads and the compact static instance layout. Glow and other post effects as features in `euc_post`. Wireframe, cluster IDs, mip level, VT residency and the GPU timings overlay. Virtual texturing, translucency, the `render.*` agent surface and the studio map.
 
@@ -80,7 +82,7 @@ they need; the renderer schedules, allocates, synchronises and submits.
 11. **Frame context (`FrameContext`)**: per-frame data handed to features (frame index, time, views, quality, GPU scene handles, transient allocators, debug flags).
 12. **Render feature API (`RenderFeature`)**: trait with `extract`, `prepare`, `build_passes` phases and named insertion points (`PreDepth`, `VisibilityBuffer`, `MaterialResolve`, `Lighting`, `Translucency`, `PostOpaque`, `Post`, `Ui`, `Debug`).
 13. **Pipeline skeleton**: depth prepass optional, visibility buffer pass (written by [geometry](geometry.md)), material classification and tile binning, deferred material resolve into thin G-buffer, lighting composition, forward+ translucency, post chain hand-off, UI composite, present.
-14. **Material tile binning**: compute pass that classifies screen tiles by material ID from the visibility buffer and builds indirect dispatch lists per material pipeline, consumed by [materials-shaders](materials-shaders.md)' resolve shaders.
+14. **Material tile binning**: compute pass that classifies screen tiles by material ID from the visibility buffer and builds indirect draw lists per material pipeline, consumed by [materials-shaders](materials-shaders.md)' resolve shaders.
 15. **Virtual texturing (`VirtualTexture`, `euc_renderer_vt`)**: sparse virtual textures for terrain and large unique textures; feedback pass at 1/16 resolution; page request prioritisation; physical page cache atlas (BC-compressed) with LRU; indirection textures; streaming via `IoRequest`. A VT is either cooked (pages streamed from tiles) or runtime-produced: another crate registers a `VtPageProducer` that composes missing pages on the GPU (terrain first). A stamp queue carries persistent marks from [vfx](vfx.md) to producers that store them.
 16. **Frame pacing**: integrates the kernel `FrameLoop`, RHI `LatencyProvider` and frames-in-flight cvar; late camera update (re-reads the latest predicted camera transform just before view setup).
 17. **Scalability and budget hooks**: per-feature GPU timing, per-view quality tiers, feature priorities that the dynamic resolution controller and quality scaler use.
@@ -193,7 +195,7 @@ Delta upload: per frame, list of (slot, column, value) -> scatter compute pass.
 
 ```text
 [Geometry] cull + raster -> VisBuffer (u32 instance+triangle id, 64-bit with depth for SW raster)
-   -> [Renderer] material classify: tile 8x8 -> material bins -> indirect dispatch args
+   -> [Renderer] material classify: tile 8x8 -> material bins -> indirect draw args (8 × 8 tile quads)
    -> [Materials] resolve per material: reconstruct barycentrics, evaluate BSDF inputs
         -> thin G-buffer (normal oct 2x16, base colour 3x8, material AO 8, roughness/metal 2x8, material flags)
    -> [Lighting] direct + GI composition -> HDR
@@ -468,6 +470,11 @@ impl RenderFeature for SelectionOutline {
   - Static instance (compact): 32 B: cell-local position quantised to 16 bits × 3 relative to the
     owning cell's origin (128 m cell → 2 mm precision), rotation as `QuantizedQuat` (48 bits),
     uniform scale f16, geometry id u32, material id u32, flags u16, cell index u32. Expanded on the GPU.
+- **Visibility buffer** (`euc_renderer::vis`): `vis.ids` is `R32Uint`, `((cluster + 1) << 7) |
+  triangle`, 0 for no geometry. `vis.clusters` holds 16-byte records `[slot | min(lod, 15) << 28,
+  first_index, base_vertex, triangles | source << 8]` (at most 128 triangles; source 0 static,
+  1 skinned). `material.bins` holds 16 bytes a `MaterialId`, `[6, tiles, 0, first_tile]`, a
+  non-indexed indirect draw of 8 × 8 tile quads; `material.tiles` holds tiles packed `x | y << 16`.
 - **`GeometryId` / `MaterialId`**: opaque u32 indices into renderer-owned GPU tables. Allocated by
   [geometry](geometry.md) and [materials-shaders](materials-shaders.md) through registries the
   renderer exposes, so the GPU scene never depends on those crates.

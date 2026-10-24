@@ -10,11 +10,18 @@
 //! the requested permutation. Output is deterministic: nodes are named by id, and the walk
 //! order follows edges, not the node list. A [`SourceMap`] maps each line back to a node or an
 //! include line, so a WGSL error can be reported where it came from.
+//!
+//! One walk builds both variants of a module ([`ShaderVariant`], MAT-03). The raster variant
+//! samples textures with implicit derivatives. The resolve variant samples with
+//! `textureSampleGrad`, its gradients carried through the graph by the chain rule from the
+//! surface's analytic one-pixel differences; a uv that changes through a node whose derivative
+//! is not derived (a dependent read, custom code) samples with zero gradients and a warning.
+//! Everything else, `evaluate_material` included, is the same text in both.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL};
 use euc_rhi::ContentHash;
 
 use crate::graph::{
@@ -22,7 +29,7 @@ use crate::graph::{
     ShadingModelId, ValueType,
 };
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
-use crate::shader::MATERIAL_TEMPLATE_WGSL;
+use crate::shader::{MATERIAL_COMMON_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL};
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
 /// WGSL side of hot reload.
@@ -179,6 +186,17 @@ pub fn wgsl_location(message: &str) -> Option<(u32, u32)> {
     Some((line, column.parse().ok()?))
 }
 
+/// Which module a graph compiles to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ShaderVariant {
+    /// Vertex entries and the fragment entries of the domain: drawn from the scene's draws.
+    #[default]
+    Raster,
+    /// The visibility-buffer resolve: [`VS_TILE`] over a bin's tiles and [`FS_RESOLVE`], which
+    /// rebuilds the surface from `vis.ids` and writes the G-buffer. Surface domain only.
+    Resolve,
+}
+
 /// What to compile a graph for.
 #[derive(Clone, Debug, Default)]
 pub struct CompileOptions {
@@ -187,6 +205,7 @@ pub struct CompileOptions {
     pub includes: ShaderIncludes,
     /// Checked for deferred domains when set.
     pub limits: Option<CostLimits>,
+    pub variant: ShaderVariant,
 }
 
 /// A graph compiled for one static-switch permutation.
@@ -206,6 +225,7 @@ pub struct CompiledGraph {
     /// The switch values this permutation was built with.
     pub switches: BTreeMap<String, bool>,
     pub warnings: Vec<ShaderDiagnostic>,
+    pub variant: ShaderVariant,
 }
 
 /// Vertex entry points of every material module.
@@ -218,11 +238,67 @@ pub const FS_FORWARD: &str = "fs_material_forward";
 /// The alpha-tested shadow depth fragment entry (masked domain): no outputs, discards where the
 /// mask is under the cutoff.
 pub const FS_SHADOW: &str = "fs_material_shadow";
+/// The resolve variant's vertex entry: corner `vertex_index` of tile `instance_index`.
+pub const VS_TILE: &str = "vs_material_tile";
+/// The resolve variant's fragment entry: the G-buffer from the visibility buffer.
+pub const FS_RESOLVE: &str = "fs_material_resolve";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
     Const(Vec<f32>),
     Code(String),
+}
+
+/// A value's one-pixel differences along screen x and y, in the resolve variant.
+#[derive(Clone, Debug, PartialEq)]
+enum Deriv {
+    Zero,
+    Known {
+        dx: Val,
+        dy: Val,
+    },
+    /// It changes through this node, whose derivative is not derived.
+    Unknown(NodeId),
+}
+
+impl Deriv {
+    fn convert(self, to: ValueType) -> Self {
+        match self {
+            Deriv::Known { dx, dy } => match (convert(dx, to), convert(dy, to)) {
+                (Ok(dx), Ok(dy)) => Deriv::Known { dx, dy },
+                _ => Deriv::Zero,
+            },
+            other => other,
+        }
+    }
+
+    fn axis(&self, y: bool) -> Option<String> {
+        match self {
+            Deriv::Known { dx, dy } => Some(if y { dy.wgsl() } else { dx.wgsl() }),
+            _ => None,
+        }
+    }
+}
+
+fn surface_deriv(name: &str) -> Option<Deriv> {
+    let (field, ty) = match name {
+        "uv" => ("uv", ValueType::Vec2),
+        "uv1" => ("uv1", ValueType::Vec2),
+        "world_position" => ("world", ValueType::Vec3),
+        _ => return None,
+    };
+    Some(Deriv::Known {
+        dx: Val::code(format!("s.{field}_dx"), ty),
+        dy: Val::code(format!("s.{field}_dy"), ty),
+    })
+}
+
+/// Zero, or `v` splatted, of a numeric type.
+fn splat(ty: ValueType, v: &str) -> String {
+    match ty.components() {
+        Some(1) | None => v.to_string(),
+        Some(n) => format!("vec{n}<f32>({v})"),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -365,6 +441,12 @@ struct Emitter<'a> {
     diagnostics: Vec<ShaderDiagnostic>,
     cost: ShaderCost,
     includes: BTreeSet<String>,
+    /// Derivatives by node output, and their own reuse table and names, so the value lines of
+    /// both variants stay the same.
+    derivs: HashMap<(NodeId, String), Deriv>,
+    deriv_cse: HashMap<String, String>,
+    deriv_names: HashSet<String>,
+    warnings: Vec<ShaderDiagnostic>,
 }
 
 impl<'a> Emitter<'a> {
@@ -555,12 +637,23 @@ impl<'a> Emitter<'a> {
                 else {
                     return Err(());
                 };
-                let rhs = format!(
-                    "textureSample({}, {}, {})",
-                    texture.wgsl(),
-                    sampler.wgsl(),
-                    uv.wgsl()
-                );
+                let rhs = match self.options.variant {
+                    ShaderVariant::Raster => format!(
+                        "textureSample({}, {}, {})",
+                        texture.wgsl(),
+                        sampler.wgsl(),
+                        uv.wgsl()
+                    ),
+                    ShaderVariant::Resolve => {
+                        let (gx, gy) = self.sample_gradients(node);
+                        format!(
+                            "textureSampleGrad({}, {}, {}, {gx}, {gy})",
+                            texture.wgsl(),
+                            sampler.wgsl(),
+                            uv.wgsl()
+                        )
+                    }
+                };
                 let before = self.cse.len();
                 let rgba = self.bind(id, rhs, ValueType::Vec4, 0);
                 if self.cse.len() > before {
@@ -756,6 +849,290 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // ---------- Derivatives (resolve variant) ----------
+
+    /// The gradients a resolve sample of `node` passes to `textureSampleGrad`: its uv's
+    /// derivative, or zero with a warning when the uv changes through a node whose derivative
+    /// is not derived.
+    fn sample_gradients(&mut self, node: &'a MaterialNode) -> (String, String) {
+        let pin = node.op.inputs()[2];
+        let zero = splat(ValueType::Vec2, "0.0");
+        match self.pin_deriv(node, &pin) {
+            Deriv::Known { dx, dy } => (dx.wgsl(), dy.wgsl()),
+            Deriv::Zero => (zero.clone(), zero),
+            Deriv::Unknown(blocking) => {
+                let op = self.nodes.get(&blocking).map_or("unknown", |n| n.op.kind());
+                self.warnings.push(ShaderDiagnostic {
+                    severity: Severity::Warning,
+                    ..ShaderDiagnostic::at(
+                        node.id,
+                        Some(pin.name),
+                        format!(
+                            "visibility-buffer resolve: this sample's uv changes through node {} ({op}), whose screen derivative is not derived; the resolve samples it with zero gradients (the finest mip)",
+                            blocking.0
+                        ),
+                    )
+                });
+                (zero.clone(), zero)
+            }
+        }
+    }
+
+    /// The derivative of the value on one input pin, converted as the value path converts it.
+    fn pin_deriv(&mut self, node: &MaterialNode, pin: &InputPin) -> Deriv {
+        let raw = match self.incoming.get(&(node.id, pin.name)).copied() {
+            Some((from, from_pin)) => self.deriv(from, from_pin),
+            None => match pin.default {
+                PinDefault::Surface(name) => surface_deriv(name).unwrap_or(Deriv::Unknown(node.id)),
+                _ => Deriv::Zero,
+            },
+        };
+        match pin.kind {
+            PinKind::Exact(ty) => raw.convert(ty),
+            PinKind::Numeric => raw,
+        }
+    }
+
+    /// One input's value and derivative; `None` for an absent optional pin.
+    fn arg(&mut self, node: &'a MaterialNode, pin: &InputPin) -> Result<Option<(Val, Deriv)>, ()> {
+        let Some(val) = self.input(node, pin)? else {
+            return Ok(None);
+        };
+        let deriv = self.pin_deriv(node, pin);
+        Ok(Some((val, deriv)))
+    }
+
+    /// Binds a derivative as `n<id>_dx` or `n<id>_dy`, with its own reuse table; plain names
+    /// are used as they are.
+    fn bind_deriv(&mut self, node: NodeId, axis: &str, rhs: String, ty: ValueType) -> Val {
+        if paren(&rhs) == rhs {
+            return Val::code(rhs, ty);
+        }
+        if let Some(name) = self.deriv_cse.get(&rhs) {
+            return Val::code(name.clone(), ty);
+        }
+        let mut name = format!("n{}_{axis}", node.0);
+        let mut k = 1;
+        while self.deriv_names.contains(&name) {
+            name = format!("n{}_{axis}_{k}", node.0);
+            k += 1;
+        }
+        self.deriv_names.insert(name.clone());
+        self.lines
+            .push((format!("    let {name} = {rhs};"), Some(node)));
+        self.deriv_cse.insert(rhs, name.clone());
+        Val::code(name, ty)
+    }
+
+    /// The derivative of output `pin` of node `id`, derived once.
+    fn deriv(&mut self, id: NodeId, pin: &str) -> Deriv {
+        let key = (id, pin.to_string());
+        if let Some(done) = self.derivs.get(&key) {
+            return done.clone();
+        }
+        let result = self.derive(id, pin).unwrap_or(Deriv::Unknown(id));
+        self.derivs.insert(key, result.clone());
+        result
+    }
+
+    fn derive(&mut self, id: NodeId, pin: &str) -> Result<Deriv, ()> {
+        let node = self.nodes.get(&id).copied().ok_or(())?;
+        let outputs = self.outputs(id).ok_or(())?;
+        let (_, value) = outputs.iter().find(|(name, _)| name == pin).ok_or(())?;
+        if matches!(value.expr, Expr::Const(_)) {
+            return Ok(Deriv::Zero);
+        }
+        let out_ty = value.ty;
+        let pins = node.op.inputs();
+        match &node.op {
+            NodeOp::Constant { .. }
+            | NodeOp::Color { .. }
+            | NodeOp::Parameter { .. }
+            | NodeOp::Time
+            | NodeOp::Step
+            | NodeOp::Floor => Ok(Deriv::Zero),
+            NodeOp::TexCoord => Ok(surface_deriv("uv").ok_or(())?),
+            NodeOp::TexCoord1 => Ok(surface_deriv("uv1").ok_or(())?),
+            NodeOp::WorldPosition => Ok(surface_deriv("world_position").ok_or(())?),
+            NodeOp::TextureSample
+            | NodeOp::Custom { .. }
+            | NodeOp::NormalMapUnpack { .. }
+            | NodeOp::Fresnel
+            | NodeOp::VertexNormal
+            | NodeOp::ViewDirection
+            | NodeOp::Output => Ok(Deriv::Unknown(id)),
+            NodeOp::StaticSwitch { name } => {
+                let on = self
+                    .graph
+                    .static_switches
+                    .iter()
+                    .find(|s| &s.name == name)
+                    .map(|decl| {
+                        self.options
+                            .switches
+                            .get(name)
+                            .copied()
+                            .unwrap_or(decl.default)
+                    });
+                let pin = if on.ok_or(())? { &pins[0] } else { &pins[1] };
+                Ok(self.pin_deriv(node, pin))
+            }
+            NodeOp::Fract => {
+                let (_, d) = self.arg(node, &pins[0])?.ok_or(())?;
+                Ok(d)
+            }
+            NodeOp::Swizzle { mask } => {
+                let (x, d) = self.arg(node, &pins[0])?.ok_or(())?;
+                let indices: Vec<usize> = mask
+                    .chars()
+                    .filter_map(|c| "xyzw".find(c).or_else(|| "rgba".find(c)))
+                    .collect();
+                let swizzle = |code: String| -> Result<Val, ()> {
+                    if x.n() == 1 {
+                        return convert(Val::code(code, ValueType::Float), out_ty).map_err(|_| ());
+                    }
+                    let mask: String = indices.iter().map(|i| &"xyzw"[*i..*i + 1]).collect();
+                    Ok(Val::code(format!("{}.{mask}", paren(&code)), out_ty))
+                };
+                match d {
+                    Deriv::Known { dx, dy } => {
+                        let (dx, dy) = (swizzle(dx.wgsl())?, swizzle(dy.wgsl())?);
+                        let dx = self.bind_deriv(id, "dx", dx.wgsl(), out_ty);
+                        let dy = self.bind_deriv(id, "dy", dy.wgsl(), out_ty);
+                        Ok(Deriv::Known { dx, dy })
+                    }
+                    other => Ok(other),
+                }
+            }
+            NodeOp::Combine => {
+                let mut parts = Vec::new();
+                for pin in &pins {
+                    if let Some(arg) = self.arg(node, pin)? {
+                        parts.push(arg);
+                    }
+                }
+                self.combine(id, out_ty, &parts, |_, ds| {
+                    let comps: Vec<String> = ds
+                        .iter()
+                        .map(|d| d.clone().unwrap_or_else(|| "0.0".into()))
+                        .collect();
+                    format!("{}({})", out_ty.wgsl(), comps.join(", "))
+                })
+            }
+            NodeOp::TilingOffset => {
+                let mut args = Vec::new();
+                for pin in &pins {
+                    args.push(self.arg(node, pin)?.ok_or(())?);
+                }
+                self.combine(id, out_ty, &args, |v, d| {
+                    sum(
+                        out_ty,
+                        [
+                            d[0].as_ref()
+                                .map(|d| format!("{} * {}", paren(d), paren(&v[1]))),
+                            d[1].as_ref()
+                                .map(|d| format!("{} * {}", paren(&v[0]), paren(d))),
+                            d[2].clone(),
+                        ],
+                    )
+                })
+            }
+            NodeOp::Saturate
+            | NodeOp::OneMinus
+            | NodeOp::Abs
+            | NodeOp::Sin
+            | NodeOp::Cos
+            | NodeOp::Sqrt
+            | NodeOp::Normalize
+            | NodeOp::Length => {
+                let arg = self.arg(node, &pins[0])?.ok_or(())?;
+                let ty = arg.0.ty;
+                let op = node.op.clone();
+                self.combine(id, out_ty, &[arg], move |v, d| {
+                    let (x, dx) = (&v[0], d[0].clone().unwrap_or_default());
+                    let tiny = splat(ty, "1e-20");
+                    match op {
+                        NodeOp::Saturate => format!(
+                            "select({}, {dx}, ({x} > {}) & ({x} < {}))",
+                            splat(ty, "0.0"),
+                            splat(ty, "0.0"),
+                            splat(ty, "1.0")
+                        ),
+                        NodeOp::OneMinus => format!("-{}", paren(&dx)),
+                        NodeOp::Abs => format!("sign({x}) * {}", paren(&dx)),
+                        NodeOp::Sin => format!("cos({x}) * {}", paren(&dx)),
+                        NodeOp::Cos => format!("-sin({x}) * {}", paren(&dx)),
+                        NodeOp::Sqrt => format!("{} * 0.5 / max(sqrt({x}), {tiny})", paren(&dx)),
+                        NodeOp::Length if ty == ValueType::Float => {
+                            format!("{x} * {} / max(abs({x}), 1e-20)", paren(&dx))
+                        }
+                        NodeOp::Length => format!("dot({x}, {dx}) / max(length({x}), 1e-20)"),
+                        _ => format!(
+                            "({dx} - normalize({x}) * dot(normalize({x}), {dx})) / max(length({x}), 1e-20)"
+                        ),
+                    }
+                })
+            }
+            NodeOp::Add
+            | NodeOp::Subtract
+            | NodeOp::Multiply
+            | NodeOp::Divide
+            | NodeOp::Min
+            | NodeOp::Max
+            | NodeOp::Power
+            | NodeOp::Lerp
+            | NodeOp::Clamp
+            | NodeOp::SmoothStep
+            | NodeOp::Dot => {
+                let mut args = Vec::new();
+                for pin in &pins {
+                    if let Some(arg) = self.arg(node, pin)? {
+                        args.push(arg);
+                    }
+                }
+                let refs: Vec<&Val> = args.iter().map(|(v, _)| v).collect();
+                let ty = unify(&refs).map_err(|_| ())?;
+                let mut unified = Vec::with_capacity(args.len());
+                for (v, d) in args {
+                    unified.push((convert(v, ty).map_err(|_| ())?, d.convert(ty)));
+                }
+                let op = node.op.clone();
+                self.combine(id, out_ty, &unified, move |v, d| math_rule(&op, ty, v, d))
+            }
+        }
+    }
+
+    /// A derivative from the inputs' values and derivatives: `Unknown` when one is, `Zero`
+    /// when all are, else `rule(values, derivatives)` per axis, bound once.
+    fn combine(
+        &mut self,
+        id: NodeId,
+        ty: ValueType,
+        args: &[(Val, Deriv)],
+        rule: impl Fn(&[String], &[Option<String>]) -> String,
+    ) -> Result<Deriv, ()> {
+        if let Some(Deriv::Unknown(blocking)) = args
+            .iter()
+            .map(|(_, d)| d)
+            .find(|d| matches!(d, Deriv::Unknown(_)))
+        {
+            return Ok(Deriv::Unknown(*blocking));
+        }
+        if args.iter().all(|(_, d)| *d == Deriv::Zero) {
+            return Ok(Deriv::Zero);
+        }
+        let values: Vec<String> = args.iter().map(|(v, _)| v.wgsl()).collect();
+        let mut axes = Vec::with_capacity(2);
+        for (axis, y) in [("dx", false), ("dy", true)] {
+            let ds: Vec<Option<String>> = args.iter().map(|(_, d)| d.axis(y)).collect();
+            let rhs = rule(&values, &ds);
+            axes.push(self.bind_deriv(id, axis, rhs, ty));
+        }
+        let dy = axes.pop().ok_or(())?;
+        let dx = axes.pop().ok_or(())?;
+        Ok(Deriv::Known { dx, dy })
+    }
+
     fn unary(&mut self, node: &MaterialNode) -> Result<Vec<(String, Val)>, ()> {
         let args = self.inputs(node)?;
         let Some(x) = args[0].clone() else {
@@ -883,6 +1260,123 @@ impl<'a> Emitter<'a> {
     }
 }
 
+/// `terms` added, the absent ones left out; zero of `ty` when none is present.
+fn sum<const N: usize>(ty: ValueType, terms: [Option<String>; N]) -> String {
+    let present: Vec<String> = terms.into_iter().flatten().collect();
+    if present.is_empty() {
+        splat(ty, "0.0")
+    } else {
+        present.join(" + ")
+    }
+}
+
+/// The chain rule for the binary and ternary math nodes, on unified values `v` and their
+/// derivatives `d` along one axis (`None` is zero).
+fn math_rule(op: &NodeOp, ty: ValueType, v: &[String], d: &[Option<String>]) -> String {
+    let zero = splat(ty, "0.0");
+    let one = splat(ty, "1.0");
+    let tiny = splat(ty, "1e-20");
+    let full = |i: usize| d[i].clone().unwrap_or_else(|| zero.clone());
+    let product = |a: &str, b: &str| format!("{} * {}", paren(a), paren(b));
+    let pv = |i: usize| paren(&v[i]);
+    match op {
+        NodeOp::Add => sum(ty, [d[0].clone(), d[1].clone()]),
+        NodeOp::Subtract => match (&d[0], &d[1]) {
+            (Some(a), Some(b)) => format!("{a} - {}", paren(b)),
+            (Some(a), None) => a.clone(),
+            (None, Some(b)) => format!("-{}", paren(b)),
+            (None, None) => zero,
+        },
+        NodeOp::Multiply => sum(
+            ty,
+            [
+                d[0].as_ref().map(|da| product(da, &v[1])),
+                d[1].as_ref().map(|db| product(&v[0], db)),
+            ],
+        ),
+        NodeOp::Divide => {
+            let numerator = sum(
+                ty,
+                [
+                    d[0].as_ref().map(|da| product(da, &v[1])),
+                    d[1].as_ref().map(|db| format!("-({})", product(&v[0], db))),
+                ],
+            );
+            format!("({numerator}) / ({} * {})", pv(1), pv(1))
+        }
+        NodeOp::Min => format!("select({}, {}, {} <= {})", full(1), full(0), v[0], v[1]),
+        NodeOp::Max => format!("select({}, {}, {} >= {})", full(1), full(0), v[0], v[1]),
+        NodeOp::Power => sum(
+            ty,
+            [
+                d[0].as_ref().map(|dx| {
+                    format!("{} * pow({}, {} - 1.0) * {}", pv(1), v[0], pv(1), paren(dx))
+                }),
+                d[1].as_ref().map(|dy| {
+                    format!(
+                        "pow({}, {}) * log(max({}, {tiny})) * {}",
+                        v[0],
+                        v[1],
+                        v[0],
+                        paren(dy)
+                    )
+                }),
+            ],
+        ),
+        NodeOp::Lerp => sum(
+            ty,
+            [
+                d[0].as_ref()
+                    .map(|da| format!("{} * (1.0 - {})", paren(da), pv(2))),
+                d[1].as_ref().map(|db| product(db, &v[2])),
+                d[2].as_ref()
+                    .map(|dt| format!("{} * ({} - {})", paren(dt), pv(1), pv(0))),
+            ],
+        ),
+        NodeOp::Clamp => format!(
+            "select(select({}, {}, {} > {}), {}, {} < {})",
+            full(0),
+            full(2),
+            v[0],
+            v[2],
+            full(1),
+            v[0],
+            v[1]
+        ),
+        NodeOp::SmoothStep => {
+            // low, high, x: u = (x - low) / (high - low), t = saturate(u).
+            let (low, high, x) = (pv(0), pv(1), pv(2));
+            let u = format!("(({x} - {low}) / ({high} - {low}))");
+            let du = format!(
+                "(({} - {}) * ({high} - {low}) - ({x} - {low}) * ({} - {})) / (({high} - {low}) * ({high} - {low}))",
+                full(2),
+                paren(&full(0)),
+                full(1),
+                paren(&full(0))
+            );
+            let t = format!("saturate({u})");
+            format!(
+                "select({zero}, 6.0 * {t} * (1.0 - {t}) * {du}, ({u} > {zero}) & ({u} < {one}))"
+            )
+        }
+        // Dot of scalars is their product.
+        NodeOp::Dot if ty == ValueType::Float => sum(
+            ty,
+            [
+                d[0].as_ref().map(|da| product(da, &v[1])),
+                d[1].as_ref().map(|db| product(&v[0], db)),
+            ],
+        ),
+        _ => sum(
+            ValueType::Float,
+            [
+                d[0].as_ref().map(|da| format!("dot({da}, {})", v[1])),
+                d[1].as_ref().map(|db| format!("dot({}, {db})", v[0])),
+            ],
+        ),
+    }
+}
+
 /// Which surface outputs a domain reads.
 fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
     match pin {
@@ -1002,6 +1496,12 @@ pub fn compile(
             ParameterLayout::default()
         }
     };
+    if options.variant == ShaderVariant::Resolve && graph.domain != MaterialDomain::Surface {
+        diagnostics.push(ShaderDiagnostic::error(format!(
+            "the {} domain has no visibility-buffer resolve (surface only)",
+            graph.domain.name()
+        )));
+    }
     if diagnostics.iter().any(ShaderDiagnostic::is_error) {
         return Err(diagnostics);
     }
@@ -1031,6 +1531,10 @@ pub fn compile(
         diagnostics,
         cost: ShaderCost::default(),
         includes: BTreeSet::new(),
+        derivs: HashMap::new(),
+        deriv_cse: HashMap::new(),
+        deriv_names: HashSet::new(),
+        warnings: Vec::new(),
     };
     let output = emitter.nodes[&output_id];
     let mut assigns = Vec::new();
@@ -1063,8 +1567,10 @@ pub fn compile(
         mut diagnostics,
         cost,
         includes: used_includes,
+        warnings: deriv_warnings,
         ..
     } = emitter;
+    warnings.extend(deriv_warnings);
     if graph.domain.is_deferred()
         && let Some(limits) = options.limits
     {
@@ -1092,16 +1598,32 @@ pub fn compile(
 
     // Assemble the module, recording where each line came from.
     let mut module = Module::default();
+    let variant = options.variant;
     module.push_text(
         &format!(
-            "// Generated by euc_materials from a {} material graph. Do not edit.\n",
-            graph.domain.name()
+            "// Generated by euc_materials from a {} material graph{}. Do not edit.\n",
+            graph.domain.name(),
+            match variant {
+                ShaderVariant::Raster => "",
+                ShaderVariant::Resolve => " (visibility-buffer resolve)",
+            }
         ),
         LineOrigin::Generated,
     );
     module.push_text(VIEW_WGSL, LineOrigin::Generated);
     module.push_text(SCENE_WGSL, LineOrigin::Generated);
-    module.push_text(MATERIAL_TEMPLATE_WGSL, LineOrigin::Generated);
+    if variant == ShaderVariant::Resolve {
+        module.push_text(VIS_FETCH_WGSL, LineOrigin::Generated);
+        module.push_text(VIS_RESOLVE_WGSL, LineOrigin::Generated);
+    }
+    module.push_text(MATERIAL_COMMON_WGSL, LineOrigin::Generated);
+    module.push_text(
+        match variant {
+            ShaderVariant::Raster => MATERIAL_RASTER_WGSL,
+            ShaderVariant::Resolve => MATERIAL_RESOLVE_WGSL,
+        },
+        LineOrigin::Generated,
+    );
     let mut decls = String::new();
     let _ = writeln!(
         decls,
@@ -1172,7 +1694,7 @@ pub fn compile(
     }
     module.push_line("    return out;\n}", LineOrigin::Generated);
     module.push_text(
-        &fragment_entry(graph.domain, uses_normal),
+        &fragment_entry(graph.domain, uses_normal, variant),
         LineOrigin::Generated,
     );
 
@@ -1196,31 +1718,43 @@ pub fn compile(
             })
             .collect(),
         warnings,
+        variant,
     })
 }
 
-fn fragment_entry(domain: MaterialDomain, uses_normal: bool) -> String {
+/// The body every G-buffer entry shares, after it has `s` (the surface) and `px` (the pixel).
+fn shade_body(domain: MaterialDomain, uses_normal: bool) -> String {
     let normal = if uses_normal {
-        "    let n = mat_perturb_normal(s.normal, s.world_position, s.uv, in.tangent, front, m.normal);"
+        "    let n = mat_perturb_normal(s, px.tangent, px.front, m.normal);"
     } else {
         "    let n = s.normal;"
     };
+    let cut = if domain == MaterialDomain::Masked {
+        "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n"
+    } else {
+        ""
+    };
+    format!("    let m = evaluate_material(s);\n{normal}\n{cut}    return mat_gbuffer(px, m, n);\n")
+}
+
+fn fragment_entry(domain: MaterialDomain, uses_normal: bool, variant: ShaderVariant) -> String {
+    let body = shade_body(domain, uses_normal);
+    if variant == ShaderVariant::Resolve {
+        return format!(
+            "\n@fragment\nfn {FS_RESOLVE}(@builtin(position) pos: vec4<f32>) -> MatGBufferOut {{\n    let r = mat_resolve(pos);\n    if (!r.ok) {{\n        discard;\n    }}\n    let s = r.s;\n    let px = r.px;\n{body}}}\n"
+        );
+    }
     match domain {
         MaterialDomain::Translucent => format!(
             "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n    let a = clamp(m.opacity, 0.0, 1.0);\n    return vec4<f32>(m.base_color * a + m.emissive, a);\n}}\n"
         ),
         _ => {
-            let cut = if domain == MaterialDomain::Masked {
-                "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n"
-            } else {
-                ""
-            };
             let mut entry = format!(
-                "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n{normal}\n{cut}    return mat_gbuffer(in, m, n);\n}}\n"
+                "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n{body}}}\n"
             );
             if domain == MaterialDomain::Masked {
                 entry.push_str(&format!(
-                    "\n@fragment\nfn {FS_SHADOW}(in: MatVsOut, @builtin(front_facing) front: bool) {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n"
+                    "\n@fragment\nfn {FS_SHADOW}(in: MatVsOut, @builtin(front_facing) front: bool) {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n    if (m.opacity_mask < m.alpha_cutoff) {{\n        discard;\n    }}\n}}\n"
                 ));
             }
             entry
@@ -1286,6 +1820,7 @@ pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderD
             switches,
             includes: includes.clone(),
             limits: None,
+            variant: ShaderVariant::Raster,
         };
         match compile(graph, &options) {
             Ok(compiled) => all.extend(compiled.warnings),
@@ -1303,8 +1838,15 @@ impl MaterialGraph {
         validate(self, includes)
     }
 
-    /// Compiles one permutation.
+    /// Compiles one permutation. The resolve variant of a domain other than Surface is
+    /// [`crate::MaterialError::DomainNotBuilt`].
     pub fn compile(&self, options: &CompileOptions) -> Result<CompiledGraph, crate::MaterialError> {
+        if options.variant == ShaderVariant::Resolve && self.domain != MaterialDomain::Surface {
+            return Err(crate::MaterialError::DomainNotBuilt(format!(
+                "{} resolve",
+                self.domain.name()
+            )));
+        }
         compile(self, options).map_err(crate::MaterialError::from_diagnostics)
     }
 }
@@ -1318,5 +1860,351 @@ pub fn param_value_type(ty: ParamType) -> ValueType {
         ParamType::Vec4 | ParamType::Color => ValueType::Vec4,
         ParamType::Texture2D => ValueType::Texture2D,
         ParamType::Sampler => ValueType::Sampler,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::{BuiltinTexture, ParameterDecl, TextureRef};
+
+    fn options(variant: ShaderVariant) -> CompileOptions {
+        CompileOptions {
+            variant,
+            ..CompileOptions::default()
+        }
+    }
+
+    fn both(graph: &MaterialGraph) -> (CompiledGraph, CompiledGraph) {
+        let raster = compile(graph, &options(ShaderVariant::Raster)).unwrap();
+        let resolve = compile(graph, &options(ShaderVariant::Resolve)).unwrap();
+        (raster, resolve)
+    }
+
+    /// The text of `evaluate_material`.
+    fn material_fn(wgsl: &str) -> String {
+        let start = wgsl.find("fn evaluate_material").unwrap();
+        let end = start + wgsl[start..].find("\n}\n").unwrap();
+        wgsl[start..end + 2].to_string()
+    }
+
+    /// `textureSampleGrad(a, b, c, d, e)` as `textureSample(a, b, c)`.
+    fn implicit(line: &str) -> String {
+        let Some(at) = line.find("textureSampleGrad(") else {
+            return line.to_string();
+        };
+        let args_start = at + "textureSampleGrad(".len();
+        let mut depth = 0;
+        let mut commas = Vec::new();
+        let mut close = args_start;
+        for (i, c) in line[args_start..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    close = args_start + i;
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 => commas.push(args_start + i),
+                _ => {}
+            }
+        }
+        format!(
+            "{}textureSample({}){}",
+            &line[..at],
+            &line[args_start..commas[2]],
+            implicit(&line[close + 1..])
+        )
+    }
+
+    /// The resolve function with its derivative lines dropped and its samples implicit.
+    fn without_derivatives(text: &str) -> String {
+        text.lines()
+            .filter(|l| {
+                let l = l.trim_start();
+                !(l.starts_with("let n")
+                    && l.split(' ')
+                        .nth(1)
+                        .is_some_and(|name| name.contains("_dx") || name.contains("_dy")))
+            })
+            .map(implicit)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn texture(graph: &mut MaterialGraph, name: &str) -> NodeId {
+        if !graph.parameters.iter().any(|p| p.name == name) {
+            graph.parameters.push(ParameterDecl::texture(
+                name,
+                TextureRef::Builtin(BuiltinTexture::White),
+            ));
+        }
+        graph.add(NodeOp::Parameter { name: name.into() })
+    }
+
+    fn sample(graph: &mut MaterialGraph, uv: Option<(NodeId, &str)>) -> NodeId {
+        let tex = texture(graph, "albedo");
+        let node = graph.add(NodeOp::TextureSample);
+        graph.connect(tex, "out", node, "texture");
+        if let Some((from, pin)) = uv {
+            graph.connect(from, pin, node, "uv");
+        }
+        node
+    }
+
+    fn binary(graph: &mut MaterialGraph, op: NodeOp, a: NodeId, b: NodeId) -> NodeId {
+        let node = graph.add(op);
+        graph.connect(a, "out", node, "a");
+        graph.connect(b, "out", node, "b");
+        node
+    }
+
+    fn unary(graph: &mut MaterialGraph, op: NodeOp, x: NodeId) -> NodeId {
+        let node = graph.add(op);
+        graph.connect(x, "out", node, "x");
+        node
+    }
+
+    /// A Surface graph whose sample's uv runs through every node kind the chain rule derives.
+    fn every_node_kind() -> MaterialGraph {
+        let mut g = MaterialGraph::new(MaterialDomain::Surface);
+        g.parameters.push(ParameterDecl::float("blend", 0.25));
+        g.static_switches = vec![crate::graph::StaticSwitchDecl {
+            name: "detail".into(),
+            default: false,
+        }];
+        let uv = g.add(NodeOp::TexCoord);
+        let world = g.add(NodeOp::WorldPosition);
+        let half = g.add(NodeOp::Constant { value: vec![0.5] });
+        let two = g.add(NodeOp::Constant { value: vec![2.0] });
+        let blend = g.add(NodeOp::Parameter {
+            name: "blend".into(),
+        });
+        let xz = g.add(NodeOp::Swizzle { mask: "xz".into() });
+        g.connect(world, "out", xz, "x");
+        let lerp = g.add(NodeOp::Lerp);
+        g.connect(uv, "out", lerp, "a");
+        g.connect(xz, "out", lerp, "b");
+        g.connect(blend, "out", lerp, "t");
+        let abs = unary(&mut g, NodeOp::Abs, lerp);
+        let power = binary(&mut g, NodeOp::Power, abs, two);
+        let divide = binary(&mut g, NodeOp::Divide, power, two);
+        let max = binary(&mut g, NodeOp::Max, divide, half);
+        let min = binary(&mut g, NodeOp::Min, max, two);
+        let clamp = unary(&mut g, NodeOp::Clamp, min);
+        let saturate = unary(&mut g, NodeOp::Saturate, clamp);
+        let one_minus = unary(&mut g, NodeOp::OneMinus, saturate);
+        let smooth = g.add(NodeOp::SmoothStep);
+        g.connect(one_minus, "out", smooth, "x");
+        let sqrt = unary(&mut g, NodeOp::Sqrt, smooth);
+        let cos = unary(&mut g, NodeOp::Cos, sqrt);
+        let sin = unary(&mut g, NodeOp::Sin, cos);
+        let dot = binary(&mut g, NodeOp::Dot, sin, uv);
+        let length = unary(&mut g, NodeOp::Length, xz);
+        let normalize = unary(&mut g, NodeOp::Normalize, lerp);
+        let nx = g.add(NodeOp::Swizzle { mask: "x".into() });
+        g.connect(normalize, "out", nx, "x");
+        let combine = g.add(NodeOp::Combine);
+        g.connect(dot, "out", combine, "x");
+        g.connect(length, "out", combine, "y");
+        let subtract = binary(&mut g, NodeOp::Subtract, combine, nx);
+        let floor = unary(&mut g, NodeOp::Floor, subtract);
+        let fract = unary(&mut g, NodeOp::Fract, subtract);
+        let step = g.add(NodeOp::Step);
+        g.connect(half, "out", step, "edge");
+        g.connect(floor, "out", step, "x");
+        let added = binary(&mut g, NodeOp::Add, fract, step);
+        let scaled = binary(&mut g, NodeOp::Multiply, added, half);
+        let tiling = g.add(NodeOp::TilingOffset);
+        g.connect(scaled, "out", tiling, "uv");
+        let switch = g.add(NodeOp::StaticSwitch {
+            name: "detail".into(),
+        });
+        g.connect(tiling, "out", switch, "on");
+        g.connect(scaled, "out", switch, "off");
+        let s = sample(&mut g, Some((switch, "out")));
+        g.connect_output(s, "rgb", "base_color");
+        g
+    }
+
+    fn standard(with_normal: bool) -> MaterialGraph {
+        let mut graph = crate::standard_material(MaterialDomain::Surface).graph;
+        if !with_normal {
+            let output = graph.output().unwrap();
+            graph
+                .edges
+                .retain(|e| !(e.to.node == output && e.to.pin == "normal"));
+        }
+        graph
+    }
+
+    #[test]
+    fn resolve_variant_shares_the_material_function() {
+        for graph in [standard(true), standard(false), every_node_kind()] {
+            let (raster, resolve) = both(&graph);
+            assert_eq!(
+                material_fn(&raster.wgsl),
+                without_derivatives(&material_fn(&resolve.wgsl))
+            );
+            assert!(resolve.wgsl.contains("textureSampleGrad("));
+            assert!(resolve.wgsl.contains("_dx = "), "derivatives are bound");
+            assert_eq!(raster.cost, resolve.cost);
+        }
+        // Without samples the two functions are the same as emitted.
+        let mut plain = MaterialGraph::new(MaterialDomain::Surface);
+        let world = plain.add(NodeOp::WorldPosition);
+        let length = unary(&mut plain, NodeOp::Length, world);
+        plain.connect_output(length, "out", "roughness");
+        let (raster, resolve) = both(&plain);
+        assert_eq!(material_fn(&raster.wgsl), material_fn(&resolve.wgsl));
+    }
+
+    #[test]
+    fn raster_modules_carry_no_derivative_code() {
+        for graph in [standard(true), every_node_kind()] {
+            let raster = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert_eq!(raster.variant, ShaderVariant::Raster);
+            assert!(!raster.wgsl.contains("textureSampleGrad"));
+            assert!(!raster
+                .wgsl
+                .lines()
+                .any(|l| l.trim_start().starts_with("let n") && l.contains("_dx =")));
+            assert!(raster.wgsl.contains(MATERIAL_COMMON_WGSL.trim()));
+            assert!(raster.wgsl.contains(MATERIAL_RASTER_WGSL.trim()));
+            assert!(!raster.wgsl.contains("fn mat_resolve"));
+            assert!(!raster.wgsl.contains("vis_clusters"));
+        }
+    }
+
+    #[test]
+    fn resolve_modules_use_explicit_gradients_only() {
+        for graph in [standard(true), standard(false), every_node_kind()] {
+            let resolve = compile(&graph, &options(ShaderVariant::Resolve)).unwrap();
+            for implicit in ["textureSample(", "dpdx", "dpdy", "fwidth"] {
+                assert!(!resolve.wgsl.contains(implicit), "{implicit}");
+            }
+            assert!(resolve.wgsl.contains(&format!("fn {FS_RESOLVE}(")));
+            assert!(resolve.wgsl.contains(&format!("fn {VS_TILE}(")));
+            assert!(!resolve.wgsl.contains(&format!("fn {FS_GBUFFER}(")));
+            assert!(!resolve.wgsl.contains("fn vs_material_static"));
+        }
+    }
+
+    #[test]
+    fn derivatives_follow_only_sampled_uvs() {
+        let mut g = MaterialGraph::new(MaterialDomain::Surface);
+        let uv = g.add(NodeOp::TexCoord);
+        let tiling = g.add(NodeOp::TilingOffset);
+        g.connect(uv, "out", tiling, "uv");
+        let s = sample(&mut g, Some((tiling, "out")));
+        g.connect_output(s, "rgb", "base_color");
+        let world = g.add(NodeOp::WorldPosition);
+        let length = unary(&mut g, NodeOp::Length, world);
+        let sin = unary(&mut g, NodeOp::Sin, length);
+        g.connect_output(sin, "out", "roughness");
+        let resolve = compile(&g, &options(ShaderVariant::Resolve)).unwrap();
+        let bound: Vec<&str> = resolve
+            .wgsl
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("let "))
+            .filter_map(|l| l.split(' ').next())
+            .filter(|name| name.contains("_dx") || name.contains("_dy"))
+            .collect();
+        assert_eq!(
+            bound,
+            [format!("n{}_dx", tiling.0), format!("n{}_dy", tiling.0)]
+        );
+        assert!(resolve.warnings.is_empty());
+    }
+
+    #[test]
+    fn unsupported_derivatives_warn_on_the_node() {
+        // A dependent read: the second sample's uv is the first one's rg.
+        let mut g = MaterialGraph::new(MaterialDomain::Surface);
+        let first = sample(&mut g, None);
+        let rg = g.add(NodeOp::Swizzle { mask: "rg".into() });
+        g.connect(first, "rgba", rg, "x");
+        let dependent = sample(&mut g, Some((rg, "out")));
+        g.connect_output(dependent, "rgb", "base_color");
+        // Custom code on the uv of a third sample.
+        g.nodes.push(MaterialNode {
+            id: NodeId(900),
+            op: NodeOp::Custom {
+                include: "warp".into(),
+                function: "warp".into(),
+                inputs: vec![("p".into(), ValueType::Vec2)],
+                output: ValueType::Vec2,
+            },
+            pos: [0.0; 2],
+            comment: None,
+        });
+        let uv = g.add(NodeOp::TexCoord);
+        g.connect(uv, "out", NodeId(900), "p");
+        let warped = sample(&mut g, Some((NodeId(900), "out")));
+        g.connect_output(warped, "r", "roughness");
+        let mut opts = options(ShaderVariant::Resolve);
+        opts.includes.insert(
+            "warp".into(),
+            "fn warp(p: vec2<f32>) -> vec2<f32> { return p * 2.0; }".into(),
+        );
+        let resolve = compile(&g, &opts).unwrap();
+        let mut warned: Vec<(Option<NodeId>, Option<String>)> = resolve
+            .warnings
+            .iter()
+            .map(|w| (w.node, w.pin.clone()))
+            .collect();
+        warned.sort();
+        assert_eq!(
+            warned,
+            [
+                (Some(dependent), Some("uv".to_string())),
+                (Some(warped), Some("uv".to_string())),
+            ]
+        );
+        let message = |node: NodeId| {
+            resolve
+                .warnings
+                .iter()
+                .find(|w| w.node == Some(node))
+                .unwrap()
+                .message
+                .clone()
+        };
+        assert!(message(dependent).contains(&format!("node {} (material.texture_sample)", first.0)));
+        assert!(message(warped).contains("node 900 (material.custom)"));
+        assert!(resolve
+            .warnings
+            .iter()
+            .all(|w| w.severity == Severity::Warning));
+        opts.variant = ShaderVariant::Raster;
+        let raster = compile(&g, &opts).unwrap();
+        assert!(raster.warnings.is_empty());
+    }
+
+    #[test]
+    fn resolve_is_surface_only() {
+        for domain in [MaterialDomain::Masked, MaterialDomain::Translucent] {
+            let graph = crate::standard_material(domain).graph;
+            assert_eq!(
+                graph.compile(&options(ShaderVariant::Resolve)),
+                Err(crate::MaterialError::DomainNotBuilt(format!(
+                    "{} resolve",
+                    domain.name()
+                )))
+            );
+            assert!(compile(&graph, &options(ShaderVariant::Resolve)).is_err());
+            assert!(graph.compile(&options(ShaderVariant::Raster)).is_ok());
+        }
+    }
+
+    #[test]
+    fn resolve_compiles_deterministically() {
+        let graph = every_node_kind();
+        let (raster, a) = both(&graph);
+        let b = compile(&graph, &options(ShaderVariant::Resolve)).unwrap();
+        assert_eq!(a.wgsl, b.wgsl);
+        assert_eq!(a.hash, b.hash);
+        assert_ne!(raster.hash, a.hash);
+        assert_eq!(a.variant, ShaderVariant::Resolve);
     }
 }

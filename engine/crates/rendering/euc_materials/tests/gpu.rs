@@ -1096,3 +1096,134 @@ fn a_material_that_never_compiled_waits_for_a_fix_without_recompiling() {
     );
     assert!(runtime.lock().unwrap().diagnostics("broken").is_empty());
 }
+
+#[test]
+fn every_node_kind_compiles_in_the_resolve_variant() {
+    let Some((mut r, runtime)) = setup(MaterialSettings {
+        uber_fallback: false,
+        ..settings()
+    }) else {
+        return;
+    };
+    let mut g = MaterialGraph::new(MaterialDomain::Surface);
+    g.parameters = vec![
+        ParameterDecl::texture(
+            "albedo",
+            TextureRef::Builtin(euc_materials::BuiltinTexture::White),
+        ),
+        ParameterDecl::float("blend", 0.25),
+    ];
+    g.static_switches = vec![StaticSwitchDecl {
+        name: "detail".into(),
+        default: false,
+    }];
+    let k = |g: &mut MaterialGraph, v: &[f32]| g.add(NodeOp::Constant { value: v.to_vec() });
+    let bin = |g: &mut MaterialGraph, op: NodeOp, a, b| {
+        let n = g.add(op);
+        g.connect(a, "out", n, "a");
+        g.connect(b, "out", n, "b");
+        n
+    };
+    let un = |g: &mut MaterialGraph, op: NodeOp, x| {
+        let n = g.add(op);
+        g.connect(x, "out", n, "x");
+        n
+    };
+    // The sample's uv: a chain through every math node, from TexCoord and WorldPosition.
+    let uv = g.add(NodeOp::TexCoord);
+    let world = g.add(NodeOp::WorldPosition);
+    let xz = un(&mut g, NodeOp::Swizzle { mask: "xz".into() }, world);
+    let blend = g.add(NodeOp::Parameter {
+        name: "blend".into(),
+    });
+    let lerp = g.add(NodeOp::Lerp);
+    g.connect(uv, "out", lerp, "a");
+    g.connect(xz, "out", lerp, "b");
+    g.connect(blend, "out", lerp, "t");
+    let two = k(&mut g, &[2.0]);
+    let power = bin(&mut g, NodeOp::Power, lerp, two);
+    let abs = un(&mut g, NodeOp::Abs, power);
+    let three = k(&mut g, &[3.0]);
+    let divide = bin(&mut g, NodeOp::Divide, abs, three);
+    let low = k(&mut g, &[0.01]);
+    let max = bin(&mut g, NodeOp::Max, divide, low);
+    let high = k(&mut g, &[50.0]);
+    let min = bin(&mut g, NodeOp::Min, max, high);
+    let clamp = un(&mut g, NodeOp::Clamp, min);
+    let saturate = un(&mut g, NodeOp::Saturate, clamp);
+    let one_minus = un(&mut g, NodeOp::OneMinus, saturate);
+    let smooth = un(&mut g, NodeOp::SmoothStep, one_minus);
+    let sqrt = un(&mut g, NodeOp::Sqrt, smooth);
+    let cos = un(&mut g, NodeOp::Cos, sqrt);
+    let sin = un(&mut g, NodeOp::Sin, cos);
+    let axis = k(&mut g, &[0.6, 0.8]);
+    let dot = bin(&mut g, NodeOp::Dot, sin, axis);
+    let length = un(&mut g, NodeOp::Length, sin);
+    let normalize = un(&mut g, NodeOp::Normalize, sin);
+    let nx = un(&mut g, NodeOp::Swizzle { mask: "x".into() }, normalize);
+    let combine = g.add(NodeOp::Combine);
+    let summed = bin(&mut g, NodeOp::Add, dot, nx);
+    g.connect(summed, "out", combine, "x");
+    g.connect(length, "out", combine, "y");
+    let subtract = bin(&mut g, NodeOp::Subtract, combine, uv);
+    let floor = un(&mut g, NodeOp::Floor, subtract);
+    let fract = un(&mut g, NodeOp::Fract, subtract);
+    let edge = k(&mut g, &[0.5]);
+    let step = g.add(NodeOp::Step);
+    g.connect(edge, "out", step, "edge");
+    g.connect(fract, "out", step, "x");
+    let stepped = bin(&mut g, NodeOp::Multiply, step, floor);
+    let coords = bin(&mut g, NodeOp::Add, fract, stepped);
+    let albedo = g.add(NodeOp::Parameter {
+        name: "albedo".into(),
+    });
+    let sample = g.add(NodeOp::TextureSample);
+    g.connect(albedo, "out", sample, "texture");
+    g.connect(coords, "out", sample, "uv");
+    let fresnel = g.add(NodeOp::Fresnel);
+    let rim = bin(&mut g, NodeOp::Multiply, fresnel, edge);
+    let with_rim = g.add(NodeOp::Add);
+    g.connect(sample, "rgba", with_rim, "a");
+    g.connect(rim, "out", with_rim, "b");
+    let switch = g.add(NodeOp::StaticSwitch {
+        name: "detail".into(),
+    });
+    g.connect(with_rim, "out", switch, "on");
+    g.connect(sample, "rgba", switch, "off");
+    g.connect_output(switch, "out", "base_color");
+    let normal = g.add(NodeOp::NormalMapUnpack { two_channel: true });
+    g.connect(sample, "rgb", normal, "texel");
+    g.connect_output(normal, "out", "normal");
+    assert_eq!(g.validate(&BTreeMap::new()), Vec::new());
+
+    let mut rt = runtime.lock().unwrap();
+    rt.set_resolve(true);
+    rt.add_material(Material::new("every_node_resolve", g))
+        .unwrap();
+    for (name, on) in [("plain", false), ("detailed", true)] {
+        rt.add_instance(
+            r.scene_mut(),
+            MaterialInstance::new(name, "every_node_resolve").with_switch("detail", on),
+        )
+        .unwrap();
+    }
+    rt.wait_idle(WAIT);
+    for name in ["plain", "detailed"] {
+        // naga accepted every derivative rule.
+        assert_eq!(
+            rt.resolve_status(name),
+            Some(euc_materials::InstanceStatus::Ready),
+            "{name}: {:?}",
+            rt.resolve_diagnostics("every_node_resolve")
+        );
+    }
+    let wgsl = rt
+        .resolve_wgsl(
+            "every_node_resolve",
+            &BTreeMap::from([("detail".to_string(), true)]),
+        )
+        .unwrap();
+    assert!(wgsl.contains("textureSampleGrad"));
+    drop(rt);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
