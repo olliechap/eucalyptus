@@ -1,7 +1,9 @@
 //! Animation v1: skeletons, clips, graphs, root motion, foot IK and the skinning palette.
 //!
 //! - [`Skeleton`] comes from the asset pipeline's imported skin ([`Skeleton::from_ir`],
-//!   [`Skeleton::from_scene`]): names, parents, rest pose, inverse binds.
+//!   [`Skeleton::from_scene`]): names, parents, rest pose, inverse binds. A [`SkeletonRig`]
+//!   adds named [`Socket`]s and a [`HumanoidMap`]; a [`Retarget`] between two mapped skeletons
+//!   moves poses across, and [`AnimClip::retarget`] bakes a clip for another biped at cook time.
 //! - [`AnimClip`] maps an imported clip ([`AnimClip::from_ir`], glTF step, linear and cubic
 //!   keys) or the pipeline's compressed clip ([`AnimClip::from_compressed`]) onto a skeleton
 //!   and samples per-joint TRS into a [`Pose`] without allocating.
@@ -42,6 +44,7 @@ mod instance;
 mod lod;
 mod math;
 mod pose;
+mod rig;
 mod settings;
 mod skeleton;
 
@@ -74,6 +77,7 @@ pub use lod::{
 };
 pub use math::Mat3x4;
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
+pub use rig::{HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS};
 pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
 

@@ -95,7 +95,7 @@ the off hand on a weapon socket.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** `Skeleton` has named sockets (weapon, hand, head) with offsets, and a retarget map so clips
 from one biped play on another.

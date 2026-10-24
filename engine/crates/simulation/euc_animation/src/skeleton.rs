@@ -1,10 +1,11 @@
-//! Skeletons built from the asset pipeline's imported skins.
+//! Skeletons built from the asset pipeline's imported skins, with sockets and a humanoid map
+//! from a [`crate::SkeletonRig`].
 
 use euc_asset_pipeline::ir::{SceneIr, SkeletonIr, Transform as IrTransform};
 use euc_math::Transform;
 
 use crate::math::{qfrom, qnorm, vfinite, vfrom, Fnv, Mat3x4};
-use crate::AnimError;
+use crate::{AnimError, HumanoidMap, Socket};
 
 /// Most joints a skeleton may have (joint indices are `u16`, parents `i16`).
 pub const MAX_JOINTS: usize = i16::MAX as usize;
@@ -32,6 +33,10 @@ pub struct Skeleton {
     pub root_motion_joint: u16,
     /// Stable hash of names and parents. Clips and poses carry it to catch mismatches.
     pub hash: u64,
+    /// Named attachment points ([`Skeleton::apply_rig`]). Not part of the hash.
+    pub sockets: Vec<Socket>,
+    /// Which joints fill the humanoid slots, for retargeting. Not part of the hash.
+    pub humanoid: HumanoidMap,
 }
 
 impl Skeleton {
@@ -92,6 +97,8 @@ impl Skeleton {
             nodes: ir.joints.iter().map(|j| j.node).collect(),
             root_motion_joint,
             hash: 0,
+            sockets: Vec::new(),
+            humanoid: HumanoidMap::default(),
         };
         skeleton.hash = skeleton.compute_hash();
         Ok(skeleton)

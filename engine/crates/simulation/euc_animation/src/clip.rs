@@ -11,8 +11,8 @@ use euc_ecs::Component;
 use euc_math::{Quat, Transform, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::math::{name_id, nlerp, qfrom, qmul, qnorm, slerp, wrap_angle, yaw_of};
-use crate::{AnimError, BoneFlag, Pose, Skeleton};
+use crate::math::{name_id, nlerp, qalign, qfrom, qmul, qnorm, slerp, wrap_angle, yaw_of};
+use crate::{AnimError, BoneFlag, Pose, Retarget, Skeleton};
 
 /// Longest clip the cook accepts, in seconds. Cinematics use a sequence of clips.
 pub const MAX_CLIP_SECONDS: f32 = 60.0;
@@ -277,6 +277,87 @@ impl AnimClip {
         check_duration(&ir.name, ir.duration)?;
         let packed = compress_clip(ir, settings).map_err(|e| AnimError::Clip(e.to_string()))?;
         Self::from_compressed(&packed, skeleton)
+    }
+
+    /// Bakes this clip (on `from`) for another skeleton (`to`) through `retarget`, sampled at
+    /// `rate_hz` with linear keys: the cook-time half of retargeting. Notifies carry over.
+    /// Destination joints the retarget leaves unmapped get no track and keep their rest pose.
+    pub fn retarget(
+        &self,
+        retarget: &Retarget,
+        from: &Skeleton,
+        to: &Skeleton,
+        rate_hz: f32,
+    ) -> Result<Self, AnimError> {
+        if self.skeleton != from.hash {
+            return Err(AnimError::SkeletonMismatch {
+                clip: self.skeleton,
+                pose: from.hash,
+            });
+        }
+        if !(rate_hz > 0.0 && rate_hz <= 1000.0) {
+            return Err(AnimError::Clip(format!(
+                "{}: a retarget rate of {rate_hz} Hz is outside 0 to 1000",
+                self.name
+            )));
+        }
+        let frames = ((self.duration_s * rate_hz).ceil() as usize).max(1);
+        let times: Vec<f32> = (0..=frames)
+            .map(|i| self.duration_s * i as f32 / frames as f32)
+            .collect();
+        let mapped: Vec<u16> = (0..to.len() as u16)
+            .filter(|j| {
+                retarget
+                    .sources
+                    .get(*j as usize)
+                    .is_some_and(Option::is_some)
+            })
+            .collect();
+        let mut values: Vec<[Vec<f32>; 3]> = vec![Default::default(); mapped.len()];
+        let mut last: Vec<Quat> = mapped
+            .iter()
+            .map(|j| to.bind_local[*j as usize].rotation)
+            .collect();
+        let (mut src, mut dst) = (Pose::rest(from), Pose::rest(to));
+        for t in &times {
+            self.sample(from, *t, &mut src)?;
+            retarget.apply(from, to, &src, &mut dst)?;
+            for (k, j) in mapped.iter().enumerate() {
+                let j = *j as usize;
+                let r = qalign(last[k], dst.rotation[j]);
+                last[k] = r;
+                let [tv, rv, sv] = &mut values[k];
+                let (tr, sc) = (dst.translation[j], dst.scale[j]);
+                tv.extend([tr.x, tr.y, tr.z]);
+                rv.extend([r.x, r.y, r.z, r.w]);
+                sv.extend([sc.x, sc.y, sc.z]);
+            }
+        }
+        let mut tracks = Vec::with_capacity(mapped.len() * 3);
+        for (j, [tv, rv, sv]) in mapped.iter().zip(values) {
+            for (path, values) in [
+                (Path::Translation, tv),
+                (Path::Rotation, rv),
+                (Path::Scale, sv),
+            ] {
+                tracks.push(KeyedTrack {
+                    joint: *j,
+                    path,
+                    interpolation: Interpolation::Linear,
+                    times: times.clone(),
+                    values,
+                });
+            }
+        }
+        Ok(Self {
+            name: self.name.clone(),
+            skeleton: to.hash,
+            duration_s: self.duration_s,
+            sample_rate_hz: 0.0,
+            notifies: self.notifies.clone(),
+            skipped_tracks: 0,
+            tracks: Tracks::Keyed(tracks),
+        })
     }
 
     /// Adds a notify marker. Times outside the clip are clamped into it.
