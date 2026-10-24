@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod anim;
 mod codec;
 pub mod content;
@@ -28,6 +30,8 @@ mod raster;
 mod settings;
 mod texture;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{AssetSurface, MeshPreview, PreviewFrame};
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use codec::{f16_to_f32, f32_to_f16};
 pub use content::{Content, ContentSource};

@@ -230,7 +230,7 @@ about to need from task plans.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `asset_*` tools live in `euc_engine_mcp/src/assets.rs` today. Move them into `euc_asset_pipeline`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

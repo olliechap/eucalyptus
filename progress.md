@@ -382,6 +382,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - `Content::cooked_texture` and the renderer's `upload_cooked_texture`: BC7, BC5 and RGBA16F reach the GPU as cooked, CPU decode only without BC support (APIPE-01, review).
 - Cook memory cap (`cook.max_memory_gb`), double-cook sampling (`cook.verify_sample_pct`), `cook.execution` read (no farm yet); `asset_cook`, `asset_cache_stats`, `asset_validate` agent tools (APIPE-04, review).
 - Meshlets in cooked meshes: at most 64 vertices and 124 triangles per submesh cluster, bounding spheres and normal cones, an optional `MSH2` v2 section; v1 files still load (APIPE-07, review).
+- The `asset_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it and lends it the renderer's CPU mesh preview (APIPE-13, review).
 
 **To do**
 - **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; FBX textures and morph targets; audio encoding; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.

@@ -1,5 +1,7 @@
 //! `asset_*`: find, inspect and look at the project's assets, cook them, and read the cache
-//! and the validation rules.
+//! and the validation rules (APIPE-13), built with the `tools` feature. The host
+//! (`euc_engine_mcp`) only registers it, and gives it the mesh renderer for previews
+//! ([`AssetSurface::with_mesh_preview`]): the renderer sits above this crate.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -8,18 +10,33 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_asset_db::{AssetDb, AssetId, DbSettings, Trigger};
-use euc_asset_pipeline::{
+use euc_io::{DirMount, Vfs};
+use serde_json::{json, Value};
+
+use crate::{
     decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetKind, CookMode, CookTarget,
     Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
 };
-use euc_io::{DirMount, Vfs};
-use euc_renderer::{draw_mesh, fit_unit_box, MeshCamera, MeshLight};
-use serde_json::{json, Value};
+
+mod asset_db;
 
 /// RON files larger than this are summarised instead of returned whole.
 const MAX_RON_VALUE: usize = 16 * 1024;
 /// PNG files larger than this are not passed through as previews.
 const MAX_PREVIEW_PNG: u64 = 4 * 1024 * 1024;
+
+/// A mesh preview: an RGBA8 frame of `width` × `height` pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Draws a triangle mesh (`positions` as loaded, `indices` into them) seen from an orbit of
+/// `yaw` and `pitch` radians into a `size` × `size` frame.
+pub type MeshPreview =
+    fn(positions: &[[f32; 3]], indices: &[u32], yaw: f32, pitch: f32, size: u32) -> PreviewFrame;
 
 /// Asset tools over the files under the project root. Paths are relative to the root and
 /// cannot leave it.
@@ -27,6 +44,7 @@ pub struct AssetSurface {
     root: PathBuf,
     vfs: Vfs,
     loader: SourceLoader,
+    mesh_preview: Option<(MeshPreview, &'static str)>,
 }
 
 impl AssetSurface {
@@ -37,7 +55,15 @@ impl AssetSurface {
             root: root.to_path_buf(),
             vfs,
             loader: SourceLoader::new(),
+            mesh_preview: None,
         }
+    }
+
+    /// Lets `asset_preview` draw meshes with `draw`, described to callers as `renderer`.
+    /// Without it, mesh previews fail and image previews still work.
+    pub fn with_mesh_preview(mut self, draw: MeshPreview, renderer: &'static str) -> Self {
+        self.mesh_preview = Some((draw, renderer));
+        self
     }
 
     /// Resolves a project-relative path and refuses anything outside the root.
@@ -190,14 +216,17 @@ impl AssetSurface {
                 let size = args.u64("size").unwrap_or(384) as u32;
                 let yaw = args.f64("yaw").unwrap_or(0.0) as f32;
                 let pitch = args.f64("pitch").unwrap_or(0.0) as f32;
+                let Some((draw, renderer)) = self.mesh_preview else {
+                    return Err(ToolError::failed(
+                        "this server has no mesh renderer; asset_inspect gives the mesh's bounds",
+                    ));
+                };
                 let (_, mesh) = self.loader.load_mesh(&self.vfs, path).map_err(fail)?;
-                let positions = fit_unit_box(&mesh.positions);
-                let frame = draw_mesh(
-                    &positions,
+                let frame = draw(
+                    &mesh.positions,
                     &mesh.indices,
-                    MeshCamera::orbit(yaw.to_radians(), pitch.to_radians()),
-                    MeshLight::in_front_of_unit_box(),
-                    size,
+                    yaw.to_radians(),
+                    pitch.to_radians(),
                     size,
                 );
                 let png = encode_png(frame.width, frame.height, &frame.rgba).map_err(fail)?;
@@ -205,7 +234,7 @@ impl AssetSurface {
                     "path": path,
                     "width": frame.width,
                     "height": frame.height,
-                    "renderer": "CPU preview: one point light, no materials"
+                    "renderer": renderer
                 }))
                 .with_image(Image::png(png)))
             }
@@ -437,7 +466,7 @@ impl AgentSurface for AssetSurface {
             })),
         ]
         .into_iter()
-        .chain(crate::asset_db::tools())
+        .chain(asset_db::tools())
         .collect()
     }
 
@@ -468,7 +497,7 @@ pub(crate) fn fail(err: impl std::fmt::Display) -> ToolError {
     ToolError::failed(err.to_string())
 }
 
-fn ddc_json(stats: &euc_asset_pipeline::DdcStats) -> Value {
+fn ddc_json(stats: &crate::DdcStats) -> Value {
     json!({
         "hits": stats.hits,
         "misses": stats.misses,
@@ -518,27 +547,33 @@ mod tests {
     }
 
     #[test]
-    fn previews_a_mesh_as_png() {
-        let mut surface = surface();
-        let out = call(
-            &mut surface,
-            "asset_preview",
-            json!({ "path": "engine/content/meshes/box.gltf", "size": 96, "yaw": 30 }),
-        )
-        .unwrap();
+    fn previews_a_mesh_with_the_hosts_renderer() {
+        fn flat(
+            positions: &[[f32; 3]],
+            indices: &[u32],
+            yaw: f32,
+            _: f32,
+            size: u32,
+        ) -> PreviewFrame {
+            assert!(!positions.is_empty() && indices.len().is_multiple_of(3));
+            assert!((yaw - 30f32.to_radians()).abs() < 1e-6);
+            PreviewFrame {
+                width: size,
+                height: size,
+                rgba: vec![200; (size * size * 4) as usize],
+            }
+        }
+        let args = json!({ "path": "engine/content/meshes/box.gltf", "size": 96, "yaw": 30 });
+        // No renderer, no mesh preview.
+        assert!(call(&mut surface(), "asset_preview", args.clone()).is_err());
+        let mut surface = surface().with_mesh_preview(flat, "flat");
+        let out = call(&mut surface, "asset_preview", args).unwrap();
         assert_eq!(out.value["width"], 96);
+        assert_eq!(out.value["renderer"], "flat");
         let png = &out.images[0];
         assert_eq!(png.mime, "image/png");
         let image = decode_png(&png.bytes).unwrap();
         assert_eq!((image.width, image.height), (96, 96));
-        let lit = image
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|pixel| **pixel != euc_renderer::MESH_CLEAR)
-            .count();
-        assert!(lit > 96 * 96 / 10, "the box covers part of the frame");
     }
 
     #[test]

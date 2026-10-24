@@ -13,7 +13,12 @@ ships = true
 name = "eucalyptus-cook"
 path = "src/bin/eucalyptus-cook.rs"
 
+[features]
+# The `asset_*` agent surface (APIPE-13): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
@@ -30,6 +35,10 @@ exr = { workspace = true }
 ktx2 = { workspace = true }
 ufbx = { workspace = true }
 meshopt = { workspace = true }
+
+[dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
 
 [lints.rust]
 unsafe_code = "forbid"
