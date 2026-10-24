@@ -37,6 +37,7 @@ members = [
     "crates/gameplay/euc_settings",
     "crates/gameplay/euc_gameplay",
     "crates/gameplay/euc_gameplay_grid",
+    "crates/gameplay/euc_gameplay_camera",
     "crates/gameplay/euc_gameplay_weapons",
     "crates/gameplay/euc_script",
     "crates/gameplay/euc_script/fixtures/plugin",
@@ -100,6 +101,7 @@ euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
 euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
 euc_gameplay_grid = { path = "crates/gameplay/euc_gameplay_grid" }
+euc_gameplay_camera = { path = "crates/gameplay/euc_gameplay_camera" }
 euc_gameplay_weapons = { path = "crates/gameplay/euc_gameplay_weapons" }
 euc_script = { path = "crates/gameplay/euc_script" }
 euc_narrative = { path = "crates/gameplay/euc_narrative" }

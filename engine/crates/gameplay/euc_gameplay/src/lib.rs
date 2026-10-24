@@ -9,8 +9,9 @@
 //! - Every feel number is a field of [`MovementParams`]: a RON asset (`.move.ron`), cvars named
 //!   `gameplay.move.<field>` and the `gameplay.move.step_height_m` setting. The numbers in
 //!   `Default` are engine template defaults from the feel spec, not rules.
-//! - The third-person camera (and the optional first-person mode) lives in this crate for now,
-//!   in [`camera`]. It moves to its own crate when the camera module is built.
+//! - The camera rigs (third person with an over-the-shoulder aim, and first person) live in
+//!   `euc_gameplay_camera`, re-exported as [`camera`]; the `gameplay.camera` system runs them on
+//!   each controller's pawn.
 //! - Root motion is a per-tick displacement on [`RootMotion`], consumed by movement. With
 //!   `euc_animation`, [`anim`] turns the graph's root motion into it and writes movement state
 //!   into the graph's parameters; the capsule stays authoritative.
@@ -37,10 +38,14 @@
 
 #![forbid(unsafe_code)]
 
+mod aim;
 pub mod anim;
 mod attributes;
 mod bots;
-pub mod camera;
+/// The camera rigs, from `euc_gameplay_camera`.
+pub mod camera {
+    pub use euc_gameplay_camera::*;
+}
 mod checkpoint;
 mod combat;
 mod damage;
@@ -57,6 +62,10 @@ mod save;
 pub mod scenario;
 mod tags;
 
+pub use aim::{
+    look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim, AimPose, AimRig,
+    AimSolve, AimStance, Shoulder, ShoulderPose,
+};
 pub use attributes::{
     aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,
     AttributeSetDef, AttributeSlot, ModOp,
@@ -65,7 +74,7 @@ pub use bots::{
     pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
     BOT_CONTROLLERS,
 };
-pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
+pub use camera::{AimParams, CameraMode, CameraParams, CameraPose, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };

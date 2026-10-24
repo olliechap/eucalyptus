@@ -127,20 +127,25 @@ pub enum WeaponEvent {
 
 impl Event for WeaponEvent {}
 
-/// The origin and direction a shot from `owner` starts with, before recoil and spread: the eye
-/// and the view.
-pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
+/// The eye and the look of `owner`, before recoil and spread. Melee swings along it.
+pub fn look_from_eye(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
     let t = world.get::<WorldTransform>(owner)?;
     let eye = world.get::<AimOrigin>(owner).copied().unwrap_or_default();
-    let view = world.get::<PawnInput>(owner)?.0;
-    let (yaw, pitch) = (view.look_yaw, view.look_pitch);
-    let (sy, cy) = (euc_math::det::sin(yaw), euc_math::det::cos(yaw));
-    let (sp, cp) = (euc_math::det::sin(pitch), euc_math::det::cos(pitch));
-    let dir = Vec3::new(-sy * cp, sp, -cy * cp);
+    let look = euc_gameplay::look_of(world, owner)?;
     Some((
         t.position.offset(Vec3::new(0.0, eye.eye_height_m, 0.0)),
-        dir,
+        look,
     ))
+}
+
+/// The origin and direction a shot from `owner` starts with, before recoil and spread: from the
+/// eye toward the aim solve's target point for a pawn with an `AimRig` (over-the-shoulder aim
+/// converges on what the reticle covers), else from the eye along the look.
+pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
+    let (eye, look) = look_from_eye(world, owner)?;
+    Some(
+        euc_gameplay::solve_aim(world, owner, look, eye).map_or((eye, look), |s| (s.origin, s.dir)),
+    )
 }
 
 /// The first thing a hitscan ray from `origin` hits, skipping the shooter's own colliders.
@@ -218,7 +223,7 @@ pub fn run_weapons(world: &mut World) {
         if let Delivery::Melee { .. } = def.delivery {
             // A swing needs no ammo: a press starts one, and it runs to its end.
             if w.swing.is_none() && pressed.fire {
-                if let Some((origin, dir)) = aim_of(world, w.owner) {
+                if let Some((origin, dir)) = look_from_eye(world, w.owner) {
                     w.swing = Some(Swing {
                         shot_seq: w.shot_seq,
                         ..Swing::default()
@@ -332,13 +337,22 @@ fn fire_one(
     let Some(def) = library.get(w.def) else {
         return;
     };
-    let Some((origin, view)) = aim_of(world, w.owner) else {
+    let Some((origin, look)) = look_from_eye(world, w.owner) else {
         return;
     };
     let shot_seq = w.shot_seq;
     w.shot_seq = w.shot_seq.wrapping_add(1);
     let spread = w.recoil.spread_deg(&def.spread, aiming);
-    let dir = shot_direction(view, &w.recoil, spread, w.seed, shot_seq);
+    let dir = if world.get::<euc_gameplay::AimRig>(w.owner).is_some() {
+        // Recoil turns the look, the aim converges on the target point, and spread applies
+        // to the final direction.
+        let kicked = shot_direction(look, &w.recoil, 0.0, w.seed, shot_seq);
+        let converged =
+            euc_gameplay::solve_aim(world, w.owner, kicked, origin).map_or(kicked, |s| s.dir);
+        shot_direction(converged, &RecoilState::default(), spread, w.seed, shot_seq)
+    } else {
+        shot_direction(look, &w.recoil, spread, w.seed, shot_seq)
+    };
     w.recoil.kick(&def.recoil, &def.spread, w.seed, shot_seq);
     let hit = match def.delivery {
         Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),

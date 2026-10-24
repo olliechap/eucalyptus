@@ -168,7 +168,16 @@ pub fn run_bot_controllers(world: &mut World) {
         // Look where the brain asks, else where it walks.
         let kick = world.get::<ViewKick>(pawn).copied().unwrap_or_default();
         let look_at = match actions.look_at {
-            Some(p) => Some(pull_against(p.relative_to(eye), kick, actions.recoil_comp)),
+            // Look so the aim line passes through the point: from the shoulder for a pawn
+            // with an aim rig, so its converged shot lands there too.
+            Some(p) => {
+                let (yaw, pitch) = crate::look_angles_to(world, pawn, eye, p);
+                Some(pull_against(
+                    crate::look_dir(yaw, pitch),
+                    kick,
+                    actions.recoil_comp,
+                ))
+            }
             None if move_dir != Vec3::ZERO => Some(move_dir),
             None => None,
         };

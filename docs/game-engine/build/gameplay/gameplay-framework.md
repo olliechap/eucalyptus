@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
-| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07); `euc_gameplay_abilities`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
+| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07), `euc_gameplay_camera` (L4, GAME-12); `euc_gameplay_abilities` and `euc_gameplay_save` are specified, not built |
 | Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
 | Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -18,8 +18,10 @@
   `Wander`), moved out of `euc_gameplay` so the core framework has no genre code (RFC-002).
 - GAME-02 (review): `src/tags.rs` (`TagRegistry`, `TagSet`) and `src/attributes.rs`
   (`AttributeSet`, `aggregate`).
+- GAME-12 (review): `src/aim.rs` (`AimRig`, `AimStance`, `solve_aim`, `look_angles_to`), the converging
+  over-the-shoulder aim weapons and bots use, and the rigs in `euc_gameplay_camera`.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
-  and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
+  and inventory, prediction keys, anti-cheat data, missions' fail and retry,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
 - BEH-04 (review): `src/bots.rs`, the bot controller that drives pawns from behaviour's brain actions.
@@ -203,7 +205,7 @@ lost), and retries from the last checkpoint with a clean state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Cameras move into `euc_gameplay_camera`, with an over-the-shoulder aiming rig (zoom, shoulder
 swap, collision) for the slice.
@@ -213,6 +215,47 @@ swap, collision) for the slice.
 **Done when.** `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Existing games keep their camera behaviour.
+
+### GAME-22 Deprecate the root camera re-exports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-12 | todo |
+
+**Goal.** Before the first public release, the root re-exports of the camera types in
+`euc_gameplay` are deprecated, so `euc_gameplay_camera` (or `euc_gameplay::camera` as a module) is
+the one path to them.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- ci`.
+
+**Review.** No game breaks without a deprecation warning first.
+
+### GAME-23 Active view arbiter and blending
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GAME-12 | todo |
+
+**Goal.** One active view in `euc_gameplay_camera`, chosen and blended between gameplay rigs,
+narrative's `CinematicCamera`, photo, spectator and replay cameras. A narrative → camera edge needs
+its own `layers.ron` review when it is proposed.
+
+**Done when.** `cargo test -p euc_gameplay_camera`; `cargo run -p xtask -- ci`.
+
+**Review.** Blends are data; no game names in the engine.
+
+### GAME-24 Per-frame camera presentation with late latch
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | GAME-12, INPUT-02 | todo |
+
+**Goal.** Camera presentation (lag, shake, collision pull-in) runs each frame with input's late
+latch (input spec item 11) instead of on the fixed tick.
+
+**Done when.** `cargo test -p euc_gameplay_camera -p euc_input`; `cargo run -p xtask -- ci`.
+
+**Review.** Presentation never feeds back into simulation.
 
 ### GAME-13 Prediction declarations and keys
 
@@ -253,6 +296,8 @@ speeds per mode) as data.
 **Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode.
 
 **Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
+
+**Note.** The race replay viewer and photo mode land in `euc_gameplay_camera` (GAME-12's crate).
 
 ### GAME-16 Saves with cell deltas
 

@@ -327,7 +327,7 @@ engine/
 │   ├── game-ai/  (euc_nav + euc_nav_build, euc_behavior + euc_behavior_intent,
 │   │              euc_inference (planned, L2), euc_population)
 │   ├── gameplay/ (euc_input, euc_gameplay + euc_gameplay_abilities, euc_gameplay_weapons,
-│   │              euc_gameplay_save, euc_gameplay_camera (planned), euc_script + euc_script_hot,
+│   │              euc_gameplay_save, euc_gameplay_camera, euc_script + euc_script_hot,
 │   │              euc_script_wasm, euc_script_graph, euc_script_bindgen, euc_ui_core, euc_ui,
 │   │              euc_narrative, euc_settings)
 │   ├── networking/(euc_transport + euc_transport_quic, euc_net_sim,

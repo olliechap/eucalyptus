@@ -1,16 +1,31 @@
-//! Third-person camera with an optional first-person mode.
+//! Camera rigs (GAME-12): a third-person follow camera with an aiming pull-in, and a first-person
+//! mode.
 //!
-//! The camera lives in this crate until the camera module has its own crate. The rig follows
-//! a pawn: 3.2 m back, 0.55 m off the shoulder and no rotational lag by default. A sphere sweep
-//! pulls it in front of walls; geometry on layers left out of `collision_layers`, such as an open
-//! lattice, does not pull it in.
+//! The camera is cosmetic. Authoritative aim lives in `euc_gameplay` (`AimRig`): the aim line
+//! runs from the shoulder point along the look, and the shot converges on where that line meets
+//! the world. A rig takes that shoulder point (and the eye, for first person) as a
+//! [`CameraPose`] and adds only presentation: it sits `follow_distance` behind the shoulder on
+//! the same line, so the screen centre is the aim line, with a sphere sweep that pulls it in
+//! front of walls, rotational lag, and the field of view. With [`CameraParams::aim`] set, the
+//! pose's aim fraction blends the follow distance and field of view to the aimed values; without
+//! it, the rig never zooms. Geometry on layers left out of `collision_layers`, such as an open
+//! lattice, does not pull the camera in.
+//!
+//! The crate knows nothing of pawns or controllers: gameplay's `gameplay.camera` system builds the
+//! pose, so spectator, replay and photo cameras can use the same rigs. Nothing authoritative
+//! reads [`CameraView`].
 
 use euc_ecs::{Component, Entity};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{serde_math, LayerMask, QueryFilter, SceneQuery, ShapeRef};
 use serde::{Deserialize, Serialize};
 
-use crate::GameplayError;
+/// Camera parameters that make no sense.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum CameraError {
+    #[error("{0}")]
+    Invalid(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
@@ -18,23 +33,36 @@ pub enum CameraMode {
     FirstPerson,
 }
 
+/// The camera while aiming. Where the shoulder sits while aiming is the aim rig's, not this.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AimParams {
+    /// Distance behind the shoulder while aiming, metres.
+    pub follow_distance: f32,
+    /// Field of view while aiming, degrees. First person zooms to it too.
+    pub fov_deg: f32,
+}
+
+impl Default for AimParams {
+    fn default() -> Self {
+        Self {
+            follow_distance: 1.4,
+            fov_deg: 55.0,
+        }
+    }
+}
+
 /// Camera feel numbers. The defaults are the feel spec's template defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CameraParams {
-    /// Distance behind the pivot, metres.
+    /// Distance behind the shoulder, metres.
     pub follow_distance: f32,
-    /// Sideways offset to the right shoulder, metres.
-    pub shoulder_offset: f32,
-    /// Pivot height above the feet, metres.
-    pub pivot_height: f32,
     /// Seconds for the view to catch up with the look input. 0 is no lag.
     pub rotation_lag: f32,
     pub fov_deg: f32,
     /// First-person eye height above the feet, metres.
     pub eye_height: f32,
-    /// How far the pivot and eye drop when crouched, metres.
-    pub crouch_drop: f32,
     /// Radius of the sweep that keeps the camera out of walls.
     pub collision_radius: f32,
     /// Collision layers that sweep hits. Leave out geometry the camera may pass through, such
@@ -42,50 +70,58 @@ pub struct CameraParams {
     pub collision_layers: LayerMask,
     pub min_pitch_deg: f32,
     pub max_pitch_deg: f32,
+    /// The camera while aiming. `None` (the default) never zooms, whatever the pawn does.
+    pub aim: Option<AimParams>,
 }
 
 impl Default for CameraParams {
     fn default() -> Self {
         Self {
             follow_distance: 3.2,
-            shoulder_offset: 0.55,
-            pivot_height: 1.6,
             rotation_lag: 0.0,
             fov_deg: 70.0,
             eye_height: 1.65,
-            crouch_drop: 0.7,
             collision_radius: 0.2,
             collision_layers: LayerMask::ALL,
             min_pitch_deg: -70.0,
             max_pitch_deg: 70.0,
+            aim: None,
         }
     }
 }
 
 impl CameraParams {
-    pub fn validate(&self) -> Result<(), GameplayError> {
+    pub fn validate(&self) -> Result<(), CameraError> {
+        let aim = self.aim.unwrap_or_default();
         let all = [
             self.follow_distance,
-            self.shoulder_offset,
-            self.pivot_height,
             self.rotation_lag,
             self.fov_deg,
             self.eye_height,
-            self.crouch_drop,
             self.collision_radius,
             self.min_pitch_deg,
             self.max_pitch_deg,
+            aim.follow_distance,
+            aim.fov_deg,
         ];
         if all.iter().any(|v| !v.is_finite()) {
-            return Err(GameplayError::InvalidCamera("values must be finite".into()));
+            return Err(CameraError::Invalid("values must be finite".into()));
         }
-        if self.follow_distance < 0.0 || self.rotation_lag < 0.0 || self.collision_radius <= 0.0 {
-            return Err(GameplayError::InvalidCamera(
+        if self.follow_distance < 0.0
+            || self.rotation_lag < 0.0
+            || self.collision_radius <= 0.0
+            || aim.follow_distance < 0.0
+        {
+            return Err(CameraError::Invalid(
                 "distances and lag must be 0 or more".into(),
             ));
         }
-        if !(1.0..=179.0).contains(&self.fov_deg) || self.min_pitch_deg > self.max_pitch_deg {
-            return Err(GameplayError::InvalidCamera(
+        let fov = 1.0..=179.0;
+        if !fov.contains(&self.fov_deg)
+            || !fov.contains(&aim.fov_deg)
+            || self.min_pitch_deg > self.max_pitch_deg
+        {
+            return Err(CameraError::Invalid(
                 "fov or pitch limits out of range".into(),
             ));
         }
@@ -104,8 +140,9 @@ pub struct CameraRig {
     pub yaw: f32,
     pub pitch: f32,
     pub started: bool,
-    /// World-space offset added to the pivot, in metres, such as a lead toward where the
-    /// target is heading or a little sway. The game sets it; the rig keeps it until changed.
+    /// World-space offset added to the shoulder point, in metres, such as a lead toward where
+    /// the target is heading or a little sway. The game sets it; the rig keeps it until changed.
+    /// Cosmetic: it moves the camera, not the aim.
     #[serde(default, with = "serde_math::vec3")]
     pub pivot_offset: Vec3,
 }
@@ -139,6 +176,17 @@ pub struct CameraView {
 
 impl Component for CameraView {}
 
+/// What a rig frames this tick: the authoritative shoulder point and eye, the look, and how far
+/// into the aim the pawn is (0 to 1, already eased).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPose {
+    pub shoulder: WorldPos,
+    pub eye: WorldPos,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub aim: f32,
+}
+
 /// Hamilton product `a * b`: rotate by `b`, then by `a`.
 pub fn quat_mul(a: Quat, b: Quat) -> Quat {
     Quat {
@@ -154,6 +202,10 @@ fn wrap(a: f32) -> f32 {
     (a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI
 }
 
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 impl CameraRig {
     pub fn first_person() -> Self {
         Self {
@@ -162,63 +214,63 @@ impl CameraRig {
         }
     }
 
-    /// Moves the rig for a pawn whose feet are at `feet`, looking by `yaw` and `pitch`.
-    #[allow(clippy::too_many_arguments)]
+    /// Moves the rig to frame `pose`.
     pub fn update(
         &mut self,
         query: &SceneQuery,
         filter: &QueryFilter,
-        feet: WorldPos,
-        yaw: f32,
-        pitch: f32,
-        crouched: bool,
+        pose: &CameraPose,
         dt: f32,
     ) -> CameraView {
         let p = self.params;
-        let pitch = pitch.clamp(p.min_pitch_deg.to_radians(), p.max_pitch_deg.to_radians());
+        let pitch = pose
+            .pitch
+            .clamp(p.min_pitch_deg.to_radians(), p.max_pitch_deg.to_radians());
         if !self.started || p.rotation_lag <= 0.0 || dt <= 0.0 {
-            self.yaw = yaw;
+            self.yaw = pose.yaw;
             self.pitch = pitch;
             self.started = true;
         } else {
             let a = 1.0 - (-dt / p.rotation_lag).exp();
-            self.yaw = wrap(self.yaw + wrap(yaw - self.yaw) * a);
+            self.yaw = wrap(self.yaw + wrap(pose.yaw - self.yaw) * a);
             self.pitch += (pitch - self.pitch) * a;
         }
         let rotation = quat_mul(
             Quat::from_axis_angle(Vec3::UP, self.yaw),
             Quat::from_axis_angle(Vec3::X, self.pitch),
         );
-        let drop = if crouched { p.crouch_drop } else { 0.0 };
+        let t = if p.aim.is_some() {
+            pose.aim.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let aim = p.aim.unwrap_or_default();
         let offset = if self.pivot_offset.length().is_finite() {
             self.pivot_offset
         } else {
             Vec3::ZERO
         };
         let position = match self.mode {
-            CameraMode::FirstPerson => feet.offset(Vec3::UP * (p.eye_height - drop)),
+            CameraMode::FirstPerson => pose.eye,
             CameraMode::ThirdPerson => {
-                let pivot = feet.offset(Vec3::UP * (p.pivot_height - drop) + offset);
+                let from = pose.shoulder.offset(offset);
                 let ball = ShapeRef::sphere(p.collision_radius);
                 let filter = &QueryFilter {
                     layers: LayerMask(filter.layers.0 & p.collision_layers.0),
                     ..*filter
                 };
-                let reach = |from: WorldPos, dir: Vec3, dist: f32| {
-                    query
-                        .sweep(&ball, from, Quat::IDENTITY, dir, dist, filter)
-                        .map_or(dist, |h| h.distance.clamp(0.0, dist))
-                };
-                let right = rotation.rotate(Vec3::X);
+                let dist = lerp(p.follow_distance, aim.follow_distance, t);
                 let back = rotation.rotate(Vec3::Z);
-                let shoulder = pivot.offset(right * reach(pivot, right, p.shoulder_offset));
-                shoulder.offset(back * reach(shoulder, back, p.follow_distance))
+                let reach = query
+                    .sweep(&ball, from, Quat::IDENTITY, back, dist, filter)
+                    .map_or(dist, |h| h.distance.clamp(0.0, dist));
+                from.offset(back * reach)
             }
         };
         CameraView {
             position,
             rotation,
-            fov_deg: p.fov_deg,
+            fov_deg: lerp(p.fov_deg, aim.fov_deg, t),
             mode: self.mode,
         }
     }
