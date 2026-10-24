@@ -158,6 +158,18 @@ pub struct MeshIr {
     /// Triangle list.
     pub indices: Vec<u32>,
     pub submeshes: Vec<Submesh>,
+    /// Blend shapes, in the source's order (APIPE-05).
+    pub morph_targets: Vec<MorphTargetIr>,
+}
+
+/// A blend shape: per-vertex offsets from the base mesh at full weight.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphTargetIr {
+    pub name: String,
+    /// Position offset of each vertex, in the mesh's units.
+    pub deltas: Vec<[f32; 3]>,
+    /// Normal offset of each vertex; empty when the source has none.
+    pub normal_deltas: Vec<[f32; 3]>,
 }
 
 impl MeshIr {
@@ -190,6 +202,27 @@ impl MeshIr {
                 return Err(AssetError::Mesh(format!(
                     "{}: {name} has {len} entries for {n} vertices",
                     self.name
+                )));
+            }
+        }
+        for target in &self.morph_targets {
+            let normals = target.normal_deltas.len();
+            if target.deltas.len() != n || (normals != 0 && normals != n) {
+                return Err(AssetError::Mesh(format!(
+                    "{}: morph target {} does not have one offset per vertex",
+                    self.name, target.name
+                )));
+            }
+            if target
+                .deltas
+                .iter()
+                .chain(&target.normal_deltas)
+                .flatten()
+                .any(|v| !v.is_finite())
+            {
+                return Err(AssetError::Mesh(format!(
+                    "{}: morph target {} has an offset that is not finite",
+                    self.name, target.name
                 )));
             }
         }
@@ -611,7 +644,13 @@ impl SceneIr {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
-        let (mut r, _) = Reader::with_magic(bytes, b"MIR0", SCENE_IR_VERSION, "scene IR")?;
+        let (mut r, version) = Reader::with_magic(bytes, b"MIR0", SCENE_IR_VERSION, "scene IR")?;
+        // A blob from another build of the FBX worker is refused, never misread.
+        if version != SCENE_IR_VERSION {
+            return Err(r.err(&format!(
+                "version {version}; this build reads only {SCENE_IR_VERSION}"
+            )));
+        }
         let scene = r.get()?;
         r.end()?;
         Ok(scene)
@@ -630,7 +669,8 @@ pub fn mat_mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
 }
 
 /// The scene IR format version. Bump it when the encoding changes.
-pub const SCENE_IR_VERSION: u16 = 1;
+/// Version 2 adds morph targets (APIPE-05); older blobs are refused rather than misread.
+pub const SCENE_IR_VERSION: u16 = 2;
 
 // ---------- Binary forms ----------
 
@@ -677,6 +717,7 @@ impl Wire for MeshIr {
         w.put(&self.weights);
         w.put(&self.indices);
         w.put(&self.submeshes);
+        w.put(&self.morph_targets);
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
         let mesh = Self {
@@ -691,9 +732,25 @@ impl Wire for MeshIr {
             weights: r.get()?,
             indices: r.get()?,
             submeshes: r.get()?,
+            morph_targets: r.get()?,
         };
         mesh.validate()?;
         Ok(mesh)
+    }
+}
+
+impl Wire for MorphTargetIr {
+    fn put(&self, w: &mut Writer) {
+        w.str(&self.name);
+        w.put(&self.deltas);
+        w.put(&self.normal_deltas);
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+        Ok(Self {
+            name: r.str()?,
+            deltas: r.get()?,
+            normal_deltas: r.get()?,
+        })
     }
 }
 

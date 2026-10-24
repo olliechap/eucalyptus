@@ -113,7 +113,7 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** FBX characters import with their textures and blend shapes, which character rendering's
 blendshapes (CHAR-04) need.

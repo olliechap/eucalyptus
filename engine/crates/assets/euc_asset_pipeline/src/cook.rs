@@ -1043,12 +1043,15 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
     match job.type_id.as_str() {
         types::SCENE => {
             let scene = if job.importer.name == "fbx" {
-                ctx.fbx
+                let mut scene = ctx
+                    .fbx
                     .as_ref()
                     .ok_or_else(|| {
                         AssetError::Fbx("no eucalyptus-cook worker to import FBX".into())
                     })?
-                    .import(&job.bytes)?
+                    .import(&job.bytes)?;
+                resolve_fbx_textures(&job.path, &mut scene);
+                scene
             } else {
                 let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
                     let bytes = std::fs::read(ctx.content_root.join(rel))
@@ -1262,6 +1265,26 @@ fn sub_paths(policy: SubAssetIdPolicy, kind: &str, names: &[&str]) -> Vec<String
             policy.sub_path(kind, i, name, unique)
         })
         .collect()
+}
+
+/// The worker reads only bytes, so its external textures are relative to the FBX file: this
+/// makes them content-relative, and the scene reads them.
+fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
+    for texture in &mut scene.textures {
+        if let TextureSource::External(file) = &mut texture.source {
+            match gltf_import::join_gltf_uri(fbx_path, file) {
+                Ok(rel) => {
+                    scene.references.push(rel.clone());
+                    *file = rel;
+                }
+                Err(e) => scene
+                    .warnings
+                    .push(format!("texture {}: {e}", texture.name)),
+            }
+        }
+    }
+    scene.references.sort();
+    scene.references.dedup();
 }
 
 fn process_scene(

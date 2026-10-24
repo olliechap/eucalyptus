@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::hash::BuildHasherDefault;
 
 use crate::codec::{Reader, Writer};
-use crate::ir::{MeshIr, Submesh};
+use crate::ir::{MeshIr, MorphTargetIr, Submesh};
 use crate::AssetError;
 
 /// Vertex dedup lookups keyed by a vertex's bits. Lookup-only (never iterated) with fixed hash
@@ -16,11 +16,12 @@ pub(crate) type VertexIndex =
     std::collections::HashMap<Vec<u32>, u32, BuildHasherDefault<DefaultHasher>>;
 
 /// The mesh processor's version. Bump it on any change to cooked mesh bytes.
-pub const MESH_PROCESSOR_VERSION: u32 = 2;
+pub const MESH_PROCESSOR_VERSION: u32 = 3;
 
 const MSH2_MAGIC: &[u8; 4] = b"MSH2";
-/// Version 2 adds the meshlet section; version 1 files still load, without meshlets.
-const MSH2_VERSION: u16 = 2;
+/// Version 2 adds the meshlet section; version 1 files still load, without meshlets. Version 3
+/// adds morph targets after the meshlets (APIPE-05).
+const MSH2_VERSION: u16 = 3;
 
 /// Most vertices in one meshlet.
 pub const MESHLET_MAX_VERTICES: usize = 64;
@@ -333,6 +334,10 @@ pub(crate) fn split_and_generate_tangents(mesh: &mut MeshIr) {
     push_copies(&mut mesh.colors, &copies);
     push_copies(&mut mesh.joints, &copies);
     push_copies(&mut mesh.weights, &copies);
+    for target in &mut mesh.morph_targets {
+        push_copies(&mut target.deltas, &copies);
+        push_copies(&mut target.normal_deltas, &copies);
+    }
     mesh.tangents = generate_tangents(&mesh.positions, &mesh.normals, &mesh.uv0, &mesh.indices);
 }
 
@@ -460,6 +465,19 @@ pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
         out.joints = order.iter().map(|v| mesh.joints[*v]).collect();
         out.weights = order.iter().map(|v| mesh.weights[*v]).collect();
     }
+    out.morph_targets = mesh
+        .morph_targets
+        .iter()
+        .map(|t| MorphTargetIr {
+            name: t.name.clone(),
+            deltas: order.iter().map(|v| t.deltas[*v]).collect(),
+            normal_deltas: if t.normal_deltas.is_empty() {
+                Vec::new()
+            } else {
+                order.iter().map(|v| t.normal_deltas[*v]).collect()
+            },
+        })
+        .collect();
     let stats = MeshStats {
         vertices_in,
         vertices_out: out.vertex_count(),
@@ -499,6 +517,13 @@ fn vertex_key(mesh: &MeshIr, v: usize, key: &mut Vec<u32>) {
     if let Some(w) = mesh.weights.get(v) {
         bits(key, w);
     }
+    // Vertices that move apart under a blend shape stay apart.
+    for target in &mesh.morph_targets {
+        bits(key, &target.deltas[v]);
+        if let Some(n) = target.normal_deltas.get(v) {
+            bits(key, n);
+        }
+    }
 }
 
 /// Average cache miss ratio with a 16-entry FIFO cache.
@@ -518,6 +543,7 @@ const HAS_UV1: u8 = 8;
 const HAS_COLORS: u8 = 16;
 const HAS_SKIN: u8 = 32;
 const WIDE_INDICES: u8 = 64;
+const HAS_MORPHS: u8 = 128;
 
 fn snorm16(v: f32) -> u16 {
     ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16) as u16
@@ -561,6 +587,7 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
         (!mesh.colors.is_empty(), HAS_COLORS),
         (mesh.is_skinned(), HAS_SKIN),
         (n > 65536, WIDE_INDICES),
+        (!mesh.morph_targets.is_empty(), HAS_MORPHS),
     ] {
         if has {
             flags |= flag;
@@ -647,7 +674,46 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
             }
         }
     }
+    if flags & HAS_MORPHS != 0 {
+        w.len(mesh.morph_targets.len());
+        for target in &mesh.morph_targets {
+            w.str(&target.name);
+            write_deltas(&mut w, &target.deltas);
+            write_deltas(&mut w, &target.normal_deltas);
+        }
+    }
     Ok(w.finish())
+}
+
+/// Offsets as snorm16 of the largest component: the scale, then three values per vertex. An
+/// empty stream is a scale of zero and nothing else.
+fn write_deltas(w: &mut Writer, deltas: &[[f32; 3]]) {
+    let largest = deltas.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+    if deltas.is_empty() {
+        w.f32(0.0);
+        return;
+    }
+    // A zero target still writes its values, so the reader knows the stream is there.
+    let scale = if largest > 0.0 { largest } else { 1.0 };
+    w.f32(scale);
+    for d in deltas {
+        for c in d {
+            w.u16(snorm16(c / scale));
+        }
+    }
+}
+
+fn read_deltas(r: &mut Reader<'_>, n: usize) -> Result<Vec<[f32; 3]>, AssetError> {
+    let scale = r.f32()?;
+    if scale == 0.0 {
+        return Ok(Vec::new());
+    }
+    if !scale.is_finite() || scale < 0.0 || n.saturating_mul(6) > r.remaining() {
+        return Err(r.err("morph offsets past the end"));
+    }
+    (0..n)
+        .map(|_| Ok([r.u16()?, r.u16()?, r.u16()?].map(|v| from_snorm16(v) * scale)))
+        .collect()
 }
 
 /// Reads a cooked mesh back into [`MeshIr`] with dequantised streams.
@@ -749,6 +815,19 @@ pub fn decode_cooked_mesh_with_meshlets(
     } else {
         None
     };
+    if version >= 3 && flags & HAS_MORPHS != 0 {
+        let count = r.len(8)?;
+        for _ in 0..count {
+            let name = r.str()?;
+            let deltas = read_deltas(&mut r, n)?;
+            let normal_deltas = read_deltas(&mut r, n)?;
+            mesh.morph_targets.push(MorphTargetIr {
+                name,
+                deltas,
+                normal_deltas,
+            });
+        }
+    }
     r.end()?;
     mesh.validate()?;
     if let Some(m) = &meshlets {
@@ -1097,8 +1176,61 @@ mod tests {
             decode_cooked_mesh(&encode_cooked_mesh(&mesh).unwrap()).unwrap()
         );
         // A version this build does not know is refused.
-        let mut v3 = v1.clone();
-        v3[4..6].copy_from_slice(&3u16.to_le_bytes());
-        assert!(decode_cooked_mesh(&v3).is_err());
+        let mut v4 = v1.clone();
+        v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+        assert!(decode_cooked_mesh(&v4).is_err());
+    }
+
+    #[test]
+    fn morph_deltas_survive_cook() {
+        let mut mesh = grid(3);
+        let n = mesh.vertex_count();
+        let lift: Vec<[f32; 3]> = mesh
+            .positions
+            .iter()
+            .map(|p| [0.0, 0.01 * p[0] * p[2], 0.0])
+            .collect();
+        mesh.morph_targets = vec![
+            MorphTargetIr {
+                name: "lift".into(),
+                normal_deltas: vec![[0.0, 0.0, -0.25]; n],
+                deltas: lift,
+            },
+            MorphTargetIr {
+                name: "still".into(),
+                deltas: vec![[0.0; 3]; n],
+                normal_deltas: Vec::new(),
+            },
+        ];
+        mesh.validate().unwrap();
+        let (optimised, _) = optimize_mesh(&mesh).unwrap();
+        let bytes = encode_cooked_mesh(&optimised).unwrap();
+        let back = decode_cooked_mesh(&bytes).unwrap();
+        assert_eq!(back.morph_targets.len(), 2);
+        let (lift, still) = (&back.morph_targets[0], &back.morph_targets[1]);
+        assert_eq!(lift.name, "lift");
+        assert_eq!(still.name, "still");
+        assert!(still.normal_deltas.is_empty());
+        assert!(still.deltas.iter().flatten().all(|v| *v == 0.0));
+        // Each delta still belongs to its vertex, within snorm16 of the largest offset.
+        let tol = 0.09 / 32767.0 + 1e-7;
+        for (v, d) in lift.deltas.iter().enumerate() {
+            let p = back.positions[v];
+            assert!(
+                (d[1] - 0.01 * p[0] * p[2]).abs() <= tol,
+                "{v}: {d:?} at {p:?}"
+            );
+        }
+        for n in &lift.normal_deltas {
+            assert!((n[2] + 0.25).abs() <= 0.25 / 32767.0 + 1e-7);
+        }
+        assert_eq!(
+            encode_cooked_mesh(&back).unwrap(),
+            bytes,
+            "re-cooking is stable"
+        );
+        for cut in [bytes.len() - 7, bytes.len() - 1] {
+            assert!(decode_cooked_mesh(&bytes[..cut]).is_err());
+        }
     }
 }
