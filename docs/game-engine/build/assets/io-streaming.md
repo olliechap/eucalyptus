@@ -181,6 +181,20 @@ optimisation in the cook.
 
 **Spec.** [Evolution path](../../modules/assets/io-streaming.md#evolution-path) v3.
 
+### IO-11 Move the `io_*` agent surface into `euc_io`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Scope.** The `io_*` tools live in `euc_engine_mcp/src/io.rs` today. Move them into `euc_io`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.

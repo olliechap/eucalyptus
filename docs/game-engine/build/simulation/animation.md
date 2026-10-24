@@ -211,6 +211,20 @@ a client restores it after a correction without visible pops.
 
 **Spec.** Evolution path v3.
 
+### ANIM-15 Move the `anim_*` agent surface into `euc_animation`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | MCP-15 | todo |
+
+**Scope.** The `anim_*` tools live in `euc_engine_mcp/src/anim.rs` today. Move them into `euc_animation`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

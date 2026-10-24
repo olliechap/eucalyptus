@@ -152,7 +152,11 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
     Open section of any doc Decided.
 11. **Tests are deterministic.** No sleeps, no wall-clock thresholds in unit tests, no network beyond
     loopback. Perf checks go through `euc_verify` budgets, not `assert!(elapsed < …)`.
-12. **Local checks.** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, the
+12. **Agent surfaces live with their module.** A module's `<ns>_*` tools live in its own crate behind
+    a `tools` feature, over an optional dependency on `euc_agent_surface` without `host`.
+    `euc_engine_mcp` registers them and hosts only cross-module tools (`engine_*`, `session_*`,
+    `tasks_*`, `games_*`, the studio and `probe`). A new surface never goes into `euc_engine_mcp`.
+13. **Local checks.** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, the
     WP's tests, and finally `cargo run -p xtask -- ci` from `engine/`.
 
 ## Handing a WP to a model
@@ -193,7 +197,7 @@ with findings ranked by severity.
    Run them.
 4. **Checks.** `cargo run -p xtask -- ci` passes on the reviewer's machine, not only the
    implementer's.
-5. **Rules.** The twelve rules above, especially layers, settings, determinism and licences.
+5. **Rules.** The thirteen rules above, especially layers, settings, determinism and licences.
 6. **Docs.** Implementation status, `progress.md` and the WP status are updated; nothing claims more
    than the code does.
 7. **Hidden cost.** No allocation added to a per-tick or per-frame hot path the module spec marks

@@ -140,6 +140,20 @@ platform.
 
 **Spec.** Evolution path v3.
 
+### SET-10 Move the `settings_*` agent surface into `euc_settings`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Scope.** The `settings_*` tools live in `euc_engine_mcp/src/settings.rs` today. Move them into `euc_settings`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. A bad settings file never stops a boot; safe video always works.

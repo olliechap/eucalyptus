@@ -277,6 +277,23 @@ oversubscribe one adapter.
 
 **Spec.** [Evolution path](../../modules/ai-tooling/engine-mcp.md#evolution-path) v3.
 
+### MCP-15 Session access for module surfaces
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Scope.** Half the module surfaces `euc_engine_mcp` hosts (`ai_*`, `anim_*`, `ecs_*`, `input_*`,
+`kernel_*`, `light_*`, `nav_*`, `physics_*`, `vfx_*`) work on a headless session through its
+`Sessions`. Give a module's own surface a way to reach a session's app and world by id without
+depending on `euc_engine_mcp`: a small trait or handle in `euc_agent_surface` (no `host` needed) or
+in `euc_kernel`, which the host implements over `Sessions` and passes to the surface when it
+registers it. Port `kernel_*` onto it first as the proof. A dedicated or persistent-world server
+then hosts `mem_*`, `kernel_*` and `physics_*` without linking the whole MCP host.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live" and
+EMCP-D6.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
@@ -284,3 +301,7 @@ oversubscribe one adapter.
 3. Input is validated before a handler runs, and handlers never panic on any input.
 4. A schema change bumps the tool's version; a breaking change keeps the old version for one phase.
 5. No model is called and no credential lives in the repository.
+6. This crate hosts only cross-module tools: `engine_*`, `session_*`, `tasks_*`, `games_*`, the
+   studio and `probe`. A module's surface lives in its own crate behind `tools` and is registered
+   here (build README rule 12); the surfaces still hosted here each have a migration WP in their
+   module's build spec.

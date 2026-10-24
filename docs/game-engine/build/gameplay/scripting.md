@@ -166,6 +166,20 @@ audit.
 
 **Spec.** Task slicing step 13; Evolution path v3.
 
+### SCRIPT-12 Move the `script_*` agent surface into `euc_script`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Scope.** The `script_*` tools live in `euc_engine_mcp/src/script.rs` today. Move them into `euc_script`
+behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
+diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
+its tests passing unchanged. Tool names, schemas and versions do not change.
+
+**Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
+module's spec.
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.
