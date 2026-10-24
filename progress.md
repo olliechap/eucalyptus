@@ -61,7 +61,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Rendering** | | | | | | |
 | RHI | v1: `wgpu`, pipelines, passes, barriers, readback | ↑ low-latency present, staging ring, breadcrumbs | v2: native backends, bindless, async queues, mesh shaders | ↑ ray tracing | ↑ | v3: consoles, work graphs |
 | Renderer | v1: render graph, GPU scene, deferred path, pixel canvas and overlay | ↑ visibility buffer, forward 3D, translucency | v2: async compute, virtual texturing | ↑ | ↑ | v3: GPU-generated passes |
-| Geometry | v1: GPU frustum and HZB culling, LODs | ↑ meshlets, compute skinning | v2: cluster DAG, streamed pages, two-pass occlusion | ↑ | ↑ | v3: work-graph traversal |
+| Geometry | v1: GPU frustum and HZB culling, LODs | ↑ meshlets | v2: cluster DAG, streamed pages, two-pass occlusion | ↑ | ↑ | v3: work-graph traversal |
 | Materials and shaders | v1: material graph, instances, PSO cache and payload | ↑ PSO precompile, translucent pass, masked shadows | ↑ terrain domain, bindless, Slang | v2: layered BSDF, character shading | ↑ | v3: hit-lighting permutations |
 | Character rendering | S: GPU skinning, G-buffer and shadow draws | v1 not started: LOD chain, culling, skin/eye/teeth shading, blendshapes | ↑ | v2: subsurface, hair, crowds | ↑ 150-participant LOD | v3: fur, wrinkle maps |
 | Lighting and GI | v1: clustered lights, cascades, GTAO, SSGI, probes | ↑ contact shadows, SSR | ↑ VSM, SDF real-time GI, lightmaps | v2: RT GI, ReSTIR, night city | ↑ | v3: path-traced tier |
@@ -125,9 +125,9 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Rendering** | | | | | | |
 | 15 | RHI | `euc_rhi` | v1 ↑ | ✅ | `wgpu` behind handles, adapter pick with software fallback, async pipeline cache, passes, indirect draws, validated barriers, fences, readback, timed GPU probe pass, per-pass GPU timings with frame numbers, mip-chain and BC uploads, `rhi.present_mode` applied to the swapchain | **P2 debt:** on-disk pipeline cache (packaging's warm-up waits on it). **P3:** low-latency present, staging ring, breadcrumbs. **P4 (v2):** native Vulkan/D3D12/Metal, real barriers and aliasing, async queues, bindless, mesh shaders, adapter memory. **P5:** ray tracing. **P7:** consoles |
 | 16 | Renderer | `euc_renderer` | v1 | ✅ | Render graph with culling, aliasing and barriers, views, GPU scene, mesh pool, deferred 3D path, debug views, 2D camera and sprites, the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts), and extraction into an owned render world | **P2–P3 (v1):** visibility buffer and material binning, forward 3D, translucency, more debug views, GPU timings overlay, `render.*` agent surface. **P4 (v2):** async compute, virtual texturing, compact instances. **P7:** v3 |
-| 17 | Geometry | `euc_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling, frozen culling, LOD and occlusion debug views | **P2–P3 (v1):** meshlets and the cluster builder, compute skinning, the other debug views, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
+| 17 | Geometry | `euc_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling, frozen culling, LOD and occlusion debug views, compute skinning (linear and dual quaternion) | **P2–P3 (v1):** meshlets and the cluster builder, the other debug views, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
 | 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing with material occlusion, masked shadows, run-time removal, per-entity overrides, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload, `mat_*` agent tools | **P2–P3:** drawing translucent materials, the session `mat.*` commands. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
-| 19 | Character rendering | `euc_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade, ECS characters through the render world | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, the rest of `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
+| 19 | Character rendering | `euc_char_render` | S | ✅ | G-buffer and shadow draws from geometry's compute skinning, per-view frustum checks, screen-door fade, ECS characters through the render world | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, the rest of `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
 | 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes, slope-scaled shadow bias, `light_*` agent tools | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budget samples from the reference GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
 | 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field on the CPU and as a GPU texture, the fog distance, competitive cap and fog debug views | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, the rest of `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
 | 22 | Post and upscaling | `euc_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers, sharpening before the grade, competitive and reduced-motion profiles, `post_*` stack, timings and capture tools | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
@@ -530,9 +530,10 @@ Roadmap: P1 — · P2 **v1** instancing, culling · P3 ↑ · P4 v2 virtualised 
 - `CullingFeature`: per-view GPU frustum and previous-frame HZB culling, discrete LOD by projected error, compacted indirect draws for static and skinned bins, HZB build, shadow-view culling.
 - `CullStatsReader`; CPU mirrors of frustum, depth pyramid and LOD; `geo.error_threshold_px` live.
 - `geo.freeze_culling` and the `lod` and `occlusion` values of `geo.debug_view` (`GeometryDebugFeature`), read by key (GEOM-01, review).
+- Compute skinning: one `geo.skin` dispatch skins every registered skinned instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`, live), with pose-following bounds; matches the renderer's vertex skinning within 1e-4; `bench_crowd_skinning` (GEOM-04, review).
 
 **To do**
-- **P2–P3 (v1 contents, not counted by the P2 row):** meshlets and the cluster builder (`euc_geometry_build`, `ClusterMesh`); compute skinning (`geo.skinning_method`); the other `geo.debug_view` values and the rest of the `geo.*` surface.
+- **P2–P3 (v1 contents, not counted by the P2 row):** meshlets and the cluster builder (`euc_geometry_build`, `ClusterMesh`); skipping unseen skinned instances and cluster bounds refit; the other `geo.debug_view` values and the rest of the `geo.*` surface.
 - **P4 (v2):** two-pass occlusion (an instance can pop in a frame late today), cluster DAG, streamed pages, software raster, mesh shading, imposters.
 - **P6–P7 (v3):** work-graph traversal, micro-geometry.
 
@@ -563,13 +564,13 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 Roadmap: P1 — · P2 S player character · P3 **v1** the mission's cast · P4 ↑ · P5 v2 skin, hair, crowds · P6 ↑ 150-participant LOD · P7 v3
 
 **Done**
-- GPU linear-blend skinning compute pass with motion vectors; G-buffer and shadow draws with the standard material.
+- G-buffer and shadow draws with the standard material from geometry's compute skinning (linear or dual quaternion, with motion vectors); character rendering has no skinning pass of its own (GEOM-04, review).
 - Pose-following bounding spheres, per-view frustum checks, draw counts.
 - `Characters` handle taking animation palettes directly; screen-door fade; CPU skinning oracle.
 - ECS characters (`SkinnedCharacter`, `CharacterPose`) through the render world, drawn like the handle's; `r.char.debug_view` (CHAR-01).
 
 **To do**
-- **P3 (v1):** pre-integrated skin, eye and teeth shading; blendshapes; `CharacterLodChain`; occlusion culling and LOD of characters; skipping skinning no view sees; dual-quaternion skinning; the remaining `r.char.*` settings and the `char.*` surface.
+- **P3 (v1):** pre-integrated skin, eye and teeth shading; blendshapes; `CharacterLodChain`; occlusion culling and LOD of characters; skipping skinning no view sees; dual-quaternion skinning chosen per mesh; the remaining `r.char.*` settings and the `char.*` surface.
 - **P5 (v2):** subsurface blur, hair strands, `CrowdRenderBatch` with animation textures, impostors, cloth rendering, 1,000 pedestrians.
 - **P6:** 150-participant LOD policy.
 - **P7 (v3):** 2,000 pedestrians, fur, wrinkle maps.

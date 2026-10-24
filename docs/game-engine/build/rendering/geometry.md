@@ -16,9 +16,12 @@
   `geo.freeze_culling` replays frozen draw lists; `GeometryDebugFeature` draws the `lod` and
   `occlusion` debug views (GEOM-01, review). Both keys are read but stay without `live: true`:
   they are session settings, and the settings check refuses a live session setting.
+- `Skinning`, `SkinningFeature`: one compute pass (`geo.skin`) skins every registered skinned
+  instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`,
+  live), with posed bounding spheres; character rendering draws from it (GEOM-04, review).
 - **Missing:** two-pass occlusion, the cluster builder and `ClusterMesh`, mesh shading, software
-  raster, streamed pages, impostors, compute skinning, the other `geo.debug_view` values, the
-  agent surface. Settings: 15 keys, 1 live, 2 more read.
+  raster, streamed pages, impostors, the other `geo.debug_view` values, the
+  agent surface. Settings: 15 keys, 2 live, 2 more read.
 
 ## Work packages
 
@@ -75,7 +78,7 @@ HZB, then test the rest against it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** One compute pass skins every visible skinned instance into a shared buffer with refit
 bounds, selected by `geo.skinning_method`, so many characters cost one dispatch. Character

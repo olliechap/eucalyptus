@@ -1,5 +1,6 @@
 //! Geometry: GPU culling (frustum and HZB occlusion), discrete LOD selection and the indirect
-//! draws the renderer rasterises, as the [`CullingFeature`] render feature. Meshes, instances and
+//! draws the renderer rasterises, as the [`CullingFeature`] render feature; and compute skinning
+//! of skinned instances into one shared buffer with bounds that follow the pose ([`Skinning`]). Meshes, instances and
 //! the joint palettes of skinned meshes live in the renderer's GPU scene
 //! ([`euc_renderer::GpuScene`]).
 //!
@@ -9,12 +10,20 @@
 
 pub mod culling;
 pub mod debug;
+pub mod skinning;
+mod timing;
 
 pub use culling::{
     CullStats, CullStatsReader, CullingFeature, DEBUG_DRAW_BINS, ERROR_THRESHOLD_PX,
     FREEZE_CULLING, HZB,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
+pub use skinning::{
+    posed_sphere, skin_normal, skin_normal_dq, skin_point, skin_point_dq, world_sphere, SkinSource,
+    SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod, SkinningStats, SKINNED,
+    SKINNED_STRIDE, SKIN_PASS,
+};
+pub use timing::PassTimings;
 
 use euc_math::Vec3;
 

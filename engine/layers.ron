@@ -101,6 +101,11 @@
         ("euc_post", "euc_renderer"),
         ("euc_materials", "euc_renderer"),
         ("euc_char_render", "euc_renderer"),
+        // Character rendering skins its heroes through geometry's compute skinning and draws from its
+        // deformed buffers; later its cloth implements geometry's ClothDeformSource (character-rendering
+        // and geometry specs; GEOM-04). Geometry never depends on euc_char_render: characters reach it
+        // as GPU-scene instances, palettes in the scene and traits geometry defines.
+        ("euc_char_render", "euc_geometry"),
         ("euc_vfx", "euc_renderer"),
         // The effect runtime loads `.mvfx` effects through the graph model and runs what its compiler
         // emits: kernel source, attribute layout and parameter blocks (VFX spec, Crate(s); VFX-03).

@@ -1,4 +1,5 @@
-//! GPU timestamps around this crate's passes, where the adapter has timestamp queries.
+//! GPU timestamps around passes, where the adapter has timestamp queries: the skinning pass
+//! here, and character rendering's draws.
 
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,7 @@ struct TimingState {
 
 impl PassTimings {
     /// Slots for `names` on `device`, or none when it has no timestamps.
-    pub(crate) fn create(&self, device: &Device, names: &[&'static str]) {
+    pub fn create(&self, device: &Device, names: &[&'static str]) {
         let Ok(mut state) = self.0.lock() else { return };
         if !state.pools.is_empty() || !device.caps().timestamps {
             return;
@@ -41,7 +42,7 @@ impl PassTimings {
     }
 
     /// Timestamps for a compute or render pass descriptor.
-    pub(crate) fn pass(&self, name: &str) -> Option<PassTimestamps> {
+    pub fn pass(&self, name: &str) -> Option<PassTimestamps> {
         let (pool, index) = self.slot(name)?;
         Some(PassTimestamps {
             begin: Some(pool.at(index)),
@@ -50,21 +51,21 @@ impl PassTimings {
     }
 
     /// Writes the start of `name` between passes (needs timestamps inside encoders).
-    pub(crate) fn begin(&self, encoder: &mut CommandEncoder, name: &str) {
+    pub fn begin(&self, encoder: &mut CommandEncoder, name: &str) {
         if let Some((pool, index)) = self.slot(name) {
             encoder.write_timestamp(pool.at(index));
         }
     }
 
     /// Writes the end of `name` between passes.
-    pub(crate) fn end(&self, encoder: &mut CommandEncoder, name: &str) {
+    pub fn end(&self, encoder: &mut CommandEncoder, name: &str) {
         if let Some((pool, index)) = self.slot(name) {
             encoder.write_timestamp(pool.at(index + 1));
         }
     }
 
     /// Resolves `name`'s two timestamps; call after its pass ended.
-    pub(crate) fn resolve(&self, encoder: &mut CommandEncoder, name: &str) {
+    pub fn resolve(&self, encoder: &mut CommandEncoder, name: &str) {
         let Some((pool, index)) = self.slot(name) else {
             return;
         };

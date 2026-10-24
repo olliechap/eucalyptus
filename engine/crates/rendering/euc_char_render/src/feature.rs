@@ -6,10 +6,11 @@
 //! [`FLAG_HIDDEN`], so the renderer's own vertex-skinned bin skips it and this feature draws it
 //! instead:
 //!
-//! 1. `char.skin` (compute, once per frame, in the frame's first view, at
-//!    [`InsertionPoint::PreDepth`]): linear-blend skinning of every character's source vertices
-//!    by the current and last frame's palettes into [`DEFORMED`]: position, normal, uv and the
-//!    previous position, [`DEFORMED_STRIDE`] bytes per vertex.
+//! 1. Geometry's `geo.skin` (compute, once per frame, at [`InsertionPoint::PreDepth`]): every
+//!    character's vertices skinned from the mesh pool by the current and last frame's palettes
+//!    into geometry's shared buffer ([`DEFORMED`], [`euc_geometry::SKINNED`]): position, normal,
+//!    uv and the previous position, [`DEFORMED_STRIDE`] bytes per vertex, by linear blending or
+//!    dual quaternions (`geo.skinning_method`). Character rendering has no skinning of its own.
 //! 2. `char.gbuffer` (raster, every main, capture and editor view, at
 //!    [`InsertionPoint::VisibilityBuffer`]): draws the deformed vertices into the G-buffer the
 //!    deferred feature cleared, with the renderer's `fs_gbuffer`, so the instance's material,
@@ -20,8 +21,9 @@
 //!    does not reach the shadow.
 //!
 //! Each view draws only the characters whose posed bounding sphere touches its frustum (see
-//! [`Characters::drawn`]). The sphere follows the pose: every joint moves the mesh's bind
-//! sphere, and the skinned mesh lies inside the sphere around all of the moved ones.
+//! [`Characters::drawn`]). Geometry keeps the sphere ([`euc_geometry::posed_sphere`]): every
+//! joint moves the mesh's bind sphere, and the skinned mesh lies inside the sphere around all of
+//! the moved ones.
 //!
 //! The feature's declared uses put its draws after the deferred feature's G-buffer clear in
 //! any add order.
@@ -30,130 +32,35 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, QueryState, World};
+use euc_geometry::{SkinSource, Skinning};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
-use euc_renderer::mesh::RangeAllocator;
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
+    BufferRead, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
     InstanceOverrides, Mat4, Mat4Ext, MaterialId, MeshData, PassKind, PrepareContext, RenderError,
     RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewId, ViewKind,
     FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
     GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
 };
 use euc_rhi::{
-    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
-    ComputePipelineDesc, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat,
-    LoadOp, PipelineDesc, PipelineHandle, RasterState, ShaderStages, StoreOp, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Device,
+    Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
+    ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::components::{CharacterPose, SkinnedCharacter};
-use crate::timing::PassTimings;
 use crate::CharacterError;
+use euc_geometry::PassTimings;
 
-/// The deformed vertex buffer's graph name.
-pub const DEFORMED: &str = "char.deformed";
+/// The deformed vertex buffer's graph name: geometry's skinned buffer.
+pub const DEFORMED: &str = euc_geometry::SKINNED;
 /// Bytes per deformed vertex: position, normal, uv, previous position, padding.
-pub const DEFORMED_STRIDE: u64 = 48;
-/// Bytes per source vertex: position, normal, uv with packed joints, weights.
-const SOURCE_STRIDE: u64 = 64;
-/// Bytes per skinning job.
-const JOB_STRIDE: u64 = 32;
-const INITIAL_VERTICES: u32 = 1 << 14;
-const SKIN_PASS: &str = "char.skin";
+pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
-
-const SKIN_WGSL: &str = r#"
-struct SkinJob {
-    slot: u32,
-    src: u32,
-    count: u32,
-    dst: u32,
-    joints: u32,
-    start: u32,
-    pad0: u32,
-    pad1: u32,
-};
-@group(0) @binding(0) var<storage, read> jobs: array<SkinJob>;
-@group(0) @binding(1) var<storage, read> source: array<vec4<u32>>;
-@group(0) @binding(2) var<storage, read_write> deformed: array<f32>;
-@group(0) @binding(3) var<uniform> skin_params: vec4<u32>;
-
-// The job whose vertex range holds vertex `i` of the dispatch.
-fn find_job(i: u32) -> u32 {
-    var lo = 0u;
-    var hi = skin_params.x;
-    while (lo + 1u < hi) {
-        let mid = (lo + hi) / 2u;
-        if (jobs[mid].start <= i) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-@compute @workgroup_size(64)
-fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= skin_params.y) {
-        return;
-    }
-    let job = jobs[find_job(i)];
-    let v = i - job.start;
-    let s = (job.src + v) * 4u;
-    let p = bitcast<vec3<f32>>(source[s].xyz);
-    let n = bitcast<vec3<f32>>(source[s + 1u].xyz);
-    let extra = source[s + 2u];
-    let uv = bitcast<vec2<f32>>(extra.xy);
-    let joints = vec4<u32>(extra.z & 0xffffu, extra.z >> 16u, extra.w & 0xffffu, extra.w >> 16u);
-    var w = bitcast<vec4<f32>>(source[s + 3u]);
-    let base = instance_info[job.slot].w;
-    var pos = p;
-    var prev = p;
-    var normal = n;
-    let sum = w.x + w.y + w.z + w.w;
-    if (base != NO_SKIN && sum > 1e-6) {
-        w = w / sum;
-        pos = vec3<f32>(0.0);
-        prev = vec3<f32>(0.0);
-        normal = vec3<f32>(0.0);
-        for (var k = 0u; k < 4u; k = k + 1u) {
-            if (joints[k] >= job.joints || w[k] == 0.0) {
-                continue;
-            }
-            let j = (base + joints[k]) * 3u;
-            pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
-            prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
-            normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
-        }
-    }
-    let len = length(normal);
-    if (len > 1e-12) {
-        normal = normal / len;
-    } else {
-        normal = n;
-    }
-    let o = (job.dst + v) * 12u;
-    deformed[o] = pos.x;
-    deformed[o + 1u] = pos.y;
-    deformed[o + 2u] = pos.z;
-    deformed[o + 3u] = normal.x;
-    deformed[o + 4u] = normal.y;
-    deformed[o + 5u] = normal.z;
-    deformed[o + 6u] = uv.x;
-    deformed[o + 7u] = uv.y;
-    deformed[o + 8u] = prev.x;
-    deformed[o + 9u] = prev.y;
-    deformed[o + 10u] = prev.z;
-    deformed[o + 11u] = 0.0;
-}
-"#;
 
 /// Draws deformed vertices with the renderer's G-buffer output. Each draw has two words in the
 /// visible list: `visible[2 * instance]` is the character's scene slot, as for the renderer's own
@@ -233,15 +140,7 @@ impl CharacterDesc {
     }
 }
 
-/// One skinned vertex read back from the GPU, in the character's model space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkinnedVertex {
-    pub position: [f32; 3],
-    pub normal: [f32; 3],
-    pub uv: [f32; 2],
-    /// Where the vertex was last frame, for motion vectors.
-    pub previous: [f32; 3],
-}
+pub use euc_geometry::SkinnedVertex;
 
 /// Counters of the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,60 +151,30 @@ pub struct CharacterStats {
 
 #[derive(Clone, Copy, Debug)]
 struct MeshEntry {
-    src_first: u32,
-    vertex_count: u32,
+    source: SkinSource,
     first_index: u32,
     index_count: u32,
-    joints: u32,
     geometry: euc_renderer::GeometryId,
-    /// Model-space bounding sphere of the bind pose.
-    sphere: (Vec3, f32),
-    /// Some vertex has no weight, so it stays at its bind position whatever the pose.
-    unweighted: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct CharacterEntry {
     instance: InstanceId,
     mesh: CharacterMeshId,
-    out_first: u32,
-    joints: u32,
     cast_shadow: bool,
-    /// Model-space bounding sphere of the current pose.
-    sphere: (Vec3, f32),
     /// 0 solid to 1 gone.
     fade: f32,
 }
 
+#[derive(Default)]
 struct State {
     meshes: Vec<MeshEntry>,
-    source: Option<Buffer>,
-    source_bytes: Vec<u8>,
-    source_alloc: RangeAllocator,
     characters: BTreeMap<u32, CharacterEntry>,
     next_id: u32,
-    output: Option<Buffer>,
-    output_alloc: RangeAllocator,
+    skinning: Skinning,
     stats: CharacterStats,
     /// Characters each view drew last frame, after culling.
     drawn: BTreeMap<ViewId, u32>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            meshes: Vec::new(),
-            source: None,
-            source_bytes: Vec::new(),
-            source_alloc: RangeAllocator::new(0),
-            characters: BTreeMap::new(),
-            next_id: 0,
-            output: None,
-            output_alloc: RangeAllocator::new(INITIAL_VERTICES),
-            stats: CharacterStats::default(),
-            drawn: BTreeMap::new(),
-        }
-    }
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -314,14 +183,28 @@ impl Default for State {
 pub struct Characters(Arc<Mutex<State>>);
 
 impl Characters {
+    /// Characters skinned by `skinning`'s pass, so a [`euc_geometry::SkinningFeature`] and
+    /// this crate's feature can share one dispatch.
+    pub fn with_skinning(skinning: Skinning) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            skinning,
+            ..State::default()
+        })))
+    }
+
+    /// The skinning pass these characters are skinned by.
+    pub fn skinning(&self) -> Skinning {
+        self.lock().skinning.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Uploads a skinned mesh: its indices into the scene's mesh pool and its vertices, joints
-    /// and weights into the skinning source buffer.
+    /// Uploads a skinned mesh into the scene's mesh pool, where geometry's skinning pass reads
+    /// its vertices, joints and weights.
     pub fn add_mesh(
         &self,
         device: &Device,
@@ -337,88 +220,13 @@ impl Characters {
             .meshes()
             .range(handle)
             .ok_or_else(|| RenderError::UnknownHandle("character mesh".into()))?;
-        let normals = if mesh.normals.is_empty() {
-            mesh.computed_normals()
-        } else {
-            mesh.normals.clone()
-        };
-        let sphere = scene
-            .meshes()
-            .geometry(geometry)
-            .map_or((Vec3::ZERO, 0.0), |g| g.sphere);
-        let unweighted = mesh.weights.iter().any(|w| w.iter().sum::<f32>() <= 1e-6);
-        let mut bytes = Vec::with_capacity(mesh.positions.len() * SOURCE_STRIDE as usize);
-        let mut joints = 0u32;
-        for (i, p) in mesh.positions.iter().enumerate() {
-            let n = normals[i];
-            let uv = mesh.uvs.get(i).copied().unwrap_or([0.0; 2]);
-            let j = mesh.joints[i];
-            joints = joints.max(j.iter().copied().max().unwrap_or(0) as u32 + 1);
-            let words = [
-                p[0].to_bits(),
-                p[1].to_bits(),
-                p[2].to_bits(),
-                0,
-                n[0].to_bits(),
-                n[1].to_bits(),
-                n[2].to_bits(),
-                0,
-                uv[0].to_bits(),
-                uv[1].to_bits(),
-                j[0] as u32 | (j[1] as u32) << 16,
-                j[2] as u32 | (j[3] as u32) << 16,
-                mesh.weights[i][0].to_bits(),
-                mesh.weights[i][1].to_bits(),
-                mesh.weights[i][2].to_bits(),
-                mesh.weights[i][3].to_bits(),
-            ];
-            for w in words {
-                bytes.extend(w.to_le_bytes());
-            }
-        }
-        let count = mesh.positions.len() as u32;
+        let source = SkinSource::new(scene, handle, mesh)?;
         let mut state = self.lock();
-        let src_first = match state.source_alloc.alloc(count) {
-            Some(first) => first,
-            None => {
-                let grown = (state.source_alloc.capacity() + count)
-                    .next_power_of_two()
-                    .max(INITIAL_VERTICES);
-                state.source_alloc.grow(grown);
-                state
-                    .source_bytes
-                    .resize(grown as usize * SOURCE_STRIDE as usize, 0);
-                let buffer = device.create_buffer(&BufferDesc::new(
-                    "char.source",
-                    grown as u64 * SOURCE_STRIDE,
-                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
-                ))?;
-                if let Some(old) = state.source.replace(buffer) {
-                    device.destroy_buffer(old);
-                }
-                let first = state
-                    .source_alloc
-                    .alloc(count)
-                    .ok_or_else(|| RenderError::BadMesh("skinning source is full".into()))?;
-                let all = state.source_bytes.clone();
-                device.write_buffer(buffer, 0, &all)?;
-                first
-            }
-        };
-        let offset = src_first as usize * SOURCE_STRIDE as usize;
-        state.source_bytes[offset..offset + bytes.len()].copy_from_slice(&bytes);
-        if let Some(source) = state.source {
-            device.write_buffer(source, offset as u64, &bytes)?;
-        }
         state.meshes.push(MeshEntry {
-            src_first,
-            vertex_count: count,
+            source,
             first_index: range.first_index,
             index_count: range.index_count,
-            joints,
             geometry,
-            sphere,
-            unweighted,
         });
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
     }
@@ -448,14 +256,8 @@ impl Characters {
             material: desc.material,
             flags,
         })?;
-        scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.joints as usize])?;
-        let out_first = loop {
-            if let Some(first) = state.output_alloc.alloc(mesh.vertex_count) {
-                break first;
-            }
-            let grown = (state.output_alloc.capacity() + mesh.vertex_count).next_power_of_two();
-            state.output_alloc.grow(grown);
-        };
+        scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.source.joints as usize])?;
+        state.skinning.add(instance, mesh.source);
         let id = state.next_id;
         state.next_id += 1;
         state.characters.insert(
@@ -463,10 +265,7 @@ impl Characters {
             CharacterEntry {
                 instance,
                 mesh: desc.mesh,
-                out_first,
-                joints: mesh.joints,
                 cast_shadow: desc.cast_shadow,
-                sphere: mesh.sphere,
                 fade: 0.0,
             },
         );
@@ -478,9 +277,7 @@ impl Characters {
         let mut state = self.lock();
         if let Some(entry) = state.characters.remove(&id.0) {
             scene.despawn(entry.instance);
-            if let Some(mesh) = state.meshes.get(entry.mesh.0 as usize).copied() {
-                state.output_alloc.free(entry.out_first, mesh.vertex_count);
-            }
+            state.skinning.remove(entry.instance);
         }
     }
 
@@ -492,17 +289,12 @@ impl Characters {
         id: CharacterId,
         joints: &[Mat4],
     ) -> Result<(), CharacterError> {
-        let mut state = self.lock();
-        let state = &mut *state;
+        let state = self.lock();
         let entry = state
             .characters
-            .get_mut(&id.0)
+            .get(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
-        scene.set_skin(entry.instance, joints)?;
-        entry.joints = joints.len() as u32;
-        if let Some(mesh) = state.meshes.get(entry.mesh.0 as usize) {
-            entry.sphere = posed_sphere(mesh.sphere, joints, mesh.joints, mesh.unweighted);
-        }
+        state.skinning.set_pose(scene, entry.instance, joints)?;
         Ok(())
     }
 
@@ -585,7 +377,7 @@ impl Characters {
     pub fn bounds(&self, scene: &GpuScene, id: CharacterId) -> Option<(Vec3, f32)> {
         let state = self.lock();
         let entry = state.characters.get(&id.0)?;
-        world_sphere(scene, entry.instance, entry.sphere)
+        state.skinning.bounds(scene, entry.instance)
     }
 
     /// Reads a character's skinned vertices back from the last frame. Blocks until the GPU is
@@ -600,97 +392,11 @@ impl Characters {
             .characters
             .get(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
-        let mesh = state
-            .meshes
-            .get(entry.mesh.0 as usize)
-            .ok_or(CharacterError::UnknownMesh(entry.mesh))?;
-        let output = state.output.ok_or(CharacterError::NotReady)?;
-        let bytes = device.read_buffer(
-            output,
-            entry.out_first as u64 * DEFORMED_STRIDE,
-            mesh.vertex_count as u64 * DEFORMED_STRIDE,
-        )?;
-        let floats: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
-        Ok(floats
-            .as_chunks::<12>()
-            .0
-            .iter()
-            .map(|v| SkinnedVertex {
-                position: [v[0], v[1], v[2]],
-                normal: [v[3], v[4], v[5]],
-                uv: [v[6], v[7]],
-                previous: [v[8], v[9], v[10]],
-            })
-            .collect())
-    }
-}
-
-/// The largest factor `m` scales a length by: its longest basis column.
-fn max_scale(m: &Mat4) -> f32 {
-    (0..3)
-        .map(|c| (0..3).map(|r| m.at(r, c) * m.at(r, c)).sum::<f32>().sqrt())
-        .fold(0.0, f32::max)
-}
-
-/// The sphere around `spheres`, centred on their bounding box.
-fn enclosing(spheres: &[(Vec3, f32)]) -> (Vec3, f32) {
-    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for (c, r) in spheres {
-        for (i, v) in [c.x, c.y, c.z].into_iter().enumerate() {
-            lo[i] = lo[i].min(v - r);
-            hi[i] = hi[i].max(v + r);
+        if state.skinning.buffer().is_none() {
+            return Err(CharacterError::NotReady);
         }
+        Ok(state.skinning.read(device, entry.instance)?)
     }
-    let center = Vec3::new(
-        (lo[0] + hi[0]) * 0.5,
-        (lo[1] + hi[1]) * 0.5,
-        (lo[2] + hi[2]) * 0.5,
-    );
-    let radius = spheres
-        .iter()
-        .map(|(c, r)| (*c - center).length() + r)
-        .fold(0.0, f32::max);
-    (center, radius)
-}
-
-/// A model-space sphere holding every vertex of a mesh with bind sphere `bind` and
-/// `mesh_joints` joints, skinned by `joints` as the skinning pass does. Weights are normalised,
-/// so a skinned vertex is a blend of where each of its joints puts it, and each joint puts the
-/// bind sphere inside a moved sphere. A joint the palette lacks adds nothing, which blends
-/// toward the model origin, and a vertex with no weight stays where it was bound.
-fn posed_sphere(
-    bind: (Vec3, f32),
-    joints: &[Mat4],
-    mesh_joints: u32,
-    unweighted: bool,
-) -> (Vec3, f32) {
-    let used = &joints[..joints.len().min(mesh_joints as usize)];
-    let mut spheres: Vec<(Vec3, f32)> = used
-        .iter()
-        .map(|m| (m.transform_point(bind.0), bind.1 * max_scale(m)))
-        .collect();
-    if used.len() < mesh_joints as usize {
-        spheres.push((Vec3::ZERO, 0.0));
-    }
-    if unweighted || used.is_empty() {
-        spheres.push(bind);
-    }
-    enclosing(&spheres)
-}
-
-/// A model-space sphere placed by the instance's transform, relative to the scene origin.
-fn world_sphere(
-    scene: &GpuScene,
-    instance: InstanceId,
-    sphere: (Vec3, f32),
-) -> Option<(Vec3, f32)> {
-    let m = scene.transform(instance)?;
-    Some((m.transform_point(sphere.0), sphere.1 * max_scale(&m)))
 }
 
 /// True unless the sphere is wholly outside one of the planes. A sphere that is not finite,
@@ -723,18 +429,12 @@ struct Draw {
     base_vertex: i32,
     cast_shadow: bool,
     instance: InstanceId,
-    /// Model-space bounding sphere of the pose.
-    sphere: (Vec3, f32),
 }
 
 struct Gpu {
-    skin: PipelineHandle,
     gbuffer: PipelineHandle,
     depth: PipelineHandle,
-    skin_layout: BindGroupLayout,
     visible_layout: BindGroupLayout,
-    params: Buffer,
-    jobs: Option<(Buffer, u32)>,
     visible: Option<(Buffer, u32)>,
 }
 
@@ -746,7 +446,6 @@ pub struct CharacterFeature {
     timings: PassTimings,
     draws: Vec<Draw>,
     total_vertices: u32,
-    skinned_frame: Option<u64>,
     timed_frame: Option<u64>,
     /// Characters spawned for ECS entities, by entity bits.
     ecs: BTreeMap<u64, EcsCharacter>,
@@ -796,7 +495,7 @@ fn debug_tint(view: CharacterDebugView, material: MaterialId) -> [f32; 4] {
     }
 }
 
-const KEYS: &[&str] = &["r.char.debug_view"];
+const KEYS: &[&str] = &["r.char.debug_view", "geo.skinning_method"];
 
 /// One ECS character as extract copied it.
 #[derive(Clone, Debug, PartialEq)]
@@ -827,12 +526,21 @@ impl CharacterFeature {
         Self::default()
     }
 
+    /// A feature over `characters`, such as ones made with [`Characters::with_skinning`].
+    pub fn with_characters(characters: Characters) -> Self {
+        Self {
+            shared: characters,
+            ..Self::default()
+        }
+    }
+
     /// The handle to make and pose characters with after the feature is added.
     pub fn characters(&self) -> Characters {
         self.shared.clone()
     }
 
-    /// GPU time of `char.skin` and the first view's `char.gbuffer`.
+    /// GPU time of the first view's `char.gbuffer`. Geometry's `geo.skin` is timed by
+    /// [`Skinning::timings`].
     pub fn timings(&self) -> PassTimings {
         self.timings.clone()
     }
@@ -1007,17 +715,8 @@ impl RenderFeature for CharacterFeature {
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.shared.skinning().register(ctx)?;
         let device = ctx.device;
-        let compute = ShaderStages::COMPUTE;
-        let skin_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "char.skin",
-            vec![
-                BindGroupLayoutEntry::new(0, compute, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(1, compute, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(2, compute, BindingType::STORAGE_RW),
-                BindGroupLayoutEntry::new(3, compute, BindingType::UniformBuffer),
-            ],
-        ))?;
         // The same description as the renderer's visible-list layout, so it is the same layout.
         let visible_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "renderer.visible",
@@ -1028,17 +727,6 @@ impl RenderFeature for CharacterFeature {
             )],
         ))?;
         let scene_layout = ctx.scene.layout();
-        let skin_source = format!("{SCENE_WGSL}{SKIN_WGSL}");
-        let skin = ready_pipeline(
-            device,
-            ctx.shaders,
-            PipelineDesc::Compute(ComputePipelineDesc {
-                label: "char.skin".into(),
-                shader: ctx.shaders.stage(&skin_source, "skin"),
-                layouts: vec![skin_layout, scene_layout],
-                push_constant_bytes: 0,
-            }),
-        )?;
         let draw_source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{DRAW_WGSL}");
         let make = |label: &str, fragment: bool| {
             let mut desc =
@@ -1069,20 +757,11 @@ impl RenderFeature for CharacterFeature {
         };
         let gbuffer = make("char.gbuffer", true)?;
         let depth = make("char.depth", false)?;
-        let params = device.create_buffer(&BufferDesc::new(
-            "char.skin.params",
-            16,
-            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-        ))?;
-        self.timings.create(device, &[SKIN_PASS, GBUFFER_PASS]);
+        self.timings.create(device, &[GBUFFER_PASS]);
         self.gpu = Some(Gpu {
-            skin,
             gbuffer,
             depth,
-            skin_layout,
             visible_layout,
-            params,
-            jobs: None,
             visible: None,
         });
         Ok(())
@@ -1124,23 +803,9 @@ impl RenderFeature for CharacterFeature {
             return Ok(());
         };
         let device = ctx.device;
-        let mut state = self.shared.lock();
-        let needed = state.output_alloc.capacity() as u64 * DEFORMED_STRIDE;
-        if state
-            .output
-            .and_then(|b| device.buffer_desc(b))
-            .is_none_or(|d| d.size < needed)
-        {
-            let buffer = device.create_buffer(&BufferDesc::new(
-                DEFORMED,
-                needed,
-                BufferUsage::STORAGE | BufferUsage::VERTEX | BufferUsage::COPY_SRC,
-            ))?;
-            if let Some(old) = state.output.replace(buffer) {
-                device.destroy_buffer(old);
-            }
-        }
+        let skinning = self.shared.skinning();
         // Characters whose instance was despawned behind the handle's back are dropped.
+        let mut state = self.shared.lock();
         let scene = &*ctx.scene;
         let stale: Vec<u32> = state
             .characters
@@ -1149,67 +814,47 @@ impl RenderFeature for CharacterFeature {
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
-            if let Some(entry) = state.characters.remove(&id)
-                && let Some(mesh) = state.meshes.get(entry.mesh.0 as usize).copied()
-            {
-                state.output_alloc.free(entry.out_first, mesh.vertex_count);
+            if let Some(entry) = state.characters.remove(&id) {
+                skinning.remove(entry.instance);
             }
         }
         state.drawn.clear();
-        let mut jobs = Vec::new();
         let mut visible = Vec::new();
         self.draws.clear();
-        let mut start = 0u32;
+        let mut vertices = 0u32;
         for entry in state.characters.values() {
-            let (Some(slot), Some(mesh)) = (
+            let (Some(slot), Some(mesh), Some(first)) = (
                 scene.slot(entry.instance),
                 state.meshes.get(entry.mesh.0 as usize),
+                skinning.first_vertex(entry.instance),
             ) else {
                 continue;
             };
-            for word in [
-                slot,
-                mesh.src_first,
-                mesh.vertex_count,
-                entry.out_first,
-                entry.joints,
-                start,
-                0,
-                0,
-            ] {
-                jobs.extend(word.to_le_bytes());
-            }
             visible.extend(slot.to_le_bytes());
             visible.extend(entry.fade.to_bits().to_le_bytes());
             self.draws.push(Draw {
                 first_index: mesh.first_index,
                 index_count: mesh.index_count,
-                base_vertex: entry.out_first as i32,
+                base_vertex: first as i32,
                 cast_shadow: entry.cast_shadow,
                 instance: entry.instance,
-                sphere: entry.sphere,
             });
-            start += mesh.vertex_count;
+            vertices += mesh.source.vertex_count;
         }
-        self.total_vertices = start;
+        self.total_vertices = vertices;
         state.stats = CharacterStats {
             characters: self.draws.len() as u32,
-            skinned_vertices: start,
+            skinned_vertices: vertices,
         };
+        drop(state);
+        skinning.prepare(ctx)?;
         if self.draws.is_empty() {
             return Ok(());
         }
         let count = self.draws.len() as u32;
         let usage = BufferUsage::STORAGE | BufferUsage::COPY_DST;
-        let job_buffer = grow(device, &mut gpu.jobs, "char.jobs", count, JOB_STRIDE, usage)?;
-        device.write_buffer(job_buffer, 0, &jobs)?;
         let visible_buffer = grow(device, &mut gpu.visible, "char.visible", count, 8, usage)?;
         device.write_buffer(visible_buffer, 0, &visible)?;
-        let params: Vec<u8> = [count, start, 0, 0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        device.write_buffer(gpu.params, 0, &params)?;
         Ok(())
     }
 
@@ -1218,65 +863,21 @@ impl RenderFeature for CharacterFeature {
         if self.draws.is_empty() {
             return;
         }
-        let (output, source) = {
-            let state = self.shared.lock();
-            (state.output, state.source)
-        };
-        let (Some(output), Some(source), Some((jobs, _)), Some((visible, _))) =
-            (output, source, gpu.jobs, gpu.visible)
-        else {
+        let Some((visible, _)) = gpu.visible else {
             return;
         };
-        graph.import_buffer(DEFORMED, output, AccessScope::VERTEX);
+        let Some(output) = self.shared.skinning().build(graph, ctx) else {
+            return;
+        };
         let scene_group = ctx.scene_group;
         let timings = self.timings.clone();
-
-        if self.skinned_frame != Some(ctx.frame) {
-            self.skinned_frame = Some(ctx.frame);
-            let (pipeline, layout, params) = (gpu.skin, gpu.skin_layout, gpu.params);
-            let groups = self.total_vertices.div_ceil(64);
-            let timings = timings.clone();
-            graph.add_pass(
-                SKIN_PASS,
-                InsertionPoint::PreDepth,
-                PassKind::Compute { async_ok: true },
-                move |pass| {
-                    if let Some(out) = pass.buffer(DEFORMED) {
-                        pass.write_buffer(out, BufferWrite::Storage);
-                    }
-                    pass.side_effect();
-                    Box::new(move |ctx| {
-                        let mut desc = ComputePassDesc::new(SKIN_PASS);
-                        desc.timestamps = timings.pass(SKIN_PASS);
-                        ctx.encoder.begin_compute_pass(&desc);
-                        ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
-                            0,
-                            &BindGroupDesc::sequential(
-                                "char.skin",
-                                layout,
-                                vec![
-                                    BindingResource::buffer(jobs),
-                                    BindingResource::buffer(source),
-                                    BindingResource::buffer(output),
-                                    BindingResource::buffer(params),
-                                ],
-                            ),
-                        );
-                        ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.dispatch(groups, 1, 1);
-                        ctx.encoder.end_compute_pass();
-                        timings.resolve(ctx.encoder, SKIN_PASS);
-                    })
-                },
-            );
-        }
 
         let shadow = view.kind == ViewKind::Shadow;
         if !shadow && graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
         }
         // Cull to the view's frustum, with the jitter its uniforms carry.
+        let skinning = self.shared.skinning();
         let planes = (view.jitter_matrix() * view.view_proj(ctx.scene.origin())).frustum_planes();
         let draws: Vec<(u32, Draw)> = self
             .draws
@@ -1284,7 +885,8 @@ impl RenderFeature for CharacterFeature {
             .enumerate()
             .filter(|(_, d)| !shadow || d.cast_shadow)
             .filter(|(_, d)| {
-                world_sphere(ctx.scene, d.instance, d.sphere)
+                skinning
+                    .bounds(ctx.scene, d.instance)
                     .is_none_or(|s| sphere_in_frustum(&planes, s))
             })
             .map(|(k, d)| (k as u32, *d))
@@ -1394,7 +996,7 @@ impl RenderFeature for CharacterFeature {
                     None => false,
                 }
             }
-            _ => false,
+            (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
 
@@ -1410,81 +1012,7 @@ impl RenderFeature for CharacterFeature {
 
 #[cfg(test)]
 mod tests {
-    use euc_math::Transform;
-
     use super::*;
-    use crate::{skin_point, SkinWeights};
-
-    fn joint(translation: Vec3, rotation: Quat, scale: f32) -> Transform {
-        Transform {
-            translation,
-            rotation,
-            scale: Vec3::new(scale, scale, scale),
-        }
-    }
-
-    #[test]
-    fn the_posed_sphere_holds_every_skinned_vertex() {
-        // Points of a 2 m bar, and its bind sphere.
-        let points: Vec<Vec3> = (0..9)
-            .flat_map(|i| {
-                let y = i as f32 * 0.25;
-                [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)]
-                    .map(|(x, z)| Vec3::new(x, y, z))
-            })
-            .collect();
-        let bind = (Vec3::new(0.0, 1.0, 0.0), (1.0f32 + 0.08).sqrt());
-        assert!(points
-            .iter()
-            .all(|p| (*p - bind.0).length() <= bind.1 + 1e-5));
-        let pose = [
-            joint(Vec3::new(3.0, 0.0, 0.0), Quat::IDENTITY, 1.0),
-            joint(
-                Vec3::new(-1.0, 2.0, 0.5),
-                Quat::from_axis_angle(Vec3::Z, 1.2),
-                1.5,
-            ),
-        ];
-        let matrices: Vec<Mat4> = pose
-            .iter()
-            .map(|t| euc_renderer::math::instance_matrix(t, Vec3::ZERO))
-            .collect();
-        let weights = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.3, 0.7, 0.0, 0.0],
-            [0.1, 0.3, 0.0, 0.0],
-            [0.5, 0.0, 0.5, 0.0], // joint 2 is not in the pose
-            [0.0, 0.0, 0.0, 0.0], // stays bound
-        ];
-        let inside = |sphere: (Vec3, f32), p: Vec3| (p - sphere.0).length() <= sphere.1 + 1e-4;
-        for (unweighted, palette) in [(false, 2), (true, 2), (false, 1)] {
-            let sphere = posed_sphere(bind, &matrices[..palette], 3, unweighted);
-            for w in &weights {
-                if !unweighted && w.iter().sum::<f32>() == 0.0 {
-                    continue;
-                }
-                let skin = SkinWeights {
-                    joints: [0, 1, 2, 0],
-                    weights: *w,
-                };
-                for p in &points {
-                    let skinned = if w.iter().sum::<f32>() == 0.0 {
-                        *p
-                    } else {
-                        skin_point(*p, &pose[..palette], skin)
-                    };
-                    assert!(
-                        inside(sphere, skinned),
-                        "{skinned:?} outside {sphere:?} ({w:?}, palette {palette})"
-                    );
-                }
-            }
-        }
-        // The identity pose keeps the bind sphere.
-        let still = posed_sphere(bind, &[Mat4::IDENTITY; 2], 2, false);
-        assert!((still.0 - bind.0).length() < 1e-6 && (still.1 - bind.1).abs() < 1e-6);
-    }
 
     #[test]
     fn spheres_outside_a_plane_are_culled_and_broken_ones_kept() {

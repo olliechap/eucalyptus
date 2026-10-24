@@ -15,6 +15,10 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 
+[dev-dependencies]
+# The crowd skinning benchmark records its samples for the perf gate (GEOM-04).
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
