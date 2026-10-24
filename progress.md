@@ -335,6 +335,7 @@ Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4
 - `#[derive(Reflect)]` in `euc_reflect_macros` for structs, tuple and unit structs and enums, with `skip`, `default`, `rename`, opaque `attr(...)` and `hint(...)` attributes (REFL-02, REFL-03). `derive_reflect!` stays as a deprecated alias.
 - `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` describe a type without a value; `TypeRegistry` lists types in name order (REFL-01). `u8`, `u16`, `u32`, `Vec<T>` and `Option<T>` implement `Reflect`.
 - `EditorHint` (range, step, unit, tooltip, hidden, read-only) on fields, and `TypeInfo::json_schema` with `minimum`, `maximum`, `description` and `readOnly` (REFL-03).
+- The settings files reader and writer in `settings::files` behind the `project-files` feature, re-exported by `euc_knowledge` (REFL-09, review).
 - RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
 - `FieldInfo::doc` from field doc comments, for agent tool schemas (MCP-01, review).
 - `Value` with `I64`, `F64`, `Enum`; the `patch` module (diff, apply, invert, to and from JSON), used for editor undo.

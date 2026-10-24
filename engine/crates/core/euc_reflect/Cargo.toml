@@ -9,6 +9,11 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# `settings::files`: reads module settings files and saved values from a project's folders
+# (REFL-09). Tools only; a packaged game has no `docs/` folder.
+project-files = []
+
 [dependencies]
 euc_reflect_macros = { workspace = true }
 serde = { workspace = true }

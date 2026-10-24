@@ -4,8 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Where the module specs live, relative to the project root.
-pub const MODULES_DIR: &str = "docs/game-engine/modules";
+pub use euc_reflect::settings::files::MODULES_DIR;
 
 /// One module spec, read from `docs/game-engine/modules/<group>/<name>.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

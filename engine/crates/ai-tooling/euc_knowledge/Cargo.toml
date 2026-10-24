@@ -10,7 +10,7 @@ side = "tool"
 ships = false
 
 [dependencies]
-euc_reflect = { workspace = true }
+euc_reflect = { workspace = true, features = ["project-files"] }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

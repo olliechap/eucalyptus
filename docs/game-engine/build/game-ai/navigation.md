@@ -215,7 +215,7 @@ is exact and deterministic.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | todo |
+| P3a | S | MCP-15, REFL-09 | todo |
 
 **Scope.** The `nav_*` tools live in `euc_engine_mcp/src/nav.rs` today. Move them into `euc_nav`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
