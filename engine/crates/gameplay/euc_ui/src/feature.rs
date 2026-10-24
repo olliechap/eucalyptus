@@ -85,9 +85,12 @@ impl RenderFeature for UiFeature {
         Ok(())
     }
 
-    fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         match &mut self.gpu {
-            Some(gpu) => gpu.sync(&self.frame).map_err(render_error),
+            Some(gpu) => {
+                gpu.set_paper_white(ctx.paper_white_nits);
+                gpu.sync(&self.frame).map_err(render_error)
+            }
             None => Ok(()),
         }
     }
@@ -136,6 +139,7 @@ impl RenderFeature for UiFeature {
             ("page_uploads", s.page_uploads),
             ("image_uploads", s.image_uploads),
             ("instance_uploads", s.instance_uploads),
+            ("page_upload_bytes", s.page_upload_bytes),
         ]
     }
 }

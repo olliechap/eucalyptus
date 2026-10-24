@@ -146,6 +146,8 @@ pub use widgets::{
 pub const SCALE_KEY: &str = "ui.scale";
 /// The layout debug view setting.
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
+/// The reduced-motion accessibility setting.
+pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +158,8 @@ pub struct UiSettings {
     pub scale: f32,
     /// `ui.debug.layout`: outline every widget's box.
     pub debug_layout: bool,
+    /// `ui.reduced_motion`: style changes take effect without transitions.
+    pub reduced_motion: bool,
 }
 
 impl Default for UiSettings {
@@ -164,6 +168,7 @@ impl Default for UiSettings {
             locale: String::new(),
             scale: 1.0,
             debug_layout: false,
+            reduced_motion: false,
         }
     }
 }
@@ -183,16 +188,20 @@ impl UiSettings {
         if let Some(v) = get(DEBUG_LAYOUT_KEY).and_then(|v| v.as_bool()) {
             s.debug_layout = v;
         }
+        if let Some(v) = get(REDUCED_MOTION_KEY).and_then(|v| v.as_bool()) {
+            s.reduced_motion = v;
+        }
         s
     }
 
     /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
-    /// the layout debug view and the locale. An unknown locale is an error and leaves the
+    /// the layout debug view, reduced motion and the locale. An unknown locale is an error and leaves the
     /// locale unchanged.
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
         ui.set_debug_layout(self.debug_layout);
+        ui.set_reduced_motion(self.reduced_motion);
         ui.strings_mut().set_locale(&self.locale)
     }
 }

@@ -127,6 +127,74 @@ pub struct Style {
     pub stroke_width: f32,
     pub text_align: TextAlign,
     pub opacity: f32,
+    /// `transform: translate(x, y) scale(s)`: moves and scales the element and everything in
+    /// it about its centre when it is drawn. Layout and hit testing do not see it.
+    pub translate: (f32, f32),
+    pub scale: f32,
+    /// `transition`: which properties ease to a new value, and how.
+    pub transitions: Vec<Transition>,
+}
+
+/// A property that can transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionProperty {
+    /// Every property below.
+    All,
+    Opacity,
+    /// `translate` and `scale`.
+    Transform,
+    Color,
+    Background,
+    BorderColor,
+    AccentColor,
+}
+
+/// An easing curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Easing {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl Easing {
+    /// Progress at `t` in 0..1.
+    pub fn apply(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Easing::Linear => t,
+            Easing::EaseIn => t * t * t,
+            Easing::EaseOut => 1.0 - (1.0 - t).powi(3),
+            Easing::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                }
+            }
+        }
+    }
+}
+
+/// One `transition` entry: a property eases over `duration` seconds after `delay` seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transition {
+    pub property: TransitionProperty,
+    pub duration: f32,
+    pub delay: f32,
+    pub easing: Easing,
+}
+
+impl Style {
+    /// The transition that covers `property`, if any: the last one naming it or `all`.
+    pub fn transition_for(&self, property: TransitionProperty) -> Option<&Transition> {
+        self.transitions
+            .iter()
+            .rev()
+            .find(|t| t.property == property || t.property == TransitionProperty::All)
+    }
 }
 
 impl Default for Style {
@@ -172,6 +240,9 @@ impl Default for Style {
             stroke_width: 0.0,
             text_align: TextAlign::Start,
             opacity: 1.0,
+            translate: (0.0, 0.0),
+            scale: 1.0,
+            transitions: Vec::new(),
         }
     }
 }
@@ -700,6 +771,88 @@ fn font_weight(v: &str) -> Result<u16, String> {
     }
 }
 
+/// `none`, or `translate(x, y)` and `scale(s)` in either order.
+fn transform(v: &str) -> Result<((f32, f32), f32), String> {
+    let mut translate = (0.0, 0.0);
+    let mut scale = 1.0;
+    let mut rest = v.trim();
+    if rest == "none" {
+        return Ok((translate, scale));
+    }
+    while !rest.is_empty() {
+        let (name, after) = rest
+            .split_once('(')
+            .ok_or_else(|| format!("transform: {v}"))?;
+        let (args, after) = after
+            .split_once(')')
+            .ok_or_else(|| format!("transform: {v}"))?;
+        let args: Vec<&str> = args.split(',').map(str::trim).collect();
+        match (name.trim(), args.as_slice()) {
+            ("translate", [x, y]) => translate = (number(x)?, number(y)?),
+            ("translate", [x]) => translate = (number(x)?, 0.0),
+            ("scale", [s]) => scale = number(s)?.max(0.0),
+            _ => return Err(format!("transform: {v}")),
+        }
+        rest = after.trim();
+    }
+    Ok((translate, scale))
+}
+
+/// `none`, or comma-separated `property duration [easing] [delay]`, as in CSS.
+fn transitions(v: &str) -> Result<Vec<Transition>, String> {
+    if v.trim() == "none" {
+        return Ok(Vec::new());
+    }
+    v.split(',')
+        .map(|entry| {
+            let mut words = entry.split_whitespace();
+            let property = match words.next() {
+                Some("all") => TransitionProperty::All,
+                Some("opacity") => TransitionProperty::Opacity,
+                Some("transform") => TransitionProperty::Transform,
+                Some("color") => TransitionProperty::Color,
+                Some("background") => TransitionProperty::Background,
+                Some("border-color") => TransitionProperty::BorderColor,
+                Some("accent-color") => TransitionProperty::AccentColor,
+                other => return Err(format!("transition: {}", other.unwrap_or(""))),
+            };
+            let mut times = Vec::new();
+            let mut easing = Easing::Linear;
+            for word in words {
+                match word {
+                    "linear" => easing = Easing::Linear,
+                    "ease-in" => easing = Easing::EaseIn,
+                    "ease-out" => easing = Easing::EaseOut,
+                    "ease" | "ease-in-out" => easing = Easing::EaseInOut,
+                    time => times.push(seconds(time)?),
+                }
+            }
+            match times[..] {
+                [duration] | [duration, _] => Ok(Transition {
+                    property,
+                    duration,
+                    delay: times.get(1).copied().unwrap_or(0.0),
+                    easing,
+                }),
+                _ => Err(format!("transition needs a duration: {entry}")),
+            }
+        })
+        .collect()
+}
+
+/// `200ms` or `0.2s`.
+fn seconds(v: &str) -> Result<f32, String> {
+    let n = |t: &str| t.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+    if let Some(ms) = v.strip_suffix("ms") {
+        return n(ms)
+            .map(|ms| ms / 1000.0)
+            .ok_or_else(|| format!("not a time: {v}"));
+    }
+    v.strip_suffix('s')
+        .and_then(n)
+        .ok_or_else(|| format!("not a time: {v}"))
+}
+
 fn placement(v: &str) -> Result<(i16, u16), String> {
     // `2` or `2 / span 3`.
     let (start, span) = match v.split_once('/') {
@@ -812,6 +965,8 @@ fn apply(
             }
         }
         "opacity" => style.opacity = number(v)?.clamp(0.0, 1.0),
+        "transform" => (style.translate, style.scale) = transform(v)?,
+        "transition" => style.transitions = transitions(v)?,
         _ => return Err(format!("unknown property {name}")),
     }
     Ok(())

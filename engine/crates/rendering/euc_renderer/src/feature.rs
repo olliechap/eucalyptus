@@ -77,6 +77,9 @@ pub struct PrepareContext<'a> {
     /// Group 0 layout: the view uniform buffer.
     pub view_layout: BindGroupLayout,
     pub output_format: Format,
+    /// White for the UI and paper-white scene values, in nits, on an HDR output (a float,
+    /// scRGB target): `r.post.paper_white`. `None` on an SDR output.
+    pub paper_white_nits: Option<f32>,
     pub frame: u64,
 }
 
@@ -92,6 +95,8 @@ pub struct BuildContext<'a> {
     /// Group 1: the GPU scene, current for this frame.
     pub scene_group: BindGroup,
     pub output_format: Format,
+    /// As in [`PrepareContext::paper_white_nits`].
+    pub paper_white_nits: Option<f32>,
     pub debug_view: DebugView,
     pub frame: u64,
     /// Names of the enabled features, in order.

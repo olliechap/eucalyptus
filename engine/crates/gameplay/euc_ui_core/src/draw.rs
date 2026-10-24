@@ -82,6 +82,105 @@ pub enum DrawCmd {
     PopClip,
 }
 
+/// A draw-time transform: a point `p` goes to `p * scale + offset`. Elements with a
+/// `transform` style carry one down to everything they draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub scale: f32,
+    pub offset: (f32, f32),
+}
+
+impl Placement {
+    pub const IDENTITY: Placement = Placement {
+        scale: 1.0,
+        offset: (0.0, 0.0),
+    };
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+
+    /// `inner` first, then this.
+    pub fn then(self, inner: Placement) -> Placement {
+        Placement {
+            scale: inner.scale * self.scale,
+            offset: (
+                inner.offset.0 * self.scale + self.offset.0,
+                inner.offset.1 * self.scale + self.offset.1,
+            ),
+        }
+    }
+
+    pub fn point(&self, p: (f32, f32)) -> (f32, f32) {
+        (
+            p.0 * self.scale + self.offset.0,
+            p.1 * self.scale + self.offset.1,
+        )
+    }
+
+    pub fn rect(&self, r: Rect) -> Rect {
+        let (x, y) = self.point((r.x, r.y));
+        Rect::new(x, y, r.w * self.scale, r.h * self.scale)
+    }
+}
+
+impl DrawCmd {
+    /// This command moved and scaled by `p`. Atlas and image coordinates stay as they are.
+    pub fn placed(&self, p: &Placement) -> DrawCmd {
+        let s = p.scale;
+        let mut cmd = self.clone();
+        match &mut cmd {
+            DrawCmd::Rect { rect, .. }
+            | DrawCmd::Image { rect, .. }
+            | DrawCmd::Glyph { rect, .. }
+            | DrawCmd::PushClip(rect) => *rect = p.rect(*rect),
+            DrawCmd::RoundedRect {
+                rect,
+                radius,
+                border_width,
+                ..
+            } => {
+                *rect = p.rect(*rect);
+                *radius *= s;
+                *border_width *= s;
+            }
+            DrawCmd::GlyphShadow { rect, blur, .. } => {
+                *rect = p.rect(*rect);
+                *blur *= s;
+            }
+            DrawCmd::Circle {
+                center,
+                radius,
+                stroke,
+                ..
+            } => {
+                *center = p.point(*center);
+                *radius *= s;
+                *stroke *= s;
+            }
+            DrawCmd::Arc {
+                center,
+                radius,
+                width,
+                ..
+            } => {
+                *center = p.point(*center);
+                *radius *= s;
+                *width *= s;
+            }
+            DrawCmd::Line {
+                from, to, width, ..
+            } => {
+                *from = p.point(*from);
+                *to = p.point(*to);
+                *width *= s;
+            }
+            DrawCmd::PopClip => {}
+        }
+        cmd
+    }
+}
+
 /// The commands for one UI frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrawList {
