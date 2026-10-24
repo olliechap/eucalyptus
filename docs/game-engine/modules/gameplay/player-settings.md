@@ -38,6 +38,8 @@
 
 The reference GPU lands in High with half again of headroom (High ends at 8 ms), Ultra asks for about 1.7 times its speed (3 ms), and Medium reaches to four times slower (20 ms). The old estimates (2, 5 and 15 ms) put the reference GPU in Medium. The integrated Iris Xe, about 2.6 times slower than the reference, lands in the middle of Medium, which is the preset the bands meant for it. A desktop card faster than the reference would still check the Ultra band.
 
+**Done (agent surface in this crate, SET-10).** The `settings_*` tools (`settings_catalogue`, `settings_list`, `settings_get`, `settings_set`, `settings_document`, `settings_apply`, `settings_revert_display`, `settings_locks`) live in `SettingsSurface` behind the `tools` feature, over `euc_agent_surface` without `host`, and read the catalogue and saved values through reflection's settings files reader (REFL-09). `euc_engine_mcp` only registers it. Names, schemas and versions are unchanged, and a build without `tools` links none of it.
+
 **Still to do.** Measuring a desktop card faster than the reference against the Ultra band, the first-launch card and brightness pattern, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The look rows (`input.mouse.cm_per_360`, `input.mouse.dpi`, `input.mouse.aim_ratio`, `input.mouse.monitor_match`) stay hidden until input reads them: input does not have `look_scale_from_cm` yet, and `LookUnits` is what it can call. `SettingsApplied.frame_cap` carries the present mode until a frame cap row exists. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
 ## Purpose and scope

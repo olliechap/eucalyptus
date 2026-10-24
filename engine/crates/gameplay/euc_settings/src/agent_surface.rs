@@ -1,5 +1,7 @@
 //! `settings_*`: every module's settings, their values for a game, and the rules between them.
 //!
+//! It lives here behind the `tools` feature (SET-10); `euc_engine_mcp` registers it.
+//!
 //! The declarations are the `.settings.ron` files beside the module specs; values are saved in
 //! `config/` (project) and `engine/games/<game>/config/` (one game). See
 //! `docs/game-engine/settings.md`. The studio's Settings page reads the same files and saves
@@ -11,19 +13,20 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::{
+    build_menu, LockRule, MenuOptions, PlayerSettings, PlayerSettingsDesc, SessionLocks,
+    SettingsError,
+};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_knowledge::settings::{config_dir, games, load_catalogue, load_values, save_value};
-use euc_knowledge::MODULES_DIR;
+use euc_reflect::settings::files::{
+    config_dir, games, load_catalogue, load_values, save_value, MODULES_DIR,
+};
 use euc_reflect::settings::{
     Catalogue, Kind, Resolved, Scope, Setting, SettingValue, Tier, Values, Violation,
 };
 use euc_reflect::LocKey;
-use euc_settings::{
-    build_menu, LockRule, MenuOptions, PlayerSettings, PlayerSettingsDesc, SessionLocks,
-    SettingsError,
-};
 use serde_json::{json, Value};
 
 /// Most settings one `settings_list` call returns.

@@ -67,6 +67,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod controls;
 mod document;
 mod gpu;
@@ -78,6 +80,8 @@ mod probe;
 mod screen;
 mod store;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::SettingsSurface;
 pub use controls::{
     BindingCell, BindingRow, BindingSlot, RebindProgress, BINDINGS_LOCK_KEY, GAMEPAD_SLOTS,
     KEYBOARD_SLOTS,
