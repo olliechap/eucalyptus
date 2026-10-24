@@ -19,7 +19,8 @@
 //! [`DirectDrawFeature`] fills them on the CPU with no culling, one instanced draw per mesh;
 //! `euc_geometry` replaces it with GPU culling and LOD selection.
 //!
-//! This is the deferred path. The visibility buffer is not built.
+//! This is the deferred path. The visibility buffer's contract is in [`crate::vis`]; its id
+//! raster and classification are not built.
 //!
 //! Instances whose material has [`crate::MATERIAL_FLAG_FEATURE_DRAWN`] are left out of the
 //! G-buffer pass (shadow depth and overdraw still draw them): a material feature such as

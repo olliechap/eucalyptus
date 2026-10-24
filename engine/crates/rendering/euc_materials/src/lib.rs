@@ -19,6 +19,15 @@
 //! While a pipeline compiles, the flag stays off and the renderer's default material draws the
 //! instance with fallback parameters (`mat.uber_fallback`).
 //!
+//! In resolve mode ([`MaterialRuntime::set_resolve`], MAT-03), every Surface material also
+//! compiles a resolve variant from the same graph walk ([`ShaderVariant::Resolve`]): it reads
+//! the visibility buffer's ids, rebuilds the triangle and its perspective-correct barycentrics,
+//! samples textures with analytic derivatives, and writes the same G-buffer. When a producer
+//! has put the visibility buffer in the graph, the feature draws each resolvable material's bin
+//! of 8 × 8 tiles in its pass, then raster-draws everything else: masked materials and those
+//! whose resolve pipeline is not ready yet. The id raster and the classification into bins are
+//! the renderer's (REND-06).
+//!
 //! The GPU pipeline object lives in `euc_rhi`. This crate does not pick an OpenUSD licence.
 
 #![forbid(unsafe_code)]
@@ -40,8 +49,8 @@ pub mod shader;
 pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
 pub use compile::{
     compile, switch_permutations, validate, wgsl_location, CompileOptions, CompiledGraph,
-    CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, SourceMap,
-    FS_FORWARD, FS_GBUFFER, FS_SHADOW, VS_SKINNED, VS_STATIC,
+    CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, ShaderVariant,
+    SourceMap, FS_FORWARD, FS_GBUFFER, FS_RESOLVE, FS_SHADOW, VS_SKINNED, VS_STATIC, VS_TILE,
 };
 pub use feature::{MaterialFeature, MATERIAL_PASS};
 pub use graph::{
@@ -68,7 +77,10 @@ pub use runtime::{
     InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime, PsoCook, PsoKey, SharedRuntime,
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
-pub use shader::{MaterialPass, SceneLayouts, VertexPath, MATERIAL_TEMPLATE_WGSL};
+pub use shader::{
+    resolve_pipeline, MaterialPass, SceneLayouts, VertexPath, MATERIAL_COMMON_WGSL,
+    MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+};
 
 use euc_renderer::RenderError;
 use euc_rhi::RhiError;

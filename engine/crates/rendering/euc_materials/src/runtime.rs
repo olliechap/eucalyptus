@@ -11,6 +11,12 @@
 //! or include compiles into a pending module; [`MaterialRuntime::begin_frame`] (the frame
 //! boundary) swaps it in when all its pipelines are ready. A compile error keeps the last good
 //! module and is reported by node and pin, or by include and line.
+//!
+//! With [`MaterialRuntime::set_resolve`] on (MAT-03), every Surface module also keeps a resolve
+//! module and pipeline, and an instance whose resolve pipeline is ready gets
+//! `MATERIAL_FLAG_RESOLVED`: id rasters draw it and [`crate::MaterialFeature`] resolves it from
+//! the visibility buffer. A resolve that fails or is still compiling leaves the instance on the
+//! raster path, as masked materials always are.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -20,6 +26,7 @@ use std::time::{Duration, SystemTime};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     GpuScene, MaskedShadowDraw, MaterialId, MaterialParams, MATERIAL_FLAG_FEATURE_DRAWN,
+    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -28,7 +35,9 @@ use euc_rhi::{
     TextureRegion, TextureUsage,
 };
 
-use crate::compile::{switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic};
+use crate::compile::{
+    switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
+};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
 use crate::library::{resolve_chain, ResolvedInstance};
 use crate::material::{Material, MaterialInstance, MAX_INSTANCE_DEPTH};
@@ -39,7 +48,8 @@ use crate::params::{
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    material_layout_desc, material_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    material_layout_desc, material_pipeline, resolve_pipeline, MaterialPass, SceneLayouts,
+    VertexPath,
 };
 use crate::MaterialError;
 
@@ -79,13 +89,20 @@ pub struct MaterialCounters {
     pub swaps: u64,
     pub compile_errors: u64,
     pub param_bytes: u64,
+    /// Draws last frame with a resolve pipeline ([`MaterialDraw::resolve`]).
+    pub resolvable: u32,
 }
 
 /// One instance's draw this frame: its group 3 and `[static, skinned]` pipelines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDraw {
+    pub material: MaterialId,
     pub bind_group: BindGroup,
     pub pipelines: [PipelineHandle; 2],
+    /// Drawn without back-face culling.
+    pub two_sided: bool,
+    /// The resolve pipeline, when `MATERIAL_FLAG_RESOLVED` was on the GPU this frame.
+    pub resolve: Option<PipelineHandle>,
 }
 
 const BLOCK_ALIGN: u64 = 256;
@@ -148,6 +165,16 @@ impl PsoCache {
     }
 }
 
+/// A Surface module's resolve variant: its module and pipeline, or why it failed.
+enum ResolvePart {
+    Built {
+        compiled: Arc<CompiledGraph>,
+        pipeline: PipelineHandle,
+    },
+    /// Not compiled again until the module is rebuilt.
+    Failed(Vec<ShaderDiagnostic>),
+}
+
 /// One compiled permutation of a material and its pipelines by two-sidedness.
 struct Module {
     serial: u64,
@@ -157,6 +184,8 @@ struct Module {
     pipes: BTreeMap<bool, [PipelineHandle; 2]>,
     /// Alpha-tested shadow depth pipelines, for masked materials. Both faces, whatever the cull.
     shadow: Option<[PipelineHandle; 2]>,
+    /// The resolve variant, once resolve is on (Surface only).
+    resolve: Option<ResolvePart>,
 }
 
 impl Module {
@@ -297,6 +326,8 @@ pub struct MaterialRuntime {
     compile_errors: u64,
     drawn: u32,
     fallback: u32,
+    resolve: bool,
+    resolvable: u32,
 }
 
 impl MaterialRuntime {
@@ -332,6 +363,8 @@ impl MaterialRuntime {
             compile_errors: 0,
             drawn: 0,
             fallback: 0,
+            resolve: false,
+            resolvable: 0,
         };
         for (builtin, texel) in [
             (BuiltinTexture::White, [255, 255, 255, 255]),
@@ -596,10 +629,12 @@ impl MaterialRuntime {
             bin,
             pipes: BTreeMap::new(),
             shadow: None,
+            resolve: None,
         };
         for two_sided in culls {
             self.add_pipes(material, &mut module, *two_sided)?;
         }
+        self.add_resolve(material, &mut module);
         if module.compiled.domain == MaterialDomain::Masked {
             let blocking = !self.settings.uber_fallback;
             let mut pipes = Vec::with_capacity(2);
@@ -630,6 +665,204 @@ impl MaterialRuntime {
         let pipes = [pipes[0], pipes[1]];
         module.pipes.insert(two_sided, pipes);
         Ok(pipes)
+    }
+
+    /// Compiles the module's resolve variant and requests its pipeline, when resolve is on and
+    /// the module is a Surface one without it. A failure is kept on the module.
+    fn add_resolve(&mut self, material: &str, module: &mut Module) {
+        if !self.resolve
+            || module.resolve.is_some()
+            || module.compiled.domain != MaterialDomain::Surface
+        {
+            return;
+        }
+        let Some(entry) = self.materials.get(material) else {
+            return;
+        };
+        let options = resolve_options(&self.settings, &self.includes, &module.compiled.switches);
+        let part = match entry.material.graph.compile(&options) {
+            Ok(compiled) => {
+                self.store.add(&compiled);
+                let record = resolve_pipeline(material, &compiled, &self.layouts);
+                let blocking = !self.settings.uber_fallback;
+                match self.pso.get(&self.device, &self.store, &record, blocking) {
+                    Ok(pipeline) => ResolvePart::Built {
+                        compiled: Arc::new(compiled),
+                        pipeline,
+                    },
+                    Err(err) => ResolvePart::Failed(vec![ShaderDiagnostic::error(err.to_string())]),
+                }
+            }
+            Err(err) => {
+                let mut diagnostics = err.diagnostics().to_vec();
+                if diagnostics.is_empty() {
+                    diagnostics.push(ShaderDiagnostic::error(err.to_string()));
+                }
+                ResolvePart::Failed(diagnostics)
+            }
+        };
+        module.resolve = Some(part);
+    }
+
+    /// Records resolve pipelines that failed to build on their modules, with the error located
+    /// in the resolve module.
+    fn settle_resolve(&mut self) {
+        let cache = self.device.pipeline_cache();
+        for material in self.materials.values_mut() {
+            for slot in material.slots.values_mut() {
+                for module in slot.active.iter_mut().chain(slot.pending.iter_mut()) {
+                    let Some(ResolvePart::Built { compiled, pipeline }) = &module.resolve else {
+                        continue;
+                    };
+                    if cache.status(*pipeline) != PipelineStatus::Failed {
+                        continue;
+                    }
+                    let message = cache
+                        .error(*pipeline)
+                        .unwrap_or_else(|| "pipeline failed".into());
+                    let mut diagnostic = compiled.source_map.locate(&message);
+                    if diagnostic.line.is_none() {
+                        diagnostic.message = message;
+                    }
+                    module.resolve = Some(ResolvePart::Failed(vec![diagnostic]));
+                }
+            }
+        }
+    }
+
+    /// Turns the visibility-buffer resolve on or off. On, every Surface module compiles a
+    /// resolve variant now (or when it is built) and keeps its pipeline, and instances whose resolve pipeline is ready get
+    /// `MATERIAL_FLAG_RESOLVED`. Off by default. REND-06 turns it on when the visibility-buffer
+    /// pipeline runs; tests turn it on directly. Off clears the flags at the next frame
+    /// boundary.
+    pub fn set_resolve(&mut self, on: bool) {
+        self.resolve = on;
+        if !on {
+            return;
+        }
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            self.add_missing_resolves(&material, &switches);
+        }
+    }
+
+    pub fn resolve_enabled(&self) -> bool {
+        self.resolve
+    }
+
+    /// The module an instance draws with: the bound one, else its slot's active one.
+    fn instance_module(&self, entry: &InstanceEntry) -> Option<&Module> {
+        let slot = self
+            .materials
+            .get(&entry.material)?
+            .slots
+            .get(&entry.switches)?;
+        let serial = entry.bound.as_ref().map(|b| b.serial);
+        [slot.active.as_ref(), slot.pending.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|m| Some(m.serial) == serial)
+            .or(slot.active.as_ref())
+    }
+
+    /// The resolve pipeline of an instance's bound module, when it is ready.
+    fn ready_resolve(&self, entry: &InstanceEntry) -> Option<PipelineHandle> {
+        if !self.resolve {
+            return None;
+        }
+        let bound = entry.bound.as_ref()?;
+        let module = self.instance_module(entry)?;
+        if module.serial != bound.serial || module.compiled.domain != MaterialDomain::Surface {
+            return None;
+        }
+        match &module.resolve {
+            Some(ResolvePart::Built { pipeline, .. })
+                if self.device.pipeline_cache().status(*pipeline) == PipelineStatus::Ready =>
+            {
+                Some(*pipeline)
+            }
+            _ => None,
+        }
+    }
+
+    /// `Ready` when the instance's resolve pipeline is ready, `Pending` while it compiles,
+    /// `Failed(diagnostics)` when its resolve module or pipeline failed (the raster path is
+    /// unaffected), `NoPass` when resolve is off or the domain is not Surface.
+    pub fn resolve_status(&self, instance: &str) -> Option<InstanceStatus> {
+        let entry = self.instances.get(instance)?;
+        let material = self.materials.get(&entry.material)?;
+        if !self.resolve || material.material.graph.domain != MaterialDomain::Surface {
+            return Some(InstanceStatus::NoPass);
+        }
+        let Some(module) = self.instance_module(entry) else {
+            return Some(InstanceStatus::Pending);
+        };
+        Some(match &module.resolve {
+            None => InstanceStatus::Pending,
+            Some(ResolvePart::Failed(diagnostics)) => InstanceStatus::Failed(diagnostics.clone()),
+            Some(ResolvePart::Built { compiled, pipeline }) => {
+                let cache = self.device.pipeline_cache();
+                match cache.status(*pipeline) {
+                    PipelineStatus::Ready => InstanceStatus::Ready,
+                    PipelineStatus::Pending => InstanceStatus::Pending,
+                    PipelineStatus::Failed => InstanceStatus::Failed(vec![compiled
+                        .source_map
+                        .locate(&cache.error(*pipeline).unwrap_or_default())]),
+                }
+            }
+        })
+    }
+
+    /// Warnings and errors of a material's resolve modules, sorted, without duplicates.
+    pub fn resolve_diagnostics(&self, material: &str) -> Vec<ShaderDiagnostic> {
+        let Some(entry) = self.materials.get(material) else {
+            return Vec::new();
+        };
+        let cache = self.device.pipeline_cache();
+        let mut out = Vec::new();
+        for slot in entry.slots.values() {
+            for module in slot.active.iter().chain(slot.pending.iter()) {
+                match &module.resolve {
+                    Some(ResolvePart::Failed(diagnostics)) => {
+                        out.extend(diagnostics.iter().cloned())
+                    }
+                    Some(ResolvePart::Built { compiled, pipeline }) => {
+                        out.extend(compiled.warnings.iter().cloned());
+                        if cache.status(*pipeline) == PipelineStatus::Failed {
+                            out.push(
+                                compiled
+                                    .source_map
+                                    .locate(&cache.error(*pipeline).unwrap_or_default()),
+                            );
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The resolve module's WGSL for a permutation, once compiled (active first).
+    pub fn resolve_wgsl(
+        &self,
+        material: &str,
+        switches: &BTreeMap<String, bool>,
+    ) -> Option<String> {
+        let slot = self.materials.get(material)?.slots.get(switches)?;
+        slot.active
+            .iter()
+            .chain(slot.pending.iter())
+            .find_map(|m| match &m.resolve {
+                Some(ResolvePart::Built { compiled, .. }) => Some(compiled.wgsl.clone()),
+                _ => None,
+            })
     }
 
     fn record(
@@ -1053,10 +1286,14 @@ impl MaterialRuntime {
                     for pipe in module.all_pipes() {
                         cache.wait(pipe, timeout);
                     }
+                    if let Some(ResolvePart::Built { pipeline, .. }) = &module.resolve {
+                        cache.wait(*pipeline, timeout);
+                    }
                 }
             }
         }
         self.settle_pending();
+        self.settle_resolve();
     }
 
     fn pipes_state(&self, pipes: &[PipelineHandle]) -> Result<bool, String> {
@@ -1138,11 +1375,13 @@ impl MaterialRuntime {
         }
         // Modules compiled in the caller (`mat.uber_fallback` off) are ready now.
         self.settle_pending();
+        self.settle_resolve();
         if record {
             self.frame_draws.clear();
             self.frame_shadow.clear();
             self.drawn = 0;
             self.fallback = 0;
+            self.resolvable = 0;
         }
         let names: Vec<String> = self.instances.keys().cloned().collect();
         for name in names {
@@ -1220,6 +1459,7 @@ impl MaterialRuntime {
                 continue;
             };
             let result = self.add_pipes(material, &mut module, two_sided);
+            self.add_resolve(material, &mut module);
             if let Some(slot) = self
                 .materials
                 .get_mut(material)
@@ -1233,7 +1473,48 @@ impl MaterialRuntime {
             }
             result?;
         }
+        // Resolve turned on since these modules were built: add their resolve parts.
+        self.add_missing_resolves(material, switches);
         Ok(())
+    }
+
+    /// Adds resolve parts to a slot's active and pending modules that were built without one.
+    fn add_missing_resolves(&mut self, material: &str, switches: &BTreeMap<String, bool>) {
+        if self.resolve {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(material)
+                    .and_then(|m| m.slots.get_mut(switches))
+                    .and_then(|s| {
+                        let m = if pending {
+                            &mut s.pending
+                        } else {
+                            &mut s.active
+                        };
+                        if m.as_ref().is_some_and(|m| m.resolve.is_none()) {
+                            m.take()
+                        } else {
+                            None
+                        }
+                    })
+                else {
+                    continue;
+                };
+                self.add_resolve(material, &mut module);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(material)
+                    .and_then(|m| m.slots.get_mut(switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+            }
+        }
     }
 
     fn update_instance(
@@ -1249,6 +1530,7 @@ impl MaterialRuntime {
             return Ok(());
         };
         let on_gpu = scene.material_flags(id) & MATERIAL_FLAG_FEATURE_DRAWN != 0;
+        let resolved_on_gpu = scene.material_flags(id) & MATERIAL_FLAG_RESOLVED != 0;
         // The module and pipelines this instance should use, when they are ready.
         let target = self
             .materials
@@ -1287,12 +1569,19 @@ impl MaterialRuntime {
             scene.set_material_params(id, fallback_params(&entry.values))?;
         }
         let ready = entry.bound.is_some();
+        let two_sided = entry.two_sided;
+        let resolve = self.ready_resolve(entry);
         if record {
             match (&entry.bound, on_gpu) {
                 (Some(bound), true) => {
+                    let draw_resolve = resolve.filter(|_| resolved_on_gpu);
+                    self.resolvable += u32::from(draw_resolve.is_some());
                     self.frame_draws.push(MaterialDraw {
+                        material: id,
                         bind_group: bound.bind_group,
                         pipelines: bound.pipes,
+                        two_sided,
+                        resolve: draw_resolve,
                     });
                     if let Some(pipelines) = bound.shadow {
                         self.frame_shadow.push(MaskedShadowDraw {
@@ -1315,11 +1604,10 @@ impl MaterialRuntime {
             }
         }
         let flags = scene.material_flags(id);
-        let wanted = if ready {
-            flags | MATERIAL_FLAG_FEATURE_DRAWN
-        } else {
-            flags & !MATERIAL_FLAG_FEATURE_DRAWN
-        };
+        let set = |flags: u32, flag: u32, on: bool| if on { flags | flag } else { flags & !flag };
+        let mut wanted = set(flags, MATERIAL_FLAG_FEATURE_DRAWN, ready);
+        wanted = set(wanted, MATERIAL_FLAG_TWO_SIDED, ready && two_sided);
+        wanted = set(wanted, MATERIAL_FLAG_RESOLVED, ready && resolve.is_some());
         if wanted != flags {
             scene.set_material_flags(id, wanted)?;
         }
@@ -1546,6 +1834,7 @@ impl MaterialRuntime {
             &self.settings,
             &self.includes,
             &self.layouts,
+            self.resolve,
             materials,
             &mut self.store,
         )
@@ -1577,6 +1866,7 @@ impl MaterialRuntime {
             swaps: self.swaps,
             compile_errors: self.compile_errors,
             param_bytes: self.blocks.used,
+            resolvable: self.resolvable,
         }
     }
 
@@ -1603,6 +1893,7 @@ pub struct PsoCook {
     includes: BTreeMap<String, String>,
     layouts: SceneLayouts,
     materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
+    resolve: bool,
 }
 
 impl PsoCook {
@@ -1611,6 +1902,11 @@ impl PsoCook {
             settings,
             ..Self::default()
         }
+    }
+
+    /// Cooks the resolve pipelines a runtime with [`MaterialRuntime::set_resolve`] on requests.
+    pub fn set_resolve(&mut self, on: bool) {
+        self.resolve = on;
     }
 
     /// The same include text the runtime is given with `set_include`.
@@ -1677,6 +1973,7 @@ impl PsoCook {
             &self.settings,
             &self.includes,
             &self.layouts,
+            self.resolve,
             materials,
             &mut store,
         )?;
@@ -1705,6 +2002,19 @@ fn compile_options(
         switches: switches.clone(),
         includes: includes.clone(),
         limits: Some(settings.cost_limits()),
+        variant: ShaderVariant::Raster,
+    }
+}
+
+/// [`compile_options`] for the resolve variant.
+fn resolve_options(
+    settings: &MaterialSettings,
+    includes: &BTreeMap<String, String>,
+    switches: &BTreeMap<String, bool>,
+) -> CompileOptions {
+    CompileOptions {
+        variant: ShaderVariant::Resolve,
+        ..compile_options(settings, includes, switches)
     }
 }
 
@@ -1751,13 +2061,15 @@ fn shadow_record(
 
 /// Every pipeline `materials` can request, each with the cull states it is drawn with:
 /// each static-switch permutation and both vertex paths, plus the shadow pipelines of masked
-/// materials. Shared by
+/// materials, and with `resolve` the resolve pipeline of each Surface permutation (not counted
+/// against the permutation budgets). Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
 fn manifest_for<'a>(
     settings: &MaterialSettings,
     includes: &BTreeMap<String, String>,
     layouts: &SceneLayouts,
+    resolve: bool,
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
@@ -1791,6 +2103,13 @@ fn manifest_for<'a>(
                 for path in VertexPath::BOTH {
                     manifest.add(shadow_record(&material.name, &compiled, path, layouts));
                 }
+            }
+            if resolve && compiled.domain == MaterialDomain::Surface {
+                let resolved = material
+                    .graph
+                    .compile(&resolve_options(settings, includes, &switches))?;
+                store.add(&resolved);
+                manifest.add(resolve_pipeline(&material.name, &resolved, layouts));
             }
         }
     }

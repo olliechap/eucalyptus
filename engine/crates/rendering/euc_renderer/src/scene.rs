@@ -43,6 +43,12 @@ pub const MATERIAL_STRIDE: u64 = 48;
 /// surfaces into the G-buffer, so the default G-buffer pipelines skip its instances. Depth-only
 /// and overdraw pipelines still draw them. Stored in the entry's `params.z` as raw bits.
 pub const MATERIAL_FLAG_FEATURE_DRAWN: u32 = 1;
+/// Material flag: a feature resolves this material from the visibility buffer this frame
+/// ([`crate::vis`]): id rasters draw its instances, and no G-buffer raster pass does.
+pub const MATERIAL_FLAG_RESOLVED: u32 = 2;
+/// Material flag: the material is drawn without back-face culling, so id rasters cull its
+/// triangles by none.
+pub const MATERIAL_FLAG_TWO_SIDED: u32 = 4;
 /// An alpha-tested shadow caster pipeline a render feature registers for one material, so
 /// shadow maps cut its surfaces out instead of drawing them solid (MAT-01). The pipelines take
 /// the renderer's groups 0 to 2 (view, scene, visible list) and `bind_group` at group 3, and draw

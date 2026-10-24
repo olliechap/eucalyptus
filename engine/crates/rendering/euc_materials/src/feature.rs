@@ -1,17 +1,27 @@
 //! The render feature that draws material instances into the G-buffer.
+//!
+//! With the runtime's resolve on and the visibility resources ([`euc_renderer::vis`]) in the
+//! graph, the same pass first resolves the instances whose resolve pipeline is ready from the
+//! visibility buffer, one indirect tile draw per material, then raster-draws the rest.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
+use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
-    BuildContext, DebugView, DrawTemplate, InsertionPoint, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, ScenePipelines, UseKind, View, ViewKind,
-    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
+    BufferRead, BuildContext, DebugView, DrawTemplate, InsertionPoint, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, ScenePipelines, TextureRead, UseKind,
+    View, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION,
+    GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };
-use euc_rhi::{Device, GpuTimestamp, LoadOp, RhiError, StoreOp, TimestampPool};
+use euc_rhi::{
+    BindGroupDesc, BindGroupLayout, BindingResource, Device, GpuTimestamp, LoadOp, RhiError,
+    StoreOp, TimestampPool,
+};
 
-use crate::runtime::SharedRuntime;
+use crate::runtime::{MaterialDraw, SharedRuntime};
 use crate::settings::{DEBUG_BINS, HOT_RELOAD, UBER_FALLBACK};
 use crate::shader::{scene_layout_desc, view_layout_desc, visible_layout_desc};
 
@@ -72,6 +82,10 @@ pub struct MaterialFeature {
     timestamps: bool,
     clock: Option<PassClock>,
     gpu_timing_supported: bool,
+    /// Group 2 of resolve pipelines (`vis_resolve_layout_desc`).
+    vis_layout: Option<BindGroupLayout>,
+    /// Resolve draws recorded in the current or last rendered frame; reset in `prepare`.
+    resolved: Arc<AtomicU64>,
 }
 
 impl MaterialFeature {
@@ -84,6 +98,8 @@ impl MaterialFeature {
             timestamps: false,
             clock: None,
             gpu_timing_supported: false,
+            vis_layout: None,
+            resolved: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -113,9 +129,18 @@ impl RenderFeature for MaterialFeature {
         Self::NAME
     }
 
-    /// Draws material instances into the G-buffer.
+    /// Draws material instances into the G-buffer, reading the visibility buffer when a
+    /// producer made one.
     fn uses(&self) -> Vec<ResourceUse> {
-        gbuffer_uses(InsertionPoint::MaterialResolve, UseKind::Modify)
+        let mut uses = gbuffer_uses(InsertionPoint::MaterialResolve, UseKind::Modify);
+        for name in [VIS_IDS, VIS_CLUSTERS, MATERIAL_BINS, MATERIAL_TILES] {
+            uses.push(ResourceUse::new(
+                InsertionPoint::MaterialResolve,
+                name,
+                UseKind::Read,
+            ));
+        }
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -140,6 +165,7 @@ impl RenderFeature for MaterialFeature {
             }
         }
         self.pipelines = Some(pipelines);
+        self.vis_layout = Some(device.create_bind_group_layout(&vis_resolve_layout_desc())?);
         if self.timestamps {
             self.clock = PassClock::new(device);
             self.gpu_timing_supported = self.clock.is_some();
@@ -151,6 +177,7 @@ impl RenderFeature for MaterialFeature {
         if let Some(clock) = &mut self.clock {
             clock.read(ctx.device);
         }
+        self.resolved.store(0, Ordering::Relaxed);
         let mut runtime = self
             .runtime
             .lock()
@@ -164,17 +191,32 @@ impl RenderFeature for MaterialFeature {
         if view.kind == ViewKind::Shadow || ctx.debug_view == DebugView::Overdraw {
             return;
         }
-        let Some(pipelines) = &self.pipelines else {
+        let (Some(pipelines), Some(vis_layout)) = (&self.pipelines, self.vis_layout) else {
             return;
         };
-        let draws = match self.runtime.lock() {
-            Ok(runtime) => runtime.frame_draws().to_vec(),
+        let (draws, resolve_on) = match self.runtime.lock() {
+            Ok(runtime) => (runtime.frame_draws().to_vec(), runtime.resolve_enabled()),
             Err(_) => return,
         };
         if draws.is_empty() {
             return;
         }
+        let resolve_mode = resolve_on
+            && ctx.device.caps().indirect_first_instance
+            && graph.texture(VIS_IDS).is_some()
+            && [VIS_CLUSTERS, MATERIAL_BINS, MATERIAL_TILES]
+                .iter()
+                .all(|name| graph.buffer(name).is_some());
         let template = DrawTemplate::new(ctx.scene, ctx.scene_group, pipelines);
+        let meshes = ctx.scene.meshes();
+        let mesh_buffers = [
+            meshes.static_vertices(),
+            meshes.skinned_vertices(),
+            meshes.indices(),
+        ];
+        let scene_group = ctx.scene_group;
+        let view_layout = pipelines.view_layout;
+        let resolved = self.resolved.clone();
         let timer = self.clock.as_ref().map(|c| (c.pool, c.written.clone()));
         graph.add_pass(
             MATERIAL_PASS,
@@ -197,6 +239,18 @@ impl RenderFeature for MaterialFeature {
                 if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
                     pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
                 }
+                let vis = resolve_mode.then(|| {
+                    let ids = pass.texture(VIS_IDS)?;
+                    let mut read = |name: &str, usage: BufferRead| {
+                        pass.buffer(name).map(|b| pass.read_buffer(b, usage))
+                    };
+                    let clusters = read(VIS_CLUSTERS, BufferRead::Storage)?;
+                    let tiles = read(MATERIAL_TILES, BufferRead::Storage)?;
+                    let bins = read(MATERIAL_BINS, BufferRead::Indirect)?;
+                    let ids = pass.read_texture(ids, TextureRead::Sampled);
+                    Some((ids, clusters, tiles, bins))
+                });
+                let vis = vis.flatten();
                 Box::new(move |ctx| {
                     let first = timer.as_ref().and_then(|(_, written)| {
                         let mut n = written.lock().ok()?;
@@ -209,8 +263,64 @@ impl RenderFeature for MaterialFeature {
                         ctx.encoder
                             .write_timestamp(GpuTimestamp { pool: *pool, index });
                     }
+                    // Resolved this frame: the instances drawn from the visibility buffer.
+                    let resources = vis.and_then(|(ids, clusters, tiles, bins)| {
+                        Some((
+                            ctx.texture(ids)?,
+                            ctx.buffer(clusters)?,
+                            ctx.buffer(tiles)?,
+                            ctx.buffer(bins)?,
+                            ctx.view_uniforms()?,
+                        ))
+                    });
+                    let bins_size = resources
+                        .and_then(|(.., bins, _)| ctx.device.buffer_desc(bins))
+                        .map_or(0, |d| d.size);
+                    let resolves = |item: &MaterialDraw| {
+                        item.resolve.is_some()
+                            && resources.is_some()
+                            && (u64::from(item.material.0) + 1) * MATERIAL_BIN_STRIDE <= bins_size
+                    };
                     if ctx.begin_render_pass() {
-                        for item in &draws {
+                        if let Some((ids, clusters, tiles, bins, view)) = resources {
+                            for item in draws.iter().filter(|d| resolves(d)) {
+                                let Some(pipeline) = item.resolve else {
+                                    continue;
+                                };
+                                ctx.encoder.set_pipeline(pipeline);
+                                ctx.encoder.bind_transient(
+                                    0,
+                                    &BindGroupDesc::sequential(
+                                        "renderer.view",
+                                        view_layout,
+                                        vec![BindingResource::buffer(view)],
+                                    ),
+                                );
+                                ctx.encoder.set_bind_group(1, scene_group);
+                                ctx.encoder.bind_transient(
+                                    2,
+                                    &BindGroupDesc::sequential(
+                                        "materials.vis_resolve",
+                                        vis_layout,
+                                        vec![
+                                            BindingResource::buffer(clusters),
+                                            BindingResource::buffer(mesh_buffers[0]),
+                                            BindingResource::buffer(mesh_buffers[1]),
+                                            BindingResource::buffer(mesh_buffers[2]),
+                                            BindingResource::Texture(ids),
+                                            BindingResource::buffer(tiles),
+                                        ],
+                                    ),
+                                );
+                                ctx.encoder.set_bind_group(3, item.bind_group);
+                                ctx.encoder.draw_indirect(
+                                    bins,
+                                    u64::from(item.material.0) * MATERIAL_BIN_STRIDE,
+                                );
+                                resolved.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        for item in draws.iter().filter(|d| !resolves(d)) {
                             ctx.encoder.set_bind_group(3, item.bind_group);
                             draw.record(ctx, item.pipelines);
                         }
@@ -255,6 +365,7 @@ impl RenderFeature for MaterialFeature {
             ("swaps", c.swaps),
             ("compile_errors", c.compile_errors),
             ("param_bytes", c.param_bytes),
+            ("resolved", self.resolved.load(Ordering::Relaxed)),
         ];
         if let Some(clock) = &self.clock {
             out.push(("gpu_us", clock.last_us));

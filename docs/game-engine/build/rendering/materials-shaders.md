@@ -19,8 +19,11 @@
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 7 of 8 settings live.
-- **Missing:** Slang and the compiler service, bindless parameters, visibility-buffer classify and
-  resolve, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
+- Visibility-buffer resolve (MAT-03, review): a resolve variant of every Surface material from the
+  same compile, with chain-rule texture gradients, drawn over each bin's tiles by
+  `MaterialFeature` when `set_resolve` is on and the visibility resources are in the graph.
+- **Missing:** Slang and the compiler service, bindless parameters, masked materials in the
+  visibility buffer, a forward translucent pass (REND-07 draws it), decal, terrain, volume, post, UI and
   particle domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
   commands of the agent surface.
 
@@ -96,7 +99,7 @@ return errors by node and pin, report permutation counts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | todo |
+| P3a | L | — | review |
 
 **Goal.** Each material compiles a resolve shader that reads the visibility buffer's ids,
 reconstructs attributes and derivatives, and writes the G-buffer, for REND-06's bins.
@@ -109,6 +112,19 @@ scene.
 **Done when.** `cargo test -p euc_materials`; `cargo run -p xtask -- ci`.
 
 **Review.** One code path generates both the raster and resolve variants from the graph.
+
+**Built.** `compile()` takes a `ShaderVariant`; `Resolve` (Surface only) shares the raster's
+`evaluate_material` text and changes only the template, `textureSampleGrad` with chain-rule
+gradients (a zero gradient and a warning for dependent reads and custom code) and the entries.
+The resolve is a fragment shader over the bin's 8 × 8 tile quads (`draw_indirect`), because
+WebGPU cannot write the G-buffer's sRGB and `Rg16Float` targets from compute. The contract
+(`euc_renderer::vis`, `VIS_FETCH_WGSL`, `VIS_RESOLVE_WGSL`, the CPU twin `vis::barycentrics`)
+and the shared test scene (`test-scene` feature) are in the renderer. `MaterialRuntime::set_resolve`,
+`MATERIAL_FLAG_RESOLVED` and `MATERIAL_FLAG_TWO_SIDED`, resolve records in the manifest and
+`PsoCook::set_resolve`; masked and pending materials stay on the raster. The id raster and
+classification are REND-06's; `tests/visbuffer.rs` uses a test-only id raster. Lavapipe's
+derivatives are per 2 × 2 quad, so the derivative test checks its ceilings at each quad's
+top-left pixel, where coarse and exact forward differences agree, and prints all pixels.
 
 ### MAT-06 Prewarm gate on the 3D slice
 

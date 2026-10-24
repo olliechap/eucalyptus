@@ -19,8 +19,11 @@ pub mod renderer;
 pub mod scene;
 pub mod settings;
 pub mod shaders;
+#[cfg(feature = "test-scene")]
+pub mod test_scene;
 pub mod texture;
 pub mod view;
+pub mod vis;
 
 pub use canvas::{
     canvas_viewport, BitmapFont, Canvas2d, Canvas2dFeature, CanvasFrame, CanvasQuad, CanvasScale,
@@ -53,10 +56,14 @@ pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
     MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, MATERIAL_FLAG_FEATURE_DRAWN,
+    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
 };
 pub use settings::RendererSettings;
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+pub use vis::{
+    MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
+};
 
 use euc_rhi::{Buffer, RhiError};
 
