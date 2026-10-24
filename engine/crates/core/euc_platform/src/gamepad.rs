@@ -168,6 +168,14 @@ impl NativePads {
         if !self.gilrs.gamepad(id).is_ff_supported() {
             return Ok(());
         }
+        // gilrs drives the two body motors only; trigger motors and adaptive triggers have no
+        // desktop backend yet, so those commands leave the rumble playing.
+        if matches!(
+            cmd,
+            HapticsCommand::TriggerRumble { .. } | HapticsCommand::TriggerEffect { .. }
+        ) {
+            return Ok(());
+        }
         // Replacing or dropping the old effect stops it.
         self.effects.remove(&device);
         let HapticsCommand::Rumble {

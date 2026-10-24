@@ -46,8 +46,8 @@ pub use display::{
 };
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
-    HapticsCommand, PadAxis, PadButton, RawInput, RawInputDesc, RawInputEvent, RawInputKind,
-    RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY,
+    HapticsCommand, PadAxis, PadButton, PadTriggerEffect, RawInput, RawInputDesc, RawInputEvent,
+    RawInputKind, RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY,
 };
 pub use keys::KeyCode;
 pub use net::{open_udp, PlatformUdp, UdpOptions};
