@@ -96,8 +96,9 @@ pub struct GateReport {
     pub hash: String,
     /// A detached runner signature. Runner keys do not exist yet, so this is `None`.
     pub signature: Option<String>,
-    /// Every gate under quarantine when the run finished, with its finding and task.
-    #[serde(default)]
+    /// Every gate under quarantine when the run finished, with its finding and task. Left out of
+    /// the JSON when empty, so a v1 report sealed before quarantine existed keeps its hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<crate::quarantine::Quarantine>,
 }
 
@@ -245,7 +246,7 @@ impl GateReport {
         .collect();
         json!({
             "type": "object",
-            "required": ["schema", "run_id", "started_ms", "finished_ms", "suite", "build", "results", "verdict", "hash", "signature", "quarantined"],
+            "required": ["schema", "run_id", "started_ms", "finished_ms", "suite", "build", "results", "verdict", "hash", "signature"],
             "properties": {
                 "schema": { "enum": [REPORT_SCHEMA] },
                 "run_id": string,
