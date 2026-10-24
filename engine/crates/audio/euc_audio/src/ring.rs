@@ -93,8 +93,15 @@ impl<T: Send> Producer<T> {
         Ok(())
     }
 
+    /// Items queued right now. The consumer may take some at any time.
+    pub fn len(&self) -> usize {
+        let ring = &*self.ring;
+        ring.tail
+            .load(Ordering::Relaxed)
+            .wrapping_sub(ring.head.load(Ordering::Acquire))
+    }
+
     /// Free slots right now. The consumer may free more at any time.
-    #[allow(dead_code)]
     pub fn free(&self) -> usize {
         let ring = &*self.ring;
         let used = ring
@@ -105,7 +112,52 @@ impl<T: Send> Producer<T> {
     }
 }
 
+impl<T: Send + Copy> Producer<T> {
+    /// Adds as many of `values` as fit, in order, and returns how many that was.
+    pub fn push_slice(&mut self, values: &[T]) -> usize {
+        let ring = &*self.ring;
+        let tail = ring.tail.load(Ordering::Relaxed);
+        let head = ring.head.load(Ordering::Acquire);
+        let room = ring.mask + 1 - tail.wrapping_sub(head);
+        let n = room.min(values.len());
+        for (i, value) in values[..n].iter().enumerate() {
+            let slot = &ring.slots[tail.wrapping_add(i) & ring.mask];
+            // SAFETY: as in `push`, for each of the `n` free slots from `tail`: `n` is at most
+            // the room the consumer has left, so none of them is in its unread range.
+            unsafe { (*slot.get()).write(*value) };
+        }
+        ring.tail.store(tail.wrapping_add(n), Ordering::Release);
+        n
+    }
+}
+
+impl<T: Send + Copy> Consumer<T> {
+    /// Moves the oldest items into `out`, as many as are queued and fit, and returns how many.
+    pub fn pop_slice(&mut self, out: &mut [T]) -> usize {
+        let ring = &*self.ring;
+        let head = ring.head.load(Ordering::Relaxed);
+        let tail = ring.tail.load(Ordering::Acquire);
+        let n = tail.wrapping_sub(head).min(out.len());
+        for (i, o) in out[..n].iter_mut().enumerate() {
+            let slot = &ring.slots[head.wrapping_add(i) & ring.mask];
+            // SAFETY: as in `pop`, for each of the `n` slots from `head`, all below `tail`.
+            // `T: Copy`, so reading leaves nothing to drop.
+            *o = unsafe { (*slot.get()).assume_init_read() };
+        }
+        ring.head.store(head.wrapping_add(n), Ordering::Release);
+        n
+    }
+}
+
 impl<T: Send> Consumer<T> {
+    /// Items queued right now. The producer may add more at any time.
+    pub fn len(&self) -> usize {
+        let ring = &*self.ring;
+        ring.tail
+            .load(Ordering::Acquire)
+            .wrapping_sub(ring.head.load(Ordering::Relaxed))
+    }
+
     /// Takes the oldest item, if any.
     pub fn pop(&mut self) -> Option<T> {
         let ring = &*self.ring;
@@ -142,6 +194,21 @@ mod tests {
         let got: Vec<u32> = std::iter::from_fn(|| rx.pop()).collect();
         assert_eq!(got, vec![1, 2, 3, 4]);
         assert_eq!(rx.pop(), None);
+    }
+
+    #[test]
+    fn slices_wrap_and_stop_at_full_and_empty() {
+        let (mut tx, mut rx) = channel::<f32>(8);
+        assert_eq!(tx.push_slice(&[1.0; 6]), 6);
+        let mut out = [0.0; 4];
+        assert_eq!(rx.pop_slice(&mut out), 4);
+        let values: Vec<f32> = (0..10).map(|v| v as f32).collect();
+        assert_eq!(tx.push_slice(&values), 6, "two left plus six free");
+        assert_eq!((tx.len(), rx.len(), tx.free()), (8, 8, 0));
+        let mut all = [0.0; 16];
+        assert_eq!(rx.pop_slice(&mut all), 8);
+        assert_eq!(all[..8], [1.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(rx.pop_slice(&mut all), 0);
     }
 
     #[test]

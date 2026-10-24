@@ -23,7 +23,9 @@ euc_asset_pipeline = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_audio_types = { workspace = true }
 euc_ecs = { workspace = true }
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
+euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
@@ -34,7 +36,8 @@ cpal = { workspace = true, optional = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-euc_memory = { workspace = true }
+# The decoder benchmarks record their samples for the perf gate (AUD-01).
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

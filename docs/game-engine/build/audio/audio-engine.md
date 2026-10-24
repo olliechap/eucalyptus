@@ -89,11 +89,11 @@ which records the mix to WAV in headless runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
-**Goal.** Media can be ADPCM (decoded in the mixer, cheap) or the long-form codec APIPE-08 picks
-(decoded on kernel jobs into a ring at least 200 ms ahead), so music and long ambiences stream
-instead of sitting in memory as PCM.
+**Goal.** Media can be ADPCM (decoded in the mixer, cheap), and a codec-agnostic `StreamDecoder`
+path (kernel jobs, ring at least 200 ms ahead) streams music and long ambiences instead of keeping
+them in memory as PCM. APIPE-08's long-form codec plugs into that path.
 
 **Read first.** Module spec task slicing step 6; `src/ring.rs`.
 

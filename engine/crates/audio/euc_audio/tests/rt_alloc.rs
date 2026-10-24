@@ -1,9 +1,10 @@
 //! The audio thread's `process` must not allocate or free, whatever the game thread does.
 
+use euc_audio::encode_media;
 use euc_audio::{
     AcousticRay, AttenuationCurve, AudioConfig, AudioEngine, ContainerNode, DistanceBands,
-    DuckRule, EmitterPose, MixSettings, OcclusionResult, OutputProfile, ParamId, ParamTarget,
-    SoundBank, SoundEvent, SoundEventId, SpatialMode, VoicePriority, BANK_VERSION,
+    DuckRule, EmitterPose, MediaCodec, MixSettings, OcclusionResult, OutputProfile, ParamId,
+    ParamTarget, SoundBank, SoundEvent, SoundEventId, SpatialMode, VoicePriority, BANK_VERSION,
 };
 use euc_ecs::Entity;
 use euc_math::{DVec3, WorldPos};
@@ -20,6 +21,16 @@ fn main() {
     let (mut audio, mut renderer) = AudioEngine::with_renderer(config).unwrap();
     audio.load_media("tone", &[0.2; 2400], 1, 48_000).unwrap();
     audio.load_media("burst", &[0.3; 4800], 2, 48_000).unwrap();
+    // Resident ADPCM, decoded in the mixer, and a stream, read from its ring. With four real
+    // voices they are stolen and promoted again, so streams also open and go back.
+    let wave: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+    let adpcm = encode_media(MediaCodec::ImaAdpcm, &wave, 1, 48_000).unwrap();
+    let adpcm = audio.load_media_encoded("adpcm", adpcm, 0).unwrap();
+    let streamed = encode_media(MediaCodec::ImaAdpcm, &wave, 2, 48_000).unwrap();
+    let streamed = audio.load_media_streamed("stream", streamed, 1200).unwrap();
+    let music = audio.bus_named("music").unwrap();
+    audio.play_media(adpcm, music, 0.3, true).unwrap();
+    audio.play_media(streamed, music, 0.3, true).unwrap();
     let mut wind = SoundEvent::simple("wind", "tone", "ambience");
     wind.root = ContainerNode::Sample {
         media: "tone".into(),
@@ -73,6 +84,9 @@ fn main() {
         }
         if i % 7 == 0 {
             audio.play(&[0.1; 200], audio.master(), 0.5).unwrap();
+        }
+        if i % 150 == 0 {
+            audio.play_media(streamed, music, 0.2, false).unwrap();
         }
         audio.update();
         // Audio thread.

@@ -23,6 +23,7 @@ use crate::rt::{
 use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
+use crate::stream::StreamFeed;
 use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, EventInstance};
 
 /// Fade used when a voice is stolen or promoted.
@@ -79,6 +80,13 @@ pub struct AudioStats {
     pub hrtf_voices: u32,
     /// Occlusion rays cast so far.
     pub occlusion_rays: u64,
+    /// Real voices playing streamed media.
+    pub streams: u32,
+    /// Mixer blocks in which a stream's ring ran dry, so the voice played silence.
+    pub stream_underruns: u64,
+    /// The least lead any playing stream's ring had after a mixer block, in milliseconds of
+    /// media; `None` before a stream plays.
+    pub stream_min_lead_ms: Option<f32>,
 }
 
 /// One voice, as [`AudioEngine::voices`] reports it.
@@ -251,6 +259,8 @@ struct GameVoice {
     hrtf_sent: Option<HrtfParams>,
     /// When it was posted, for the latency marker (posts that start at once only).
     posted_at: Option<Instant>,
+    /// A real voice of streamed media: its decoder and ring.
+    stream: Option<Arc<StreamFeed>>,
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +347,8 @@ pub struct AudioEngine {
     occlusion: BTreeMap<u64, (OcclusionResult, OcclusionResult)>,
     occlusion_due: u64,
     latency: LatencyMarker,
+    /// Where stream refills run; `None` refills on the game thread in `update`.
+    jobs: Option<Arc<euc_kernel::JobSystem>>,
 }
 
 impl AudioEngine {
@@ -419,6 +431,7 @@ impl AudioEngine {
             occlusion: BTreeMap::new(),
             occlusion_due: 0,
             latency: LatencyMarker::default(),
+            jobs: None,
         };
         for (i, name) in STANDARD_BUSES.iter().enumerate() {
             let parent = if i == 0 { None } else { Some(BusId(0)) };
@@ -620,6 +633,52 @@ impl AudioEngine {
         Ok(id)
     }
 
+    /// Loads encoded media (see [`crate::encode_media`]) to play from memory. IMA ADPCM stays
+    /// encoded, a quarter the size of 16-bit PCM, and the mixer decodes it as it plays; 16-bit
+    /// PCM is decoded once, here.
+    pub fn load_media_encoded(
+        &mut self,
+        name: &str,
+        bytes: impl Into<Arc<[u8]>>,
+        loop_start: usize,
+    ) -> Result<MediaId, AudioError> {
+        self.load_encoded(name, bytes.into(), false, loop_start)
+    }
+
+    /// Loads encoded media that streams: each voice playing it gets its own decoder, run on
+    /// kernel jobs (see [`AudioEngine::set_job_system`]), which keeps a ring of
+    /// [`AudioConfig::stream_buffer_ms`] ahead of the mixer. At most
+    /// [`AudioConfig::max_streams`] such voices are real at once; the rest stay virtual.
+    pub fn load_media_streamed(
+        &mut self,
+        name: &str,
+        bytes: impl Into<Arc<[u8]>>,
+        loop_start: usize,
+    ) -> Result<MediaId, AudioError> {
+        self.load_encoded(name, bytes.into(), true, loop_start)
+    }
+
+    fn load_encoded(
+        &mut self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        streamed: bool,
+        loop_start: usize,
+    ) -> Result<MediaId, AudioError> {
+        if let Some(old) = self.media_names.get(name).copied() {
+            self.unload_media(old);
+        }
+        let media = Media::encoded(bytes, streamed, loop_start)?;
+        let id = self.attach(Some(name), media, false)?;
+        self.media_names.insert(name.to_string(), id);
+        Ok(id)
+    }
+
+    /// Runs stream refills on `jobs`. Without a job system they run in [`AudioEngine::update`].
+    pub fn set_job_system(&mut self, jobs: Option<Arc<euc_kernel::JobSystem>>) {
+        self.jobs = jobs;
+    }
+
     fn attach_media(
         &mut self,
         name: Option<&str>,
@@ -633,6 +692,15 @@ impl AudioEngine {
             Media::with_loop(samples, channels, sample_rate, loop_start).ok_or_else(|| {
                 AudioError::Config("media must have 1 or 2 channels and a sample rate".into())
             })?;
+        self.attach(name, media, transient)
+    }
+
+    fn attach(
+        &mut self,
+        name: Option<&str>,
+        media: Media,
+        transient: bool,
+    ) -> Result<MediaId, AudioError> {
         if self.media_bytes + media.bytes() > self.config.memory_budget_bytes {
             return Err(AudioError::BudgetExceeded);
         }
@@ -1027,6 +1095,7 @@ impl AudioEngine {
                 sent: None,
                 hrtf_sent: None,
                 posted_at,
+                stream: None,
             });
         }
         if let Some((key, importance)) = caption {
@@ -1260,6 +1329,7 @@ impl AudioEngine {
             sent: None,
             hrtf_sent: None,
             posted_at: Some(Instant::now()),
+            stream: None,
         });
         EventInstance(id)
     }
@@ -1470,6 +1540,32 @@ impl AudioEngine {
         self.update_occlusion(elapsed);
         self.update_voices(now, elapsed, &chain);
         self.collect_finished();
+        self.refill_streams();
+    }
+
+    /// Queues a refill for every stream that has fallen behind.
+    fn refill_streams(&mut self) {
+        for v in &self.voices {
+            let Some(feed) = &v.stream else { continue };
+            if !feed.claim_refill() {
+                continue;
+            }
+            match &self.jobs {
+                Some(jobs) => {
+                    let feed = Arc::clone(feed);
+                    jobs.spawn(
+                        euc_kernel::JobDesc {
+                            name: "euc.audio.stream_decode",
+                            priority: euc_kernel::TaskPriority::High,
+                            // euc_memory has no audio tag yet.
+                            tag: euc_memory::MemTag::Untagged,
+                        },
+                        move || feed.refill(),
+                    );
+                }
+                None => feed.refill(),
+            }
+        }
     }
 
     fn read_events(&mut self) {
@@ -1481,7 +1577,10 @@ impl AudioEngine {
                     generation,
                     cursor,
                     natural,
+                    stream,
                 } => {
+                    // Freed here, on the game thread.
+                    drop(stream);
                     let slot = voice as usize;
                     if self.rt_generation.get(slot) != Some(&generation) {
                         continue;
@@ -1491,6 +1590,7 @@ impl AudioEngine {
                         if let Some(v) = self.voices.iter_mut().find(|v| v.key == key) {
                             v.rt = None;
                             v.sent = None;
+                            v.stream = None;
                             if natural || v.stopping {
                                 v.finished = true;
                             } else {
@@ -1531,6 +1631,7 @@ impl AudioEngine {
                         self.latency.record((waited + queued) * 1000.0);
                     }
                 }
+                RtEvent::StreamReturned(stream) => drop(stream),
                 RtEvent::MediaDetached { slot, media } => {
                     drop(media);
                     if let Some(entry) = self.media.get_mut(slot as usize)
@@ -1978,6 +2079,7 @@ impl AudioEngine {
             }
         }
         // Promote in rank order while slots are free.
+        let mut streams = self.voices.iter().filter(|v| v.stream.is_some()).count();
         for &i in &order {
             if !selected[i] || self.voices[i].rt.is_some() {
                 continue;
@@ -1988,6 +2090,37 @@ impl AudioEngine {
             let Some(mix) = mixes[i] else {
                 continue;
             };
+            // A streamed voice opens its decoder where the voice is and fills its ring first.
+            let mut origin = 0.0;
+            let mut stream = None;
+            let streamed = self.media_ref(self.voices[i].media).and_then(|m| {
+                m.streamed()
+                    .map(|bytes| (Arc::clone(bytes), m.loop_start() as u64))
+            });
+            if let Some((bytes, loop_start)) = streamed {
+                if streams >= usize::from(self.config.max_streams) {
+                    continue;
+                }
+                let v = &self.voices[i];
+                let start = v.position.max(0.0).floor();
+                match StreamFeed::open(
+                    &bytes,
+                    start as u64,
+                    v.looping,
+                    loop_start,
+                    self.config.stream_buffer_ms,
+                ) {
+                    Ok(opened) => {
+                        origin = start;
+                        stream = Some(opened);
+                        streams += 1;
+                    }
+                    Err(_) => {
+                        self.voices[i].finished = true;
+                        continue;
+                    }
+                }
+            }
             let (gains, hrtf) = send(&mix, use_hrtf[i]);
             let v = &mut self.voices[i];
             self.rt_generation[slot] = self.rt_generation[slot].wrapping_add(1);
@@ -1997,21 +2130,29 @@ impl AudioEngine {
             v.sent = Some((gains, mix.step, mix.lowpass));
             v.hrtf_sent = hrtf;
             let marker = v.posted_at.is_some() && !v.resumed;
-            commands.push(RtCommand::Start(VoiceStart {
-                voice: slot as u32,
-                generation,
-                media: v.media.0,
-                bus: v.bus.0,
-                start_frame: v.start_frame,
-                cursor: v.position,
-                step: mix.step,
-                looping: v.looping,
-                gains,
-                lowpass: mix.lowpass,
-                fade_in_frames: if v.resumed { fade } else { 0 },
-                hrtf,
-                marker,
-            }));
+            let reader = stream.map(|(feed, reader)| {
+                v.stream = Some(feed);
+                reader
+            });
+            commands.push(RtCommand::Start(
+                VoiceStart {
+                    voice: slot as u32,
+                    generation,
+                    media: v.media.0,
+                    bus: v.bus.0,
+                    start_frame: v.start_frame,
+                    cursor: v.position - origin,
+                    origin,
+                    step: mix.step,
+                    looping: v.looping,
+                    gains,
+                    lowpass: mix.lowpass,
+                    fade_in_frames: if v.resumed { fade } else { 0 },
+                    hrtf,
+                    marker,
+                },
+                reader,
+            ));
         }
         self.order = order;
         for command in commands {
@@ -2089,6 +2230,12 @@ impl AudioEngine {
         let buffer_s = self.config.buffer_frames.max(1) as f32 / self.config.sample_rate as f32;
         stats.rt_load = last_ns / 1e9 / buffer_s;
         stats.media_bytes = self.media_bytes;
+        stats.streams = self.voices.iter().filter(|v| v.stream.is_some()).count() as u32;
+        stats.stream_underruns = self.shared.stream_underruns.load(Ordering::Relaxed);
+        stats.stream_min_lead_ms = match self.shared.stream_lead_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some((us - 1) as f32 / 1000.0),
+        };
         stats
     }
 

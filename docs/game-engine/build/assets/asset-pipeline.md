@@ -175,7 +175,9 @@ packages stop shipping PCM.
 
 **Steps.** Use Ogg Vorbis if an encoder with an allowed licence exists as a Rust crate; otherwise
 QOA (public-domain spec, hand-written encoder). Record the choice and licence in the PR and the
-module spec's decision log.
+module spec's decision log. Implement `StreamDecoder` and a `MediaCodec` variant for it in `euc_audio`
+(AUD-01's seam), add its `bench_stream_decode_*` row, and run `stream_soak_keeps_lead` with it. The
+audio spec's open question on the long-form codec lays out the choice.
 
 **Tests.** `encoded_audio_snr_above_threshold`, `short_sounds_stay_pcm` (under the configured length).
 
