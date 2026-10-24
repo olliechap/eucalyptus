@@ -329,7 +329,11 @@ mod tests {
             assert!(rules
                 .check("r.post.exposure_compensation", &SettingValue::Float(0.5))
                 .is_ok());
-            assert_eq!(rules.forbid.len(), 8, "competitive already forbids all three");
+            assert_eq!(
+                rules.forbid.len(),
+                8,
+                "competitive already forbids all three"
+            );
         }
         // Ranges narrow to their overlap.
         let narrow = PostProfileRules::from_ron(
