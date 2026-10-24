@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{MaterialDomain, MaterialGraph, NodeId, NodeOp};
-use crate::params::{BuiltinTexture, ParameterDecl, ParameterValue, TextureRef};
+use crate::params::{BuiltinTexture, ParamType, ParameterDecl, ParameterValue, TextureRef};
 use crate::MaterialError;
 
 /// Most links from an instance up to its material: an instance of an instance of ... of a
@@ -21,14 +21,146 @@ pub const STANDARD_MASKED: &str = "standard.masked";
 /// forward pass to draw it in.
 pub const STANDARD_TRANSLUCENT: &str = "standard.translucent";
 
+/// The standard deferred box decal.
+pub const STANDARD_DECAL: &str = "standard.decal";
+/// The standard particle material: unlit, alpha-blended, coloured by its vertex stage.
+pub const STANDARD_PARTICLE: &str = "standard.particle";
+
+/// G-buffer channels a decal material writes. All four are required when written in RON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecalChannels {
+    /// Albedo RGB. Material occlusion (albedo alpha) is never written.
+    pub base_color: bool,
+    /// The octahedral normal (gbuffer.normal xy).
+    pub normal: bool,
+    /// Roughness and metallic (gbuffer.normal zw).
+    pub roughness_metallic: bool,
+    /// Emitted radiance (gbuffer.emissive rgb).
+    pub emissive: bool,
+}
+
+impl DecalChannels {
+    pub const NONE: Self = Self {
+        base_color: false,
+        normal: false,
+        roughness_metallic: false,
+        emissive: false,
+    };
+    pub const ALL: Self = Self {
+        base_color: true,
+        normal: true,
+        roughness_metallic: true,
+        emissive: true,
+    };
+    pub const BASE_COLOR: Self = Self {
+        base_color: true,
+        ..Self::NONE
+    };
+    pub const NORMAL: Self = Self {
+        normal: true,
+        ..Self::NONE
+    };
+    pub const ROUGHNESS_METALLIC: Self = Self {
+        roughness_metallic: true,
+        ..Self::NONE
+    };
+    pub const EMISSIVE: Self = Self {
+        emissive: true,
+        ..Self::NONE
+    };
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            base_color: self.base_color || other.base_color,
+            normal: self.normal || other.normal,
+            roughness_metallic: self.roughness_metallic || other.roughness_metallic,
+            emissive: self.emissive || other.emissive,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self == Self::NONE
+    }
+
+    /// The decal writes `gbuffer.normal`, so it needs the normal merge.
+    pub fn needs_merge(self) -> bool {
+        self.normal || self.roughness_metallic
+    }
+}
+
+impl Default for DecalChannels {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Options of a Decal-domain material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DecalOptions {
+    #[serde(default)]
+    pub channels: DecalChannels,
+}
+
+/// How a surface material takes decals. Stored as renderer material flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DecalReceiver {
+    #[default]
+    All,
+    /// Decals write base colour, roughness/metallic and emission here, never the normal.
+    NoNormals,
+    /// Decals write nothing here.
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ParticleLighting {
+    /// base + emissive. The cheap default.
+    #[default]
+    Unlit,
+    /// base × the stage's `lighting` + emissive.
+    Lit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ParticleBlend {
+    /// Output (rgb·a, a).
+    #[default]
+    Alpha,
+    /// Output (rgb·a, 0): adds light, occludes nothing.
+    Additive,
+    /// The graph's colour is already multiplied by its opacity: output (rgb·fade, a).
+    Premultiplied,
+}
+
+/// Options of a Particle-domain material. They are packed into the parameter block header, so
+/// they cost no permutations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ParticleOptions {
+    #[serde(default)]
+    pub lighting: ParticleLighting,
+    #[serde(default)]
+    pub blend: ParticleBlend,
+}
+
 /// A material: a graph plus the render state the graph does not hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     pub name: String,
     pub graph: MaterialGraph,
-    /// Draws back faces too. An instance may override it.
+    /// Draws back faces too. An instance may override it. Ignored by Decal and Particle
+    /// materials, whose cull state is fixed.
     #[serde(default)]
     pub two_sided: bool,
+    /// Decal domain only; ignored by other domains.
+    #[serde(default)]
+    pub decal: DecalOptions,
+    /// Particle domain only; ignored by other domains.
+    #[serde(default)]
+    pub particle: ParticleOptions,
+    /// Surface and Masked domains: how this material takes decals. Ignored by other domains.
+    #[serde(default)]
+    pub decal_receiver: DecalReceiver,
 }
 
 impl Material {
@@ -37,7 +169,21 @@ impl Material {
             name: name.into(),
             graph,
             two_sided: false,
+            decal: DecalOptions::default(),
+            particle: ParticleOptions::default(),
+            decal_receiver: DecalReceiver::default(),
         }
+    }
+
+    /// Refuses a Decal-domain material that writes no channel.
+    pub fn check_options(&self) -> Result<(), MaterialError> {
+        if self.graph.domain == MaterialDomain::Decal && self.decal.channels.is_empty() {
+            return Err(MaterialError::Format(format!(
+                "decal material {} writes no channel",
+                self.name
+            )));
+        }
+        Ok(())
     }
 
     pub fn domain(&self) -> MaterialDomain {
@@ -374,6 +520,111 @@ pub fn standard_material(domain: MaterialDomain) -> Material {
     Material::new(name, graph)
 }
 
+/// An atlas rectangle: the scale in xy and the offset in zw (`standard.decal`).
+pub const UV_RECT: &str = "uv_rect";
+
+/// The standard deferred box decal (channels `ALL`): `uv = TexCoord * uv_rect.xy + uv_rect.zw`,
+/// base colour and opacity from `base_color_factor * base_color_map(uv)`, a tangent-space
+/// `normal_map` scaled by `normal_scale`, and roughness, metallic and emission from their factors.
+pub fn standard_decal_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Decal);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::texture(NORMAL_MAP, TextureRef::Builtin(BuiltinTexture::FlatNormal)),
+        ParameterDecl::float(NORMAL_SCALE, 1.0),
+        ParameterDecl::float(ROUGHNESS_FACTOR, 0.5),
+        ParameterDecl::float(METALLIC_FACTOR, 0.0),
+        ParameterDecl::vec3(EMISSIVE_FACTOR, [0.0; 3]),
+        ParameterDecl::new(
+            UV_RECT,
+            ParamType::Vec4,
+            ParameterValue::Vec4([1.0, 1.0, 0.0, 0.0]),
+        ),
+    ];
+    let param =
+        |graph: &mut MaterialGraph, name: &str| graph.add(NodeOp::Parameter { name: name.into() });
+    let rect = param(&mut graph, UV_RECT);
+    let scale = graph.add(NodeOp::Swizzle { mask: "xy".into() });
+    graph.connect(rect, "out", scale, "x");
+    let offset = graph.add(NodeOp::Swizzle { mask: "zw".into() });
+    graph.connect(rect, "out", offset, "x");
+    let uv_in = graph.add(NodeOp::TexCoord);
+    let uv = graph.add(NodeOp::TilingOffset);
+    graph.connect(uv_in, "out", uv, "uv");
+    graph.connect(scale, "out", uv, "tiling");
+    graph.connect(offset, "out", uv, "offset");
+
+    let sample = |graph: &mut MaterialGraph, map: &str| -> NodeId {
+        let texture = param(graph, map);
+        let node = graph.add(NodeOp::TextureSample);
+        graph.connect(texture, "out", node, "texture");
+        graph.connect(uv, "out", node, "uv");
+        node
+    };
+    let base_map = sample(&mut graph, BASE_COLOR_MAP);
+    let base_factor = param(&mut graph, BASE_COLOR_FACTOR);
+    let base = graph.add(NodeOp::Multiply);
+    graph.connect(base_map, "rgba", base, "a");
+    graph.connect(base_factor, "out", base, "b");
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(base, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    let alpha = graph.add(NodeOp::Swizzle { mask: "a".into() });
+    graph.connect(base, "out", alpha, "x");
+    graph.connect_output(alpha, "out", "opacity");
+
+    let normal_map = sample(&mut graph, NORMAL_MAP);
+    let normal_scale = param(&mut graph, NORMAL_SCALE);
+    let normal = graph.add(NodeOp::NormalMapUnpack { two_channel: false });
+    graph.connect(normal_map, "rgb", normal, "texel");
+    graph.connect(normal_scale, "out", normal, "strength");
+    graph.connect_output(normal, "out", "normal");
+
+    for (name, pin) in [
+        (ROUGHNESS_FACTOR, "roughness"),
+        (METALLIC_FACTOR, "metallic"),
+        (EMISSIVE_FACTOR, "emissive"),
+    ] {
+        let node = param(&mut graph, name);
+        graph.connect_output(node, "out", pin);
+    }
+    Material::new(STANDARD_DECAL, graph)
+}
+
+/// The standard particle material (`Unlit`, `Alpha`): base colour and opacity from
+/// `base_color_factor * base_color_map(uv) * VertexColor`, emission from `emissive_factor`.
+pub fn standard_particle_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Particle);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::vec3(EMISSIVE_FACTOR, [0.0; 3]),
+    ];
+    let param =
+        |graph: &mut MaterialGraph, name: &str| graph.add(NodeOp::Parameter { name: name.into() });
+    let texture = param(&mut graph, BASE_COLOR_MAP);
+    let base_map = graph.add(NodeOp::TextureSample);
+    graph.connect(texture, "out", base_map, "texture");
+    let base_factor = param(&mut graph, BASE_COLOR_FACTOR);
+    let tinted = graph.add(NodeOp::Multiply);
+    graph.connect(base_map, "rgba", tinted, "a");
+    graph.connect(base_factor, "out", tinted, "b");
+    let color = graph.add(NodeOp::VertexColor);
+    let base = graph.add(NodeOp::Multiply);
+    graph.connect(tinted, "out", base, "a");
+    graph.connect(color, "rgba", base, "b");
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(base, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    let alpha = graph.add(NodeOp::Swizzle { mask: "a".into() });
+    graph.connect(base, "out", alpha, "x");
+    graph.connect_output(alpha, "out", "opacity");
+    let emissive = param(&mut graph, EMISSIVE_FACTOR);
+    graph.connect_output(emissive, "out", "emissive");
+    Material::new(STANDARD_PARTICLE, graph)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +660,57 @@ mod tests {
                 assert!(compiled.wgsl.contains("discard"));
             }
         }
+    }
+
+    #[test]
+    fn the_standard_decal_and_particle_materials_compile() {
+        for material in [standard_decal_material(), standard_particle_material()] {
+            let compiled = material
+                .graph
+                .compile(&CompileOptions::default())
+                .unwrap_or_else(|err| panic!("{}: {err}", material.name));
+            assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        }
+        assert_eq!(standard_decal_material().name, STANDARD_DECAL);
+        assert_eq!(standard_particle_material().name, STANDARD_PARTICLE);
+    }
+
+    #[test]
+    fn decal_and_particle_options_round_trip_in_ron() {
+        let mut decal = standard_decal_material();
+        decal.decal.channels = DecalChannels::NORMAL;
+        let mut particle = standard_particle_material();
+        particle.particle = ParticleOptions {
+            lighting: ParticleLighting::Lit,
+            blend: ParticleBlend::Premultiplied,
+        };
+        let mut surface = standard_material(MaterialDomain::Surface);
+        surface.decal_receiver = DecalReceiver::NoNormals;
+        for material in [decal, particle, surface] {
+            let back = Material::from_ron(&material.to_ron().unwrap()).unwrap();
+            assert_eq!(back, material);
+        }
+        // A file from before MAT-07 loads with the defaults.
+        let graph = standard_material(MaterialDomain::Surface).graph;
+        let old = format!("(name: \"old\", graph: {})", graph.to_ron().unwrap());
+        let material = Material::from_ron(&old).unwrap();
+        assert_eq!(material.decal.channels, DecalChannels::ALL);
+        assert_eq!(material.particle, ParticleOptions::default());
+        assert_eq!(material.decal_receiver, DecalReceiver::All);
+        assert!(!material.two_sided);
+    }
+
+    #[test]
+    fn a_decal_material_must_write_a_channel() {
+        let mut material = standard_decal_material();
+        assert_eq!(material.check_options(), Ok(()));
+        material.decal.channels = DecalChannels::NONE;
+        let err = material.check_options().unwrap_err();
+        assert!(err.to_string().contains("writes no channel"), "{err}");
+        // Other domains ignore the decal options.
+        let mut surface = standard_material(MaterialDomain::Surface);
+        surface.decal.channels = DecalChannels::NONE;
+        assert_eq!(surface.check_options(), Ok(()));
     }
 
     #[test]

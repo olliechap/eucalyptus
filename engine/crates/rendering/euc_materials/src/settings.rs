@@ -8,6 +8,11 @@ use crate::compile::CostLimits;
 pub const MAX_PERMUTATIONS: &str = "mat.max_permutations";
 /// `mat.surface_permutation_budget`: most Surface-domain permutations in one cook.
 pub const SURFACE_PERMUTATION_BUDGET: &str = "mat.surface_permutation_budget";
+/// `mat.decal_permutation_budget`: most Decal-domain permutations in one cook.
+pub const DECAL_PERMUTATION_BUDGET: &str = "mat.decal_permutation_budget";
+/// `mat.particle_permutation_budget`: most Particle-domain permutations (times registered
+/// particle stages) in one cook.
+pub const PARTICLE_PERMUTATION_BUDGET: &str = "mat.particle_permutation_budget";
 /// `mat.cost_samples_max`: most texture samples a Surface material may take.
 pub const COST_SAMPLES_MAX: &str = "mat.cost_samples_max";
 /// `mat.cost_alu_max`: most estimated arithmetic operations of a Surface material.
@@ -22,9 +27,11 @@ pub const HOT_RELOAD: &str = "mat.hot_reload";
 pub const DEBUG_BINS: &str = "r.mat.debug_bins";
 
 /// Every key, in the order of the settings file.
-pub const MATERIAL_SETTINGS: [&str; 8] = [
+pub const MATERIAL_SETTINGS: [&str; 10] = [
     MAX_PERMUTATIONS,
     SURFACE_PERMUTATION_BUDGET,
+    DECAL_PERMUTATION_BUDGET,
+    PARTICLE_PERMUTATION_BUDGET,
     COST_SAMPLES_MAX,
     COST_ALU_MAX,
     PARAM_BUFFER_MB,
@@ -38,6 +45,8 @@ pub const MATERIAL_SETTINGS: [&str; 8] = [
 pub struct MaterialSettings {
     pub max_permutations: u32,
     pub surface_permutation_budget: u32,
+    pub decal_permutation_budget: u32,
+    pub particle_permutation_budget: u32,
     pub cost_samples_max: u32,
     pub cost_alu_max: u32,
     pub param_buffer_mb: u32,
@@ -51,6 +60,8 @@ impl Default for MaterialSettings {
         Self {
             max_permutations: 16,
             surface_permutation_budget: 4096,
+            decal_permutation_budget: 512,
+            particle_permutation_budget: 1024,
             cost_samples_max: 16,
             cost_alu_max: 256,
             param_buffer_mb: 64,
@@ -85,6 +96,10 @@ impl MaterialSettings {
             MAX_PERMUTATIONS => (&mut self.max_permutations, int(1.0, 16.0)),
             SURFACE_PERMUTATION_BUDGET => {
                 (&mut self.surface_permutation_budget, int(256.0, 4096.0))
+            }
+            DECAL_PERMUTATION_BUDGET => (&mut self.decal_permutation_budget, int(32.0, 512.0)),
+            PARTICLE_PERMUTATION_BUDGET => {
+                (&mut self.particle_permutation_budget, int(64.0, 1024.0))
             }
             COST_SAMPLES_MAX => (&mut self.cost_samples_max, int(1.0, 24.0)),
             COST_ALU_MAX => (&mut self.cost_alu_max, int(32.0, 384.0)),
@@ -137,6 +152,8 @@ mod tests {
             "mat.uber_fallback" => Some(SettingValue::Bool(false)),
             "r.mat.debug_bins" => Some(SettingValue::Text("yes".into())),
             "mat.cost_alu_max" => Some(SettingValue::Int(100)),
+            "mat.decal_permutation_budget" => Some(SettingValue::Int(9000)),
+            "mat.particle_permutation_budget" => Some(SettingValue::Int(1)),
             _ => None,
         };
         let settings = MaterialSettings::from_lookup(&lookup);
@@ -147,6 +164,8 @@ mod tests {
         assert!(settings.hot_reload);
         assert_eq!(settings.cost_limits().alu, 100);
         assert_eq!(settings.param_buffer_bytes(), 16 << 20);
+        assert_eq!(settings.decal_permutation_budget, 512);
+        assert_eq!(settings.particle_permutation_budget, 64);
         let mut other = settings;
         assert!(!other.apply("mat.unknown", &SettingValue::Int(1)));
         assert!(other.apply(DEBUG_BINS, &SettingValue::Bool(true)));

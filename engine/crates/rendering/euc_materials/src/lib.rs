@@ -28,6 +28,12 @@
 //! whose resolve pipeline is not ready yet. The id raster and the classification into bins are
 //! the renderer's (REND-06).
 //!
+//! In the same insertion point, `MaterialFeature` then draws decals (MAT-07) over the finished
+//! G-buffer, resolved and raster pixels alike: each decal box writes only its material's
+//! selected channels, and normals merge in a second pass. Particle materials are drawn by their
+//! caller's pass with [`MaterialRuntime::particle_draw`], over a vertex stage the caller
+//! registers.
+//!
 //! The GPU pipeline object lives in `euc_rhi`. This crate does not pick an OpenUSD licence.
 
 #![forbid(unsafe_code)]
@@ -35,11 +41,13 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod compile;
+pub mod decal;
 pub mod feature;
 pub mod graph;
 pub mod library;
 pub mod material;
 pub mod params;
+pub mod particle;
 pub mod pso;
 pub mod runtime;
 pub mod settings;
@@ -50,7 +58,12 @@ pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
 pub use compile::{
     compile, switch_permutations, validate, wgsl_location, CompileOptions, CompiledGraph,
     CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, ShaderVariant,
-    SourceMap, FS_FORWARD, FS_GBUFFER, FS_RESOLVE, FS_SHADOW, VS_SKINNED, VS_STATIC, VS_TILE,
+    SourceMap, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW, VS_DECAL,
+    VS_SKINNED, VS_STATIC, VS_TILE,
+};
+pub use decal::{
+    decal_layout_desc, decal_merge_layout_desc, DecalDesc, DecalError, DecalId, Decals,
+    DECAL_RECORD_BYTES, DEFAULT_ANGLE_FADE,
 };
 pub use feature::{MaterialFeature, MATERIAL_PASS};
 pub use graph::{
@@ -62,24 +75,33 @@ pub use library::{
     ResolvedInstance,
 };
 pub use material::{
-    standard_material, Material, MaterialInstance, PbrAlphaMode, PbrMaterialData,
-    MAX_INSTANCE_DEPTH, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_TRANSLUCENT,
+    standard_decal_material, standard_material, standard_particle_material, DecalChannels,
+    DecalOptions, DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting,
+    ParticleOptions, PbrAlphaMode, PbrMaterialData, MAX_INSTANCE_DEPTH, STANDARD_DECAL,
+    STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE, STANDARD_TRANSLUCENT,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
     SamplerAddress, SamplerFilter, SamplerValue, TextureRef,
+};
+pub use particle::{
+    particle_inputs_group, particle_inputs_layout_desc, particle_module, ParticleDraw,
+    ParticleStageId, ParticleVertexStage,
 };
 pub use pso::{
     decode_blob, encode_blob, write_payload, BlobLibrary, PipelineSpec, PsoManifest, PsoPrewarmer,
     PsoRecord, MPSO_FORMAT, PSO_FORMAT, PSO_MANIFEST_FILE,
 };
 pub use runtime::{
-    InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime, PsoCook, PsoKey, SharedRuntime,
+    DecalBuffers, DecalRun, InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime,
+    PsoCook, PsoKey, SharedRuntime,
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
-    resolve_pipeline, MaterialPass, SceneLayouts, VertexPath, MATERIAL_COMMON_WGSL,
-    MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    decal_pipeline, particle_pipeline, resolve_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL,
+    MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    PARTICLE_TEMPLATE_WGSL,
 };
 
 use euc_renderer::RenderError;

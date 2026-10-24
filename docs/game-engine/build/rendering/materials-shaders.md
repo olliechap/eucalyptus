@@ -145,7 +145,7 @@ recording and counts fallback draws.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | doing |
 
 **Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
 domains, which VFX's decals and lit particles use.

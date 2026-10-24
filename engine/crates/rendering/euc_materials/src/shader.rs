@@ -1,13 +1,15 @@
 //! The material shader templates and the pipelines a material needs.
 //!
-//! Every material module is the renderer's preludes ([`euc_renderer::shaders::VIEW_WGSL`] and
-//! [`euc_renderer::shaders::SCENE_WGSL`]), [`MATERIAL_COMMON_WGSL`], one variant's template, the
-//! generated `evaluate_material` and the variant's entries. The raster variant adds
-//! [`MATERIAL_RASTER_WGSL`]: groups 0 to 2 are the renderer's (view, scene, visible list), so its
-//! pipelines draw through the renderer's indirect scene draws. The resolve variant (MAT-03) adds
-//! the renderer's visibility-buffer preludes and [`MATERIAL_RESOLVE_WGSL`]: group 2 is the
-//! visibility buffer and its pipeline draws a material bin's tiles. Group 3 is the material
-//! instance in both: its parameter block, the default sampler, then its textures and samplers.
+//! Every material module is the renderer's preludes ([`euc_renderer::shaders::VIEW_WGSL`] and,
+//! outside particles, [`euc_renderer::shaders::SCENE_WGSL`]), [`MATERIAL_COMMON_WGSL`], one
+//! variant's template, the generated `evaluate_material` and the variant's entries. The surface
+//! variants add [`MATERIAL_GBUFFER_WGSL`]. The raster variant adds [`MATERIAL_RASTER_WGSL`]:
+//! groups 0 to 2 are the renderer's (view, scene, visible list), so its pipelines draw through
+//! the renderer's indirect scene draws. The resolve variant (MAT-03) adds the renderer's
+//! visibility-buffer preludes and [`MATERIAL_RESOLVE_WGSL`]: group 2 is the visibility buffer and
+//! its pipeline draws a material bin's tiles. Decal modules (MAT-07) add [`DECAL_TEMPLATE_WGSL`]
+//! and particle modules [`FORWARD_WGSL`] and [`PARTICLE_TEMPLATE_WGSL`]. Group 3 is the material
+//! //! instance in both: its parameter block, the default sampler, then its textures and samplers.
 //!
 //! Permutations: the vertex path (static or skinned) picks the vertex entry, the domain picks
 //! the fragment entry (G-buffer, alpha-tested G-buffer, or forward), and static switches give
@@ -23,13 +25,18 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    CompiledGraph, FS_FORWARD, FS_GBUFFER, FS_RESOLVE, FS_SHADOW, VS_SKINNED, VS_STATIC, VS_TILE,
+    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW, VS_DECAL,
+    VS_SKINNED, VS_STATIC, VS_TILE,
 };
+use crate::decal::decal_layout_desc;
 use crate::graph::MaterialDomain;
+use crate::material::DecalChannels;
 use crate::params::ParameterLayout;
+use crate::particle::{particle_inputs_layout_desc, particle_module, ParticleVertexStage};
 use crate::pso::{PipelineSpec, PsoRecord};
 
-/// Surface helpers and the G-buffer encoding both variants of a material module share (MAT-03).
+/// The surface helpers every material module shares: the surface and output structs, normal
+/// unpacking and perturbation, the view direction and the debug bin colour.
 /// It holds no implicit derivative and no implicit-derivative sample: each variant supplies the
 /// surface's one-pixel differences in [`SurfaceContext`]'s `*_dx` and `*_dy` fields.
 pub const MATERIAL_COMMON_WGSL: &str = r#"
@@ -51,6 +58,10 @@ struct SurfaceContext {
     uv1_dy: vec2<f32>,
     world_dx: vec3<f32>,
     world_dy: vec3<f32>,
+    // The vertex colour: white outside particles.
+    color: vec4<f32>,
+    // The particle's data (age, random, and two free lanes): zero outside particles.
+    particle: vec4<f32>,
 };
 
 struct MaterialOutput {
@@ -65,16 +76,6 @@ struct MaterialOutput {
     alpha_cutoff: f32,
     // Material ambient occlusion, 1 for none. Lighting multiplies it with screen-space AO.
     occlusion: f32,
-};
-
-// What the G-buffer encoding needs beyond the material: the instance's slot and LOD, this and
-// last frame's clip positions, the world tangent (zero when the mesh has none) and the facing.
-struct MatPixel {
-    ids: vec2<u32>,
-    cur_clip: vec4<f32>,
-    prev_clip: vec4<f32>,
-    tangent: vec4<f32>,
-    front: bool,
 };
 
 fn mat_unpack_normal(texel: vec3<f32>, strength: f32) -> vec3<f32> {
@@ -136,6 +137,28 @@ fn mat_bin_color(bin: u32) -> vec3<f32> {
     h = (h >> 22u) ^ h;
     return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0 * 0.8 + 0.2;
 }
+
+// Unit vector from `world` to the camera; the view's forward axis for orthographic views.
+fn mat_view_dir(world: vec3<f32>) -> vec3<f32> {
+    if (u_view.camera_pos.w == 0.0) {
+        return normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
+    }
+    return normalize(u_view.camera_pos.xyz - world);
+}
+"#;
+
+/// The G-buffer encoding both variants of a deferred-path module share (MAT-03): `MatPixel`,
+/// `MatGBufferOut`, `mat_gbuffer`. Needs `SCENE_WGSL`.
+pub const MATERIAL_GBUFFER_WGSL: &str = r#"
+// What the G-buffer encoding needs beyond the material: the instance's slot and LOD, this and
+// last frame's clip positions, the world tangent (zero when the mesh has none) and the facing.
+struct MatPixel {
+    ids: vec2<u32>,
+    cur_clip: vec4<f32>,
+    prev_clip: vec4<f32>,
+    tangent: vec4<f32>,
+    front: bool,
+};
 
 struct MatGBufferOut {
     @location(0) albedo: vec4<f32>,
@@ -263,11 +286,9 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
     s.uv1 = in.uv1;
     s.world_position = in.world;
     s.normal = n;
-    if (u_view.camera_pos.w == 0.0) {
-        s.view_dir = normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
-    } else {
-        s.view_dir = normalize(u_view.camera_pos.xyz - in.world);
-    }
+    s.view_dir = mat_view_dir(in.world);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
     s.time = u_view.params.z;
     s.uv_dx = dpdx(in.uv);
     s.uv_dy = dpdy(in.uv);
@@ -359,15 +380,283 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
         n = -n;
     }
     s.normal = n;
-    if (u_view.camera_pos.w == 0.0) {
-        s.view_dir = normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
-    } else {
-        s.view_dir = normalize(u_view.camera_pos.xyz - s.world_position);
-    }
+    s.view_dir = mat_view_dir(s.world_position);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
     s.time = u_view.params.z;
     r.s = s;
     r.ok = true;
     return r;
+}
+"#;
+
+/// The decal domain (MAT-07): group 2 holds the decal records, their draw order and the
+/// G-buffer's depth, normal and ids. `vs_material_decal` draws the inside faces of each decal's
+/// box; `fs_material_decal` rebuilds the surface point under the pixel, maps it into the box and
+/// writes the material's channels premultiplied, for the pipeline's write masks to select.
+pub const DECAL_TEMPLATE_WGSL: &str = r#"
+struct DecalRecord {
+    position_fade: vec4<f32>,
+    rotation: vec4<f32>,
+    size: vec4<f32>,
+    angle: vec4<f32>,
+};
+@group(2) @binding(0) var<storage, read> decal_records: array<DecalRecord>;
+@group(2) @binding(1) var<storage, read> decal_order: array<u32>;
+@group(2) @binding(2) var decal_depth: texture_depth_2d;
+@group(2) @binding(3) var decal_normal: texture_2d<f32>;
+@group(2) @binding(4) var decal_ids: texture_2d<u32>;
+
+fn decal_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+struct DecalVsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) record: u32,
+};
+
+// Corner c of the unit box is (c & 1, (c >> 1) & 1, (c >> 2) & 1) - 0.5. Triangles wind
+// counter-clockwise seen from outside; the pipeline culls front faces, so the inside faces draw
+// and a camera inside the box still sees it.
+@vertex
+fn vs_material_decal(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> DecalVsOut {
+    var corners = array<u32, 36>(
+        1u, 3u, 7u, 1u, 7u, 5u,   0u, 6u, 2u, 0u, 4u, 6u,
+        2u, 6u, 7u, 2u, 7u, 3u,   0u, 1u, 5u, 0u, 5u, 4u,
+        4u, 5u, 7u, 4u, 7u, 6u,   0u, 2u, 3u, 0u, 3u, 1u);
+    let c = corners[vi];
+    let corner = vec3<f32>(f32(c & 1u), f32((c >> 1u) & 1u), f32((c >> 2u) & 1u)) - vec3<f32>(0.5);
+    let index = decal_order[ii];
+    let r = decal_records[index];
+    let world = r.position_fade.xyz + decal_rotate(r.rotation, corner * r.size.xyz);
+    var out: DecalVsOut;
+    out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    out.record = index;
+    return out;
+}
+
+struct DecalOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) emissive: vec4<f32>,
+    @location(2) normal: vec4<f32>,
+    @location(3) surface: vec4<f32>,
+};
+
+@fragment
+fn fs_material_decal(in: DecalVsOut) -> DecalOut {
+    let px = vec2<i32>(in.clip.xy);
+    let size = vec2<f32>(textureDimensions(decal_depth));
+    let d = textureLoad(decal_depth, px, 0);
+    let ids = textureLoad(decal_ids, px, 0).x;
+    let packed = textureLoad(decal_normal, px, 0);
+    let r = decal_records[in.record];
+    // World point at the pixel centre (in.clip.xy is the centre).
+    let suv = in.clip.xy / size;
+    let h = u_view.inv_view_proj * vec4<f32>(suv.x * 2.0 - 1.0, 1.0 - suv.y * 2.0, d, 1.0);
+    let world = h.xyz / h.w;
+    let inv = vec4<f32>(-r.rotation.xyz, r.rotation.w);
+    let local = decal_rotate(inv, world - r.position_fade.xyz) / r.size.xyz;
+    // The receiving instance and material.
+    let slot = select(0u, (ids & SLOT_MASK) - 1u, ids != 0u);
+    let info = instance_info[slot];
+    let receiver = material_flags(info.y);
+    let n_s = oct_decode(packed.xy);
+    let axis = decal_rotate(r.rotation, vec3<f32>(0.0, 0.0, 1.0));
+    let angle = clamp((dot(n_s, axis) - r.angle.y) / (r.angle.x - r.angle.y), 0.0, 1.0);
+
+    var s: SurfaceContext;
+    s.uv = vec2<f32>(local.x + 0.5, 0.5 - local.y);
+    s.uv1 = s.uv;
+    s.world_position = world;
+    s.normal = n_s;
+    s.view_dir = mat_view_dir(world);
+    s.time = u_view.params.z;
+    // The hardware differences of the box UV, coarse at depth edges.
+    s.uv_dx = dpdx(s.uv);
+    s.uv_dy = dpdy(s.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(world);
+    s.world_dy = dpdy(world);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
+    // Evaluate before any discard, so texture sampling stays in uniform control flow.
+    let m = evaluate_material(s);
+
+    let a = clamp(m.opacity, 0.0, 1.0) * r.position_fade.w * angle;
+    let keep = d > 0.0 && ids != 0u
+        && all(abs(local) <= vec3<f32>(0.5))
+        && (info.z & INSTANCE_NO_DECALS) == 0u
+        && (receiver & MATERIAL_NO_DECALS) == 0u
+        && a > 0.0;
+    if (!keep) {
+        discard;
+    }
+    var base = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    var emissive = max(m.emissive, vec3<f32>(0.0));
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+        emissive = base;
+    }
+    // The decal's tangent-space normal onto the surface: U along the box's +X projected onto
+    // the surface, V up along its +Y, so a flat map (0, 0, 1) keeps the surface normal.
+    let x_axis = decal_rotate(r.rotation, vec3<f32>(1.0, 0.0, 0.0));
+    var t = x_axis - n_s * dot(n_s, x_axis);
+    if (dot(t, t) < 1e-8) {
+        t = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n_s.x) > 0.9);
+        t = t - n_s * dot(n_s, t);
+    }
+    t = normalize(t);
+    let b = cross(n_s, t);
+    let n_d = normalize(t * m.normal.x + b * m.normal.y + n_s * m.normal.z);
+    let na = select(a, 0.0, (receiver & MATERIAL_NO_DECAL_NORMALS) != 0u);
+    var out: DecalOut;
+    out.albedo = vec4<f32>(base * a, a);
+    out.emissive = vec4<f32>(emissive * a, a);
+    out.normal = vec4<f32>(n_d * na, na);
+    out.surface = vec4<f32>(clamp(m.roughness, 0.0, 1.0) * a, clamp(m.metallic, 0.0, 1.0) * a, 0.0, a);
+    return out;
+}
+"#;
+
+/// The decal merge (MAT-07), a fullscreen pass and not a material module: it composites the
+/// accumulated decal normals and roughness/metallic over a copy of `gbuffer.normal` and writes
+/// it back, renormalising the octahedral normal. Halves no decal wrote pass through bit for bit.
+/// Needs `VIEW_WGSL` and `SCENE_WGSL` (for `oct_encode` and `oct_decode`).
+pub const DECAL_MERGE_WGSL: &str = r#"
+@group(2) @binding(0) var merge_src: texture_2d<f32>;
+@group(2) @binding(1) var merge_normal: texture_2d<f32>;
+@group(2) @binding(2) var merge_surface: texture_2d<f32>;
+
+@vertex
+fn vs_decal_merge(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_decal_merge(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(p.xy);
+    let src = textureLoad(merge_src, px, 0);
+    let an = textureLoad(merge_normal, px, 0);
+    let asf = textureLoad(merge_surface, px, 0);
+    if (an.a <= 0.0 && asf.a <= 0.0) {
+        discard;
+    }
+    // f16 -> f32 -> f16 is exact, so untouched halves keep their bits.
+    var out = src;
+    if (an.a > 0.0) {
+        let n0 = oct_decode(src.xy);
+        let v = n0 * (1.0 - an.a) + an.xyz;
+        let n = select(n0, normalize(v), dot(v, v) > 1e-12);
+        out = vec4<f32>(oct_encode(n), out.z, out.w);
+    }
+    if (asf.a > 0.0) {
+        out.z = src.z * (1.0 - asf.a) + asf.x;
+        out.w = src.w * (1.0 - asf.a) + asf.y;
+    }
+    return out;
+}
+"#;
+
+/// The forward helpers on group 2, binding 1 (the opaque scene depth), shared by particle
+/// modules and REND-07's translucent pass. Binding 0 is left for REND-07's visible list.
+pub const FORWARD_WGSL: &str = r#"
+@group(2) @binding(1) var fwd_scene_depth: texture_depth_2d;
+
+fn fwd_view_depth(world: vec3<f32>) -> f32 {
+    return -(u_view.view_m * vec4<f32>(world, 1.0)).z;
+}
+
+// View depth of the opaque scene at pixel px, or -1 for the sky (reverse-Z depth 0). The
+// forward target and the depth have the same size.
+fn fwd_scene_view_depth(px: vec2<i32>) -> f32 {
+    let d = textureLoad(fwd_scene_depth, px, 0);
+    if (d <= 0.0) {
+        return -1.0;
+    }
+    let size = vec2<f32>(textureDimensions(fwd_scene_depth));
+    let uv = (vec2<f32>(px) + 0.5) / size;
+    let h = u_view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return fwd_view_depth(h.xyz / h.w);
+}
+
+// 1 in front of the scene by soft_m or more, 0 behind it; a hard cut when soft_m is 0.
+fn fwd_soft_fade(px: vec2<i32>, frag_view_depth: f32, soft_m: f32) -> f32 {
+    let scene = fwd_scene_view_depth(px);
+    if (scene < 0.0) {
+        return 1.0;
+    }
+    let gap = scene - frag_view_depth;
+    if (soft_m > 0.0) {
+        return clamp(gap / soft_m, 0.0, 1.0);
+    }
+    return select(0.0, 1.0, gap >= 0.0);
+}
+"#;
+
+/// The particle domain (MAT-07): what a caller's vertex stage returns (`ParticleVarying`) and
+/// `fs_material_particle`, which shades it and returns premultiplied colour. Lighting and blend
+/// are bits of the parameter block's header, not permutations.
+pub const PARTICLE_TEMPLATE_WGSL: &str = r#"
+// What a particle vertex stage returns. world is in the view's (origin-relative) space.
+struct ParticleVarying {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+    // Lit materials multiply base colour by this; per vertex or per particle.
+    @location(3) lighting: vec3<f32>,
+    // x: soft_m, y: age (s), z: random [0, 1), w: frame blend [0, 1].
+    @location(4) @interpolate(flat) misc: vec4<f32>,
+    @location(5) normal: vec3<f32>,
+    // The next flipbook frame's UV; equal to uv without a flipbook.
+    @location(6) uv1: vec2<f32>,
+};
+
+// u_mat.header.y bit 1.
+const PARTICLE_LIT: u32 = 2u;
+// Bits 2..3: 0 alpha, 1 additive, 2 premultiplied.
+const PARTICLE_BLEND_SHIFT: u32 = 2u;
+
+@fragment
+fn fs_material_particle(in: ParticleVarying) -> @location(0) vec4<f32> {
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv1;
+    s.world_position = in.world;
+    s.normal = normalize(in.normal);
+    s.view_dir = mat_view_dir(in.world);
+    s.time = u_view.params.z;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = dpdx(in.uv1);
+    s.uv1_dy = dpdy(in.uv1);
+    s.world_dx = dpdx(in.world);
+    s.world_dy = dpdy(in.world);
+    s.color = in.color;
+    s.particle = vec4<f32>(in.misc.y, in.misc.z, in.misc.w, 0.0);
+    let m = evaluate_material(s);
+    let fade = fwd_soft_fade(vec2<i32>(in.clip.xy), fwd_view_depth(in.world), in.misc.x);
+    var base = max(m.base_color, vec3<f32>(0.0));
+    var emissive = max(m.emissive, vec3<f32>(0.0));
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+        emissive = vec3<f32>(0.0);
+    }
+    let lit = (u_mat.header.y & PARTICLE_LIT) != 0u;
+    let rgb = base * select(vec3<f32>(1.0), max(in.lighting, vec3<f32>(0.0)), lit) + emissive;
+    let a = clamp(m.opacity, 0.0, 1.0) * fade;
+    let blend = (u_mat.header.y >> PARTICLE_BLEND_SHIFT) & 3u;
+    if (blend == 1u) {
+        return vec4<f32>(rgb * a, 0.0);
+    }
+    if (blend == 2u) {
+        return vec4<f32>(rgb * fade, a);
+    }
+    return vec4<f32>(rgb * a, a);
 }
 "#;
 
@@ -575,6 +864,111 @@ pub fn resolve_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayo
                 scene.view.clone(),
                 scene.scene.clone(),
                 scene.vis.clone(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// The decal pass's colour targets in slot order: `gbuffer.albedo`, `gbuffer.emissive`, then the
+/// transient normal and roughness/metallic accumulators the merge reads.
+pub const DECAL_TARGET_FORMATS: [Format; 4] = [
+    Format::Rgba8UnormSrgb,
+    Format::Rgba16Float,
+    Format::Rgba16Float,
+    Format::Rgba8Unorm,
+];
+
+/// The decal pipeline of one Decal module, labelled `materials.<label>.decal`: the inside faces
+/// of each decal's box, no depth attachment, and premultiplied blending into the targets its
+/// channels select. Albedo and emission write RGB only; an unselected target gets mask 0.
+pub fn decal_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    channels: DecalChannels,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    let masks = [
+        if channels.base_color { 0b0111 } else { 0 },
+        if channels.emissive { 0b0111 } else { 0 },
+        if channels.normal { 0b1111 } else { 0 },
+        if channels.roughness_metallic {
+            0b1111
+        } else {
+            0
+        },
+    ];
+    PsoRecord::new(
+        format!("materials.{label}.decal"),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_DECAL),
+            fragment: Some(stage(FS_DECAL)),
+            vertex_buffers: Vec::new(),
+            raster: RasterState {
+                cull: CullMode::Front,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: DECAL_TARGET_FORMATS
+                .iter()
+                .zip(masks)
+                .map(|(format, write_mask)| ColorTarget {
+                    write_mask,
+                    ..ColorTarget::blended(*format, BlendMode::Premultiplied)
+                })
+                .collect(),
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                scene.scene.clone(),
+                decal_layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// The pipeline of one Particle module drawn with one stage, labelled
+/// `materials.<label>.particle.<stage>`: the stage's vertex entry and buffers, no culling, no
+/// depth attachment, and one premultiplied `Rgba16Float` target (`scene.hdr`).
+pub fn particle_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &ParticleVertexStage,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let (_, hash) = particle_module(compiled, stage);
+    let shader = |entry: &str| ShaderStageRef {
+        bytecode: hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.particle.{}", stage.name),
+        PipelineSpec::Graphics {
+            vertex: shader(&stage.entry),
+            fragment: Some(shader(FS_PARTICLE)),
+            vertex_buffers: stage.vertex_buffers.clone(),
+            raster: RasterState {
+                topology: stage.topology,
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: vec![ColorTarget::blended(
+                Format::Rgba16Float,
+                BlendMode::Premultiplied,
+            )],
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                stage.layout.clone(),
+                particle_inputs_layout_desc(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

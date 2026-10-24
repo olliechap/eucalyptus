@@ -55,7 +55,8 @@ pub use render_world::RenderWorld;
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
-    MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, MATERIAL_FLAG_FEATURE_DRAWN,
+    MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NO_DECALS,
+    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
     MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
 };
 pub use settings::RendererSettings;
