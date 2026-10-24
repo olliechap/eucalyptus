@@ -1,12 +1,13 @@
-//! The effect asset: a versioned RON file (`.mvfx`) of emitters, each a list of modules.
+//! `.mvfx` version 1: an effect as emitters, each a list of modules. Graphs (version 2) convert
+//! to and from it ([`crate::VfxGraph`]).
 //!
 //! [`VfxSystem::compile`] checks the modules and packs each emitter into one fixed parameter
 //! block that a single shared GPU kernel reads. A graph compiler that emits fused kernels per
-//! effect is still to do.
+//! effect is still to do (VFX-04).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// The asset version this build reads. Older versions need a migration, which is still to do.
+/// The module-list version: what [`VfxSystem`] reads and what graphs lower to.
 pub const ASSET_VERSION: u32 = 1;
 
 /// The neutral example effect, for tests and docs. It is not game content.
@@ -59,7 +60,7 @@ pub enum VfxAssetError {
 }
 
 /// Which budget an effect counts against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VfxCategory {
     Weapons,
     Impacts,
@@ -101,7 +102,7 @@ impl VfxCategory {
 
 /// `Cosmetic` effects are seeded and sub-stepped so every client draws the same particles.
 /// `Free` effects use the same path today; they may later trade that for cheaper stepping.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VfxDeterminism {
     #[default]
     Cosmetic,
@@ -109,7 +110,7 @@ pub enum VfxDeterminism {
 }
 
 /// How a sprite blends into the scene colour. All three draw in one premultiplied pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpriteBlend {
     #[default]
     Alpha,

@@ -4,9 +4,9 @@
 use euc_math::{Quat, Rng, StreamId, WorldPos};
 use euc_renderer::mesh::RangeAllocator;
 
-use crate::asset::{CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES};
 use crate::settings::VfxSettings;
 use crate::VfxError;
+use euc_vfx_graph::{CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES};
 
 /// Particles per heap page. Each emitter instance owns whole pages.
 pub const PAGE_PARTICLES: u32 = 4096;
@@ -780,8 +780,8 @@ impl VfxWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset::EXAMPLE_EFFECT;
     use euc_math::DVec3;
+    use euc_vfx_graph::EXAMPLE_EFFECT;
 
     fn world_with(settings: VfxSettings, text: &str) -> (VfxWorld, VfxSystemId) {
         let mut world = VfxWorld::new(settings);

@@ -43,7 +43,6 @@ use euc_rhi::{
     TextureDesc, TextureUsage,
 };
 
-use crate::asset::{VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
 use crate::debug::{
     bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
     VERTEX_FLOATS,
@@ -55,6 +54,7 @@ use crate::world::{
     VfxStats, VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
+use euc_vfx_graph::{VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
 
 /// Most fixed steps one frame simulates. A frame further behind skips the rest of the time.
 pub const MAX_STEPS_PER_FRAME: u64 = 8;

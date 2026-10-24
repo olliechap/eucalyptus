@@ -12,8 +12,8 @@
 
 use euc_math::WorldPos;
 
-use crate::asset::VfxCategory;
 use crate::world::{EmitterBounds, VfxBudgets, VfxStats};
+use euc_vfx_graph::VfxCategory;
 
 /// The setting that picks the view.
 pub const DEBUG_VIEW: &str = "vfx.debug_view";
@@ -224,8 +224,8 @@ pub(crate) fn budget_panel(rows: &[BudgetRow]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset::VfxSystem;
     use crate::world::{SpawnVfx, VfxSeed, VfxWorld};
+    use euc_vfx_graph::VfxSystem;
 
     #[test]
     fn views_round_trip_through_the_setting() {
