@@ -9,7 +9,13 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `script_*` agent surface (SCRIPT-12): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
@@ -22,6 +28,11 @@ thiserror = { workspace = true }
 
 [build-dependencies]
 blake3 = { workspace = true }
+
+[dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

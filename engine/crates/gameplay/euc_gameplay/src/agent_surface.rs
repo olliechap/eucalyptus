@@ -1,17 +1,19 @@
 //! `gameplay_*`: check a project's gameplay assets and run movement scenarios headless.
 //!
+//! It lives here behind the `tools` feature (GAME-25); `euc_engine_mcp` registers it.
+//!
 //! Assets live under `content/`: movement params end in `.move.ron` and scenarios in
-//! `.scenario.ron` (`euc_gameplay::scenario`). A scenario runs in a world of its own on the fixed
+//! `.scenario.ron` (`crate::scenario`). A scenario runs in a world of its own on the fixed
 //! tick, so it never touches an open session.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::scenario::{MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
+use crate::{run_scenario, validate_gameplay_assets, MovementParams, Scenario};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_gameplay::scenario::{MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
-use euc_gameplay::{run_scenario, validate_gameplay_assets, MovementParams, Scenario};
 use serde_json::{json, Value};
 
 /// Where gameplay assets are looked for, relative to the project root.

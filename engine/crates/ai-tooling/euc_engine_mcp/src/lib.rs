@@ -43,7 +43,6 @@ mod ai;
 mod anim;
 mod audio;
 mod engine;
-mod gameplay;
 mod games;
 mod http;
 mod input;
@@ -53,14 +52,12 @@ mod materials;
 mod mcp;
 mod nav;
 mod physics;
-mod script;
 mod sessions;
 mod settings;
 pub mod studio;
 mod sync_lane;
 mod tasks;
 pub mod token;
-mod ui;
 mod vfx;
 
 use std::path::Path;
@@ -73,10 +70,12 @@ pub use audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use engine::EngineSurface;
 pub use euc_asset_pipeline::AssetSurface;
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
+pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_io::IoSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_post::PostSurface;
-pub use gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
+pub use euc_script::ScriptSurface;
+pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
@@ -86,7 +85,6 @@ pub use materials::MaterialSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use nav::NavSurface;
 pub use physics::PhysicsSurface;
-pub use script::ScriptSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
@@ -96,7 +94,6 @@ pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
 pub use tasks::TaskSurface;
 pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
-pub use ui::{UiSurface, UI_SCREENS};
 pub use vfx::VfxSurface;
 
 /// The `asset_*` surface for the project at `root`, drawing mesh previews with the renderer's

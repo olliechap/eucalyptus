@@ -37,11 +37,11 @@ euc_nav = { workspace = true }
 euc_nav_build = { workspace = true }
 euc_behavior = { workspace = true }
 euc_package = { workspace = true, features = ["tools"] }
-euc_gameplay = { workspace = true }
+euc_gameplay = { workspace = true, features = ["tools"] }
 euc_audio = { workspace = true }
-euc_script = { workspace = true }
+euc_script = { workspace = true, features = ["tools"] }
 euc_settings = { workspace = true }
-euc_ui = { workspace = true }
+euc_ui = { workspace = true, features = ["tools"] }
 euc_lighting = { workspace = true }
 euc_post = { workspace = true, features = ["tools"] }
 euc_materials = { workspace = true }

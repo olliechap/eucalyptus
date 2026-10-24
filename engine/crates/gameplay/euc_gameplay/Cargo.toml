@@ -9,7 +9,12 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `gameplay_*` agent surface (GAME-25): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
@@ -33,4 +38,6 @@ disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
 euc_platform = { workspace = true }

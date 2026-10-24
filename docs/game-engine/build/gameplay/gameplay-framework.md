@@ -365,7 +365,7 @@ weapon balance through telemetry's remote config.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `gameplay_*` tools live in `euc_engine_mcp/src/gameplay.rs` today. Move them into `euc_gameplay`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

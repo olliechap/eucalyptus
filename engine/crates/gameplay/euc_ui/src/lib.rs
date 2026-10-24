@@ -71,6 +71,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod bridge;
 mod driver;
 mod feature;
@@ -87,6 +89,8 @@ mod widgets;
 // `crate::` paths the rest of the crate uses.
 use euc_ui_core::{draw, geom, loc, raster, reactive, style, text, tree};
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{UiSurface, UI_SCREENS};
 pub use euc_ui_core::UiError;
 
 pub use bridge::{

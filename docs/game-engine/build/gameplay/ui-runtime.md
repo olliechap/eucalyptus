@@ -219,7 +219,7 @@ Gate: locale-switch budget; missing-key lint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `ui_*` tools live in `euc_engine_mcp/src/ui.rs` today. Move them into `euc_ui`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
