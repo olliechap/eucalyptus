@@ -40,31 +40,14 @@ fn set_text(slot: &mut TextSource, value: TextSource) -> bool {
 
 /// The text for a prompt's key cap: the first of `controls` that belongs to `family` (the
 /// device the player last used), or the first control at all. Control names are data from the
-/// binding, such as `E` or `South`; device glyph images replace them later.
+/// binding, such as `E` or `South` ([`euc_input::glyph_label`]); [`euc_input::InputGlyphs`] adds
+/// the device's glyph image where a game supplies one.
 pub fn control_label(controls: &[Control], family: DeviceFamily) -> TextSource {
     let control = controls
         .iter()
         .find(|c| c.family() == family)
         .or_else(|| controls.first());
-    TextSource::Raw(control.map(short_name).unwrap_or_default())
-}
-
-fn short_name(control: &Control) -> String {
-    match control {
-        Control::Key(key) => key.name().to_string(),
-        Control::Gamepad(button) => button.name().to_string(),
-        Control::Composite2D {
-            up,
-            down,
-            left,
-            right,
-        } => [up, left, down, right]
-            .iter()
-            .map(|c| short_name(c))
-            .collect::<Vec<_>>()
-            .join("/"),
-        other => other.to_string(),
-    }
+    TextSource::Raw(control.map(euc_input::glyph_label).unwrap_or_default())
 }
 
 /// An interaction prompt: the bound control in a key cap, then the action's name.

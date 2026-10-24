@@ -41,6 +41,7 @@ mod device;
 mod error;
 mod frame;
 mod frame_record;
+mod glyphs;
 mod haptics;
 mod inject;
 mod latch;
@@ -67,6 +68,7 @@ pub use frame_record::{
     InputFrameRecorder, InputFrameRecording, InputSource, RecordingDiff, RecordingSource,
     MREC_FRAMES_VERSION,
 };
+pub use glyphs::{glyph_label, Glyph, GlyphSet, InputGlyphs};
 pub use haptics::{
     HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
     HapticsSink, LowWarning,

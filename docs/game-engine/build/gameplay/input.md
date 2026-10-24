@@ -27,8 +27,10 @@
   `input.late_latch` live (INPUT-02, review).
 - `mouse.rs`: `MouseSensitivity` from `input.mouse.cm_per_360` and `input.mouse.dpi` (live),
   and `LookLatch::set_sensitivity` (INPUT-04, review).
+- `glyphs.rs`: `InputGlyphs` (glyphs by the player's last device family), `GlyphSet` art as data
+  with a required licence, and `glyph_label` (INPUT-08, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, haptic assets with
-  an envelope per motor, adaptive triggers, accessibility, glyphs, late latch for gamepad and gyro look, per-event latency stats.
+  an envelope per motor, adaptive triggers, accessibility, late latch for gamepad and gyro look, per-event latency stats.
   Settings: 45 keys, 16 live.
 
 ## Work packages
@@ -145,7 +147,7 @@ trigger effects where platforms expose them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** A glyph lookup from action to the current device's button image, updating when the last
 device kind changes, for HUD prompts.
