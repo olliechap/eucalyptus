@@ -24,7 +24,8 @@
 //! - [`AnimGraphInstance::state_view`] is the instance's state as reflected data, and
 //!   [`draw_skeleton`] and [`draw_ik_goals`] draw a pose and its foot IK goals as debug lines.
 //! - [`AnimationPlugin`] runs `anim.evaluate` after physics on the fixed tick and
-//!   `anim.palette` in extract.
+//!   `anim.palette` in extract. Far characters evaluate every 2nd or 4th tick and blend in
+//!   between ([`AnimLod`]); crowds without a graph advance a [`PhaseOnly`] clip phase.
 //!
 //! The scalar [`Clip`], [`blend`], [`AnimMachine`] and [`foot_reach`] from phase 1 remain.
 
@@ -38,6 +39,7 @@ pub mod fixture;
 mod graph;
 mod ik;
 mod instance;
+mod lod;
 mod math;
 mod pose;
 mod settings;
@@ -66,6 +68,10 @@ pub use ik::{
     IkSolver, LegChain, SoleClamp, TwoBoneIk,
 };
 pub use instance::{AnimGraphInstance, ParamBlock, ParamValue};
+pub use lod::{
+    advance_phase_only, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin, AnimLodState,
+    AnimLodViewer, PhaseOnly,
+};
 pub use math::Mat3x4;
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
 pub use settings::{AnimConfig, SETTING_KEYS};
