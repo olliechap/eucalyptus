@@ -56,7 +56,7 @@ pub use scene::{
 };
 pub use settings::RendererSettings;
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
-pub use view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 
 use euc_rhi::{Buffer, RhiError};
 

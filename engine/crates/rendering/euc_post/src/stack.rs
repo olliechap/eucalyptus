@@ -26,6 +26,10 @@ pub const LUT_SIZE: &str = "r.post.lut_size";
 /// profile's rules over the stack's profile.
 pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 
+/// `r.post.scale`: the render size on each axis as a share of the output. Post answers the
+/// renderer's `render_scale` with it and TAA upsamples to the output (POST-03).
+pub const SCALE: &str = "r.post.scale";
+
 /// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
 /// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
 /// stack's own HDR output, which would scale paper-white scene values by it, is not built.
@@ -44,6 +48,7 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_STRENGTH,
     COLORBLIND_SIMULATION,
     REDUCED_MOTION,
+    SCALE,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -114,6 +119,21 @@ impl Default for BloomSettings {
     }
 }
 
+/// Rendering below the output size and upsampling to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UpscaleSettings {
+    /// Render size per axis as a share of the output, 0.33 to 1 (`r.post.scale`). The stack's
+    /// default is 1 (native), so previews and captures that apply no settings stay native;
+    /// games get the settings catalogue's 0.67 when they apply settings.
+    pub scale: f32,
+}
+
+impl Default for UpscaleSettings {
+    fn default() -> Self {
+        Self { scale: 1.0 }
+    }
+}
+
 /// What post shows instead of the graded image, for debugging.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PostDebug {
@@ -130,6 +150,7 @@ pub struct PostStack {
     pub exposure: ExposureSettings,
     pub bloom: BloomSettings,
     pub taa: TaaSettings,
+    pub upscale: UpscaleSettings,
     pub grade: ColorGrade,
     /// Texels per side of the baked grading LUT (`r.post.lut_size`).
     pub lut_size: u32,
@@ -151,6 +172,7 @@ impl Default for PostStack {
             exposure: ExposureSettings::default(),
             bloom: BloomSettings::default(),
             taa: TaaSettings::default(),
+            upscale: UpscaleSettings::default(),
             grade: ColorGrade::default(),
             lut_size: 33,
             debug: PostDebug::Off,
@@ -203,6 +225,10 @@ impl PostStack {
         {
             self.exposure.compensation_ev = v as f32;
         }
+        let scale = SettingValue::Float(f64::from(self.upscale.scale));
+        if let Some(v) = rules.nearest(SCALE, &scale).and_then(|v| v.as_f64()) {
+            self.upscale.scale = v as f32;
+        }
     }
 
     /// Applies one `r.post.*` setting, refusing a value the profile's rules forbid. `Ok(true)`
@@ -239,6 +265,10 @@ impl PostStack {
                 self.taa.gamma = (v as f32).clamp(0.5, 2.0);
                 true
             }),
+            SCALE => value.as_f64().is_some_and(|v| {
+                self.upscale.scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
             BLOOM => value.as_bool().is_some_and(|on| {
                 self.bloom.enabled = on;
                 true
@@ -273,6 +303,15 @@ impl PostStack {
     pub fn set_quality(&mut self, tier: QualityTier) {
         self.lut_size = if tier >= QualityTier::Ultra { 65 } else { 33 };
     }
+}
+
+/// Jitter phases at a render ratio: `base / ratio²` rounded up, so every output pixel still
+/// sees about `base` samples, and within `base..=4 * base`. 8 at native, 18 at 0.67, 32 at 0.5.
+pub fn jitter_phases(base: u32, ratio: f32) -> u32 {
+    let ratio = ratio.clamp(0.01, 1.0);
+    // Rounded first so 0.67 gives 18, not 18.000001 rounded up to 19.
+    let wanted = (base as f32 / (ratio * ratio) * 1000.0).round() / 1000.0;
+    (wanted.ceil() as u32).clamp(base, 4 * base)
 }
 
 /// Element `index` (from 1) of the Halton sequence in `base`, in 0..1.
@@ -346,6 +385,14 @@ mod tests {
         assert!(mean[0].abs() < 0.07 && mean[1].abs() < 0.07, "{mean:?}");
         assert_eq!(jitter(3, 8), jitter(11, 8));
         assert!((0..64).all(|f| jitter(f, 16).iter().all(|v| v.abs() <= 0.5)));
+    }
+
+    #[test]
+    fn jitter_phases_grow_as_the_scale_drops() {
+        assert_eq!(jitter_phases(8, 1.0), 8);
+        assert_eq!(jitter_phases(8, 0.67), 18);
+        assert_eq!(jitter_phases(8, 0.5), 32);
+        assert_eq!(jitter_phases(8, 0.33), 32, "at most four times the base");
     }
 
     #[test]

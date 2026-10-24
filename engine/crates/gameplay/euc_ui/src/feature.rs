@@ -109,9 +109,11 @@ impl RenderFeature for UiFeature {
         if !gpu.layer_is_empty(ScreenLayer::World) {
             let m = view.projection_matrix();
             let projection = [m.cols[2].z, m.cols[3].z, m.cols[2].w, m.cols[3].w];
+            // The UI lays out at the output size; the occlusion tap scales to the depth
+            // texture's own (render) size.
             if let Ok(draw) = gpu.draw_layers(
-                view.width,
-                view.height,
+                view.output_width,
+                view.output_height,
                 &[ScreenLayer::World],
                 Some(projection),
             ) {
@@ -147,7 +149,7 @@ impl RenderFeature for UiFeature {
             }
         }
         let screen = [ScreenLayer::Hud, ScreenLayer::Menu, ScreenLayer::Modal];
-        let Ok(draw) = gpu.draw_layers(view.width, view.height, &screen, None) else {
+        let Ok(draw) = gpu.draw_layers(view.output_width, view.output_height, &screen, None) else {
             return;
         };
         graph.add_pass(

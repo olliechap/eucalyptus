@@ -460,7 +460,8 @@ impl RenderFeature for Canvas2dFeature {
             Ok(s) => s.sizes.clone(),
             Err(_) => return,
         };
-        let (vertices, batches) = build_vertices(&frame, &sizes, view.width, view.height);
+        let (vertices, batches) =
+            build_vertices(&frame, &sizes, view.output_width, view.output_height);
         let border = frame.border.map(f64::from);
         let overlay = frame.overlay;
         graph.add_pass(

@@ -228,6 +228,13 @@ pub trait RenderFeature: Send {
     /// Unique, dotted: `renderer.deferred`, `geometry.culling`.
     fn name(&self) -> &'static str;
 
+    /// Render scale for `view` this frame, in (0, 1], asked before [`RenderFeature::jitter`].
+    /// The first enabled feature that answers sets the view's render size; no answer means
+    /// native. Never asked for shadow views.
+    fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        None
+    }
+
     /// Once, when added: create pipelines and persistent resources.
     fn register(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         Ok(())

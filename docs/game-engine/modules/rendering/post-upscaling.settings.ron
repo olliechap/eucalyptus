@@ -43,6 +43,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -458,6 +459,11 @@
             when: On("gameplay.competitive"),
             then: AtLeast("r.post.drs_min_scale", 0.67),
             why: "Competitive modes keep dynamic resolution at 67% or more so targets stay readable.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtLeast("r.post.scale", 0.67),
+            why: "Competitive modes render at 67% or more on each axis so targets stay readable.",
         ),
         (
             when: On("gameplay.competitive"),

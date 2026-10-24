@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{grade_color, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
@@ -145,6 +145,16 @@ impl Rig {
     }
 
     fn add_box(&mut self, center: Vec3, size: Vec3, color: f32) -> InstanceId {
+        self.add_rotated_box(center, size, color, Quat::IDENTITY)
+    }
+
+    fn add_rotated_box(
+        &mut self,
+        center: Vec3,
+        size: Vec3,
+        color: f32,
+        rotation: Quat,
+    ) -> InstanceId {
         let scene = self.r.scene_mut();
         let material = scene.add_material(MaterialParams {
             base_color: [color, color, color, 1.0],
@@ -155,18 +165,22 @@ impl Rig {
             self.cube,
             at(center.x as f64, center.y as f64, center.z as f64),
         );
+        desc.rotation = rotation;
         desc.scale = size;
         desc.material = material;
         scene.spawn(desc).expect("instance")
     }
 
     fn render(&mut self, frames: u32, dt: f32) {
-        let v = view();
+        self.render_view(&view(), frames, dt);
+    }
+
+    fn render_view(&mut self, v: &View, frames: u32, dt: f32) {
         for _ in 0..frames {
             self.time += dt;
             self.r
                 .render(&FrameInput {
-                    views: std::slice::from_ref(&v),
+                    views: std::slice::from_ref(v),
                     time: self.time,
                 })
                 .expect("frame");
@@ -676,4 +690,406 @@ fn the_competitive_profile_refuses_forbidden_settings() {
         .unwrap_err();
     assert_eq!(err.key, "r.post.exposure_compensation");
     rig.render(1, 1.0 / 60.0);
+}
+
+// Render scale (POST-03). The quality tests compare against a 16x supersample of each scored
+// pose: rendered at 512x512 with TAA off and no jitter, then box-filtered to the 128x128 output.
+
+const OUT: u32 = 128;
+const SUPERSAMPLE: u32 = 4;
+/// Frames at the end of a run that the quality tests score, each against its own pose: one
+/// pose would score how the checker happens to line up with the render grid.
+const SCORED: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scene {
+    /// Bright wires 0.3 to 0.8 output pixels wide, upright, flat and slanted, and a checker of
+    /// 1.5 pixel squares, on a dark wall. The camera stays still.
+    ThinWires,
+    /// The same, with the camera panning a quarter of an output pixel each frame.
+    Pan,
+    /// A wire half an output pixel wide and a box about six wide, both moving one output pixel a
+    /// frame over the wall, with the camera still: what a lock left behind would trail.
+    MovingWire,
+}
+
+const WIRE: Vec3 = Vec3::new(0.035, 8.0, 0.035);
+const MOVING_BOX: Vec3 = Vec3::new(0.4, 1.0, 0.4);
+
+impl Scene {
+    /// Builds the scene; returns the instances that move.
+    fn build(self, rig: &mut Rig) -> Vec<InstanceId> {
+        rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), 0.15);
+        if self == Scene::MovingWire {
+            return vec![
+                rig.add_box(Vec3::new(-2.0, 0.0, -8.0), WIRE, 0.9),
+                rig.add_box(Vec3::new(-2.6, -2.0, -8.0), MOVING_BOX, 0.7),
+            ];
+        }
+        // One output pixel is about 0.068 wide at depth 8.
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        for (i, width) in [0.02, 0.035, 0.055].into_iter().enumerate() {
+            let i = i as f32;
+            let size = Vec3::new(width, 8.0, width);
+            rig.add_box(Vec3::new(-3.0 + i * 0.6, 0.0, -8.0), size, 0.9);
+            let size = Vec3::new(3.0, width, width);
+            rig.add_box(Vec3::new(1.5, -0.6 - i * 0.6, -8.0), size, 0.9);
+            let slant = Quat::from_axis_angle(z, 0.35 + i * 0.3);
+            let size = Vec3::new(width, 2.5, width);
+            rig.add_rotated_box(Vec3::new(0.6 + i * 0.7, 2.0, -8.0), size, 0.9, slant);
+        }
+        let cell = 0.1;
+        for y in 0..12 {
+            for x in 0..12 {
+                if (x + y) % 2 == 0 {
+                    let centre = Vec3::new(0.3 + x as f32 * cell, 0.1 + y as f32 * cell, -8.0);
+                    rig.add_box(centre, Vec3::new(cell, cell, 0.05), 0.7);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Puts the scene at `frame`'s pose and returns the view for it.
+    fn pose(self, rig: &mut Rig, movers: &[InstanceId], size: u32, frame: u32) -> View {
+        let x = match self {
+            Scene::Pan => f64::from(frame) * 0.017,
+            Scene::ThinWires | Scene::MovingWire => 0.0,
+        };
+        if let [wire, cube] = *movers {
+            let step = -2.0 + f64::from(frame) * 0.068;
+            let scene = rig.r.scene_mut();
+            scene
+                .set_transform(wire, at(step, 0.0, -8.0), Quat::IDENTITY, WIRE)
+                .expect("wire");
+            scene
+                .set_transform(cube, at(step - 0.6, -2.0, -8.0), Quat::IDENTITY, MOVING_BOX)
+                .expect("box");
+        }
+        View::perspective(ViewId(0), at(x, 0.0, 0.0), 1.0, size, size).looking_at(at(x, 0.0, -1.0))
+    }
+}
+
+/// Renders `scene` at `size` with `stack` and returns the scored frames box-filtered to the
+/// output. With `warm`, every frame from the first is rendered; without (the TAA-off
+/// references), only the scored ones.
+fn run(scene: Scene, stack: PostStack, size: u32, frames: u32, warm: bool) -> Option<Vec<Image8>> {
+    let mut rig = Rig::new(false, stack)?;
+    let movers = scene.build(&mut rig);
+    let ss = size / OUT;
+    let n = (ss * ss) as f32;
+    let mut out = Vec::new();
+    let first = if warm { 0 } else { frames - SCORED };
+    for frame in first..frames {
+        let v = scene.pose(&mut rig, &movers, size, frame);
+        rig.render_view(&v, 1, 1.0 / 60.0);
+        if frame + SCORED >= frames {
+            let image: Vec<[f32; 3]> = rig.read(Stage::Final).into_iter().map(decode).collect();
+            let mut small = vec![[0.0f32; 3]; (OUT * OUT) as usize];
+            for (i, p) in image.iter().enumerate() {
+                let (x, y) = (i as u32 % size / ss, i as u32 / size / ss);
+                let o = &mut small[(y * OUT + x) as usize];
+                for k in 0..3 {
+                    o[k] += p[k] / n;
+                }
+            }
+            out.push(to_image(&small, OUT));
+        }
+    }
+    Some(out)
+}
+
+type Image8 = euc_verify::image::Image;
+
+/// The exposure that keeps the scene's brightest surface well under white.
+fn scene_exposure(scene: Scene) -> Option<f32> {
+    let mut rig = Rig::new(false, quiet())?;
+    let movers = scene.build(&mut rig);
+    let v = scene.pose(&mut rig, &movers, OUT, 0);
+    rig.render_view(&v, 1, 1.0 / 60.0);
+    let brightest = rig
+        .read(Stage::PreUpscale)
+        .iter()
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    Some(ev100_from_luminance(brightest * 2.0))
+}
+
+fn to_image(linear: &[[f32; 3]], size: u32) -> Image8 {
+    let rgba = linear
+        .iter()
+        .flat_map(|p| {
+            let [r, g, b] = p.map(|v| (srgb_encode(v).clamp(0.0, 1.0) * 255.0).round() as u8);
+            [r, g, b, 255]
+        })
+        .collect();
+    Image8::new(size, size, rgba).expect("image")
+}
+
+/// Rec. 709 luma of an 8-bit sRGB pixel, in 0..1.
+fn luma8(image: &Image8, i: usize) -> f32 {
+    let p = &image.rgba[i * 4..i * 4 + 3];
+    (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])) / 255.0
+}
+
+/// How an upscale's scored frames compare with the references.
+#[derive(Clone, Copy, Debug)]
+struct Scores {
+    /// Mean FLIP over the scored frames.
+    flip: f32,
+    /// Mean change in luma between consecutive frames that the reference's own change does not
+    /// explain. With a still camera and scene it is plain flicker.
+    temporal: f32,
+    /// Share of pixels more than 0.1 luma from the reference: the spec's ghost-trail measure.
+    ghost: f32,
+}
+
+fn score(images: &[Image8], goldens: &[Image8]) -> Scores {
+    let pixels = (OUT * OUT) as usize;
+    let flip = goldens
+        .iter()
+        .zip(images)
+        .map(|(golden, image)| {
+            euc_verify::image::flip(golden, image, euc_verify::image::DEFAULT_PPD, &[])
+                .expect("flip")
+                .mean
+        })
+        .sum::<f32>()
+        / images.len() as f32;
+    let mut temporal = 0.0f64;
+    for t in 1..images.len() {
+        for i in 0..pixels {
+            let change = luma8(&images[t], i) - luma8(&images[t - 1], i);
+            let truth = luma8(&goldens[t], i) - luma8(&goldens[t - 1], i);
+            temporal += f64::from((change - truth).abs());
+        }
+    }
+    let mut ghost = 0usize;
+    for (image, golden) in images.iter().zip(goldens) {
+        ghost += (0..pixels)
+            .filter(|&i| (luma8(image, i) - luma8(golden, i)).abs() > 0.1)
+            .count();
+    }
+    Scores {
+        flip,
+        temporal: (temporal / ((images.len() - 1) * pixels) as f64) as f32,
+        ghost: ghost as f32 / (images.len() * pixels) as f32,
+    }
+}
+
+/// Scores TAAU and the bilinear fallback at `scale` after `frames` frames.
+fn upscale_scores(scene: Scene, scale: f32, frames: u32) -> Option<(Scores, Scores)> {
+    let ev = scene_exposure(scene)?;
+    let goldens = run(scene, manual(ev), OUT * SUPERSAMPLE, frames, false)?;
+    let scores = |taa: bool| -> Option<Scores> {
+        let mut stack = manual(ev);
+        stack.taa.enabled = taa;
+        stack.upscale.scale = scale;
+        Some(score(&run(scene, stack, OUT, frames, true)?, &goldens))
+    };
+    let (taau, bilinear) = (scores(true)?, scores(false)?);
+    eprintln!("{scene:?} at {scale}: TAAU {taau:?}, bilinear {bilinear:?}");
+    Some((taau, bilinear))
+}
+
+#[test]
+fn scale_one_matches_native_taa() {
+    let mut stack = manual(10.0);
+    stack.taa.enabled = true;
+    let mut scaled = stack.clone();
+    assert!(scaled.apply_setting("r.post.scale", &SettingValue::Float(1.0)));
+    let (Some((mut plain, _)), Some((mut one, _))) = (taa_rig(stack), taa_rig(scaled)) else {
+        return;
+    };
+    plain.render(16, 1.0 / 60.0);
+    one.render(16, 1.0 / 60.0);
+    assert_eq!(
+        plain.read(Stage::Final),
+        one.read(Stage::Final),
+        "a scale of 1 is the native path"
+    );
+    let json = one.r.graph_json().expect("graph").to_string();
+    for (name, desc) in graph_textures(&json) {
+        if !name.contains("bloom") {
+            assert!(desc.starts_with("64x64"), "{name} is {desc}");
+        }
+    }
+    assert!(
+        !json.contains("post.upscaled"),
+        "no upscale pass at native size"
+    );
+    // The hook does not answer at 1, and jitter cycles through the base 8 phases.
+    let mut feature = PostFeature::new();
+    feature.handle().set_stack(one.post.stack());
+    let v = view();
+    assert_eq!(feature.render_scale(&v, 0), None);
+    assert_eq!(phases(&mut feature, &v), 8);
+}
+
+/// Each texture in the graph JSON with its description, which starts with its size.
+fn graph_textures(json: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = json;
+    while let Some(start) = rest.find("\"name\":\"") {
+        rest = &rest[start + 8..];
+        let name = rest[..rest.find('"').unwrap()].to_string();
+        let Some(desc) = rest.find("\"desc\":\"") else {
+            break;
+        };
+        let next_name = rest.find("\"name\":\"").unwrap_or(usize::MAX);
+        if desc < next_name {
+            let d = &rest[desc + 8..];
+            let d = &d[..d.find('"').unwrap()];
+            // Textures start with their size; buffers and imports do not.
+            if d.split(' ').next().is_some_and(|size| {
+                size.split_once('x')
+                    .is_some_and(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok())
+            }) {
+                out.push((name, d.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// How many distinct jitter offsets the feature cycles through for `view`.
+fn phases(feature: &mut PostFeature, view: &View) -> usize {
+    let mut seen: Vec<[u32; 2]> = (0..128)
+        .filter_map(|frame| feature.jitter(view, frame))
+        .map(|j| j.map(f32::to_bits))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    seen.len()
+}
+
+#[test]
+fn jitter_phases_follow_the_render_scale() {
+    let mut feature = PostFeature::new();
+    let mut stack = PostStack::default();
+    stack.taa.enabled = true;
+    feature.handle().set_stack(stack);
+    let mut v = view();
+    v.width = 43;
+    v.height = 43;
+    // 64 to 43 is a ratio of 0.67: ceil(8 / 0.67²) = 18.
+    assert_eq!(phases(&mut feature, &v), 18);
+}
+
+// The bounds are the lavapipe measurements (in the comments) plus about 30%; a person confirms
+// them at review. The spec's ceilings are 0.08 mean FLIP at 67% and 0.10 (proposed) at 50%.
+
+#[test]
+fn taau_quality_at_67_percent() {
+    // Warm up for twice the 18 phases.
+    let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.67, 36) else {
+        return;
+    };
+    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0142
+    assert!(
+        wires.flip <= 0.8 * wires_bilinear.flip,
+        "{wires:?} {wires_bilinear:?}"
+    ); // 0.38x
+       // The bilinear fallback has no jitter, so with a still camera it never flickers.
+    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0008
+    let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.67, 36) else {
+        return;
+    };
+    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0269
+    assert!(
+        pan.flip <= 0.8 * pan_bilinear.flip,
+        "{pan:?} {pan_bilinear:?}"
+    ); // 0.68x
+    assert!(
+        pan.temporal <= 0.8 * pan_bilinear.temporal,
+        "{pan:?} {pan_bilinear:?}"
+    ); // 0.70x
+}
+
+#[test]
+fn taau_quality_at_50_percent() {
+    // Warm up for twice the 32 phases.
+    let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.5, 64) else {
+        return;
+    };
+    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0270
+    assert!(
+        wires.flip <= 0.8 * wires_bilinear.flip,
+        "{wires:?} {wires_bilinear:?}"
+    ); // 0.49x
+    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0009
+    let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.5, 64) else {
+        return;
+    };
+    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0350
+    assert!(
+        pan.flip <= 0.8 * pan_bilinear.flip,
+        "{pan:?} {pan_bilinear:?}"
+    ); // 0.65x
+    assert!(
+        pan.temporal <= 0.8 * pan_bilinear.temporal,
+        "{pan:?} {pan_bilinear:?}"
+    ); // 0.54x
+}
+
+#[test]
+fn taau_does_not_trail_a_moving_thin_wire() {
+    for (scale, frames) in [(0.67, 36), (0.5, 64)] {
+        let Some((taau, bilinear)) = upscale_scores(Scene::MovingWire, scale, frames) else {
+            return;
+        };
+        // The spec's ghosting bound; measured 0.0069 at 67% and 0.0037 at 50%.
+        assert!(taau.ghost <= 0.01, "{scale}: {taau:?}");
+        assert!(taau.flip < bilinear.flip, "{scale}: {taau:?} {bilinear:?}");
+    }
+}
+
+#[test]
+fn competitive_floor_holds_on_render_scale() {
+    let mut stack = PostStack::default();
+    stack.upscale.scale = 0.5;
+    stack.set_profile(PostProfile::Competitive);
+    assert_eq!(stack.upscale.scale, 0.67, "pulled up to the floor");
+    let err = stack
+        .try_setting("r.post.scale", &SettingValue::Float(0.5))
+        .unwrap_err();
+    assert_eq!(err.key, "r.post.scale");
+    assert!(stack
+        .try_setting("r.post.scale", &SettingValue::Float(0.67))
+        .is_ok());
+    let mut calm = stack.clone();
+    calm.set_reduced_motion(true);
+    assert!(calm
+        .try_setting("r.post.scale", &SettingValue::Float(0.5))
+        .is_err());
+    assert!(calm
+        .rules
+        .as_ref()
+        .is_some_and(|r| r.keys().contains(&"r.post.drs_min_scale")));
+    assert!(stack.apply_setting("r.post.scale", &SettingValue::Float(0.8)));
+    assert_eq!(stack.upscale.scale, 0.8);
+    // The hook answers the floor, never less.
+    let mut feature = PostFeature::new();
+    let mut floor = stack.clone();
+    floor.upscale.scale = 0.2;
+    floor.enforce();
+    feature.handle().set_stack(floor);
+    assert_eq!(feature.render_scale(&view(), 0), Some(0.67));
+    // On the GPU the scene renders at the floor, not below it.
+    let Some(mut rig) = Rig::new(false, stack) else {
+        return;
+    };
+    let applied = rig.r.apply_settings(&|key| match key {
+        "r.post.scale" => Some(SettingValue::Float(0.4)),
+        _ => None,
+    });
+    assert!(!applied.iter().any(|k| k == "r.post.scale"), "{applied:?}");
+    let v = View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, OUT, OUT)
+        .looking_at(at(0.0, 0.0, -1.0));
+    rig.render_view(&v, 1, 1.0 / 60.0);
+    let json = rig.r.graph_json().expect("graph").to_string();
+    assert!(
+        json.contains("\"name\":\"view0/scene.hdr\",\"desc\":\"102x102"),
+        "{json}"
+    );
 }

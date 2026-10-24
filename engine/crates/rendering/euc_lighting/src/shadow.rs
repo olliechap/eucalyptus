@@ -161,6 +161,8 @@ fn perspective_map(
         },
         width: res,
         height: res,
+        output_width: res,
+        output_height: res,
         jitter: [0.0; 2],
         target: Default::default(),
     };

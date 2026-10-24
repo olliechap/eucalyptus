@@ -222,6 +222,11 @@ impl RenderFeature for GeometryDebugFeature {
         if view.kind != ViewKind::Main || mode == GeometryDebugView::Off {
             return;
         }
+        // It draws into the output against the G-buffer depth, so both must be one size: under
+        // render scale (POST-03) the view is left undrawn.
+        if [view.width, view.height] != view.output_size() {
+            return;
+        }
         let Some(gpu) = &self.gpu else { return };
         // `(bin, pipelines)`: bins 2 and 3 are the occlusion-culled lists.
         let draws: Vec<(u32, [PipelineHandle; 2])> = match mode {

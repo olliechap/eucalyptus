@@ -180,11 +180,28 @@ pub const TAA_WGSL: &str = r#"
 @group(1) @binding(7) var<storage, read> state: ExposureState;
 @group(1) @binding(8) var<uniform> params: PostParams;
 @group(1) @binding(9) var<uniform> view_flags: ViewFlags;
+// Under render scale only (`fs_taau`): last frame's thin-feature lock and the motion it was set
+// with. Native TAA binds a dummy and never reads it.
+@group(1) @binding(10) var lock_history: texture_2d<f32>;
 
 struct TaaOut {
     @location(0) color: vec4<f32>,
     @location(1) depth: f32,
 };
+
+struct TaauOut {
+    @location(0) color: vec4<f32>,
+    @location(1) depth: f32,
+    // Lock (1 when set, falling by LOCK_DECAY a frame) and the motion it was set with.
+    @location(2) lock: vec4<f32>,
+};
+
+// A thin-feature lock lasts eight frames past the last ridge: long enough for the jitter to land
+// on a feature a fifth of a render pixel wide again.
+const LOCK_DECAY: f32 = 0.125;
+// A lock ends when the pixel's motion differs from the motion it was set with by more than half
+// an output pixel: the feature moved on, and a lock left behind would trail it.
+const LOCK_MAX_DIVERGENCE: f32 = 0.5;
 
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
@@ -271,12 +288,46 @@ fn sample_history(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     return max(c, vec3<f32>(0.0));
 }
 
-@fragment
-fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
-    let p = vec2<i32>(pos.xy);
+// Whether the render pixel is brighter or darker than both its neighbours on an axis, by more
+// than a quarter of its own luminance: a feature about one render pixel wide or less.
+fn is_ridge(p: vec2<i32>, last: vec2<i32>) -> bool {
+    let c = dot(textureLoad(color_tex, p, 0).rgb, LUMA);
+    let l = dot(textureLoad(color_tex, clamp(p - vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb, LUMA);
+    let r = dot(textureLoad(color_tex, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb, LUMA);
+    let u = dot(textureLoad(color_tex, clamp(p - vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb, LUMA);
+    let d = dot(textureLoad(color_tex, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb, LUMA);
+    let t = 0.25 * max(c, 1e-6);
+    return (sign(c - l) == sign(c - r) && abs(c - l) > t && abs(c - r) > t)
+        || (sign(c - u) == sign(c - d) && abs(c - u) > t && abs(c - d) > t);
+}
+
+// Weight of a sample `d` pixels from where it is wanted: a Gaussian close to Blackman-Harris.
+fn sample_weight(d: vec2<f32>) -> f32 {
+    return exp(-2.29 * dot(d, d));
+}
+
+struct Resolved {
+    color: vec4<f32>,
+    depth: f32,
+    lock: vec4<f32>,
+};
+
+// Runs at the output size. The colour, depth, motion and reactive inputs are at the render size
+// (`u_view.viewport`), the history at the output size (`u_view.output`). Native TAA (`fs_taa`)
+// passes `scaled = false`, and every step that only TAAU takes is behind it.
+fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
+    let out_size = u_view.output.xy;
+    let out_last = vec2<i32>(out_size) - vec2<i32>(1);
     let size = u_view.viewport.xy;
     let last = vec2<i32>(size) - vec2<i32>(1);
-    let uv = pos.xy / size;
+    let uv = pos.xy / out_size;
+    // Where this output pixel's centre is in render pixels, and the render pixel it falls in.
+    let rp = uv * size;
+    let p = clamp(vec2<i32>(rp), vec2<i32>(0), last);
+    let ratio = u_view.output.zw;
+    var filtered = vec3<f32>(0.0);
+    var filter_sum = 0.0;
+    var confidence = 0.0;
     let exposure = max(state.exposure, 1e-12);
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -287,7 +338,17 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
             let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), last);
-            let c = to_ycocg(textureLoad(color_tex, q, 0).rgb * exposure);
+            let raw = textureLoad(color_tex, q, 0).rgb;
+            if (scaled) {
+                // Where the sample landed in the scene: the pixel centre less the jitter.
+                // How far, in output pixels, from this output pixel's centre.
+                let d = (vec2<f32>(q) + vec2<f32>(0.5) - u_view.jitter.xy - rp) / ratio;
+                let w = sample_weight(d);
+                filtered = filtered + raw * w;
+                filter_sum = filter_sum + w;
+                confidence = max(confidence, w);
+            }
+            let c = to_ycocg(raw * exposure);
             m1 = m1 + c;
             m2 = m2 + c * c;
             lo = min(lo, c);
@@ -305,7 +366,10 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     let box_lo = max(lo, mean - gamma * sigma);
     let box_hi = min(hi, mean + gamma * sigma);
 
-    let current = textureLoad(color_tex, p, 0).rgb;
+    var current = textureLoad(color_tex, p, 0).rgb;
+    if (scaled) {
+        current = filtered / max(filter_sum, 1e-6);
+    }
     // The closest depth of the 3x3, here and in the stored history depth, so a jittered edge
     // does not flip between surfaces and read as a disocclusion every frame.
     let depth = nearest;
@@ -316,10 +380,21 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     let prev_uv = uv - motion;
     var history = current;
     var hist_len = 0.0;
+    var lock = 0.0;
+    var lock_motion = vec2<f32>(0.0);
     let inside = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     if (view_flags.flags.x != 0u && inside) {
-        let prev_p = clamp(vec2<i32>(prev_uv * size), vec2<i32>(0), last);
+        let prev_p = clamp(vec2<i32>(prev_uv * out_size), vec2<i32>(0), out_last);
         let prev_depth = textureLoad(history_depth, prev_p, 0).r;
+        var lock_live = false;
+        if (scaled) {
+            let prev_lock = textureLoad(lock_history, prev_p, 0);
+            lock_motion = prev_lock.yz;
+            lock_live = prev_lock.x > 0.0
+                && length((motion - prev_lock.yz) * out_size) <= LOCK_MAX_DIVERGENCE;
+            lock = select(0.0, prev_lock.x, lock_live);
+        }
+        var force_clip = false;
         // Where this surface was last frame, if it did not move: its depth then.
         var visible = (depth <= 0.0) == (prev_depth <= 0.0);
         if (visible && depth > 0.0) {
@@ -328,15 +403,40 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
             let expected = view_distance(prev_clip.z / prev_clip.w);
             let found = view_distance(prev_depth);
             visible = abs(found - expected) <= params.taa.z * expected + 0.01;
+            if (scaled && !visible) {
+                if (lock_live && found < expected) {
+                    // A locked thin feature in front that this frame's samples missed is not a
+                    // disocclusion.
+                    visible = true;
+                } else if (found > expected) {
+                    // Last frame saw something farther here: a surface moved in front, or a
+                    // jittered sample hit a thin feature it missed last frame. Keep the history
+                    // but clip it to this frame's neighbourhood, which holds the new surface. A
+                    // reset here made thin features flicker and kept the history short in motion.
+                    visible = true;
+                    force_clip = true;
+                }
+            }
         }
         if (visible) {
             hist_len = textureLoad(history_tex, prev_p, 0).a;
-            let h = to_ycocg(sample_history(prev_uv, size) * exposure);
-            history = from_ycocg(clip_aabb(h, box_lo, box_hi)) / exposure;
+            let h = to_ycocg(sample_history(prev_uv, out_size) * exposure);
+            var clipped = clip_aabb(h, box_lo, box_hi);
+            if (lock > 0.0 && !force_clip) {
+                // A thin feature the jittered samples missed this frame keeps its history.
+                clipped = h;
+            }
+            history = from_ycocg(clipped) / exposure;
+        } else {
+            lock = 0.0;
         }
     }
     let n = min(hist_len + 1.0, params.taa.y);
     var alpha = 1.0 / n;
+    if (scaled && hist_len > 0.0) {
+        // A sample far from this output pixel says less about it: lean on the history.
+        alpha = alpha * confidence;
+    }
     if (view_flags.flags.z != 0u) {
         alpha = max(alpha, clamp(textureLoad(reactive_tex, p, 0).r, 0.0, 1.0));
     }
@@ -344,9 +444,40 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     let wc = alpha / (1.0 + max(dot(current * exposure, LUMA) - 1.0, 0.0));
     let wh = (1.0 - alpha) / (1.0 + max(dot(history * exposure, LUMA) - 1.0, 0.0));
     let blended = (current * wc + history * wh) / max(wc + wh, 1e-6);
-    var out: TaaOut;
+    var out: Resolved;
     out.color = vec4<f32>(max(blended, vec3<f32>(0.0)), n);
     out.depth = depth;
+    // Under render scale a sample lands on a feature thinner than a render pixel only now and
+    // then, and the frames between would clip it away. A ridge in this frame's samples locks the
+    // pixel's history against clipping for a while.
+    if (scaled) {
+        var next_lock = max(lock - LOCK_DECAY, 0.0);
+        if (is_ridge(p, last)) {
+            next_lock = 1.0;
+            lock_motion = motion;
+        }
+        out.lock = vec4<f32>(next_lock, lock_motion, 0.0);
+    }
+    return out;
+}
+
+@fragment
+fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
+    let r = resolve(pos, false);
+    var out: TaaOut;
+    out.color = r.color;
+    out.depth = r.depth;
+    return out;
+}
+
+// TAAU: the same resolve under render scale, with the thin-feature lock.
+@fragment
+fn fs_taau(@builtin(position) pos: vec4<f32>) -> TaauOut {
+    let r = resolve(pos, true);
+    var out: TaauOut;
+    out.color = r.color;
+    out.depth = r.depth;
+    out.lock = r.lock;
     return out;
 }
 "#;
@@ -382,6 +513,12 @@ fn downsample13(uv: vec2<f32>) -> vec3<f32> {
 
 fn target_uv(pos: vec4<f32>, size: vec2<f32>) -> vec2<f32> {
     return pos.xy / size;
+}
+
+// The bilinear upscale when TAA does not run under render scale: render size to output size.
+@fragment
+fn fs_upscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(src_at(pos.xy / u_view.output.xy), 0.0);
 }
 
 @fragment
@@ -440,7 +577,7 @@ fn src_at(uv: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let scene = textureLoad(scene_tex, vec2<i32>(pos.xy), 0);
-    let uv = pos.xy / u_view.viewport.xy;
+    let uv = pos.xy / u_view.output.xy;
     let t = 1.0 / vec2<f32>(textureDimensions(src_tex));
     var b = src_at(uv) * 4.0;
     b = b + (src_at(uv + vec2<f32>(-t.x, 0.0)) + src_at(uv + vec2<f32>(t.x, 0.0))
