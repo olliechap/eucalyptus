@@ -1,5 +1,5 @@
 //! What the inspector, agents and debug draw see of animation (ANIM-02): a reflected snapshot of
-//! a graph instance's state, and skeleton and foot IK goal lines.
+//! a graph instance's state (montages included), and skeleton and foot IK goal lines.
 //!
 //! The snapshot is made on request, outside evaluation, so reading it never slows a tick.
 
@@ -33,12 +33,26 @@ pub struct MachineState {
     pub crossfade: f32,
 }
 
+/// A montage playing on a slot.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct MontageView {
+    pub slot: String,
+    pub montage: String,
+    pub section: String,
+    /// Clip time, seconds.
+    pub time_s: f32,
+    /// Its weight over the slot's input.
+    pub weight: f32,
+}
+
 /// A graph instance's state as reflected data, for the inspector and the `anim.*` tools.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct AnimGraphState {
     pub graph: String,
     pub params: Vec<ParamState>,
     pub machines: Vec<MachineState>,
+    /// The montages playing, by slot.
+    pub montages: Vec<MontageView>,
 }
 
 impl AnimGraphInstance {
@@ -79,10 +93,27 @@ impl AnimGraphInstance {
                 }
             })
             .collect();
+        let montages = graph
+            .slot_names()
+            .filter_map(|slot| {
+                let m = self.montage(slot)?;
+                Some(MontageView {
+                    slot: slot.to_string(),
+                    montage: graph.montage_name(m.montage)?.to_string(),
+                    section: graph
+                        .section_name(m.montage, m.section)
+                        .unwrap_or_default()
+                        .to_string(),
+                    time_s: m.time_s,
+                    weight: self.montage_weight(slot),
+                })
+            })
+            .collect();
         AnimGraphState {
             graph: graph.source.name.clone(),
             params,
             machines,
+            montages,
         }
     }
 }

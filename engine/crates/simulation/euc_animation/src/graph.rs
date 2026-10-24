@@ -1,7 +1,8 @@
 //! `AnimGraph` assets (`.magraph`, RON, versioned) and binding them to a skeleton and clips.
 //!
 //! A graph is a set of named nodes (clips, 1D and 2D blend spaces, lerp, additive and layered
-//! blends, state machines), named parameters, and the node evaluated each tick. Binding checks
+//! blends, state machines, slots for montages), named parameters, montages, and the node
+//! evaluated each tick. Binding checks
 //! every name, kind and reference once, so evaluation only follows indices.
 
 use std::collections::BTreeMap;
@@ -17,6 +18,8 @@ use crate::{AnimClip, AnimError, Pose, Skeleton};
 pub const GRAPH_VERSION: u32 = 1;
 /// Most points in one blend space.
 pub const MAX_BLEND_POINTS: usize = 16;
+/// Most sections a montage may have.
+pub const MAX_SECTIONS: usize = 16;
 /// Fastest playback rate a speed-synced clip may reach.
 pub const MAX_SYNC_RATE: f32 = 4.0;
 
@@ -32,6 +35,62 @@ pub struct AnimGraph {
     pub machines: Vec<StateMachine>,
     /// The node evaluated each tick.
     pub root: String,
+    /// One-shot clips gameplay plays on the graph's slot nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub montages: Vec<MontageDecl>,
+}
+
+/// A one-shot clip (an attack, a reload, a hit reaction) that plays on a slot node over the
+/// graph, blending in and out, started by gameplay with
+/// [`crate::AnimGraphInstance::play_montage`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MontageDecl {
+    pub name: String,
+    pub clip: String,
+    /// The slot node it plays on.
+    pub slot: String,
+    #[serde(default = "one")]
+    pub rate: f32,
+    /// Seconds to blend in from the slot's input, and out back to it before the end.
+    #[serde(default = "montage_blend")]
+    pub blend_in: f32,
+    #[serde(default = "montage_blend")]
+    pub blend_out: f32,
+    /// The clip moves the character: its root motion replaces the graph's by its weight.
+    #[serde(default)]
+    pub root_motion: bool,
+    /// Named spans of the clip, in time order; none is one section over the whole clip.
+    #[serde(default)]
+    pub sections: Vec<SectionDecl>,
+    #[serde(default)]
+    pub notifies: Vec<NotifyDecl>,
+}
+
+fn montage_blend() -> f32 {
+    0.2
+}
+
+/// A montage section: from `start` to the next section's start (or the clip's end).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionDecl {
+    pub name: String,
+    pub start: f32,
+    #[serde(default)]
+    pub next: SectionNext,
+}
+
+/// Where a montage goes at the end of a section.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum SectionNext {
+    /// Into the section after it; the montage ends after the last.
+    #[default]
+    Following,
+    /// Jumps to the named section (itself to loop).
+    Section(String),
+    /// The montage ends.
+    End,
 }
 
 /// A parameter and its starting value. Parameters are the only input from gameplay and AI.
@@ -127,6 +186,14 @@ pub enum GraphNode {
     },
     /// A state machine, by name.
     Machine(String),
+    /// Plays `input`, with the montage playing on slot `name` over it on the `mask` joints
+    /// (each with its subtree; none is the whole body).
+    Slot {
+        name: String,
+        input: String,
+        #[serde(default)]
+        mask: Vec<String>,
+    },
 }
 
 /// A clip with its playback settings.
@@ -282,6 +349,11 @@ impl GraphNode {
                 mask: Vec::new(),
             },
             GraphNode::Machine(String::new()),
+            GraphNode::Slot {
+                name: String::new(),
+                input: String::new(),
+                mask: Vec::new(),
+            },
         ]
     }
 
@@ -295,6 +367,7 @@ impl GraphNode {
             GraphNode::Additive { .. } => "additive",
             GraphNode::Layered { .. } => "layered",
             GraphNode::Machine(_) => "machine",
+            GraphNode::Slot { .. } => "slot",
         }
     }
 
@@ -316,6 +389,9 @@ impl GraphNode {
                 "Puts the layer over the base on the masked joints and everything under them."
             }
             GraphNode::Machine(_) => "Plays a state machine's current state.",
+            GraphNode::Slot { .. } => {
+                "Plays its input, with a montage started by gameplay over it on the masked joints."
+            }
         }
     }
 }
@@ -401,6 +477,33 @@ pub(crate) enum BNode {
         mask: Vec<f32>,
     },
     Machine(u16),
+    Slot {
+        slot: u16,
+        input: u16,
+        mask: Vec<f32>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BSection {
+    pub name: String,
+    pub start: f32,
+    pub end: f32,
+    /// The section after this one; `None` ends the montage.
+    pub next: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BMontage {
+    pub name: String,
+    pub clip: u16,
+    pub slot: u16,
+    pub rate: f32,
+    pub blend_in: f32,
+    pub blend_out: f32,
+    pub root_motion: bool,
+    pub sections: Vec<BSection>,
+    pub notifies: Vec<ClipNotify>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,6 +561,9 @@ pub struct BoundGraph {
     pub(crate) node_names: Vec<String>,
     pub(crate) nodes: Vec<BNode>,
     pub(crate) machines: Vec<BMachine>,
+    /// Slot names, in the order slot nodes are declared.
+    pub(crate) slots: Vec<String>,
+    pub(crate) montages: Vec<BMontage>,
     pub(crate) root: u16,
     /// Scratch poses evaluation needs at the deepest point of the graph.
     pub(crate) scratch: usize,
@@ -504,6 +610,34 @@ impl BoundGraph {
     pub fn clip_names(&self) -> impl Iterator<Item = &str> {
         self.clips.iter().map(|c| c.name.as_str())
     }
+
+    pub fn slot_index(&self, name: &str) -> Option<u16> {
+        self.slots.iter().position(|s| s == name).map(|i| i as u16)
+    }
+
+    pub fn slot_names(&self) -> impl Iterator<Item = &str> {
+        self.slots.iter().map(String::as_str)
+    }
+
+    pub fn montage_index(&self, name: &str) -> Option<u16> {
+        self.montages
+            .iter()
+            .position(|m| m.name == name)
+            .map(|i| i as u16)
+    }
+
+    pub fn montage_name(&self, montage: u16) -> Option<&str> {
+        self.montages.get(montage as usize).map(|m| m.name.as_str())
+    }
+
+    /// The name of section `section` of montage `montage`.
+    pub fn section_name(&self, montage: u16, section: u16) -> Option<&str> {
+        self.montages
+            .get(montage as usize)?
+            .sections
+            .get(section as usize)
+            .map(|s| s.name.as_str())
+    }
 }
 
 struct Binder<'a> {
@@ -514,6 +648,7 @@ struct Binder<'a> {
     ease: Vec<f32>,
     node_index: BTreeMap<&'a str, u16>,
     machine_index: BTreeMap<&'a str, u16>,
+    slots: Vec<String>,
     clips: Vec<Arc<AnimClip>>,
     clip_index: BTreeMap<String, u16>,
 }
@@ -578,6 +713,15 @@ impl<'a> Binder<'a> {
         if graph.nodes.len() > u16::MAX as usize || graph.machines.len() > u16::MAX as usize {
             return err("too many nodes or machines".into());
         }
+        let mut slots: Vec<String> = Vec::new();
+        for n in &graph.nodes {
+            if let GraphNode::Slot { name, .. } = &n.node {
+                if slots.contains(name) {
+                    return err(format!("slot {name} is on two nodes"));
+                }
+                slots.push(name.clone());
+            }
+        }
         Ok(Self {
             graph,
             skeleton,
@@ -586,6 +730,7 @@ impl<'a> Binder<'a> {
             ease,
             node_index,
             machine_index,
+            slots,
             clips: Vec::new(),
             clip_index: BTreeMap::new(),
         })
@@ -642,6 +787,133 @@ impl<'a> Binder<'a> {
         Ok(i)
     }
 
+    /// Notify markers, clamped into a clip of `duration` and sorted by time.
+    fn notifies(
+        &self,
+        decls: &[NotifyDecl],
+        duration: f32,
+        user: &str,
+    ) -> Result<Vec<ClipNotify>, AnimError> {
+        let mut notifies = Vec::new();
+        for n in decls {
+            if !n.time.is_finite() {
+                return err(format!("{user} has a notify at {}", n.time));
+            }
+            let notify = match &n.kind {
+                NotifyKind::Footstep(bone) => AnimNotify::Footstep {
+                    bone: self.skeleton.find(bone).ok_or_else(|| {
+                        AnimError::Graph(format!("{user}: no joint named {bone}"))
+                    })?,
+                },
+                NotifyKind::ActionFinished(tag) => AnimNotify::ActionFinished {
+                    tag: AnimTag::from_name(tag),
+                },
+                NotifyKind::Cue(name) => AnimNotify::Generic { id: name_id(name) },
+            };
+            notifies.push(ClipNotify {
+                time_s: n.time.clamp(0.0, duration),
+                notify,
+            });
+        }
+        notifies.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        Ok(notifies)
+    }
+
+    /// Per-joint weights for a mask of joints with their subtrees.
+    fn mask(&self, mask: &[String], user: &str) -> Result<Vec<f32>, AnimError> {
+        let mut per_joint = vec![0.0; self.skeleton.len()];
+        for joint in mask {
+            let j = self
+                .skeleton
+                .find(joint)
+                .ok_or_else(|| AnimError::Graph(format!("{user}: no joint named {joint}")))?;
+            for k in self.skeleton.subtree(j) {
+                per_joint[k as usize] = 1.0;
+            }
+        }
+        Ok(per_joint)
+    }
+
+    fn bind_montage(&mut self, m: &MontageDecl) -> Result<BMontage, AnimError> {
+        let user = format!("montage {}", m.name);
+        let user = user.as_str();
+        let Some(slot) = self.slots.iter().position(|s| *s == m.slot) else {
+            return err(format!(
+                "{user} plays on slot {}, which no node has",
+                m.slot
+            ));
+        };
+        if !(m.rate.is_finite() && m.rate > 0.0) {
+            return err(format!("{user} has rate {}", m.rate));
+        }
+        for (what, v) in [("blend_in", m.blend_in), ("blend_out", m.blend_out)] {
+            if !(v.is_finite() && v >= 0.0) {
+                return err(format!("{user} has {what} {v}"));
+            }
+        }
+        let clip = self.clip(&m.clip, user)?;
+        let duration = self.clips[clip as usize].duration_s;
+        let decls = if m.sections.is_empty() {
+            vec![SectionDecl {
+                name: "default".into(),
+                start: 0.0,
+                next: SectionNext::Following,
+            }]
+        } else {
+            m.sections.clone()
+        };
+        if decls.len() > MAX_SECTIONS {
+            return err(format!("{user} has more than {MAX_SECTIONS} sections"));
+        }
+        if decls[0].start != 0.0 {
+            return err(format!("{user}: the first section must start at 0"));
+        }
+        for (i, d) in decls.iter().enumerate() {
+            if !(d.start.is_finite() && d.start < duration.max(f32::MIN_POSITIVE)) {
+                return err(format!("{user}: section {} starts at {}", d.name, d.start));
+            }
+            if i > 0 && d.start <= decls[i - 1].start {
+                return err(format!("{user}: section {} starts out of order", d.name));
+            }
+            if decls[..i].iter().any(|o| o.name == d.name) {
+                return err(format!("{user}: two sections are named {}", d.name));
+            }
+        }
+        let mut sections = Vec::with_capacity(decls.len());
+        for (i, d) in decls.iter().enumerate() {
+            let next = match &d.next {
+                SectionNext::Following => (i + 1 < decls.len()).then_some(i as u16 + 1),
+                SectionNext::End => None,
+                SectionNext::Section(name) => match decls.iter().position(|o| o.name == *name) {
+                    Some(j) => Some(j as u16),
+                    None => {
+                        return err(format!(
+                            "{user}: section {} goes to {name}, which does not exist",
+                            d.name
+                        ))
+                    }
+                },
+            };
+            sections.push(BSection {
+                name: d.name.clone(),
+                start: d.start,
+                end: decls.get(i + 1).map_or(duration, |n| n.start),
+                next,
+            });
+        }
+        Ok(BMontage {
+            name: m.name.clone(),
+            clip,
+            slot: slot as u16,
+            rate: m.rate,
+            blend_in: m.blend_in,
+            blend_out: m.blend_out,
+            root_motion: m.root_motion,
+            sections,
+            notifies: self.notifies(&m.notifies, duration, user)?,
+        })
+    }
+
     fn bind_node(&mut self, decl: &NodeDecl) -> Result<BNode, AnimError> {
         let user = format!("node {}", decl.name);
         let user = user.as_str();
@@ -661,28 +933,7 @@ impl<'a> Binder<'a> {
                         Some((self.param(&s.param, user, &["float"])?, s.authored_speed))
                     }
                 };
-                let mut notifies = Vec::new();
-                for n in &c.notifies {
-                    if !n.time.is_finite() {
-                        return err(format!("{user} has a notify at {}", n.time));
-                    }
-                    let notify = match &n.kind {
-                        NotifyKind::Footstep(bone) => AnimNotify::Footstep {
-                            bone: self.skeleton.find(bone).ok_or_else(|| {
-                                AnimError::Graph(format!("{user}: no joint named {bone}"))
-                            })?,
-                        },
-                        NotifyKind::ActionFinished(tag) => AnimNotify::ActionFinished {
-                            tag: AnimTag::from_name(tag),
-                        },
-                        NotifyKind::Cue(name) => AnimNotify::Generic { id: name_id(name) },
-                    };
-                    notifies.push(ClipNotify {
-                        time_s: n.time.clamp(0.0, duration),
-                        notify,
-                    });
-                }
-                notifies.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+                let notifies = self.notifies(&c.notifies, duration, user)?;
                 BNode::Clip {
                     clip,
                     rate: c.rate,
@@ -751,23 +1002,21 @@ impl<'a> Binder<'a> {
                 layer,
                 weight,
                 mask,
-            } => {
-                let mut per_joint = vec![0.0; self.skeleton.len()];
-                for joint in mask {
-                    let j = self.skeleton.find(joint).ok_or_else(|| {
-                        AnimError::Graph(format!("{user}: no joint named {joint}"))
-                    })?;
-                    for k in self.skeleton.subtree(j) {
-                        per_joint[k as usize] = 1.0;
-                    }
-                }
-                BNode::Layered {
-                    base: self.node(base, user)?,
-                    layer: self.node(layer, user)?,
-                    weight: self.weight(weight, user)?,
-                    mask: per_joint,
-                }
-            }
+            } => BNode::Layered {
+                base: self.node(base, user)?,
+                layer: self.node(layer, user)?,
+                weight: self.weight(weight, user)?,
+                mask: self.mask(mask, user)?,
+            },
+            GraphNode::Slot { name, input, mask } => BNode::Slot {
+                slot: self.slots.iter().position(|s| s == name).unwrap_or(0) as u16,
+                input: self.node(input, user)?,
+                mask: if mask.is_empty() {
+                    vec![1.0; self.skeleton.len()]
+                } else {
+                    self.mask(mask, user)?
+                },
+            },
             GraphNode::Machine(name) => match self.machine_index.get(name.as_str()) {
                 Some(i) => BNode::Machine(*i),
                 None => return err(format!("{user} names machine {name}, which does not exist")),
@@ -881,6 +1130,13 @@ impl<'a> Binder<'a> {
         for m in &self.graph.machines {
             machines.push(self.bind_machine(m)?);
         }
+        let mut montages = Vec::with_capacity(self.graph.montages.len());
+        for m in &self.graph.montages {
+            if montages.iter().any(|o: &BMontage| o.name == m.name) {
+                return err(format!("montage {} is declared twice", m.name));
+            }
+            montages.push(self.bind_montage(m)?);
+        }
         let root = self.node(&self.graph.root, "the graph root")?;
         // No cycles, through blends or through machines' states.
         let mut mark = vec![0u8; nodes.len()];
@@ -917,6 +1173,8 @@ impl<'a> Binder<'a> {
             node_names: self.graph.nodes.iter().map(|n| n.name.clone()).collect(),
             nodes,
             machines,
+            slots: self.slots,
+            montages,
             root,
             scratch,
             reference,
@@ -942,6 +1200,7 @@ pub(crate) fn children(node: &BNode, machines: &[BMachine], out: &mut Vec<u16>) 
         BNode::Lerp { a, b, .. } => out.extend([*a, *b]),
         BNode::Additive { base, add, .. } => out.extend([*base, *add]),
         BNode::Layered { base, layer, .. } => out.extend([*base, *layer]),
+        BNode::Slot { input, .. } => out.push(*input),
         BNode::Machine(m) => {
             if let Some(m) = machines.get(*m as usize) {
                 out.extend(m.states.iter().map(|s| s.node));
@@ -1010,6 +1269,7 @@ fn scratch_need(
         BNode::Lerp { a, b, .. } => need(*a, memo).max(1 + need(*b, memo)),
         BNode::Additive { base, add, .. } => need(*base, memo).max(1 + need(*add, memo)),
         BNode::Layered { base, layer, .. } => need(*base, memo).max(1 + need(*layer, memo)),
+        BNode::Slot { input, .. } => need(*input, memo).max(1),
         BNode::Machine(m) => {
             let states: Vec<u16> = machines
                 .get(*m as usize)

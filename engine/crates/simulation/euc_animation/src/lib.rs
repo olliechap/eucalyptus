@@ -9,7 +9,8 @@
 //!   and samples per-joint TRS into a [`Pose`] without allocating.
 //! - [`AnimGraph`] is the `.magraph` RON asset: parameters, clip nodes, 1D and 2D blend
 //!   spaces, lerp, additive and layered blends, and state machines with conditions and timed
-//!   crossfades. [`AnimGraph::bind`] resolves it against a skeleton and clips;
+//!   crossfades, and slot nodes where gameplay plays one-shot [`MontageDecl`] montages with
+//!   sections, blend in and out ([`AnimGraphInstance::play_montage`]). [`AnimGraph::bind`] resolves it against a skeleton and clips;
 //!   [`AnimGraphInstance::evaluate`] advances it one fixed tick, a pure function of the graph,
 //!   parameters, phases and `dt`, and emits [`AnimNotify`]s and a [`RootMotionDelta`].
 //! - The capsule is authoritative. In-place clips follow it (speed-synced playback); clips
@@ -53,7 +54,8 @@ pub use clip::{
     MAX_LOOPS_PER_TICK,
 };
 pub use debug::{
-    draw_ik_goals, draw_skeleton, AnimGraphState, IkGoals, MachineState, ParamState, IK_GOAL_SIZE,
+    draw_ik_goals, draw_skeleton, AnimGraphState, IkGoals, MachineState, MontageView, ParamState,
+    IK_GOAL_SIZE,
 };
 pub use ecs::{
     cast_foot_probes, placement_of, AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin,
@@ -62,15 +64,15 @@ pub use ecs::{
 };
 pub use error::AnimError;
 pub use graph::{
-    AnimGraph, BoundGraph, ClipNode, Condition, GraphNode, NodeDecl, NotifyDecl, NotifyKind,
-    ParamDecl, ParamKind, SpeedSync, StateDecl, StateMachine, TransitionDecl, Weight,
-    GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SYNC_RATE,
+    AnimGraph, BoundGraph, ClipNode, Condition, GraphNode, MontageDecl, NodeDecl, NotifyDecl,
+    NotifyKind, ParamDecl, ParamKind, SectionDecl, SectionNext, SpeedSync, StateDecl, StateMachine,
+    TransitionDecl, Weight, GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SECTIONS, MAX_SYNC_RATE,
 };
 pub use ik::{
     FootIk, FootIkReport, FootIkSettings, FootProbe, FootSupport, GroundHit, IkCtx, IkGoal,
     IkSolver, LegChain, SoleClamp, TwoBoneIk,
 };
-pub use instance::{AnimGraphInstance, ParamBlock, ParamValue};
+pub use instance::{AnimGraphInstance, MontageState, ParamBlock, ParamValue};
 pub use lod::{
     advance_phase_only, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin, AnimLodState,
     AnimLodViewer, PhaseOnly,
