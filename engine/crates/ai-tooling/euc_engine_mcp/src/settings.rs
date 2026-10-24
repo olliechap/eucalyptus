@@ -213,13 +213,13 @@ impl SettingsSurface {
     fn list(&self, args: Args<'_>) -> Result<Value, ToolError> {
         let catalogue = self.catalogue()?;
         let module = args.str("module");
-        if let Some(name) = module {
-            if catalogue.module(name).is_none() {
-                return Err(ToolError::not_found(
-                    format!("module {name}"),
-                    "engine_modules lists the modules; every one has settings.",
-                ));
-            }
+        if let Some(name) = module
+            && catalogue.module(name).is_none()
+        {
+            return Err(ToolError::not_found(
+                format!("module {name}"),
+                "engine_modules lists the modules; every one has settings.",
+            ));
         }
         let scope = args.str("scope");
         let query = args.str("query").unwrap_or("").to_lowercase();
@@ -378,14 +378,14 @@ impl SettingsSurface {
                         setting.phase
                     )));
                 }
-                if let Some(option) = value.as_str().and_then(|v| setting.kind.choice(v)) {
-                    if !setting.option_live(option) {
-                        return Err(ToolError::failed(format!(
-                            "{} is not built yet: it arrives in phase {}, so it was not saved.",
-                            option.name,
-                            setting.phase_of(&value)
-                        )));
-                    }
+                if let Some(option) = value.as_str().and_then(|v| setting.kind.choice(v))
+                    && !setting.option_live(option)
+                {
+                    return Err(ToolError::failed(format!(
+                        "{} is not built yet: it arrives in phase {}, so it was not saved.",
+                        option.name,
+                        setting.phase_of(&value)
+                    )));
                 }
                 Some(value)
             }

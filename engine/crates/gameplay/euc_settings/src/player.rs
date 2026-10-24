@@ -462,13 +462,13 @@ impl PlayerSettings {
         row: &ViewRow,
         input: RowInput,
     ) -> Result<Option<DisplaySettings>, SettingsError> {
-        if row.locked {
-            if let Some(lock) = self.store.locks().get(&row.key) {
-                return Err(SettingsError::Locked {
-                    key: row.key.clone(),
-                    reason: lock.reason,
-                });
-            }
+        if row.locked
+            && let Some(lock) = self.store.locks().get(&row.key)
+        {
+            return Err(SettingsError::Locked {
+                key: row.key.clone(),
+                reason: lock.reason,
+            });
         }
         let value = row.value_of(input).ok_or_else(|| SettingsError::Invalid {
             key: row.key.clone(),

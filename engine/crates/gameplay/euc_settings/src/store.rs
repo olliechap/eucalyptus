@@ -502,10 +502,11 @@ impl SettingsStore {
             let resolved = self.resolved();
             let rows: Vec<String> = self.tiered_rows().map(str::to_string).collect();
             for row in rows {
-                if row != key && self.machine.values.get(&row).is_none() {
-                    if let Some(v) = resolved.get(&row) {
-                        self.machine.values.set(row, v.clone());
-                    }
+                if row != key
+                    && self.machine.values.get(&row).is_none()
+                    && let Some(v) = resolved.get(&row)
+                {
+                    self.machine.values.set(row, v.clone());
                 }
             }
             self.machine.values.set(key, value);
@@ -559,10 +560,10 @@ impl SettingsStore {
             let Some(value) = resolved.get(&key) else {
                 continue;
             };
-            if let Some(old) = self.applied.get(&key) {
-                if restart || same(old, value) {
-                    continue;
-                }
+            if let Some(old) = self.applied.get(&key)
+                && (restart || same(old, value))
+            {
+                continue;
             }
             write_cvar(cvars, &key, value)?;
             self.applied.insert(key.clone(), value.clone());
@@ -705,12 +706,11 @@ impl SettingsStore {
         gpu_name: &str,
         measure: impl FnOnce() -> AdapterFacts,
     ) -> Result<Tier, SettingsError> {
-        if let Some(cache) = &self.machine.probe {
-            if cache.gpu_name == gpu_name {
-                if let Some(tier) = Tier::parse(&cache.recommended) {
-                    return Ok(tier);
-                }
-            }
+        if let Some(cache) = &self.machine.probe
+            && cache.gpu_name == gpu_name
+            && let Some(tier) = Tier::parse(&cache.recommended)
+        {
+            return Ok(tier);
         }
         let facts = measure();
         let tier = recommend(&facts);

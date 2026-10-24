@@ -122,13 +122,13 @@ pub fn migrate_values(
             sources.push((field.name, Source::Keep));
             continue;
         }
-        if let Some(Some(from)) = field.attr("renamed_from") {
-            if has_old(from) {
-                plan.renamed
-                    .push((from.to_string(), field.name.to_string()));
-                sources.push((field.name, Source::Rename(from.to_string())));
-                continue;
-            }
+        if let Some(Some(from)) = field.attr("renamed_from")
+            && has_old(from)
+        {
+            plan.renamed
+                .push((from.to_string(), field.name.to_string()));
+            sources.push((field.name, Source::Rename(from.to_string())));
+            continue;
         }
         if field.optional {
             plan.added.push(field.name.to_string());

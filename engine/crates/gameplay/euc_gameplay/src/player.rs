@@ -83,10 +83,10 @@ pub fn possess(world: &mut World, controller: Entity, pawn: Entity) -> Result<()
     if let Some(by) = holder.filter(|by| *by != controller) {
         return Err(GameplayError::AlreadyPossessed { pawn, by });
     }
-    if let Some(old) = current.filter(|old| *old != pawn) {
-        if let Some(p) = world.get_mut::<Pawn>(old) {
-            p.controller = None;
-        }
+    if let Some(old) = current.filter(|old| *old != pawn)
+        && let Some(p) = world.get_mut::<Pawn>(old)
+    {
+        p.controller = None;
     }
     if let Some(p) = world.get_mut::<Pawn>(pawn) {
         p.controller = Some(controller);

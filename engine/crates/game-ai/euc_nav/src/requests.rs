@@ -301,11 +301,11 @@ impl PathRequests {
                     stats.budget_hit = true;
                     break 'queries;
                 }
-                if let (Some(t0), Some(limit)) = (started, time_budget) {
-                    if t0.elapsed() >= limit {
-                        stats.budget_hit = true;
-                        break 'queries;
-                    }
+                if let (Some(t0), Some(limit)) = (started, time_budget)
+                    && t0.elapsed() >= limit
+                {
+                    stats.budget_hit = true;
+                    break 'queries;
                 }
                 let p = &mut self.pending[i];
                 if p.search.is_none() {

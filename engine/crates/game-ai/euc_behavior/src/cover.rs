@@ -284,10 +284,10 @@ impl CoverIndex {
 
     /// Gives a cover point back if `by` holds it.
     pub fn release(&mut self, id: CoverPointId, by: Entity) {
-        if let Some(slot) = self.occupant.get_mut(id.0 as usize) {
-            if *slot == Some(by) {
-                *slot = None;
-            }
+        if let Some(slot) = self.occupant.get_mut(id.0 as usize)
+            && *slot == Some(by)
+        {
+            *slot = None;
         }
     }
 

@@ -69,10 +69,10 @@ impl PassTimings {
             return;
         };
         encoder.resolve_timestamps(pool, index, 2);
-        if let Ok(mut state) = self.0.lock() {
-            if let Some(entry) = state.pools.iter_mut().find(|(n, _, _)| *n == name) {
-                entry.2 = true;
-            }
+        if let Ok(mut state) = self.0.lock()
+            && let Some(entry) = state.pools.iter_mut().find(|(n, _, _)| *n == name)
+        {
+            entry.2 = true;
         }
     }
 

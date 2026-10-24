@@ -527,12 +527,12 @@ impl AuditLog {
                 before = None;
                 continue;
             };
-            if let Some((last, next)) = &before {
-                if header.prev_hash != hash_hex(last) || header.first_seq != *next {
-                    report
-                        .problems
-                        .push(ChainProblem::SegmentGap { segment: index });
-                }
+            if let Some((last, next)) = &before
+                && (header.prev_hash != hash_hex(last) || header.first_seq != *next)
+            {
+                report
+                    .problems
+                    .push(ChainProblem::SegmentGap { segment: index });
             }
             let mut expected = header.first_seq;
             let mut sealed = false;
@@ -603,11 +603,11 @@ fn seal_checks(
         return false;
     }
     let seal_key = seal.key.as_deref().and_then(unhex32);
-    if let Some(key) = key {
-        if seal_key.as_ref() != Some(key) {
-            report.problems.push(ChainProblem::WrongKey { segment });
-            return true;
-        }
+    if let Some(key) = key
+        && seal_key.as_ref() != Some(key)
+    {
+        report.problems.push(ChainProblem::WrongKey { segment });
+        return true;
     }
     let Some(seal_key) = seal_key else {
         return seal.signature.is_none() && seal.key.is_none();

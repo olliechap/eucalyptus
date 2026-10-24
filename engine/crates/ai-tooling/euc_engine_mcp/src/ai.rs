@@ -326,11 +326,9 @@ fn trace(session: &mut crate::sessions::Session, args: Args<'_>) -> Result<Value
         .map(|t| t.records.clone())
         .unwrap_or_default();
     records.drain(..before.min(records.len()));
-    if !was {
-        if let Some(mut b) = session.world.get::<Brain>(e).copied() {
-            b.flags.set(BrainFlags::DEBUG_TRACE, false);
-            session.world.insert(e, b).map_err(failed)?;
-        }
+    if !was && let Some(mut b) = session.world.get::<Brain>(e).copied() {
+        b.flags.set(BrainFlags::DEBUG_TRACE, false);
+        session.world.insert(e, b).map_err(failed)?;
     }
     Ok(json!({ "entity": entity_id(e), "ticks": ticks, "records": to_value(&records)? }))
 }

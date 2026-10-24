@@ -169,10 +169,11 @@ impl ScriptSettings {
         if let Some(v) = get(INTERPRET_IN_PIE_KEY).and_then(|v| v.as_bool()) {
             settings.interpret_in_pie = v;
         }
-        if let Some(v) = get(GRAPH_WARN_MS_KEY).and_then(|v| v.as_f64()) {
-            if v.is_finite() && v > 0.0 {
-                settings.graph_warn_ms = v;
-            }
+        if let Some(v) = get(GRAPH_WARN_MS_KEY).and_then(|v| v.as_f64())
+            && v.is_finite()
+            && v > 0.0
+        {
+            settings.graph_warn_ms = v;
         }
         settings
     }

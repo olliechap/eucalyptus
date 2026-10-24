@@ -558,11 +558,11 @@ impl Connection {
 
     fn mark_lost(&mut self, id: MessageId) {
         let mut lost = false;
-        if let Some(s) = self.msg_state_mut(id) {
-            if s.state == AckState::Pending {
-                s.state = AckState::Lost;
-                lost = true;
-            }
+        if let Some(s) = self.msg_state_mut(id)
+            && s.state == AckState::Pending
+        {
+            s.state = AckState::Lost;
+            lost = true;
         }
         if lost {
             self.lost_events.push(id);
@@ -678,15 +678,16 @@ impl Connection {
         self.stats.bytes_received += size as u64;
         self.recv_rate.add(now, size as u64, 0);
         self.track_received(now, seq, remote_send_time);
-        if flags & FLAG_ACK_VALID != 0 && self.next_seq > 0 {
-            if let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1) {
-                self.on_ack(now, acked, true, ack_delay_us);
-                for i in 0..32u64 {
-                    if ack_bits & (1 << i) != 0 {
-                        if let Some(s) = acked.checked_sub(i + 1) {
-                            self.on_ack(now, s, false, 0);
-                        }
-                    }
+        if flags & FLAG_ACK_VALID != 0
+            && self.next_seq > 0
+            && let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1)
+        {
+            self.on_ack(now, acked, true, ack_delay_us);
+            for i in 0..32u64 {
+                if ack_bits & (1 << i) != 0
+                    && let Some(s) = acked.checked_sub(i + 1)
+                {
+                    self.on_ack(now, s, false, 0);
                 }
             }
         }
@@ -762,12 +763,11 @@ impl Connection {
             .layout
             .get(ChannelId(ch as u8))
             .map_or(0, |d| d.max_message_bytes);
-        if let Some((_, count)) = frag {
-            if usize::from(count) * self.fragment_bytes() < payload.len()
-                || (usize::from(count) - 1) * self.fragment_bytes() > max
-            {
-                return Err(());
-            }
+        if let Some((_, count)) = frag
+            && (usize::from(count) * self.fragment_bytes() < payload.len()
+                || (usize::from(count) - 1) * self.fragment_bytes() > max)
+        {
+            return Err(());
         }
         let rc = &mut self.recv[ch];
         let off = id.wrapping_sub(rc.next);
@@ -914,11 +914,12 @@ impl Connection {
             };
             let index = usize::from(id.wrapping_sub(front.id));
             let mut settled = None;
-            if let Some(u) = sc.units.get_mut(index) {
-                if u.id == id && !u.acked {
-                    u.acked = true;
-                    settled = Some((u.msg, u.data.len()));
-                }
+            if let Some(u) = sc.units.get_mut(index)
+                && u.id == id
+                && !u.acked
+            {
+                u.acked = true;
+                settled = Some((u.msg, u.data.len()));
             }
             while sc.units.front().is_some_and(|u| u.acked) {
                 sc.units.pop_front();

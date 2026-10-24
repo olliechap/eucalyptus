@@ -1065,20 +1065,20 @@ pub fn compile(
         includes: used_includes,
         ..
     } = emitter;
-    if graph.domain.is_deferred() {
-        if let Some(limits) = options.limits {
-            if cost.texture_samples > limits.texture_samples {
-                diagnostics.push(ShaderDiagnostic::error(format!(
-                    "{} texture samples is over the limit of {} (mat.cost_samples_max)",
-                    cost.texture_samples, limits.texture_samples
-                )));
-            }
-            if cost.alu > limits.alu {
-                diagnostics.push(ShaderDiagnostic::error(format!(
-                    "about {} ALU operations is over the limit of {} (mat.cost_alu_max)",
-                    cost.alu, limits.alu
-                )));
-            }
+    if graph.domain.is_deferred()
+        && let Some(limits) = options.limits
+    {
+        if cost.texture_samples > limits.texture_samples {
+            diagnostics.push(ShaderDiagnostic::error(format!(
+                "{} texture samples is over the limit of {} (mat.cost_samples_max)",
+                cost.texture_samples, limits.texture_samples
+            )));
+        }
+        if cost.alu > limits.alu {
+            diagnostics.push(ShaderDiagnostic::error(format!(
+                "about {} ALU operations is over the limit of {} (mat.cost_alu_max)",
+                cost.alu, limits.alu
+            )));
         }
     }
     if diagnostics.iter().any(ShaderDiagnostic::is_error) {

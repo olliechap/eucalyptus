@@ -246,10 +246,11 @@ impl Client {
             .create_window(attributes)
             .map_err(|e| format!("could not open a window: {e}"))?;
         let window = Arc::new(window);
-        if desc.display && display.mode == WindowMode::Exclusive {
-            if let Err(e) = display.apply(&window) {
-                eprintln!("{program}: display: {e}");
-            }
+        if desc.display
+            && display.mode == WindowMode::Exclusive
+            && let Err(e) = display.apply(&window)
+        {
+            eprintln!("{program}: display: {e}");
         }
         let size = window.inner_size();
         let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
@@ -264,10 +265,10 @@ impl Client {
             .map_err(|e| e.to_string())?;
         // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
         euc_package::prewarm::warm_pipelines(&program, &device);
-        if report.first_launch {
-            if let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
-                eprintln!("{program}: settings: {e}");
-            }
+        if report.first_launch
+            && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
+        {
+            eprintln!("{program}: settings: {e}");
         }
         let mut swapchain_desc = SwapchainDesc::new([size.width.max(1), size.height.max(1)]);
         swapchain_desc.present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
@@ -514,11 +515,11 @@ impl Client {
         let settings = &self.settings;
         self.renderer.apply_settings(&|k| settings.value(k));
         let present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
-        if let Some(parts) = &mut self.window {
-            if parts.swapchain.present_mode() != present_mode {
-                // The surface falls back to a mode it has, so this does not fail.
-                let _ = parts.swapchain.set_present_mode(present_mode);
-            }
+        if let Some(parts) = &mut self.window
+            && parts.swapchain.present_mode() != present_mode
+        {
+            // The surface falls back to a mode it has, so this does not fail.
+            let _ = parts.swapchain.set_present_mode(present_mode);
         }
         if let Some(audio) = &mut self.audio {
             audio
@@ -534,10 +535,10 @@ impl Client {
 
     /// Puts the window in `display`'s mode.
     pub fn apply_display(&mut self, display: &DisplaySettings) {
-        if let Some(window) = self.window() {
-            if let Err(e) = display.apply(window) {
-                eprintln!("{}: display: {e}", self.program);
-            }
+        if let Some(window) = self.window()
+            && let Err(e) = display.apply(window)
+        {
+            eprintln!("{}: display: {e}", self.program);
         }
     }
 

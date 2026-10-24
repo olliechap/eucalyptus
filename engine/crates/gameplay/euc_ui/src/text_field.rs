@@ -211,12 +211,12 @@ impl Widget for TextField {
         let size = cx.style.font_size * cx.scale;
         let color = cx.style.color;
         let shown = self.shown();
-        if shown.is_empty() {
-            if let Some(placeholder) = &self.placeholder {
-                let resolved = placeholder.resolve(cx.strings);
-                let dim = color.with_alpha(color.a * 0.5);
-                cx.text_px(&resolved, area, TextAlign::Start, false, dim, size);
-            }
+        if shown.is_empty()
+            && let Some(placeholder) = &self.placeholder
+        {
+            let resolved = placeholder.resolve(cx.strings);
+            let dim = color.with_alpha(color.a * 0.5);
+            cx.text_px(&resolved, area, TextAlign::Start, false, dim, size);
         }
         let x_at = |cx: &mut PaintCx, s: &str| {
             if s.is_empty() {
@@ -244,27 +244,27 @@ impl Widget for TextField {
             cx.text_px(&shown, area, TextAlign::Start, false, color, size);
         }
         let before = x_at(cx, &self.text[..self.caret]);
-        if let Some((p, cursor)) = &self.preedit {
-            if !p.is_empty() {
-                // Underline the composition, and put the caret at its cursor.
-                let w = x_at(cx, p);
-                let thick = (cx.scale).max(1.0);
-                cx.list.rounded(
-                    Rect::new(area.x + before, top + line_h - thick, w, thick),
-                    0.0,
-                    color,
-                    0.0,
-                    Color::TRANSPARENT,
-                );
-                if cx.states.focus {
-                    let at = cursor.map_or(p.len(), |(s, _)| s.min(p.len()));
-                    let at = (0..=at).rev().find(|i| p.is_char_boundary(*i)).unwrap_or(0);
-                    let x = before + x_at(cx, &p[..at]);
-                    let caret = Rect::new(area.x + x, top, thick, line_h);
-                    cx.list.rounded(caret, 0.0, color, 0.0, Color::TRANSPARENT);
-                }
-                return;
+        if let Some((p, cursor)) = &self.preedit
+            && !p.is_empty()
+        {
+            // Underline the composition, and put the caret at its cursor.
+            let w = x_at(cx, p);
+            let thick = (cx.scale).max(1.0);
+            cx.list.rounded(
+                Rect::new(area.x + before, top + line_h - thick, w, thick),
+                0.0,
+                color,
+                0.0,
+                Color::TRANSPARENT,
+            );
+            if cx.states.focus {
+                let at = cursor.map_or(p.len(), |(s, _)| s.min(p.len()));
+                let at = (0..=at).rev().find(|i| p.is_char_boundary(*i)).unwrap_or(0);
+                let x = before + x_at(cx, &p[..at]);
+                let caret = Rect::new(area.x + x, top, thick, line_h);
+                cx.list.rounded(caret, 0.0, color, 0.0, Color::TRANSPARENT);
             }
+            return;
         }
         if cx.states.focus {
             let thick = (cx.scale).max(1.0);

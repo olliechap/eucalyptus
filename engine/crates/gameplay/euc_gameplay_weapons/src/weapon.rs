@@ -222,22 +222,23 @@ pub fn run_weapons(world: &mut World) {
 
         if let Delivery::Melee { .. } = def.delivery {
             // A swing needs no ammo: a press starts one, and it runs to its end.
-            if w.swing.is_none() && pressed.fire {
-                if let Some((origin, dir)) = look_from_eye(world, w.owner) {
-                    w.swing = Some(Swing {
-                        shot_seq: w.shot_seq,
-                        ..Swing::default()
-                    });
-                    world.send_event(WeaponFired {
-                        weapon: entity,
-                        owner: w.owner,
-                        shot_seq: w.shot_seq,
-                        origin,
-                        dir,
-                        hit: None,
-                    });
-                    w.shot_seq = w.shot_seq.wrapping_add(1);
-                }
+            if w.swing.is_none()
+                && pressed.fire
+                && let Some((origin, dir)) = look_from_eye(world, w.owner)
+            {
+                w.swing = Some(Swing {
+                    shot_seq: w.shot_seq,
+                    ..Swing::default()
+                });
+                world.send_event(WeaponFired {
+                    weapon: entity,
+                    owner: w.owner,
+                    shot_seq: w.shot_seq,
+                    origin,
+                    dir,
+                    hit: None,
+                });
+                w.shot_seq = w.shot_seq.wrapping_add(1);
             }
             if let Some(swing) = w.swing {
                 w.swing = run_swing(world, &library, w.def, entity, w.owner, swing);
@@ -279,10 +280,10 @@ pub fn run_weapons(world: &mut World) {
         }
 
         if w.state == WeaponState::Idle {
-            if pressed.fire {
-                if let FireMode::Burst { count } = def.fire_mode {
-                    w.burst_left = count;
-                }
+            if pressed.fire
+                && let FireMode::Burst { count } = def.fire_mode
+            {
+                w.burst_left = count;
             }
             let trigger = |w: &Weapon| match def.fire_mode {
                 FireMode::Single => pressed.fire,
@@ -368,21 +369,21 @@ fn fire_one(
         }
         Delivery::Melee { .. } => None,
     };
-    if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def)) {
-        if let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e)) {
-            send_damage(
-                world,
-                DamageRequest {
-                    instigator: Some(w.owner),
-                    target,
-                    amount: def.damage.base * def.damage.falloff_at(hit.distance),
-                    damage_type,
-                    hit_zone: zone,
-                    impulse: dir * def.damage.impulse,
-                    source: DamageSource::Weapon { shot_seq },
-                },
-            );
-        }
+    if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def))
+        && let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e))
+    {
+        send_damage(
+            world,
+            DamageRequest {
+                instigator: Some(w.owner),
+                target,
+                amount: def.damage.base * def.damage.falloff_at(hit.distance),
+                damage_type,
+                hit_zone: zone,
+                impulse: dir * def.damage.impulse,
+                source: DamageSource::Weapon { shot_seq },
+            },
+        );
     }
     world.send_event(WeaponFired {
         weapon: entity,

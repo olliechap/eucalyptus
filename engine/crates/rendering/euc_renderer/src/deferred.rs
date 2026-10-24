@@ -1051,11 +1051,11 @@ impl RenderFeature for DeferredFeature {
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        if key == "r.post.exposure" {
-            if let Some(v) = value.as_f64() {
-                self.exposure = v as f32;
-                return true;
-            }
+        if key == "r.post.exposure"
+            && let Some(v) = value.as_f64()
+        {
+            self.exposure = v as f32;
+            return true;
         }
         false
     }
@@ -1257,11 +1257,11 @@ impl RenderFeature for SpriteFeature {
                 }
                 Box::new(move |ctx| {
                     if ctx.begin_render_pass() {
-                        if let Some(draw) = &draw {
-                            if let Err(error) = sprites.record(ctx.encoder, draw) {
-                                ctx.encoder
-                                    .insert_marker(&format!("sprites failed: {error}"));
-                            }
+                        if let Some(draw) = &draw
+                            && let Err(error) = sprites.record(ctx.encoder, draw)
+                        {
+                            ctx.encoder
+                                .insert_marker(&format!("sprites failed: {error}"));
                         }
                         ctx.end_render_pass();
                     }

@@ -1149,10 +1149,10 @@ impl RenderFeature for CharacterFeature {
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
-            if let Some(entry) = state.characters.remove(&id) {
-                if let Some(mesh) = state.meshes.get(entry.mesh.0 as usize).copied() {
-                    state.output_alloc.free(entry.out_first, mesh.vertex_count);
-                }
+            if let Some(entry) = state.characters.remove(&id)
+                && let Some(mesh) = state.meshes.get(entry.mesh.0 as usize).copied()
+            {
+                state.output_alloc.free(entry.out_first, mesh.vertex_count);
             }
         }
         state.drawn.clear();

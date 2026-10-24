@@ -63,13 +63,11 @@ pub fn check_bind(bind: &str, token_required: bool) -> Result<Vec<SocketAddr>, S
     if addrs.is_empty() {
         return Err(format!("HTTP address `{bind}` names no address"));
     }
-    if !token_required {
-        if let Some(open) = addrs.iter().find(|addr| !addr.ip().is_loopback()) {
-            return Err(format!(
-                "HTTP address {open} is reachable from other machines, so it needs a token: \
+    if !token_required && let Some(open) = addrs.iter().find(|addr| !addr.ip().is_loopback()) {
+        return Err(format!(
+            "HTTP address {open} is reachable from other machines, so it needs a token: \
                  serve with --token-key, or bind 127.0.0.1"
-            ));
-        }
+        ));
     }
     Ok(addrs)
 }
@@ -298,18 +296,15 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         if request.path != HTTP_PATH {
             return Response::error(404, "the MCP endpoint is /mcp");
         }
-        if let Some(origin) = request.header("origin") {
-            if !loopback_origin(origin) {
-                return Response::error(403, "requests from other origins are refused");
-            }
+        if let Some(origin) = request.header("origin")
+            && !loopback_origin(origin)
+        {
+            return Response::error(403, "requests from other origins are refused");
         }
-        if let Some(version) = request.header("mcp-protocol-version") {
-            if !PROTOCOL_VERSIONS.contains(&version) {
-                return Response::error(
-                    400,
-                    &format!("unsupported MCP-Protocol-Version {version}"),
-                );
-            }
+        if let Some(version) = request.header("mcp-protocol-version")
+            && !PROTOCOL_VERSIONS.contains(&version)
+        {
+            return Response::error(400, &format!("unsupported MCP-Protocol-Version {version}"));
         }
         let session = request.header("mcp-session-id").map(str::to_string);
         match request.method.as_str() {

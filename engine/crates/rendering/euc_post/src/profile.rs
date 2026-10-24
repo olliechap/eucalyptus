@@ -100,12 +100,11 @@ impl PostProfileRules {
                 _ => {}
             }
         }
-        if let Some(r) = self.ranges.iter().find(|r| r.key == key) {
-            if let Some(v) = value.as_f64() {
-                if v < r.min || v > r.max {
-                    return Err(refuse(format!("it must be from {} to {}", r.min, r.max)));
-                }
-            }
+        if let Some(r) = self.ranges.iter().find(|r| r.key == key)
+            && let Some(v) = value.as_f64()
+            && (v < r.min || v > r.max)
+        {
+            return Err(refuse(format!("it must be from {} to {}", r.min, r.max)));
         }
         Ok(())
     }

@@ -320,11 +320,11 @@ impl Search {
             if self.nodes[n].closed {
                 continue;
             }
-            if let Some(max) = self.max_cost {
-                if self.nodes[n].g > max {
-                    self.end = Some(End::Partial(self.best.0));
-                    break;
-                }
+            if let Some(max) = self.max_cost
+                && self.nodes[n].g > max
+            {
+                self.end = Some(End::Partial(self.best.0));
+                break;
             }
             let cur = self.nodes[n].poly;
             if let Some(goal) = self.goal_of(mesh, cur) {
@@ -408,11 +408,11 @@ impl Search {
             };
             let mut g = g0 + step;
             let mut at_goal = false;
-            if let Goals::Polys(list) = &self.goals {
-                if let Some((_, gp)) = list.iter().find(|(r, _)| *r == c.to) {
-                    g += (*gp - entry).length() * self.filter.cost(to_area);
-                    at_goal = true;
-                }
+            if let Goals::Polys(list) = &self.goals
+                && let Some((_, gp)) = list.iter().find(|(r, _)| *r == c.to)
+            {
+                g += (*gp - entry).length() * self.filter.cost(to_area);
+                at_goal = true;
             }
             // A goal polygon's g already runs to the goal. Bounded queries give it no
             // heuristic, so its estimate is exact and the cost limit never cuts it off.
@@ -514,10 +514,10 @@ impl Search {
             }
         }
         let mut cost = self.nodes[node as usize].g;
-        if node == 0 {
-            if let Some((_, tile, pi)) = mesh.resolve_slot(polys[0]) {
-                cost += end_pos.length() * self.filter.cost(tile.polys[pi].area);
-            }
+        if node == 0
+            && let Some((_, tile, pi)) = mesh.resolve_slot(polys[0])
+        {
+            cost += end_pos.length() * self.filter.cost(tile.polys[pi].area);
         }
         if straight {
             cost = cost.min(end_pos.length() * self.h_scale);

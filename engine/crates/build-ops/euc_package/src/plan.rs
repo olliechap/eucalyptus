@@ -48,16 +48,16 @@ impl PatchPlan {
         from: Option<&PackageManifest>,
         to: &PackageManifest,
     ) -> Result<Self, PackageError> {
-        if let Some(from) = from {
-            if from.product != to.product || from.target.os() != to.target.os() {
-                return Err(PackageError::Invalid(format!(
-                    "cannot patch {} {} into {} {}",
-                    from.product,
-                    from.target.tag(),
-                    to.product,
-                    to.target.tag()
-                )));
-            }
+        if let Some(from) = from
+            && (from.product != to.product || from.target.os() != to.target.os())
+        {
+            return Err(PackageError::Invalid(format!(
+                "cannot patch {} {} into {} {}",
+                from.product,
+                from.target.tag(),
+                to.product,
+                to.target.tag()
+            )));
         }
         let have: HashSet<Digest> = from
             .map(|manifest| {

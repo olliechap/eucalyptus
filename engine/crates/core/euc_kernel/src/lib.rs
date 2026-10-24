@@ -1285,10 +1285,10 @@ impl App {
                         self.frames.mark(LatencyPoint::SimEnd, clock());
                     }
                 } else {
-                    if phase == FramePhase::LateLatch {
-                        if let Some(clock) = &self.latency_clock {
-                            self.frames.mark(LatencyPoint::LateLatch, clock());
-                        }
+                    if phase == FramePhase::LateLatch
+                        && let Some(clock) = &self.latency_clock
+                    {
+                        self.frames.mark(LatencyPoint::LateLatch, clock());
                     }
                     let tick = self.clock.tick();
                     self.frames

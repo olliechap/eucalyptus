@@ -426,20 +426,21 @@ impl ValidationRule for ThirdPartyProvenance {
         let current = record
             .source_hash
             .and_then(|hash| record.provenance.for_hash(hash));
-        if let Some(entry) = current {
-            if matches!(entry.origin, Origin::ThirdParty { .. }) && entry.approved_by.is_none() {
-                let severity = if ctx.trigger == Trigger::PreShip {
-                    Severity::ShipBlocker
-                } else {
-                    Severity::Info
-                };
-                out.push(ValidationResult::new(
+        if let Some(entry) = current
+            && matches!(entry.origin, Origin::ThirdParty { .. })
+            && entry.approved_by.is_none()
+        {
+            let severity = if ctx.trigger == Trigger::PreShip {
+                Severity::ShipBlocker
+            } else {
+                Severity::Info
+            };
+            out.push(ValidationResult::new(
                     record.id,
                     self.id(),
                     severity,
                     "third-party content is not approved; a person checks its source and licence and marks its review task done",
                 ));
-            }
         }
         out
     }
@@ -535,18 +536,18 @@ impl ValidationRule for BudgetRule {
         let mut out = Vec::new();
         for profile in applicable {
             for (metric, limit) in &profile.limits {
-                if let Some(actual) = record.metric(metric) {
-                    if actual > *limit {
-                        out.push(ValidationResult::new(
-                            record.id,
-                            self.id(),
-                            profile.severity,
-                            format!(
-                                "{metric} {actual} is over {limit} (budget profile {})",
-                                profile.name
-                            ),
-                        ));
-                    }
+                if let Some(actual) = record.metric(metric)
+                    && actual > *limit
+                {
+                    out.push(ValidationResult::new(
+                        record.id,
+                        self.id(),
+                        profile.severity,
+                        format!(
+                            "{metric} {actual} is over {limit} (budget profile {})",
+                            profile.name
+                        ),
+                    ));
                 }
             }
         }

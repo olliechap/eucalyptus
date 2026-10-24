@@ -93,10 +93,10 @@ impl Server {
     fn wait_for_change(&mut self) {
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
-            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
-                if line["method"] == "notifications/tools/list_changed" {
-                    return;
-                }
+            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100))
+                && line["method"] == "notifications/tools/list_changed"
+            {
+                return;
             }
         }
         panic!("the server never said its tools changed");

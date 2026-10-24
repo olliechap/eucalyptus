@@ -159,15 +159,15 @@ fn ci(args: Vec<String>) {
     let exe = std::env::current_exe().unwrap_or_else(|_| "xtask".into());
     let report = run_pipeline(&pipeline, &mut |step| {
         println!("== {}", step.name);
-        if let Some(tool) = &step.requires {
-            if !cargo_quiet(&[tool, "--version"]) {
-                println!(
-                    "cargo-{tool} is not installed, so {} was not run",
-                    step.name
-                );
-                println!("(cargo install cargo-{tool} --locked)");
-                return StepOutcome::skipped(format!("cargo-{tool} is not installed"));
-            }
+        if let Some(tool) = &step.requires
+            && !cargo_quiet(&[tool, "--version"])
+        {
+            println!(
+                "cargo-{tool} is not installed, so {} was not run",
+                step.name
+            );
+            println!("(cargo install cargo-{tool} --locked)");
+            return StepOutcome::skipped(format!("cargo-{tool} is not installed"));
         }
         let started = std::time::Instant::now();
         let limit = step.time_limit(&settings);

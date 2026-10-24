@@ -134,12 +134,12 @@ fn parse_hints(
                         "the range on field `{field}` needs `min`, `max` or both"
                     )));
                 }
-                if let (Some(min), Some(max)) = (min, max) {
-                    if min > max {
-                        return Err(hint.error(format!(
-                            "the range on field `{field}` has min {min} above max {max}"
-                        )));
-                    }
+                if let (Some(min), Some(max)) = (min, max)
+                    && min > max
+                {
+                    return Err(hint.error(format!(
+                        "the range on field `{field}` has min {min} above max {max}"
+                    )));
                 }
                 // An open end is infinite.
                 let min = match min {

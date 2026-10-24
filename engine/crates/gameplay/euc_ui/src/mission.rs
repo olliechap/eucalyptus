@@ -115,10 +115,10 @@ impl CrosshairStyle {
         if let Some(v) = get(Self::DOT).and_then(|v| v.as_bool()) {
             s.dot = v;
         }
-        if let Some(name) = get(Self::COLOR).and_then(|v| v.as_str().map(str::to_string)) {
-            if let Some((_, [r, g, b])) = CROSSHAIR_COLORS.iter().find(|(n, _)| *n == name) {
-                s.color = Color::rgba8(*r, *g, *b, 255);
-            }
+        if let Some(name) = get(Self::COLOR).and_then(|v| v.as_str().map(str::to_string))
+            && let Some((_, [r, g, b])) = CROSSHAIR_COLORS.iter().find(|(n, _)| *n == name)
+        {
+            s.color = Color::rgba8(*r, *g, *b, 255);
         }
         s
     }

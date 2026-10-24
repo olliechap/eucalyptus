@@ -605,10 +605,10 @@ impl UiRenderer {
         let Some(pool) = self.timing else {
             return;
         };
-        if let Ok(times) = self.device.read_timestamps(pool, 0, 2) {
-            if let [start, end] = times[..] {
-                self.stats.gpu_ms = Some((end - start).max(0.0) / 1.0e6);
-            }
+        if let Ok(times) = self.device.read_timestamps(pool, 0, 2)
+            && let [start, end] = times[..]
+        {
+            self.stats.gpu_ms = Some((end - start).max(0.0) / 1.0e6);
         }
     }
 

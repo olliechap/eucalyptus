@@ -177,10 +177,10 @@ impl Hsm {
                 }
                 at = self.states[usize::from(p)].parent;
             }
-            if let Some(c) = s.initial {
-                if self.states[usize::from(c)].parent != Some(i as u16) {
-                    return Err(bad("an initial child must be a child"));
-                }
+            if let Some(c) = s.initial
+                && self.states[usize::from(c)].parent != Some(i as u16)
+            {
+                return Err(bad("an initial child must be a child"));
             }
         }
         if self.states[usize::from(self.initial)].parent.is_some() {

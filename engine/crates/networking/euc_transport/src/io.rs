@@ -144,10 +144,10 @@ impl DatagramIo for LoopbackIo {
         data: &[u8],
     ) -> Result<(), TransportError> {
         let mut map = self.net.lock();
-        if let Some(inbox) = map.get_mut(&to) {
-            if inbox.len() < LOOPBACK_QUEUE {
-                inbox.push_back((self.addr, data.to_vec()));
-            }
+        if let Some(inbox) = map.get_mut(&to)
+            && inbox.len() < LOOPBACK_QUEUE
+        {
+            inbox.push_back((self.addr, data.to_vec()));
         }
         Ok(())
     }

@@ -809,11 +809,11 @@ impl UiTree {
             self.set_focus(first);
             return self.focused();
         };
-        if let Some(target) = self.nodes[cur as usize].nav[idx(dir)] {
-            if let Some(t) = self.index(target).filter(|t| list.contains(t)) {
-                self.set_focus(Some(t));
-                return self.focused();
-            }
+        if let Some(target) = self.nodes[cur as usize].nav[idx(dir)]
+            && let Some(t) = self.index(target).filter(|t| list.contains(t))
+        {
+            self.set_focus(Some(t));
+            return self.focused();
         }
         let from = self.nodes[cur as usize].rect;
         let mut best: Option<(f32, u32)> = None;
@@ -1080,21 +1080,21 @@ impl UiTree {
                     self.set_focus(Some(h));
                 }
             }
-            if down {
-                if let Some(p) = self.pressed {
-                    if let Some(cmd) = self.send(p, UiEvent::Pointer { x, y }) {
-                        commands.push(cmd);
-                    }
-                }
+            if down
+                && let Some(p) = self.pressed
+                && let Some(cmd) = self.send(p, UiEvent::Pointer { x, y })
+            {
+                commands.push(cmd);
             }
-            if !down && self.pointer_was_down {
-                if let Some(p) = self.pressed.take() {
-                    self.selector_changed(p);
-                    if hover == Some(p) {
-                        if let Some(cmd) = self.send(p, UiEvent::Activate) {
-                            commands.push(cmd);
-                        }
-                    }
+            if !down
+                && self.pointer_was_down
+                && let Some(p) = self.pressed.take()
+            {
+                self.selector_changed(p);
+                if hover == Some(p)
+                    && let Some(cmd) = self.send(p, UiEvent::Activate)
+                {
+                    commands.push(cmd);
                 }
             }
         } else if let Some(p) = self.pressed.take() {

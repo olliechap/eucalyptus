@@ -162,14 +162,13 @@ impl TracyProfiler {
                 .ok();
         }
         for span in spans.iter().filter(|span| span.end_ns >= span.begin_ns) {
-            if let Some(context) = gpu.as_ref() {
-                if let Ok(mut zone) =
+            if let Some(context) = gpu.as_ref()
+                && let Ok(mut zone) =
                     context.span_alloc(span.name, "gpu_pass", "euc_diagnostics", 0)
-                {
-                    zone.end_zone();
-                    zone.upload_timestamp_start(i64::try_from(span.begin_ns).unwrap_or(i64::MAX));
-                    zone.upload_timestamp_end(i64::try_from(span.end_ns).unwrap_or(i64::MAX));
-                }
+            {
+                zone.end_zone();
+                zone.upload_timestamp_start(i64::try_from(span.begin_ns).unwrap_or(i64::MAX));
+                zone.upload_timestamp_end(i64::try_from(span.end_ns).unwrap_or(i64::MAX));
             }
             events.push(TraceEvent {
                 name: span.name,

@@ -516,10 +516,10 @@ impl Vfs {
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&id)
             .copied();
-        if let Some(mount_id) = cached {
-            if let Some(index) = mounts.iter().position(|mount| mount.id == mount_id) {
-                return Some(index);
-            }
+        if let Some(mount_id) = cached
+            && let Some(index) = mounts.iter().position(|mount| mount.id == mount_id)
+        {
+            return Some(index);
         }
         let index = mounts
             .iter()

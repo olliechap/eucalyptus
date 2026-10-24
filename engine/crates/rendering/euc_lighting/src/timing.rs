@@ -62,10 +62,10 @@ impl GpuTimer {
 
     /// Resolves the timestamps written so far; run after the frame's last timed pass.
     pub fn resolve(&self, encoder: &mut CommandEncoder) {
-        if let Ok(s) = self.0.lock() {
-            if let (Some(pool), true) = (s.pool, s.next > 0) {
-                encoder.resolve_timestamps(pool, 0, s.next);
-            }
+        if let Ok(s) = self.0.lock()
+            && let (Some(pool), true) = (s.pool, s.next > 0)
+        {
+            encoder.resolve_timestamps(pool, 0, s.next);
         }
     }
 

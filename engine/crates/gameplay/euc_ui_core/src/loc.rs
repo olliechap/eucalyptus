@@ -107,12 +107,12 @@ impl StringTable {
     /// Adds one string.
     pub fn insert(&mut self, id: &str, text: impl Into<String>) -> Result<(), UiError> {
         let key = LocKey::from_id(id);
-        if let Some(existing) = self.ids.get(&key) {
-            if existing != id {
-                return Err(UiError::Strings(format!(
-                    "{id} and {existing} hash to the same key"
-                )));
-            }
+        if let Some(existing) = self.ids.get(&key)
+            && existing != id
+        {
+            return Err(UiError::Strings(format!(
+                "{id} and {existing} hash to the same key"
+            )));
         }
         self.ids.insert(key, id.to_string());
         self.entries.insert(key, text.into());

@@ -543,10 +543,10 @@ impl<'a> Binder<'a> {
             {
                 return err(format!("parameter {} is declared twice", p.name));
             }
-            if let ParamKind::Float(v) = p.kind {
-                if !v.is_finite() {
-                    return err(format!("parameter {} starts at {v}", p.name));
-                }
+            if let ParamKind::Float(v) = p.kind
+                && !v.is_finite()
+            {
+                return err(format!("parameter {} starts at {v}", p.name));
             }
             if !(p.ease_s.is_finite() && p.ease_s >= 0.0) {
                 return err(format!("parameter {} eases over {} s", p.name, p.ease_s));

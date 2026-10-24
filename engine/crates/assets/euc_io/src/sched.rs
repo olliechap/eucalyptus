@@ -731,20 +731,20 @@ fn finish(
         return;
     }
     cell.completion = Some(index);
-    if let Deadline::By(at) = item.request.deadline {
-        if now > at {
-            shared.stats.misses[item.request.priority.index()].fetch_add(1, Ordering::Relaxed);
-            if state.misses.len() == RECENT_MISSES {
-                state.misses.pop_front();
-            }
-            state.misses.push_back(DeadlineMiss {
-                source: item.request.source.clone(),
-                priority: item.request.priority,
-                category: item.request.category,
-                tag: item.request.tag.clone(),
-                late: now - at,
-            });
+    if let Deadline::By(at) = item.request.deadline
+        && now > at
+    {
+        shared.stats.misses[item.request.priority.index()].fetch_add(1, Ordering::Relaxed);
+        if state.misses.len() == RECENT_MISSES {
+            state.misses.pop_front();
         }
+        state.misses.push_back(DeadlineMiss {
+            source: item.request.source.clone(),
+            priority: item.request.priority,
+            category: item.request.category,
+            tag: item.request.tag.clone(),
+            late: now - at,
+        });
     }
     match result {
         Ok(bytes) => {
@@ -896,10 +896,10 @@ impl ReadyQueue {
         let seq = item.cell.seq;
         let submitted = item.key.1;
         item.next_aging = submitted + self.max_wait;
-        if let Deadline::By(at) = item.request.deadline {
-            if !item.deadline_promoted {
-                self.by_deadline.insert((at, seq));
-            }
+        if let Deadline::By(at) = item.request.deadline
+            && !item.deadline_promoted
+        {
+            self.by_deadline.insert((at, seq));
         }
         if item.level < IoPriority::Visible {
             self.by_age.insert((item.next_aging, seq));
@@ -918,12 +918,12 @@ impl ReadyQueue {
             self.by_deadline.remove(&(at, seq));
         }
         self.by_age.remove(&(item.next_aging, seq));
-        if let Some((file, start, _)) = byte_range(&item.request.source) {
-            if let Some(set) = self.ranges.get_mut(&file) {
-                set.remove(&(start, seq));
-                if set.is_empty() {
-                    self.ranges.remove(&file);
-                }
+        if let Some((file, start, _)) = byte_range(&item.request.source)
+            && let Some(set) = self.ranges.get_mut(&file)
+        {
+            set.remove(&(start, seq));
+            if set.is_empty() {
+                self.ranges.remove(&file);
             }
         }
         Some(item)
@@ -976,11 +976,11 @@ impl ReadyQueue {
         let aging = item.next_aging;
         self.push(item);
         // Keep the original aging clock.
-        if let Some(item) = self.items.get_mut(&seq) {
-            if self.by_age.remove(&(item.next_aging, seq)) {
-                item.next_aging = aging;
-                self.by_age.insert((aging, seq));
-            }
+        if let Some(item) = self.items.get_mut(&seq)
+            && self.by_age.remove(&(item.next_aging, seq))
+        {
+            item.next_aging = aging;
+            self.by_age.insert((aging, seq));
         }
         true
     }
@@ -1017,11 +1017,11 @@ impl ReadyQueue {
             }
             self.by_age.pop_first();
             self.promote(seq);
-            if let Some(item) = self.items.get_mut(&seq) {
-                if item.level < IoPriority::Visible {
-                    item.next_aging = at + self.max_wait;
-                    self.by_age.insert((item.next_aging, seq));
-                }
+            if let Some(item) = self.items.get_mut(&seq)
+                && item.level < IoPriority::Visible
+            {
+                item.next_aging = at + self.max_wait;
+                self.by_age.insert((item.next_aging, seq));
             }
         }
     }

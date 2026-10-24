@@ -375,14 +375,13 @@ impl PackageManifest {
                 return invalid(format!("{}: a Merkle root for no listed mpak", root.path));
             }
         }
-        if let Some(registry) = self.registry {
-            if !self
+        if let Some(registry) = self.registry
+            && !self
                 .files
                 .iter()
                 .any(|file| file.role == FileRole::Registry && file.hash == registry)
-            {
-                return invalid("the registry hash names no registry file".into());
-            }
+        {
+            return invalid("the registry hash names no registry file".into());
         }
         if let Some(pso) = &self.pso_payload {
             check_rel_path(&pso.dir)?;

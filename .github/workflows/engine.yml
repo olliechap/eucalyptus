@@ -15,9 +15,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # A full run takes about six minutes; a hung GPU test stops here instead of using the
-    # runner's six-hour default.
-    timeout-minutes: 30
+    # A hung GPU test stops here instead of using the runner's six-hour default.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: engine
@@ -37,21 +36,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: rustfmt, clippy
-      # A prebuilt cargo-deny, so the licence check neither compiles it nor waits for the build.
+      # A prebuilt cargo-deny on the PATH, so `xtask ci`'s licence step neither compiles it nor
+      # is skipped.
       - name: cargo deny
         run: |
           curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny" check licenses sources
+          mv "$RUNNER_TEMP/cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
-      - name: format
-        run: cargo fmt --all -- --check
-      - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: test
-        run: cargo test
-      - name: layer check
-        run: cargo run -p xtask -- check-deps
-      - name: settings check
-        run: cargo run -p xtask -- check-settings
+      # The same pipeline as a local check: engine/ci/pre-merge.ron (format, clippy, tests,
+      # determinism, layer, server, settings and build plan checks, cargo deny).
+      - name: xtask ci
+        run: cargo run -p xtask -- ci

@@ -519,16 +519,18 @@ impl RenderFeature for EnvironmentFeature {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         ctx.device.write_buffer(gpu.params, 0, &bytes)?;
         ctx.device.write_buffer(gpu.sun, 0, &own_sun.to_bytes())?;
-        if let Some(lighting) = &self.lighting {
-            if sky_on && !follows_lighting && self.fed != Some((sky, sun)) {
-                let (upper, lower) = sky_ambient(&sky, &sun);
-                lighting.set_sky(SkyLight {
-                    intensity_scale: 1.0,
-                    upper_hemisphere_color: upper,
-                    lower_hemisphere_color: lower,
-                });
-                self.fed = Some((sky, sun));
-            }
+        if let Some(lighting) = &self.lighting
+            && sky_on
+            && !follows_lighting
+            && self.fed != Some((sky, sun))
+        {
+            let (upper, lower) = sky_ambient(&sky, &sun);
+            lighting.set_sky(SkyLight {
+                intensity_scale: 1.0,
+                upper_hemisphere_color: upper,
+                lower_hemisphere_color: lower,
+            });
+            self.fed = Some((sky, sun));
         }
         Ok(())
     }

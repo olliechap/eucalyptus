@@ -336,10 +336,10 @@ fn sync_out(world: &mut World) {
         if let Some(t) = world.get_mut::<WorldTransform>(entity) {
             *t = transform;
         }
-        if world.get::<Velocity>(entity).is_some() {
-            if let Some(v) = world.get_mut::<Velocity>(entity) {
-                *v = Velocity { linear, angular };
-            }
+        if world.get::<Velocity>(entity).is_some()
+            && let Some(v) = world.get_mut::<Velocity>(entity)
+        {
+            *v = Velocity { linear, angular };
         }
     }
     for event in events {

@@ -349,15 +349,15 @@ impl Endpoint {
 
     fn release(&mut self, id: ConnectionId, reason: DisconnectReason) {
         let slot = Self::slot_of(id);
-        if let Some(Some(c)) = self.slots.get(slot) {
-            if c.id == id {
-                self.slots[slot] = None;
-                self.free.push(slot);
-                self.active -= 1;
-                self.pending_disconnected.push((id, reason));
-                if self.role == EndpointRole::Client {
-                    self.client = None;
-                }
+        if let Some(Some(c)) = self.slots.get(slot)
+            && c.id == id
+        {
+            self.slots[slot] = None;
+            self.free.push(slot);
+            self.active -= 1;
+            self.pending_disconnected.push((id, reason));
+            if self.role == EndpointRole::Client {
+                self.client = None;
             }
         }
     }
@@ -508,31 +508,31 @@ impl Endpoint {
                 expired.push((c.id, DisconnectReason::Timeout));
             }
         }
-        if let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut()) {
-            if matches!(
+        if let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut())
+            && matches!(
                 conn.state,
                 ConnectionState::Connecting | ConnectionState::Challenged
-            ) {
-                let timeout = u64::from(if hs.token.public.timeout_s == 0 {
-                    self.config.timeout_s
-                } else {
-                    hs.token.public.timeout_s
-                }) * 1_000_000;
-                if now.as_secs() >= hs.token.public.expires {
-                    expired.push((conn.id, DisconnectReason::TokenExpired));
-                } else if now.since(hs.addr_started) > timeout {
-                    // Try the token's next server address, or give up.
-                    hs.addr_index += 1;
-                    match hs.token.public.server_addrs.get(hs.addr_index) {
-                        Some(addr) => {
-                            conn.remote = *addr;
-                            conn.state = ConnectionState::Connecting;
-                            hs.addr_started = now;
-                            hs.last_sent = None;
-                            hs.cookie = None;
-                        }
-                        None => expired.push((conn.id, DisconnectReason::Timeout)),
+            )
+        {
+            let timeout = u64::from(if hs.token.public.timeout_s == 0 {
+                self.config.timeout_s
+            } else {
+                hs.token.public.timeout_s
+            }) * 1_000_000;
+            if now.as_secs() >= hs.token.public.expires {
+                expired.push((conn.id, DisconnectReason::TokenExpired));
+            } else if now.since(hs.addr_started) > timeout {
+                // Try the token's next server address, or give up.
+                hs.addr_index += 1;
+                match hs.token.public.server_addrs.get(hs.addr_index) {
+                    Some(addr) => {
+                        conn.remote = *addr;
+                        conn.state = ConnectionState::Connecting;
+                        hs.addr_started = now;
+                        hs.last_sent = None;
+                        hs.cookie = None;
                     }
+                    None => expired.push((conn.id, DisconnectReason::Timeout)),
                 }
             }
         }
