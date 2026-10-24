@@ -41,7 +41,6 @@
 
 mod ai;
 mod anim;
-mod audio;
 mod engine;
 mod games;
 mod http;
@@ -66,9 +65,9 @@ use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
 pub use ai::AiSurface;
 pub use anim::AnimSurface;
-pub use audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use engine::EngineSurface;
 pub use euc_asset_pipeline::AssetSurface;
+pub use euc_audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_io::IoSurface;

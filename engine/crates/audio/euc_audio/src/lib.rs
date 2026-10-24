@@ -19,6 +19,8 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod capture;
 mod cue;
 mod engine;
@@ -33,6 +35,8 @@ mod device;
 use euc_reflect::settings::SettingValue;
 use thiserror::Error;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use capture::{capture, encode_wav16, Capture, MAX_CAPTURE_FRAMES};
 pub use cue::{
     capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,

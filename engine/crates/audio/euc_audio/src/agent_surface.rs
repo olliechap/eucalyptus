@@ -1,5 +1,7 @@
 //! `audio_*`: a headless audio engine agents load banks into, post events on, read and record.
 //!
+//! It lives here behind the `tools` feature (AUD-11); `euc_engine_mcp` registers it.
+//!
 //! The engine is the server's own, renders only when asked (`audio_mix`, `audio_capture`) and
 //! never opens a device. Banks load from the project as the game client loads them: a bank's
 //! events play `<media>.wav` from the bank's folder. Captures are written to
@@ -8,13 +10,13 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::{
+    capture, AudioConfig, AudioEngine, ParamId, SoundBank, SoundEventId, MAX_CAPTURE_FRAMES,
+};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_asset_pipeline::decode_wav;
-use euc_audio::{
-    capture, AudioConfig, AudioEngine, ParamId, SoundBank, SoundEventId, MAX_CAPTURE_FRAMES,
-};
 use serde_json::{json, Value};
 
 /// Where captures go, relative to the project root.
@@ -354,7 +356,7 @@ mod tests {
 
     fn wav() -> Vec<u8> {
         let samples: Vec<f32> = (0..4800).map(|i| 0.5 * (i as f32 * 0.06).sin()).collect();
-        euc_audio::encode_wav16(&samples, 1, 48_000)
+        crate::encode_wav16(&samples, 1, 48_000)
     }
 
     fn project(name: &str) -> PathBuf {

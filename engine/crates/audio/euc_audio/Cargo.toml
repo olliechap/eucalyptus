@@ -13,8 +13,14 @@ ships = true
 default = ["device"]
 # Opens the output device and runs the real-time thread through cpal.
 device = ["dep:cpal"]
+# The `audio_*` agent surface (AUD-11): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]
 
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+# WAV decoding for the sounds `audio_load_bank` loads.
+euc_asset_pipeline = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_audio_types = { workspace = true }
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }
@@ -25,6 +31,9 @@ thiserror = { workspace = true }
 cpal = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 euc_memory = { workspace = true }
 
 [lints.rust]
