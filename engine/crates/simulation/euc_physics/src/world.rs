@@ -253,7 +253,7 @@ struct BodyMeta {
     sleeping: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ColliderMeta {
     body: BodyHandle,
     entity: Option<Entity>,
@@ -262,6 +262,7 @@ struct ColliderMeta {
     user_tag: u32,
     material: PhysicsMaterialId,
     hit_relevant: bool,
+    triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -887,6 +888,7 @@ impl PhysicsWorld {
     ) -> Result<ColliderHandle, PhysicsError> {
         let meta = *self.meta(body)?;
         let shape = shared_shape(&desc.shape)?;
+        desc.validate_triangle_materials()?;
         finite_vec("local.translation", desc.local.translation)?;
         let local_rot = unit_quat("local.rotation", desc.local.rotation)?;
         let mat = self.desc.materials.get(desc.material).clone();
@@ -941,6 +943,7 @@ impl PhysicsWorld {
                 user_tag: desc.user_tag,
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
+                triangle_materials: desc.triangle_materials.clone(),
             },
         );
         if meta.kind == BodyKind::Static
@@ -959,10 +962,11 @@ impl PhysicsWorld {
     }
 
     pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {
-        let meta = *self
+        let meta = self
             .state
             .collider_meta
             .get(&collider)
+            .cloned()
             .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
         let kind = self.meta(meta.body).map(|m| m.kind).unwrap_or_default();
         let st = &mut self.state;
@@ -1247,7 +1251,7 @@ impl PhysicsWorld {
             .collider_meta
             .get(&h)
             .or_else(|| self.state.removed_colliders.get(&h))
-            .copied()
+            .cloned()
     }
 
     fn collect_events(&mut self, collector: Collector) {
@@ -1440,6 +1444,7 @@ impl PhysicsWorld {
                 sensor: m.sensor,
                 user_tag: m.user_tag,
                 material: m.material,
+                triangle_materials: m.triangle_materials.clone(),
             });
         }
         out

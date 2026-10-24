@@ -1,5 +1,7 @@
 //! Handles, descriptors, shapes, materials, collision layers and errors.
 
+use std::sync::Arc;
+
 use euc_ecs::Entity;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
@@ -526,6 +528,11 @@ pub struct ColliderDesc {
     /// Caller-owned tag returned in every hit (gameplay keeps hit zones and surface tags here).
     pub user_tag: u32,
     pub entity: Option<Entity>,
+    /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
+    /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
+    /// material. `None` (the default) uses `material` for the whole collider at no extra cost.
+    /// Contacts still use `material` for friction and restitution.
+    pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
 impl ColliderDesc {
@@ -539,6 +546,26 @@ impl ColliderDesc {
             hit_relevant: false,
             user_tag: 0,
             entity: None,
+            triangle_materials: None,
+        }
+    }
+
+    /// Checks `triangle_materials` against the shape: only a triangle mesh takes them, one per
+    /// triangle.
+    pub fn validate_triangle_materials(&self) -> Result<(), PhysicsError> {
+        let Some(materials) = &self.triangle_materials else {
+            return Ok(());
+        };
+        match &self.shape {
+            ShapeRef::TriMesh { indices, .. } if indices.len() == materials.len() => Ok(()),
+            ShapeRef::TriMesh { indices, .. } => Err(PhysicsError::InvalidShape(format!(
+                "{} triangle materials for {} triangles",
+                materials.len(),
+                indices.len()
+            ))),
+            _ => Err(PhysicsError::InvalidShape(
+                "only a triangle mesh takes per-triangle materials".into(),
+            )),
         }
     }
 }

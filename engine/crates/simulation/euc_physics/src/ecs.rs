@@ -116,6 +116,10 @@ pub struct Collider {
     pub sensor: bool,
     pub hit_relevant: bool,
     pub user_tag: u32,
+    /// A material per triangle of a triangle mesh ([`ColliderDesc::triangle_materials`]);
+    /// empty uses `material` throughout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triangle_materials: Vec<PhysicsMaterialId>,
 }
 
 impl Collider {
@@ -128,6 +132,7 @@ impl Collider {
             sensor: false,
             hit_relevant: false,
             user_tag: 0,
+            triangle_materials: Vec::new(),
         }
     }
 
@@ -148,6 +153,8 @@ impl Collider {
             hit_relevant: self.hit_relevant,
             user_tag: self.user_tag,
             entity: Some(entity),
+            triangle_materials: (!self.triangle_materials.is_empty())
+                .then(|| self.triangle_materials.as_slice().into()),
         }
     }
 }

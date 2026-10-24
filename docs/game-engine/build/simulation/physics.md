@@ -18,6 +18,8 @@
   worker counts. `physics.max_active_bodies` is enforced; `debug_draw` and `debug_ray` add
   collider, contact and query lines to `DebugDraw`; `physics_stats`, `physics_raycast`,
   `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
+  Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
+  (PHYS-02, review).
 - **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
   cooking, the binary snapshot format and filter, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
@@ -48,7 +50,7 @@ contract tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Triangle-mesh colliders carry a material per triangle, and hits report it, so one level mesh
 has concrete, metal and glass for footsteps and impacts.

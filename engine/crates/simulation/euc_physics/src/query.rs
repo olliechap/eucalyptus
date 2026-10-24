@@ -268,6 +268,17 @@ pub(crate) struct QueryEntry {
     pub sensor: bool,
     pub user_tag: u32,
     pub material: PhysicsMaterialId,
+    pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+}
+
+impl QueryEntry {
+    /// The material of triangle `index`, or the collider's.
+    fn material_of(&self, index: u32) -> PhysicsMaterialId {
+        match &self.triangle_materials {
+            Some(t) => t.get(index as usize).copied().unwrap_or(self.material),
+            _ => self.material,
+        }
+    }
 }
 
 pub(crate) struct QueryTree {
@@ -510,9 +521,15 @@ impl SceneQuery {
 
     fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
         let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
-        let feature = match hit.feature {
-            FeatureId::Vertex(i) | FeatureId::Edge(i) | FeatureId::Face(i) => i,
-            _ => 0,
+        // A mesh reports the triangle it hit; other shapes their face, edge or vertex.
+        let (feature, material) = if e.shape.as_trimesh().is_some() {
+            (hit.subshape, e.material_of(hit.subshape))
+        } else {
+            let feature = match hit.feature {
+                FeatureId::Vertex(i) | FeatureId::Edge(i) | FeatureId::Face(i) => i,
+                _ => 0,
+            };
+            (feature, e.material)
         };
         Some(RayHit {
             position: self.world(ray.point_at(hit.time_of_impact)),
@@ -521,7 +538,7 @@ impl SceneQuery {
             body: e.body,
             collider: e.collider,
             entity: e.entity,
-            material: e.material,
+            material,
             feature,
             user_tag: e.user_tag,
         })
@@ -763,6 +780,7 @@ impl SceneQuery {
                 }
                 let normal = (e.pose.rotation * hit.normal2).normalize_or_zero();
                 let point = e.pose * hit.witness2;
+                let material = e.material_of(hit.subshape2);
                 best = Some((
                     hit.time_of_impact,
                     e.collider,
@@ -773,7 +791,7 @@ impl SceneQuery {
                         body: e.body,
                         collider: e.collider,
                         entity: e.entity,
-                        material: e.material,
+                        material,
                         user_tag: e.user_tag,
                         penetrating: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
                     },
@@ -878,14 +896,17 @@ impl SceneQuery {
         entries.sort_by_key(|e| e.collider);
         let shift = v3(self.origin.relative_to(origin));
         for e in entries {
+            let mut index = 0u32;
             let mut push = |corners: [Vector; 3]| {
                 let lo = corners[0].min(corners[1]).min(corners[2]);
                 let hi = corners[0].max(corners[1]).max(corners[2]);
+                let material = e.material_of(index);
+                index += 1;
                 if bounds.intersects(&Aabb::new(lo, hi)) {
                     out.push(ColliderTriangle {
                         collider: e.collider,
                         user_tag: e.user_tag,
-                        material: e.material,
+                        material,
                         sensor: e.sensor,
                         corners: corners.map(|c| m3(c + shift)),
                     });
