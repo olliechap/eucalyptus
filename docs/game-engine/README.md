@@ -543,7 +543,7 @@ the other specs match.
 | [Lighting and GI](modules/rendering/lighting-gi.md) | `euc_lighting` | Many lights, virtual shadow maps, real-time GI, reflections |
 | [Environment rendering](modules/rendering/environment.md) | `euc_env_render` | Sky, clouds, fog, water |
 | [Post-processing and upscaling](modules/rendering/post-upscaling.md) | `euc_post` | TAA, upscalers, frame generation, HDR, dynamic resolution |
-| [VFX](modules/rendering/vfx.md) | `euc_vfx` | GPU particles, decals, impacts, explosions |
+| [VFX](modules/rendering/vfx.md) | `euc_vfx`, `euc_vfx_graph` | GPU particles, decals, impacts, explosions |
 | [Voxel meshes](modules/rendering/voxel.md) | `euc_voxel` | Pixel art as merged voxel meshes, oblique boxes, extruded sprite figures, the pixel material |
 
 ### Simulation (L2–L3)

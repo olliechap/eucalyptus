@@ -131,7 +131,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes, slope-scaled shadow bias, `light_*` agent tools | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budget samples from the reference GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
 | 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field on the CPU and as a GPU texture, the fog distance, competitive cap and fog debug views | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, the rest of `r.env.*`. **P5 (v2):** water (`WaterQuery`), rain. **P7:** v3 |
 | 22 | Post and upscaling | `euc_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers, sharpening before the grade, competitive and reduced-motion profiles, `post_*` stack, timings and capture tools | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
-| 23 | VFX | `euc_vfx` | v1 | ✅ | `.mvfx` effects, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling, interpolation between steps, offscreen culling, debug views and `vfx_*` agent tools | **P2–P4 (v1):** graph model and compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, the rest of the `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
+| 23 | VFX | `euc_vfx`, `euc_vfx_graph` | v1 | ✅ | `.mvfx` effects, the graph model (stages, typed module nodes, user parameters) with version 1 converting into it, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling, interpolation between steps, offscreen culling, debug views and `vfx_*` agent tools | **P2–P4 (v1):** graph compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, the rest of the `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
 | **Simulation** | | | | | | |
 | 24 | Physics | `euc_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots, body limit, debug draw, stats, ray and snapshot agent tools, batched projectile sweeps, per-triangle materials, ragdoll builder | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, the rest of the agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdoll drives, destruction hooks. **P7:** v3 |
 | 25 | Vehicles | — | — | ⚪ | Not started | **P4 (v1):** car, motorbike, gravity cart, ridden mount, road traffic. **P5:** launch list, boats. **P6 (v2):** networked in sessions. **P7:** aircraft |
@@ -624,7 +624,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - **P5:** in-house ML upscaler.
 - **P7 (v3):** frame interpolation, perceptual DRS.
 
-#### 23. VFX: `euc_vfx` (L3)
+#### 23. VFX: `euc_vfx`, `euc_vfx_graph` (L3)
 
 Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dust, spray · P5 v2 explosions, fire · P6 ↑ · P7 v3
 
@@ -633,9 +633,10 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Seeded, frame-rate-independent spawns; paged particle heap sized from device limits; per-category budgets with significance culling; CPU 2D particles.
 - `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools: list effects, spawn and stop in a session, budgets, debug-view captures (VFX-02, review).
 - Sprites interpolated toward the next step; effects outside every view are not drawn and sleep after a one-second grace time (VFX-01, review).
+- `euc_vfx_graph` (shared, GPU-free): `.mvfx` version 2 graphs of emitters with Spawn, Init, Update and Render stages, the fifteen modules as typed nodes in a registry, and user parameters; version 1 files convert, graphs round-trip through RON and lower deterministically to the shared kernel's module lists (VFX-03, review).
 
 **To do**
-- **P2–P4 (v1):** the graph model and compiler (`euc_vfx_graph`, fused kernels); user parameters; entity attachment and auto-stop; ECS events; lit particles; flipbook, ribbon, mesh and volume renderers; decals and `DecalPool`; VFX lights; HZB culling; LOD changes for running effects; a page-use view and the rest of the `vfx.*` surface.
+- **P2–P4 (v1):** the graph compiler (fused kernels, links between module outputs); user parameters on running effects; entity attachment and auto-stop; ECS events; lit particles; flipbook, ribbon, mesh and volume renderers; decals and `DecalPool`; VFX lights; HZB culling; LOD changes for running effects; a page-use view and the rest of the `vfx.*` surface.
 - **P3:** `ImpactTable`, weapon FX, CPU simulation target and determinism, off-screen collision through physics, low-res translucency, OIT.
 - **P4:** weather particles, dust and spray.
 - **P5 (v2):** explosions, fire, sparse-grid smoke, VDB volumes.

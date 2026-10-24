@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/vfx.md](../../modules/rendering/vfx.md) |
-| Crates | `euc_vfx` (L3); `euc_vfx_graph` is specified, not built |
+| Crates | `euc_vfx` (L3); `euc_vfx_graph` (L3, shared; the runtime depends on it) |
 | Level now | v1 partial: GPU sprite particles from module lists |
 | Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4), hero smoke (P5) |
 | Checked against | `main` at `7ae8947` |
@@ -63,7 +63,7 @@ read budgets).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** `euc_vfx_graph`: emitters, stages, modules, user parameters, the RON format, with `.mvfx`
 version 1 converting into it.
@@ -87,7 +87,7 @@ attribute layout (Slang later, with MAT-09).
 
 **Done when.** `cargo test -p euc_vfx_graph -p euc_vfx`; `cargo run -p xtask -- ci`.
 
-**Review.** Compile errors name the module and parameter.
+**Review.** Compile errors name the module and parameter. Once cooked VFX lands, put source loading and the compiler behind an `euc_vfx` `tools` feature, so a shipping client loads only cooked effects (rule 7: no runtime shader compilation in shipping builds); `euc_vfx_graph` keeps `ships = true` until then (layer-map review, VFX-03 condition 8).
 
 ### VFX-05 Attachment, emitters and events
 

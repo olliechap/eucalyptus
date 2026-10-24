@@ -10,19 +10,19 @@
 
 #![forbid(unsafe_code)]
 
-mod asset;
 mod debug;
 mod feature;
 mod settings;
 mod timing;
 mod world;
 
-pub use asset::{
+pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
+pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
+pub use euc_vfx_graph::{
     CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
     VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
     MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
 };
-pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME,
 };

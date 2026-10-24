@@ -1,0 +1,24 @@
+//! The VFX graph model (VFX-03): emitters with stages, modules as typed nodes, user parameters,
+//! and the `.mvfx` formats. Version 1 files are module lists ([`VfxSystem`]); version 2 files
+//! are graphs ([`VfxGraph`]). [`load_mvfx`] reads either into a graph, and [`system_from_mvfx`]
+//! lowers it for the runtime's shared kernel.
+//!
+//! Shared and GPU-free: the cook, tools and the editor use it without the runtime. `euc_vfx`
+//! depends on it; it never depends on `euc_vfx` or on a GPU crate.
+
+#![forbid(unsafe_code)]
+
+mod graph;
+mod modules;
+mod v1;
+
+pub use graph::{
+    load_mvfx, system_from_mvfx, GraphEmitter, Input, MvfxResult, Node, ParamDecl, ParamScope,
+    ParamType, ParamValue, SimTarget, Stage, VfxGraph, VfxGraphError, GRAPH_VERSION,
+};
+pub use modules::{InputDesc, ModuleDesc, ModuleRegistry, VfxModule};
+pub use v1::{
+    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
+    VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
+    MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
+};

@@ -33,6 +33,9 @@
         "euc_materials": 3,
         "euc_post": 3,
         "euc_vfx": 3,
+        // The VFX graph model and compiler: shared and GPU-free, so the cook, tools and editor use it
+        // without the runtime (VFX spec, Crate(s); VFX-03).
+        "euc_vfx_graph": 3,
         "euc_geometry": 3,
         "euc_char_render": 3,
         "euc_lighting": 3,
@@ -99,6 +102,10 @@
         ("euc_materials", "euc_renderer"),
         ("euc_char_render", "euc_renderer"),
         ("euc_vfx", "euc_renderer"),
+        // The effect runtime loads `.mvfx` effects through the graph model and runs what its compiler
+        // emits: kernel source, attribute layout and parameter blocks (VFX spec, Crate(s); VFX-03).
+        // The graph never depends on euc_vfx or on any GPU crate.
+        ("euc_vfx", "euc_vfx_graph"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

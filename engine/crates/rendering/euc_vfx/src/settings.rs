@@ -2,8 +2,8 @@
 
 use euc_reflect::settings::SettingValue;
 
-use crate::asset::VfxCategory;
 use crate::world::{BYTES_PER_PARTICLE, PAGE_PARTICLES};
+use euc_vfx_graph::VfxCategory;
 
 /// Effect detail by quality preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
