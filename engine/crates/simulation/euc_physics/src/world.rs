@@ -1101,6 +1101,19 @@ impl PhysicsWorld {
                 .contacts_enabled(desc.contacts_enabled)
                 .build()
                 .into(),
+            JointKind::SphericalLimited {
+                twist,
+                swing_y,
+                swing_z,
+            } => rp::SphericalJointBuilder::new()
+                .local_frame1(pose(desc.frame_a.translation, ra))
+                .local_frame2(pose(desc.frame_b.translation, rb))
+                .limits(rp::JointAxis::AngX, limits_ok(twist)?)
+                .limits(rp::JointAxis::AngY, limits_ok(swing_y)?)
+                .limits(rp::JointAxis::AngZ, limits_ok(swing_z)?)
+                .contacts_enabled(desc.contacts_enabled)
+                .build()
+                .into(),
             JointKind::Distance { max } => {
                 if !(max.is_finite() && max > 0.0) {
                     return Err(PhysicsError::InvalidJoint(format!("max distance is {max}")));

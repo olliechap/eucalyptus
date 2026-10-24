@@ -102,7 +102,7 @@ colliders.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** A ragdoll built from a skeleton and a capsule-per-bone profile with joint limits, spawned
 from a pose with the pose's velocities, for deaths and knockdowns.
