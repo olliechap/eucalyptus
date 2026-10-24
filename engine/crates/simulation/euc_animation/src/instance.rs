@@ -11,8 +11,11 @@ use euc_ecs::Component;
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
-use crate::clip::{notifies_crossed, AnimNotify, RootMotionDelta};
-use crate::graph::{BCond, BNode, BWeight, BoundGraph, ParamKind, MAX_BLEND_POINTS, MAX_SYNC_RATE};
+use crate::clip::{notifies_crossed, AnimNotify, AnimTag, RootMotionDelta};
+use crate::graph::{
+    BCond, BMontage, BNode, BWeight, BoundGraph, ParamKind, MAX_BLEND_POINTS, MAX_SECTIONS,
+    MAX_SYNC_RATE,
+};
 use crate::{AnimError, Pose};
 
 /// A parameter's current value.
@@ -81,6 +84,49 @@ impl MachineRt {
     }
 }
 
+/// A montage playing on a slot: part of the evaluated state, so a snapshot of it (with the
+/// parameters and phases) restores the same pose.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct MontageState {
+    /// Index of the montage in the graph ([`BoundGraph::montage_index`]).
+    pub montage: u16,
+    pub section: u16,
+    /// Clip time, seconds.
+    pub time_s: f32,
+    /// Seconds since it started, for the blend in.
+    pub elapsed_s: f32,
+    /// Length of the blend out once it has begun, else 0.
+    pub out_len_s: f32,
+    /// Seconds into the blend out.
+    pub out_elapsed_s: f32,
+    /// Blending in from the slot's last pose (it replaced another montage) rather than from
+    /// the slot's input.
+    pub from_frozen: bool,
+    /// False until its first tick, so a marker at its start fires.
+    pub started: bool,
+    /// Gameplay stopped it ([`AnimGraphInstance::stop_montage`]); a section jump does not undo
+    /// that blend out.
+    pub stopped: bool,
+}
+
+impl MontageState {
+    fn blend_in(&self, m: &BMontage) -> f32 {
+        if m.blend_in <= 0.0 {
+            1.0
+        } else {
+            (self.elapsed_s / m.blend_in).clamp(0.0, 1.0)
+        }
+    }
+
+    fn blend_out(&self) -> f32 {
+        if self.out_len_s <= 0.0 {
+            1.0
+        } else {
+            (1.0 - self.out_elapsed_s / self.out_len_s).clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Per-entity graph runtime. Parameters are its only input from gameplay and behaviour.
 #[derive(Clone, Debug)]
 pub struct AnimGraphInstance {
@@ -94,8 +140,14 @@ pub struct AnimGraphInstance {
     pub root_motion_enabled: bool,
     nodes: Vec<NodeRt>,
     machines: Vec<MachineRt>,
+    /// The montage on each slot.
+    montages: Vec<Option<MontageState>>,
+    /// Montages cut off by another, reported as finished on the next evaluation.
+    cut: Vec<AnimTag>,
     scratch: Vec<Pose>,
+    /// Per machine, then per slot: the pose a fade starts from.
     frozen: Vec<Pose>,
+    /// Per machine, then per slot: the last evaluated output.
     last: Vec<Pose>,
     root_motion: RootMotionDelta,
     tick: u32,
@@ -138,9 +190,11 @@ impl AnimGraphInstance {
             root_motion_enabled: true,
             nodes: vec![NodeRt::default(); graph.nodes.len()],
             machines,
+            montages: vec![None; graph.slots.len()],
+            cut: Vec::new(),
             scratch: vec![rest.clone(); graph.scratch],
-            frozen: vec![rest.clone(); graph.machines.len()],
-            last: vec![rest; graph.machines.len()],
+            frozen: vec![rest.clone(); graph.machines.len() + graph.slots.len()],
+            last: vec![rest; graph.machines.len() + graph.slots.len()],
             root_motion: RootMotionDelta::default(),
             tick: 0,
             graph,
@@ -250,6 +304,142 @@ impl AnimGraphInstance {
         self.root_motion
     }
 
+    // ----- Montages -----
+
+    fn slot_of(&self, slot: &str) -> Result<u16, AnimError> {
+        self.graph
+            .slot_index(slot)
+            .ok_or_else(|| AnimError::Graph(format!("no slot named {slot}")))
+    }
+
+    /// Starts a montage on its slot from its first section; it plays from the next
+    /// evaluation. A montage already on the slot is cut off: the new one blends in from the
+    /// slot's last pose, and the old one is reported finished.
+    pub fn play_montage(&mut self, name: &str) -> Result<(), AnimError> {
+        let i = self
+            .graph
+            .montage_index(name)
+            .ok_or_else(|| AnimError::Graph(format!("no montage named {name}")))?;
+        let slot = self.graph.montages[i as usize].slot as usize;
+        let from_frozen = match self.montages[slot] {
+            Some(old) => {
+                let k = self.graph.machines.len() + slot;
+                let (frozen, last) = (&mut self.frozen, &self.last);
+                frozen[k].copy_from(&last[k]);
+                self.cut.push(AnimTag::from_name(
+                    &self.graph.montages[old.montage as usize].name,
+                ));
+                true
+            }
+            None => false,
+        };
+        self.montages[slot] = Some(MontageState {
+            montage: i,
+            section: 0,
+            time_s: 0.0,
+            elapsed_s: 0.0,
+            out_len_s: 0.0,
+            out_elapsed_s: 0.0,
+            from_frozen,
+            started: false,
+            stopped: false,
+        });
+        Ok(())
+    }
+
+    /// Blends the slot's montage out over `blend_out_s` (at once for 0). Nothing on the slot is
+    /// not an error.
+    pub fn stop_montage(&mut self, slot: &str, blend_out_s: f32) -> Result<(), AnimError> {
+        let slot = self.slot_of(slot)?;
+        if let Some(m) = &mut self.montages[slot as usize] {
+            let len = if blend_out_s.is_finite() {
+                blend_out_s.max(0.0)
+            } else {
+                0.0
+            };
+            let left = if m.out_len_s > 0.0 {
+                (m.out_len_s - m.out_elapsed_s).max(0.0)
+            } else {
+                f32::INFINITY
+            };
+            if len < left {
+                m.out_len_s = len.max(f32::MIN_POSITIVE);
+                m.out_elapsed_s = 0.0;
+            }
+            m.stopped = true;
+        }
+        Ok(())
+    }
+
+    /// Moves the slot's montage to the start of the named section.
+    pub fn jump_to_section(&mut self, slot: &str, section: &str) -> Result<(), AnimError> {
+        let slot = self.slot_of(slot)?;
+        let Some(m) = &mut self.montages[slot as usize] else {
+            return Err(AnimError::Graph("no montage is playing".into()));
+        };
+        let montage = &self.graph.montages[m.montage as usize];
+        let Some(i) = montage.sections.iter().position(|s| s.name == section) else {
+            return Err(AnimError::Graph(format!(
+                "montage {} has no section {section}",
+                montage.name
+            )));
+        };
+        m.section = i as u16;
+        m.time_s = montage.sections[i].start;
+        // A blend out that began because the end was near is undone; a stop stays.
+        if !m.stopped {
+            m.out_len_s = 0.0;
+            m.out_elapsed_s = 0.0;
+        }
+        Ok(())
+    }
+
+    /// The montage on a slot, if one is playing.
+    pub fn montage(&self, slot: &str) -> Option<MontageState> {
+        self.montages[self.graph.slot_index(slot)? as usize]
+    }
+
+    /// Replaces the montage state of a slot, as from a snapshot of [`Self::montage`].
+    pub fn set_montage(
+        &mut self,
+        slot: &str,
+        state: Option<MontageState>,
+    ) -> Result<(), AnimError> {
+        let slot = self.slot_of(slot)?;
+        if let Some(s) = &state {
+            let ok = self
+                .graph
+                .montages
+                .get(s.montage as usize)
+                .is_some_and(|m| m.slot == slot && (s.section as usize) < m.sections.len());
+            if !ok {
+                return Err(AnimError::Graph(
+                    "the montage state does not fit the slot".into(),
+                ));
+            }
+        }
+        self.montages[slot as usize] = state;
+        Ok(())
+    }
+
+    /// The montage's weight on a slot: 0 with none playing.
+    pub fn montage_weight(&self, slot: &str) -> f32 {
+        self.montage(slot).map_or(0.0, |m| {
+            let decl = &self.graph.montages[m.montage as usize];
+            if m.from_frozen {
+                m.blend_out()
+            } else {
+                m.blend_in(decl) * m.blend_out()
+            }
+        })
+    }
+
+    /// The name of the section the slot's montage is in.
+    pub fn montage_section(&self, slot: &str) -> Option<&str> {
+        let m = self.montage(slot)?;
+        self.graph.section_name(m.montage, m.section)
+    }
+
     // ----- Evaluation -----
 
     /// Advances the graph by `dt_s` and writes the pose into `out`. Notifies whose markers fall
@@ -267,6 +457,7 @@ impl AnimGraphInstance {
         self.root_motion = RootMotionDelta::default();
         self.ease_params(&graph, dt);
         self.advance(&graph, graph.root, dt, 1.0, true, notifies);
+        self.advance_montages(&graph, dt, notifies);
         out.set_rest(&graph.skeleton);
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut last = std::mem::take(&mut self.last);
@@ -279,6 +470,116 @@ impl AnimGraphInstance {
             }
         }
         result
+    }
+
+    /// Moves every montage by `dt`: through its sections, firing its notifies once per crossing,
+    /// starting its blend out when the end is that close, and ending it (with an
+    /// `ActionFinished` tagged with its name) when the blend out is done.
+    fn advance_montages(&mut self, graph: &BoundGraph, dt: f32, notifies: &mut Vec<AnimNotify>) {
+        for tag in self.cut.drain(..) {
+            notifies.push(AnimNotify::ActionFinished { tag });
+        }
+        for slot in 0..self.montages.len() {
+            let Some(mut st) = self.montages[slot] else {
+                continue;
+            };
+            let m = &graph.montages[st.montage as usize];
+            let clip = &graph.clips[m.clip as usize];
+            let mut left = dt * m.rate;
+            let mut motion = RootMotionDelta::default();
+            let mut ended = false;
+            // Each pass ends a section or the tick; a loop of zero-length sections cannot spin.
+            for _ in 0..=MAX_SECTIONS * 4 {
+                let sec = &m.sections[st.section as usize];
+                let from = st.time_s;
+                let from_notify = if st.started { from } else { -1e-6 };
+                st.started = true;
+                let step = left.min((sec.end - from).max(0.0));
+                let span = step + (from - from_notify);
+                clip.notifies_crossed(from_notify, span, false, notifies);
+                notifies_crossed(
+                    &m.notifies,
+                    clip.duration_s,
+                    from_notify,
+                    span,
+                    false,
+                    notifies,
+                );
+                if m.root_motion && step > 0.0 {
+                    motion = motion.then(&clip.root_delta(&graph.skeleton, from, from + step));
+                }
+                st.time_s = from + step;
+                left -= step;
+                if left <= 0.0 && st.time_s < sec.end {
+                    break;
+                }
+                match sec.next {
+                    Some(n) => {
+                        st.section = n;
+                        st.time_s = m.sections[n as usize].start;
+                    }
+                    None => {
+                        ended = true;
+                        break;
+                    }
+                }
+                if left <= 0.0 {
+                    break;
+                }
+            }
+            st.elapsed_s += dt;
+            if st.out_len_s > 0.0 {
+                st.out_elapsed_s += dt;
+            } else if let Some(to_end) = Self::time_to_end(m, &st) {
+                let wall = to_end / m.rate;
+                if ended || wall <= m.blend_out {
+                    st.out_len_s = m.blend_out.max(f32::MIN_POSITIVE);
+                    st.out_elapsed_s = if m.blend_out <= 0.0 {
+                        st.out_len_s
+                    } else {
+                        (m.blend_out - wall).max(0.0)
+                    };
+                }
+            }
+            if st.from_frozen && st.blend_in(m) >= 1.0 {
+                st.from_frozen = false;
+            }
+            let w = if st.from_frozen {
+                st.blend_out()
+            } else {
+                st.blend_in(m) * st.blend_out()
+            };
+            if m.root_motion && self.root_motion_enabled {
+                let base = self.root_motion;
+                self.root_motion = RootMotionDelta::default();
+                self.root_motion.add_scaled(&base, 1.0 - w);
+                self.root_motion.add_scaled(&motion, w);
+            }
+            let done = st.out_len_s > 0.0 && st.out_elapsed_s >= st.out_len_s;
+            if done {
+                notifies.push(AnimNotify::ActionFinished {
+                    tag: AnimTag::from_name(&m.name),
+                });
+                self.montages[slot] = None;
+            } else {
+                self.montages[slot] = Some(st);
+            }
+        }
+    }
+
+    /// Clip seconds until the montage ends, following its sections; `None` when they loop.
+    fn time_to_end(m: &BMontage, st: &MontageState) -> Option<f32> {
+        let mut section = st.section as usize;
+        let mut total = (m.sections[section].end - st.time_s).max(0.0);
+        // A chain longer than the section count has come back on itself.
+        for _ in 0..m.sections.len() {
+            let Some(n) = m.sections[section].next else {
+                return Some(total);
+            };
+            section = n as usize;
+            total += m.sections[section].end - m.sections[section].start;
+        }
+        None
     }
 
     /// Moves each eased float toward its value as set, by `1 - e^(-dt / ease_s)` of the gap.
@@ -594,6 +895,10 @@ impl AnimGraphInstance {
                 self.advance_machine(graph, *m, dt, weight, emit, notifies);
                 self.mark(node);
             }
+            BNode::Slot { input, .. } => {
+                self.advance(graph, *input, dt, weight, emit, notifies);
+                self.mark(node);
+            }
         }
     }
 
@@ -619,6 +924,7 @@ impl AnimGraphInstance {
             BNode::Additive { base, .. } | BNode::Layered { base, .. } => {
                 self.progress(graph, *base)
             }
+            BNode::Slot { input, .. } => self.progress(graph, *input),
             BNode::Machine(m) => {
                 let state = self.machines[*m as usize].current;
                 let n = graph.machines[*m as usize].states[state as usize].node;
@@ -870,6 +1176,31 @@ impl AnimGraphInstance {
                 }
                 if let Some(slot) = last.get_mut(*m as usize) {
                     slot.copy_from(out);
+                }
+            }
+            BNode::Slot { slot, input, mask } => {
+                self.eval(graph, *input, out, scratch, last)?;
+                let k = graph.machines.len() + *slot as usize;
+                if let Some(st) = self.montages[*slot as usize] {
+                    let m = &graph.montages[st.montage as usize];
+                    let clip = &graph.clips[m.clip as usize];
+                    let (temp, _) = split(scratch)?;
+                    clip.sample(&graph.skeleton, st.time_s, temp)?;
+                    if m.root_motion && self.root_motion_enabled {
+                        clip.strip_root(&graph.skeleton, st.time_s, temp);
+                    }
+                    let (fade_in, fade_out) = (st.blend_in(m), st.blend_out());
+                    if st.from_frozen {
+                        // From the slot's last pose toward the montage, then the whole of
+                        // that toward the input as it blends out.
+                        temp.blend_toward(&self.frozen[k], 1.0 - fade_in);
+                        out.blend_masked(temp, fade_out, mask);
+                    } else {
+                        out.blend_masked(temp, fade_in * fade_out, mask);
+                    }
+                }
+                if let Some(l) = last.get_mut(k) {
+                    l.copy_from(out);
                 }
             }
         }

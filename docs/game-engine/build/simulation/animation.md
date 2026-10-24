@@ -65,7 +65,7 @@ parameters and dump a pose.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** One-shot montages (attack, reload, hit react) play in slot nodes over the graph with blend
 in and out, sections and notifies, started by gameplay.

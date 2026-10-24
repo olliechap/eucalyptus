@@ -42,7 +42,7 @@ fn graph_state_reflects() {
     assert_eq!(AnimGraphState::from_value(&value).unwrap(), state);
     let info = AnimGraphState::type_info();
     let names: Vec<_> = info.fields.iter().map(|f| f.name).collect();
-    assert_eq!(names, ["graph", "params", "machines"]);
+    assert_eq!(names, ["graph", "params", "machines", "montages"]);
 }
 
 /// Records zone opens and closes.

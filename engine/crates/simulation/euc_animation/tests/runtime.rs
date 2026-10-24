@@ -1254,7 +1254,7 @@ fn every_node_kind_has_a_template_a_name_and_a_summary() {
     let templates = euc_animation::GraphNode::templates();
     let kinds: std::collections::BTreeSet<&str> = templates.iter().map(|t| t.kind()).collect();
     assert_eq!(kinds.len(), templates.len(), "one template per kind");
-    assert_eq!(kinds.len(), 7);
+    assert_eq!(kinds.len(), 8);
     assert!(templates.iter().all(|t| !t.summary().is_empty()));
 }
 
