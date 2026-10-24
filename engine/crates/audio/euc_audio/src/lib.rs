@@ -22,12 +22,14 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod capture;
+mod codec;
 mod cue;
 mod engine;
 mod event;
 mod ring;
 mod rt;
 mod spatial;
+mod stream;
 
 #[cfg(feature = "device")]
 mod device;
@@ -38,6 +40,10 @@ use thiserror::Error;
 #[cfg(feature = "tools")]
 pub use agent_surface::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use capture::{capture, encode_wav16, Capture, MAX_CAPTURE_FRAMES};
+pub use codec::{
+    decode_media, encode_media, media_format, open_decoder, MediaCodec, StreamDecoder,
+    StreamFormat, ADPCM_BLOCK_FRAMES,
+};
 pub use cue::{
     capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,
     AcousticRay, DistanceBands, DuckRule, HrtfParams, LatencyMarker, OcclusionResult,
@@ -77,6 +83,8 @@ pub const SETTING_MONO: &str = "snd.mono";
 pub const SETTING_DYNAMIC_RANGE: &str = "snd.dynamic_range";
 pub const SETTING_BUFFER_FRAMES: &str = "snd.buffer_frames";
 pub const SETTING_MAX_VOICES: &str = "snd.max_voices";
+pub const SETTING_MAX_STREAMS: &str = "snd.max_streams";
+pub const SETTING_STREAM_BUFFER_MS: &str = "snd.stream_buffer_ms";
 pub const SETTING_MAX_VIRTUAL_VOICES: &str = "snd.max_virtual_voices";
 pub const SETTING_MEMORY_BUDGET_MB: &str = "snd.memory_budget_mb";
 pub const SETTING_HRTF: &str = "snd.hrtf";
@@ -124,6 +132,11 @@ pub struct AudioConfig {
     /// Output device name; empty is the system default.
     pub output_device: String,
     pub media_slots: u32,
+    /// Streamed voices that may be real at once (`snd.max_streams`).
+    pub max_streams: u16,
+    /// How far ahead of the mixer each stream's ring is kept, in milliseconds
+    /// (`snd.stream_buffer_ms`).
+    pub stream_buffer_ms: u32,
     /// Seed for variation picks.
     pub seed: u64,
     /// Simulation tick rate, for [`AudioEngine::post_at_tick`].
@@ -142,6 +155,8 @@ impl Default for AudioConfig {
             memory_budget_bytes: 312 * 1024 * 1024,
             output_device: String::new(),
             media_slots: 1024,
+            max_streams: 32,
+            stream_buffer_ms: 500,
             seed: 0x5eed,
             tick_hz: 120,
             mix: MixSettings::default(),
@@ -168,6 +183,12 @@ impl AudioConfig {
         }
         if let Some(v) = int(SETTING_MAX_VIRTUAL_VOICES, 256, 8192) {
             config.max_virtual_voices = v as u32;
+        }
+        if let Some(v) = int(SETTING_MAX_STREAMS, 1, 256) {
+            config.max_streams = v as u16;
+        }
+        if let Some(v) = int(SETTING_STREAM_BUFFER_MS, 250, 2000) {
+            config.stream_buffer_ms = v as u32;
         }
         if let Some(v) = int(SETTING_MEMORY_BUDGET_MB, 32, 2048) {
             config.memory_budget_bytes = v as u64 * 1024 * 1024;
@@ -260,6 +281,8 @@ pub enum AudioError {
     Config(String),
     #[error("this engine renders on a device or split renderer, not through mix")]
     NotHeadless,
+    #[error("media: {0}")]
+    Decode(String),
 }
 
 /// Decibels to linear gain. -100 dB and below is silence.

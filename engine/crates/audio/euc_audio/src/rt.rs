@@ -4,10 +4,11 @@
 //! and media slots are allocated when the renderer is built, commands arrive through the
 //! lock-free ring, and media is handed back to the game thread to be freed there.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::codec::{decode_adpcm_block, media_data, media_format, MediaCodec, ADPCM_BLOCK_FRAMES};
 use crate::cue::{HrtfParams, HRTF_DELAY_FRAMES};
 use crate::ring::{Consumer, Producer};
 use crate::spatial::{ChannelGains, MAX_CHANNELS};
@@ -22,10 +23,11 @@ const RAMP_FRAMES: u32 = 240;
 /// Per source channel (mono or stereo) per output channel gains.
 pub(crate) type GainMatrix = [ChannelGains; 2];
 
-/// Decoded PCM, shared read-only with the audio thread.
+/// Media shared read-only with the audio thread: decoded PCM, resident ADPCM the mixer
+/// decodes as it plays, or streamed media, which the mixer reads from a voice's ring.
 #[derive(Debug)]
 pub struct Media {
-    samples: Box<[f32]>,
+    data: MediaData,
     channels: usize,
     sample_rate: u32,
     frames: usize,
@@ -52,12 +54,51 @@ impl Media {
             .map(|s| if s.is_finite() { *s } else { 0.0 })
             .collect();
         Some(Self {
-            samples,
+            data: MediaData::Pcm(samples),
             channels,
             sample_rate,
             frames,
             loop_start: if loop_start < frames { loop_start } else { 0 },
         })
+    }
+
+    /// Encoded media (see `codec`). Resident 16-bit PCM is decoded here; resident ADPCM stays
+    /// encoded and the mixer decodes it; streamed media is read through a stream per voice.
+    pub(crate) fn encoded(
+        bytes: Arc<[u8]>,
+        streamed: bool,
+        loop_start: usize,
+    ) -> Result<Self, crate::AudioError> {
+        let format = media_format(&bytes)?;
+        let frames = usize::try_from(format.frames)
+            .map_err(|_| crate::AudioError::Decode("media too long".into()))?;
+        let data = match (streamed, format.codec) {
+            (true, _) => MediaData::Streamed(bytes),
+            (false, MediaCodec::ImaAdpcm) => MediaData::Adpcm(bytes),
+            (false, _) => {
+                let (samples, _) = crate::codec::decode_media(&bytes)?;
+                MediaData::Pcm(samples.into_boxed_slice())
+            }
+        };
+        Ok(Self {
+            data,
+            channels: format.channels,
+            sample_rate: format.sample_rate,
+            frames,
+            loop_start: if loop_start < frames { loop_start } else { 0 },
+        })
+    }
+
+    /// The encoded bytes of streamed media.
+    pub(crate) fn streamed(&self) -> Option<&Arc<[u8]>> {
+        match &self.data {
+            MediaData::Streamed(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn loop_start(&self) -> usize {
+        self.loop_start
     }
 
     pub fn frames(&self) -> usize {
@@ -82,9 +123,28 @@ impl Media {
         self.sample_rate
     }
 
+    /// Resident bytes: decoded samples, or the encoded data.
     pub fn bytes(&self) -> u64 {
-        (self.samples.len() * std::mem::size_of::<f32>()) as u64
+        match &self.data {
+            MediaData::Pcm(samples) => (samples.len() * std::mem::size_of::<f32>()) as u64,
+            MediaData::Adpcm(bytes) | MediaData::Streamed(bytes) => bytes.len() as u64,
+        }
     }
+}
+
+#[derive(Debug)]
+enum MediaData {
+    Pcm(Box<[f32]>),
+    /// Encoded media, header and all.
+    Adpcm(Arc<[u8]>),
+    Streamed(Arc<[u8]>),
+}
+
+/// The audio thread's end of a stream: decoded frames, and whether the decoder has finished.
+/// It goes back to the game thread with its voice, so it is never dropped on the audio thread.
+pub(crate) struct StreamReader {
+    pub frames: Consumer<f32>,
+    pub ended: Arc<AtomicBool>,
 }
 
 /// Start of a real voice.
@@ -107,6 +167,8 @@ pub(crate) struct VoiceStart {
     pub hrtf: Option<HrtfParams>,
     /// Report the first sample's time for the latency marker.
     pub marker: bool,
+    /// For a streamed voice, the media frame its stream starts at; `cursor` counts from it.
+    pub origin: f64,
 }
 
 /// Game thread to audio thread.
@@ -118,7 +180,8 @@ pub(crate) enum RtCommand {
     DetachMedia {
         slot: u32,
     },
-    Start(VoiceStart),
+    /// A streamed voice comes with its stream.
+    Start(VoiceStart, Option<StreamReader>),
     Update {
         voice: u32,
         generation: u32,
@@ -153,7 +216,10 @@ pub(crate) enum RtEvent {
         generation: u32,
         cursor: f64,
         natural: bool,
+        stream: Option<StreamReader>,
     },
+    /// A stream whose start the audio thread refused.
+    StreamReturned(StreamReader),
     /// Media the game asked to detach, returned so it is freed off the audio thread.
     MediaDetached { slot: u32, media: Arc<Media> },
     /// A marked voice's first sample: the callback that rendered it started at callback_at,
@@ -176,6 +242,21 @@ pub(crate) struct RtShared {
     pub max_callback_ns: AtomicU64,
     pub device_errors: AtomicU64,
     pub active_voices: AtomicU64,
+    /// Blocks in which a streamed voice found its ring empty and played silence.
+    pub stream_underruns: AtomicU64,
+    /// One more than the least lead any stream had after a block, in microseconds of media;
+    /// 0 until a stream plays.
+    pub stream_lead_us: AtomicU64,
+}
+
+impl RtShared {
+    fn record_lead(&self, us: u64) {
+        let _ = self
+            .stream_lead_us
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                (old == 0 || us + 1 < old).then_some(us + 1)
+            });
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,6 +298,92 @@ struct RtVoice {
     marker: bool,
     /// Frames into this callback of the first sample of a marked voice.
     marker_offset: Option<u32>,
+    stream: Option<StreamReader>,
+    origin: f64,
+    /// The last two frames taken from the stream, and how many it has given.
+    window: [[f32; 2]; 2],
+    popped: u64,
+    /// The ADPCM block decoded into `adpcm`, if any.
+    adpcm_block: Option<usize>,
+    adpcm: [f32; ADPCM_BLOCK_FRAMES * 2],
+}
+
+/// What a voice reads for one output frame.
+enum Fetch {
+    Pair([f32; 2], [f32; 2]),
+    /// The stream's ring ran dry.
+    Starved,
+    Ended,
+}
+
+impl RtVoice {
+    /// Frames `i` and `next` of resident media.
+    fn fetch_resident(&mut self, media: &Media, i: usize, next: Option<usize>) -> Fetch {
+        let channels = media.channels;
+        let mut a = [0.0; 2];
+        let mut b = [0.0; 2];
+        match &media.data {
+            MediaData::Pcm(samples) => {
+                for s in 0..channels {
+                    a[s] = samples[i * channels + s];
+                    b[s] = next.map_or(0.0, |n| samples[n * channels + s]);
+                }
+            }
+            MediaData::Adpcm(bytes) => {
+                a = self.adpcm_frame(bytes, media, i);
+                if let Some(n) = next {
+                    b = self.adpcm_frame(bytes, media, n);
+                }
+            }
+            MediaData::Streamed(_) => return Fetch::Ended,
+        }
+        Fetch::Pair(a, b)
+    }
+
+    fn adpcm_frame(&mut self, bytes: &[u8], media: &Media, frame: usize) -> [f32; 2] {
+        let block = frame / ADPCM_BLOCK_FRAMES;
+        if self.adpcm_block != Some(block) {
+            decode_adpcm_block(
+                media_data(bytes),
+                media.channels,
+                media.frames as u64,
+                block,
+                &mut self.adpcm,
+            );
+            self.adpcm_block = Some(block);
+        }
+        let at = (frame % ADPCM_BLOCK_FRAMES) * media.channels;
+        let mut out = [0.0; 2];
+        out[..media.channels].copy_from_slice(&self.adpcm[at..at + media.channels]);
+        out
+    }
+
+    /// Frames `i` and `i + 1` of the voice's stream, taking frames from its ring as needed.
+    fn fetch_stream(&mut self, channels: usize, i: usize) -> Fetch {
+        let Some(stream) = self.stream.as_mut() else {
+            return Fetch::Ended;
+        };
+        let need = i as u64 + 2;
+        while self.popped < need {
+            // Read `ended` first: once it is set, everything the decoder wrote is in the ring.
+            let ended = stream.ended.load(Ordering::Acquire);
+            if stream.frames.len() < channels {
+                if !ended {
+                    return Fetch::Starved;
+                }
+                // The last frame plays against silence, as resident media's does.
+                if self.popped == i as u64 + 1 {
+                    return Fetch::Pair(self.window[1], [0.0; 2]);
+                }
+                return Fetch::Ended;
+            }
+            let mut frame = [0.0; 2];
+            stream.frames.pop_slice(&mut frame[..channels]);
+            self.window = [self.window[1], frame];
+            self.popped += 1;
+        }
+        Fetch::Pair(self.window[0], self.window[1])
+    }
 }
 
 impl RtVoice {
@@ -247,6 +414,12 @@ impl RtVoice {
         delay_pos: 0,
         marker: false,
         marker_offset: None,
+        stream: None,
+        origin: 0.0,
+        window: [[0.0; 2]; 2],
+        popped: 0,
+        adpcm_block: None,
+        adpcm: [0.0; ADPCM_BLOCK_FRAMES * 2],
     };
 }
 
@@ -444,7 +617,7 @@ impl AudioRenderer {
                         }
                     }
                 }
-                RtCommand::Start(start) => self.start(&start),
+                RtCommand::Start(start, stream) => self.start(&start, stream),
                 RtCommand::Update {
                     voice,
                     generation,
@@ -519,20 +692,31 @@ impl AudioRenderer {
         }
     }
 
-    fn start(&mut self, start: &VoiceStart) {
+    fn start(&mut self, start: &VoiceStart, stream: Option<StreamReader>) {
         let index = start.voice as usize;
-        if index >= self.voices.len() {
-            return;
-        }
-        if self.voices[index].state == VoiceState::Playing {
+        if index < self.voices.len() && self.voices[index].state == VoiceState::Playing {
             self.end_voice(index, false);
         }
-        if self.voices[index].state != VoiceState::Free {
-            // The old voice has not been reported yet. Refuse rather than lose it.
+        if self
+            .voices
+            .get(index)
+            .is_none_or(|v| v.state != VoiceState::Free)
+        {
+            // The old voice has not been reported yet. Refuse rather than lose it, and send the
+            // stream back so it is not freed here.
+            if let Some(stream) = stream
+                && let Err(RtEvent::StreamReturned(stream)) =
+                    self.events.push(RtEvent::StreamReturned(stream))
+            {
+                // No room to send it back: leaking it is better than freeing on this thread.
+                std::mem::forget(stream);
+            }
             return;
         }
         let v = &mut self.voices[index];
         *v = RtVoice::FREE;
+        v.stream = stream;
+        v.origin = start.origin;
         v.state = VoiceState::Playing;
         v.generation = start.generation;
         v.media = start.media;
@@ -559,17 +743,21 @@ impl AudioRenderer {
 
     fn end_voice(&mut self, index: usize, natural: bool) {
         let v = &mut self.voices[index];
-        let event = RtEvent::VoiceEnded {
+        match self.events.push(RtEvent::VoiceEnded {
             voice: index as u32,
             generation: v.generation,
-            cursor: v.cursor,
+            cursor: v.origin + v.cursor,
             natural,
-        };
-        if self.events.push(event).is_ok() {
-            v.state = VoiceState::Free;
-        } else {
-            v.state = VoiceState::Unreported { natural };
-            self.pending_reports += 1;
+            stream: v.stream.take(),
+        }) {
+            Ok(()) => v.state = VoiceState::Free,
+            Err(event) => {
+                if let RtEvent::VoiceEnded { stream, .. } = event {
+                    v.stream = stream;
+                }
+                v.state = VoiceState::Unreported { natural };
+                self.pending_reports += 1;
+            }
         }
     }
 
@@ -580,10 +768,14 @@ impl AudioRenderer {
                     let event = RtEvent::VoiceEnded {
                         voice: index as u32,
                         generation: v.generation,
-                        cursor: v.cursor,
+                        cursor: v.origin + v.cursor,
                         natural,
+                        stream: v.stream.take(),
                     };
-                    if self.events.push(event).is_err() {
+                    if let Err(event) = self.events.push(event) {
+                        if let RtEvent::VoiceEnded { stream, .. } = event {
+                            v.stream = stream;
+                        }
                         break;
                     }
                     v.state = VoiceState::Free;
@@ -688,6 +880,7 @@ impl AudioRenderer {
         let buf = &mut self.bus_buf[bus * BLOCK * channels..(bus + 1) * BLOCK * channels];
         let src_channels = media.channels;
         let len = media.frames as f64;
+        let streamed = v.stream.is_some();
         // Step and low-pass move to their targets across the block.
         let step_delta = (v.target_step - v.step) / frames as f64;
         let lp_delta = (v.target_lowpass - v.lowpass) / frames as f32;
@@ -697,18 +890,30 @@ impl AudioRenderer {
             }
             let i = v.cursor as usize;
             let frac = (v.cursor - i as f64) as f32;
-            let next = if i + 1 < media.frames {
-                Some(i + 1)
-            } else if v.looping {
-                Some(media.loop_start)
+            let fetched = if streamed {
+                v.fetch_stream(src_channels, i)
             } else {
-                None
+                let next = if i + 1 < media.frames {
+                    Some(i + 1)
+                } else if v.looping {
+                    Some(media.loop_start)
+                } else {
+                    None
+                };
+                v.fetch_resident(media, i, next)
+            };
+            let (a, b) = match fetched {
+                Fetch::Pair(a, b) => (a, b),
+                Fetch::Ended => return Some(true),
+                Fetch::Starved => {
+                    // An underrun: silence until the decoder catches up, never a decode here.
+                    self.shared.stream_underruns.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
             };
             let mut x = [0.0f32; 2];
             for (s, xs) in x.iter_mut().enumerate().take(src_channels) {
-                let a = media.samples[i * src_channels + s];
-                let b = next.map_or(0.0, |n| media.samples[n * src_channels + s]);
-                *xs = a + (b - a) * frac;
+                *xs = a[s] + (b[s] - a[s]) * frac;
             }
             v.lowpass += lp_delta;
             if v.lowpass < 1.0 {
@@ -777,7 +982,8 @@ impl AudioRenderer {
             }
             v.step += step_delta;
             v.cursor += v.step.max(0.0);
-            if v.cursor >= len {
+            // A stream loops in its decoder, so its cursor only counts up.
+            if !streamed && v.cursor >= len {
                 if v.looping {
                     v.cursor = media.wrap(v.cursor);
                 } else {
@@ -787,6 +993,13 @@ impl AudioRenderer {
         }
         v.step = v.target_step;
         v.lowpass = v.target_lowpass;
+        if let Some(stream) = &v.stream
+            && !stream.ended.load(Ordering::Acquire)
+        {
+            let lead = (stream.frames.len() / src_channels) as u64;
+            self.shared
+                .record_lead(lead * 1_000_000 / u64::from(media.sample_rate));
+        }
         None
     }
 
