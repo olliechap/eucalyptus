@@ -34,6 +34,8 @@
 #![forbid(unsafe_code)]
 
 mod action;
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod assemble;
 mod context;
 mod control;
@@ -55,6 +57,8 @@ mod runtime;
 mod trigger;
 
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
+#[cfg(feature = "tools")]
+pub use agent_surface::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use assemble::{InputFrameAssembler, InputFrameComponent};
 pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};
 pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};

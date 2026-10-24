@@ -39,49 +39,44 @@
 
 #![forbid(unsafe_code)]
 
-mod ai;
-mod anim;
 mod engine;
 mod games;
 mod http;
-mod input;
 mod kernel;
-mod lighting;
 mod mcp;
-mod nav;
 mod sessions;
 pub mod studio;
 mod sync_lane;
 mod tasks;
 pub mod token;
-mod vfx;
 
 use std::path::Path;
 
 use euc_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
-pub use ai::AiSurface;
-pub use anim::AnimSurface;
 pub use engine::EngineSurface;
+pub use euc_animation::AnimSurface;
 pub use euc_asset_pipeline::AssetSurface;
 pub use euc_audio::{AudioSurface, AUDIO_CAPTURE_DIR};
+pub use euc_behavior::AiSurface;
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
+pub use euc_input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use euc_io::IoSurface;
+pub use euc_lighting::LightSurface;
 pub use euc_materials::MaterialSurface;
+pub use euc_nav_build::NavSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
 pub use euc_post::PostSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
+pub use euc_vfx::VfxSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
-pub use input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use kernel::KernelSurface;
-pub use lighting::LightSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
-pub use nav::NavSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
@@ -90,7 +85,6 @@ pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
 pub use tasks::TaskSurface;
 pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
-pub use vfx::VfxSurface;
 
 /// The `asset_*` surface for the project at `root`, drawing mesh previews with the renderer's
 /// CPU preview.
@@ -138,10 +132,10 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(MemorySurface)?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
-    registry.register(AiSurface(sessions.clone()))?;
+    registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
-    registry.register(AnimSurface(sessions.clone()))?;
-    registry.register(LightSurface(sessions.clone()))?;
+    registry.register(AnimSurface::new(sessions.clone()))?;
+    registry.register(LightSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;
     registry.register(GameplaySurface::new(root))?;

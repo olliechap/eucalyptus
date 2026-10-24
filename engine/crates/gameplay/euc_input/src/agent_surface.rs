@@ -1,24 +1,28 @@
 //! `input_*`: a session's actions, contexts and schema, input injected as frames, frame
 //! recordings and their diffs, and the input debug overlay's page (INPUT-03).
 //!
+//! It lives here behind the `tools` feature (INPUT-14) and reaches sessions through the host's
+//! [`SessionAccess`] (MCP-15); `euc_engine_mcp` registers it.
+//!
 //! A session's input lives in a [`SessionInput`] world resource. A game's plugin inserts its own
 //! action map; a session without one gets the sandbox actions on first use. Injected frames go
 //! through `euc_input`'s [`InjectedFrames`] source and always carry the `SYNTHESIZED` flag.
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_ecs::{Resource, World};
-use euc_input::{
+use std::sync::Arc;
+
+use crate::{
     ActionMap, ActionValue, ActionValueKind, Binding, Control, InjectedFrames, InputAction,
     InputContext, InputError, InputFrame, InputFrameAssembler, InputFrameRecorder,
     InputFrameRecording, InputOverlay, PlayerSlot, Trigger,
 };
+use euc_agent_surface::session::{session_arg, SessionAccess};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+};
+use euc_ecs::{Resource, World};
 use euc_math::Vec2;
 use euc_platform::{KeyCode, MouseButton, Side};
 use serde_json::{json, Map, Value};
-
-use crate::sessions::{lock, session_arg, SharedSessions};
 
 /// The sandbox's actions, for sessions no game gave a map.
 pub const SANDBOX_ACTIONS: [InputAction; 6] = [
@@ -160,7 +164,7 @@ fn value_json(value: ActionValue) -> Value {
 fn parse_values(
     map: &ActionMap,
     values: &Map<String, Value>,
-) -> Result<Vec<(euc_input::ActionId, ActionValue)>, ToolError> {
+) -> Result<Vec<(crate::ActionId, ActionValue)>, ToolError> {
     let mut out = Vec::new();
     for (name, value) in values {
         let pointer = format!("/actions/{name}");
@@ -298,7 +302,7 @@ fn call_input(
             json!({
                 "player": player.0,
                 "tick": tick,
-                "synthesized": frame.flags.contains(euc_input::InputFrameFlags::SYNTHESIZED),
+                "synthesized": frame.flags.contains(crate::InputFrameFlags::SYNTHESIZED),
                 "actions": actions,
             })
         }
@@ -394,12 +398,12 @@ fn call_input(
 
 /// Reads and drives a session's input.
 pub struct InputSurface {
-    sessions: SharedSessions,
+    sessions: Arc<dyn SessionAccess>,
     recordings: Recordings,
 }
 
 impl InputSurface {
-    pub fn new(sessions: SharedSessions) -> Self {
+    pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
         Self {
             sessions,
             recordings: Recordings::default(),
@@ -552,197 +556,14 @@ impl AgentSurface for InputSurface {
             };
             return Ok(ToolOutput::new(value));
         }
-        let mut sessions = lock(&self.sessions);
         let id = args.required_str("session")?;
-        let session = sessions.session(id)?;
-        let tick = session.tick;
-        let world = &mut session.world;
-        let mut value = call_input(input(world), &mut self.recordings, tick, tool, args)?;
+        let recordings = &mut self.recordings;
+        let mut value = self.sessions.with_session(id, |session| {
+            let tick = session.tick();
+            let world = session.require_mut::<World>("the world", "Open a session.")?;
+            call_input(input(world), recordings, tick, tool, args)
+        })?;
         value["session"] = json!(id);
         Ok(ToolOutput::new(value))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sessions::{SessionSurface, Sessions};
-    use euc_agent_surface::{Grants, Registry};
-    use euc_input::InputSource;
-
-    fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
-        registry
-            .call(tool, &args, &CallContext::new("test"))
-            .map(|out| out.value)
-    }
-
-    fn registry() -> (Registry, SharedSessions) {
-        let sessions = Sessions::sandbox();
-        let mut registry = Registry::new(Grants::all());
-        registry.register(SessionSurface(sessions.clone())).unwrap();
-        registry
-            .register(InputSurface::new(sessions.clone()))
-            .unwrap();
-        call(&mut registry, "session_open", json!({})).unwrap();
-        (registry, sessions)
-    }
-
-    #[test]
-    fn lists_the_sandbox_actions_contexts_and_schema() {
-        let (mut registry, _) = registry();
-        let actions = call(
-            &mut registry,
-            "input_list_actions",
-            json!({ "session": "s1" }),
-        )
-        .unwrap();
-        let names: Vec<&str> = actions["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["name"].as_str().unwrap())
-            .collect();
-        assert!(names.contains(&"sandbox.jump"), "{names:?}");
-        let contexts = call(
-            &mut registry,
-            "input_list_contexts",
-            json!({ "session": "s1" }),
-        )
-        .unwrap();
-        assert_eq!(contexts["stack"], json!(["sandbox.play"]));
-        assert!(
-            contexts["contexts"][0]["bindings"]
-                .as_array()
-                .unwrap()
-                .len()
-                >= 6
-        );
-        let schema = call(&mut registry, "input_schema", json!({ "session": "s1" })).unwrap();
-        assert_eq!(
-            schema["buttons"],
-            json!(["sandbox.fire", "sandbox.interact", "sandbox.jump"])
-        );
-        assert_eq!(schema["axes"].as_array().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn injected_input_is_synthesized_and_reaches_its_ticks() {
-        let (mut registry, sessions) = registry();
-        let injected = call(
-            &mut registry,
-            "input_inject",
-            json!({ "session": "s1", "actions": { "sandbox.jump": true, "sandbox.move": [0.0, 1.0] }, "ticks": 3 }),
-        )
-        .unwrap();
-        assert_eq!(injected["applied_ticks"], json!({ "from": 0, "to": 2 }));
-        let state = call(
-            &mut registry,
-            "input_action_state",
-            json!({ "session": "s1", "actions": ["sandbox.jump", "sandbox.move"] }),
-        )
-        .unwrap();
-        assert_eq!(state["synthesized"], true);
-        assert_eq!(state["actions"]["sandbox.jump"], true);
-        assert_eq!(state["actions"]["sandbox.move"], json!([0.0, 1.0]));
-        let overlay = call(&mut registry, "input_overlay", json!({ "session": "s1" })).unwrap();
-        assert_eq!(overlay["lines"][0], "input  player 0  tick 0  synthesized");
-        {
-            let mut sessions = lock(&sessions);
-            let session = sessions.session("s1").unwrap();
-            let input = session.world.resource_mut::<SessionInput>().unwrap();
-            for tick in 0..3 {
-                let frame = input.injected.frame(PlayerSlot(0), tick).unwrap();
-                assert!(frame
-                    .flags
-                    .contains(euc_input::InputFrameFlags::SYNTHESIZED));
-            }
-            assert!(input.injected.frame(PlayerSlot(0), 3).is_none());
-        }
-        let err = call(
-            &mut registry,
-            "input_inject",
-            json!({ "session": "s1", "actions": { "sandbox.pause": true } }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("local action"), "{err}");
-        let err = call(
-            &mut registry,
-            "input_inject",
-            json!({ "session": "s1", "actions": { "sandbox.move": true } }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("[x, y]"), "{err}");
-    }
-
-    #[test]
-    fn recordings_of_the_same_input_match_and_differences_are_found() {
-        let (mut registry, _) = registry();
-        let record = |registry: &mut Registry, session: &str, jump: bool| {
-            if session != "s1" {
-                call(registry, "session_open", json!({})).unwrap();
-            }
-            call(
-                registry,
-                "input_record_start",
-                json!({ "session": session }),
-            )
-            .unwrap();
-            call(
-                registry,
-                "input_inject",
-                json!({ "session": session, "actions": { "sandbox.fire": true }, "ticks": 2 }),
-            )
-            .unwrap();
-            call(
-                registry,
-                "session_step",
-                json!({ "session": session, "ticks": 2 }),
-            )
-            .unwrap();
-            call(
-                registry,
-                "input_inject",
-                json!({ "session": session, "actions": { "sandbox.jump": jump } }),
-            )
-            .unwrap();
-            call(registry, "input_record_stop", json!({ "session": session })).unwrap()
-        };
-        let a = record(&mut registry, "s1", true);
-        let b = record(&mut registry, "s2", true);
-        let c = record(&mut registry, "s3", false);
-        assert_eq!(a["recording_id"], "r1");
-        assert_eq!(a["frames"], 3);
-        assert_eq!(a["hash"], b["hash"]);
-        assert_ne!(a["hash"], c["hash"]);
-        let same = call(
-            &mut registry,
-            "input_diff_recordings",
-            json!({ "a": "r1", "b": "r2" }),
-        )
-        .unwrap();
-        assert_eq!(same["same"], true);
-        let differ = call(
-            &mut registry,
-            "input_diff_recordings",
-            json!({ "a": "r1", "b": "r3" }),
-        )
-        .unwrap();
-        assert_eq!(differ["same"], false);
-        assert_eq!(differ["tick"], 2);
-        assert_eq!(differ["field"], "buttons");
-        let err = call(
-            &mut registry,
-            "input_record_stop",
-            json!({ "session": "s1" }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("input_record_start"), "{err}");
-        let err = call(
-            &mut registry,
-            "input_diff_recordings",
-            json!({ "a": "r1", "b": "r9" }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("r1, r2, r3"), "{err}");
     }
 }

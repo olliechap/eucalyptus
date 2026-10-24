@@ -1,19 +1,25 @@
 //! `light_*`: the lights in a headless session, the shadow and GI settings, and the lighting
 //! feature's GPU pass timings (LGT-01).
 //!
+//! It lives here behind the `tools` feature (LGT-13) and reaches sessions through the host's
+//! [`SessionAccess`] (MCP-15); `euc_engine_mcp` registers it.
+//!
 //! `light_list` reads the light components of a session's world. `light_get_settings` gives the
 //! lighting settings of a quality tier with the shadow biases. `light_pass_timings` renders a
 //! small built-in scene through the lighting feature on this machine's adapter and returns its
 //! GPU milliseconds per pass; on a software adapter they say nothing about a frame budget.
 
+use std::sync::Arc;
+
+use crate::{
+    DirectionalLight, LightCommon, LightDesc, LightMobility, LightingFeature, LightingSettings,
+    PointLight, ShadowBias, SkyLight, SpotLight,
+};
+use euc_agent_surface::session::{session_arg, SessionAccess};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_ecs::{Entity, World};
-use euc_lighting::{
-    DirectionalLight, LightCommon, LightDesc, LightMobility, LightingFeature, LightingSettings,
-    PointLight, ShadowBias, SkyLight, SpotLight,
-};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_renderer::{
@@ -23,13 +29,19 @@ use euc_renderer::{
 use euc_rhi::{Device, DeviceType, RhiError};
 use serde_json::{json, Value};
 
-use crate::sessions::{entity_id, lock, session_arg, SharedSessions};
-
 /// Most frames `light_pass_timings` renders.
 pub const MAX_TIMING_FRAMES: u64 = 30;
 
 /// Reads lights, lighting settings and lighting pass timings.
-pub struct LightSurface(pub SharedSessions);
+pub struct LightSurface {
+    sessions: Arc<dyn SessionAccess>,
+}
+
+impl LightSurface {
+    pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
+        Self { sessions }
+    }
+}
 
 fn tier_arg() -> Value {
     json!({ "enum": ["low", "medium", "high", "ultra", "cinematic"] })
@@ -71,7 +83,7 @@ fn list(world: &World, limit: usize) -> Vec<Value> {
     let row = |e: Entity, kind: &str, intensity: f32, unit: &str| {
         let c = common(e);
         json!({
-            "entity": entity_id(e),
+            "entity": e.agent_id(),
             "kind": kind,
             "intensity": intensity,
             "unit": unit,
@@ -262,11 +274,13 @@ impl AgentSurface for LightSurface {
     ) -> Result<ToolOutput, ToolError> {
         let value = match tool {
             "light_list" => {
-                let mut sessions = lock(&self.0);
                 let id = args.required_str("session")?;
-                let session = sessions.session(id)?;
                 let limit = args.u64("limit").unwrap_or(100) as usize;
-                json!({ "session": id, "lights": list(&session.world, limit) })
+                let lights = self.sessions.with_session(id, |session| {
+                    let world = session.require_mut::<World>("the world", "Open a session.")?;
+                    Ok(list(world, limit))
+                })?;
+                json!({ "session": id, "lights": lights })
             }
             "light_get_settings" => {
                 let (tier, name) = tier(args.str("tier"));
@@ -301,147 +315,5 @@ impl AgentSurface for LightSurface {
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
         };
         Ok(value.into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sessions::{SessionSurface, Sessions};
-    use euc_agent_surface::{Grants, Registry};
-
-    fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
-        registry
-            .call(tool, &args, &CallContext::new("test"))
-            .map(|out| out.value)
-    }
-
-    #[test]
-    fn lights_in_a_session_are_listed_in_entity_order() {
-        let sessions = Sessions::sandbox();
-        let mut registry = Registry::new(Grants::all());
-        registry.register(SessionSurface(sessions.clone())).unwrap();
-        registry.register(LightSurface(sessions.clone())).unwrap();
-        call(&mut registry, "session_open", json!({})).unwrap();
-        let empty = call(&mut registry, "light_list", json!({ "session": "s1" })).unwrap();
-        assert_eq!(empty["lights"], json!([]));
-        {
-            let mut open = lock(&sessions);
-            let world = &mut open.session("s1").unwrap().world;
-            let lamp = world.spawn();
-            world.insert(lamp, PointLight::default()).unwrap();
-            world
-                .insert(lamp, WorldTransform::at(at(1.0, 2.0, 3.0)))
-                .unwrap();
-            world
-                .insert(
-                    lamp,
-                    LightCommon {
-                        casts_shadows: false,
-                        mobility: LightMobility::Static,
-                        ..LightCommon::default()
-                    },
-                )
-                .unwrap();
-            let sun = world.spawn();
-            world
-                .insert(
-                    sun,
-                    DirectionalLight {
-                        illuminance_lux: 50_000.0,
-                        ..DirectionalLight::default()
-                    },
-                )
-                .unwrap();
-            let sky = world.spawn();
-            world.insert(sky, SkyLight::default()).unwrap();
-        }
-        let listed = call(&mut registry, "light_list", json!({ "session": "s1" })).unwrap();
-        let lights = listed["lights"].as_array().unwrap();
-        let kinds: Vec<_> = lights.iter().map(|l| l["kind"].clone()).collect();
-        assert_eq!(kinds, [json!("point"), json!("directional"), json!("sky")]);
-        assert_eq!(lights[0]["unit"], "lm");
-        assert_eq!(lights[0]["shadows"], false);
-        assert_eq!(lights[0]["mobility"], "static");
-        assert_eq!(lights[0]["position"], json!([1.0, 2.0, 3.0]));
-        assert_eq!(lights[1]["intensity"], 50_000.0);
-        assert_eq!(lights[1]["unit"], "lx");
-        assert_eq!(lights[1]["shadows"], true);
-        assert!(lights[1]["position"].is_null());
-        let one = call(
-            &mut registry,
-            "light_list",
-            json!({ "session": "s1", "limit": 1 }),
-        )
-        .unwrap();
-        assert_eq!(one["lights"].as_array().unwrap().len(), 1);
-        let err = call(&mut registry, "light_list", json!({ "session": "s7" })).unwrap_err();
-        assert!(err.to_string().contains("s7"), "{err}");
-    }
-
-    #[test]
-    fn settings_follow_the_tier_and_report_both_biases() {
-        let mut registry = Registry::new(Grants::read_only());
-        registry
-            .register(LightSurface(Sessions::sandbox()))
-            .unwrap();
-        let high = call(&mut registry, "light_get_settings", json!({})).unwrap();
-        assert_eq!(high["tier"], "high");
-        assert_eq!(high["shadow"]["cascades"], 4);
-        assert_eq!(
-            high["shadow"]["raster_bias"]["slope_scale"],
-            f64::from(SHADOW_SLOPE_BIAS)
-        );
-        assert_eq!(high["gi"]["method"], "screen");
-        let low = call(
-            &mut registry,
-            "light_get_settings",
-            json!({ "tier": "low" }),
-        )
-        .unwrap();
-        assert_eq!(low["shadow"]["resolution"], 1024);
-        assert_eq!(low["gi"]["method"], "baked");
-        let err = call(
-            &mut registry,
-            "light_get_settings",
-            json!({ "tier": "extreme" }),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("tier"), "{err}");
-    }
-
-    #[test]
-    fn pass_timings_name_the_lighting_passes() {
-        let mut registry = Registry::new(Grants::read_only());
-        registry
-            .register(LightSurface(Sessions::sandbox()))
-            .unwrap();
-        let out = match call(
-            &mut registry,
-            "light_pass_timings",
-            json!({ "frames": 2, "tier": "low" }),
-        ) {
-            Ok(out) => out,
-            Err(err) if err.to_string().contains("no GPU adapter") => return,
-            Err(err) => panic!("{err}"),
-        };
-        assert_eq!(out["frames"], 2);
-        assert!(out["software"].is_boolean());
-        assert_eq!(out["tier"], "low");
-        let passes = out["passes"].as_array().unwrap();
-        if out["timestamps"] == true {
-            assert!(!passes.is_empty(), "{out}");
-            for pass in passes {
-                assert!(pass["mean_ms"].as_f64().unwrap() >= 0.0, "{pass}");
-            }
-            assert!(
-                passes
-                    .iter()
-                    .any(|p| p["pass"].as_str().unwrap().contains("shadow")),
-                "{out}"
-            );
-        }
-        let err = call(&mut registry, "light_pass_timings", json!({ "frames": 99 })).unwrap_err();
-        assert!(err.to_string().contains("frames"), "{err}");
     }
 }

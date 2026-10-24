@@ -9,7 +9,14 @@ publish.workspace = true
 side = "client"
 ships = true
 
+[features]
+# The `vfx_*` agent surface (VFX-16): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+euc_asset_pipeline = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }

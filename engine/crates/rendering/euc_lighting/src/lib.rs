@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod bench;
 pub mod cluster;
 pub mod components;
@@ -22,6 +24,8 @@ pub mod shadow;
 pub mod timing;
 pub mod units;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::LightSurface;
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     CelestialBody, DirectionalLight, LightCommon, LightDesc, LightImportance, LightKind,

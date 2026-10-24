@@ -37,6 +37,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod clip;
 mod debug;
 mod ecs;
@@ -53,6 +55,8 @@ mod rig;
 mod settings;
 mod skeleton;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::AnimSurface;
 pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
     MAX_LOOPS_PER_TICK,

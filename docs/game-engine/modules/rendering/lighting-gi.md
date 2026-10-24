@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** The Phase 2 path above, in `euc_lighting`. `LightingFeature` replaces the renderer's
+**Done.** The Phase 2 path above, in `euc_lighting`. `LightingFeature` replaces the renderer's The `light_*` surface lives in `euc_lighting` behind its `tools` feature and reaches a session through `euc_agent_surface`'s session access; `euc_engine_mcp` registers it (LGT-13).
 basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views, and `sky_radiance` reads back the two hemispheres the resolve uses, which the environment's drawn sky can follow.
 Light components (`PointLight`, `SpotLight`, `DirectionalLight`, `SkyLight`, `LightCommon`) use
 lumens, lux and nits, and are read from the ECS with `euc_physics::WorldTransform`. GPU

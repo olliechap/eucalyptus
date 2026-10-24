@@ -22,30 +22,30 @@ euc_reflect = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
 euc_io = { workspace = true, features = ["tools"] }
-euc_input = { workspace = true }
+euc_input = { workspace = true, features = ["tools"] }
 euc_platform = { workspace = true }
 euc_asset_db = { workspace = true }
 # Asset pipeline hosts the asset_* surface (APIPE-13); this crate registers it.
 euc_asset_pipeline = { workspace = true, features = ["tools"] }
 euc_renderer = { workspace = true }
 euc_physics = { workspace = true, features = ["tools"] }
-euc_animation = { workspace = true }
+euc_animation = { workspace = true, features = ["tools"] }
 # Diagnostics hosts the mem_* surface (MEM-05); this crate registers it.
 euc_diagnostics = { workspace = true, features = ["tools"] }
 euc_memory = { workspace = true }
 euc_nav = { workspace = true }
-euc_nav_build = { workspace = true }
-euc_behavior = { workspace = true }
+euc_nav_build = { workspace = true, features = ["tools"] }
+euc_behavior = { workspace = true, features = ["tools"] }
 euc_package = { workspace = true, features = ["tools"] }
 euc_gameplay = { workspace = true, features = ["tools"] }
 euc_audio = { workspace = true, features = ["tools"] }
 euc_script = { workspace = true, features = ["tools"] }
 euc_settings = { workspace = true, features = ["tools"] }
 euc_ui = { workspace = true, features = ["tools"] }
-euc_lighting = { workspace = true }
+euc_lighting = { workspace = true, features = ["tools"] }
 euc_post = { workspace = true, features = ["tools"] }
 euc_materials = { workspace = true, features = ["tools"] }
-euc_vfx = { workspace = true }
+euc_vfx = { workspace = true, features = ["tools"] }
 euc_rhi = { workspace = true }
 euc_math = { workspace = true }
 ron = { workspace = true }

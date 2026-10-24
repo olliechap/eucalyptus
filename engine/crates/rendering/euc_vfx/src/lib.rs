@@ -10,12 +10,16 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod debug;
 mod feature;
 mod settings;
 mod timing;
 mod world;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
 pub use euc_vfx_graph::{
