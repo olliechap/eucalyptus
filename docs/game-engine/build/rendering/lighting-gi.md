@@ -58,7 +58,7 @@ when one is present (skipped on the software driver), so budgets stop being unme
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | todo |
+| P3a | L | — | review |
 
 **Goal.** A compute path tracer over the test scenes (BVH on the CPU, traversal in compute) as ground
 truth for every later lighting WP.
@@ -68,6 +68,8 @@ truth for every later lighting WP.
 **Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** Reference only: never on a shipping path.
+
+**Built.** `euc_lighting::reference` behind the `reference` feature (the crate's tests enable it through a dev-dependency on the crate itself), so it is never compiled into a shipping build: a CPU median-split BVH, the compute tracer `PathTracer` and the CPU oracle `trace_cpu`, Lambertian emissive materials, a uniform sky and a sun. Furnace, convergence, Lambert, BVH and GPU-against-CPU tests in `tests/reference.rs`. GGX materials, local lights and ground-truth images for LGT-04 and LGT-05 goldens come with those WPs.
 
 ### LGT-04 Contact shadows and SSR
 

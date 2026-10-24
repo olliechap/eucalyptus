@@ -12,6 +12,9 @@ ships = true
 [features]
 # The `light_*` agent surface (LGT-13): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# The path-traced reference (LGT-03): ground truth for goldens, never in a shipping build. The
+# crate's own tests turn it on through the dev-dependency below.
+reference = []
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -25,6 +28,7 @@ euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+euc_lighting = { path = ".", features = ["reference"] }
 # The budget benchmarks record their samples for the perf gate.
 euc_verify_harness = { workspace = true }
 
