@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 /// The pre-merge pipeline, relative to the engine workspace.
 pub const PRE_MERGE: &str = "ci/pre-merge.ron";
+/// The nightly pipeline: every gate at the Nightly trigger, through euc-verify.
+pub const NIGHTLY: &str = "ci/nightly.ron";
 /// Where `xtask ci` writes its report, relative to the engine workspace.
 pub const REPORT_PATH: &str = "target/ci/report.json";
 
@@ -417,6 +419,22 @@ mod tests {
         assert!(CiPipeline::from_ron(twice).unwrap_err().contains("twice"));
         let verify = r#"(id: "p", steps: [(name: "v", step: Verify([]), affected: true)])"#;
         assert!(CiPipeline::from_ron(verify).is_err());
+    }
+
+    #[test]
+    fn the_nightly_pipeline_runs_every_nightly_gate() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let pipeline = CiPipeline::load(&workspace, NIGHTLY).unwrap();
+        assert_eq!(pipeline.steps.len(), 1);
+        assert_eq!(
+            pipeline.steps[0].step,
+            CiStep::Verify(
+                ["run", "--trigger", "nightly", "--all"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(pipeline.steps[0].timeout_min, Some(240));
     }
 
     #[test]

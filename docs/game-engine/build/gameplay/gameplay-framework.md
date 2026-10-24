@@ -361,7 +361,7 @@ weapon balance through telemetry's remote config.
 
 **Spec.** Evolution path v3.
 
-### GAME-22 Move the `gameplay_*` agent surface into `euc_gameplay`
+### GAME-25 Move the `gameplay_*` agent surface into `euc_gameplay`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

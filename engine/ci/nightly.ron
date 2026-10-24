@@ -1,0 +1,11 @@
+// The nightly pipeline: every gate in verify/gates with the Nightly trigger, over the whole
+// workspace (gate.perf, gate.import_robustness, the determinism and test gates). GitHub Actions
+// is off for this repository, so a person or a scheduled agent runs it on a machine of the
+// reference class with `cargo run -p xtask -- ci --pipeline ci/nightly.ron`. The report is
+// written under target/ci, and euc-verify files a finding for each failing gate.
+(
+    id: "ci.nightly",
+    steps: [
+        (name: "nightly gates", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(240)),
+    ],
+)

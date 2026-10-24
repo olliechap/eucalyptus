@@ -54,8 +54,7 @@
         timeout_s: 3600,
         run: Cargo(["test", "{crates}", "--no-fail-fast"]),
     ),
-    // PROPOSED in VER-01, for the qa-lead's approval: merge this entry only once they approve it.
-    // The headless ECS world twice in lockstep for verify.determinism_smoke_ticks ticks with 1 and
+    // Added in VER-01, approved in the protected-file review (2026-10-23). The headless ECS world twice in lockstep for verify.determinism_smoke_ticks ticks with 1 and
     // N workers, naming the first divergent tick; then the deliberately non-deterministic fixture,
     // which must be caught. `xtask ci` runs the same step after its tests.
     (
@@ -91,10 +90,12 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
     ),
-    // PROPOSED in APIPE-03, for the qa-lead's approval: merge this entry only once they approve
-    // it. The importer mutation runs at full length: every importer over 50,000 mutated inputs
-    // (FBX over 2,000) with fixed seeds; any panic or allocation over 64 MiB fails with the seed
-    // and case. `cargo test` runs the same importers at a small size.
+    // Added in APIPE-03, approved in the protected-file review (2026-10-23). The importer mutation
+    // runs at full length: every importer over 50,000 mutated inputs (FBX over 2,000) with fixed
+    // seeds; any panic or allocation over 64 MiB fails with the seed and case. `cargo test` runs
+    // the same importers at a small size. Measured on 2026-10-24: the test body takes 5.5 s on four
+    // cores (about 30 s with a warm release build), well inside timeout_s. engine/ci/nightly.ron
+    // runs it with the other Nightly gates.
     (
         id: "gate.import_robustness",
         kind: Fuzz,
