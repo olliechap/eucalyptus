@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anim;
 pub mod draw;
 pub mod geom;
 pub mod hud_data;
@@ -21,7 +22,7 @@ pub mod text;
 pub mod tree;
 pub mod widget;
 
-pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, Placement, UiImage};
 pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
@@ -32,8 +33,9 @@ pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
-    Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
-    StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
+    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
+    StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition, TransitionProperty,
+    DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

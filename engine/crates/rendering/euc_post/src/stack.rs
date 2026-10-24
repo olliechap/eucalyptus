@@ -26,6 +26,11 @@ pub const LUT_SIZE: &str = "r.post.lut_size";
 /// profile's rules over the stack's profile.
 pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 
+/// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
+/// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
+/// stack's own HDR output, which would scale paper-white scene values by it, is not built.
+pub const PAPER_WHITE: &str = "r.post.paper_white";
+
 /// Every setting key the post feature reads.
 pub const SETTINGS: &[&str] = &[
     TAA_GAMMA,

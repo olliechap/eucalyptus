@@ -148,7 +148,7 @@ components and resources to widget properties.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Property transitions (opacity, transform, colour), separate draw lists per layer, partial
 atlas uploads, and paper white from the renderer on HDR targets.

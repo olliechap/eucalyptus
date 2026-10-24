@@ -1,6 +1,7 @@
 //! Golden captures of the sample menu and HUD, drawn on the GPU. On a software driver
 //! (lavapipe) each frame is compared with its PNG in `tests/goldens/`; on any adapter it must
-//! match the CPU canvas. Each test returns early when there is no adapter.
+//! match the CPU canvas. The HUD is also drawn on a float (HDR) target, where white is scaled
+//! to the paper white. Each test returns early when there is no adapter.
 //!
 //! After a deliberate change to the look, rewrite the goldens on the software driver with
 //! `EUC_UI_BLESS=1 cargo test -p euc_ui --test goldens` and review the PNGs.
@@ -73,6 +74,12 @@ fn check(name: &str, ui: &UiTree) {
     let (worst, over) = diff(&gpu, &cpu);
     assert_eq!(over, 0, "{name}: GPU and canvas differ, worst {worst}");
 
+    against_golden(&device, name, &gpu);
+}
+
+/// On a software driver, compares RGBA8 `pixels` with golden `name`, or writes it when
+/// blessing.
+fn against_golden(device: &Device, name: &str, gpu: &[u8]) {
     if !device.info().is_software() {
         eprintln!("{name}: not a software driver, golden skipped");
         return;
@@ -80,7 +87,7 @@ fn check(name: &str, ui: &UiTree) {
     let path = golden_path(name);
     if std::env::var_os(BLESS_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        image::save_buffer(&path, &gpu, W, H, image::ColorType::Rgba8).unwrap();
+        image::save_buffer(&path, gpu, W, H, image::ColorType::Rgba8).unwrap();
         eprintln!("{name}: wrote {}", path.display());
         return;
     }
@@ -88,7 +95,7 @@ fn check(name: &str, ui: &UiTree) {
         .unwrap_or_else(|e| panic!("{}: {e}; bless it with {BLESS_ENV}=1", path.display()))
         .to_rgba8();
     assert_eq!(golden.dimensions(), (W, H), "{name}: golden size");
-    let (worst, over) = diff(&gpu, golden.as_raw());
+    let (worst, over) = diff(gpu, golden.as_raw());
     assert_eq!(
         over, 0,
         "{name}: {over} pixels off the golden, worst {worst} levels"
@@ -111,4 +118,67 @@ fn sample_hud_matches_its_golden() {
     let (boxes, glyphs, _, _) = driver.tree.draw_list().stats();
     assert!(boxes >= 3 && glyphs >= 5, "{boxes} boxes, {glyphs} glyphs");
     check("sample_hud", &driver.tree);
+}
+
+/// Draws `ui` on an `Rgba16Float` target at paper white `nits` and reads it back.
+fn render_hdr(device: &Device, ui: &UiTree, nits: Option<f32>) -> Vec<[f32; 4]> {
+    let target = device
+        .create_texture(&TextureDesc::d2(
+            "test.ui.hdr",
+            W,
+            H,
+            Format::Rgba16Float,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    let mut gpu = UiRenderer::new(device, Format::Rgba16Float).unwrap();
+    gpu.set_paper_white(nits);
+    gpu.render(ui, target, Some(Color::BLACK)).unwrap();
+    device.read_texture_f32(target).unwrap()
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[test]
+fn sample_hud_on_an_hdr_target_is_scaled_to_paper_white() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let driver = UiDriver::new(sample_hud(font(), W, H).unwrap(), ReactiveCx::new());
+    let sdr = render_hdr(&device, &driver.tree, None);
+    let hdr = render_hdr(&device, &driver.tree, Some(200.0));
+    assert!(device.take_validation_errors().is_empty());
+
+    // 200 nits over scRGB's 80: every colour 2.5 times as bright, coverage unchanged.
+    let mut brightest = 0.0_f32;
+    for (a, b) in sdr.iter().zip(&hdr) {
+        for c in 0..3 {
+            let want = a[c] * 2.5;
+            assert!(
+                (b[c] - want).abs() <= 0.004 * want.max(1.0),
+                "{} vs {want}",
+                b[c]
+            );
+            brightest = brightest.max(b[c]);
+        }
+        assert!((a[3] - b[3]).abs() < 1e-3);
+    }
+    assert!(brightest > 1.0, "white goes above SDR white: {brightest}");
+
+    // At paper white 80 the frame is the SDR UI in linear light; its golden is the frame
+    // encoded back to sRGB.
+    let encoded: Vec<u8> = sdr
+        .iter()
+        .flat_map(|p| {
+            let rgb = [p[0], p[1], p[2]].map(|c| linear_to_srgb(c.clamp(0.0, 1.0)));
+            [rgb[0], rgb[1], rgb[2], p[3].clamp(0.0, 1.0)].map(|c| (c * 255.0).round() as u8)
+        })
+        .collect();
+    against_golden(&device, "sample_hud_hdr", &encoded);
 }

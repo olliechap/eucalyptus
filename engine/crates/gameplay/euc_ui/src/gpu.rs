@@ -2,16 +2,18 @@
 //!
 //! [`UiFrameHandle`] is how a game hands a frame over: the draw list, plus copies of only the
 //! glyph atlas pages and images that changed since the last frame. [`UiRenderer`] draws it with
-//! the RHI as instanced quads, one instance per draw command, in one instance buffer that is
-//! rewritten only when the draw list changes. Shapes are signed-distance boxes and discs with
+//! the RHI as instanced quads, one instance per draw command, with one instance buffer per
+//! screen layer that is rewritten only when that layer's draw list changes. Shapes are signed-distance boxes and discs with
 //! the same one pixel of anti-aliasing as [`crate::Canvas`], arcs are signed-distance bands with
 //! round ends, glyphs read the coverage atlas, glyph shadows sum a tent of atlas taps, images
 //! read their own textures, and clip rectangles are tested per pixel in the shader.
-//! Atlas pages and images are uploaded only when they change.
+//! Images are uploaded only when they change, and of an atlas page only the box that changed.
 //!
 //! Colours in the draw list are straight-alpha sRGB. On an sRGB or float target the shader
 //! writes linear values, so the stored colour is the one the UI asked for; on a plain `Unorm`
 //! target it writes the sRGB values as they are, and blending then matches `Canvas` exactly.
+//! On a float (scRGB) target, linear 1.0 is 80 nits, so white is scaled up to the paper white
+//! the renderer reports ([`UiRenderer::set_paper_white`]).
 //!
 //! [`crate::UiFeature`] runs a `UiRenderer` inside the renderer. [`UiRenderer::render`] draws a
 //! tree straight into a texture, such as a swapchain image, without the 3D renderer.
@@ -34,7 +36,7 @@ use crate::draw::{
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
-use crate::tree::UiTree;
+use crate::tree::{ScreenLayer, UiTree};
 
 const SHADER: &str = include_str!("ui.wgsl");
 
@@ -51,6 +53,12 @@ const KIND_ARC: f32 = 6.0;
 const KIND_LINE: f32 = 7.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
+
+/// Screen layers, each with its own draw list and instance buffer.
+const LAYERS: usize = 3;
+
+/// Linear 1.0 on a float target, in nits (scRGB).
+const SCRGB_WHITE_NITS: f32 = 80.0;
 
 /// The clip before any `PushClip`: larger than any target.
 const NO_CLIP: Rect = Rect::new(0.0, 0.0, 65_536.0, 65_536.0);
@@ -79,24 +87,28 @@ pub struct UiRenderStats {
     pub page_uploads: u64,
     /// Images uploaded, ever.
     pub image_uploads: u64,
-    /// Times the instance buffer was rebuilt, ever. Unchanged frames reuse it.
+    /// Times a layer's instance buffer was rebuilt, ever. Unchanged layers reuse theirs.
     pub instance_uploads: u64,
+    /// Rebuilds of each screen layer's instances (HUD, menu, modal), ever.
+    pub layer_rebuilds: [u64; LAYERS],
+    /// Glyph atlas bytes uploaded, ever: only the changed box of a page.
+    pub page_upload_bytes: u64,
     /// GPU time of the last timed UI pass, when timing is on and the adapter has timestamps.
     pub gpu_ms: Option<f64>,
 }
 
-/// A glyph page waiting for upload.
+/// The changed box `[x, y, w, h]` of a glyph page, waiting for upload.
 struct PageUpload {
     index: u16,
     size: u32,
+    region: [u32; 4],
     pixels: Vec<u8>,
 }
 
 #[derive(Default)]
 struct FrameSlot {
-    draw: DrawList,
-    /// Bumps when the draw list changes.
-    revision: u64,
+    /// Each screen layer's draw list and a revision that bumps when it changes.
+    layers: [(DrawList, u64); LAYERS],
     // What the game side has handed over.
     sent_generation: Option<u64>,
     sent_atlas_revision: Option<u64>,
@@ -142,13 +154,20 @@ impl UiFrameHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Hands over this frame of `ui`: its draw list, glyph atlas and images.
+    /// Hands over this frame of `ui`: each layer's draw list, the glyph atlas and images.
     pub fn submit(&self, ui: &UiTree) {
-        self.submit_parts(ui.draw_list(), ui.text().atlas(), ui.images());
+        let layers = [ScreenLayer::Hud, ScreenLayer::Menu, ScreenLayer::Modal]
+            .map(|layer| ui.layer_list(layer).0);
+        self.submit_layers(layers, ui.text().atlas(), ui.images());
     }
 
-    /// Hands over a draw list with the atlas and images it refers to.
+    /// Hands over a draw list with the atlas and images it refers to, as one layer.
     pub fn submit_parts(&self, list: &DrawList, atlas: &GlyphAtlas, images: &ImageStore) {
+        let empty = DrawList::new();
+        self.submit_layers([list, &empty, &empty], atlas, images);
+    }
+
+    fn submit_layers(&self, lists: [&DrawList; LAYERS], atlas: &GlyphAtlas, images: &ImageStore) {
         let mut slot = self.lock();
         let s = &mut *slot;
         if s.resend {
@@ -171,17 +190,26 @@ impl UiFrameHandle {
                 if s.sent_pages.len() <= i {
                     s.sent_pages.resize(i + 1, None);
                 }
-                if s.sent_pages[i] == Some(page.revision()) {
+                let Some(changed) = page.changed_since(s.sent_pages[i]) else {
                     continue;
-                }
+                };
                 s.sent_pages[i] = Some(page.revision());
                 let index = i as u16;
                 match s.pages.iter_mut().find(|p| p.index == index) {
-                    Some(pending) => pending.pixels.clone_from(&page.pixels),
+                    Some(pending) => {
+                        // Still waiting: widen its box and take the texels again.
+                        let [ax, ay, aw, ah] = pending.region;
+                        let [bx, by, bw, bh] = changed;
+                        let (x0, y0) = (ax.min(bx), ay.min(by));
+                        let (x1, y1) = ((ax + aw).max(bx + bw), (ay + ah).max(by + bh));
+                        pending.region = [x0, y0, x1 - x0, y1 - y0];
+                        pending.pixels = page.region_pixels(pending.region);
+                    }
                     None => s.pages.push(PageUpload {
                         index,
                         size: page.size,
-                        pixels: page.pixels.clone(),
+                        region: changed,
+                        pixels: page.region_pixels(changed),
                     }),
                 }
             }
@@ -207,19 +235,23 @@ impl UiFrameHandle {
                 }
             }
         }
-        if s.draw != *list {
-            s.draw.cmds.clone_from(&list.cmds);
-            s.draw.atlas_generation = list.atlas_generation;
-            s.revision += 1;
+        for ((draw, revision), list) in s.layers.iter_mut().zip(lists) {
+            if draw != list {
+                draw.cmds.clone_from(&list.cmds);
+                draw.atlas_generation = list.atlas_generation;
+                *revision += 1;
+            }
         }
     }
 
     /// Draws nothing from the next frame on.
     pub fn clear(&self) {
         let mut slot = self.lock();
-        if !slot.draw.is_empty() {
-            slot.draw.clear();
-            slot.revision += 1;
+        for (draw, revision) in &mut slot.layers {
+            if !draw.is_empty() {
+                draw.clear();
+                *revision += 1;
+            }
         }
     }
 
@@ -229,9 +261,10 @@ impl UiFrameHandle {
     }
 }
 
-/// One draw call: a run of instances that share a glyph page and an image.
+/// One draw call: a run of one layer's instances that share a glyph page and an image.
 #[derive(Clone, Copy, Debug)]
 struct DrawBatch {
+    instances: Buffer,
     first: u32,
     count: u32,
     group: BindGroup,
@@ -252,7 +285,6 @@ struct OpenBatch {
 pub struct UiDraw {
     pipeline: PipelineHandle,
     globals: BindGroup,
-    instances: Option<Buffer>,
     batches: Arc<[DrawBatch]>,
     timing: Option<TimestampPool>,
 }
@@ -260,9 +292,6 @@ pub struct UiDraw {
 impl UiDraw {
     /// Records the draws into the open render pass.
     pub fn record(&self, encoder: &mut CommandEncoder) {
-        let Some(instances) = self.instances else {
-            return;
-        };
         if self.batches.is_empty() {
             return;
         }
@@ -270,7 +299,7 @@ impl UiDraw {
         encoder.set_bind_group(0, self.globals);
         for batch in self.batches.iter() {
             encoder.set_bind_group(1, batch.group);
-            encoder.set_vertex_buffer(0, instances, u64::from(batch.first) * INSTANCE_BYTES);
+            encoder.set_vertex_buffer(0, batch.instances, u64::from(batch.first) * INSTANCE_BYTES);
             encoder.draw(6, batch.count, 0, 0);
         }
     }
@@ -292,12 +321,19 @@ impl UiDraw {
 
     /// Draw calls [`Self::record`] makes.
     pub fn draw_calls(&self) -> usize {
-        if self.instances.is_some() {
-            self.batches.len()
-        } else {
-            0
-        }
+        self.batches.len()
     }
+}
+
+/// One screen layer's instances on the GPU.
+#[derive(Default)]
+struct LayerInstances {
+    buffer: Option<Buffer>,
+    capacity: u64,
+    count: u32,
+    batches: Vec<DrawBatch>,
+    /// The slot revision these were built from.
+    drawn: Option<u64>,
 }
 
 struct ImageTexture {
@@ -322,13 +358,14 @@ pub struct UiRenderer {
     blank_page: Texture,
     blank_image: Texture,
     groups: HashMap<(Option<u16>, Option<u32>), BindGroup>,
-    instances: Option<Buffer>,
-    capacity: u64,
+    layers: [LayerInstances; LAYERS],
     bytes: Vec<u8>,
     clips: Vec<Rect>,
     open: Vec<OpenBatch>,
+    /// Every layer's batches, bottom to top.
     batches: Arc<[DrawBatch]>,
-    drawn_revision: Option<u64>,
+    /// Linear white on a float target, from the paper white; 1.0 elsewhere.
+    white: f32,
     handle: Option<usize>,
     /// Tells handles which renderer reads them.
     id: usize,
@@ -411,13 +448,12 @@ impl UiRenderer {
             blank_page,
             blank_image,
             groups: HashMap::new(),
-            instances: None,
-            capacity: 0,
+            layers: Default::default(),
             bytes: Vec::new(),
             clips: Vec::new(),
             open: Vec::new(),
             batches: Arc::from(Vec::new()),
-            drawn_revision: None,
+            white: 1.0,
             handle: None,
             id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
             local: UiFrameHandle::new(),
@@ -434,6 +470,31 @@ impl UiRenderer {
 
     pub fn stats(&self) -> UiRenderStats {
         self.stats
+    }
+
+    /// The paper white the renderer reports, in nits, on an HDR output: on a float target the
+    /// UI's white is drawn at it. `None` (SDR) draws white at linear 1.0.
+    pub fn set_paper_white(&mut self, nits: Option<f32>) {
+        let float = matches!(
+            self.format.class(),
+            FormatClass::Float16 | FormatClass::Float32
+        );
+        let white = match nits {
+            Some(nits) if float && nits.is_finite() && nits > 0.0 => nits / SCRGB_WHITE_NITS,
+            _ => 1.0,
+        };
+        if white != self.white {
+            self.white = white;
+            for (_, _, buffer, group) in self.globals.drain(..) {
+                self.device.destroy_bind_group(group);
+                self.device.destroy_buffer(buffer);
+            }
+        }
+    }
+
+    /// The linear value the UI's white is drawn at: 1.0, or the paper white over 80 nits.
+    pub fn white_level(&self) -> f32 {
+        self.white
     }
 
     /// Times the UI pass with GPU timestamps. Reading them waits for the previous frame, so
@@ -464,7 +525,12 @@ impl UiRenderer {
     /// The clear value for `color` on this renderer's target.
     pub fn clear_value(&self, color: Color) -> [f64; 4] {
         let c = if self.linear {
-            [linear(color.r), linear(color.g), linear(color.b)]
+            let w = self.white;
+            [
+                linear(color.r) * w,
+                linear(color.g) * w,
+                linear(color.b) * w,
+            ]
         } else {
             [color.r, color.g, color.b]
         };
@@ -541,7 +607,9 @@ impl UiRenderer {
                 self.reset_textures();
             }
             self.handle = Some(handle);
-            self.drawn_revision = None;
+            for layer in &mut self.layers {
+                layer.drawn = None;
+            }
         }
         if slot.reader != Some(self.id) {
             // Another renderer read this handle before: ask for everything again.
@@ -567,9 +635,24 @@ impl UiRenderer {
         for (id, image) in &images {
             textures_changed |= self.upload_image(*id, image)?;
         }
-        if textures_changed || self.drawn_revision != Some(slot.revision) {
-            self.drawn_revision = Some(slot.revision);
-            self.rebuild(&slot.draw)?;
+        let mut rebuilt = false;
+        for i in 0..LAYERS {
+            let (list, revision) = &slot.layers[i];
+            if textures_changed || self.layers[i].drawn != Some(*revision) {
+                self.layers[i].drawn = Some(*revision);
+                self.rebuild(i, list)?;
+                rebuilt = true;
+            }
+        }
+        if rebuilt {
+            let batches: Vec<DrawBatch> = self
+                .layers
+                .iter()
+                .flat_map(|l| l.batches.iter().copied())
+                .collect();
+            self.batches = Arc::from(batches);
+            self.stats.instances = self.layers.iter().map(|l| l.count).sum();
+            self.stats.draw_calls = self.batches.len() as u32;
         }
         self.stats.frames += 1;
         slot.stats = self.stats;
@@ -591,7 +674,6 @@ impl UiRenderer {
         Ok(UiDraw {
             pipeline: self.pipeline,
             globals,
-            instances: self.instances,
             batches: self.batches.clone(),
             timing,
         })
@@ -630,7 +712,7 @@ impl UiRenderer {
         bytes.extend((width as f32).to_le_bytes());
         bytes.extend((height as f32).to_le_bytes());
         bytes.extend(u32::from(self.linear).to_le_bytes());
-        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(self.white.to_le_bytes());
         let buffer = self.device.create_buffer_init(
             &BufferDesc::new("euc_ui.globals", 16, BufferUsage::UNIFORM),
             &bytes,
@@ -646,8 +728,15 @@ impl UiRenderer {
 
     fn upload_page(&mut self, page: &PageUpload) -> Result<bool, UiRenderError> {
         let index = usize::from(page.index);
-        let texels = page.size as usize * page.size as usize;
-        if page.size == 0 || page.pixels.len() < texels {
+        let [x, y, w, h] = page.region;
+        let texels = w as usize * h as usize;
+        if page.size == 0
+            || w == 0
+            || h == 0
+            || x + w > page.size
+            || y + h > page.size
+            || page.pixels.len() < texels
+        {
             return Ok(false);
         }
         if self.pages.len() <= index {
@@ -669,13 +758,15 @@ impl UiRenderer {
                 texture
             }
         };
-        self.device.write_texture(
-            texture,
-            &TextureRegion::full(page.size, page.size),
-            &page.pixels[..texels],
-            None,
-        )?;
+        let region = TextureRegion {
+            origin: [x, y, 0],
+            extent: [w, h, 1],
+            ..TextureRegion::full(page.size, page.size)
+        };
+        self.device
+            .write_texture(texture, &region, &page.pixels[..texels], None)?;
         self.stats.page_uploads += 1;
+        self.stats.page_upload_bytes += texels as u64;
         Ok(created)
     }
 
@@ -739,8 +830,8 @@ impl UiRenderer {
         self.clear_groups();
     }
 
-    /// Turns the draw list into instances and batches and uploads them.
-    fn rebuild(&mut self, list: &DrawList) -> Result<(), UiRenderError> {
+    /// Turns layer `layer`'s draw list into instances and batches and uploads them.
+    fn rebuild(&mut self, layer: usize, list: &DrawList) -> Result<(), UiRenderError> {
         self.bytes.clear();
         self.open.clear();
         self.clips.clear();
@@ -802,37 +893,45 @@ impl UiRenderer {
             count += 1;
         }
 
+        let mut batches = std::mem::take(&mut self.layers[layer].batches);
+        batches.clear();
+        self.layers[layer].count = count;
+        if self.bytes.is_empty() {
+            // Nothing to draw; keep the buffer for when the layer fills again.
+            self.layers[layer].batches = batches;
+            return Ok(());
+        }
         let needed = self.bytes.len() as u64;
-        if needed > self.capacity {
-            if let Some(old) = self.instances.take() {
+        let l = &mut self.layers[layer];
+        if needed > l.capacity {
+            if let Some(old) = l.buffer.take() {
                 self.device.destroy_buffer(old);
             }
             let capacity = needed.next_power_of_two().max(INSTANCE_BYTES * 64);
-            self.instances = Some(self.device.create_buffer(&BufferDesc::new(
+            l.buffer = Some(self.device.create_buffer(&BufferDesc::new(
                 "euc_ui.instances",
                 capacity,
                 BufferUsage::VERTEX,
             ))?);
-            self.capacity = capacity;
+            l.capacity = capacity;
         }
-        if let (Some(buffer), false) = (self.instances, self.bytes.is_empty()) {
-            self.device.write_buffer(buffer, 0, &self.bytes)?;
-        }
-
-        let mut batches = Vec::with_capacity(self.open.len());
+        let Some(buffer) = l.buffer else {
+            return Ok(());
+        };
+        self.device.write_buffer(buffer, 0, &self.bytes)?;
         for i in 0..self.open.len() {
             let open = self.open[i];
             let group = self.group(open.page, open.image)?;
             batches.push(DrawBatch {
+                instances: buffer,
                 first: open.first,
                 count: open.count,
                 group,
             });
         }
-        self.batches = Arc::from(batches);
-        self.stats.instances = count;
-        self.stats.draw_calls = self.batches.len() as u32;
+        self.layers[layer].batches = batches;
         self.stats.instance_uploads += 1;
+        self.stats.layer_rebuilds[layer] += 1;
         Ok(())
     }
 
@@ -1030,8 +1129,10 @@ impl Drop for UiRenderer {
             self.device.destroy_bind_group(group);
             self.device.destroy_buffer(buffer);
         }
-        if let Some(buffer) = self.instances.take() {
-            self.device.destroy_buffer(buffer);
+        for layer in &mut self.layers {
+            if let Some(buffer) = layer.buffer.take() {
+                self.device.destroy_buffer(buffer);
+            }
         }
         if let Some(pool) = self.timing.take() {
             self.device.destroy_timestamp_pool(pool);

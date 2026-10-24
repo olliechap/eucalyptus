@@ -545,3 +545,120 @@ fn the_feature_draws_over_the_post_processed_frame_in_its_colour_space() {
     let got = pixel(&image, 50, 20)[0];
     assert!(got.abs_diff(want) <= 2, "{got} vs {want}");
 }
+
+#[test]
+fn an_unchanged_layer_keeps_its_instances() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut ui = text_tree("Hp 90");
+    let (_, menu) = ui.push_screen(ScreenLayer::Menu);
+    ui.set_style(menu, "padding", "40");
+    ui.insert(menu, Text::new(TextSource::Raw("Paused".into())))
+        .unwrap();
+    let mut cx = ReactiveCx::new();
+    let frame = UiFrameHandle::new();
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    let mut draw = |ui: &mut UiTree| {
+        ui.update(&mut cx, &UiFrameInput::default());
+        frame.submit(ui);
+        gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+        frame.stats()
+    };
+    let first = draw(&mut ui);
+    assert_eq!(first.layer_rebuilds, [1, 1, 0]);
+    let hp = ui.find("Text")[0];
+    ui.set_prop(
+        hp,
+        "text",
+        euc_ui::PropValue::Text(TextSource::Raw("Hp 85".into())),
+    );
+    let s = draw(&mut ui);
+    assert_eq!(s.layer_rebuilds, [2, 1, 0], "only the HUD layer is rebuilt");
+    assert_eq!(s.instances, first.instances);
+
+    // Both layers still draw, and match the canvas.
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
+    let pixels = device.read_texture_rgba8(out).unwrap();
+    let (worst, over) = compare(&pixels, &canvas, 2);
+    assert_eq!(over, 0, "worst {worst}");
+}
+
+#[test]
+fn new_glyphs_upload_only_the_changed_box() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut ui = text_tree("Ready");
+    let mut cx = ReactiveCx::new();
+    let frame = UiFrameHandle::new();
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    frame.submit(&ui);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let page = u64::from(euc_ui::ATLAS_PAGE) * u64::from(euc_ui::ATLAS_PAGE);
+    assert_eq!(
+        frame.stats().page_upload_bytes,
+        page,
+        "a new page goes whole"
+    );
+
+    let node = ui.find("Text")[0];
+    ui.set_prop(
+        node,
+        "text",
+        euc_ui::PropValue::Text(TextSource::Raw("Ready xyz".into())),
+    );
+    ui.update(&mut cx, &UiFrameInput::default());
+    frame.submit(&ui);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let s = frame.stats();
+    let sent = s.page_upload_bytes - page;
+    assert_eq!(s.page_uploads, 2);
+    assert!(sent > 0 && sent * 100 < page, "{sent} bytes of {page}");
+
+    // The new glyphs are on the GPU: the frame matches the canvas.
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
+    let pixels = device.read_texture_rgba8(out).unwrap();
+    let (worst, over) = compare(&pixels, &canvas, 2);
+    assert_eq!(over, 0, "worst {worst}");
+}
+
+#[test]
+fn the_renderer_reports_paper_white_on_a_float_output_only() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let make = |output_format| {
+        Renderer::new(
+            &device,
+            RendererDesc {
+                settings: RendererSettings {
+                    pipeline: PipelineKind::Forward2d,
+                    ..RendererSettings::default()
+                },
+                output_format,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(make(Format::Rgba8Unorm).paper_white_nits(), None);
+    let mut hdr = make(Format::Rgba16Float);
+    assert_eq!(hdr.paper_white_nits(), Some(200.0));
+    let used = hdr.apply_settings(&|k: &str| {
+        (k == "r.post.paper_white").then_some(euc_reflect::settings::SettingValue::Float(300.0))
+    });
+    assert!(used.iter().any(|k| k == "r.post.paper_white"));
+    assert_eq!(hdr.paper_white_nits(), Some(300.0));
+    // The UI feature draws into the float output with it.
+    hdr.remove_feature(SpriteFeature::NAME);
+    hdr.add_feature(Box::new(UiFeature::new())).unwrap();
+    hdr.render(&FrameInput {
+        views: &[view()],
+        time: 0.0,
+    })
+    .unwrap();
+}

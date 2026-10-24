@@ -8,7 +8,8 @@ struct Globals {
     size: vec2<f32>,
     // 0: write the sRGB values as they are. 1: write linear values (sRGB or float targets).
     mode: u32,
-    pad: u32,
+    // Linear white in mode 1: 1.0, or on a float target the paper white over 80 nits.
+    white: f32,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -228,7 +229,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     out = clamp(out, vec4<f32>(0.0), vec4<f32>(1.0));
     if globals.mode == 1u {
-        out = vec4<f32>(srgb_to_linear(out.rgb), out.a);
+        out = vec4<f32>(srgb_to_linear(out.rgb) * globals.white, out.a);
     }
     return out;
 }

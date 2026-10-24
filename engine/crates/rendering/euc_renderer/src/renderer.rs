@@ -207,6 +207,16 @@ impl Renderer {
         self.settings
     }
 
+    /// The paper white features draw UI white at, in nits: `r.post.paper_white` on a float
+    /// (scRGB) output, `None` on an SDR one.
+    pub fn paper_white_nits(&self) -> Option<f32> {
+        matches!(
+            self.output_format.class(),
+            euc_rhi::FormatClass::Float16 | euc_rhi::FormatClass::Float32
+        )
+        .then_some(self.settings.paper_white_nits as f32)
+    }
+
     /// Registers a feature, removing the ones it [`RenderFeature::replaces`], and orders the
     /// features by their [`RenderFeature::uses`] ([`crate::order_features`]), so the order
     /// they are added in does not matter. Uses that contradict another feature's are a
@@ -232,6 +242,7 @@ impl Renderer {
             .collect();
         table.push((feature.name(), uses.as_slice()));
         order_features(&table)?;
+        let paper_white_nits = self.paper_white_nits();
         let mut ctx = PrepareContext {
             device: &self.device,
             shaders: &self.shaders,
@@ -239,6 +250,7 @@ impl Renderer {
             render_world: &self.render_world,
             view_layout: self.view_layout,
             output_format: self.output_format,
+            paper_white_nits,
             frame: self.frame,
         };
         feature.register(&mut ctx)?;
@@ -328,6 +340,7 @@ impl Renderer {
             settings::VALIDATE_GRAPH,
             settings::PARALLEL_RECORD,
             settings::TRANSIENT_HEAP_MB,
+            settings::PAPER_WHITE,
         ] {
             if lookup(key).is_some() {
                 used.push(key.to_string());
@@ -338,6 +351,7 @@ impl Renderer {
         self.settings.validate_graph = read.validate_graph;
         self.settings.parallel_record = read.parallel_record;
         self.settings.transient_heap_mb = read.transient_heap_mb;
+        self.settings.paper_white_nits = read.paper_white_nits;
         for slot in &mut self.features {
             for key in slot.feature.settings() {
                 if let Some(value) = lookup(key)
@@ -386,6 +400,7 @@ impl Renderer {
         }
         let scene_stats = self.scene.upload(&device)?;
         let scene_group = self.scene.bind_group(&device)?;
+        let paper_white_nits = self.paper_white_nits();
         for slot in &mut self.features {
             if slot.enabled {
                 let mut ctx = PrepareContext {
@@ -395,6 +410,7 @@ impl Renderer {
                     render_world: &self.render_world,
                     view_layout: self.view_layout,
                     output_format: self.output_format,
+                    paper_white_nits,
                     frame: self.frame,
                 };
                 slot.feature.prepare(&mut ctx)?;
@@ -476,6 +492,7 @@ impl Renderer {
                 };
                 graph.export_texture(output, final_state);
             }
+            let paper_white_nits = self.paper_white_nits();
             let ctx = BuildContext {
                 device: &device,
                 shaders: &self.shaders,
@@ -484,6 +501,7 @@ impl Renderer {
                 view_layout: self.view_layout,
                 scene_group,
                 output_format: self.output_format,
+                paper_white_nits,
                 debug_view: self.settings.debug_view,
                 frame: self.frame,
                 features: &names,

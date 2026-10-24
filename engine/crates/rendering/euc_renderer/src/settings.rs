@@ -12,6 +12,8 @@ pub const ALIAS_TRANSIENTS: &str = "r.graph.alias_transients";
 pub const VALIDATE_GRAPH: &str = "r.graph.validate";
 pub const PARALLEL_RECORD: &str = "r.graph.parallel_record";
 pub const DEBUG_VIEW: &str = "r.debug_view";
+/// Owned by post-upscaling; the renderer hands it to features on an HDR output.
+pub const PAPER_WHITE: &str = "r.post.paper_white";
 
 /// Renderer settings. Missing or malformed values keep the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub struct RendererSettings {
     pub parallel_record: bool,
     /// `r.debug_view`.
     pub debug_view: DebugView,
+    /// `r.post.paper_white`, in whole nits: white for the UI on an HDR output.
+    pub paper_white_nits: u32,
 }
 
 impl Default for RendererSettings {
@@ -43,6 +47,7 @@ impl Default for RendererSettings {
             validate_graph: false,
             parallel_record: true,
             debug_view: DebugView::None,
+            paper_white_nits: 200,
         }
     }
 }
@@ -74,6 +79,9 @@ impl RendererSettings {
         {
             s.debug_view = view;
         }
+        if let Some(nits) = lookup(PAPER_WHITE).and_then(|v| v.as_f64()) {
+            s.paper_white_nits = nits.clamp(80.0, 500.0).round() as u32;
+        }
         s
     }
 
@@ -94,6 +102,7 @@ mod tests {
             "r.graph.transient_heap_mb" => Some(SettingValue::Int(64)),
             "r.debug_view" => Some(SettingValue::Text("normals".into())),
             "r.graph.alias_transients" => Some(SettingValue::Text("bad".into())),
+            "r.post.paper_white" => Some(SettingValue::Float(1000.0)),
             _ => None,
         };
         let s = RendererSettings::from_lookup(&lookup);
@@ -102,6 +111,7 @@ mod tests {
         assert_eq!(s.transient_heap_mb, 64);
         assert_eq!(s.debug_view, DebugView::Normals);
         assert!(s.alias_transients);
+        assert_eq!(s.paper_white_nits, 500, "clamped to the setting's range");
         let s = RendererSettings::from_lookup(&|k: &str| {
             (k == "r.pipeline").then(|| SettingValue::Text("visbuffer".into()))
         });

@@ -8,7 +8,8 @@ use taffy::prelude::{
 };
 use taffy::style_helpers::{fr, length, line, span, TaffyAuto};
 
-use crate::draw::{DrawCmd, DrawList, ImageStore};
+use crate::anim::{self, Anim};
+use crate::draw::{DrawCmd, DrawList, ImageStore, Placement};
 use crate::geom::{Dir, Rect, Size};
 use crate::loc::Strings;
 use crate::reactive::ReactiveCx;
@@ -139,7 +140,13 @@ struct Node {
     classes: Vec<String>,
     inline: Vec<(String, String)>,
     taffy: NodeId,
+    /// The style the sheet gives, which layout uses.
     style: Style,
+    /// What is painted: `style` with running transitions' current values.
+    shown: Style,
+    anims: Vec<Anim>,
+    /// Styled at least once, so a change can transition.
+    styled: bool,
     taffy_style: taffy::Style,
     /// Layout position relative to the parent's border box.
     local: Rect,
@@ -185,6 +192,11 @@ pub struct UiTree {
     emit_dirty: bool,
     strings_revision: u64,
     draw: DrawList,
+    /// The draw list of each screen layer, bottom to top, and a revision that bumps when it
+    /// changes, so a renderer rebuilds only the layers that changed.
+    layers: [(DrawList, u64); 3],
+    /// `ui.reduced_motion`: style changes take effect at once.
+    reduced_motion: bool,
     stats: UiStats,
     /// `ui.debug.layout`: outline every visible widget's box.
     debug_layout: bool,
@@ -231,6 +243,8 @@ impl UiTree {
             emit_dirty: true,
             strings_revision: 0,
             draw: DrawList::new(),
+            layers: Default::default(),
+            reduced_motion: false,
             debug_layout: false,
             stats: UiStats::default(),
             clipboard: String::new(),
@@ -309,9 +323,57 @@ impl UiTree {
         self.stats
     }
 
-    /// The draw list from the last update.
+    /// The draw list from the last update: every layer's, bottom to top.
     pub fn draw_list(&self) -> &DrawList {
         &self.draw
+    }
+
+    /// One layer's draw list from the last update, and its revision, which changes whenever
+    /// the list does.
+    pub fn layer_list(&self, layer: ScreenLayer) -> (&DrawList, u64) {
+        let (list, revision) = &self.layers[layer as usize];
+        (list, *revision)
+    }
+
+    /// Moves running style transitions on by `dt` seconds. Call it once a frame, before
+    /// [`UiTree::update`].
+    pub fn advance(&mut self, dt: f32) {
+        for n in &mut self.nodes {
+            if n.alive && !n.anims.is_empty() {
+                anim::advance(&mut n.anims, dt);
+                n.shown = anim::shown(&n.style, &n.anims);
+                n.paint_dirty = true;
+            }
+        }
+    }
+
+    /// True while a style transition is running.
+    pub fn animating(&self) -> bool {
+        self.nodes.iter().any(|n| n.alive && !n.anims.is_empty())
+    }
+
+    /// `ui.reduced_motion`: with it on, style changes take effect at once and running
+    /// transitions jump to their end.
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        if on {
+            for n in &mut self.nodes {
+                if !n.anims.is_empty() {
+                    n.anims.clear();
+                    n.shown = n.style.clone();
+                    n.paint_dirty = true;
+                }
+            }
+        }
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// The style a node is painted with now: its style with running transitions applied.
+    pub fn shown_style(&self, node: UiNodeId) -> Option<&Style> {
+        self.node(node).map(|n| &n.shown)
     }
 
     // ----- building -----
@@ -716,6 +778,20 @@ impl UiTree {
     }
 
     /// Screens drawn this frame, bottom to top.
+    /// [`UiTree::visible_screens`] with each screen's layer.
+    fn visible_screens_by_layer(&self) -> Vec<(ScreenLayer, u32)> {
+        let layer_of = |node: u32| {
+            self.screens
+                .iter()
+                .find(|s| s.node == node)
+                .map_or(ScreenLayer::Hud, |s| s.layer)
+        };
+        self.visible_screens()
+            .into_iter()
+            .map(|n| (layer_of(n), n))
+            .collect()
+    }
+
     fn visible_screens(&self) -> Vec<u32> {
         let top_menu = self
             .screens
@@ -1149,6 +1225,7 @@ impl UiTree {
     fn restyle(&mut self) {
         let scale = self.desc.scale;
         let combinators = self.sheet.has_combinators();
+        let reduced_motion = self.reduced_motion;
         for i in 0..self.nodes.len() {
             if !self.nodes[i].alive || !self.nodes[i].style_dirty {
                 continue;
@@ -1181,9 +1258,20 @@ impl UiTree {
                     let _ = self.layout.mark_dirty(node.taffy);
                     self.layout_dirty = true;
                 }
-                node.style = style;
+                let old = std::mem::replace(&mut node.style, style);
+                if node.styled {
+                    anim::restyled(
+                        &old,
+                        &node.shown,
+                        &node.style,
+                        &mut node.anims,
+                        reduced_motion,
+                    );
+                }
+                node.shown = anim::shown(&node.style, &node.anims);
                 node.paint_dirty = true;
             }
+            node.styled = true;
             if node.taffy_style != ts {
                 let _ = self.layout.set_style(node.taffy, ts.clone());
                 node.taffy_style = ts;
@@ -1294,14 +1382,26 @@ impl UiTree {
             return false;
         }
         self.emit_dirty = false;
-        self.draw.clear();
-        self.draw.atlas_generation = self.text.atlas().generation();
-        for s in self.visible_screens() {
-            self.emit(s);
+        let generation = self.text.atlas().generation();
+        let mut lists: [DrawList; 3] = Default::default();
+        let screens = self.visible_screens_by_layer();
+        for &(layer, s) in &screens {
+            self.emit(s, Placement::IDENTITY, &mut lists[layer as usize]);
         }
         if self.debug_layout {
-            for s in self.visible_screens() {
-                self.emit_outlines(s);
+            let top = &mut lists[ScreenLayer::Modal as usize];
+            for &(_, s) in &screens {
+                self.emit_outlines(s, top);
+            }
+        }
+        self.draw.clear();
+        self.draw.atlas_generation = generation;
+        for (list, (old, revision)) in lists.iter_mut().zip(&mut self.layers) {
+            list.atlas_generation = generation;
+            self.draw.cmds.extend(list.cmds.iter().cloned());
+            if *list != *old {
+                *old = std::mem::take(list);
+                *revision += 1;
             }
         }
         true
@@ -1319,14 +1419,14 @@ impl UiTree {
         self.debug_layout
     }
 
-    fn emit_outlines(&mut self, i: u32) {
+    fn emit_outlines(&self, i: u32, out: &mut DrawList) {
         let node = &self.nodes[i as usize];
         if node.style.display == Display::None {
             return;
         }
         let rect = node.rect;
         let children = node.children.clone();
-        self.draw.push(DrawCmd::RoundedRect {
+        out.push(DrawCmd::RoundedRect {
             rect,
             radius: 0.0,
             color: crate::geom::Color::TRANSPARENT,
@@ -1334,7 +1434,7 @@ impl UiTree {
             border_color: DEBUG_OUTLINE,
         });
         for c in children {
-            self.emit_outlines(c);
+            self.emit_outlines(c, out);
         }
     }
 
@@ -1361,7 +1461,7 @@ impl UiTree {
                 list: &mut list,
                 text: &mut self.text,
                 strings: &self.strings,
-                style: &node.style,
+                style: &node.shown,
                 states,
                 rect: node.rect,
                 content,
@@ -1374,22 +1474,45 @@ impl UiTree {
         any
     }
 
-    fn emit(&mut self, i: u32) {
+    /// Appends node `i` and everything under it to `out`, placed by its ancestors'
+    /// transforms (`outer`) and its own.
+    fn emit(&self, i: u32, outer: Placement, out: &mut DrawList) {
         let node = &self.nodes[i as usize];
-        if node.style.display == Display::None {
+        let shown = &node.shown;
+        if shown.display == Display::None {
             return;
         }
-        self.draw.cmds.extend(node.paint.iter().cloned());
-        let clip = node.style.clip || node.widget.type_name() == "List";
-        if clip {
-            self.draw.push(DrawCmd::PushClip(node.rect));
+        let place = if shown.scale != 1.0 || shown.translate != (0.0, 0.0) {
+            // About the box's centre, then moved; translation is in UI pixels.
+            let (cx, cy) = (
+                node.rect.x + node.rect.w / 2.0,
+                node.rect.y + node.rect.h / 2.0,
+            );
+            let s = self.desc.scale;
+            outer.then(Placement {
+                scale: shown.scale,
+                offset: (
+                    cx * (1.0 - shown.scale) + shown.translate.0 * s,
+                    cy * (1.0 - shown.scale) + shown.translate.1 * s,
+                ),
+            })
+        } else {
+            outer
+        };
+        if place.is_identity() {
+            out.cmds.extend(node.paint.iter().cloned());
+        } else {
+            out.cmds.extend(node.paint.iter().map(|c| c.placed(&place)));
         }
-        let children = node.children.clone();
-        for c in children {
-            self.emit(c);
+        let clip = shown.clip || node.widget.type_name() == "List";
+        if clip {
+            out.push(DrawCmd::PushClip(place.rect(node.rect)));
+        }
+        for &c in &node.children {
+            self.emit(c, place, out);
         }
         if clip {
-            self.draw.push(DrawCmd::PopClip);
+            out.push(DrawCmd::PopClip);
         }
     }
 
@@ -1440,7 +1563,10 @@ impl UiTree {
             classes: Vec::new(),
             inline: Vec::new(),
             taffy,
+            shown: style.clone(),
             style,
+            anims: Vec::new(),
+            styled: false,
             taffy_style: ts,
             local: Rect::ZERO,
             rect: Rect::ZERO,

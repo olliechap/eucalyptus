@@ -165,7 +165,15 @@ pub struct AtlasPage {
     pub pixels: Vec<u8>,
     shelves: Vec<(u32, u32, u32)>,
     revision: u64,
+    /// The boxes written lately, with the revision of each, so a renderer can upload only
+    /// what changed since it last looked.
+    changes: Vec<(u64, [u32; 4])>,
+    /// Changes at or before this revision have left `changes`.
+    forgotten: u64,
 }
+
+/// Boxes a page remembers; a renderer further behind uploads the whole page.
+const PAGE_CHANGES: usize = 64;
 
 impl AtlasPage {
     fn new(size: u32) -> Self {
@@ -174,6 +182,8 @@ impl AtlasPage {
             pixels: vec![0; (size * size) as usize],
             shelves: Vec::new(),
             revision: 0,
+            changes: Vec::new(),
+            forgotten: 0,
         }
     }
 
@@ -181,6 +191,44 @@ impl AtlasPage {
     /// page again when it moves.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The box `[x, y, w, h]` holding every texel written after `revision`: the whole page
+    /// when `revision` is `None` or older than the page remembers, `None` when nothing
+    /// changed.
+    pub fn changed_since(&self, revision: Option<u64>) -> Option<[u32; 4]> {
+        let full = [0, 0, self.size, self.size];
+        let Some(since) = revision else {
+            return Some(full);
+        };
+        if since >= self.revision {
+            return None;
+        }
+        if since < self.forgotten {
+            return Some(full);
+        }
+        let mut union: Option<[u32; 4]> = None;
+        for &(_, [x, y, w, h]) in self.changes.iter().filter(|(r, _)| *r > since) {
+            union = Some(match union {
+                None => [x, y, w, h],
+                Some([ux, uy, uw, uh]) => {
+                    let (x0, y0) = (ux.min(x), uy.min(y));
+                    let (x1, y1) = ((ux + uw).max(x + w), (uy + uh).max(y + h));
+                    [x0, y0, x1 - x0, y1 - y0]
+                }
+            });
+        }
+        union.or(Some(full))
+    }
+
+    /// The texels of box `[x, y, w, h]`, row by row.
+    pub fn region_pixels(&self, [x, y, w, h]: [u32; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for row in y..y + h {
+            let at = (row * self.size + x) as usize;
+            out.extend_from_slice(&self.pixels[at..at + w as usize]);
+        }
+        out
     }
 
     /// Finds room for a `w` by `h` box with a one-texel border.
@@ -267,6 +315,10 @@ impl GlyphAtlas {
         }
         self.revision += 1;
         page.revision = self.revision;
+        if page.changes.len() >= PAGE_CHANGES {
+            page.forgotten = page.changes.remove(0).0;
+        }
+        page.changes.push((self.revision, [x, y, w, h]));
         Some((i as u16, x, y))
     }
 }
