@@ -10,6 +10,8 @@
 //! - [`move_and_slide`]: the pure capsule controller used by gameplay movement.
 //! - [`PhysicsPlugin`]: ECS components and the `physics.sync_in`, `physics.step` and
 //!   `physics.sync_out` systems.
+//! - [`RagdollDesc`] and [`PhysicsWorld::spawn_ragdoll`]: capsule-per-bone ragdolls with
+//!   limited ball joints, spawned from a pose with its velocities.
 //! - [`DebugView`]: debug draw of colliders, contacts and query rays through `DebugDraw`.
 //! - [`planar`]: the phase-1 stub (`Scene`, `Scene3`), kept working.
 
@@ -21,6 +23,7 @@ mod debug;
 mod ecs;
 pub mod planar;
 mod query;
+mod ragdoll;
 pub mod serde_math;
 mod types;
 mod world;
@@ -38,6 +41,7 @@ pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
     RayHit, SceneQuery, SweepHit,
 };
+pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
     CollisionMatrix, CombineMode, JointDesc, JointHandle, JointKind, LayerMask, MassProps,

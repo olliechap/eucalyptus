@@ -30,6 +30,9 @@
 //!   `anim.palette` in extract. Far characters evaluate every 2nd or 4th tick and blend in
 //!   between ([`AnimLod`]); crowds without a graph advance a [`PhaseOnly`] clip phase.
 //!
+//! - A [`RagdollRig`] binds a [`RagdollProfile`] to a skeleton, spawns physics' ragdoll from a
+//!   pose with the pose's velocities, and reads the bodies back into a pose.
+//!
 //! The scalar [`Clip`], [`blend`], [`AnimMachine`] and [`foot_reach`] from phase 1 remain.
 
 #![forbid(unsafe_code)]
@@ -45,6 +48,7 @@ mod instance;
 mod lod;
 mod math;
 mod pose;
+mod ragdoll;
 mod rig;
 mod settings;
 mod skeleton;
@@ -79,6 +83,9 @@ pub use lod::{
 };
 pub use math::Mat3x4;
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
+pub use ragdoll::{
+    BonePose, BoneVelocity, CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig,
+};
 pub use rig::{HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS};
 pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};

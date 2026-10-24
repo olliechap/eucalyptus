@@ -585,6 +585,14 @@ pub enum JointKind {
         limits: Option<[f32; 2]>,
     },
     Spherical,
+    /// A ball joint with angle limits, in radians, about its frames' X (`twist`), Y and Z
+    /// (`swing_y`, `swing_z`): a ragdoll's shoulder, hip or neck. The limits are measured
+    /// between `frame_a` and `frame_b`, so their rotations set the rest pose and the axes.
+    SphericalLimited {
+        twist: [f32; 2],
+        swing_y: [f32; 2],
+        swing_z: [f32; 2],
+    },
     /// Keeps the anchors no further apart than `max`.
     Distance {
         max: f32,
