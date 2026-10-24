@@ -404,6 +404,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - ed25519 package signing over the header, tables and Merkle root; `Vfs::mount_package_verified` refuses unsigned, changed or wrongly keyed packages; packaging signs staged `.mpak`s with its key (IO-03, review).
 - Read coalescing within `io.coalesce_gap_kb` and a prefetch share cap of `io.prefetch_bandwidth_pct` under contention (IO-02, review).
 - Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, review).
+- The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, review).
 
 **To do**
 - **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); `Content` mounting with a trusted key.
