@@ -28,8 +28,12 @@ pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
     REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY,
 };
-pub use profile::{Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES};
-pub use stack::{halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings};
+pub use profile::{
+    Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,
+};
+pub use stack::{
+    halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings, REDUCED_MOTION,
+};
 
 /// Errors from post.
 #[derive(Debug, thiserror::Error)]

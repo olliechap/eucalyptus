@@ -62,8 +62,8 @@ impl SessionLocks {
         self.add(key, LockRule::Value(value), reason)
     }
 
-    /// The locks a post profile's rules mean: a forbidden toggle is pinned off, forbidden
-    /// choice values are left out, a range narrows its number.
+    /// The locks a post profile's rules mean: a forbidden toggle is pinned off, a kept one on,
+    /// forbidden choice values are left out, a range narrows its number.
     pub fn from_post_rules(rules: &PostProfileRules, reason: LocKey) -> Self {
         let mut locks = Self::new();
         for f in &rules.forbid {
@@ -80,6 +80,9 @@ impl SessionLocks {
                     locks.add(&f.key, LockRule::Forbid(values), reason);
                 }
             }
+        }
+        for k in &rules.keep_on {
+            locks.pin(k, SettingValue::Bool(true), reason);
         }
         for r in &rules.ranges {
             locks.add(
@@ -192,5 +195,31 @@ mod tests {
             SettingValue::Text("auto".into())
         );
         assert!(locks.check("ui.scale", &SettingValue::Float(2.0)).is_ok());
+    }
+
+    #[test]
+    fn combined_post_rules_lock_both_profiles() {
+        let reason = LocKey::from_id("mode.competitive.locked");
+        let rules = PostProfileRules::competitive().combine(&PostProfileRules::reduced_motion());
+        let locks = SessionLocks::from_post_rules(&rules, reason);
+        assert_eq!(
+            locks.get("r.post.flash_limiter").map(|l| &l.rule),
+            Some(&LockRule::Value(SettingValue::Bool(true)))
+        );
+        for key in ["r.post.mblur", "r.post.grain", "r.post.framegen"] {
+            assert_eq!(
+                locks.get(key).map(|l| &l.rule),
+                Some(&LockRule::Value(SettingValue::Bool(false))),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            locks.enforce(
+                "r.post.flash_limiter",
+                &SettingValue::Bool(false),
+                &SettingValue::Bool(true)
+            ),
+            SettingValue::Bool(true)
+        );
     }
 }

@@ -14,10 +14,11 @@
   three tonemappers, CAS sharpening, colour-vision correction and simulation, the flash limiter,
   profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
-  MCP server (POST-01, review). 9 of 30 settings live.
+  MCP server (POST-01, review). The reduced-motion profile and profile combining, the stricter
+  rule winning (POST-04, review). 9 of 30 settings live.
 - **Missing:** TAAU and `r.post.scale`, the `Upscaler` trait and plugins, ML upscaling, frame
   generation, DRS, DOF, motion blur, lens effects, HDR output, wider-gamut grading and a GPU LUT
-  bake, post volumes, the reduced-motion profile, the rest of the `post.*` surface (`set_stack`,
+  bake, post volumes, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter against the Harding test and the colour-vision matrices, from the
   [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
@@ -74,7 +75,7 @@ on lower GPUs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Goal.** A reduced-motion profile (no motion blur, no camera shake from post, limited bloom flicker)
 selectable in player settings.

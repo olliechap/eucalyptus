@@ -474,6 +474,21 @@
             why: "Reduced motion turns motion blur off.",
         ),
         (
+            when: On("ui.reduced_motion"),
+            then: Off("r.post.grain"),
+            why: "Reduced motion turns moving film grain off.",
+        ),
+        (
+            when: On("ui.reduced_motion"),
+            then: Off("r.post.lens_flare"),
+            why: "Reduced motion turns lens flare ghosts, which sweep across the screen, off.",
+        ),
+        (
+            when: On("ui.reduced_motion"),
+            then: On("r.post.flash_limiter"),
+            why: "Reduced motion keeps the flash limiter on.",
+        ),
+        (
             then: NoMoreThan("r.post.drs_min_scale", "r.post.drs_max_scale"),
             why: "Dynamic resolution moves between its lowest and highest render scale.",
         ),
