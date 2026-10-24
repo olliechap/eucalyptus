@@ -52,7 +52,8 @@ pub use image_import::{
     decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
 };
 pub use ir::{
-    AnimationIr, MaterialIr, MeshIr, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
+    AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
+    TextureUsage,
 };
 pub use mesh::{
     acmr, build_meshlets, decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh,

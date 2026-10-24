@@ -97,3 +97,271 @@ fn a_hostile_fbx_fails_in_the_worker_not_here() {
     // The parent is fine and the next import works.
     assert_eq!(quad_scene().meshes.len(), 1);
 }
+
+/// A quad with two blend shapes, a diffuse map in a file beside it and an embedded normal map.
+/// `{normal_png}` is the normal map's PNG in base64.
+const CHARACTER_FBX: &str = r#"; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",2
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",1
+		P: "FrontAxisSign", "int", "Integer", "",-1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",1
+	}
+}
+Objects:  {
+	Geometry: 1000, "Geometry::Face", "Mesh" {
+		Vertices: *12 {
+			a: 0,0,0,100,0,0,100,0,100,0,0,100
+		}
+		PolygonVertexIndex: *4 {
+			a: 0,1,2,-4
+		}
+		GeometryVersion: 124
+		LayerElementUV: 0 {
+			Version: 101
+			Name: "map1"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			UV: *8 {
+				a: 0,0,1,0,1,1,0,1
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+		}
+	}
+	Geometry: 1100, "Geometry::Smile", "Shape" {
+		Version: 100
+		Indexes: *2 {
+			a: 2,3
+		}
+		Vertices: *6 {
+			a: 0,0,10,0,0,10
+		}
+		Normals: *6 {
+			a: 0,0,0,0,0,0
+		}
+	}
+	Geometry: 1101, "Geometry::Blink", "Shape" {
+		Version: 100
+		Indexes: *1 {
+			a: 0
+		}
+		Vertices: *3 {
+			a: 5,0,0
+		}
+		Normals: *3 {
+			a: 0,0,0
+		}
+	}
+	Model: 2000, "Model::Face", "Mesh" {
+		Version: 232
+	}
+	Deformer: 1200, "Deformer::Face", "BlendShape" {
+		Version: 100
+	}
+	Deformer: 1300, "SubDeformer::Smile", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	Deformer: 1301, "SubDeformer::Blink", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	Material: 3000, "Material::Skin", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",1,1,1
+		}
+	}
+	Video: 5000, "Video::SkinNormal", "Clip" {
+		Type: "Clip"
+		FileName: "skin_n.png"
+		RelativeFilename: "skin_n.png"
+		Content: , "{normal_png}"
+	}
+	Texture: 4000, "Texture::SkinColor", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::SkinColor"
+		FileName: "D:/art/hero/tex/skin.png"
+		RelativeFilename: "tex/skin.png"
+	}
+	Texture: 4001, "Texture::SkinNormal", "" {
+		Type: "TextureVideoClip"
+		Version: 202
+		TextureName: "Texture::SkinNormal"
+		FileName: "skin_n.png"
+		RelativeFilename: "skin_n.png"
+	}
+}
+Connections:  {
+	C: "OO",2000,0
+	C: "OO",1000,2000
+	C: "OO",3000,2000
+	C: "OO",1200,1000
+	C: "OO",1300,1200
+	C: "OO",1301,1200
+	C: "OO",1100,1300
+	C: "OO",1101,1301
+	C: "OP",4000,3000, "DiffuseColor"
+	C: "OP",4001,3000, "NormalMap"
+	C: "OO",5000,4001
+}
+"#;
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn png(rgba: [u8; 4]) -> Vec<u8> {
+    euc_asset_pipeline::encode_png(2, 2, &rgba.repeat(4)).unwrap()
+}
+
+fn character_fbx() -> String {
+    CHARACTER_FBX.replace("{normal_png}", &base64(&png([128, 128, 255, 255])))
+}
+
+#[test]
+fn blend_shapes_become_morph_targets() {
+    let scene = worker().import(character_fbx().as_bytes()).unwrap();
+    let mesh = &scene.meshes[0];
+    let names: Vec<&str> = mesh.morph_targets.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Smile", "Blink"]);
+    for target in &mesh.morph_targets {
+        assert_eq!(target.deltas.len(), mesh.vertex_count());
+        assert_eq!(target.normal_deltas.len(), mesh.vertex_count());
+    }
+    // Ten centimetres for two vertices, five for one; the rest stay still.
+    let moved = |deltas: &[[f32; 3]]| -> Vec<f32> {
+        let mut lengths: Vec<f32> = deltas
+            .iter()
+            .map(|d| d.iter().map(|c| c * c).sum::<f32>().sqrt())
+            .filter(|l| *l > 1e-6)
+            .collect();
+        lengths.sort_by(f32::total_cmp);
+        lengths
+    };
+    let smile = moved(&mesh.morph_targets[0].deltas);
+    assert_eq!(smile.len(), 2, "{smile:?}");
+    assert!(smile.iter().all(|l| (l - 0.1).abs() < 1e-5), "{smile:?}");
+    let blink = moved(&mesh.morph_targets[1].deltas);
+    assert_eq!(blink.len(), 1, "{blink:?}");
+    assert!((blink[0] - 0.05).abs() < 1e-5, "{blink:?}");
+}
+
+#[test]
+fn fbx_textures_become_assets() {
+    use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+    use euc_asset_pipeline::{
+        decode_cooked_mesh, decode_material, CookMode, CookTarget, CookedScene, Cooker,
+        TextureUsage,
+    };
+
+    let root = std::env::temp_dir().join(format!("euc-fbx-textures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let content = root.join("content");
+    std::fs::create_dir_all(content.join("chars/tex")).unwrap();
+    std::fs::write(content.join("chars/hero.fbx"), character_fbx()).unwrap();
+    std::fs::write(
+        content.join("chars/tex/skin.png"),
+        png([200, 150, 120, 255]),
+    )
+    .unwrap();
+
+    let mut cooker = Cooker::new(&root, &content).unwrap();
+    cooker.set_fbx_worker(worker());
+    let mut db = AssetDb::open(&content, DbSettings::default()).unwrap();
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let hero = report
+        .sources
+        .iter()
+        .find(|s| s.path == "chars/hero.fbx")
+        .unwrap();
+    assert!(
+        hero.references.contains(&"chars/tex/skin.png".to_string()),
+        "{:?}",
+        hero.references
+    );
+    let scene = hero
+        .artifacts
+        .iter()
+        .find(|a| a.id == hero.id)
+        .map(|a| CookedScene::decode(&a.bytes).unwrap())
+        .unwrap();
+    let skin = db.by_path("chars/tex/skin.png").unwrap();
+    assert_eq!(scene.textures.len(), 2, "{:?}", scene.textures);
+    let color = &scene.textures[0];
+    assert_eq!(color.usage, TextureUsage::Color);
+    assert_eq!(color.external.as_deref(), Some("chars/tex/skin.png"));
+    assert_eq!(color.id, skin, "the external image is its own asset");
+    let normal = &scene.textures[1];
+    assert_eq!(normal.usage, TextureUsage::Normal);
+    assert_eq!(normal.external, None);
+    assert_ne!(normal.id, AssetId::NONE);
+    let embedded = hero.artifacts.iter().find(|a| a.id == normal.id).unwrap();
+    assert_eq!(embedded.type_id, types::TEXTURE);
+
+    let ids: Vec<AssetId> = scene.textures.iter().map(|t| t.id).collect();
+    let material = hero
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::MATERIAL)
+        .map(|a| decode_material(&a.bytes, &ids).unwrap())
+        .unwrap();
+    assert_eq!(material.base_color_texture.map(|t| t.texture), Some(0));
+    assert_eq!(material.normal_texture.map(|t| t.texture), Some(1));
+
+    // The cooked mesh keeps both targets.
+    let mesh = hero
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::MESH)
+        .map(|a| decode_cooked_mesh(&a.bytes).unwrap())
+        .unwrap();
+    assert_eq!(mesh.morph_targets.len(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}

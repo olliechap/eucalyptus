@@ -12,8 +12,8 @@ use gltf::mesh::{Mode, Semantic};
 
 use crate::ir::{
     AlphaMode, AnimChannelIr, AnimPath, AnimationIr, Interpolation, JointIr, MaterialIr, MeshIr,
-    NodeIr, SceneIr, SceneTexture, SkeletonIr, Submesh, TextureRef, TextureSource, TextureUsage,
-    Transform,
+    NodeIr, SceneIr, SceneTexture, SkeletonIr, Submesh, TextureIr, TextureRef, TextureSource,
+    TextureUsage, Transform,
 };
 use crate::{mesh, AssetError};
 
@@ -748,7 +748,14 @@ impl TextureTable {
 }
 
 fn decode_embedded(name: &str, mime: &str, bytes: &[u8]) -> Result<TextureSource, AssetError> {
-    let mut texture = match mime {
+    let mut texture = decode_embedded_image(mime, bytes)?;
+    texture.name = name.to_string();
+    Ok(TextureSource::Embedded(texture))
+}
+
+/// Decodes an image held inside a scene file, by MIME type.
+pub(crate) fn decode_embedded_image(mime: &str, bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    Ok(match mime {
         "image/png" => crate::raster::decode_png_texture(bytes)?,
         "image/x-exr" | "image/exr" => crate::raster::decode_exr(bytes)?,
         "image/jpeg" => crate::image_import::decode_jpeg_texture(bytes)?,
@@ -758,9 +765,7 @@ fn decode_embedded(name: &str, mime: &str, bytes: &[u8]) -> Result<TextureSource
                 "embedded {other} images are not supported (PNG, JPEG, KTX2 and EXR are)"
             )))
         }
-    };
-    texture.name = name.to_string();
-    Ok(TextureSource::Embedded(texture))
+    })
 }
 
 fn view_bytes<'a>(buffers: &'a [Vec<u8>], view: &gltf::buffer::View<'_>) -> Option<&'a [u8]> {

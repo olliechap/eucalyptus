@@ -3,8 +3,10 @@
 //! parser ends the worker, not the editor or the cook.
 //!
 //! The scene is converted to engine space (right-handed, Y up, metres). Polygons are
-//! triangulated, one submesh per material, skin clusters become a skeleton, and every
-//! animation stack is baked to linear keys.
+//! triangulated, one submesh per material, skin clusters become a skeleton, blend shapes become
+//! morph targets, and every animation stack is baked to linear keys. Material textures come out
+//! as scene textures: embedded images decoded, other files as external references relative to
+//! the FBX file, which the cook resolves against the file's path.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -13,13 +15,13 @@ use std::process::{Command, Stdio};
 
 use crate::gltf_import::build_skeleton;
 use crate::ir::{
-    AnimChannelIr, AnimPath, AnimationIr, Interpolation, MaterialIr, MeshIr, NodeIr, SceneIr,
-    Submesh, Transform,
+    AnimChannelIr, AnimPath, AnimationIr, Interpolation, MaterialIr, MeshIr, MorphTargetIr, NodeIr,
+    SceneIr, SceneTexture, Submesh, TextureRef, TextureSource, TextureUsage, Transform,
 };
 use crate::AssetError;
 
 /// The FBX importer's version. Bump it on any change to its output.
-pub const FBX_IMPORTER_VERSION: u32 = 2;
+pub const FBX_IMPORTER_VERSION: u32 = 3;
 
 /// Largest FBX the worker reads, in bytes.
 pub const MAX_FBX_BYTES: u64 = 2 << 30;
@@ -160,7 +162,7 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
         space_conversion: ufbx::SpaceConversion::ModifyGeometry,
         generate_missing_normals: true,
         load_external_files: false,
-        ignore_embedded: true,
+        ignore_embedded: false,
         temp_allocator: limit,
         result_allocator: ufbx::AllocatorOpts {
             memory_limit: 4 << 30,
@@ -204,7 +206,8 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
         .filter(|n| scene.nodes[*n as usize].parent.is_none())
         .collect();
 
-    // Materials.
+    // Materials, and the textures they use.
+    let mut textures = Textures::default();
     for material in fbx.materials.iter() {
         let pbr = &material.pbr;
         let base = pbr.base_color.value_vec4;
@@ -214,11 +217,29 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
             1.0
         };
         let name: &str = &material.element.name;
-        if !material.textures.is_empty() {
+        let mut texture = |map: &ufbx::MaterialMap, usage: TextureUsage| {
+            map.texture
+                .as_ref()
+                .filter(|_| !map.feature_disabled)
+                .and_then(|t| textures.slot(&mut scene, t, usage))
+                .map(|texture| TextureRef { texture, uv_set: 0 })
+        };
+        let base_color_texture = texture(&pbr.base_color, TextureUsage::Color);
+        let normal_texture = texture(&pbr.normal_map, TextureUsage::Normal);
+        let emissive_texture = texture(&pbr.emission_color, TextureUsage::Color);
+        let occlusion_texture = texture(&pbr.ambient_occlusion, TextureUsage::Linear);
+        if pbr.metalness.texture.is_some() || pbr.roughness.texture.is_some() {
             scene.warnings.push(format!(
-                "material {name}: FBX textures are not imported; assign them in the material"
+                "material {name}: FBX metalness and roughness maps are separate images; pack \
+                 them into one metallic-roughness texture"
             ));
         }
+        let emission = pbr.emission_color.value_vec4;
+        let emission_factor = if pbr.emission_factor.has_value {
+            pbr.emission_factor.value_vec4.x as f32
+        } else {
+            1.0
+        };
         scene.materials.push(MaterialIr {
             name: name.to_string(),
             base_color: [
@@ -241,6 +262,19 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
             } else {
                 1.0
             },
+            base_color_texture,
+            normal_texture,
+            emissive_texture,
+            emissive: if emissive_texture.is_some() && !pbr.emission_color.has_value {
+                [1.0; 3]
+            } else {
+                [
+                    emission.x as f32 * emission_factor,
+                    emission.y as f32 * emission_factor,
+                    emission.z as f32 * emission_factor,
+                ]
+            },
+            occlusion_texture,
             ..MaterialIr::default()
         });
     }
@@ -250,6 +284,20 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
     for mesh in fbx.meshes.iter() {
         let name: &str = &mesh.element.name;
         let skin = mesh.skin_deformers.first();
+        let shapes: Vec<(String, &ufbx::BlendShape)> = mesh
+            .blend_deformers
+            .iter()
+            .flat_map(|deformer| deformer.channels.iter())
+            .filter_map(|channel| {
+                let shape = channel.target_shape.as_ref()?;
+                let name: &str = &channel.element.name;
+                Some((name.to_string(), &**shape))
+            })
+            .collect();
+        let with_normals: Vec<bool> = shapes
+            .iter()
+            .map(|(_, shape)| !shape.normal_offsets.is_empty())
+            .collect();
         let mut by_material: BTreeMap<Option<u32>, Vec<usize>> = BTreeMap::new();
         for (face_index, face) in mesh.faces.iter().enumerate() {
             let count = ufbx::triangulate_face_vec(&mut tri, mesh, *face);
@@ -269,6 +317,13 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
             } else {
                 name.to_string()
             },
+            morph_targets: shapes
+                .iter()
+                .map(|(name, _)| MorphTargetIr {
+                    name: name.clone(),
+                    ..MorphTargetIr::default()
+                })
+                .collect(),
             ..MeshIr::default()
         };
         let mut seen = crate::mesh::VertexIndex::default();
@@ -307,6 +362,14 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
                 }
                 key.extend(joints.iter().map(|j| u32::from(*j)));
                 key.extend(weights.iter().map(|w| w.to_bits()));
+                let vertex = mesh.vertex_indices[ix] as usize;
+                let offsets: Vec<([f32; 3], [f32; 3])> = shapes
+                    .iter()
+                    .map(|(_, shape)| shape_offset(shape, vertex))
+                    .collect();
+                for (delta, normal) in &offsets {
+                    key.extend(delta.iter().chain(normal).map(|v| v.to_bits()));
+                }
                 let next = out.positions.len() as u32;
                 let index = *seen.entry(key).or_insert_with(|| {
                     out.positions.push(position);
@@ -320,6 +383,13 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
                     if skin.is_some() {
                         out.joints.push(joints);
                         out.weights.push(weights);
+                    }
+                    for (i, (delta, normal)) in offsets.iter().enumerate() {
+                        let target = &mut out.morph_targets[i];
+                        target.deltas.push(*delta);
+                        if with_normals[i] {
+                            target.normal_deltas.push(*normal);
+                        }
                     }
                     next
                 });
@@ -448,6 +518,101 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
 }
 
 /// The four largest skin weights of a vertex, normalised.
+/// A blend shape's position and normal offset for one mesh vertex; zero where it does not move.
+fn shape_offset(shape: &ufbx::BlendShape, vertex: usize) -> ([f32; 3], [f32; 3]) {
+    let delta = v3(ufbx::get_blend_shape_vertex_offset(shape, vertex));
+    let index = ufbx::get_blend_shape_offset_index(shape, vertex) as usize;
+    let normal = shape
+        .normal_offsets
+        .get(index)
+        .map(|n| v3(*n))
+        .unwrap_or_default();
+    (delta, normal)
+}
+
+/// FBX textures, one scene texture per texture object and usage.
+#[derive(Default)]
+struct Textures {
+    by_fbx: BTreeMap<(u32, u8), Option<u32>>,
+}
+
+impl Textures {
+    fn slot(
+        &mut self,
+        scene: &mut SceneIr,
+        texture: &ufbx::Texture,
+        usage: TextureUsage,
+    ) -> Option<u32> {
+        let key = (texture.element.typed_id, usage as u8);
+        if let Some(slot) = self.by_fbx.get(&key) {
+            return *slot;
+        }
+        let name: &str = &texture.element.name;
+        let source = texture_source(texture);
+        let name = if name.is_empty() {
+            format!("texture{}", texture.element.typed_id)
+        } else {
+            name.to_string()
+        };
+        let slot = match source {
+            Ok(source) => {
+                scene.textures.push(SceneTexture {
+                    name,
+                    source,
+                    usage,
+                });
+                Some(scene.textures.len() as u32 - 1)
+            }
+            Err(e) => {
+                scene.warnings.push(format!("texture {name} skipped: {e}"));
+                None
+            }
+        };
+        self.by_fbx.insert(key, slot);
+        slot
+    }
+}
+
+/// An embedded image by its signature, otherwise the file it names, relative to the FBX file.
+fn texture_source(texture: &ufbx::Texture) -> Result<TextureSource, AssetError> {
+    let content: &[u8] = &texture.content;
+    let name: &str = &texture.element.name;
+    if !content.is_empty() {
+        let mime = if content.starts_with(b"\x89PNG") {
+            "image/png"
+        } else if content.starts_with(&[0xff, 0xd8, 0xff]) {
+            "image/jpeg"
+        } else if content.starts_with(b"\xabKTX 20") {
+            "image/ktx2"
+        } else if content.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
+            "image/x-exr"
+        } else {
+            return Err(AssetError::Fbx(
+                "the embedded image is not PNG, JPEG, KTX2 or EXR".into(),
+            ));
+        };
+        let mut decoded = crate::gltf_import::decode_embedded_image(mime, content)?;
+        decoded.name = name.to_string();
+        return Ok(TextureSource::Embedded(decoded));
+    }
+    let relative: &str = &texture.relative_filename;
+    let absolute: &str = &texture.filename;
+    let file = if !relative.is_empty() {
+        relative.replace('\\', "/")
+    } else {
+        // Only an absolute path: look beside the FBX file.
+        absolute
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    if file.is_empty() {
+        return Err(AssetError::Fbx("the texture names no file".into()));
+    }
+    Ok(TextureSource::External(file))
+}
+
 fn skin_weights(skin: &ufbx::SkinDeformer, vertex: usize) -> ([u16; 4], [f32; 4]) {
     let Some(sv) = skin.vertices.get(vertex) else {
         return ([0; 4], [1.0, 0.0, 0.0, 0.0]);
