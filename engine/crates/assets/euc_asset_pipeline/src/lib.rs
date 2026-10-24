@@ -51,8 +51,10 @@ pub use ir::{
     AnimationIr, MaterialIr, MeshIr, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
 };
 pub use mesh::{
-    acmr, decode_cooked_mesh, encode_cooked_mesh, generate_normals, generate_tangents,
-    optimize_mesh, MeshStats, MESH_PROCESSOR_VERSION,
+    acmr, build_meshlets, decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh,
+    encode_cooked_mesh_with, generate_normals, generate_tangents, optimize_mesh, MeshStats,
+    Meshlet, Meshlets, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
+    MESH_PROCESSOR_VERSION,
 };
 pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS, OBJ_IMPORTER_VERSION};
 pub use placeholder::{

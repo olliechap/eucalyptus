@@ -28,7 +28,10 @@ use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
 use crate::ir::{
     AlphaMode, MaterialIr, NodeIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage,
 };
-use crate::mesh::{encode_cooked_mesh, optimize_mesh, MESH_PROCESSOR_VERSION};
+use crate::mesh::{
+    encode_cooked_mesh, optimize_mesh, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES,
+    MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
+};
 use crate::settings::{CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
@@ -958,6 +961,11 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
                  {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}"
             )
             .as_bytes(),
+        )
+        .input(
+            "meshlets",
+            format!("{MESHLET_MAX_VERTICES}.{MESHLET_MAX_TRIANGLES}.{MESHLET_CONE_WEIGHT}")
+                .as_bytes(),
         )
         .input("anim", format!("{:?}", ctx.anim).as_bytes())
         .input("policy", format!("{:?}", ctx.policy).as_bytes())

@@ -148,7 +148,7 @@ recorded in the test); format golden.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Cooked meshes carry meshlets (≤ 64 vertices, ≤ 124 triangles) with bounds and normal cones,
 for geometry's cluster culling (GEOM-02).
