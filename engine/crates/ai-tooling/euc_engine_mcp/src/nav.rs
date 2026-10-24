@@ -396,11 +396,11 @@ impl AgentSurface for NavSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::PhysicsSurface;
     use crate::sessions::{SessionSurface, Sessions};
     use euc_agent_surface::{Grants, Registry};
     use euc_knowledge::settings::save_value;
     use euc_knowledge::MODULES_DIR;
+    use euc_physics::PhysicsSurface;
     use euc_reflect::settings::SettingValue;
 
     /// A project holding navigation's settings catalogue, with `values` saved in its config.
@@ -426,7 +426,9 @@ mod tests {
         let sessions = Sessions::sandbox();
         let mut registry = Registry::new(Grants::all());
         registry.register(SessionSurface(sessions.clone())).unwrap();
-        registry.register(PhysicsSurface(sessions.clone())).unwrap();
+        registry
+            .register(PhysicsSurface::new(sessions.clone()))
+            .unwrap();
         registry.register(NavSurface::new(root, sessions)).unwrap();
         registry
     }

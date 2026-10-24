@@ -642,15 +642,17 @@ impl AgentSurface for AiSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::PhysicsSurface;
     use crate::sessions::{SessionSurface, Sessions};
     use euc_agent_surface::{Grants, Registry};
+    use euc_physics::PhysicsSurface;
 
     fn registry() -> Registry {
         let sessions = Sessions::sandbox();
         let mut registry = Registry::new(Grants::all());
         registry.register(SessionSurface(sessions.clone())).unwrap();
-        registry.register(PhysicsSurface(sessions.clone())).unwrap();
+        registry
+            .register(PhysicsSurface::new(sessions.clone()))
+            .unwrap();
         registry.register(AiSurface(sessions)).unwrap();
         registry
     }

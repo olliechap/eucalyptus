@@ -49,7 +49,6 @@ mod kernel;
 mod lighting;
 mod mcp;
 mod nav;
-mod physics;
 mod sessions;
 pub mod studio;
 mod sync_lane;
@@ -71,6 +70,7 @@ pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_io::IoSurface;
 pub use euc_materials::MaterialSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
+pub use euc_physics::PhysicsSurface;
 pub use euc_post::PostSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
@@ -82,7 +82,6 @@ pub use kernel::KernelSurface;
 pub use lighting::LightSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use nav::NavSurface;
-pub use physics::PhysicsSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     TickRate, Transform, Velocity, TICK_HZ,
@@ -137,7 +136,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(EcsSurface(sessions.clone()))?;
     registry.register(KernelSurface(sessions.clone()))?;
     registry.register(MemorySurface)?;
-    registry.register(PhysicsSurface(sessions.clone()))?;
+    registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
