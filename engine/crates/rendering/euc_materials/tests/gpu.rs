@@ -508,6 +508,240 @@ fn every_node_kind_compiles_to_wgsl_that_naga_accepts_in_every_permutation() {
     assert!(drawn[0] > drawn[2], "{drawn:?}");
     assert_eq!(runtime.lock().unwrap().counters().drawn, 2);
     assert_eq!(r.device().take_validation_errors(), Vec::new());
+
+    // MAT-07: a Decal graph and a Particle graph with every node kind their domain allows, in
+    // both permutations, the Particle one with a vertex stage.
+    let mut rt = runtime.lock().unwrap();
+    rt.add_particle_stage(test_quads()).unwrap();
+    for (material, domain) in [
+        ("every_node_decal", MaterialDomain::Decal),
+        ("every_node_particle", MaterialDomain::Particle),
+    ] {
+        let graph = every_node_in(domain);
+        assert_eq!(graph.validate(&BTreeMap::new()), Vec::new(), "{material}");
+        rt.add_material(Material::new(material, graph)).unwrap();
+        for (suffix, on) in [("plain", false), ("detailed", true)] {
+            rt.add_instance(
+                r.scene_mut(),
+                MaterialInstance::new(format!("{material}.{suffix}"), material)
+                    .with_switch("detail", on),
+            )
+            .unwrap();
+        }
+    }
+    rt.wait_idle(WAIT);
+    for material in ["every_node_decal", "every_node_particle"] {
+        for suffix in ["plain", "detailed"] {
+            assert_eq!(
+                rt.status(&format!("{material}.{suffix}")),
+                Some(euc_materials::InstanceStatus::Ready),
+                "{material}.{suffix}: {:?}",
+                rt.diagnostics(material)
+            );
+        }
+    }
+    drop(rt);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+/// Every node kind `domain` allows (`ParticleData` only in particles; no `Custom`), wired to
+/// the pins the domain reads, with a `detail` switch.
+fn every_node_in(domain: MaterialDomain) -> MaterialGraph {
+    let mut g = MaterialGraph::new(domain);
+    g.parameters = vec![
+        ParameterDecl::texture(
+            "albedo",
+            TextureRef::Builtin(euc_materials::BuiltinTexture::White),
+        ),
+        ParameterDecl::float("blend", 0.25),
+        ParameterDecl::sampler("clamp", euc_materials::SamplerValue::default()),
+    ];
+    g.static_switches = vec![StaticSwitchDecl {
+        name: "detail".into(),
+        default: false,
+    }];
+    let k = |g: &mut MaterialGraph, v: &[f32]| g.add(NodeOp::Constant { value: v.to_vec() });
+    let bin = |g: &mut MaterialGraph, op: NodeOp, a, b| {
+        let n = g.add(op);
+        g.connect(a, "out", n, "a");
+        g.connect(b, "out", n, "b");
+        n
+    };
+    let un = |g: &mut MaterialGraph, op: NodeOp, x| {
+        let n = g.add(op);
+        g.connect(x, "out", n, "x");
+        n
+    };
+    let swizzle = |g: &mut MaterialGraph, x, mask: &str| {
+        let n = g.add(NodeOp::Swizzle { mask: mask.into() });
+        g.connect(x, "out", n, "x");
+        n
+    };
+    // The sample's uv: a chain through the math nodes, from both uv sets and the world.
+    let uv = g.add(NodeOp::TexCoord);
+    let uv1 = g.add(NodeOp::TexCoord1);
+    let tiling = g.add(NodeOp::TilingOffset);
+    g.connect(uv1, "out", tiling, "uv");
+    let world = g.add(NodeOp::WorldPosition);
+    let xz = swizzle(&mut g, world, "xz");
+    let blend = g.add(NodeOp::Parameter {
+        name: "blend".into(),
+    });
+    let lerp = g.add(NodeOp::Lerp);
+    g.connect(uv, "out", lerp, "a");
+    g.connect(xz, "out", lerp, "b");
+    g.connect(blend, "out", lerp, "t");
+    let two = k(&mut g, &[2.0]);
+    let power = bin(&mut g, NodeOp::Power, lerp, two);
+    let abs = un(&mut g, NodeOp::Abs, power);
+    let three = k(&mut g, &[3.0]);
+    let divide = bin(&mut g, NodeOp::Divide, abs, three);
+    let low = k(&mut g, &[0.01]);
+    let max = bin(&mut g, NodeOp::Max, divide, low);
+    let high = k(&mut g, &[50.0]);
+    let min = bin(&mut g, NodeOp::Min, max, high);
+    let clamp = un(&mut g, NodeOp::Clamp, min);
+    let smooth = un(&mut g, NodeOp::SmoothStep, clamp);
+    let sqrt = un(&mut g, NodeOp::Sqrt, smooth);
+    let cos = un(&mut g, NodeOp::Cos, sqrt);
+    let sin = un(&mut g, NodeOp::Sin, cos);
+    let floor = un(&mut g, NodeOp::Floor, sin);
+    let fract = un(&mut g, NodeOp::Fract, sin);
+    let stepped = bin(&mut g, NodeOp::Subtract, fract, floor);
+    let coords = bin(&mut g, NodeOp::Add, stepped, tiling);
+    let albedo = g.add(NodeOp::Parameter {
+        name: "albedo".into(),
+    });
+    let sampler = g.add(NodeOp::Parameter {
+        name: "clamp".into(),
+    });
+    let sample = g.add(NodeOp::TextureSample);
+    g.connect(albedo, "out", sample, "texture");
+    g.connect(sampler, "out", sample, "sampler");
+    g.connect(coords, "out", sample, "uv");
+    // Base colour: the sample tinted by the vertex colour, with a switched rim.
+    let colour = g.add(NodeOp::VertexColor);
+    let tint = g.add(NodeOp::Color {
+        value: [0.9, 0.5, 0.2, 1.0],
+    });
+    let tinted = g.add(NodeOp::Multiply);
+    g.connect(colour, "rgba", tinted, "a");
+    g.connect(tint, "out", tinted, "b");
+    let base = g.add(NodeOp::Multiply);
+    g.connect(sample, "rgba", base, "a");
+    g.connect(tinted, "out", base, "b");
+    let fresnel = g.add(NodeOp::Fresnel);
+    let rim = bin(&mut g, NodeOp::Multiply, fresnel, two);
+    let with_rim = bin(&mut g, NodeOp::Add, base, rim);
+    let switch = g.add(NodeOp::StaticSwitch {
+        name: "detail".into(),
+    });
+    g.connect(with_rim, "out", switch, "on");
+    g.connect(base, "out", switch, "off");
+    let rgb = swizzle(&mut g, switch, "rgb");
+    let saturated = un(&mut g, NodeOp::Saturate, rgb);
+    g.connect_output(saturated, "out", "base_color");
+    // Opacity: a step on the view-facing term, by the vertex colour's alpha.
+    let normal_in = g.add(NodeOp::VertexNormal);
+    let view = g.add(NodeOp::ViewDirection);
+    let facing = bin(&mut g, NodeOp::Dot, normal_in, view);
+    let length = un(&mut g, NodeOp::Length, view);
+    let half = k(&mut g, &[0.5]);
+    let step = g.add(NodeOp::Step);
+    g.connect(half, "out", step, "edge");
+    g.connect(length, "out", step, "x");
+    let mut opacity = bin(&mut g, NodeOp::Multiply, step, facing);
+    let alpha = g.add(NodeOp::Swizzle { mask: "w".into() });
+    g.connect(colour, "rgba", alpha, "x");
+    opacity = bin(&mut g, NodeOp::Multiply, opacity, alpha);
+    let one_minus = un(&mut g, NodeOp::OneMinus, opacity);
+    let opacity = un(&mut g, NodeOp::Saturate, one_minus);
+    g.connect_output(opacity, "out", "opacity");
+    // Emissive: a pulse in time, and in particles the age.
+    let time = g.add(NodeOp::Time);
+    let mut pulse = un(&mut g, NodeOp::Sin, time);
+    if domain == MaterialDomain::Particle {
+        let data = g.add(NodeOp::ParticleData);
+        let age = g.add(NodeOp::Add);
+        g.connect(pulse, "out", age, "a");
+        g.connect(data, "age", age, "b");
+        let random = g.add(NodeOp::Add);
+        g.connect(age, "out", random, "a");
+        g.connect(data, "random", random, "b");
+        let blend = g.add(NodeOp::Add);
+        g.connect(random, "out", blend, "a");
+        g.connect(data, "frame_blend", blend, "b");
+        pulse = blend;
+    }
+    let emissive = g.add(NodeOp::Combine);
+    g.connect(pulse, "out", emissive, "x");
+    g.connect(half, "out", emissive, "y");
+    g.connect(half, "out", emissive, "z");
+    g.connect_output(emissive, "out", "emissive");
+    if domain == MaterialDomain::Decal {
+        let normal = g.add(NodeOp::NormalMapUnpack { two_channel: true });
+        g.connect(sample, "rgb", normal, "texel");
+        let unit = un(&mut g, NodeOp::Normalize, normal);
+        g.connect_output(unit, "out", "normal");
+        let rough = g.add(NodeOp::Swizzle { mask: "g".into() });
+        g.connect(sample, "rgba", rough, "x");
+        g.connect_output(rough, "out", "roughness");
+        g.connect_output(half, "out", "metallic");
+    }
+    g
+}
+
+/// `tests/common/rig.rs`'s particle stage, copied: camera-facing quads from a storage buffer.
+const TEST_QUADS_WGSL: &str = r#"
+struct TestParticle {
+    centre_size: vec4<f32>,
+    color: vec4<f32>,
+    lighting_soft: vec4<f32>,
+    misc: vec4<f32>,
+};
+@group(1) @binding(0) var<storage, read> test_particles: array<TestParticle>;
+
+@vertex
+fn vs_test_quads(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ParticleVarying {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, -0.5), vec2<f32>(0.5, 0.5),
+        vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, 0.5), vec2<f32>(-0.5, 0.5));
+    let c = corners[vi];
+    let p = test_particles[ii];
+    let right = vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
+    let up = vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
+    let back = vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z);
+    let world = p.centre_size.xyz + (right * c.x + up * c.y) * p.centre_size.w;
+    var out: ParticleVarying;
+    out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    out.uv = vec2<f32>(c.x + 0.5, 0.5 - c.y);
+    out.uv1 = out.uv;
+    out.color = p.color;
+    out.world = world;
+    out.lighting = p.lighting_soft.xyz;
+    out.misc = vec4<f32>(p.lighting_soft.w, p.misc.x, p.misc.y, p.misc.z);
+    out.normal = back;
+    return out;
+}
+"#;
+
+fn test_quads() -> euc_materials::ParticleVertexStage {
+    use euc_rhi::{BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, ShaderStages};
+    euc_materials::ParticleVertexStage {
+        name: "test_quads".into(),
+        wgsl: TEST_QUADS_WGSL.into(),
+        entry: "vs_test_quads".into(),
+        layout: BindGroupLayoutDesc::new(
+            "test.particles",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX,
+                BindingType::STORAGE_READ,
+            )],
+        ),
+        topology: euc_rhi::PrimitiveTopology::TriangleList,
+        vertex_buffers: Vec::new(),
+    }
 }
 
 #[test]

@@ -28,28 +28,48 @@ pub enum MaterialDomain {
     Masked,
     /// Blended surfaces in a forward pass.
     Translucent,
+    /// A box projected onto the G-buffer after the surfaces: it writes the channels its
+    /// material selects (MAT-07).
     Decal,
     Terrain,
     Volume,
     PostProcess,
     Ui,
+    /// A fragment stage fed by a caller's particle vertex stage, drawn in the caller's pass
+    /// (MAT-07).
     Particle,
     /// Registered by other crates; id < 64.
     Custom(u8),
 }
 
 impl MaterialDomain {
-    /// Domains the v1 compiler builds.
+    /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle.
     pub fn is_built(self) -> bool {
         matches!(
             self,
-            MaterialDomain::Surface | MaterialDomain::Masked | MaterialDomain::Translucent
+            MaterialDomain::Surface
+                | MaterialDomain::Masked
+                | MaterialDomain::Translucent
+                | MaterialDomain::Decal
+                | MaterialDomain::Particle
         )
     }
 
-    /// Drawn into the G-buffer (opaque or masked).
+    /// Drawn into the G-buffer by surface draws (opaque or masked).
     pub fn is_deferred(self) -> bool {
         matches!(self, MaterialDomain::Surface | MaterialDomain::Masked)
+    }
+
+    /// Has a pass in this version: Surface, Masked, Decal, Particle. Translucent joins with
+    /// REND-07.
+    pub fn is_drawn(self) -> bool {
+        matches!(
+            self,
+            MaterialDomain::Surface
+                | MaterialDomain::Masked
+                | MaterialDomain::Decal
+                | MaterialDomain::Particle
+        )
     }
 
     pub fn name(self) -> String {
@@ -141,6 +161,12 @@ pub enum NodeOp {
     ViewDirection,
     /// Seconds since the renderer started.
     Time,
+    /// The particle's colour from its vertex stage: outputs `rgba`, `rgb`, `a`. White (1, 1, 1, 1)
+    /// outside the particle domain.
+    VertexColor,
+    /// Particle domain only: outputs `age` (seconds), `random` ([0, 1), fixed per particle) and
+    /// `frame_blend` ([0, 1], the flipbook blend between `uv` and `uv1`).
+    ParticleData,
     /// Inputs `texture`, `sampler` (optional), `uv` (optional, UV0); outputs `rgba`, `rgb`,
     /// `r`, `g`, `b`, `a`.
     TextureSample,
@@ -301,6 +327,8 @@ impl NodeOp {
             NodeOp::VertexNormal => "material.vertex_normal",
             NodeOp::ViewDirection => "material.view_direction",
             NodeOp::Time => "material.time",
+            NodeOp::VertexColor => "material.vertex_color",
+            NodeOp::ParticleData => "material.particle_data",
             NodeOp::TextureSample => "material.texture_sample",
             NodeOp::Add => "material.add",
             NodeOp::Subtract => "material.subtract",
@@ -349,6 +377,10 @@ impl NodeOp {
             NodeOp::VertexNormal => "The interpolated world normal, facing the viewer.",
             NodeOp::ViewDirection => "Unit vector from the surface to the camera.",
             NodeOp::Time => "Seconds since the renderer started.",
+            NodeOp::VertexColor => {
+                "The particle's colour from its vertex stage; white outside particles."
+            }
+            NodeOp::ParticleData => "A particle's age, random value and flipbook frame blend.",
             NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
             NodeOp::Add => "a + b, per component.",
             NodeOp::Subtract => "a - b, per component.",
@@ -396,7 +428,9 @@ impl NodeOp {
             | NodeOp::WorldPosition
             | NodeOp::VertexNormal
             | NodeOp::ViewDirection
-            | NodeOp::Time => "Surface",
+            | NodeOp::Time
+            | NodeOp::VertexColor
+            | NodeOp::ParticleData => "Surface",
             NodeOp::TextureSample | NodeOp::TilingOffset | NodeOp::NormalMapUnpack { .. } => {
                 "Textures"
             }
@@ -419,7 +453,9 @@ impl NodeOp {
             | NodeOp::WorldPosition
             | NodeOp::VertexNormal
             | NodeOp::ViewDirection
-            | NodeOp::Time => Vec::new(),
+            | NodeOp::Time
+            | NodeOp::VertexColor
+            | NodeOp::ParticleData => Vec::new(),
             NodeOp::TextureSample => vec![
                 pin("texture", exact(ValueType::Texture2D), REQ),
                 pin(
@@ -490,6 +526,8 @@ impl NodeOp {
         match self {
             NodeOp::Output => &[],
             NodeOp::TextureSample => &["rgba", "rgb", "r", "g", "b", "a"],
+            NodeOp::VertexColor => &["rgba", "rgb", "a"],
+            NodeOp::ParticleData => &["age", "random", "frame_blend"],
             _ => &["out"],
         }
     }
@@ -665,6 +703,8 @@ pub fn catalogue() -> Vec<NodeDesc> {
         NodeOp::VertexNormal,
         NodeOp::ViewDirection,
         NodeOp::Time,
+        NodeOp::VertexColor,
+        NodeOp::ParticleData,
         NodeOp::TextureSample,
         NodeOp::Add,
         NodeOp::Subtract,

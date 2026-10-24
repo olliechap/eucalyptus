@@ -11,7 +11,11 @@ use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderCost, ShaderDiagnostic,
 };
 use crate::graph::MaterialDomain;
-use crate::material::{standard_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH};
+use crate::graph::MaterialGraph;
+use crate::material::{
+    standard_decal_material, standard_material, standard_particle_material, Material,
+    MaterialInstance, MAX_INSTANCE_DEPTH,
+};
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;
 use crate::settings::MaterialSettings;
@@ -111,7 +115,7 @@ pub struct MaterialPermutations {
     pub domain: MaterialDomain,
     /// Static switch names: each doubles the count.
     pub switches: Vec<String>,
-    /// Static-switch permutations times the vertex paths.
+    /// Static-switch permutations, times the two vertex paths for surface domains.
     pub count: u32,
     /// Pipelines in the PSO manifest: each distinct module in each cull state the material and
     /// its instances use, plus a masked material's shadow pipelines. Permutations that compile
@@ -130,6 +134,13 @@ pub struct PermutationReport {
     /// Permutations of the materials a deferred pass draws.
     pub surface: u32,
     pub surface_budget: u32,
+    /// Decal-domain permutations: each decal material's static-switch combinations.
+    pub decal: u32,
+    pub decal_budget: u32,
+    /// Particle-domain permutations: each particle material's combinations times the stages
+    /// registered (none in a `MaterialLibrary`, so 0 there).
+    pub particle: u32,
+    pub particle_budget: u32,
     /// Pipelines in the manifest, or `None` when it cannot be built (see `error`).
     pub pipelines: Option<u32>,
     /// Why the manifest cannot be built: a budget is exceeded or a graph does not compile.
@@ -153,15 +164,18 @@ impl MaterialLibrary {
         }
     }
 
-    /// A library with the standard opaque, masked and translucent materials.
+    /// A library with the standard opaque, masked, translucent, decal and particle materials.
     pub fn standard(settings: MaterialSettings) -> Self {
         let mut library = Self::new(settings);
-        for domain in [
+        let materials = [
             MaterialDomain::Surface,
             MaterialDomain::Masked,
             MaterialDomain::Translucent,
-        ] {
-            let material = standard_material(domain);
+        ]
+        .map(standard_material)
+        .into_iter()
+        .chain([standard_decal_material(), standard_particle_material()]);
+        for material in materials {
             library.materials.insert(material.name.clone(), material);
         }
         library
@@ -178,6 +192,7 @@ impl MaterialLibrary {
         if !domain.is_built() {
             return Err(MaterialError::DomainNotBuilt(domain.name()));
         }
+        material.check_options()?;
         if self.instances.contains_key(&material.name) {
             return Err(MaterialError::Duplicate(material.name));
         }
@@ -288,7 +303,7 @@ impl MaterialLibrary {
                 vec![full]
             }
             None => {
-                let count = switch_permutations(graph).len() as u32 * VertexPath::BOTH.len() as u32;
+                let count = permutation_count(graph);
                 if count > self.settings.max_permutations {
                     return Err(MaterialError::PermutationBudget {
                         module: material.name.clone(),
@@ -343,7 +358,7 @@ impl MaterialLibrary {
             cook.set_include(name.clone(), text.clone());
         }
         let mut materials = Vec::new();
-        let mut surface = 0;
+        let (mut surface, mut decal) = (0, 0);
         for material in self.materials.values() {
             let mut culls = BTreeSet::from([material.two_sided]);
             culls.extend(
@@ -353,11 +368,13 @@ impl MaterialLibrary {
                     .filter(|r| r.material == material.name)
                     .map(|r| r.two_sided),
             );
-            let count =
-                switch_permutations(&material.graph).len() as u32 * VertexPath::BOTH.len() as u32;
-            let deferred = material.graph.domain.is_deferred();
-            if deferred {
-                surface += count;
+            let count = permutation_count(&material.graph);
+            match material.graph.domain {
+                MaterialDomain::Decal => decal += count,
+                // A library registers no particle stage, so particle modules cook nothing.
+                MaterialDomain::Particle => {}
+                domain if domain.is_deferred() => surface += count,
+                _ => {}
             }
             if cook.add_material(material.clone()).is_ok() {
                 for two_sided in &culls {
@@ -397,13 +414,29 @@ impl MaterialLibrary {
             max_permutations: self.settings.max_permutations,
             surface,
             surface_budget: self.settings.surface_permutation_budget,
+            decal,
+            decal_budget: self.settings.decal_permutation_budget,
+            particle: 0,
+            particle_budget: self.settings.particle_permutation_budget,
             pipelines,
             error,
         }
     }
 }
 
-/// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>`) names one of
+/// A module's permutations against `mat.max_permutations`: its static-switch combinations,
+/// times the two vertex paths for the surface domains. Decal and particle modules have one
+/// vertex path each.
+pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
+    let paths = match graph.domain {
+        MaterialDomain::Decal | MaterialDomain::Particle => 1,
+        _ => VertexPath::BOTH.len() as u32,
+    };
+    switch_permutations(graph).len() as u32 * paths
+}
+
+/// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>`,
+/// `materials.<material>.decal` or `materials.<material>.particle.<stage>`) names one of
 /// `material`'s pipelines.
 fn is_pipeline_of(label: &str, material: &str) -> bool {
     let Some(rest) = label
@@ -416,7 +449,7 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
     let rest = rest.strip_prefix("two_sided.").unwrap_or(rest);
     matches!(
         rest.split('.').collect::<Vec<_>>().as_slice(),
-        ["gbuffer" | "forward" | "shadow", "static" | "skinned"]
+        ["gbuffer" | "forward" | "shadow", "static" | "skinned"] | ["decal"] | ["particle", _]
     )
 }
 
@@ -556,5 +589,21 @@ mod tests {
         assert_eq!(report.error, None);
         let listed: u32 = report.materials.iter().filter_map(|m| m.pipelines).sum();
         assert_eq!(report.pipelines, Some(listed));
+    }
+
+    #[test]
+    fn the_standard_library_has_decal_and_particle_materials() {
+        let report = standard().permutation_report();
+        assert_eq!(report.error, None);
+        assert_eq!((report.decal, report.decal_budget), (1, 512));
+        assert_eq!((report.particle, report.particle_budget), (0, 1024));
+        for name in [crate::STANDARD_DECAL, crate::STANDARD_PARTICLE] {
+            let row = report
+                .materials
+                .iter()
+                .find(|m| m.material == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(row.count, 1, "{name}");
+        }
     }
 }

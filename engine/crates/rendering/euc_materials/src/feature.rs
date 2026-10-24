@@ -3,30 +3,51 @@
 //! With the runtime's resolve on and the visibility resources ([`euc_renderer::vis`]) in the
 //! graph, the same pass first resolves the instances whose resolve pipeline is ready from the
 //! visibility buffer, one indirect tile draw per material, then raster-draws the rest.
+//!
+//! Then the decals (MAT-07): `materials.decal` draws the runtime's decal runs into
+//! `gbuffer.albedo` and `gbuffer.emissive` and two transient accumulators, and when a run writes
+//! the normal or roughness/metallic, `materials.decal_copy` and `materials.decal_merge` composite
+//! the accumulators over `gbuffer.normal`. A future pass that writes the G-buffer at
+//! `MaterialResolve` is added before `materials.decal`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
-    BufferRead, BuildContext, DebugView, DrawTemplate, InsertionPoint, PassKind, PrepareContext,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, ScenePipelines, TextureRead, UseKind,
-    View, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION,
-    GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
+    BufferRead, BuildContext, DebugView, DrawTemplate, GraphTextureDesc, InsertionPoint, PassKind,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, ScenePipelines,
+    TextureRead, TextureWrite, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH,
+    GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_TILES,
+    VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, Device, GpuTimestamp, LoadOp, RhiError,
-    StoreOp, TimestampPool,
+    BindGroupDesc, BindGroupLayout, BindingResource, ColorTarget, Device, Format, GpuTimestamp,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, RhiError, StoreOp, TextureRegion,
+    TimestampPool,
 };
 
-use crate::runtime::{MaterialDraw, SharedRuntime};
+use crate::decal::{decal_layout_desc, decal_merge_layout_desc, Decals};
+use crate::runtime::{DecalRun, MaterialDraw, SharedRuntime};
 use crate::settings::{DEBUG_BINS, HOT_RELOAD, UBER_FALLBACK};
-use crate::shader::{scene_layout_desc, view_layout_desc, visible_layout_desc};
+use crate::shader::{scene_layout_desc, view_layout_desc, visible_layout_desc, DECAL_MERGE_WGSL};
 
 /// The material G-buffer pass, at `InsertionPoint::MaterialResolve`.
 pub const MATERIAL_PASS: &str = "materials.gbuffer";
+/// The decal pass, after [`MATERIAL_PASS`].
+pub const DECAL_PASS: &str = "materials.decal";
+/// Copies `gbuffer.normal` for the merge to read.
+pub const DECAL_COPY_PASS: &str = "materials.decal_copy";
+/// Composites the decal accumulators over `gbuffer.normal`.
+pub const DECAL_MERGE_PASS: &str = "materials.decal_merge";
+/// The transient accumulators and the copy, sized like `gbuffer.normal`.
+pub const DECAL_NORMAL: &str = "materials.decal.normal";
+pub const DECAL_SURFACE: &str = "materials.decal.surface";
+pub const DECAL_NORMAL_SRC: &str = "materials.decal.normal_src";
 
 /// Views timed per frame when timestamps are on.
 const TIMED_VIEWS: u32 = 8;
@@ -86,6 +107,10 @@ pub struct MaterialFeature {
     vis_layout: Option<BindGroupLayout>,
     /// Resolve draws recorded in the current or last rendered frame; reset in `prepare`.
     resolved: Arc<AtomicU64>,
+    /// Group 2 of decal pipelines (`decal_layout_desc`).
+    decal_layout: Option<BindGroupLayout>,
+    /// The decal merge pipeline and its group 2.
+    merge: Option<(PipelineHandle, BindGroupLayout)>,
 }
 
 impl MaterialFeature {
@@ -100,7 +125,17 @@ impl MaterialFeature {
             gpu_timing_supported: false,
             vis_layout: None,
             resolved: Arc::new(AtomicU64::new(0)),
+            decal_layout: None,
+            merge: None,
         }
+    }
+
+    /// The runtime's decal table.
+    pub fn decals(&self) -> Decals {
+        self.runtime
+            .lock()
+            .map(|runtime| runtime.decals())
+            .unwrap_or_default()
     }
 
     /// Times the material pass with GPU timestamps where the adapter writes them inside
@@ -166,6 +201,18 @@ impl RenderFeature for MaterialFeature {
         }
         self.pipelines = Some(pipelines);
         self.vis_layout = Some(device.create_bind_group_layout(&vis_resolve_layout_desc())?);
+        self.decal_layout = Some(device.create_bind_group_layout(&decal_layout_desc())?);
+        let merge_layout = device.create_bind_group_layout(&decal_merge_layout_desc())?;
+        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{DECAL_MERGE_WGSL}");
+        let mut desc = GraphicsPipelineDesc::new(
+            DECAL_MERGE_PASS,
+            ctx.shaders.stage(&source, "vs_decal_merge"),
+        );
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_decal_merge"));
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+        desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), merge_layout];
+        let merge = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        self.merge = Some((merge, merge_layout));
         if self.timestamps {
             self.clock = PassClock::new(device);
             self.gpu_timing_supported = self.clock.is_some();
@@ -194,13 +241,78 @@ impl RenderFeature for MaterialFeature {
         let (Some(pipelines), Some(vis_layout)) = (&self.pipelines, self.vis_layout) else {
             return;
         };
-        let (draws, resolve_on) = match self.runtime.lock() {
-            Ok(runtime) => (runtime.frame_draws().to_vec(), runtime.resolve_enabled()),
+        let (draws, resolve_on, decals, decal_buffers) = match self.runtime.lock() {
+            Ok(runtime) => (
+                runtime.frame_draws().to_vec(),
+                runtime.resolve_enabled(),
+                runtime.frame_decals().to_vec(),
+                runtime.decal_buffers(),
+            ),
             Err(_) => return,
         };
-        if draws.is_empty() {
-            return;
+        if !draws.is_empty() {
+            self.build_surfaces(draws, resolve_on, pipelines, vis_layout, graph, ctx);
         }
+        if let Some(buffers) = decal_buffers
+            && !decals.is_empty()
+        {
+            self.build_decals(decals, buffers, pipelines.view_layout, graph, ctx);
+        }
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        &[DEBUG_BINS, UBER_FALLBACK, HOT_RELOAD]
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.runtime
+            .lock()
+            .map(|mut runtime| runtime.apply_setting(key, value))
+            .unwrap_or(false)
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        let Ok(runtime) = self.runtime.lock() else {
+            return Vec::new();
+        };
+        let c = runtime.counters();
+        let mut out = vec![
+            ("materials", u64::from(c.materials)),
+            ("instances", u64::from(c.instances)),
+            ("drawn", u64::from(c.drawn)),
+            ("fallback", u64::from(c.fallback)),
+            ("modules", u64::from(c.modules)),
+            ("pso.hits", c.pso_hits),
+            ("pso.misses", c.pso_misses),
+            ("swaps", c.swaps),
+            ("compile_errors", c.compile_errors),
+            ("param_bytes", c.param_bytes),
+            ("resolved", self.resolved.load(Ordering::Relaxed)),
+            ("decals", u64::from(c.decals)),
+            ("decals.drawn", u64::from(c.decals_drawn)),
+            ("decals.pending", u64::from(c.decals_pending)),
+            ("decals.invalid", u64::from(c.decals_invalid)),
+            ("particle.stages", u64::from(c.particle_stages)),
+            ("particle.fallback", u64::from(c.particle_fallback)),
+        ];
+        if let Some(clock) = &self.clock {
+            out.push(("gpu_us", clock.last_us));
+        }
+        out
+    }
+}
+
+impl MaterialFeature {
+    /// `materials.gbuffer`: the resolve draws, then the raster draws.
+    fn build_surfaces(
+        &self,
+        draws: Vec<MaterialDraw>,
+        resolve_on: bool,
+        pipelines: &ScenePipelines,
+        vis_layout: BindGroupLayout,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+    ) {
         let resolve_mode = resolve_on
             && ctx.device.caps().indirect_first_instance
             && graph.texture(VIS_IDS).is_some()
@@ -338,38 +450,180 @@ impl RenderFeature for MaterialFeature {
         );
     }
 
-    fn settings(&self) -> &'static [&'static str] {
-        &[DEBUG_BINS, UBER_FALLBACK, HOT_RELOAD]
-    }
-
-    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        self.runtime
-            .lock()
-            .map(|mut runtime| runtime.apply_setting(key, value))
-            .unwrap_or(false)
-    }
-
-    fn counters(&self) -> Vec<(&'static str, u64)> {
-        let Ok(runtime) = self.runtime.lock() else {
-            return Vec::new();
+    /// `materials.decal`, then `materials.decal_copy` and `materials.decal_merge` when a run
+    /// writes the normal or roughness/metallic.
+    fn build_decals(
+        &self,
+        runs: Vec<DecalRun>,
+        buffers: crate::runtime::DecalBuffers,
+        view_layout: BindGroupLayout,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+    ) {
+        let (Some(decal_layout), Some((merge, merge_layout))) = (self.decal_layout, self.merge)
+        else {
+            return;
         };
-        let c = runtime.counters();
-        let mut out = vec![
-            ("materials", u64::from(c.materials)),
-            ("instances", u64::from(c.instances)),
-            ("drawn", u64::from(c.drawn)),
-            ("fallback", u64::from(c.fallback)),
-            ("modules", u64::from(c.modules)),
-            ("pso.hits", c.pso_hits),
-            ("pso.misses", c.pso_misses),
-            ("swaps", c.swaps),
-            ("compile_errors", c.compile_errors),
-            ("param_bytes", c.param_bytes),
-            ("resolved", self.resolved.load(Ordering::Relaxed)),
-        ];
-        if let Some(clock) = &self.clock {
-            out.push(("gpu_us", clock.last_us));
+        let Some(size) = graph
+            .texture(GBUFFER_NORMAL)
+            .and_then(|t| graph.texture_desc(t))
+        else {
+            return;
+        };
+        let (w, h) = (size.width, size.height);
+        let needs_merge = runs.iter().any(|r| r.needs_merge);
+        graph.create_texture(
+            DECAL_NORMAL,
+            GraphTextureDesc::new(w, h, Format::Rgba16Float),
+        );
+        graph.create_texture(
+            DECAL_SURFACE,
+            GraphTextureDesc::new(w, h, Format::Rgba8Unorm),
+        );
+        let scene_group = ctx.scene_group;
+        graph.add_pass(
+            DECAL_PASS,
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            move |pass| {
+                let targets = [
+                    (GBUFFER_ALBEDO, LoadOp::Load),
+                    (GBUFFER_EMISSIVE, LoadOp::Load),
+                    (DECAL_NORMAL, LoadOp::Clear([0.0; 4])),
+                    (DECAL_SURFACE, LoadOp::Clear([0.0; 4])),
+                ];
+                for (slot, (name, load)) in targets.into_iter().enumerate() {
+                    if let Some(t) = pass.texture(name) {
+                        pass.color_target(slot as u8, t, load, StoreOp::Store);
+                    }
+                }
+                let reads = [GBUFFER_DEPTH, GBUFFER_NORMAL, GBUFFER_IDS].map(|name| {
+                    pass.texture(name)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                });
+                Box::new(move |ctx| {
+                    let [Some(depth), Some(normal), Some(ids)] =
+                        reads.map(|t| t.and_then(|t| ctx.texture(t)))
+                    else {
+                        return;
+                    };
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "renderer.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc::sequential(
+                            "materials.decal",
+                            decal_layout,
+                            vec![
+                                BindingResource::buffer(buffers.records),
+                                BindingResource::buffer(buffers.order),
+                                BindingResource::Texture(depth),
+                                BindingResource::Texture(normal),
+                                BindingResource::Texture(ids),
+                            ],
+                        ),
+                    );
+                    for run in &runs {
+                        ctx.encoder.set_pipeline(run.pipeline);
+                        ctx.encoder.set_bind_group(3, run.bind_group);
+                        ctx.encoder.draw(36, run.count, 0, run.first);
+                    }
+                    ctx.end_render_pass();
+                })
+            },
+        );
+        if !needs_merge {
+            return;
         }
-        out
+        graph.create_texture(
+            DECAL_NORMAL_SRC,
+            GraphTextureDesc::new(w, h, Format::Rgba16Float),
+        );
+        graph.add_pass(
+            DECAL_COPY_PASS,
+            InsertionPoint::MaterialResolve,
+            PassKind::Copy,
+            move |pass| {
+                let src = pass
+                    .texture(GBUFFER_NORMAL)
+                    .map(|t| pass.read_texture(t, TextureRead::Copy));
+                let dst = pass
+                    .texture(DECAL_NORMAL_SRC)
+                    .map(|t| pass.write_texture(t, TextureWrite::Copy));
+                Box::new(move |ctx| {
+                    if let (Some(src), Some(dst)) = (
+                        src.and_then(|t| ctx.texture(t)),
+                        dst.and_then(|t| ctx.texture(t)),
+                    ) {
+                        let region = TextureRegion::full(w, h);
+                        ctx.encoder.copy_texture(src, &region, dst, &region);
+                    }
+                })
+            },
+        );
+        graph.add_pass(
+            DECAL_MERGE_PASS,
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(t) = pass.texture(GBUFFER_NORMAL) {
+                    pass.color_target(0, t, LoadOp::Load, StoreOp::Store);
+                }
+                let reads = [DECAL_NORMAL_SRC, DECAL_NORMAL, DECAL_SURFACE].map(|name| {
+                    pass.texture(name)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                });
+                Box::new(move |ctx| {
+                    let [Some(src), Some(normal), Some(surface)] =
+                        reads.map(|t| t.and_then(|t| ctx.texture(t)))
+                    else {
+                        return;
+                    };
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(merge);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "renderer.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc::sequential(
+                            "materials.decal_merge",
+                            merge_layout,
+                            vec![
+                                BindingResource::Texture(src),
+                                BindingResource::Texture(normal),
+                                BindingResource::Texture(surface),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.draw(3, 1, 0, 0);
+                    ctx.end_render_pass();
+                })
+            },
+        );
     }
 }

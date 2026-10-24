@@ -1,9 +1,13 @@
 //! The device-free PSO cook: a build machine with no GPU writes the payload a runtime with the
 //! same materials and cull states would, entry for entry.
 
+mod common;
+
 use euc_materials::{
-    standard_material, BlobLibrary, MaterialDomain, MaterialError, MaterialInstance,
-    MaterialRuntime, MaterialSettings, PsoCook, PsoManifest, PSO_MANIFEST_FILE, STANDARD_OPAQUE,
+    standard_decal_material, standard_material, standard_particle_material, BlobLibrary, Material,
+    MaterialDomain, MaterialError, MaterialGraph, MaterialInstance, MaterialRuntime,
+    MaterialSettings, NodeOp, PsoCook, PsoManifest, StaticSwitchDecl, PSO_MANIFEST_FILE,
+    STANDARD_OPAQUE,
 };
 use euc_renderer::{Renderer, RendererDesc};
 use euc_rhi::Device;
@@ -110,4 +114,121 @@ fn masked_shadow_pipelines_do_not_count_against_the_permutation_budget() {
         1,
         "one module for G-buffer and shadow"
     );
+}
+
+/// A decal whose base colour and opacity each take a switch: four permutations.
+fn two_switch_decal() -> Material {
+    let mut g = MaterialGraph::new(MaterialDomain::Decal);
+    g.static_switches = ["warm", "faint"]
+        .map(|name| StaticSwitchDecl {
+            name: name.into(),
+            default: false,
+        })
+        .to_vec();
+    for (switch, on, off, pin) in [
+        (
+            "warm",
+            vec![0.9, 0.4, 0.1],
+            vec![0.1, 0.4, 0.9],
+            "base_color",
+        ),
+        ("faint", vec![0.3], vec![1.0], "opacity"),
+    ] {
+        let on = g.add(NodeOp::Constant { value: on });
+        let off = g.add(NodeOp::Constant { value: off });
+        let s = g.add(NodeOp::StaticSwitch {
+            name: switch.into(),
+        });
+        g.connect(on, "out", s, "on");
+        g.connect(off, "out", s, "off");
+        g.connect_output(s, "out", pin);
+    }
+    Material::new("two_switch.decal", g)
+}
+
+/// The decal and particle records, with resolve off or on.
+fn cook_with_decals_and_particles(resolve: bool) -> (PsoManifest, PsoManifest) {
+    let materials = || {
+        [
+            standard_material(MaterialDomain::Surface),
+            standard_material(MaterialDomain::Masked),
+            standard_decal_material(),
+            two_switch_decal(),
+            standard_particle_material(),
+        ]
+    };
+    let mut cook = PsoCook::new(settings());
+    cook.set_resolve(resolve);
+    for material in materials() {
+        cook.add_material(material).unwrap();
+    }
+    cook.add_particle_stage(common::rig::test_quads()).unwrap();
+    let from_cook = cook.manifest().unwrap();
+
+    let device = Device::headless().expect("adapter");
+    let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
+    runtime.set_resolve(resolve);
+    for material in materials() {
+        runtime.add_material(material).unwrap();
+    }
+    runtime
+        .add_particle_stage(common::rig::test_quads())
+        .unwrap();
+    (from_cook, runtime.pso_manifest().unwrap())
+}
+
+#[test]
+fn the_cook_matches_the_runtime_with_decals_and_particles() {
+    if Device::headless().is_err() {
+        return;
+    }
+    let (cook, runtime) = cook_with_decals_and_particles(false);
+    assert_eq!(cook.to_ron().unwrap(), runtime.to_ron().unwrap());
+    let labels =
+        |m: &PsoManifest| -> Vec<String> { m.records.iter().map(|r| r.label.clone()).collect() };
+    let off = labels(&cook);
+    for label in [
+        "materials.standard.decal.decal",
+        "materials.two_switch.decal.decal",
+        "materials.standard.particle.particle.test_quads",
+        "materials.fallback.particle.test_quads",
+    ] {
+        assert!(off.iter().any(|l| l == label), "{label}: {off:?}");
+    }
+    // Four permutations of the two-switch decal, one module each.
+    let decal_records = |labels: &[String]| -> Vec<String> {
+        labels
+            .iter()
+            .filter(|l| l.ends_with(".decal") || l.contains(".particle."))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        off.iter()
+            .filter(|l| *l == "materials.two_switch.decal.decal")
+            .count(),
+        4,
+        "{off:?}"
+    );
+
+    // Resolve on: equal entry for entry, resolve records only for Surface materials, and the
+    // same decal, particle and fallback records.
+    let (cook_on, runtime_on) = cook_with_decals_and_particles(true);
+    assert_eq!(cook_on.to_ron().unwrap(), runtime_on.to_ron().unwrap());
+    let on = labels(&cook_on);
+    let resolve: Vec<&String> = on.iter().filter(|l| l.ends_with(".resolve")).collect();
+    assert!(!resolve.is_empty());
+    for label in &resolve {
+        assert!(label.starts_with("materials.standard.opaque."), "{label}");
+    }
+    let records = |m: &PsoManifest, keep: &[String]| {
+        m.records
+            .iter()
+            .filter(|r| keep.contains(&r.label))
+            .map(|r| r.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let kept = decal_records(&off);
+    assert_eq!(records(&cook, &kept), records(&cook_on, &kept));
+    assert_eq!(decal_records(&on), kept);
 }

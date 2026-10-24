@@ -17,16 +17,24 @@
 //! `MATERIAL_FLAG_RESOLVED`: id rasters draw it and [`crate::MaterialFeature`] resolves it from
 //! the visibility buffer. A resolve that fails or is still compiling leaves the instance on the
 //! raster path, as masked materials always are.
+//!
+//! Decal-domain instances (MAT-07) are drawn by the decal table ([`MaterialRuntime::decals`]):
+//! each frame boundary uploads the table's records and draw order and groups them into runs of
+//! one ready instance ([`MaterialRuntime::frame_decals`]). Particle-domain instances are drawn by
+//! their caller with a registered [`ParticleVertexStage`], through
+//! [`MaterialRuntime::particle_draw`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     GpuScene, MaskedShadowDraw, MaterialId, MaterialParams, MATERIAL_FLAG_FEATURE_DRAWN,
-    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
+    MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
+    MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -38,18 +46,25 @@ use euc_rhi::{
 use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
 };
+use crate::decal::{Decals, DECAL_RECORD_BYTES};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
-use crate::library::{resolve_chain, ResolvedInstance};
-use crate::material::{Material, MaterialInstance, MAX_INSTANCE_DEPTH};
+use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
+use crate::material::{
+    standard_particle_material, DecalReceiver, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
+};
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
     TextureRef,
 };
+use crate::particle::{
+    option_bits, particle_module, stage_compiled, ParticleDraw, ParticleStageId,
+    ParticleVertexStage,
+};
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    material_layout_desc, material_pipeline, resolve_pipeline, MaterialPass, SceneLayouts,
-    VertexPath,
+    decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, resolve_pipeline,
+    MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::MaterialError;
 
@@ -70,7 +85,8 @@ pub enum InstanceStatus {
     Ready,
     /// Its material never compiled. The default material draws it.
     Failed(Vec<ShaderDiagnostic>),
-    /// Its domain has no pass in v1 (translucent). The default material draws it.
+    /// Its domain has no pass yet (translucent until REND-07), or a particle material with no
+    /// registered stage. The default material draws it on meshes.
     NoPass,
 }
 
@@ -91,6 +107,38 @@ pub struct MaterialCounters {
     pub param_bytes: u64,
     /// Draws last frame with a resolve pipeline ([`MaterialDraw::resolve`]).
     pub resolvable: u32,
+    /// Decals in the table.
+    pub decals: u32,
+    /// Decals in this frame's runs ([`MaterialRuntime::frame_decals`]).
+    pub decals_drawn: u32,
+    /// Decals not drawn this frame because their instance's pipeline is compiling.
+    pub decals_pending: u32,
+    /// Decals not drawn because their material id names no Decal-domain instance.
+    pub decals_invalid: u32,
+    pub particle_stages: u32,
+    /// [`ParticleDraw`]s handed out with `fallback: true` since the last `begin_frame`.
+    pub particle_fallback: u32,
+}
+
+/// Consecutive entries of this frame's decal draw order with the same ready instance: one
+/// instanced draw of `count` boxes from order entry `first`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecalRun {
+    pub pipeline: PipelineHandle,
+    /// Group 3.
+    pub bind_group: BindGroup,
+    pub first: u32,
+    pub count: u32,
+    /// The instance's material writes the normal or roughness/metallic, so the frame needs the
+    /// decal merge.
+    pub needs_merge: bool,
+}
+
+/// This frame's decal buffers: the records and the draw order (group 2, bindings 0 and 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecalBuffers {
+    pub records: Buffer,
+    pub order: Buffer,
 }
 
 /// One instance's draw this frame: its group 3 and `[static, skinned]` pipelines.
@@ -107,6 +155,8 @@ pub struct MaterialDraw {
 
 const BLOCK_ALIGN: u64 = 256;
 const DEBUG_BINS_FLAG: u32 = 1;
+/// Decal records and order entries the buffers start with; they double when full.
+const DECAL_START_CAPACITY: u32 = 256;
 
 /// WGSL of every compiled module, by content hash.
 #[derive(Default)]
@@ -116,9 +166,13 @@ struct ShaderStore {
 
 impl ShaderStore {
     fn add(&mut self, compiled: &CompiledGraph) {
+        self.add_text(compiled.hash, &compiled.wgsl);
+    }
+
+    fn add_text(&mut self, hash: ContentHash, wgsl: &str) {
         self.modules
-            .entry(compiled.hash)
-            .or_insert_with(|| Arc::from(compiled.wgsl.as_bytes()));
+            .entry(hash)
+            .or_insert_with(|| Arc::from(wgsl.as_bytes()));
     }
 }
 
@@ -175,7 +229,14 @@ enum ResolvePart {
     Failed(Vec<ShaderDiagnostic>),
 }
 
-/// One compiled permutation of a material and its pipelines by two-sidedness.
+/// A particle module completed for one stage, and its pipeline.
+struct StagePipe {
+    compiled: Arc<CompiledGraph>,
+    pipeline: PipelineHandle,
+}
+
+/// One compiled permutation of a material and its pipelines: by two-sidedness for surface
+/// domains, the decal pipeline, or one pipeline per particle stage.
 struct Module {
     serial: u64,
     compiled: Arc<CompiledGraph>,
@@ -186,6 +247,10 @@ struct Module {
     shadow: Option<[PipelineHandle; 2]>,
     /// The resolve variant, once resolve is on (Surface only).
     resolve: Option<ResolvePart>,
+    /// Decal domain.
+    decal: Option<PipelineHandle>,
+    /// Particle domain: one pipeline per registered stage.
+    particle: BTreeMap<ParticleStageId, StagePipe>,
 }
 
 impl Module {
@@ -195,6 +260,24 @@ impl Module {
             .chain(self.shadow.iter())
             .flatten()
             .copied()
+            .chain(self.decal)
+            .chain(self.particle.values().map(|p| p.pipeline))
+    }
+
+    /// Locates a pipeline error in the module it came from: a particle stage's completed
+    /// module when one of those failed, else the material module.
+    fn locate(&self, device: &Device, message: &str) -> ShaderDiagnostic {
+        let cache = device.pipeline_cache();
+        let source = self
+            .particle
+            .values()
+            .find(|p| cache.status(p.pipeline) == PipelineStatus::Failed)
+            .map_or(&self.compiled.source_map, |p| &p.compiled.source_map);
+        let mut diagnostic = source.locate(message);
+        if diagnostic.line.is_none() {
+            diagnostic.message = message.to_string();
+        }
+        diagnostic
     }
 }
 
@@ -221,8 +304,36 @@ struct Bound {
     serial: u64,
     block: Block,
     bind_group: BindGroup,
-    pipes: [PipelineHandle; 2],
+    /// The `[static, skinned]` G-buffer pipelines of a surface-domain instance; the decal
+    /// pipeline twice for a decal one; none for a particle one.
+    pipes: Option<[PipelineHandle; 2]>,
     shadow: Option<[PipelineHandle; 2]>,
+}
+
+/// A registered particle stage and the `standard.particle` fallback compiled for it.
+struct StageEntry {
+    stage: ParticleVertexStage,
+    fallback: StagePipe,
+}
+
+/// The `standard.particle` module the stage fallbacks share, and its group 3s with default
+/// parameters, one per option bits, made when first asked for.
+struct ParticleFallback {
+    compiled: Arc<CompiledGraph>,
+    layout: BindGroupLayout,
+    values: ParameterBlock,
+    groups: BTreeMap<u32, (Block, BindGroup)>,
+}
+
+/// The decal table's GPU side.
+struct DecalGpu {
+    records: Buffer,
+    order: Buffer,
+    capacity: u32,
+    /// The scene origin the records were last written relative to.
+    origin: WorldPos,
+    /// Slots in draw order, as last uploaded.
+    order_slots: Vec<u32>,
 }
 
 struct InstanceEntry {
@@ -328,6 +439,16 @@ pub struct MaterialRuntime {
     fallback: u32,
     resolve: bool,
     resolvable: u32,
+    decals: Decals,
+    decal_gpu: Option<DecalGpu>,
+    frame_decals: Vec<DecalRun>,
+    decal_counts: [u32; 3],
+    stages: Vec<StageEntry>,
+    particle_fallback: Option<ParticleFallback>,
+    particle_fallbacks: u32,
+    /// Particle bind groups to free at the next frame boundary: a caller may hold this frame's
+    /// [`ParticleDraw`].
+    released: Vec<(Block, BindGroup)>,
 }
 
 impl MaterialRuntime {
@@ -365,6 +486,14 @@ impl MaterialRuntime {
             fallback: 0,
             resolve: false,
             resolvable: 0,
+            decals: Decals::new(),
+            decal_gpu: None,
+            frame_decals: Vec::new(),
+            decal_counts: [0; 3],
+            stages: Vec::new(),
+            particle_fallback: None,
+            particle_fallbacks: 0,
+            released: Vec::new(),
         };
         for (builtin, texel) in [
             (BuiltinTexture::White, [255, 255, 255, 255]),
@@ -519,8 +648,9 @@ impl MaterialRuntime {
         if !domain.is_built() {
             return Err(MaterialError::DomainNotBuilt(domain.name()));
         }
+        material.check_options()?;
         let permutations = switch_permutations(&material.graph);
-        let count = permutations.len() as u32 * VertexPath::BOTH.len() as u32;
+        let count = permutation_count(&material.graph);
         if count > self.settings.max_permutations {
             return Err(MaterialError::PermutationBudget {
                 module: material.name.clone(),
@@ -549,7 +679,7 @@ impl MaterialRuntime {
             return Ok(());
         };
         entry.diagnostics.clear();
-        if !entry.material.graph.domain.is_deferred() {
+        if !entry.material.graph.domain.is_drawn() {
             // No pass draws it now: drop its modules and unbind its instances.
             entry.slots.clear();
             let mut released = Vec::new();
@@ -608,6 +738,7 @@ impl MaterialRuntime {
             .materials
             .get(material)
             .ok_or_else(|| MaterialError::Unknown(material.into()))?;
+        let channels = entry.material.decal.channels;
         let compiled = Arc::new(
             entry
                 .material
@@ -630,13 +761,29 @@ impl MaterialRuntime {
             pipes: BTreeMap::new(),
             shadow: None,
             resolve: None,
+            decal: None,
+            particle: BTreeMap::new(),
         };
+        let blocking = !self.settings.uber_fallback;
+        match module.compiled.domain {
+            MaterialDomain::Decal => {
+                let record = decal_pipeline(material, &module.compiled, channels, &self.layouts);
+                module.decal = Some(self.pso.get(&self.device, &self.store, &record, blocking)?);
+                return Ok(module);
+            }
+            MaterialDomain::Particle => {
+                for index in 0..self.stages.len() {
+                    self.add_stage_pipe(material, &mut module, ParticleStageId(index as u32))?;
+                }
+                return Ok(module);
+            }
+            _ => {}
+        }
         for two_sided in culls {
             self.add_pipes(material, &mut module, *two_sided)?;
         }
         self.add_resolve(material, &mut module);
         if module.compiled.domain == MaterialDomain::Masked {
-            let blocking = !self.settings.uber_fallback;
             let mut pipes = Vec::with_capacity(2);
             for path in VertexPath::BOTH {
                 let record = shadow_record(material, &module.compiled, path, &self.layouts);
@@ -665,6 +812,28 @@ impl MaterialRuntime {
         let pipes = [pipes[0], pipes[1]];
         module.pipes.insert(two_sided, pipes);
         Ok(pipes)
+    }
+
+    /// Completes a particle module for one stage and requests its pipeline.
+    fn add_stage_pipe(
+        &mut self,
+        material: &str,
+        module: &mut Module,
+        id: ParticleStageId,
+    ) -> Result<(), MaterialError> {
+        if module.particle.contains_key(&id) {
+            return Ok(());
+        }
+        let Some(entry) = self.stages.get(id.0 as usize) else {
+            return Ok(());
+        };
+        let compiled = Arc::new(stage_compiled(&module.compiled, &entry.stage));
+        self.store.add(&compiled);
+        let record = particle_pipeline(material, &module.compiled, &entry.stage, &self.layouts);
+        let blocking = !self.settings.uber_fallback;
+        let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+        module.particle.insert(id, StagePipe { compiled, pipeline });
+        Ok(())
     }
 
     /// Compiles the module's resolve variant and requests its pipeline, when resolve is on and
@@ -915,6 +1084,16 @@ impl MaterialRuntime {
                 by: child.def.name.clone(),
             });
         }
+        if entry.id.is_some_and(|id| self.decals.uses(id)) {
+            return Err(MaterialError::InUse {
+                name: name.into(),
+                by: "a decal".into(),
+            });
+        }
+        let particle = self
+            .materials
+            .get(&entry.material)
+            .is_some_and(|m| m.material.graph.domain == MaterialDomain::Particle);
         if let Some(id) = entry.id {
             scene
                 .remove_material(id)
@@ -929,8 +1108,14 @@ impl MaterialRuntime {
                 .retain(|draw| draw.bind_group != bound.bind_group);
             self.frame_shadow
                 .retain(|draw| draw.bind_group != bound.bind_group);
-            self.blocks.release(bound.block);
-            self.device.destroy_bind_group(bound.bind_group);
+            self.frame_decals
+                .retain(|run| run.bind_group != bound.bind_group);
+            if particle {
+                self.released.push((bound.block, bound.bind_group));
+            } else {
+                self.blocks.release(bound.block);
+                self.device.destroy_bind_group(bound.bind_group);
+            }
         }
         Ok(())
     }
@@ -1067,10 +1252,24 @@ impl MaterialRuntime {
     pub fn status(&self, instance: &str) -> Option<InstanceStatus> {
         let entry = self.instances.get(instance)?;
         let material = self.materials.get(&entry.material)?;
-        if !material.material.graph.domain.is_deferred() {
+        let domain = material.material.graph.domain;
+        if !domain.is_drawn() || (domain == MaterialDomain::Particle && self.stages.is_empty()) {
             return Some(InstanceStatus::NoPass);
         }
         if entry.bound.is_some() {
+            if domain == MaterialDomain::Particle
+                && let Some(module) = self.instance_module(entry)
+            {
+                let pipes: Vec<PipelineHandle> =
+                    module.particle.values().map(|p| p.pipeline).collect();
+                return Some(match self.pipes_state(&pipes) {
+                    Ok(true) => InstanceStatus::Ready,
+                    Ok(false) => InstanceStatus::Pending,
+                    Err(message) => {
+                        InstanceStatus::Failed(vec![module.locate(&self.device, &message)])
+                    }
+                });
+            }
             return Some(InstanceStatus::Ready);
         }
         let slot = material.slots.get(&entry.switches);
@@ -1264,16 +1463,363 @@ impl MaterialRuntime {
     /// already on the GPU (it was set before this frame's upload); otherwise the renderer's
     /// G-buffer pass drew it this frame, and the flag set now reaches the GPU next frame.
     pub fn begin_frame(&mut self, scene: &mut GpuScene) -> Result<(), MaterialError> {
+        for (block, bind_group) in self.released.drain(..) {
+            self.blocks.release(block);
+            self.device.destroy_bind_group(bind_group);
+        }
+        self.particle_fallbacks = 0;
         if self.settings.hot_reload {
             self.poll_files();
         }
         self.settle_pending();
-        self.update_instances(scene, true)
+        self.update_instances(scene, true)?;
+        self.update_decals(scene.origin())
     }
 
     /// The draws [`Self::begin_frame`] chose for this frame.
     pub fn frame_draws(&self) -> &[MaterialDraw] {
         &self.frame_draws
+    }
+
+    // ---------- Decals ----------
+
+    /// The decal table this runtime's feature draws. Cloning shares it.
+    pub fn decals(&self) -> Decals {
+        self.decals.clone()
+    }
+
+    /// This frame's decal runs, in draw order, from [`Self::begin_frame`].
+    pub fn frame_decals(&self) -> &[DecalRun] {
+        &self.frame_decals
+    }
+
+    /// The decal records and draw order the runs index, once a frame has uploaded them.
+    pub fn decal_buffers(&self) -> Option<DecalBuffers> {
+        self.decal_gpu.as_ref().map(|g| DecalBuffers {
+            records: g.records,
+            order: g.order,
+        })
+    }
+
+    /// Uploads the decal table's changes and builds this frame's runs.
+    fn update_decals(&mut self, origin: WorldPos) -> Result<(), MaterialError> {
+        let decals = self.decals.clone();
+        let mut table = decals.lock();
+        let slots = table.slot_count() as u32;
+        let mut full = self.decal_gpu.as_ref().is_none_or(|g| g.origin != origin);
+        if self.decal_gpu.as_ref().is_none_or(|g| g.capacity < slots) {
+            let mut capacity = self
+                .decal_gpu
+                .as_ref()
+                .map_or(DECAL_START_CAPACITY, |g| g.capacity);
+            while capacity < slots {
+                capacity *= 2;
+            }
+            let records = self.device.create_buffer(&BufferDesc::new(
+                "materials.decal.records",
+                u64::from(capacity) * DECAL_RECORD_BYTES,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            let order = self.device.create_buffer(&BufferDesc::new(
+                "materials.decal.order",
+                u64::from(capacity) * 4,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            if let Some(old) = self.decal_gpu.take() {
+                self.device.destroy_buffer(old.records);
+                self.device.destroy_buffer(old.order);
+            }
+            self.decal_gpu = Some(DecalGpu {
+                records,
+                order,
+                capacity,
+                origin,
+                order_slots: Vec::new(),
+            });
+            full = true;
+            table.order_dirty = true;
+        }
+        let Some(gpu) = self.decal_gpu.as_mut() else {
+            return Ok(());
+        };
+        let mut dirty: Vec<u32> = if full {
+            (0..slots).collect()
+        } else {
+            std::mem::take(&mut table.dirty)
+        };
+        let record = |slot: u32| -> [f32; 16] {
+            table
+                .desc_at(slot)
+                .map_or([0.0; 16], |desc| desc.record(origin))
+        };
+        dirty.sort_unstable();
+        dirty.dedup();
+        // Coalesce consecutive slots into one write each.
+        let mut i = 0;
+        while i < dirty.len() {
+            let start = dirty[i];
+            let mut end = start;
+            while i + 1 < dirty.len() && dirty[i + 1] == end + 1 {
+                i += 1;
+                end = dirty[i];
+            }
+            let mut bytes =
+                Vec::with_capacity(((end - start + 1) as u64 * DECAL_RECORD_BYTES) as usize);
+            for slot in start..=end {
+                for value in record(slot) {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            self.device
+                .write_buffer(gpu.records, u64::from(start) * DECAL_RECORD_BYTES, &bytes)?;
+            i += 1;
+        }
+        table.dirty.clear();
+        if table.order_dirty {
+            gpu.order_slots = table.order();
+            if !gpu.order_slots.is_empty() {
+                let bytes: Vec<u8> = gpu
+                    .order_slots
+                    .iter()
+                    .flat_map(|slot| slot.to_le_bytes())
+                    .collect();
+                self.device.write_buffer(gpu.order, 0, &bytes)?;
+            }
+            table.order_dirty = false;
+        }
+        gpu.origin = origin;
+        // Runs of consecutive entries with the same ready Decal-domain instance.
+        let by_id: HashMap<MaterialId, &InstanceEntry> = self
+            .instances
+            .values()
+            .filter_map(|i| i.id.map(|id| (id, i)))
+            .collect();
+        let mut runs: Vec<DecalRun> = Vec::new();
+        let (mut pending, mut invalid) = (0, 0);
+        for (position, slot) in gpu.order_slots.iter().enumerate() {
+            let Some(desc) = table.desc_at(*slot) else {
+                continue;
+            };
+            let material = by_id
+                .get(&desc.material)
+                .and_then(|i| Some((*i, self.materials.get(&i.material)?)));
+            let Some((instance, material)) =
+                material.filter(|(_, m)| m.material.graph.domain == MaterialDomain::Decal)
+            else {
+                invalid += 1;
+                continue;
+            };
+            let Some((bound, pipes)) = instance.bound.as_ref().and_then(|b| Some((b, b.pipes?)))
+            else {
+                pending += 1;
+                continue;
+            };
+            let position = position as u32;
+            match runs.last_mut() {
+                Some(run)
+                    if run.bind_group == bound.bind_group && run.first + run.count == position =>
+                {
+                    run.count += 1;
+                }
+                _ => runs.push(DecalRun {
+                    pipeline: pipes[0],
+                    bind_group: bound.bind_group,
+                    first: position,
+                    count: 1,
+                    needs_merge: material.material.decal.channels.needs_merge(),
+                }),
+            }
+        }
+        let drawn = runs.iter().map(|r| r.count).sum();
+        drop(table);
+        self.frame_decals = runs;
+        self.decal_counts = [drawn, pending, invalid];
+        Ok(())
+    }
+
+    // ---------- Particles ----------
+
+    /// Registers a stage and compiles the `standard.particle` fallback for it, blocking. Starts
+    /// compiling every Particle-domain module's pipeline for the stage. A fallback that does not
+    /// compile is an error with its diagnostics, and the stage is not registered.
+    pub fn add_particle_stage(
+        &mut self,
+        stage: ParticleVertexStage,
+    ) -> Result<ParticleStageId, MaterialError> {
+        stage.check()?;
+        if self.particle_stage(&stage.name).is_some() {
+            return Err(MaterialError::Format(format!(
+                "particle stage {} is registered already",
+                stage.name
+            )));
+        }
+        if self.particle_fallback.is_none() {
+            let material = standard_particle_material();
+            let compiled = material
+                .graph
+                .compile(&self.compile_options(&BTreeMap::new()))?;
+            self.store.add(&compiled);
+            let layout = self
+                .device
+                .create_bind_group_layout(&material_layout_desc(&compiled.layout))?;
+            self.particle_fallback = Some(ParticleFallback {
+                compiled: Arc::new(compiled),
+                layout,
+                values: ParameterBlock::defaults(&material.graph.parameters),
+                groups: BTreeMap::new(),
+            });
+        }
+        let Some(base) = self.particle_fallback.as_ref().map(|f| f.compiled.clone()) else {
+            return Err(MaterialError::Unknown(crate::STANDARD_PARTICLE.into()));
+        };
+        let compiled = Arc::new(stage_compiled(&base, &stage));
+        self.store.add(&compiled);
+        let record = particle_pipeline("fallback", &base, &stage, &self.layouts);
+        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+        let cache = self.device.pipeline_cache();
+        if cache.status(pipeline) == PipelineStatus::Failed {
+            let message = cache
+                .error(pipeline)
+                .unwrap_or_else(|| "pipeline failed".into());
+            let mut diagnostic = compiled.source_map.locate(&message);
+            if diagnostic.line.is_none() {
+                diagnostic.message = message;
+            }
+            return Err(MaterialError::from_diagnostics(vec![diagnostic]));
+        }
+        let id = ParticleStageId(self.stages.len() as u32);
+        self.stages.push(StageEntry {
+            stage,
+            fallback: StagePipe { compiled, pipeline },
+        });
+        // Every particle module gets the stage's pipeline.
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.material.graph.domain == MaterialDomain::Particle)
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                    .and_then(|s| {
+                        if pending {
+                            s.pending.take()
+                        } else {
+                            s.active.take()
+                        }
+                    })
+                else {
+                    continue;
+                };
+                let result = self.add_stage_pipe(&material, &mut module, id);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+                result?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn particle_stage(&self, name: &str) -> Option<ParticleStageId> {
+        self.stages
+            .iter()
+            .position(|s| s.stage.name == name)
+            .map(|i| ParticleStageId(i as u32))
+    }
+
+    /// The pipeline and group 3 for `material` (a Particle-domain instance's `MaterialId`)
+    /// drawn with `stage`, valid until the next `begin_frame`. Call it every frame. While the
+    /// instance's own pipeline compiles, or when it failed, it is the `standard.particle`
+    /// fallback with the instance's lighting and blend options (`mat.uber_fallback`), or `None`.
+    pub fn particle_draw(
+        &mut self,
+        material: MaterialId,
+        stage: ParticleStageId,
+    ) -> Option<ParticleDraw> {
+        let fallback_pipeline = self.stages.get(stage.0 as usize)?.fallback.pipeline;
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::Particle {
+            return None;
+        }
+        let options = option_bits(m.material.particle);
+        if let Some(bound) = &entry.bound
+            && let Some(module) = self.instance_module(entry)
+            && module.serial == bound.serial
+            && let Some(pipe) = module.particle.get(&stage)
+            && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
+        {
+            return Some(ParticleDraw {
+                pipeline: pipe.pipeline,
+                bind_group: bound.bind_group,
+                fallback: false,
+            });
+        }
+        if !self.settings.uber_fallback {
+            return None;
+        }
+        let bind_group = self.fallback_group(options).ok()?;
+        self.particle_fallbacks += 1;
+        Some(ParticleDraw {
+            pipeline: fallback_pipeline,
+            bind_group,
+            fallback: true,
+        })
+    }
+
+    /// The fallback's group 3 for a set of option bits, made the first time it is asked for.
+    fn fallback_group(&mut self, options: u32) -> Result<BindGroup, MaterialError> {
+        let Some(fallback) = &self.particle_fallback else {
+            return Err(MaterialError::Unknown(crate::STANDARD_PARTICLE.into()));
+        };
+        if let Some((_, group)) = fallback.groups.get(&options) {
+            return Ok(*group);
+        }
+        let (compiled, layout, values) = (
+            fallback.compiled.clone(),
+            fallback.layout,
+            fallback.values.clone(),
+        );
+        let debug = if self.settings.debug_bins {
+            DEBUG_BINS_FLAG
+        } else {
+            0
+        };
+        let bytes = self.block_bytes(MaterialId(0), 0, debug | options, &compiled, &values);
+        let size = bytes.len() as u64;
+        let block = self
+            .blocks
+            .alloc(size)
+            .ok_or(MaterialError::ParameterBufferFull(
+                self.settings.param_buffer_bytes(),
+            ))?;
+        self.device
+            .write_buffer(self.param_buffer, block.offset, &bytes)?;
+        let group = self.make_group(
+            "materials.fallback.particle",
+            layout,
+            block,
+            size,
+            &compiled,
+            &values,
+        )?;
+        if let Some(fallback) = &mut self.particle_fallback {
+            fallback.groups.insert(options, (block, group));
+        }
+        Ok(group)
     }
 
     /// Waits until no pipeline of the materials is compiling, then settles them as the frame
@@ -1291,6 +1837,9 @@ impl MaterialRuntime {
                     }
                 }
             }
+        }
+        for stage in &self.stages {
+            cache.wait(stage.fallback.pipeline, timeout);
         }
         self.settle_pending();
         self.settle_resolve();
@@ -1326,10 +1875,7 @@ impl MaterialRuntime {
                     Ok(true) => outcomes.push((name.clone(), switches.clone(), None)),
                     Ok(false) => {}
                     Err(message) => {
-                        let mut diagnostic = pending.compiled.source_map.locate(&message);
-                        if diagnostic.line.is_none() {
-                            diagnostic.message = message;
-                        }
+                        let diagnostic = pending.locate(&self.device, &message);
                         outcomes.push((name.clone(), switches.clone(), Some(diagnostic)));
                     }
                 }
@@ -1402,11 +1948,17 @@ impl MaterialRuntime {
         let Some(entry) = self.materials.get_mut(material) else {
             return Ok(());
         };
-        if !entry.material.graph.domain.is_deferred() {
+        let domain = entry.material.graph.domain;
+        if !domain.is_drawn() {
             return Ok(());
         }
+        // Decal and particle modules have no cull variants.
+        let culled = domain.is_deferred() || domain == MaterialDomain::Translucent;
         let slot = entry.slots.entry(switches.clone()).or_default();
-        let has = |m: &Option<Module>| m.as_ref().is_some_and(|m| m.pipes.contains_key(&two_sided));
+        let has = |m: &Option<Module>| {
+            m.as_ref()
+                .is_some_and(|m| !culled || m.pipes.contains_key(&two_sided))
+        };
         let (active_ok, pending_ok) = (has(&slot.active), has(&slot.pending));
         let (has_active, has_pending) = (slot.active.is_some(), slot.pending.is_some());
         if !has_active && !has_pending {
@@ -1531,20 +2083,33 @@ impl MaterialRuntime {
         };
         let on_gpu = scene.material_flags(id) & MATERIAL_FLAG_FEATURE_DRAWN != 0;
         let resolved_on_gpu = scene.material_flags(id) & MATERIAL_FLAG_RESOLVED != 0;
-        // The module and pipelines this instance should use, when they are ready.
-        let target = self
-            .materials
-            .get(&entry.material)
+        let material = self.materials.get(&entry.material);
+        let domain = material.map(|m| m.material.graph.domain);
+        let receiver = material.map_or(DecalReceiver::All, |m| m.material.decal_receiver);
+        // The module and pipelines this instance should use, when they are ready: the cull
+        // variant's for surface domains, the decal pipeline, or none (a particle instance binds
+        // once its module is active; each stage's pipeline readiness is checked when drawn).
+        let target = material
             .and_then(|m| m.slots.get(&entry.switches))
             .and_then(|s| s.active.as_ref())
             .and_then(|m| {
-                m.pipes
-                    .get(&entry.two_sided)
-                    .map(|p| (m.serial, m.layout, m.bin, m.compiled.clone(), *p, m.shadow))
+                let pipes = match m.compiled.domain {
+                    MaterialDomain::Decal => Some(m.decal.map(|p| [p, p])),
+                    MaterialDomain::Particle => Some(None),
+                    _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
+                }?;
+                Some((
+                    m.serial,
+                    m.layout,
+                    m.bin,
+                    m.compiled.clone(),
+                    pipes,
+                    m.shadow,
+                ))
             });
         let target = match target {
             Some(t)
-                if self.pipes_state(&t.4) == Ok(true)
+                if t.4.is_none_or(|p| self.pipes_state(&p) == Ok(true))
                     && t.5.is_none_or(|s| self.pipes_state(&s) == Ok(true)) =>
             {
                 Some(t)
@@ -1571,15 +2136,23 @@ impl MaterialRuntime {
         let ready = entry.bound.is_some();
         let two_sided = entry.two_sided;
         let resolve = self.ready_resolve(entry);
+        let deferred = domain.is_some_and(MaterialDomain::is_deferred);
         if record {
             match (&entry.bound, on_gpu) {
-                (Some(bound), true) => {
+                (
+                    Some(
+                        bound @ Bound {
+                            pipes: Some(pipes), ..
+                        },
+                    ),
+                    true,
+                ) if deferred => {
                     let draw_resolve = resolve.filter(|_| resolved_on_gpu);
                     self.resolvable += u32::from(draw_resolve.is_some());
                     self.frame_draws.push(MaterialDraw {
                         material: id,
                         bind_group: bound.bind_group,
-                        pipelines: bound.pipes,
+                        pipelines: *pipes,
                         two_sided,
                         resolve: draw_resolve,
                     });
@@ -1593,21 +2166,33 @@ impl MaterialRuntime {
                     self.drawn += 1;
                 }
                 _ => {
-                    if self
-                        .materials
-                        .get(&entry.material)
-                        .is_some_and(|m| m.material.graph.domain.is_deferred())
-                    {
+                    if deferred {
                         self.fallback += 1;
                     }
                 }
             }
         }
+        // Surface and Masked materials say how they take decals, whether or not the instance
+        // is pending. Only they are drawn on meshes by their own pipelines.
+        let receiver = if deferred {
+            match receiver {
+                DecalReceiver::All => 0,
+                DecalReceiver::NoNormals => MATERIAL_FLAG_NO_DECAL_NORMALS,
+                DecalReceiver::None => MATERIAL_FLAG_NO_DECALS,
+            }
+        } else {
+            0
+        };
         let flags = scene.material_flags(id);
         let set = |flags: u32, flag: u32, on: bool| if on { flags | flag } else { flags & !flag };
-        let mut wanted = set(flags, MATERIAL_FLAG_FEATURE_DRAWN, ready);
-        wanted = set(wanted, MATERIAL_FLAG_TWO_SIDED, ready && two_sided);
+        let mut wanted = set(flags, MATERIAL_FLAG_FEATURE_DRAWN, ready && deferred);
+        wanted = set(
+            wanted,
+            MATERIAL_FLAG_TWO_SIDED,
+            ready && deferred && two_sided,
+        );
         wanted = set(wanted, MATERIAL_FLAG_RESOLVED, ready && resolve.is_some());
+        wanted = (wanted & !(MATERIAL_FLAG_NO_DECALS | MATERIAL_FLAG_NO_DECAL_NORMALS)) | receiver;
         if wanted != flags {
             scene.set_material_flags(id, wanted)?;
         }
@@ -1617,18 +2202,30 @@ impl MaterialRuntime {
         Ok(())
     }
 
-    fn block_bytes(
-        &self,
-        id: MaterialId,
-        bin: u32,
-        compiled: &CompiledGraph,
-        values: &ParameterBlock,
-    ) -> Vec<u8> {
-        let flags = if self.settings.debug_bins {
+    /// The header flags of a material's blocks: debug bins, and a particle material's options.
+    fn header_flags(&self, material: &str) -> u32 {
+        let debug = if self.settings.debug_bins {
             DEBUG_BINS_FLAG
         } else {
             0
         };
+        let options = match self.materials.get(material) {
+            Some(m) if m.material.graph.domain == MaterialDomain::Particle => {
+                option_bits(m.material.particle)
+            }
+            _ => 0,
+        };
+        debug | options
+    }
+
+    fn block_bytes(
+        &self,
+        id: MaterialId,
+        bin: u32,
+        flags: u32,
+        compiled: &CompiledGraph,
+        values: &ParameterBlock,
+    ) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(64);
         for word in [id.0, flags, bin, 0] {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -1650,7 +2247,8 @@ impl MaterialRuntime {
         let Some(bound) = &entry.bound else {
             return Ok(());
         };
-        let bytes = self.block_bytes(id, bin, compiled, &entry.values);
+        let flags = self.header_flags(&entry.material);
+        let bytes = self.block_bytes(id, bin, flags, compiled, &entry.values);
         self.device
             .write_buffer(self.param_buffer, bound.block.offset, &bytes)?;
         Ok(())
@@ -1665,10 +2263,11 @@ impl MaterialRuntime {
         layout: BindGroupLayout,
         bin: u32,
         compiled: &CompiledGraph,
-        pipes: [PipelineHandle; 2],
+        pipes: Option<[PipelineHandle; 2]>,
     ) -> Result<(), MaterialError> {
         let values = self.instances[name].values.clone();
-        let bytes = self.block_bytes(id, bin, compiled, &values);
+        let flags = self.header_flags(&self.instances[name].material);
+        let bytes = self.block_bytes(id, bin, flags, compiled, &values);
         let size = bytes.len() as u64;
         // Reuse the block when it is big enough.
         let old = self.instances[name]
@@ -1692,6 +2291,41 @@ impl MaterialRuntime {
         };
         self.device
             .write_buffer(self.param_buffer, block.offset, &bytes)?;
+        let bind_group = self.make_group(
+            &format!("materials.{name}"),
+            layout,
+            block,
+            size,
+            compiled,
+            &values,
+        )?;
+        if let Some((_, old_group)) = old {
+            self.device.destroy_bind_group(old_group);
+        }
+        if let Some(entry) = self.instances.get_mut(name) {
+            entry.bound = Some(Bound {
+                serial,
+                block,
+                bind_group,
+                pipes,
+                shadow: None,
+            });
+            entry.rebind = false;
+        }
+        Ok(())
+    }
+
+    /// Group 3 over a written parameter block: the block, the default sampler, then the
+    /// layout's textures and samplers from `values`.
+    fn make_group(
+        &mut self,
+        label: &str,
+        layout: BindGroupLayout,
+        block: Block,
+        size: u64,
+        compiled: &CompiledGraph,
+        values: &ParameterBlock,
+    ) -> Result<BindGroup, MaterialError> {
         let default_sampler = self.sampler(SamplerValue::default())?;
         let mut entries = vec![
             BindGroupEntry {
@@ -1731,25 +2365,11 @@ impl MaterialRuntime {
             });
             binding += 1;
         }
-        let bind_group = self.device.create_bind_group(&BindGroupDesc {
-            label: format!("materials.{name}"),
+        Ok(self.device.create_bind_group(&BindGroupDesc {
+            label: label.to_string(),
             layout,
             entries,
-        })?;
-        if let Some((_, old_group)) = old {
-            self.device.destroy_bind_group(old_group);
-        }
-        if let Some(entry) = self.instances.get_mut(name) {
-            entry.bound = Some(Bound {
-                serial,
-                block,
-                bind_group,
-                pipes,
-                shadow: None,
-            });
-            entry.rebind = false;
-        }
-        Ok(())
+        })?)
     }
 
     // ---------- Hot reload from files ----------
@@ -1830,11 +2450,14 @@ impl MaterialRuntime {
             );
             (&entry.material, culls)
         });
+        let stages: Vec<ParticleVertexStage> =
+            self.stages.iter().map(|s| s.stage.clone()).collect();
         manifest_for(
             &self.settings,
             &self.includes,
             &self.layouts,
             self.resolve,
+            &stages,
             materials,
             &mut self.store,
         )
@@ -1867,6 +2490,12 @@ impl MaterialRuntime {
             compile_errors: self.compile_errors,
             param_bytes: self.blocks.used,
             resolvable: self.resolvable,
+            decals: self.decals.len() as u32,
+            decals_drawn: self.decal_counts[0],
+            decals_pending: self.decal_counts[1],
+            decals_invalid: self.decal_counts[2],
+            particle_stages: self.stages.len() as u32,
+            particle_fallback: self.particle_fallbacks,
         }
     }
 
@@ -1894,6 +2523,7 @@ pub struct PsoCook {
     layouts: SceneLayouts,
     materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
     resolve: bool,
+    stages: Vec<ParticleVertexStage>,
 }
 
 impl PsoCook {
@@ -1923,9 +2553,23 @@ impl PsoCook {
         if !domain.is_built() {
             return Err(MaterialError::DomainNotBuilt(domain.name()));
         }
+        material.check_options()?;
         let culls = BTreeSet::from([material.two_sided]);
         self.materials
             .insert(material.name.clone(), (material, culls));
+        Ok(())
+    }
+
+    /// A particle stage the runtime registers: its particle records and fallback are cooked.
+    pub fn add_particle_stage(&mut self, stage: ParticleVertexStage) -> Result<(), MaterialError> {
+        stage.check()?;
+        if self.stages.iter().any(|s| s.name == stage.name) {
+            return Err(MaterialError::Format(format!(
+                "particle stage {} is registered already",
+                stage.name
+            )));
+        }
+        self.stages.push(stage);
         Ok(())
     }
 
@@ -1974,6 +2618,7 @@ impl PsoCook {
             &self.includes,
             &self.layouts,
             self.resolve,
+            &self.stages,
             materials,
             &mut store,
         )?;
@@ -2062,7 +2707,8 @@ fn shadow_record(
 /// Every pipeline `materials` can request, each with the cull states it is drawn with:
 /// each static-switch permutation and both vertex paths, plus the shadow pipelines of masked
 /// materials, and with `resolve` the resolve pipeline of each Surface permutation (not counted
-/// against the permutation budgets). Shared by
+/// against the permutation budgets). Decal materials give one decal pipeline per module and
+/// particle materials one per module and stage, and each stage has its fallback. Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
 fn manifest_for<'a>(
@@ -2070,17 +2716,19 @@ fn manifest_for<'a>(
     includes: &BTreeMap<String, String>,
     layouts: &SceneLayouts,
     resolve: bool,
+    stages: &[ParticleVertexStage],
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
     let mut manifest = PsoManifest::default();
-    let mut surface = 0u32;
+    let (mut surface, mut decal, mut particle) = (0u32, 0u32, 0u32);
     for (material, culls) in materials {
-        if !material.graph.domain.is_deferred() {
+        let domain = material.graph.domain;
+        if !domain.is_drawn() {
             continue;
         }
         let permutations = switch_permutations(&material.graph);
-        let count = permutations.len() as u32 * VertexPath::BOTH.len() as u32;
+        let count = permutation_count(&material.graph);
         if count > settings.max_permutations {
             return Err(MaterialError::PermutationBudget {
                 module: material.name.clone(),
@@ -2088,12 +2736,36 @@ fn manifest_for<'a>(
                 budget: settings.max_permutations,
             });
         }
-        surface += count;
+        match domain {
+            MaterialDomain::Decal => decal += count,
+            MaterialDomain::Particle => particle += count * stages.len() as u32,
+            _ => surface += count,
+        }
         for switches in permutations {
             let compiled = material
                 .graph
                 .compile(&compile_options(settings, includes, &switches))?;
             store.add(&compiled);
+            match domain {
+                MaterialDomain::Decal => {
+                    manifest.add(decal_pipeline(
+                        &material.name,
+                        &compiled,
+                        material.decal.channels,
+                        layouts,
+                    ));
+                    continue;
+                }
+                MaterialDomain::Particle => {
+                    for stage in stages {
+                        let (text, hash) = particle_module(&compiled, stage);
+                        store.add_text(hash, &text);
+                        manifest.add(particle_pipeline(&material.name, &compiled, stage, layouts));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             for two_sided in &culls {
                 for path in VertexPath::BOTH {
                     manifest.add(record(&material.name, &compiled, path, *two_sided, layouts));
@@ -2113,12 +2785,37 @@ fn manifest_for<'a>(
             }
         }
     }
-    if surface > settings.surface_permutation_budget {
-        return Err(MaterialError::PermutationBudget {
-            module: "the Surface domain".into(),
-            count: surface,
-            budget: settings.surface_permutation_budget,
-        });
+    if !stages.is_empty() {
+        let fallback = standard_particle_material()
+            .graph
+            .compile(&compile_options(settings, includes, &BTreeMap::new()))?;
+        store.add(&fallback);
+        for stage in stages {
+            let (text, hash) = particle_module(&fallback, stage);
+            store.add_text(hash, &text);
+            manifest.add(particle_pipeline("fallback", &fallback, stage, layouts));
+        }
+    }
+    for (module, count, budget) in [
+        (
+            "the Surface domain",
+            surface,
+            settings.surface_permutation_budget,
+        ),
+        ("the Decal domain", decal, settings.decal_permutation_budget),
+        (
+            "the Particle domain",
+            particle,
+            settings.particle_permutation_budget,
+        ),
+    ] {
+        if count > budget {
+            return Err(MaterialError::PermutationBudget {
+                module: module.into(),
+                count,
+                budget,
+            });
+        }
     }
     Ok(manifest)
 }
@@ -2170,6 +2867,96 @@ fn modified(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `domain` material with `switches` static switches, each choosing its own colour.
+    fn switched(name: &str, domain: MaterialDomain, switches: usize) -> Material {
+        let mut g = crate::MaterialGraph::new(domain);
+        let mut colour = g.add(crate::NodeOp::Constant {
+            value: vec![1.0, 1.0, 1.0],
+        });
+        for i in 0..switches {
+            let switch = format!("s{i}");
+            g.static_switches.push(crate::StaticSwitchDecl {
+                name: switch.clone(),
+                default: false,
+            });
+            let on = g.add(crate::NodeOp::Constant {
+                value: vec![0.5, 0.25, i as f32],
+            });
+            let node = g.add(crate::NodeOp::StaticSwitch { name: switch });
+            g.connect(on, "out", node, "on");
+            g.connect(colour, "out", node, "off");
+            colour = node;
+        }
+        g.connect_output(colour, "out", "base_color");
+        let opacity = g.add(crate::NodeOp::Constant { value: vec![1.0] });
+        g.connect_output(opacity, "out", "opacity");
+        Material::new(name, g)
+    }
+
+    fn stage() -> ParticleVertexStage {
+        ParticleVertexStage {
+            name: "unit".into(),
+            wgsl: String::new(),
+            entry: "vs_unit".into(),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        }
+    }
+
+    fn budget_error(cook: &PsoCook) -> (String, u32, u32) {
+        match cook.manifest() {
+            Err(MaterialError::PermutationBudget {
+                module,
+                count,
+                budget,
+            }) => (module, count, budget),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_and_particle_budgets_fail_the_cook() {
+        let mut cook = PsoCook::new(MaterialSettings {
+            decal_permutation_budget: 32,
+            ..MaterialSettings::default()
+        });
+        for i in 0..3 {
+            cook.add_material(switched(&format!("d{i}"), MaterialDomain::Decal, 4))
+                .unwrap();
+        }
+        assert_eq!(budget_error(&cook), ("the Decal domain".into(), 48, 32));
+
+        let particles = |with_stage: bool| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                particle_permutation_budget: 64,
+                ..MaterialSettings::default()
+            });
+            for i in 0..5 {
+                cook.add_material(switched(&format!("p{i}"), MaterialDomain::Particle, 4))
+                    .unwrap();
+            }
+            if with_stage {
+                cook.add_particle_stage(stage()).unwrap();
+            }
+            cook
+        };
+        assert_eq!(
+            budget_error(&particles(true)),
+            ("the Particle domain".into(), 80, 64)
+        );
+        // With no stage there is no particle pipeline to count.
+        assert!(particles(false).manifest().is_ok());
+
+        // A module over mat.max_permutations fails first.
+        let mut cook = PsoCook::new(MaterialSettings::default());
+        cook.add_material(switched("wide", MaterialDomain::Decal, 5))
+            .unwrap();
+        let (module, count, budget) = budget_error(&cook);
+        assert_eq!((count, budget), (32, 16), "{module}");
+        assert!(module.contains("wide"), "{module}");
+    }
 
     #[test]
     fn blocks_are_aligned_and_merge_when_released() {

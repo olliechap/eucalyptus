@@ -29,7 +29,10 @@ use crate::graph::{
     ShadingModelId, ValueType,
 };
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
-use crate::shader::{MATERIAL_COMMON_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL};
+use crate::shader::{
+    DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL,
+    MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
+};
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
 /// WGSL side of hot reload.
@@ -242,6 +245,12 @@ pub const FS_SHADOW: &str = "fs_material_shadow";
 pub const VS_TILE: &str = "vs_material_tile";
 /// The resolve variant's fragment entry: the G-buffer from the visibility buffer.
 pub const FS_RESOLVE: &str = "fs_material_resolve";
+/// The decal domain's entries (MAT-07): the inside faces of each decal's box, and the fragment
+/// that writes the material's channels over the G-buffer.
+pub const VS_DECAL: &str = "vs_material_decal";
+pub const FS_DECAL: &str = "fs_material_decal";
+/// The particle domain's fragment entry (MAT-07); the caller's stage supplies the vertex entry.
+pub const FS_PARTICLE: &str = "fs_material_particle";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -631,6 +640,39 @@ impl<'a> Emitter<'a> {
             NodeOp::VertexNormal => Ok(Self::single(Val::code("s.normal", ValueType::Vec3))),
             NodeOp::ViewDirection => Ok(Self::single(Val::code("s.view_dir", ValueType::Vec3))),
             NodeOp::Time => Ok(Self::single(Val::code("s.time", ValueType::Float))),
+            NodeOp::VertexColor => {
+                if self.graph.domain != MaterialDomain::Particle {
+                    // White, so it folds away outside particles.
+                    return Ok(vec![
+                        ("rgba".into(), Val::constant(vec![1.0; 4]).ok_or(())?),
+                        ("rgb".into(), Val::constant(vec![1.0; 3]).ok_or(())?),
+                        ("a".into(), Val::constant(vec![1.0]).ok_or(())?),
+                    ]);
+                }
+                Ok(vec![
+                    ("rgba".into(), Val::code("s.color", ValueType::Vec4)),
+                    ("rgb".into(), Val::code("s.color.rgb", ValueType::Vec3)),
+                    ("a".into(), Val::code("s.color.a", ValueType::Float)),
+                ])
+            }
+            NodeOp::ParticleData => {
+                if self.graph.domain != MaterialDomain::Particle {
+                    self.error(
+                        id,
+                        None,
+                        "material.particle_data is only in the particle domain",
+                    );
+                    return Err(());
+                }
+                Ok(vec![
+                    ("age".into(), Val::code("s.particle.x", ValueType::Float)),
+                    ("random".into(), Val::code("s.particle.y", ValueType::Float)),
+                    (
+                        "frame_blend".into(),
+                        Val::code("s.particle.z", ValueType::Float),
+                    ),
+                ])
+            }
             NodeOp::TextureSample => {
                 let args = self.inputs(node)?;
                 let [Some(texture), Some(sampler), Some(uv)] = [&args[0], &args[1], &args[2]]
@@ -960,6 +1002,8 @@ impl<'a> Emitter<'a> {
             | NodeOp::Fresnel
             | NodeOp::VertexNormal
             | NodeOp::ViewDirection
+            | NodeOp::VertexColor
+            | NodeOp::ParticleData
             | NodeOp::Output => Ok(Deriv::Unknown(id)),
             NodeOp::StaticSwitch { name } => {
                 let on = self
@@ -1379,6 +1423,18 @@ fn math_rule(op: &NodeOp, ty: ValueType, v: &[String], d: &[Option<String>]) -> 
 
 /// Which surface outputs a domain reads.
 fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
+    match domain {
+        MaterialDomain::Decal => {
+            return matches!(
+                pin,
+                "base_color" | "normal" | "roughness" | "metallic" | "emissive" | "opacity"
+            );
+        }
+        MaterialDomain::Particle => {
+            return matches!(pin, "base_color" | "emissive" | "opacity");
+        }
+        _ => {}
+    }
     match pin {
         "opacity" => domain == MaterialDomain::Translucent,
         "opacity_mask" | "alpha_cutoff" => domain == MaterialDomain::Masked,
@@ -1391,7 +1447,7 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
 fn check_structure(graph: &MaterialGraph, diagnostics: &mut Vec<ShaderDiagnostic>) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built in v1 (surface, masked and translucent are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal and particle are)",
             graph.domain.name()
         )));
     }
@@ -1611,19 +1667,32 @@ pub fn compile(
         LineOrigin::Generated,
     );
     module.push_text(VIEW_WGSL, LineOrigin::Generated);
-    module.push_text(SCENE_WGSL, LineOrigin::Generated);
+    // Group 1 of a particle module belongs to the caller's stage.
+    if graph.domain != MaterialDomain::Particle {
+        module.push_text(SCENE_WGSL, LineOrigin::Generated);
+    }
     if variant == ShaderVariant::Resolve {
         module.push_text(VIS_FETCH_WGSL, LineOrigin::Generated);
         module.push_text(VIS_RESOLVE_WGSL, LineOrigin::Generated);
     }
     module.push_text(MATERIAL_COMMON_WGSL, LineOrigin::Generated);
-    module.push_text(
-        match variant {
-            ShaderVariant::Raster => MATERIAL_RASTER_WGSL,
-            ShaderVariant::Resolve => MATERIAL_RESOLVE_WGSL,
-        },
-        LineOrigin::Generated,
-    );
+    match graph.domain {
+        MaterialDomain::Decal => module.push_text(DECAL_TEMPLATE_WGSL, LineOrigin::Generated),
+        MaterialDomain::Particle => {
+            module.push_text(FORWARD_WGSL, LineOrigin::Generated);
+            module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
+        }
+        _ => {
+            module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
+            module.push_text(
+                match variant {
+                    ShaderVariant::Raster => MATERIAL_RASTER_WGSL,
+                    ShaderVariant::Resolve => MATERIAL_RESOLVE_WGSL,
+                },
+                LineOrigin::Generated,
+            );
+        }
+    }
     let mut decls = String::new();
     let _ = writeln!(
         decls,
@@ -1745,6 +1814,8 @@ fn fragment_entry(domain: MaterialDomain, uses_normal: bool, variant: ShaderVari
         );
     }
     match domain {
+        // Their templates hold the entries.
+        MaterialDomain::Decal | MaterialDomain::Particle => String::new(),
         MaterialDomain::Translucent => format!(
             "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n    let a = clamp(m.opacity, 0.0, 1.0);\n    return vec4<f32>(m.base_color * a + m.emissive, a);\n}}\n"
         ),
@@ -2206,5 +2277,135 @@ mod tests {
         assert_eq!(a.hash, b.hash);
         assert_ne!(raster.hash, a.hash);
         assert_eq!(a.variant, ShaderVariant::Resolve);
+    }
+
+    /// `node`'s `out` into the output's `pin`.
+    fn to_output(domain: MaterialDomain, op: NodeOp, out: &str, pin: &str) -> MaterialGraph {
+        let mut graph = MaterialGraph::new(domain);
+        let node = graph.add(op);
+        graph.connect_output(node, out, pin);
+        graph
+    }
+
+    #[test]
+    fn particle_data_is_refused_outside_the_particle_domain() {
+        for domain in [MaterialDomain::Surface, MaterialDomain::Decal] {
+            let graph = to_output(domain, NodeOp::ParticleData, "age", "emissive");
+            let errors = compile(&graph, &options(ShaderVariant::Raster)).unwrap_err();
+            assert!(
+                errors.iter().any(|d| d.is_error()
+                    && d.node.is_some()
+                    && d.message.contains("material.particle_data")),
+                "{domain:?}: {errors:?}"
+            );
+        }
+        let graph = to_output(
+            MaterialDomain::Particle,
+            NodeOp::ParticleData,
+            "age",
+            "opacity",
+        );
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        assert!(compiled.wgsl.contains("s.particle.x"));
+    }
+
+    #[test]
+    fn vertex_color_is_white_outside_particles() {
+        let graph = to_output(
+            MaterialDomain::Surface,
+            NodeOp::VertexColor,
+            "rgb",
+            "base_color",
+        );
+        let (raster, resolve) = both(&graph);
+        for compiled in [&raster, &resolve] {
+            assert!(!material_fn(&compiled.wgsl).contains("s.color"));
+        }
+        let graph = to_output(
+            MaterialDomain::Particle,
+            NodeOp::VertexColor,
+            "rgb",
+            "base_color",
+        );
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        assert!(material_fn(&compiled.wgsl).contains("s.color.rgb"));
+    }
+
+    #[test]
+    fn decal_and_particle_domains_warn_on_pins_they_do_not_read() {
+        for (domain, pin) in [
+            (MaterialDomain::Decal, "occlusion"),
+            (MaterialDomain::Particle, "roughness"),
+        ] {
+            let mut graph = to_output(domain, NodeOp::Constant { value: vec![1.0] }, "out", pin);
+            let opacity = graph.add(NodeOp::Constant { value: vec![1.0] });
+            graph.connect_output(opacity, "out", "opacity");
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            let warnings: Vec<_> = compiled
+                .warnings
+                .iter()
+                .filter(|w| w.message.contains(pin))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{domain:?}: {:?}", compiled.warnings);
+            assert_eq!(warnings[0].severity, Severity::Warning);
+        }
+    }
+
+    fn stage() -> crate::ParticleVertexStage {
+        crate::ParticleVertexStage {
+            name: "unit".into(),
+            wgsl: "// a stage\n".into(),
+            entry: "vs_unit".into(),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn particle_modules_have_no_scene_group() {
+        let graph = crate::standard_particle_material().graph;
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        for absent in ["@group(1)", "fn mat_gbuffer", "instance_overrides"] {
+            assert!(!compiled.wgsl.contains(absent), "{absent}");
+        }
+        assert!(compiled.wgsl.contains(FS_PARTICLE));
+        let (text, hash) = crate::particle_module(&compiled, &stage());
+        assert!(text.starts_with(&compiled.wgsl));
+        assert!(text.contains("// particle stage unit"));
+        assert_ne!(hash, compiled.hash);
+    }
+
+    #[test]
+    fn catalogue_lists_the_particle_nodes() {
+        let catalogue = crate::catalogue();
+        for (kind, outputs) in [
+            ("material.vertex_color", &["rgba", "rgb", "a"][..]),
+            (
+                "material.particle_data",
+                &["age", "random", "frame_blend"][..],
+            ),
+        ] {
+            let desc = catalogue
+                .iter()
+                .find(|d| d.kind == kind)
+                .unwrap_or_else(|| panic!("{kind}"));
+            assert_eq!(desc.outputs, outputs);
+            assert!(desc.inputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn resolve_refuses_decal_and_particle() {
+        for graph in [
+            crate::standard_decal_material().graph,
+            crate::standard_particle_material().graph,
+        ] {
+            assert!(matches!(
+                graph.compile(&options(ShaderVariant::Resolve)),
+                Err(crate::MaterialError::DomainNotBuilt(_))
+            ));
+            assert!(graph.compile(&options(ShaderVariant::Raster)).is_ok());
+        }
     }
 }

@@ -14,10 +14,10 @@ use common::capture::{Frame, GBufferCapture};
 use common::visbuffer::VisHarness;
 use euc_materials::settings::DEBUG_BINS;
 use euc_materials::{
-    standard_material, InstanceStatus, Material, MaterialDomain, MaterialFeature, MaterialGraph,
-    MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp, ParameterDecl, PbrAlphaMode,
-    PbrMaterialData, PsoCook, SamplerValue, SharedRuntime, StaticSwitchDecl, TextureRef,
-    STANDARD_MASKED, STANDARD_OPAQUE,
+    standard_material, DecalChannels, DecalDesc, InstanceStatus, Material, MaterialDomain,
+    MaterialFeature, MaterialGraph, MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp,
+    ParameterDecl, PbrAlphaMode, PbrMaterialData, PsoCook, SamplerValue, SharedRuntime,
+    StaticSwitchDecl, TextureRef, STANDARD_MASKED, STANDARD_OPAQUE,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -1129,5 +1129,61 @@ fn debug_bins_colour_resolved_pixels_as_raster_does() {
     assert!(c.q.len() > 100, "{c:?}");
     assert!(c.albedo_p99 <= 1.0 && c.albedo_max <= 4.0, "{c:?}");
     assert!(c.occlusion_max <= 1.0, "{c:?}");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// Addendum 7: decals draw after `materials.gbuffer`, so they land on resolved pixels exactly
+/// as on raster ones. The decal is centred on Bender, at (0.3, 0, 1.0) and 2 × 2 × 1.4 m: the
+/// design's (0.2, 0, 1.6) and 1.6 × 1.6 × 1 m changed only 14 Bender pixels. Glow takes no
+/// decal either way: its G-buffer normals face away from the camera (it is mirrored), so the
+/// angle fade removes it.
+#[test]
+fn decals_apply_after_the_resolve() {
+    let Some(mut rig) = Rig::new(settings()) else {
+        return;
+    };
+    let shared = build_scene(&mut rig, &SceneRole::ALL, false);
+    // The coverage baseline: raster with no decal.
+    let none = run_raster(&mut rig, &shared);
+    let decals = {
+        let mut rt = rig.runtime.lock().unwrap();
+        let mut material = Material::new("decal_a", common::rig::graph_a());
+        material.decal.channels = DecalChannels::ALL;
+        rt.add_material(material).unwrap();
+        let id = rt
+            .add_instance(
+                rig.r.scene_mut(),
+                MaterialInstance::new("decal_a.i", "decal_a"),
+            )
+            .unwrap();
+        let mut desc = DecalDesc::new(id, WorldPos(DVec3::new(0.3, 0.0, 1.0)), common::rig::down());
+        desc.size_m = Vec3::new(2.0, 2.0, 1.4);
+        let decals = rt.decals();
+        decals.add(desc).unwrap();
+        decals
+    };
+    rig.wait();
+    let a = run_raster(&mut rig, &shared);
+    let b = run_resolve(&mut rig, &shared);
+    assert_eq!(rig.resolved_counter(), 7);
+    assert_eq!(rig.runtime.lock().unwrap().counters().decals_drawn, 1);
+    assert_eq!(decals.len(), 1);
+    assert_within_ceilings(&compare(&a, &b));
+
+    let changed = |role: SceneRole| {
+        let slot = slot_of(&rig, shared.instance(role));
+        (0..a.len())
+            .filter(|&i| a.slot(i) == Some(slot) && none.slot(i) == Some(slot))
+            .filter(|&i| a.albedo[i][..3] != none.albedo[i][..3])
+            .count()
+    };
+    let (floor, bender, glow) = (
+        changed(SceneRole::Floor),
+        changed(SceneRole::Bender),
+        changed(SceneRole::Glow),
+    );
+    println!("decal albedo: floor {floor}, bender {bender}, glow {glow} pixels");
+    assert!(floor >= 300, "{floor} floor pixels");
+    assert!(bender >= 20, "{bender} bender pixels");
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

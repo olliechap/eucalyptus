@@ -37,6 +37,8 @@ use crate::RenderError;
 pub const FLAG_CAST_SHADOW: u32 = 1;
 /// Instance flag: kept in the scene but not drawn.
 pub const FLAG_HIDDEN: u32 = 2;
+/// Instance flag: decals do not mark this instance's pixels (`euc_materials` decals, MAT-07).
+pub const FLAG_NO_DECALS: u32 = 4;
 /// Bytes per material entry.
 pub const MATERIAL_STRIDE: u64 = 48;
 /// Material flag: a render feature (a material graph in `euc_materials`) draws this material's
@@ -49,6 +51,10 @@ pub const MATERIAL_FLAG_RESOLVED: u32 = 2;
 /// Material flag: the material is drawn without back-face culling, so id rasters cull its
 /// triangles by none.
 pub const MATERIAL_FLAG_TWO_SIDED: u32 = 4;
+/// Material flag: decals do not mark surfaces drawn with this material (MAT-07).
+pub const MATERIAL_FLAG_NO_DECALS: u32 = 8;
+/// Material flag: decals may mark these surfaces but never write their normal (MAT-07).
+pub const MATERIAL_FLAG_NO_DECAL_NORMALS: u32 = 16;
 /// An alpha-tested shadow caster pipeline a render feature registers for one material, so
 /// shadow maps cut its surfaces out instead of drawing them solid (MAT-01). The pipelines take
 /// the renderer's groups 0 to 2 (view, scene, visible list) and `bind_group` at group 3, and draw
@@ -966,6 +972,41 @@ mod tests {
     use super::*;
     use crate::mesh::MeshData;
     use euc_math::DVec3;
+
+    #[test]
+    fn decal_flags_are_distinct_bits() {
+        assert_eq!(FLAG_NO_DECALS & (FLAG_CAST_SHADOW | FLAG_HIDDEN), 0);
+        let taken = MATERIAL_FLAG_FEATURE_DRAWN | MATERIAL_FLAG_RESOLVED | MATERIAL_FLAG_TWO_SIDED;
+        assert_eq!(
+            (MATERIAL_FLAG_NO_DECALS | MATERIAL_FLAG_NO_DECAL_NORMALS) & taken,
+            0
+        );
+        assert_eq!(MATERIAL_FLAG_NO_DECALS & MATERIAL_FLAG_NO_DECAL_NORMALS, 0);
+    }
+
+    #[test]
+    fn scene_wgsl_flags_match_the_rust_constants() {
+        let constant = |name: &str| -> u32 {
+            let prefix = format!("const {name}: u32 = ");
+            let line = crate::shaders::SCENE_WGSL
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+                .unwrap_or_else(|| panic!("{name} is not in SCENE_WGSL"));
+            line.trim_end_matches("u;").parse().unwrap()
+        };
+        assert_eq!(
+            constant("MATERIAL_FEATURE_DRAWN"),
+            MATERIAL_FLAG_FEATURE_DRAWN
+        );
+        assert_eq!(constant("MATERIAL_RESOLVED"), MATERIAL_FLAG_RESOLVED);
+        assert_eq!(constant("MATERIAL_TWO_SIDED"), MATERIAL_FLAG_TWO_SIDED);
+        assert_eq!(constant("MATERIAL_NO_DECALS"), MATERIAL_FLAG_NO_DECALS);
+        assert_eq!(
+            constant("MATERIAL_NO_DECAL_NORMALS"),
+            MATERIAL_FLAG_NO_DECAL_NORMALS
+        );
+        assert_eq!(constant("INSTANCE_NO_DECALS"), FLAG_NO_DECALS);
+    }
 
     fn scene() -> Option<(Device, GpuScene, GeometryId)> {
         let device = Device::headless().ok()?;

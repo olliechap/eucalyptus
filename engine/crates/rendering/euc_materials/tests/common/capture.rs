@@ -1,10 +1,11 @@
 //! `GBufferCapture`: copies the G-buffer's colour targets and the visibility ids into
 //! persistent textures at `PostOpaque` and reads them back, as `euc_lighting`'s
-//! `request_capture` does.
+//! `request_capture` does. With [`GBufferCapture::with_hdr`] it also copies `scene.hdr`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use euc_renderer::deferred::SCENE_HDR;
 use euc_renderer::{
     BuildContext, GraphTextureDesc, InsertionPoint, PassKind, RenderFeature, RenderGraph,
     ResourceUse, TextureRead, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_EMISSIVE,
@@ -27,6 +28,7 @@ type Captures = Arc<Mutex<BTreeMap<&'static str, (Texture, GraphTextureDesc)>>>;
 #[derive(Clone, Default)]
 pub struct GBufferCapture {
     captures: Captures,
+    hdr: bool,
 }
 
 /// One frame's G-buffer, read back.
@@ -43,6 +45,8 @@ pub struct Frame {
     pub ids: Vec<u32>,
     /// The visibility ids, 0 where empty or not produced.
     pub vis: Vec<u32>,
+    /// `scene.hdr`, with [`GBufferCapture::with_hdr`]; empty without.
+    pub hdr: Vec<[f32; 4]>,
 }
 
 impl Frame {
@@ -73,6 +77,20 @@ impl GBufferCapture {
         Self::default()
     }
 
+    /// Also captures `scene.hdr` at `PostOpaque`.
+    pub fn with_hdr(mut self) -> Self {
+        self.hdr = true;
+        self
+    }
+
+    fn names(&self) -> Vec<&'static str> {
+        let mut names = CAPTURED.to_vec();
+        if self.hdr {
+            names.push(SCENE_HDR);
+        }
+        names
+    }
+
     pub fn read(&self, device: &Device) -> Frame {
         let captures = self.captures.lock().unwrap();
         let read = |name: &str| {
@@ -98,6 +116,11 @@ impl GBufferCapture {
             } else {
                 vec![0; (width * height) as usize]
             },
+            hdr: if captures.contains_key(SCENE_HDR) {
+                floats(SCENE_HDR)
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -108,8 +131,8 @@ impl RenderFeature for GBufferCapture {
     }
 
     fn uses(&self) -> Vec<ResourceUse> {
-        CAPTURED
-            .iter()
+        self.names()
+            .into_iter()
             .map(|name| ResourceUse::new(InsertionPoint::PostOpaque, name, UseKind::Read))
             .collect()
     }
@@ -122,7 +145,7 @@ impl RenderFeature for GBufferCapture {
         let mut targets = Vec::new();
         {
             let mut captures = self.captures.lock().unwrap();
-            for name in CAPTURED {
+            for name in self.names() {
                 let Some(desc) = graph.texture(name).and_then(|t| graph.texture_desc(t)) else {
                     continue;
                 };
