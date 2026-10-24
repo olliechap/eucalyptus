@@ -185,7 +185,7 @@ optimisation in the cook.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `io_*` tools live in `euc_engine_mcp/src/io.rs` today. Move them into `euc_io`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

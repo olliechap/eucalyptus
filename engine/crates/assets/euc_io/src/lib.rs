@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use euc_asset_db::AssetId;
 use thiserror::Error;
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod overlay;
 pub mod package;
 mod residency;
@@ -29,6 +31,8 @@ mod settings;
 mod signing;
 mod sim;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::IoSurface;
 pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
     PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, VerifyMode,

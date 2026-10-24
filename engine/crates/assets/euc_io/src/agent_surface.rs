@@ -1,5 +1,6 @@
 //! `io_*`: the IO service's queue, residency by category, recent deadline misses, mounts and
-//! the overlay's streaming page (IO-04). Every tool only reads.
+//! the overlay's streaming page (IO-04). Every tool only reads. It lives here behind the `tools`
+//! feature (IO-11); `euc_engine_mcp` registers it.
 //!
 //! The server's IO service mounts the project's `content/` folder with the project's `io.*`
 //! settings and starts on the first call. Tests and hosts that run their own service hand it in
@@ -8,12 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
-};
-use euc_io::{
+use crate::{
     DeadlineMiss, DirMount, Io, IoOverlay, IoPriority, IoSettings, IoSource, MountKind,
     ResidencyManager, StreamCategory, Vfs,
+};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use serde_json::{json, Value};
 
@@ -311,9 +312,9 @@ impl AgentSurface for IoSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Deadline, IoConfig, IoRequest, LoadingScope, MemoryMount};
     use euc_agent_surface::{Grants, Registry};
     use euc_asset_db::AssetId;
-    use euc_io::{Deadline, IoConfig, IoRequest, LoadingScope, MemoryMount};
     use std::time::Instant;
 
     fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
@@ -418,7 +419,7 @@ mod tests {
 
     #[test]
     fn the_project_service_mounts_content() {
-        let root = std::env::temp_dir().join(format!("euc_io_mcp_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("euc_io_surface_{}", std::process::id()));
         std::fs::create_dir_all(root.join("content")).unwrap();
         let mut registry = Registry::new(Grants::all());
         registry.register(IoSurface::new(&root)).unwrap();
