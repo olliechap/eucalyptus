@@ -891,6 +891,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - Bitmap fonts from a glyph grid, picked by `font-family` and drawn at whole-pixel scale (UI-01, in review).
 - `euc_ui_core` split out: tree, signals, layout, styling and text with no renderer dependency, re-exported by `euc_ui` (UI-03, in review).
 - `TextField` with caret, selection, IME composition and a tree clipboard, fed by `TextInput` from platform text events (UI-02, in review).
+- A rotating, round minimap whose markers stay on their map texels; nameplates in a world layer drawn after the 3D scene with a one-tap depth test, decluttered by their measured size and capped by `ui.nameplates.max`, with a new minimap golden (UI-06, review).
 - Style transitions (opacity, transform, colours) with easing and delay, `transform` (translate and scale), `ui.reduced_motion`; a draw list and GPU instance buffer per screen layer; only the changed box of an atlas page uploads; paper white from the renderer on float (HDR) targets, with an HDR golden (UI-08, review).
 
 **To do**

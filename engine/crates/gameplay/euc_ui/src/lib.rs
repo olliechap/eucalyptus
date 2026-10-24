@@ -97,7 +97,7 @@ pub use bridge::{
     menu_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY, UI_ACCEPT, UI_BACK,
     UI_NAVIGATE, UI_POINT,
 };
-pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use draw::{turn, DrawCmd, DrawList, ImageId, ImageStore, Occluder, Placement, UiImage};
 pub use driver::{UiDriver, UiKey, UiNodeInfo};
 pub use euc_reflect::LocKey;
 pub use euc_ui_core::{hud_data, widget};
@@ -111,10 +111,11 @@ pub use hud::{
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use menu::MenuCursor;
 pub use mission::{
-    project_markers, Crosshair, CrosshairStyle, DamageArc, DamageFeed, DamageIndicator, HitMarker,
-    HitMarkerFeed, HudData, KillEntry, KillFeed, KillFeedModel, MapFrame, MapMarker, MapView,
-    MarkerShape, Minimap, Objective, ObjectiveState, ObjectiveTracker, Projected, ProjectionDesc,
-    ScreenMarker, WorldMarker, WorldMarkerKind, WorldMarkers, CROSSHAIR_COLORS,
+    nameplate_size, project_markers, project_markers_measured, Crosshair, CrosshairStyle,
+    DamageArc, DamageFeed, DamageIndicator, HitMarker, HitMarkerFeed, HudData, KillEntry, KillFeed,
+    KillFeedModel, MapFrame, MapMarker, MapView, MarkerShape, Minimap, Objective, ObjectiveState,
+    ObjectiveTracker, Projected, ProjectionDesc, ScreenMarker, WorldMarker, WorldMarkerKind,
+    WorldMarkers, CROSSHAIR_COLORS,
 };
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
 pub use raster::Canvas;
@@ -124,8 +125,9 @@ pub use sample::{
     SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH,
 };
 pub use style::{
-    Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
-    StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
+    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
+    StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition, TransitionProperty,
+    DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

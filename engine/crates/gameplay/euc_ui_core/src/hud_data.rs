@@ -3,7 +3,7 @@
 //!
 //! [`PropValue::Hud`]: crate::widget::PropValue::Hud
 
-use crate::draw::ImageId;
+use crate::draw::{ImageId, Occluder};
 use crate::geom::Color;
 use crate::widget::TextSource;
 
@@ -132,4 +132,6 @@ pub struct ScreenMarker {
     /// screen up.
     pub offscreen: bool,
     pub angle: f32,
+    /// The world point a nameplate stands for, so a renderer can hide it behind the scene.
+    pub occluder: Option<Occluder>,
 }

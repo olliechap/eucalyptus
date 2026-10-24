@@ -15,7 +15,7 @@ use std::any::Any;
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 
-use crate::draw::{DrawCmd, ImageId};
+use crate::draw::{turn, DrawCmd, ImageId, Occluder};
 use crate::geom::{Color, Rect, Size};
 use crate::reactive::{ReactiveCx, Signal};
 use crate::style::TextAlign;
@@ -785,10 +785,12 @@ impl MapFrame {
     }
 }
 
-/// A north-up minimap: the part of a map texture around the player, markers over it and the
-/// player's arrow in the middle. Properties: `view` ([`HudData::Map`]), `image` (the map
-/// texture). Style: `background` outside the map, `border-color` for the frame, `color` for
-/// the player's arrow, `accent-color` for markers without a colour.
+/// A minimap: the part of a map texture around the player, markers over it and the player's
+/// arrow in the middle. North-up by default; with `rotate` the map turns so the player's
+/// heading is up, and with `round` it is a disc, markers clamping to its rim. Properties:
+/// `view` ([`HudData::Map`]), `image` (the map texture), `rotate` and `round` (booleans).
+/// Style: `background` outside the map, `border-color` for the frame, `color` for the
+/// player's arrow, `accent-color` for markers without a colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Minimap {
     pub image: Option<ImageId>,
@@ -796,6 +798,10 @@ pub struct Minimap {
     pub view: MapView,
     /// Marker size in reference pixels.
     pub marker_px: f32,
+    /// Turn the map with the player, heading up.
+    pub rotate: bool,
+    /// A round map with a round frame.
+    pub round: bool,
 }
 
 impl Minimap {
@@ -805,6 +811,29 @@ impl Minimap {
             frame,
             view: MapView::default(),
             marker_px: 6.0,
+            rotate: false,
+            round: false,
+        }
+    }
+
+    /// Turns the map with the player's heading, heading up.
+    pub fn rotating(mut self) -> Self {
+        self.rotate = true;
+        self
+    }
+
+    /// A round map.
+    pub fn round(mut self) -> Self {
+        self.round = true;
+        self
+    }
+
+    /// The turn applied to the world, in radians clockwise: minus the heading when rotating.
+    pub fn turn_angle(&self) -> f32 {
+        if self.rotate {
+            -self.view.heading.to_radians()
+        } else {
+            0.0
         }
     }
 
@@ -820,8 +849,24 @@ impl Minimap {
     ) -> Option<((f32, f32), bool)> {
         let (cx, cy) = area.center();
         let r = self.view.range_m.max(1e-3);
-        let px = cx + ((x - self.view.player.0) / r) as f32 * area.w * 0.5;
-        let py = cy + ((z - self.view.player.1) / r) as f32 * area.h * 0.5;
+        let d = (
+            ((x - self.view.player.0) / r) as f32 * area.w * 0.5,
+            ((z - self.view.player.1) / r) as f32 * area.h * 0.5,
+        );
+        let d = turn(d, self.turn_angle());
+        let (px, py) = (cx + d.0, cy + d.1);
+        if self.round {
+            let radius = (area.w.min(area.h) * 0.5 - inset).max(0.0);
+            let len = (d.0 * d.0 + d.1 * d.1).sqrt();
+            if len <= radius {
+                return Some(((px, py), false));
+            }
+            if !clamp {
+                return None;
+            }
+            let k = radius / len;
+            return Some(((cx + d.0 * k, cy + d.1 * k), true));
+        }
         let (lo_x, hi_x) = (area.x + inset, area.right() - inset);
         let (lo_y, hi_y) = (area.y + inset, area.bottom() - inset);
         let inside = px >= lo_x && px <= hi_x && py >= lo_y && py <= hi_y;
@@ -875,37 +920,72 @@ impl Widget for Minimap {
         "Minimap"
     }
     fn paint(&self, cx: &mut PaintCx) {
-        cx.background();
         let area = cx.content;
+        let disc = self
+            .round
+            .then(|| (area.center(), area.w.min(area.h) * 0.5));
+        if self.round {
+            let s = cx.style;
+            let fill = s.background.with_alpha(s.background.a * s.opacity);
+            let half = cx.rect.w.min(cx.rect.h) * 0.5;
+            cx.list
+                .rounded(cx.rect, half, fill, 0.0, Color::TRANSPARENT);
+        } else {
+            cx.background();
+        }
         let opacity = cx.style.opacity;
+        let angle = self.turn_angle();
         cx.list.push(DrawCmd::PushClip(area));
         if let Some(image) = self.image {
-            // The visible window in UV, cropped to the image so nothing outside it smears.
+            // The visible window in UV, cropped to the image so nothing outside it smears. A
+            // turning map needs the window's corners too: √2 wider.
+            let reach = if self.rotate {
+                std::f64::consts::SQRT_2
+            } else {
+                1.0
+            };
             let (u, v) = self.frame.uv(self.view.player.0, self.view.player.1);
-            let du = self.view.range_m / self.frame.size_m.0.max(1e-6);
-            let dv = self.view.range_m / self.frame.size_m.1.max(1e-6);
+            let du = reach * self.view.range_m / self.frame.size_m.0.max(1e-6);
+            let dv = reach * self.view.range_m / self.frame.size_m.1.max(1e-6);
+            let (w, h) = (area.w * reach as f32, area.h * reach as f32);
+            let (mx, my) = area.center();
+            let window = Rect::new(mx - w * 0.5, my - h * 0.5, w, h);
             let (u0, v0, u1, v1) = (u - du, v - dv, u + du, v + dv);
             let (cu0, cv0, cu1, cv1) = (u0.max(0.0), v0.max(0.0), u1.min(1.0), v1.min(1.0));
             if cu1 > cu0 && cv1 > cv0 {
-                let to_x = |uu: f64| area.x + ((uu - u0) / (u1 - u0)) as f32 * area.w;
-                let to_y = |vv: f64| area.y + ((vv - v0) / (v1 - v0)) as f32 * area.h;
+                let to_x = |uu: f64| window.x + ((uu - u0) / (u1 - u0)) as f32 * window.w;
+                let to_y = |vv: f64| window.y + ((vv - v0) / (v1 - v0)) as f32 * window.h;
                 let rect = Rect::new(
                     to_x(cu0),
                     to_y(cv0),
                     to_x(cu1) - to_x(cu0),
                     to_y(cv1) - to_y(cv0),
                 );
-                cx.list.push(DrawCmd::Image {
-                    rect,
-                    image,
-                    uv: Rect::new(
-                        cu0 as f32,
-                        cv0 as f32,
-                        (cu1 - cu0) as f32,
-                        (cv1 - cv0) as f32,
-                    ),
-                    tint: faded(Color::WHITE, opacity),
-                });
+                let uv = Rect::new(
+                    cu0 as f32,
+                    cv0 as f32,
+                    (cu1 - cu0) as f32,
+                    (cv1 - cv0) as f32,
+                );
+                let tint = faded(Color::WHITE, opacity);
+                if self.rotate || self.round {
+                    cx.list.push(DrawCmd::TurnedImage {
+                        rect,
+                        pivot: area.center(),
+                        angle,
+                        image,
+                        uv,
+                        tint,
+                        mask: disc,
+                    });
+                } else {
+                    cx.list.push(DrawCmd::Image {
+                        rect,
+                        image,
+                        uv,
+                        tint,
+                    });
+                }
             }
         }
         let size = self.marker_px * cx.scale;
@@ -925,7 +1005,7 @@ impl Widget for Minimap {
                     rect: Rect::new(at.0 - size * 0.5, at.1 - size * 0.5, size, size),
                     color,
                 }),
-                MarkerShape::Arrow(h) => chevron(cx, at, h, size, color),
+                MarkerShape::Arrow(h) => chevron(cx, at, h + angle.to_degrees(), size, color),
                 MarkerShape::Icon(image) => cx.list.push(DrawCmd::Image {
                     rect: Rect::new(at.0 - size, at.1 - size, size * 2.0, size * 2.0),
                     image,
@@ -935,13 +1015,19 @@ impl Widget for Minimap {
             }
         }
         let me = faded(cx.style.color, opacity);
-        chevron(cx, area.center(), self.view.heading, size * 1.2, me);
+        let heading = if self.rotate { 0.0 } else { self.view.heading };
+        chevron(cx, area.center(), heading, size * 1.2, me);
         cx.list.push(DrawCmd::PopClip);
         let s = cx.style;
         if s.border_width > 0.0 {
+            let radius = if self.round {
+                cx.rect.w.min(cx.rect.h) * 0.5
+            } else {
+                s.radius * cx.scale
+            };
             cx.list.rounded(
                 cx.rect,
-                s.radius * cx.scale,
+                radius,
                 Color::TRANSPARENT,
                 s.border_width * cx.scale,
                 faded(s.border_color, opacity),
@@ -952,6 +1038,8 @@ impl Widget for Minimap {
         match (name, value) {
             ("view", PropValue::Hud(HudData::Map(view))) => self.view = view,
             ("image", PropValue::Image(id)) => self.image = Some(id),
+            ("rotate", PropValue::Bool(on)) => self.rotate = on,
+            ("round", PropValue::Bool(on)) => self.round = on,
             _ => {}
         }
         false
@@ -1032,11 +1120,25 @@ impl ProjectionDesc {
 
 /// Projects markers with the camera's `project` callback, clamps waypoints that are off screen
 /// or behind to the edge, fades and caps nameplates (nearest first) and moves overlapping ones
-/// up until they are clear (or hides them after three tries).
+/// up until they are clear (or hides them after three tries). Every nameplate is taken to be
+/// `desc.plate` in size; [`project_markers_measured`] measures each one.
 pub fn project_markers(
     markers: &[WorldMarker],
     desc: &ProjectionDesc,
     project: impl Fn(WorldPos) -> Option<Projected>,
+) -> Vec<ScreenMarker> {
+    project_markers_measured(markers, desc, project, |_| desc.plate)
+}
+
+/// [`project_markers`], decluttering each nameplate by the box `measure` gives it, such as
+/// [`nameplate_size`]: its width centred on the point and its height above it. Nameplates
+/// carry an [`Occluder`] at their projected point, so a renderer can hide them behind the
+/// scene; waypoints show through.
+pub fn project_markers_measured(
+    markers: &[WorldMarker],
+    desc: &ProjectionDesc,
+    project: impl Fn(WorldPos) -> Option<Projected>,
+    mut measure: impl FnMut(&ScreenMarker) -> (f32, f32),
 ) -> Vec<ScreenMarker> {
     let vp = desc.viewport;
     let (cx, cy) = vp.center();
@@ -1065,6 +1167,7 @@ pub fn project_markers(
             alpha: 1.0,
             offscreen: false,
             angle: 0.0,
+            occluder: None,
         };
         match m.kind {
             WorldMarkerKind::Waypoint => {
@@ -1097,33 +1200,61 @@ pub fn project_markers(
                 }
                 let span = (desc.fade_end_m - desc.fade_start_m).max(1e-3);
                 let alpha = (1.0 - (distance - desc.fade_start_m) / span).clamp(0.0, 1.0);
-                plates.push(ScreenMarker { alpha, ..base });
+                plates.push(ScreenMarker {
+                    alpha,
+                    occluder: Some(Occluder {
+                        anchor: (p.x, p.y),
+                        depth: p.depth,
+                    }),
+                    ..base
+                });
             }
         }
     }
     plates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    let (pw, ph) = desc.plate;
-    let rect_of = |m: &ScreenMarker| Rect::new(m.x - pw * 0.5, m.y - ph, pw, ph);
-    let mut placed: Vec<ScreenMarker> = Vec::new();
+    let rect_of =
+        |m: &ScreenMarker, (pw, ph): (f32, f32)| Rect::new(m.x - pw * 0.5, m.y - ph, pw, ph);
+    let mut placed: Vec<(ScreenMarker, Rect)> = Vec::new();
     for mut m in plates {
         if placed.len() >= desc.max_nameplates {
             break;
         }
-        let mut ok = false;
+        let size = measure(&m);
         for _ in 0..4 {
-            let r = rect_of(&m);
-            if !placed.iter().any(|o| !rect_of(o).intersect(r).is_empty()) {
-                ok = true;
+            let r = rect_of(&m, size);
+            if !placed.iter().any(|(_, o)| !o.intersect(r).is_empty()) {
+                placed.push((m, r));
                 break;
             }
-            m.y -= ph;
-        }
-        if ok {
-            placed.push(m);
+            m.y -= size.1;
         }
     }
-    waypoints.extend(placed);
+    waypoints.extend(placed.into_iter().map(|(m, _)| m));
     waypoints
+}
+
+/// The box a nameplate takes when [`WorldMarkers`] node `node` draws it: its label's width
+/// (or the health bar's, if wider) and the label's line plus the bar. For
+/// [`project_markers_measured`].
+pub fn nameplate_size(ui: &mut UiTree, node: UiNodeId, marker: &ScreenMarker) -> (f32, f32) {
+    let Some(style) = ui.style(node).cloned() else {
+        return (0.0, 0.0);
+    };
+    let scale = ui.desc().scale;
+    let label = marker.label.resolve(ui.strings());
+    let size = style.font_size * scale;
+    let text = ui.text_system();
+    let font = text.find_font(&style.font_family, style.font_weight);
+    let line = text.line_height_in(font, size);
+    let w = text
+        .layout_in(font, &label, size, None, TextAlign::Start)
+        .width
+        .ceil()
+        + 2.0;
+    match marker.health {
+        Some(_) => (w.max(40.0 * scale), line + (3.0 * scale).max(1.0) + 1.0),
+        None => (w, line),
+    }
 }
 
 /// Draws [`ScreenMarker`]s over the whole HUD: waypoints as a ring with the label and distance
@@ -1174,6 +1305,9 @@ impl Widget for WorldMarkers {
                     cx.text_px(&text, at, TextAlign::Center, false, faded(s.color, k), size);
                 }
                 WorldMarkerKind::Nameplate => {
+                    if let Some(o) = m.occluder {
+                        cx.list.push(DrawCmd::Occlude(Some(o)));
+                    }
                     let label = m.label.resolve(cx.strings);
                     let w = cx.layout(&label, size, None, TextAlign::Start).width.ceil() + 2.0;
                     let mut y = m.y - line;
@@ -1194,6 +1328,9 @@ impl Widget for WorldMarkers {
                     let color = faded(m.color.unwrap_or(s.color), k);
                     let at = Rect::new(m.x - w * 0.5, y, w, line);
                     cx.text_px(&label, at, TextAlign::Center, false, color, size);
+                    if m.occluder.is_some() {
+                        cx.list.push(DrawCmd::Occlude(None));
+                    }
                 }
             }
         }

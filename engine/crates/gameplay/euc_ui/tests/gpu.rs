@@ -567,7 +567,7 @@ fn an_unchanged_layer_keeps_its_instances() {
         frame.stats()
     };
     let first = draw(&mut ui);
-    assert_eq!(first.layer_rebuilds, [1, 1, 0]);
+    assert_eq!(first.layer_rebuilds, [0, 1, 1, 0]);
     let hp = ui.find("Text")[0];
     ui.set_prop(
         hp,
@@ -575,7 +575,11 @@ fn an_unchanged_layer_keeps_its_instances() {
         euc_ui::PropValue::Text(TextSource::Raw("Hp 85".into())),
     );
     let s = draw(&mut ui);
-    assert_eq!(s.layer_rebuilds, [2, 1, 0], "only the HUD layer is rebuilt");
+    assert_eq!(
+        s.layer_rebuilds,
+        [0, 2, 1, 0],
+        "only the HUD layer is rebuilt"
+    );
     assert_eq!(s.instances, first.instances);
 
     // Both layers still draw, and match the canvas.
