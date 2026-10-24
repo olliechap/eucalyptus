@@ -1068,6 +1068,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `ChunkStore`, `PatchPlan`; `StoreUploader` with Sideload, SteamPipe and FirstPartyDepot; first-launch PSO warm-up.
 - Manifest format 2 records each `.mpak`'s Merkle root; `verify_install` checks mpaks through their roots and signatures (PKG-01, review).
 - A pipeline `Package` step and `xtask ci --pipeline`; `package_pack` and `package_verify` agent tools signed with a per-run dev key (PKG-02, review).
+- The `package_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (PKG-12, review).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 
 **To do**

@@ -196,7 +196,7 @@ multi-store patch automation.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** The `package_*` tools live in `euc_engine_mcp/src/package.rs` today. Move them into `euc_package`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as

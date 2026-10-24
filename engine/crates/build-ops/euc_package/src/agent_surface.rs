@@ -1,5 +1,5 @@
 //! `package_*`: a sideload pack of a built game and a check of a packed image or archive
-//! (PKG-02).
+//! (PKG-02). It lives here behind the `tools` feature (PKG-12); `euc_engine_mcp` registers it.
 //!
 //! Packs are signed with a dev key this server makes the first time it packs and keeps in memory
 //! only: no key is read from or written to the repository, and nothing uploads. `package_verify`
@@ -7,16 +7,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::archive::{verify_archive, write_archive};
+use crate::codesign::CodeSignConfig;
+use crate::notices::{CrateNotice, Notices};
+use crate::pack::{PackRequest, Packager};
+use crate::settings::PackageSettings;
+use crate::sign::SigningKey;
+use crate::{verify_install, KeyKind, PcStore, PlatformTarget, VerifyPolicy};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_package::archive::{verify_archive, write_archive};
-use euc_package::codesign::CodeSignConfig;
-use euc_package::notices::{CrateNotice, Notices};
-use euc_package::pack::{PackRequest, Packager};
-use euc_package::settings::PackageSettings;
-use euc_package::sign::SigningKey;
-use euc_package::{verify_install, KeyKind, PcStore, PlatformTarget, VerifyPolicy};
 use serde_json::{json, Value};
 
 /// Where packs go unless `out` says otherwise, under the project root.
@@ -248,7 +248,8 @@ mod tests {
     }
 
     fn project(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("euc_pkg_mcp_{name}_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("euc_pkg_surface_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("build")).unwrap();
         std::fs::write(root.join("build/game"), b"\x7fELF stand-in game\n").unwrap();

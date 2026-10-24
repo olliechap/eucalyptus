@@ -21,6 +21,8 @@ mod verify;
 pub mod warmup;
 
 #[cfg(feature = "tools")]
+mod agent_surface;
+#[cfg(feature = "tools")]
 pub mod archive;
 #[cfg(feature = "tools")]
 pub mod chunk;
@@ -41,6 +43,8 @@ pub mod store;
 #[cfg(feature = "tools")]
 mod tool;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{PackageSurface, PACKAGE_OUT_DIR};
 pub use digest::Digest;
 pub use manifest::{
     BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageManifest,
