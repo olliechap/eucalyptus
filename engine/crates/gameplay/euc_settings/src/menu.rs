@@ -66,6 +66,8 @@ impl Page {
         } else if key.starts_with("plat.")
             || key == crate::BRIGHTNESS_KEY
             || key == crate::PRESENT_MODE_KEY
+            || key == crate::PACING_KEY
+            || key == crate::PACING_HZ_KEY
         {
             Page::Display
         } else if key == crate::QUALITY_PRESET_KEY

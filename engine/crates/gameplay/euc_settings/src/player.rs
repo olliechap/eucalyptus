@@ -32,12 +32,13 @@ use crate::SettingsError;
 
 /// The engine's settings files that hold player rows, built in so a packaged game needs no
 /// docs. A test checks the list against every `.settings.ron` with a player row.
-pub const ENGINE_SETTINGS: [&str; 14] = [
+pub const ENGINE_SETTINGS: [&str; 15] = [
     include_str!("../../../../../docs/game-engine/modules/audio/audio-engine.settings.ron"),
     include_str!(
         "../../../../../docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron"
     ),
     include_str!("../../../../../docs/game-engine/modules/core/platform.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/core/runtime-kernel.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/game-ai/behavior.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/gameplay/input.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/gameplay/player-settings.settings.ron"),
@@ -873,7 +874,7 @@ impl PlayerSettings {
             width,
             height,
             upscaler: text("r.post.upscaler"),
-            frame_cap: text(crate::PRESENT_MODE_KEY),
+            frame_cap: self.frame_cap().label(),
             hdr: text("r.post.hdr_mode").as_str() != "off" && !text("r.post.hdr_mode").is_empty(),
             device_kind: match device {
                 DeviceFamily::KeyboardMouse => "keyboard_mouse",
@@ -881,6 +882,70 @@ impl PlayerSettings {
             }
             .to_string(),
         }
+    }
+}
+
+/// The frame cap rows (`kernel.pacing` and `kernel.pacing_hz`): when each frame starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameCap {
+    /// With the display: the swapchain's present mode paces frames.
+    Vsync,
+    /// At most `hz` frames a second; 0 follows the display's refresh rate.
+    Cap { hz: f64 },
+    /// As fast as frames finish.
+    Unlimited,
+    /// Started just in time for the display; the RHI's low-latency provider waits.
+    LowLatency,
+}
+
+impl FrameCap {
+    /// Reads the rows by key; a missing or unknown mode is [`FrameCap::Vsync`].
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let hz = get(crate::PACING_HZ_KEY)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map_or(0.0, |v| v.clamp(0.0, 1000.0));
+        match get(crate::PACING_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("frame_cap") => FrameCap::Cap { hz },
+            Some("unlimited") => FrameCap::Unlimited,
+            Some("low_latency") => FrameCap::LowLatency,
+            _ => FrameCap::Vsync,
+        }
+    }
+
+    /// The rate frames are capped at: the row's rate, or the display's refresh rate (`refresh_hz`)
+    /// when it is 0. `None` when frames are not capped.
+    pub fn cap_hz(self, refresh_hz: Option<f64>) -> Option<f64> {
+        match self {
+            FrameCap::Cap { hz } if hz > 0.0 => Some(hz),
+            FrameCap::Cap { .. } => Some(refresh_hz.filter(|r| *r > 0.0).unwrap_or(60.0)),
+            _ => None,
+        }
+    }
+
+    /// The `settings.applied` text: a whole rate, never more detail than that.
+    pub fn label(self) -> String {
+        match self {
+            FrameCap::Vsync => "vsync".into(),
+            FrameCap::Unlimited => "unlimited".into(),
+            FrameCap::LowLatency => "low_latency".into(),
+            FrameCap::Cap { hz } if hz <= 0.0 => "cap:display".into(),
+            FrameCap::Cap { hz } => format!("cap:{}", hz.round() as i64),
+        }
+    }
+}
+
+impl PlayerSettings {
+    /// The frame cap in force, locks applied.
+    pub fn frame_cap(&self) -> FrameCap {
+        FrameCap::from_lookup(&|k| self.value(k))
+    }
+
+    /// The refresh rate of the monitor the display rows describe, in Hz.
+    pub fn refresh_hz(&self, monitors: &[MonitorInfo]) -> Option<f64> {
+        monitor_of(monitors, &self.display().monitor)
+            .and_then(|m| m.refresh_mhz)
+            .map(|mhz| f64::from(mhz) / 1000.0)
     }
 }
 
@@ -893,7 +958,7 @@ pub struct SettingsApplied {
     pub width: u32,
     pub height: u32,
     pub upscaler: String,
-    /// The frame-pacing mode: the present mode until a frame cap row exists.
+    /// [`FrameCap::label`]: `vsync`, `unlimited`, `low_latency`, `cap:<hz>` or `cap:display`.
     pub frame_cap: String,
     pub hdr: bool,
     pub device_kind: String,

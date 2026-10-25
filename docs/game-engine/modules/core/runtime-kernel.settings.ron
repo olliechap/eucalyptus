@@ -151,9 +151,11 @@
             ]),
             default: "vsync",
             scope: Game,
+            player: Machine,
             cost: [Latency],
             phase: 1,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             // PacingMode carries a rate for frame cap and low latency with no default. 0 (follow
@@ -166,8 +168,10 @@
             default: 0.0,
             unit: "Hz",
             scope: Game,
+            player: Machine,
             phase: 1,
             spec: "Public API sketch",
+            live: true,
         ),
         (
             key: "kernel.deterministic",

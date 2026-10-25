@@ -35,6 +35,11 @@ pub const ROAMING_KEY: &str = "settings.roaming";
 pub const BINDINGS_CATEGORY: &str = "bindings";
 /// The vsync row on the Display page, owned by the RHI.
 pub const PRESENT_MODE_KEY: &str = "rhi.present_mode";
+/// When each frame starts: the frame cap row on the Display page, owned by the kernel
+/// (`euc_kernel::PACING_KEY`; settings does not depend on the kernel).
+pub const PACING_KEY: &str = "kernel.pacing";
+/// The frame cap's rate; 0 follows the display.
+pub const PACING_HZ_KEY: &str = "kernel.pacing_hz";
 /// The phase 1 audio buses the ring saves.
 pub const P1_VOLUME_KEYS: [&str; 3] = ["snd.master_db", "snd.music_db", "snd.sfx_db"];
 
