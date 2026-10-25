@@ -32,8 +32,8 @@ use euc_rhi::{
 };
 
 use crate::draw::{
-    arc_frame, box_shadow_area, line_area, shadow_area, turned_area, DrawCmd, DrawList, ImageId,
-    ImageStore, UiImage,
+    arc_frame, box_shadow_area, box_shadow_sigma, line_area, shadow_area, turned_area, DrawCmd,
+    DrawList, ImageId, ImageStore, UiImage,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -1093,7 +1093,7 @@ impl UiRenderer {
                 params: [
                     KIND_BOX_SHADOW,
                     radius.clamp(0.0, rect.w.min(rect.h) * 0.5),
-                    blur.max(1.0),
+                    box_shadow_sigma(*blur),
                     0.0,
                 ],
                 page: None,

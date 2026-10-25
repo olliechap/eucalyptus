@@ -1195,9 +1195,8 @@ pub const DEFAULT_THEME: &str = r#"
     --focus: #ffd24a;
     --alert: #ff5a4f;
 }
-Screen { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+Screen { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: var(--fg); font-size: 18; }
 Panel { padding: 16; gap: 8; background: var(--panel); corner-radius: 8; }
-Text { color: var(--fg); font-size: 18; }
 Button, Toggle, Slider, Choice {
     flex-direction: row; align-items: center; gap: 8; padding: 8 12; min-height: 40;
     background: var(--control); corner-radius: 6; border-width: 2; border-color: transparent;
@@ -1208,21 +1207,22 @@ Button:pressed, Toggle:pressed { background: var(--control-pressed); }
 Button:focus, Toggle:focus, Slider:focus, Choice:focus { border-color: var(--focus); }
 Button:hover, Toggle:hover, Slider:hover, Choice:hover { background: var(--control-pressed); }
 List { gap: 4; overflow: hidden; }
-Progress { height: 12; min-width: 80; background: var(--control); corner-radius: 6; accent-color: var(--accent); }
-StickView { width: 120; height: 120; background: var(--control); border-color: var(--muted); accent-color: var(--accent); color: var(--focus); }
-Image { width: 32; height: 32; }
+Progress { height: 12; min-width: 80; background: var(--control); corner-radius: 6; accent-color: var(--accent); color: #ffffff; font-size: 16; }
+StickView { width: 120; height: 120; background: var(--control); border-color: var(--muted); accent-color: var(--accent); color: var(--focus); font-size: 16; }
+TextField { color: #ffffff; font-size: 16; }
+Image { width: 32; height: 32; color: #ffffff; font-size: 16; }
 Prompt { color: var(--fg); font-size: 18; gap: 8; accent-color: var(--control); border-color: var(--fg); border-width: 0; }
-Meter { height: 10; min-width: 120; background: var(--control); corner-radius: 5; accent-color: var(--accent); alert-color: var(--alert); }
-RingMeter { width: 56; height: 56; stroke-width: 6; border-color: #ffffff40; accent-color: var(--accent); alert-color: var(--alert); }
+Meter { height: 10; min-width: 120; background: var(--control); corner-radius: 5; accent-color: var(--accent); alert-color: var(--alert); color: #ffffff; font-size: 16; }
+RingMeter { width: 56; height: 56; stroke-width: 6; border-color: #ffffff40; accent-color: var(--accent); alert-color: var(--alert); color: #ffffff; font-size: 16; }
 Toast { padding: 8 16; background: var(--panel); corner-radius: 6; color: var(--fg); font-size: 18; }
 Subtitle { padding: 6 12; gap: 2; background: #000000; color: var(--fg); font-size: 20; accent-color: var(--focus); text-align: center; }
 Compass { height: 28; min-width: 240; background: var(--panel); corner-radius: 4; color: var(--fg); accent-color: var(--focus); border-color: var(--muted); font-size: 14; }
-Crosshair { width: 64; height: 64; border-color: #000000c0; }
-HitMarker { width: 64; height: 64; stroke-width: 2; color: #ffffff; alert-color: var(--alert); }
-DamageIndicator { width: 240; height: 240; stroke-width: 8; alert-color: var(--alert); }
+Crosshair { width: 64; height: 64; border-color: #000000c0; color: #ffffff; font-size: 16; }
+HitMarker { width: 64; height: 64; stroke-width: 2; color: #ffffff; alert-color: var(--alert); font-size: 16; }
+DamageIndicator { width: 240; height: 240; stroke-width: 8; alert-color: var(--alert); color: #ffffff; font-size: 16; }
 KillFeed { min-width: 160; gap: 6; color: var(--fg); accent-color: var(--muted); background: var(--panel); corner-radius: 3; font-size: 14; text-align: end; }
 Objectives { padding: 6 10; gap: 4; color: var(--fg); accent-color: var(--accent); alert-color: var(--alert); font-size: 16; }
-Minimap { width: 160; height: 160; background: var(--panel); border-width: 1; border-color: var(--muted); color: var(--fg); accent-color: var(--focus); }
+Minimap { width: 160; height: 160; background: var(--panel); border-width: 1; border-color: var(--muted); color: var(--fg); accent-color: var(--focus); font-size: 16; }
 WorldMarkers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: var(--fg); accent-color: var(--focus); alert-color: var(--alert); border-color: #00000080; font-size: 13; }
 "#;
 

@@ -642,7 +642,10 @@ fn inherited_properties_restyle_only_the_changed_subtree() {
     let b_child = ui.insert(b, Panel).unwrap();
     frame(&mut ui, &mut cx);
     let style = |ui: &UiTree, n: UiNodeId| ui.style(n).unwrap().clone();
-    assert_eq!(style(&ui, a_leaf).color, Color::WHITE);
+    // The theme sets the text colour on Screen; everything under it inherits it.
+    let fg = Color::parse_hex("#e8eaf0").unwrap();
+    assert_eq!(style(&ui, a_leaf).color, fg);
+    assert_eq!(style(&ui, a_leaf).font_size, 18.0);
 
     // Colour is inherited: A's subtree takes it, B's does not, and only A's three restyle.
     let before = ui.stats().nodes_styled;
@@ -651,7 +654,7 @@ fn inherited_properties_restyle_only_the_changed_subtree() {
     let red = Color::rgba8(255, 0, 0, 255);
     assert_eq!(style(&ui, a_child).color, red);
     assert_eq!(style(&ui, a_leaf).color, red);
-    assert_eq!(style(&ui, b_child).color, Color::WHITE);
+    assert_eq!(style(&ui, b_child).color, fg);
     assert_eq!(ui.stats().nodes_styled - before, 3);
 
     // A property that is not inherited restyles the one node.

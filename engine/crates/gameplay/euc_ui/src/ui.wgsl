@@ -32,9 +32,9 @@ struct Instance {
     @location(3) color: vec4<f32>,
     // A rounded box's border colour.
     @location(4) color2: vec4<f32>,
-    // Kind, then per kind: radius, inner radius, border width; a box shadow's radius and blur;
-    // a glyph shadow's blur; 1 for an arc that is a whole ring; a turned image's angle and
-    // pivot.
+    // Kind, then per kind: radius, inner radius, border width; a box shadow's radius and
+    // standard deviation; a glyph shadow's blur; 1 for an arc that is a whole ring; a turned
+    // image's angle and pivot.
     @location(5) params: vec4<f32>,
     // `DrawCmd::Occlude`: anchor x, y, depth in metres, 1 when set.
     @location(6) occluder: vec4<f32>,
@@ -106,11 +106,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 // Coverage of a rounded box at a pixel centre: one pixel of anti-aliasing.
 fn coverage(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
-    return ramped_coverage(r, radius, 1.0, p);
-}
-
-// `draw::box_shadow_coverage`: the rounded box's edge ramped over `ramp` pixels.
-fn ramped_coverage(r: vec4<f32>, radius: f32, ramp: f32, p: vec2<f32>) -> f32 {
     if r.z <= 0.0 || r.w <= 0.0 {
         return 0.0;
     }
@@ -118,7 +113,46 @@ fn ramped_coverage(r: vec4<f32>, radius: f32, ramp: f32, p: vec2<f32>) -> f32 {
     let q = abs(p - c) - r.zw * 0.5 + vec2<f32>(radius);
     let outside = length(max(q, vec2<f32>(0.0)));
     let d = outside + min(max(q.x, q.y), 0.0) - radius;
-    return clamp(0.5 - d / ramp, 0.0, 1.0);
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
+// `draw::erf`: the error function as a polynomial, in the same order as the CPU.
+fn erf_poly(x: f32) -> f32 {
+    let a = abs(x);
+    let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    let t2 = t * t;
+    let v = 1.0 - 1.0 / (t2 * t2);
+    return select(v, -v, x < 0.0);
+}
+
+// `draw::shadow_row`: the Gaussian's integral across the rounded box's span on one row.
+fn shadow_row(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>) -> f32 {
+    let delta = min(half.y - corner - abs(y), 0.0);
+    let curved = half.x - corner + sqrt(max(corner * corner - delta * delta, 0.0));
+    let k = 0.70710677 / sigma;
+    return 0.5 * (erf_poly((x + curved) * k) - erf_poly((x - curved) * k));
+}
+
+// `draw::box_shadow_coverage`: the rounded box blurred by a Gaussian of `sigma` pixels.
+fn box_shadow_coverage(r: vec4<f32>, corner: f32, sigma: f32, p: vec2<f32>) -> f32 {
+    if r.z <= 0.0 || r.w <= 0.0 {
+        return 0.0;
+    }
+    let half = r.zw * 0.5;
+    let q = p - (r.xy + half);
+    let low = q.y - half.y;
+    let high = q.y + half.y;
+    let start = clamp(-3.0 * sigma, low, high);
+    let end = clamp(3.0 * sigma, low, high);
+    let step = (end - start) / 4.0;
+    let norm = 1.0 / (2.5066283 * sigma);
+    var v = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let t = start + step * (f32(i) + 0.5);
+        let g = exp(-(t * t) / (2.0 * sigma * sigma)) * norm;
+        v = v + shadow_row(q.x, q.y - t, sigma, corner, half) * g * step;
+    }
+    return clamp(v, 0.0, 1.0);
 }
 
 fn inside(r: vec4<f32>, p: vec2<f32>) -> bool {
@@ -278,7 +312,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
         case 9u: {
-            let c = ramped_coverage(in.a, in.params.y, in.params.z, p);
+            let c = box_shadow_coverage(in.a, in.params.y, in.params.z, p);
             out = vec4<f32>(in.color.rgb, in.color.a * c);
         }
         default: {}

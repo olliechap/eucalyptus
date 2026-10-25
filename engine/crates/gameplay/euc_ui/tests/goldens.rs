@@ -274,7 +274,6 @@ fn shadowed_card() -> UiTree {
     ui.text_system().add_font("ui", font()).unwrap();
     ui.add_style_sheet(
         ".card { width: 200; padding: 1em; gap: 0.5em; font-size: 20; color: #ffd24a; background: #2b3140; corner-radius: 10; box-shadow: 6 8 14 2 #000000c0; }\n\
-         .card Text { color: inherit; font-size: inherit; }\n\
          .card .body { font-size: 0.7em; color: #e8eaf0; }",
     )
     .unwrap();
@@ -310,7 +309,7 @@ fn box_shadow_matches_its_golden() {
         .filter(|c| matches!(c, euc_ui::DrawCmd::BoxShadow { .. }))
         .count();
     assert_eq!(shadows, 1);
-    // The shadow's ramp is the same f32 maths on both sides: within one level everywhere.
+    // The shadow's Gaussian is the same f32 maths on both sides: within one level everywhere.
     if let Ok(device) = Device::headless() {
         let gpu = render(&device, &ui);
         let mut canvas = Canvas::new(W, H, Color::BLACK);
