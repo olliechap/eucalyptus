@@ -22,6 +22,25 @@ pub const MAX_RECORDS: u32 = 4096;
 /// Fixed steps an effect outside every view keeps simulating before it sleeps (one second at
 /// 60 Hz), so an effect the camera turns away from and back to does not visibly pause.
 pub const OFFSCREEN_GRACE_STEPS: u32 = 60;
+/// Fixed steps an effect keeps its LOD before significance may raise it again (half a second
+/// at 60 Hz), so an effect near the line does not flap. Lowering it over budget never waits.
+const LOD_DWELL_STEPS: u64 = 30;
+/// Significance raises effects back to LOD 0 only while their category stays under this share
+/// of its budget.
+const PROMOTE_HEADROOM: f64 = 0.8;
+/// When its category is full, an effect at LOD 1 trades places with one at LOD 0 that it
+/// outscores this many times over.
+const SWAP_RATIO: f64 = 2.0;
+
+/// How much an effect matters: its importance, how much of the screen its bounds cover, how
+/// near it is, and twice that when a view saw it at the last step.
+fn significance(importance: VfxImportance, bounds_m: f32, distance: f64, seen: bool) -> f64 {
+    let r = f64::from(bounds_m).max(0.01);
+    let d = distance.max(0.0);
+    let coverage = (r / d.max(r)).powi(2);
+    let proximity = 1.0 / (1.0 + d);
+    importance.weight() * coverage * proximity * if seen { 2.0 } else { 1.0 }
+}
 
 /// A view's frustum as six planes `[a, b, c, d]` relative to `origin` (inside when
 /// `a·x + b·y + c·z + d ≥ 0`), as `euc_renderer::Mat4Ext::frustum_planes` gives them.
@@ -237,6 +256,10 @@ pub(crate) struct Instance {
     /// What [`VfxWorld::sync_ecs`] keeps this effect tied to.
     pub(crate) attachment: Attachment,
     lod: u8,
+    /// Particles the effect counts against its category budget: its capacities at its LOD.
+    charge: u64,
+    /// The step its LOD last changed.
+    lod_since: u64,
     score: f64,
     start: Option<u64>,
     pub(crate) stopped: bool,
@@ -264,6 +287,9 @@ pub struct VfxWorld {
     pages: RangeAllocator,
     free_records: Vec<u32>,
     category_use: [u64; 7],
+    /// Scratch for the significance pass: score and slot index.
+    ranked: Vec<(f64, usize)>,
+    ranked_low: Vec<(f64, usize)>,
     camera: WorldPos,
     views: Vec<ViewFrustum>,
     step: u64,
@@ -295,6 +321,8 @@ impl VfxWorld {
             pages,
             free_records: (0..MAX_RECORDS).rev().collect(),
             category_use: [0; 7],
+            ranked: Vec::new(),
+            ranked_low: Vec::new(),
             camera: WorldPos::ORIGIN,
             views: Vec::new(),
             step: 0,
@@ -424,7 +452,8 @@ impl VfxWorld {
             }
         };
         let distance = position.distance(self.camera);
-        let score = spawn.importance.weight() / (1.0 + distance.max(0.0));
+        let bounds_m = self.systems[spawn.system.0 as usize].bounds_m;
+        let score = significance(spawn.importance, bounds_m, distance, false);
         let attachment = Attachment::of(&spawn, on_end);
         let slot = &mut self.slots[index as usize];
         let mut instance = Instance {
@@ -433,6 +462,8 @@ impl VfxWorld {
             rotation,
             attachment,
             lod: 0,
+            charge: 0,
+            lod_since: self.step,
             score,
             start: None,
             stopped: false,
@@ -629,6 +660,7 @@ impl VfxWorld {
 
     /// Plans one fixed step: what each live emitter spawns, and which effects have ended.
     pub fn plan_step(&mut self) -> Vec<StepJob> {
+        self.rank();
         let scale_tier = self.settings.tier.scale();
         let mut jobs = Vec::new();
         let mut ended = Vec::new();
@@ -723,10 +755,10 @@ impl VfxWorld {
         let category = self.systems[instance.spawn.system.0 as usize]
             .category
             .index();
+        self.category_use[category] -= instance.charge;
         for run in &instance.runs {
             self.pages.free(run.page_first, run.pages);
             self.free_records.push(run.record);
-            self.category_use[category] -= run.capacity as u64;
         }
         let runs = &instance.runs;
         self.last_jobs
@@ -779,6 +811,155 @@ impl VfxWorld {
         Some(got)
     }
 
+    /// Moves running effect `index` to `lod`, keeping its pages, capacity and live particles:
+    /// only its spawn rate and its charge against the budget change.
+    fn set_lod(&mut self, index: usize, lod: u8) {
+        let Some(instance) = self.slots[index].live.as_ref() else {
+            return;
+        };
+        let system = &self.systems[instance.spawn.system.0 as usize];
+        let category = system.category.index();
+        let charge: u64 = self.capacities(system, lod).iter().map(|c| *c as u64).sum();
+        let step = self.step;
+        let instance = self.slots[index].live.as_mut().expect("checked above");
+        self.category_use[category] = self.category_use[category] - instance.charge + charge;
+        instance.charge = charge;
+        instance.lod = lod;
+        instance.lod_since = step;
+    }
+
+    /// The significance pass, once a step: rescores every running effect, then per budgeted
+    /// category lowers the lowest-scoring effects to LOD 1 and culls the lowest-scoring ones
+    /// that are not `Critical` until it is in budget, or raises the highest-scoring lowered
+    /// effects back to LOD 0 while it stays under [`PROMOTE_HEADROOM`] of its budget.
+    fn rank(&mut self) {
+        let camera = self.camera;
+        for slot in &mut self.slots {
+            if let Some(instance) = slot.live.as_mut() {
+                let bounds_m = self.systems[instance.spawn.system.0 as usize].bounds_m;
+                instance.score = significance(
+                    instance.spawn.importance,
+                    bounds_m,
+                    instance.position.distance(camera),
+                    instance.unseen == 0,
+                );
+            }
+        }
+        let mut ranked = std::mem::take(&mut self.ranked);
+        let mut lowest = std::mem::take(&mut self.ranked_low);
+        for category in VfxCategory::ALL {
+            let c = category.index();
+            let Some(cap) = self.settings.budgets[c].map(u64::from) else {
+                continue;
+            };
+            let of = |slots: &[Slot],
+                      systems: &[CompiledSystem],
+                      keep: &dyn Fn(&Instance) -> bool,
+                      out: &mut Vec<(f64, usize)>| {
+                out.clear();
+                out.extend(slots.iter().enumerate().filter_map(|(index, slot)| {
+                    let instance = slot.live.as_ref()?;
+                    (systems[instance.spawn.system.0 as usize].category == category
+                        && keep(instance))
+                    .then_some((instance.score, index))
+                }));
+                out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            };
+            if self.category_use[c] > cap {
+                of(&self.slots, &self.systems, &|i| i.lod == 0, &mut ranked);
+                for &(_, index) in ranked.iter() {
+                    if self.category_use[c] <= cap {
+                        break;
+                    }
+                    self.set_lod(index, 1);
+                }
+                of(
+                    &self.slots,
+                    &self.systems,
+                    &|i| i.spawn.importance != VfxImportance::Critical,
+                    &mut ranked,
+                );
+                for &(_, index) in ranked.iter() {
+                    if self.category_use[c] <= cap {
+                        break;
+                    }
+                    self.release(index, VfxState::Culled);
+                }
+            } else {
+                let step = self.step;
+                of(
+                    &self.slots,
+                    &self.systems,
+                    &|i| i.lod == 1 && !i.stopped && step - i.lod_since >= LOD_DWELL_STEPS,
+                    &mut ranked,
+                );
+                let room = (cap as f64 * PROMOTE_HEADROOM) as u64;
+                // Effects at LOD 0 that may be lowered for a much more significant one, lowest
+                // score first.
+                of(
+                    &self.slots,
+                    &self.systems,
+                    &|i| i.lod == 0 && step - i.lod_since >= LOD_DWELL_STEPS,
+                    &mut lowest,
+                );
+                let mut next_low = 0;
+                for &(score, index) in ranked.iter().rev() {
+                    let Some(rise) = self.raise_cost(index) else {
+                        continue;
+                    };
+                    if self.category_use[c] + rise <= room {
+                        self.set_lod(index, 0);
+                        continue;
+                    }
+                    // Full: trade places with the least significant effect at LOD 0 when this
+                    // one matters [`SWAP_RATIO`] times more and the trade stays in budget.
+                    let Some(&(low_score, low)) = lowest.get(next_low) else {
+                        break;
+                    };
+                    if low_score * SWAP_RATIO >= score {
+                        break;
+                    }
+                    let Some(low_instance) = self.slots[low].live.as_ref() else {
+                        next_low += 1;
+                        continue;
+                    };
+                    let low_system = &self.systems[low_instance.spawn.system.0 as usize];
+                    let lowered: u64 = self
+                        .capacities(low_system, 1)
+                        .iter()
+                        .map(|c| *c as u64)
+                        .sum();
+                    let freed = low_instance.charge.saturating_sub(lowered);
+                    if self.category_use[c] - freed + rise > cap {
+                        break;
+                    }
+                    next_low += 1;
+                    self.set_lod(low, 1);
+                    self.set_lod(index, 0);
+                }
+            }
+        }
+        self.ranked = ranked;
+        self.ranked_low = lowest;
+    }
+
+    /// What raising running effect `index` to LOD 0 adds to its category's use, or `None` when
+    /// it cannot rise: only an effect that was given LOD 0's capacity can spawn at its rate.
+    fn raise_cost(&self, index: usize) -> Option<u64> {
+        let instance = self.slots[index].live.as_ref()?;
+        let full = self.capacities(&self.systems[instance.spawn.system.0 as usize], 0);
+        if instance
+            .runs
+            .iter()
+            .zip(&full)
+            .any(|(run, c)| run.capacity < *c)
+        {
+            return None;
+        }
+        let charge: u64 = full.iter().map(|c| *c as u64).sum();
+        Some(charge.saturating_sub(instance.charge))
+    }
+
     fn admit(&mut self, instance: &mut Instance) -> bool {
         let system_index = instance.spawn.system.0 as usize;
         let category = self.systems[system_index].category;
@@ -795,6 +976,8 @@ impl VfxWorld {
                 if let Some(got) = self.try_allocate(&capacities) {
                     self.category_use[category.index()] += total;
                     instance.lod = lod;
+                    instance.charge = total;
+                    instance.lod_since = self.step;
                     let seed = instance.spawn.seed;
                     instance.runs.clear();
                     instance
@@ -814,10 +997,30 @@ impl VfxWorld {
                     return true;
                 }
             }
-            // Make room: cull the lowest-scoring effect that may be culled. A budget problem
-            // only culls the same category; a full heap culls any category.
             let capacities = self.capacities(&self.systems[system_index], 1);
             let total: u64 = capacities.iter().map(|c| *c as u64).sum();
+            // Make room in the budget: first lower the lowest-scoring running effect of the
+            // category that is still at LOD 0.
+            if self.over_budget(category, total) {
+                let lower = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
+                    .filter(|(_, other)| other.lod == 0)
+                    .filter(|(_, other)| critical || other.score < instance.score)
+                    .filter(|(_, other)| {
+                        self.systems[other.spawn.system.0 as usize].category == category
+                    })
+                    .min_by(|a, b| a.1.score.total_cmp(&b.1.score).then(a.0.cmp(&b.0)))
+                    .map(|(index, _)| index);
+                if let Some(index) = lower {
+                    self.set_lod(index, 1);
+                    continue;
+                }
+            }
+            // Then cull the lowest-scoring effect that may be culled. A budget problem only
+            // culls the same category; a full heap culls any category.
             let same_category = !critical && self.over_budget(category, total);
             let victims: Vec<(usize, f64, u64, u32)> = self
                 .slots
@@ -831,7 +1034,7 @@ impl VfxWorld {
                         || self.systems[other.spawn.system.0 as usize].category == category
                 })
                 .map(|(index, other)| {
-                    let particles = other.runs.iter().map(|r| r.capacity as u64).sum();
+                    let particles = other.charge;
                     let pages = other.runs.iter().map(|r| r.pages).sum();
                     (index, other.score, particles, pages)
                 })
@@ -848,7 +1051,7 @@ impl VfxWorld {
                 && self.free_records.len() + victims.len() >= capacities.len();
             let lowest = victims
                 .iter()
-                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
                 .map(|v| v.0);
             match lowest {
                 Some(index) if budget_ok && heap_ok => self.release(index, VfxState::Culled),
@@ -993,12 +1196,16 @@ mod tests {
             .spawn(SpawnVfx::new(system, at(90.0), VfxSeed(3)))
             .unwrap();
         assert_eq!(world.instance(farther).unwrap().state, VfxState::Culled);
-        // A nearer one culls the lowest-scoring running effect.
+        // A nearer one first lowers the lower-scoring effect still at LOD 0, which keeps its
+        // capacity, and then fits at LOD 1 without culling anything.
         let nearer = world
             .spawn(SpawnVfx::new(system, at(0.5), VfxSeed(4)))
             .unwrap();
         assert_eq!(world.instance(nearer).unwrap().state, VfxState::Running);
-        assert_eq!(world.instance(far).unwrap().state, VfxState::Culled);
+        assert_eq!(world.instance(nearer).unwrap().lod, 1);
+        assert_eq!(world.instance(near).unwrap().lod, 1);
+        assert_eq!(world.instance(near).unwrap().capacity, vec![2048]);
+        assert_eq!(world.instance(far).unwrap().state, VfxState::Running);
         assert!(world.stats().category_particles[VfxCategory::Ambient.index()] <= 3072);
         // Critical effects are never culled, even far away and over budget.
         let mut critical = Vec::new();
@@ -1017,7 +1224,148 @@ mod tests {
         assert_eq!(world.instance(normal).unwrap().state, VfxState::Culled);
         assert_eq!(world.instance(near).unwrap().state, VfxState::Running);
         assert_eq!(world.instance(nearer).unwrap().state, VfxState::Running);
-        assert_eq!(world.stats().culled, 3);
+        assert_eq!(world.stats().culled, 2);
+    }
+
+    /// A looping effect of `category` that spawns ten particles a step, each living a second.
+    fn looping(category: &str, max_particles: u32) -> String {
+        format!(
+            "(version: 1, name: \"{category}\", category: {category}, bounds_m: 2.0, emitters: [\
+            (name: \"e\", max_particles: {max_particles}, modules: [SpawnRate(per_second: 600.0), \
+            Lifetime(min_s: 1.0, max_s: 1.0), ShapeSphere(radius_m: 0.5)])])"
+        )
+    }
+
+    #[test]
+    fn lod_change_keeps_live_particles() {
+        let mut settings = VfxSettings::default();
+        settings.budgets[VfxCategory::Ambient.index()] = Some(4096);
+        let (mut world, system) = world_with(settings, &looping("Ambient", 1024));
+        world.set_camera(at(0.0));
+        let id = world
+            .spawn(SpawnVfx::new(system, at(1.0), VfxSeed(1)))
+            .unwrap();
+        let first = world.plan_step()[0];
+        assert!(first.fresh);
+        assert_eq!(first.spawn, 10);
+        let mut last = first;
+        for _ in 0..9 {
+            last = world.plan_step()[0];
+        }
+        let charged = |w: &VfxWorld| w.stats().category_particles[VfxCategory::Ambient.index()];
+        assert_eq!(charged(&world), 1024);
+
+        // Lowered while running: the same slots and counters, half the spawn rate and charge.
+        world.set_lod(id.index as usize, 1);
+        assert_eq!(charged(&world), 512);
+        let mut lowered = Vec::new();
+        for _ in 0..LOD_DWELL_STEPS {
+            let job = world.plan_step()[0];
+            assert_eq!(world.instance(id).unwrap().lod, 1, "it waits out its dwell");
+            assert_eq!(
+                (job.record, job.base, job.capacity),
+                (first.record, first.base, first.capacity)
+            );
+            assert!(!job.fresh, "its live particles are not cleared");
+            assert_eq!(job.serial, last.serial + last.spawn, "numbering runs on");
+            lowered.push(job.spawn);
+            last = job;
+        }
+        assert_eq!(lowered.iter().sum::<u32>(), 5 * LOD_DWELL_STEPS as u32);
+        assert_eq!(world.instance(id).unwrap().capacity, vec![1024]);
+
+        // Well under budget after its dwell, significance raises it back, again in place.
+        let job = world.plan_step()[0];
+        assert_eq!(world.instance(id).unwrap().lod, 0);
+        assert_eq!(charged(&world), 1024);
+        assert_eq!((job.record, job.base), (first.record, first.base));
+        assert!(!job.fresh);
+        assert_eq!(job.serial, last.serial + last.spawn);
+        assert_eq!(job.spawn, 10);
+    }
+
+    #[test]
+    fn spawn_storm_stays_in_budget() {
+        let mut settings = VfxSettings::default();
+        let capped = [
+            VfxCategory::Ambient,
+            VfxCategory::Impacts,
+            VfxCategory::Weather,
+        ];
+        for category in capped {
+            settings.budgets[category.index()] = Some(65_536);
+        }
+        let mut world = VfxWorld::new(settings);
+        let systems: Vec<VfxSystemId> = [("Ambient", 256), ("Impacts", 128), ("Weather", 512)]
+            .iter()
+            .map(|(category, max)| {
+                world
+                    .load(&VfxSystem::from_ron(&looping(category, *max)).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        world.reserve_instances(4096);
+        world.set_camera(at(0.0));
+        // 4,000 requests in one frame at mixed distances; every 500th is gameplay smoke.
+        let mut ids = Vec::new();
+        let mut smoke = Vec::new();
+        for i in 0..4000u64 {
+            let mut spawn = SpawnVfx::new(
+                systems[i as usize % 3],
+                at(((i * 7) % 300) as f64),
+                VfxSeed(i),
+            );
+            if i % 500 == 2 {
+                spawn.importance = VfxImportance::Critical;
+                smoke.push(world.spawn(spawn).unwrap());
+            } else {
+                ids.push(world.spawn(spawn).unwrap());
+            }
+        }
+        let in_budget = |w: &VfxWorld| {
+            let used = w.stats().category_particles;
+            capped
+                .iter()
+                .all(|c| used[c.index()] <= w.settings().budgets[c.index()].unwrap())
+        };
+        assert!(in_budget(&world));
+        // The LOD of each effect while it runs.
+        let lods = |w: &VfxWorld| -> Vec<Option<u8>> {
+            ids.iter()
+                .map(|id| {
+                    w.instance(*id)
+                        .filter(|i| i.state == VfxState::Running)
+                        .map(|i| i.lod)
+                })
+                .collect()
+        };
+        let start = lods(&world);
+        // The camera walks across the field: effects behind it lose significance, those ahead
+        // gain it, and running effects change LOD instead of being spawned again.
+        for step in 0..120 {
+            world.set_camera(at(f64::from(step) * 2.5));
+            world.plan_step();
+            assert!(in_budget(&world), "step {step}: {:?}", world.stats());
+            for id in &smoke {
+                assert_eq!(world.instance(*id).unwrap().state, VfxState::Running);
+            }
+        }
+        let stats = world.stats();
+        assert!(stats.running > 0 && stats.running <= 4000);
+        assert!(stats.lod1 > 0);
+        assert!(stats.pages_used <= stats.pages_total);
+        let changed = start
+            .iter()
+            .zip(lods(&world))
+            .filter(|(a, b)| matches!((a, b), (Some(a), Some(b)) if *a != *b))
+            .count();
+        assert!(changed > 0, "running effects changed LOD");
+        // Nothing leaks: stopping everything frees every page.
+        for id in ids.iter().chain(&smoke) {
+            world.stop(*id, StopMode::Immediate);
+        }
+        assert_eq!(world.stats().pages_used, 0);
+        assert_eq!(world.stats().category_particles, [0; 7]);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use euc_rhi::{Device, Format, TextureDesc, TextureUsage};
+use euc_rhi::{Device, DeviceType, Format, TextureDesc, TextureUsage};
 use euc_ui::{
     sample_hud, sample_menu, Canvas, Color, ReactiveCx, UiDriver, UiKey, UiRenderer, UiTree,
     SAMPLE_HEIGHT as H, SAMPLE_WIDTH as W,
@@ -309,14 +309,21 @@ fn box_shadow_matches_its_golden() {
         .filter(|c| matches!(c, euc_ui::DrawCmd::BoxShadow { .. }))
         .count();
     assert_eq!(shadows, 1);
-    // The shadow's Gaussian is the same f32 maths on both sides: within one level everywhere.
+    // The shadow's Gaussian is the same f32 maths on both sides: within one level everywhere
+    // on a software adapter. A hardware GPU's `exp` and division are approximate, so there the
+    // bound is the goldens' tolerance.
     if let Ok(device) = Device::headless() {
+        let bound = if device.info().device_type == DeviceType::Cpu {
+            1
+        } else {
+            TOLERANCE
+        };
         let gpu = render(&device, &ui);
         let mut canvas = Canvas::new(W, H, Color::BLACK);
         canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
         let cpu: Vec<u8> = canvas.pixels.iter().flatten().copied().collect();
         let (worst, _) = diff(&gpu, &cpu);
-        assert!(worst <= 1, "GPU and canvas differ by {worst} levels");
+        assert!(worst <= bound, "GPU and canvas differ by {worst} levels");
     }
     check("box_shadow", &ui);
 }

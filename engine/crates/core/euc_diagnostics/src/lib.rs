@@ -12,6 +12,7 @@ mod capture;
 mod crash;
 mod kernel;
 mod metrics;
+mod overlay;
 mod registry;
 
 use std::sync::Mutex;
@@ -21,7 +22,7 @@ use euc_memory::MemTag;
 
 pub use adapters::{
     apply_cvars, leak_diff_json, memory_report_json, publish_alloc, publish_math, publish_memory,
-    top_tags_json, MemorySetters, MATH_METRICS, MEM_METRICS,
+    publish_memory_system, top_tags_json, MemorySetters, MATH_METRICS, MEM_METRICS,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{MemorySurface, MAX_LEAK_SITES};
@@ -31,9 +32,14 @@ pub use crash::{
     CrashReport,
 };
 pub use kernel::{
-    publish_latency, GpuSpan, ProfilerClock, TracyProfiler, GPU_TRACE_TID, LATENCY_METRICS,
+    publish_jobs, publish_latency, GpuSpan, ProfilerClock, TracyProfiler, GPU_TRACE_TID,
+    JOB_METRICS, LATENCY_METRICS,
 };
 pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
+pub use overlay::{
+    publish_frame, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView,
+    FRAME_METRICS, MAX_PAGE_ROWS, OVERLAY_KEY, OVERLAY_TOGGLE_KEY, SPARK_LEN,
+};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,

@@ -96,6 +96,12 @@ pub fn publish_memory(metrics: &Metrics, report: &BudgetReport) {
     }
 }
 
+/// Sets the budget gauges from the process's [`euc_memory::MemorySystem`] now. The report walks
+/// every tag, so a caller does this a few times a second at most.
+pub fn publish_memory_system(metrics: &Metrics) {
+    publish_memory(metrics, &euc_memory::MemorySystem::report());
+}
+
 /// Sets the counting allocator's gauges from its report.
 pub fn publish_alloc(metrics: &Metrics, report: &AllocReport) {
     gauge(metrics, "euc.mem.alloc.live_bytes", report.live_bytes);
