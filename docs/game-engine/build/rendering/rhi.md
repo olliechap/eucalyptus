@@ -27,6 +27,8 @@
   `write_texture`, `create_buffer_init`, `create_texture_with_levels`, `update_buffer`) goes
   through `Device::staging`, mapped chunks on native and write-through on the web, retired by
   submission serial; in-stream slices copy between passes (`copy_from_staging`).
+- The conformance suite (RHI-09, review): 417 tests in `tests/cts/` against the public API only,
+  on the software driver.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
@@ -310,7 +312,7 @@ if it can simulate loss, otherwise on the fake path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | todo |
+| P3a | L | — | review |
 
 **Goal.** A conformance suite written against the public API only, so the native backends (P4) have a
 target. Give the implementer only the API and the module spec, not the backend source.
@@ -320,6 +322,34 @@ target. Give the implementer only the API and the module spec, not the backend s
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** Tests use only `pub` items; no test depends on `wgpu` behaviour the API does not promise.
+
+**Built.** `tests/cts/` (the `cts` test target): 417 tests in 19 area files (instance and caps,
+device, buffers, formats, textures, views and samplers, binding, pipelines, the `.mpso` disk cache,
+commands, raster, barriers, queues, readback, timestamps, staging, lifetime, settings, sprites),
+about 11 s on lavapipe. The suite was written from the public API's docs and signatures and this
+module spec only, not the backend source; GPU tests return early without an adapter, and tests of
+optional features check `DeviceCaps` first. Writing it, and its review, found seven places where the crate broke
+its own docs, fixed here with a test each: `clear_buffer` and `copy_buffer` passed unaligned,
+out-of-range, same-buffer or wrong-usage ranges to `wgpu`, which then dropped the whole submit
+with its uploads (now each is checked, logged as `EncoderState` and skipped:
+`bad_buffer_copies_are_skipped_and_the_rest_of_the_submit_runs`); `resolve_timestamps` from a
+`first` not a multiple of 32 broke `wgpu`'s 256-byte resolve alignment (now it resolves through a
+per-pool scratch and copies into place: `resolves_from_any_first_slot_land_in_place`; the
+timings of `euc_post`, `euc_env_render`, `euc_vfx` and the pass timer's calibration slot resolve
+from such slots); a `MemoryLocation::Readback` buffer could not be read back (now `read_buffer`
+and `read_buffer_async` map it in place, rounded out to `wgpu`'s 8-byte map alignment:
+`readback_memory_buffers_read_back`, `readback_memory_reads_at_any_four_byte_offset`; a dropped
+`Readback` unmaps: `a_dropped_readback_leaves_the_buffer_usable`); `copy_buffer` within one
+buffer, which `wgpu` refuses, is now refused as `EncoderState` (`copies_within_one_buffer_are_refused`);
+`TextureData::to_u32` returned `None` for `R16Uint` (`r16_uint_reads_back_as_u32`); and
+`RhiSettings::validate` documents its debug-on default against the file's `default: false`. Left
+as it is: a second destroy logs `InvalidHandle` for buffers and textures but nothing for the
+other handle kinds, which the API does not promise either way (RHI-24). Findings:
+`modules/rendering/reviews/rhi09.md`. Untested because unpromised: exact
+messages and error counts, a destroyed buffer's `buffer_desc`, colour formats' `storage_capable`,
+pass order across submits, `frame_us` rounding, sprite vertex layout, and the swapchain beyond
+`SwapchainDesc` (it needs a window). Lavapipe has every optional cap, so no test returns early
+here.
 
 ### RHI-10 Vulkan backend: device, queues and memory
 
@@ -333,6 +363,11 @@ persistently mapped staging behind `StagingRing` (same serial rule) and ReBAR `D
 comment.
 
 **Spec.** Task slicing step 8.
+
+**Conformance.** `tests/cts/` (RHI-09) is the target. Its tests of `wgpu`-only behaviour are gated
+by backend when this backend joins the suite: `wgpu_class_backends_report_tier_t0_at_most`, the
+`wgpu` interop tests in `commands.rs` (`wgpu_render_pass_interop_runs_only_inside_a_pass`,
+`lists_submit_through_wgpu_on_the_device_timeline`) and `dedicated_memory_is_zero_on_wgpu`.
 
 ### RHI-11 Vulkan backend: barriers and async compute
 
@@ -458,6 +493,19 @@ reaches the client is decided with the memory module's owner, and `euc_memory` c
 that owner's approval.
 
 **Tests.** `staging_gauges_follow_the_ring`, `pressure_trims_idle_chunks`.
+
+### RHI-24 Consistent double-destroy reports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | RHI-09 | todo |
+
+**Scope.** A second destroy of any handle kind (sampler, view, bind group, bind group layout,
+timestamp pool, pipeline, as well as buffer and texture) logs one `InvalidHandle` and does nothing
+else, as buffers and textures do now. The seeded use-after-destroy suite in the module spec relies
+on it.
+
+**Tests.** In `tests/cts/lifetime.rs`: `every_handle_kind_reports_a_second_destroy`.
 
 ## Module rules for implementers
 

@@ -1,0 +1,283 @@
+//! Readback, blocking and asynchronous: what work a read sees, its serial, many reads in
+//! flight, reads on other threads, dropped reads, and texture reads in RGBA8 and floats.
+
+use euc_rhi::*;
+
+use crate::util::*;
+
+/// Polls until the readback lands.
+fn take(device: &Device, readback: &mut Readback) -> Vec<u8> {
+    loop {
+        device.poll();
+        if let Some(result) = readback.try_take() {
+            return result.unwrap();
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_blocking_read_waits_for_all_submitted_work() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let layout = layout(&device, &[BindingType::STORAGE_RW]);
+    let step = compute(
+        &device,
+        &library,
+        "@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n@compute @workgroup_size(1) fn main() { v[0] = v[0] + 3u; }",
+        vec![layout],
+    );
+    let buffer = storage(&device, 4);
+    let group = group(&device, layout, vec![BindingResource::buffer(buffer)]);
+    for _ in 0..20 {
+        dispatch(&device, step, &[group], [1, 1, 1]);
+    }
+    assert_eq!(read_words(&device, buffer, 1), [60]);
+}
+
+#[test]
+fn an_async_read_carries_its_submit_serial() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[1; 16]);
+    let before = device.submitted_serial();
+    let mut readback = device.read_buffer_async(buffer, 0, 16).unwrap();
+    assert!(readback.serial() > before);
+    assert!(readback.serial() <= device.submitted_serial());
+    assert_eq!(take(&device, &mut readback), vec![1; 16]);
+}
+
+#[test]
+fn an_async_read_sees_uploads_queued_before_it() {
+    let Some(device) = device() else { return };
+    let buffer = storage(&device, 16);
+    device.write_buffer(buffer, 0, &[3; 16]).unwrap();
+    let readback = device.read_buffer_async(buffer, 0, 16).unwrap();
+    assert_eq!(readback.wait(&device).unwrap(), vec![3; 16]);
+}
+
+#[test]
+fn an_async_read_does_not_see_later_work() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[5; 16]);
+    let mut readback = device.read_buffer_async(buffer, 0, 16).unwrap();
+    device.write_buffer(buffer, 0, &[6; 16]).unwrap();
+    submit(&device, |encoder| encoder.clear_buffer(buffer, 0, None));
+    assert_eq!(take(&device, &mut readback), vec![5; 16]);
+    assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), vec![0; 16]);
+}
+
+#[test]
+fn an_async_read_sees_gpu_results() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let layout = layout(&device, &[BindingType::STORAGE_RW]);
+    let pipeline = compute(
+        &device,
+        &library,
+        "@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n@compute @workgroup_size(8) fn main(@builtin(global_invocation_id) id: vec3<u32>) { v[id.x] = id.x * id.x; }",
+        vec![layout],
+    );
+    let buffer = storage(&device, 32);
+    let group = group(&device, layout, vec![BindingResource::buffer(buffer)]);
+    dispatch(&device, pipeline, &[group], [1, 1, 1]);
+    let readback = device.read_buffer_async(buffer, 8, 16).unwrap();
+    assert_eq!(words(&readback.wait(&device).unwrap()), [4, 9, 16, 25]);
+}
+
+#[test]
+fn many_async_reads_in_flight_each_get_their_range() {
+    let Some(device) = device() else { return };
+    let values: Vec<u32> = (0..256).collect();
+    let buffer = init(&device, RW, &u32_bytes(&values));
+    let mut reads: Vec<(u64, Readback)> = (0..16u64)
+        .map(|k| (k, device.read_buffer_async(buffer, k * 64, 64).unwrap()))
+        .collect();
+    let serials: Vec<u64> = reads.iter().map(|(_, r)| r.serial()).collect();
+    assert!(
+        serials.windows(2).all(|w| w[0] <= w[1]),
+        "serials follow call order: {serials:?}"
+    );
+    for (k, readback) in reads.iter_mut().rev() {
+        let got = words(&take(&device, readback));
+        let want: Vec<u32> = (*k as u32 * 16..*k as u32 * 16 + 16).collect();
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn an_async_read_can_finish_on_another_thread() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[8; 64]);
+    let readback = device.read_buffer_async(buffer, 0, 64).unwrap();
+    let worker = device.clone();
+    let bytes = std::thread::spawn(move || readback.wait(&worker))
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, vec![8; 64]);
+}
+
+#[test]
+fn dropping_an_unfinished_read_is_harmless() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[2; 64]);
+    for _ in 0..8 {
+        drop(device.read_buffer_async(buffer, 0, 64).unwrap());
+    }
+    device.wait_idle().unwrap();
+    device.poll();
+    assert_eq!(device.read_buffer(buffer, 0, 64).unwrap(), vec![2; 64]);
+    no_errors(&device);
+}
+
+#[test]
+fn reads_of_destroyed_resources_are_invalid_handles() {
+    let Some(device) = device() else { return };
+    let buffer = storage(&device, 16);
+    let texture = target(&device, 2, 2, Format::Rgba8Unorm);
+    device.destroy_buffer(buffer);
+    device.destroy_texture(texture);
+    assert!(matches!(
+        device.read_buffer_async(buffer, 0, 16),
+        Err(RhiError::InvalidHandle(_))
+    ));
+    assert!(matches!(
+        device.read_texture(texture, 0, 0),
+        Err(RhiError::InvalidHandle(_))
+    ));
+    assert!(matches!(
+        device.read_texture_rgba8(texture),
+        Err(RhiError::InvalidHandle(_))
+    ));
+}
+
+#[test]
+fn texture_reads_in_floats_fill_missing_channels() {
+    let Some(device) = device() else { return };
+    let texture = target(&device, 2, 2, Format::Rg8Unorm);
+    clear(&device, texture, [1.0, 0.2, 0.7, 0.3]);
+    for texel in device.read_texture_f32(texture).unwrap() {
+        assert!(
+            (texel[0] - 1.0).abs() < 1e-6 && (texel[1] - 0.2).abs() < 0.003,
+            "{texel:?}"
+        );
+        assert_eq!((texel[2], texel[3]), (0.0, 1.0));
+    }
+}
+
+#[test]
+fn texture_reads_in_rgba8_scale_floats() {
+    let Some(device) = device() else { return };
+    let texture = target(&device, 2, 2, Format::Rgba16Float);
+    clear(&device, texture, [0.5, 4.0, -2.0, 1.0]);
+    let rgba = device.read_texture_rgba8(texture).unwrap();
+    assert_eq!(rgba.len(), 16);
+    let p = pixel(&rgba, 2, 1, 1);
+    assert!(
+        p[0].abs_diff(128) <= 1 && p[1] == 255 && p[2] == 0 && p[3] == 255,
+        "{p:?}"
+    );
+}
+
+#[test]
+fn texture_reads_of_uint_targets() {
+    let Some(device) = device() else { return };
+    let texture = target(&device, 3, 1, Format::Rg32Uint);
+    clear(&device, texture, [12.0, 34.0, 0.0, 0.0]);
+    let data = device.read_texture(texture, 0, 0).unwrap();
+    assert_eq!(data.to_u32().unwrap(), [12, 34, 12, 34, 12, 34]);
+    assert_eq!(
+        device.read_texture_f32(texture).unwrap()[2],
+        [12.0, 34.0, 0.0, 1.0]
+    );
+}
+
+#[test]
+fn readback_memory_buffers_read_back() {
+    let Some(device) = device() else {
+        return;
+    };
+    let source = init(&device, RW, &u32_bytes(&[1, 2, 3, 4, 5, 6, 7, 8]));
+    let mut desc = BufferDesc::new("cts.readback", 32, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, 32)
+    });
+    assert_eq!(read_words(&device, readback, 8), [1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut pending = device.read_buffer_async(readback, 8, 8).unwrap();
+    assert_eq!(words(&take(&device, &mut pending)), [3, 4]);
+    // Again after more work: the buffer is unmapped between reads.
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 16, readback, 0, 16)
+    });
+    assert_eq!(read_words(&device, readback, 4), [5, 6, 7, 8]);
+    no_errors(&device);
+}
+
+#[test]
+fn r16_uint_reads_back_as_u32() {
+    let Some(device) = device() else {
+        return;
+    };
+    let texture = device
+        .create_texture(&TextureDesc::d2(
+            "cts.r16",
+            2,
+            1,
+            Format::R16Uint,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+        ))
+        .unwrap();
+    device
+        .write_texture(
+            texture,
+            &TextureRegion::full(2, 1),
+            &u16_bytes(&[513, 65535]),
+            None,
+        )
+        .unwrap();
+    let data = device.read_texture(texture, 0, 0).unwrap();
+    assert_eq!(data.to_u32().unwrap(), [513, 65535]);
+}
+
+#[test]
+fn readback_memory_reads_at_any_four_byte_offset() {
+    let Some(device) = device() else {
+        return;
+    };
+    let source = init(&device, RW, &u32_bytes(&[1, 2, 3, 4, 5, 6, 7, 8]));
+    let mut desc = BufferDesc::new("cts.readback", 32, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, 32)
+    });
+    assert_eq!(words(&device.read_buffer(readback, 4, 8).unwrap()), [2, 3]);
+    assert_eq!(words(&device.read_buffer(readback, 12, 4).unwrap()), [4]);
+    let mut pending = device.read_buffer_async(readback, 20, 12).unwrap();
+    assert_eq!(words(&take(&device, &mut pending)), [6, 7, 8]);
+    no_errors(&device);
+}
+
+#[test]
+fn a_dropped_readback_leaves_the_buffer_usable() {
+    let Some(device) = device() else {
+        return;
+    };
+    let source = init(&device, RW, &u32_bytes(&[1, 2, 3, 4]));
+    let mut desc = BufferDesc::new("cts.readback", 16, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, 16)
+    });
+    drop(device.read_buffer_async(readback, 0, 16).unwrap());
+    device.wait_idle().unwrap();
+    let other = init(&device, RW, &u32_bytes(&[9, 8, 7, 6]));
+    submit(&device, |encoder| {
+        encoder.copy_buffer(other, 0, readback, 0, 16)
+    });
+    assert_eq!(read_words(&device, readback, 4), [9, 8, 7, 6]);
+    no_errors(&device);
+}

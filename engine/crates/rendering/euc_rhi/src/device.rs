@@ -425,8 +425,17 @@ impl TextureData {
 
     /// Unsigned-integer texels, `channels()` values each.
     pub fn to_u32(&self) -> Option<Vec<u32>> {
-        if self.format.class() != FormatClass::Uint || self.format == Format::R16Uint {
+        if self.format.class() != FormatClass::Uint {
             return None;
+        }
+        if self.format == Format::R16Uint {
+            let texels = self.bytes.as_chunks::<2>().0;
+            return Some(
+                texels
+                    .iter()
+                    .map(|b| u32::from(u16::from_le_bytes(*b)))
+                    .collect(),
+            );
         }
         Some(
             self.bytes
@@ -455,10 +464,16 @@ impl TextureData {
     }
 }
 
-/// A buffer copy the GPU fills later; take it with [`Readback::try_take`].
+/// A buffer copy the GPU fills later; take it with [`Readback::try_take`]. Dropping it untaken
+/// cancels the read.
 pub struct Readback {
     staging: wgpu::Buffer,
+    /// The mapped range of `staging`: from 0 for a copy; for a readback buffer mapped in place,
+    /// the read rounded out to `wgpu`'s 8-byte map alignment.
+    offset: u64,
     size: u64,
+    /// Bytes at the front of the mapped range that are not the caller's.
+    skip: usize,
     serial: u64,
     state: Arc<Mutex<Option<Result<(), String>>>>,
     done: bool,
@@ -475,8 +490,9 @@ impl Readback {
         self.done = true;
         Some(match state {
             Ok(()) => {
-                let bytes = match self.staging.slice(..self.size).get_mapped_range() {
-                    Ok(view) => Ok(view.to_vec()),
+                let range = self.offset..self.offset + self.size;
+                let bytes = match self.staging.slice(range).get_mapped_range() {
+                    Ok(view) => Ok(view[self.skip..].to_vec()),
                     Err(err) => Err(RhiError::Readback(err.to_string())),
                 };
                 self.staging.unmap();
@@ -502,6 +518,16 @@ impl Readback {
             std::thread::yield_now();
         }
         Err(RhiError::Timeout)
+    }
+}
+
+impl Drop for Readback {
+    /// An untaken read unmaps (or cancels its pending map), so a readback buffer read in place
+    /// can be written again.
+    fn drop(&mut self) {
+        if !self.done {
+            self.staging.unmap();
+        }
     }
 }
 
@@ -1525,16 +1551,23 @@ impl Device {
                 ty: wgpu::QueryType::Timestamp,
                 count,
             });
-        let resolve = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.timestamps.resolve"),
-            size: u64::from(count) * 8,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let buffer = |label| {
+            self.shared.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(count) * 8,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let resolve = buffer("euc_rhi.timestamps.resolve");
+        let scratch = buffer("euc_rhi.timestamps.scratch");
         Ok(TimestampPool(self.resources_mut().timestamps.insert(
             TimestampEntry {
                 set,
                 resolve,
+                scratch,
                 count,
             },
         )))
@@ -1561,6 +1594,14 @@ impl Device {
             .timestamps
             .get(pool.raw())
             .map(|e| (e.set.clone(), e.resolve.clone(), e.count))
+    }
+
+    /// The pool's resolve scratch, for resolves whose offset `wgpu` would refuse.
+    pub(crate) fn query_scratch(&self, pool: TimestampPool) -> Option<wgpu::Buffer> {
+        self.resources()
+            .timestamps
+            .get(pool.raw())
+            .map(|e| e.scratch.clone())
     }
 
     /// Reads resolved timestamps as nanoseconds on the GPU clock. Blocks.
@@ -1626,6 +1667,8 @@ impl Device {
 
     /// Starts copying a buffer range to the CPU without waiting. Take the bytes later with
     /// [`Readback::try_take`]; the GPU writes them after all work submitted before this call.
+    /// A `MemoryLocation::Readback` buffer is read in place: do not write it until the read is
+    /// taken or dropped.
     pub fn read_buffer_async(
         &self,
         buffer: Buffer,
@@ -1655,6 +1698,12 @@ impl Device {
                 raw.size()
             )));
         }
+        if raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
+            // A `MemoryLocation::Readback` buffer is mapped in place once the work before it,
+            // and any upload into it still waiting in the staging ring, has run.
+            let serial = self.flush_uploads().max(self.shared.timeline.submitted());
+            return Ok(self.map_staging(raw.clone(), offset, size, serial));
+        }
         if !raw.usage().contains(wgpu::BufferUsages::COPY_SRC) {
             return Err(validation("readback needs a COPY_SRC buffer".to_string()));
         }
@@ -1672,14 +1721,16 @@ impl Device {
                 });
         encoder.copy_buffer_to_buffer(raw, offset, &staging, 0, size);
         let serial = self.shared.timeline.submit_raw(vec![encoder.finish()]);
-        Ok(self.map_staging(staging, size, serial))
+        Ok(self.map_staging(staging, 0, size, serial))
     }
 
-    fn map_staging(&self, staging: wgpu::Buffer, size: u64, serial: u64) -> Readback {
+    fn map_staging(&self, staging: wgpu::Buffer, offset: u64, size: u64, serial: u64) -> Readback {
+        let start = offset - offset % wgpu::MAP_ALIGNMENT;
+        let (skip, offset, size) = ((offset - start) as usize, start, size + (offset - start));
         let state = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&state);
         staging
-            .slice(..size)
+            .slice(offset..offset + size)
             .map_async(wgpu::MapMode::Read, move |result| {
                 if let Ok(mut slot) = sink.lock() {
                     *slot = Some(result.map_err(|err| err.to_string()));
@@ -1687,7 +1738,9 @@ impl Device {
             });
         Readback {
             staging,
+            offset,
             size,
+            skip,
             serial,
             state,
             done: false,
@@ -1773,7 +1826,7 @@ impl Device {
             },
         );
         let serial = self.scoped(|| self.shared.timeline.submit_raw(vec![encoder.finish()]))?;
-        let mapped = self.map_staging(staging, size, serial).wait(self)?;
+        let mapped = self.map_staging(staging, 0, size, serial).wait(self)?;
         let mut bytes = Vec::with_capacity((unpadded * height) as usize);
         for row in 0..height {
             let start = (row * padded) as usize;

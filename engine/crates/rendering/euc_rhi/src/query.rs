@@ -31,5 +31,7 @@ impl TimestampPool {
 pub(crate) struct TimestampEntry {
     pub(crate) set: wgpu::QuerySet,
     pub(crate) resolve: wgpu::Buffer,
+    /// Where a resolve from a `first` that is not 256-byte aligned lands before its copy.
+    pub(crate) scratch: wgpu::Buffer,
     pub(crate) count: u32,
 }
