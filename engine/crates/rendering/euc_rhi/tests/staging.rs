@@ -442,3 +442,38 @@ fn parallel_writers_share_the_ring() {
         no_errors(device);
     });
 }
+
+#[test]
+fn fills_may_upload_again() {
+    each_backing(|device| {
+        let target = buffer(device, 1024);
+        device
+            .write_buffer_with(target, 0, 256, |outer| {
+                device.write_buffer(target, 256, &[2; 256]).unwrap();
+                device
+                    .write_buffer_with(target, 512, 256, |inner| inner.fill(3))
+                    .unwrap();
+                outer.fill(1);
+            })
+            .unwrap();
+        // Larger than a chunk: the scratch it grows is freed, and the next fill still works.
+        let big = 5 << 20;
+        let large = buffer(device, big);
+        device
+            .write_buffer_with(large, 0, big, |b| b.fill(5))
+            .unwrap();
+        device
+            .write_buffer_with(target, 768, 256, |b| b.fill(4))
+            .unwrap();
+        let back = device.read_buffer(target, 0, 1024).unwrap();
+        for (i, want) in [1u8, 2, 3, 4].into_iter().enumerate() {
+            assert!(
+                back[i * 256..(i + 1) * 256].iter().all(|&b| b == want),
+                "{i}"
+            );
+        }
+        let back = device.read_buffer(large, big - 64, 64).unwrap();
+        assert!(back.iter().all(|&b| b == 5));
+        no_errors(device);
+    });
+}

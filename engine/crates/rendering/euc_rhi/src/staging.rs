@@ -279,8 +279,25 @@ fn validation(message: impl Into<String>) -> RhiError {
 thread_local! {
     /// Fill closures running on this thread; a submit from inside one is refused.
     static IN_FILL: Cell<u32> = const { Cell::new(0) };
-    /// The mapped backing's per-thread scratch for fill closures (mapped staging is write-only).
+    /// The per-thread scratch fill closures write before the bytes go to their chunk.
     static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes this thread's scratch, at least `bytes` long. A fill that itself uploads takes an
+/// empty one and grows its own.
+fn take_scratch(bytes: usize) -> Vec<u8> {
+    let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    if scratch.len() < bytes {
+        scratch.resize(bytes, 0);
+    }
+    scratch
+}
+
+/// Gives the scratch back, unless one large fill grew it past a chunk: that one is freed.
+fn return_scratch(scratch: Vec<u8>) {
+    if scratch.capacity() <= STAGING_CHUNK_BYTES as usize {
+        SCRATCH.with(|s| *s.borrow_mut() = scratch);
+    }
 }
 
 /// True inside a staging fill closure on this thread.
@@ -912,22 +929,7 @@ impl Sink<'_> {
     fn run<F: FnOnce(&mut [u8])>(&mut self, upload: Upload<'_, F>, bytes: usize, padded: usize) {
         match upload {
             Upload::Bytes(data) => self.copy(0, data),
-            Upload::With(fill) => {
-                let _guard = FillGuard::enter();
-                match self {
-                    Sink::Arena(slice) => fill(&mut slice[..bytes]),
-                    Sink::Mapped(view) => {
-                        // Taken out so a fill that itself uploads gets a scratch of its own.
-                        let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
-                        if scratch.len() < bytes {
-                            scratch.resize(bytes, 0);
-                        }
-                        fill(&mut scratch[..bytes]);
-                        view.slice(..bytes).copy_from_slice(&scratch[..bytes]);
-                        SCRATCH.with(|s| *s.borrow_mut() = scratch);
-                    }
-                }
-            }
+            Upload::With(_) => unreachable!("`stage` runs fills before it takes a sink"),
             Upload::Rows {
                 data,
                 row,
@@ -992,7 +994,9 @@ impl StagingRing {
     /// Reserves `bytes` aligned to `align` (a power of two up to 4096; raised to 8) and lets
     /// `fill` write them, exactly `bytes` long. Write every byte and do not read: mapped
     /// staging may be write-combined, and holds old bytes until written. `fill` must not
-    /// submit (that is an error) and should be short.
+    /// submit (that is an error) and should be short. It may upload again, but should only write
+    /// bytes: a call that takes the device's submit lock (`destroy_buffer`, say) can deadlock
+    /// against another thread's submit, which waits for running fills.
     pub fn alloc(
         &self,
         bytes: u64,
@@ -1189,6 +1193,22 @@ impl StagingRing {
         };
         let _writer = WriterGuard(&chunk.writers);
         let (offset, padded) = (slice.offset, slice.copy_size());
+        // A fill runs into the scratch with no lock held and no view open, so it may upload again
+        // on either backing; the arena lock is then held only for the copy.
+        let (scratch, upload) = match upload {
+            Upload::With(fill) => {
+                let mut scratch = take_scratch(bytes as usize);
+                let _guard = FillGuard::enter();
+                fill(&mut scratch[..bytes as usize]);
+                (Some(scratch), None)
+            }
+            other => (None, Some(other)),
+        };
+        let upload = match (&scratch, upload) {
+            (_, Some(upload)) => upload,
+            (Some(scratch), None) => Upload::Bytes(&scratch[..bytes as usize]),
+            (None, None) => unreachable!(),
+        };
         match &chunk.arena {
             Some(arena) => {
                 let mut arena = arena
@@ -1207,6 +1227,9 @@ impl StagingRing {
                 }
                 Err(err) => return Err(RhiError::Device(format!("staging map: {err}"))),
             },
+        }
+        if let Some(scratch) = scratch {
+            return_scratch(scratch);
         }
         Ok(slice)
     }

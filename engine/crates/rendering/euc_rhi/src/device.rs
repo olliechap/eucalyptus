@@ -880,6 +880,7 @@ impl Device {
     }
 
     /// `write_buffer` whose bytes `fill` writes in place (exactly `size` long).
+    /// `fill` follows [`StagingRing::alloc`]'s rules: it may upload again but should only write bytes.
     pub fn write_buffer_with(
         &self,
         buffer: Buffer,
@@ -1803,13 +1804,11 @@ impl Device {
     // ---------- Frames and lifetime ----------
 
     fn retire(&self, item: Retired) {
-        let mut serial = self.shared.timeline.submitted();
         // A copy in the staging ring's pending list still writes it: wait for that submit too.
-        if let Retired::Buffer(h) | Retired::Texture(h) = item
-            && self.staging().is_pending_dst(h)
-        {
-            serial += 1;
-        }
+        // Read before the serial, so a submit in between can only make the wait one longer.
+        let pending = matches!(item, Retired::Buffer(h) | Retired::Texture(h)
+            if self.staging().is_pending_dst(h));
+        let serial = self.shared.timeline.submitted() + u64::from(pending);
         if let Ok(mut retired) = self.shared.retired.lock() {
             retired.push((serial, item));
         }

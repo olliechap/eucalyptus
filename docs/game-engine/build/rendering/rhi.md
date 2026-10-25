@@ -235,7 +235,7 @@ in `src/settings.rs`: `staging_cap_follows_the_setting`. In `tests/staging.rs`, 
 `uploads_reuse_chunks_after_the_gpu_finishes`, `large_uploads_use_a_dedicated_chunk`,
 `textures_upload_through_the_ring`, `destroy_after_upload_before_submit_is_safe`,
 `staging_misuse_is_reported_not_panicking`, `both_backings_upload_the_same_bytes`,
-`wait_idle_flushes_pending_uploads`, `parallel_writers_share_the_ring`. In `euc_renderer`:
+`wait_idle_flushes_pending_uploads`, `parallel_writers_share_the_ring`, `fills_may_upload_again`. In `euc_renderer`:
 `frame_uploads_go_through_the_staging_ring`, `staging_backings_render_identical_frames`. In
 `euc_client`: `device_desc_takes_the_staging_cap`.
 
@@ -259,9 +259,10 @@ back returns a chunk to the free list. Deviations from the build spec's API line
 states: `alloc` takes `&self` (one ring shared by recording threads), a fill closure (no mapped
 view outlives its chunk's unmap) and returns `Result`. `rhi.staging_ring_mb` changes from a
 per-frame ring size to the cap on pooled staging; key, default and range are unchanged. Other
-deviations: `wgpu` 30's mapped views are write-only, so on the mapped backing a fill closure
-writes a per-thread scratch that is then copied into the chunk (`write`, `write_buffer` and
-texture uploads copy straight in); the design's numbers for two CPU tests are inconsistent with
+deviations: `wgpu` 30's mapped views are write-only, so a fill closure writes a per-thread
+scratch that is then copied into the chunk, on both backings, with no lock held and no view open
+while it runs (a fill may upload again; a scratch grown past one chunk is freed after use;
+`write`, `write_buffer` and texture uploads copy straight in); the design's numbers for two CPU tests are inconsistent with
 their setups (three 3 MiB slices cannot share two 4 MiB chunks, and a one-serial lag needs two
 chunks, not three), so `ring_grows_when_full_and_reports` uses 2 MiB slices and
 `ring_wraps_after_retire` checks both the stated clock (two chunks) and a two-frame lag (the stated
