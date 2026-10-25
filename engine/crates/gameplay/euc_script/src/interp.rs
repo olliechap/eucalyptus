@@ -7,7 +7,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
-use crate::graph::Value;
+use crate::graph::{NodeId, Value};
 use crate::ir::{
     BinaryOp, BlockId, EntryEvent, GateAction, GraphProgram, IrOp, IrTerm, NodeStateKind, Reg,
     TernaryOp, UnaryOp,
@@ -194,6 +194,18 @@ pub(crate) struct Run<'r, C> {
     pub queue: &'r mut VecDeque<ScriptEvent>,
     pub budget: &'r mut u64,
     pub counters: &'r mut Counters,
+    /// Blocks with a breakpoint, by block index; empty when none is set.
+    pub breaks: &'r [bool],
+    /// The first breakpoint this module hit this tick.
+    pub hit: &'r mut Option<RawHit>,
+}
+
+/// What a module looked like when a block with a breakpoint finished its ops.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RawHit {
+    pub node: NodeId,
+    pub registers: Vec<Value>,
+    pub variables: Vec<Value>,
 }
 
 impl<C> Run<'_, C> {
@@ -257,6 +269,13 @@ impl<C> Run<'_, C> {
         for op in &block.ops {
             self.charge()?;
             self.op(op)?;
+        }
+        if self.hit.is_none() && self.breaks.get(id.0 as usize) == Some(&true) {
+            *self.hit = Some(RawHit {
+                node: block.node,
+                registers: self.state.registers.clone(),
+                variables: self.state.variables.clone(),
+            });
         }
         self.charge()?;
         Ok(match &block.term {

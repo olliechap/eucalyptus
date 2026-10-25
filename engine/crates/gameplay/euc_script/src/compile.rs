@@ -6,7 +6,7 @@ use crate::api::ScriptApi;
 use crate::graph::{NodeId, PinId, PinType, ScriptGraph, Value, GRAPH_VERSION};
 use crate::ir::{
     BlockId, CapabilitySet, GateAction, GraphEntry, GraphProgram, HostCapability, IrBlock, IrLoc,
-    IrOp, IrTerm, NodeStateKind, NodeStateSlot, Reg, StateLayout, StateVar,
+    IrOp, IrTerm, NodeStateKind, NodeStateSlot, PinRegister, Reg, StateLayout, StateVar,
 };
 use crate::nodes::{shape, NodeClass, NodeOp, Shape};
 use crate::ScriptError;
@@ -458,6 +458,8 @@ struct Lower<'a> {
     an: &'a Analysis,
     registers: Vec<Value>,
     out_reg: BTreeMap<PinKey, Reg>,
+    /// The register each wired or defaulted data input read first, for the debugger.
+    in_reg: BTreeMap<PinKey, Reg>,
     block_of: BTreeMap<PinKey, BlockId>,
     slot_of: BTreeMap<NodeId, u32>,
     slots: Vec<NodeStateSlot>,
@@ -476,6 +478,7 @@ impl<'a> Lower<'a> {
             an,
             registers: Vec::new(),
             out_reg: BTreeMap::new(),
+            in_reg: BTreeMap::new(),
             block_of: BTreeMap::new(),
             slot_of: BTreeMap::new(),
             slots: Vec::new(),
@@ -564,6 +567,21 @@ impl<'a> Lower<'a> {
             })
             .collect();
         self.source_map.sort_by_key(|(loc, _)| *loc);
+        let pin = |output: bool| {
+            move |((node, pin), reg): (&PinKey, &Reg)| PinRegister {
+                node: *node,
+                pin: pin.clone(),
+                output,
+                reg: *reg,
+            }
+        };
+        let mut pin_registers: Vec<PinRegister> = self
+            .in_reg
+            .iter()
+            .map(pin(false))
+            .chain(self.out_reg.iter().map(pin(true)))
+            .collect();
+        pin_registers.sort_by(|a, b| (a.node, a.output, &a.pin).cmp(&(b.node, b.output, &b.pin)));
         GraphProgram {
             source: self.graph.source,
             api: self.graph.api_version,
@@ -579,6 +597,7 @@ impl<'a> Lower<'a> {
             host_items: self.host_items,
             event_names: self.event_names,
             max_args: self.max_args,
+            pin_registers,
         }
     }
 
@@ -710,6 +729,18 @@ impl<'a> Lower<'a> {
 
     /// The register holding the value of `node.pin`, emitting ops to compute it.
     fn input(
+        &mut self,
+        node: NodeId,
+        pin: &str,
+        ops: &mut Vec<(IrOp, NodeId)>,
+        emitted: &mut BTreeSet<NodeId>,
+    ) -> Reg {
+        let reg = self.read_input(node, pin, ops, emitted);
+        self.in_reg.entry((node, pin.to_string())).or_insert(reg);
+        reg
+    }
+
+    fn read_input(
         &mut self,
         node: NodeId,
         pin: &str,

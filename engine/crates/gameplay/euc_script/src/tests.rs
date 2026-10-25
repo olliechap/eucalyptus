@@ -998,3 +998,217 @@ fn interpret_in_pie_picks_the_backend() {
         (GraphBackend::Compiled, GraphBackend::Interpreter)
     );
 }
+
+/// Runs the gate graph for nine executed ticks with the close event before tick 6, driving the
+/// debugger with `drive` whenever a tick reports the host paused. Returns the log, the final
+/// state and every breakpoint hit.
+fn debugged_gate_run(
+    breakpoints: &[NodeId],
+    drive: &dyn Fn(&mut ScriptHost, usize),
+) -> (Vec<i64>, GraphState, Vec<BreakpointHit>) {
+    let mut b = bindings();
+    let program = GraphCompiler::compile(&gate_graph(), b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    for node in breakpoints {
+        host.set_breakpoint(id, *node).unwrap();
+    }
+    let mut game = Game::default();
+    let (mut tick, mut pauses, mut hits, mut raised) = (0, 0, Vec::new(), false);
+    while tick < 9 {
+        // The game raises the event once; it waits in the queue while the host is paused.
+        if tick == 6 && !raised {
+            host.raise_custom("close");
+            raised = true;
+        }
+        let report = host.tick(&mut game, &mut b, &TickEnv::fixed(tick, 1.0 / 120.0));
+        if report.paused {
+            drive(&mut host, pauses);
+            pauses += 1;
+            assert!(pauses < 100, "the debugger never let the host run");
+            continue;
+        }
+        hits.extend(report.breakpoint);
+        tick += 1;
+    }
+    (game.log, host.graph_state(id).unwrap().clone(), hits)
+}
+
+#[test]
+fn breakpoint_pauses_at_node() {
+    let mut b = bindings();
+    let program = GraphCompiler::compile(&gate_graph(), b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    // gate_graph's nodes in order: begin play 1, delay 2, gate 3, tick 4, sequence 5,
+    // log(tick) 6, do-once 7, log(100) 8, close 9.
+    let log_tick = NodeId(6);
+    assert!(matches!(
+        host.set_breakpoint(id, NodeId(1)),
+        Err(ScriptError::NoBreakTarget(NodeId(1)))
+    ));
+    host.set_breakpoint(id, log_tick).unwrap();
+    assert_eq!(host.breakpoints(id), vec![log_tick]);
+    let mut game = Game::default();
+
+    // The gate opens at tick 3: the first log pauses the host after that tick.
+    let reports = run_ticks(&mut host, &mut game, &mut b, 0, 4);
+    assert!(reports[..3]
+        .iter()
+        .all(|r| r.breakpoint.is_none() && !r.paused));
+    let hit = reports[3].breakpoint.clone().expect("hit at tick 3");
+    assert_eq!((hit.module, hit.node, hit.tick), (id.0, log_tick, 3));
+    let value = hit.pins.iter().find(|p| p.pin == "value" && !p.output);
+    assert_eq!(value.map(|p| p.value), Some(DebugValue::Int(3)));
+    assert!(host.debug_paused());
+    assert_eq!(host.breakpoint_hit(), Some(&hit));
+    // The tick that hit ran to its end: the do-once after the log ran too.
+    assert_eq!(game.log, vec![3, 100]);
+
+    // Paused: ticks run nothing until the debugger steps.
+    let held = host.tick(&mut game, &mut b, &TickEnv::fixed(4, 1.0 / 120.0));
+    assert!(held.paused && held.breakpoint.is_none());
+    assert_eq!(game.log, vec![3, 100]);
+    let pins = host.pin_values(id, log_tick).unwrap();
+    assert!(pins.contains(&PinValue {
+        pin: "value".into(),
+        output: false,
+        value: DebugValue::Int(3),
+    }));
+
+    // Step runs tick 4, which hits again; without the breakpoint a step still pauses after it.
+    host.debug_step();
+    let stepped = host.tick(&mut game, &mut b, &TickEnv::fixed(4, 1.0 / 120.0));
+    assert_eq!(stepped.breakpoint.map(|h| h.tick), Some(4));
+    host.clear_breakpoint(id, log_tick).unwrap();
+    host.debug_step();
+    let stepped = host.tick(&mut game, &mut b, &TickEnv::fixed(5, 1.0 / 120.0));
+    assert!(!stepped.paused && stepped.breakpoint.is_none());
+    assert!(host.debug_paused() && host.breakpoint_hit().is_none());
+    assert!(
+        host.tick(&mut game, &mut b, &TickEnv::fixed(6, 1.0 / 120.0))
+            .paused
+    );
+    host.debug_continue();
+    run_ticks(&mut host, &mut game, &mut b, 6, 2);
+    assert!(!host.debug_paused());
+    assert_eq!(game.log, vec![3, 100, 4, 5, 6, 7]);
+}
+
+#[test]
+fn debugging_never_changes_results() {
+    let (log, state, hits) = debugged_gate_run(&[], &|_, _| unreachable!());
+    assert!(hits.is_empty());
+    assert_eq!(log, vec![3, 100, 4, 5]);
+    // Break on the logs and alternate step and continue at every pause.
+    let drive = |host: &mut ScriptHost, pause: usize| {
+        if pause.is_multiple_of(2) {
+            host.debug_step();
+        } else {
+            host.debug_continue();
+        }
+    };
+    let (debug_log, debug_state, hits) = debugged_gate_run(&[NodeId(6), NodeId(8)], &drive);
+    assert_eq!(debug_log, log);
+    assert_eq!(
+        debug_state, state,
+        "same state with and without the debugger"
+    );
+    assert_eq!(
+        hits.iter().map(|h| (h.tick, h.node)).collect::<Vec<_>>(),
+        vec![(3, NodeId(6)), (4, NodeId(6)), (5, NodeId(6))]
+    );
+}
+
+#[test]
+fn debug_protocol_round_trips() {
+    let mut b = bindings();
+    let program = GraphCompiler::compile(&gate_graph(), b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    let mut game = Game::default();
+    let ask = |host: &mut ScriptHost, json: &str| {
+        let request: DebugRequest = serde_json::from_str(json).unwrap();
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DebugRequest>(&text).unwrap(),
+            request
+        );
+        let response = host.debug(&request);
+        let text = serde_json::to_string(&response).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DebugResponse>(&text).unwrap(),
+            response,
+            "{text}"
+        );
+        response
+    };
+    let set = format!(
+        r#"{{"request":"set_breakpoint","module":{},"node":6}}"#,
+        id.0
+    );
+    assert_eq!(ask(&mut host, &set), DebugResponse::Ok);
+    assert_eq!(
+        ask(
+            &mut host,
+            &format!(r#"{{"request":"breakpoints","module":{}}}"#, id.0)
+        ),
+        DebugResponse::Breakpoints {
+            module: id.0,
+            nodes: vec![NodeId(6)]
+        }
+    );
+    let bad = ask(
+        &mut host,
+        r#"{"request":"set_breakpoint","module":99,"node":6}"#,
+    );
+    assert!(matches!(bad, DebugResponse::Error { .. }));
+    let entry = format!(
+        r#"{{"request":"set_breakpoint","module":{},"node":4}}"#,
+        id.0
+    );
+    assert!(matches!(
+        ask(&mut host, &entry),
+        DebugResponse::Error { .. }
+    ));
+
+    run_ticks(&mut host, &mut game, &mut b, 0, 4);
+    let DebugResponse::State {
+        paused: true,
+        stepping: false,
+        hit: Some(hit),
+    } = ask(&mut host, r#"{"request":"state"}"#)
+    else {
+        panic!("not paused on a hit");
+    };
+    assert_eq!((hit.node, hit.tick), (NodeId(6), 3));
+    let pins = format!(r#"{{"request":"pins","module":{},"node":6}}"#, id.0);
+    let DebugResponse::Pins { pins, .. } = ask(&mut host, &pins) else {
+        panic!("no pins");
+    };
+    assert_eq!(pins, hit.pins);
+    let vars = format!(r#"{{"request":"variables","module":{}}}"#, id.0);
+    assert!(matches!(
+        ask(&mut host, &vars),
+        DebugResponse::Variables { .. }
+    ));
+    assert_eq!(ask(&mut host, r#"{"request":"step"}"#), DebugResponse::Ok);
+    assert!(matches!(
+        ask(&mut host, r#"{"request":"state"}"#),
+        DebugResponse::State { stepping: true, .. }
+    ));
+    let clear = format!(
+        r#"{{"request":"clear_breakpoint","module":{},"node":6}}"#,
+        id.0
+    );
+    assert_eq!(ask(&mut host, &clear), DebugResponse::Ok);
+    assert_eq!(
+        ask(&mut host, r#"{"request":"continue"}"#),
+        DebugResponse::Ok
+    );
+    assert_eq!(ask(&mut host, r#"{"request":"pause"}"#), DebugResponse::Ok);
+    assert!(
+        host.tick(&mut game, &mut b, &TickEnv::fixed(4, 1.0 / 120.0))
+            .paused
+    );
+}
