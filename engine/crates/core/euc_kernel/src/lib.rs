@@ -20,7 +20,9 @@ mod states;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{KernelSurface, SessionKernel};
-pub use latency::{LatencyLog, LatencyMarkers, LatencyPoint, LATENCY_SPANS};
+pub use latency::{
+    FramePacingHook, LatencyLog, LatencyMarkers, LatencyPoint, GPU_DONE_DEPTH, LATENCY_SPANS,
+};
 pub use scope::Scope;
 pub use states::{AppStateKind, AppStates};
 
@@ -1003,6 +1005,17 @@ impl FrameLoop {
         self.latency.last()
     }
 
+    /// The latency log, for [`LatencyLog::mark_gpu_done`] and the frame being marked.
+    pub fn latency_mut(&mut self) -> &mut LatencyLog {
+        &mut self.latency
+    }
+
+    /// Registers the frame-pacing hook (the RHI's low-latency provider): it sees every latency
+    /// marker, and [`App::step_frames`] lets it hold each frame's start before any phase runs.
+    pub fn set_pacing_hook(&mut self, hook: Option<Arc<dyn FramePacingHook>>) {
+        self.latency.set_pacing_hook(hook);
+    }
+
     /// Registered callbacks in run order, as `(phase, name)`.
     pub fn callbacks(&self) -> impl Iterator<Item = (FramePhase, &'static str)> + '_ {
         self.callbacks
@@ -1267,6 +1280,8 @@ impl App {
     pub fn step_frames(&mut self, n: u32, frame_dt: f64) {
         self.frames.ran.clear();
         for _ in 0..n {
+            // Input is sampled in the frame's phases, so the pacing hook holds the frame here.
+            self.frames.latency.pace();
             let first = self.clock.tick().0;
             let ticks = self.clock.advance(frame_dt);
             self.frames.frame += 1;

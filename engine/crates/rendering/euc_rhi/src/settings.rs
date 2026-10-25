@@ -20,6 +20,10 @@ pub const PSO_CACHE_PATH: &str = "rhi.pso_cache_path";
 /// `rhi.staging_ring_mb`: the cap on pooled upload staging, in MiB (16 to 2048), read at device
 /// creation.
 pub const STAGING_RING_MB: &str = "rhi.staging_ring_mb";
+/// `rhi.low_latency`: auto, off, on or boost (the fallback provider's pacing, RHI-07).
+pub const LOW_LATENCY: &str = "rhi.low_latency";
+/// `gameplay.competitive`, which turns an automatic `rhi.low_latency` on.
+pub const COMPETITIVE: &str = "gameplay.competitive";
 /// The cache file's name inside that folder.
 pub const PSO_CACHE_FILE: &str = "pipelines.mpso";
 
@@ -55,6 +59,32 @@ pub struct RhiSettings {
     pub api_validation: bool,
     /// `rhi.staging_ring_mb`, for [`RhiSettings::staging_desc`].
     pub staging_ring_mb: u32,
+    pub low_latency: LowLatencyMode,
+    /// `gameplay.competitive`, read for an automatic `rhi.low_latency`.
+    pub competitive: bool,
+}
+
+/// `rhi.low_latency`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LowLatencyMode {
+    /// On in competitive modes (`gameplay.competitive`).
+    Auto,
+    Off,
+    On,
+    /// On, and a vendor provider's boost (P4); the fallback paces as `On` does.
+    Boost,
+}
+
+impl LowLatencyMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "auto" => Self::Auto,
+            "off" => Self::Off,
+            "on" => Self::On,
+            "boost" => Self::Boost,
+            _ => return None,
+        })
+    }
 }
 
 impl Default for RhiSettings {
@@ -65,6 +95,8 @@ impl Default for RhiSettings {
             validate: cfg!(debug_assertions),
             api_validation: false,
             staging_ring_mb: 256,
+            low_latency: LowLatencyMode::Auto,
+            competitive: false,
         }
     }
 }
@@ -92,7 +124,27 @@ impl RhiSettings {
         if let Some(mb) = lookup(STAGING_RING_MB).and_then(|v| v.as_f64()) {
             out.staging_ring_mb = mb.clamp(16.0, 2048.0) as u32;
         }
+        if let Some(mode) = lookup(LOW_LATENCY)
+            .as_ref()
+            .and_then(SettingValue::as_str)
+            .and_then(LowLatencyMode::parse)
+        {
+            out.low_latency = mode;
+        }
+        if let Some(on) = lookup(COMPETITIVE).and_then(|v| v.as_bool()) {
+            out.competitive = on;
+        }
         out
+    }
+
+    /// Whether the low-latency provider paces frames: `rhi.low_latency` on or boost, or automatic
+    /// in a competitive mode.
+    pub fn low_latency_on(&self) -> bool {
+        match self.low_latency {
+            LowLatencyMode::Auto => self.competitive,
+            LowLatencyMode::Off => false,
+            LowLatencyMode::On | LowLatencyMode::Boost => true,
+        }
     }
 
     pub fn from_resolved(resolved: &Resolved) -> Self {
@@ -132,6 +184,30 @@ mod tests {
         assert_eq!(settings.max_frames_in_flight, 3);
         assert_eq!(settings.validate, RhiSettings::default().validate);
         assert!(!settings.api_validation);
+        assert_eq!(settings.low_latency, LowLatencyMode::Auto);
+        assert!(!settings.low_latency_on());
+    }
+
+    #[test]
+    fn low_latency_follows_the_mode_and_competitive() {
+        let on = |mode: &str, competitive: bool| {
+            let mode = SettingValue::Text(mode.into());
+            let lookup = move |key: &str| match key {
+                LOW_LATENCY => Some(mode.clone()),
+                COMPETITIVE => Some(SettingValue::Bool(competitive)),
+                _ => None,
+            };
+            RhiSettings::from_lookup(&lookup).low_latency_on()
+        };
+        assert!(!on("auto", false));
+        assert!(on("auto", true));
+        assert!(!on("off", true));
+        assert!(on("on", false));
+        assert!(on("boost", false));
+        assert!(
+            !on("nonsense", false),
+            "a bad value keeps the automatic default"
+        );
     }
 
     #[test]

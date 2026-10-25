@@ -106,6 +106,7 @@ fn markers_in_order() {
     app.step_frames(1, 1.0 / 60.0);
     app.frame_loop_mut().mark(LatencyPoint::RenderSubmit, 5_000);
     app.frame_loop_mut().mark(LatencyPoint::Present, 6_000);
+    app.frame_loop_mut().mark(LatencyPoint::GpuDone, 7_000);
 
     let markers = *app.frame_loop().last_markers();
     let times: Vec<u64> = LatencyPoint::ALL

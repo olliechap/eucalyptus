@@ -33,6 +33,7 @@ mod caps;
 mod command;
 mod device;
 mod handle;
+mod latency;
 mod pass_timer;
 mod pipeline;
 mod pso_disk;
@@ -84,6 +85,10 @@ pub use device::{
     RhiMemoryReport, Sampler, Texture, TextureData,
 };
 pub use handle::RawHandle;
+pub use latency::{
+    FallbackLatency, GpuProgress, LatencyProvider, LatencyReport, PacingClock, SystemClock,
+    MAX_SLEEP_NS, PACING_MARGIN_NS, POLL_NS,
+};
 pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use pipeline::{
     BlendMode, BytecodeSource, BytecodeTarget, ColorTarget, ComputePipelineDesc, ContentHash,
@@ -96,7 +101,7 @@ pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};
 pub use queue::{Fence, Queue, QueueKind};
 pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};
-pub use settings::RhiSettings;
+pub use settings::{LowLatencyMode, RhiSettings};
 pub use sprites::{
     render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteRenderer, SpriteVertex,
 };

@@ -15,6 +15,9 @@ euc_reflect = { workspace = true }
 euc_diagnostics = { workspace = true }
 # Only for the environment write of the software fallback (`euc_platform::env`).
 euc_platform = { workspace = true, default-features = false }
+# The frame-pacing hook the low-latency provider implements (RHI-07); the kernel never depends on
+# the RHI.
+euc_kernel = { workspace = true }
 wgpu = { workspace = true }
 raw-window-handle = { workspace = true }
 pollster = { workspace = true }

@@ -18,7 +18,10 @@ use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
     FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
 };
-use euc_rhi::{Device, DeviceDesc, Instance, InstanceDesc, RhiSettings, Swapchain, SwapchainDesc};
+use euc_rhi::{
+    Device, DeviceDesc, FallbackLatency, Instance, InstanceDesc, LatencyProvider, LatencyReport,
+    RhiSettings, Swapchain, SwapchainDesc,
+};
 use euc_settings::{
     device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, RebindProgress,
     ScreenCommand, ScreenEffect, ScreenState,
@@ -214,6 +217,8 @@ pub struct Client {
     /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
     frame_dt: Option<f32>,
     latency: LatencyLog,
+    /// The RHI's low-latency provider, the latency log's pacing hook (RHI-07).
+    low_latency: Arc<FallbackLatency>,
 }
 
 impl Client {
@@ -334,6 +339,10 @@ impl Client {
                 None
             }
         };
+        let low_latency = Arc::new(FallbackLatency::for_device(device));
+        low_latency.set_enabled(RhiSettings::from_lookup(&|k| settings.value(k)).low_latency_on());
+        let mut latency = LatencyLog::new();
+        latency.set_pacing_hook(Some(low_latency.clone()));
         Ok(Self {
             program,
             window,
@@ -355,7 +364,8 @@ impl Client {
             play: desc
                 .play
                 .map(|(link, paused)| WindowPlay::new(link, paused)),
-            latency: LatencyLog::new(),
+            latency,
+            low_latency,
             frame_dt: None,
         })
     }
@@ -405,6 +415,12 @@ impl Client {
         // The game steps its world on this thread; a debug build checks nothing (a driver or a
         // plugin) changed its floating-point environment since the last frame.
         euc_math::assert_fp_environment();
+        // With `rhi.low_latency` on, the provider holds the frame here so it reaches the GPU as
+        // the GPU frees up, and input is sampled as late as it can be.
+        self.latency.pace();
+        for (frame, t_ns) in self.low_latency.take_gpu_done() {
+            self.latency.mark_gpu_done(frame, t_ns);
+        }
         // The game reads this frame's input from here on.
         let now = now_ns();
         self.latency.mark(LatencyPoint::InputSample, now);
@@ -437,6 +453,16 @@ impl Client {
     /// The last finished frame's latency markers.
     pub fn latency(&self) -> &LatencyMarkers {
         self.latency.last()
+    }
+
+    /// The newest frame the GPU finished, with every marker up to its GPU-done.
+    pub fn gpu_latency(&self) -> &LatencyMarkers {
+        self.latency.last_gpu_done()
+    }
+
+    /// What the low-latency provider has done (`rhi.low_latency`).
+    pub fn latency_report(&self) -> LatencyReport {
+        self.low_latency.report()
     }
 
     /// Restarts the frame clock, so the first frame after a long load is not one long step.
@@ -506,7 +532,7 @@ impl Client {
 
     /// Applies the player's settings: the preset's quality tier and every row the renderer's
     /// features read, from the module settings files and the player's saved values; the
-    /// swapchain's present mode (`rhi.present_mode`); the
+    /// swapchain's present mode (`rhi.present_mode`) and low-latency pacing (`rhi.low_latency`); the
     /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
@@ -517,7 +543,9 @@ impl Client {
         }
         let settings = &self.settings;
         self.renderer.apply_settings(&|k| settings.value(k));
-        let present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
+        let rhi = RhiSettings::from_lookup(&|k| settings.value(k));
+        let present_mode = rhi.present_mode;
+        self.low_latency.set_enabled(rhi.low_latency_on());
         if let Some(parts) = &mut self.window
             && parts.swapchain.present_mode() != present_mode
         {
