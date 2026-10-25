@@ -230,6 +230,35 @@ fn uncompressed_and_partial_block_textures_upload() {
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
 
+/// The GPU's samples equal the CPU decode bit for bit: both are half floats widened to f32.
+fn assert_exact(gpu: &[f32], cpu: &[f32]) {
+    assert_eq!(gpu.len(), cpu.len());
+    for (i, (g, c)) in gpu.iter().zip(cpu).enumerate() {
+        if i % 4 == 3 {
+            assert_eq!(*g, 1.0, "no alpha in BC6H");
+            continue;
+        }
+        assert_eq!(
+            g.to_bits(),
+            c.to_bits(),
+            "texel {} channel {}: GPU {g}, CPU {c}",
+            i / 4,
+            i % 4
+        );
+    }
+}
+
+fn cpu_decode(texture: &CookedTexture) -> Vec<f32> {
+    texture
+        .level_rgba16f(0)
+        .unwrap()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| euc_asset_pipeline::f16_to_f32(u16::from_le_bytes(*c)))
+        .collect()
+}
+
 /// BC6H's bit layout is checked against the GPU's own decoder: the cook's blocks sample to the
 /// same half floats the CPU decode gives (or, with no BC support, the CPU decode is uploaded
 /// as RGBA16F).
@@ -267,25 +296,44 @@ fn bc6h_samples_like_the_cpu_decode() {
         assert_eq!((up.format, up.cpu_decoded), (Format::Rgba16Float, true));
     }
     let gpu = sampled_f32(&device, up.texture, side, side);
-    let cpu: Vec<f32> = bc6h
-        .level_rgba16f(0)
-        .unwrap()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| euc_asset_pipeline::f16_to_f32(u16::from_le_bytes(*c)))
-        .collect();
-    for (i, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
-        if i % 4 == 3 {
-            assert_eq!(*g, 1.0, "no alpha in BC6H");
-            continue;
-        }
-        assert!(
-            (g - c).abs() <= c.abs() * 1e-3 + 1e-6,
-            "texel {} channel {}: GPU {g}, CPU {c}",
-            i / 4,
-            i % 4
-        );
+    assert_exact(&gpu, &cpu_decode(&bc6h));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// A hand-built mode 11 block that uses every index, between endpoints 0 and 1023 with an
+/// anchor of 7, samples on the GPU exactly as the CPU decodes it.
+#[test]
+fn bc6h_every_index_matches_the_gpu() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut value, mut at) = (0u128, 0u32);
+    let mut put = |v: u32, n: u32| {
+        value |= u128::from(v & ((1 << n) - 1)) << at;
+        at += n;
+    };
+    put(0b00011, 5);
+    for endpoint in [0, 0, 0, 1023, 1023, 1023] {
+        put(endpoint, 10);
     }
+    put(7, 3);
+    for index in (0..16).filter(|i| *i != 7) {
+        put(index, 4);
+    }
+    let block = CookedTexture {
+        name: "bc6h-indices".into(),
+        format: TextureFormat::Bc6h,
+        usage: TextureUsage::Linear,
+        width: 4,
+        height: 4,
+        mips: vec![value.to_le_bytes().to_vec()],
+    };
+    let cpu = cpu_decode(&block);
+    let mut steps: Vec<u32> = cpu.chunks(4).map(|t| t[0].to_bits()).collect();
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps.len(), 16, "all 16 palette entries are used");
+    let up = upload_cooked_texture(&device, "bc6h-indices", &block, RhiUsage::empty()).unwrap();
+    assert_exact(&sampled_f32(&device, up.texture, 4, 4), &cpu);
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

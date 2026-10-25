@@ -244,7 +244,8 @@ fn decode_blocks(
 }
 
 /// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
-/// RGBA16F uncompressed and BC6H in block cooks, dropping alpha.
+/// RGBA16F uncompressed and BC6H in block cooks. BC6H has no alpha and no negative values, so
+/// an HDR source that uses either, or a float normal map, stays RGBA16F in a block cook too.
 pub fn cook_texture(
     texture: &TextureIr,
     usage: TextureUsage,
@@ -277,9 +278,13 @@ pub fn cook_texture(
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect(),
     };
+    let bc6h_safe = usage != TextureUsage::Normal
+        && level
+            .iter()
+            .all(|p| p[3] == 1.0 && p[..3].iter().all(|c| !c.is_finite() || *c >= 0.0));
     let format = match (hdr, usage, compression) {
-        (true, _, Compression::Uncompressed) => TextureFormat::Rgba16F,
-        (true, _, Compression::Block) => TextureFormat::Bc6h,
+        (true, _, Compression::Block) if bc6h_safe => TextureFormat::Bc6h,
+        (true, _, _) => TextureFormat::Rgba16F,
         (_, TextureUsage::Color, Compression::Uncompressed) => TextureFormat::Rgba8Srgb,
         (_, TextureUsage::Color, Compression::Block) => TextureFormat::Bc7Srgb,
         (_, TextureUsage::Linear, Compression::Uncompressed) => TextureFormat::Rgba8,
@@ -1218,7 +1223,7 @@ mod tests {
             crossed_worst < 0.6,
             "worst log2 error {crossed_worst} on crossed channels"
         );
-        // Alpha is dropped: BC6H has none.
+        // BC6H has no alpha; it decodes as 1.
         assert!(back.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
         // Same texels, same bytes.
         assert_eq!(cook_hdr(source, w, h, true), cooked);
@@ -1260,10 +1265,78 @@ mod tests {
         assert!(bc6h_decode_block(&other).is_err());
     }
 
+    #[test]
+    fn hdr_sources_bc6h_cannot_hold_stay_rgba16f() {
+        let opaque = [4.0, 0.5, 0.25, 1.0].repeat(16);
+        let cases = [
+            // Alpha that is not 1, as in an EXR with a mask.
+            (
+                opaque
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| if i == 7 { 0.5 } else { *v })
+                    .collect(),
+                TextureUsage::Linear,
+            ),
+            // A negative component.
+            (
+                opaque
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| if i == 4 { -0.25 } else { *v })
+                    .collect(),
+                TextureUsage::Color,
+            ),
+            // A float normal map keeps its precision.
+            (opaque.clone(), TextureUsage::Normal),
+        ];
+        for (texels, usage) in cases {
+            let texture = TextureIr {
+                name: "hdr".into(),
+                width: 4,
+                height: 4,
+                pixels: Pixels::RgbaF32(texels.clone()),
+                srgb: false,
+            };
+            let cooked = cook_texture(&texture, usage, Compression::Block, false).unwrap();
+            assert_eq!(cooked.format, TextureFormat::Rgba16F, "{usage:?}");
+            let back: Vec<f32> = cooked.mips[0]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+                .collect();
+            assert_eq!(back, texels, "these values are exact in half floats");
+        }
+        // NaN and infinity do not count as negative: BC6H takes them (as 0 and the largest half).
+        let odd = [f32::NAN, f32::INFINITY, 1.0, 1.0].repeat(16);
+        assert_eq!(cook_hdr(odd, 4, 4, false).format, TextureFormat::Bc6h);
+    }
+
+    /// The golden's 8x8 input, built from half-float bit patterns stepped by integers so it is
+    /// the same on every platform: an eighth of a stop a texel across, three channel tints, and
+    /// a little noise from the low bits.
+    fn golden_hdr() -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut seed = 11u32;
+        for y in 0..8u16 {
+            for x in 0..8u16 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = ((seed >> 16) % 16) as u16;
+                let base = 0x2400 + x * 0x80 + y * 0x300 + noise;
+                let tint = [[0, 0x100, 0x200], [0x200, 0x100, 0], [0, 0, 0]][usize::from(y % 3)];
+                out.extend(tint.map(|t| f16_to_f32(base - t)));
+                out.push(1.0);
+            }
+        }
+        out
+    }
+
     /// The cooked bytes of a fixed 8x8 HDR image. A change here changes every HDR cook.
     #[test]
     fn bc6h_format_golden() {
-        let cooked = cook_hdr(hdr_gradients(8, 8), 8, 8, true);
+        let cooked = cook_hdr(golden_hdr(), 8, 8, true);
+        assert_eq!(cooked.format, TextureFormat::Bc6h);
         let bytes = cooked.encode();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/golden/bc6h_gradients.mtex");

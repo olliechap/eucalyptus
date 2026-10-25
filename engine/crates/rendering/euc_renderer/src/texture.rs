@@ -18,7 +18,7 @@ use crate::RenderError;
 pub struct UploadedTexture {
     pub texture: Texture,
     pub format: Format,
-    /// True when the levels were decoded to RGBA8 on the CPU.
+    /// True when the levels were decoded on the CPU: to RGBA8, or to RGBA16F for BC6H.
     pub cpu_decoded: bool,
     /// True for BC5 uploaded as is: red and green hold X and Y, and Z is rebuilt in the shader.
     pub two_channel: bool,

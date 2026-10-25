@@ -18,7 +18,7 @@
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
   (APIPE-02, review), `bin/eucalyptus-cook.rs`.
 - APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
-- **Missing:** partitioned BC7 and BC6H modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
+- **Missing:** partitioned BC7 and BC6H modes (APIPE-14), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
@@ -244,6 +244,26 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### APIPE-14 BC6H partitioned modes and multi-mode BC7
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | APIPE-06 | todo |
+
+**Scope.** In-house encoders for BC6H's two-region (partitioned) modes and BC7's other modes, and a
+decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU. Mode 11 alone roughly
+matches `intel_tex_2`'s very fast profile (APIPE-06 review).
+
+**Tests.** On the crossed-channel image in `bc6h_round_trip_error_bound`, match `intel_tex_2`'s basic
+profile: a mean of 0.029 and a worst of 0.18 stops (log2), measured once and recorded in the test.
+The same texels still give the same bytes; the renderer's exact GPU comparison covers every mode.
+
+**Review.** Do not use `intel_tex_2` in the cook: its ISPC binaries pick an instruction set at
+runtime, so cooked bytes, and with them artifact hashes, would differ between machines.
+
+**Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), BC6H paragraph in
+Implementation status.
 
 ## Module rules for implementers
 
