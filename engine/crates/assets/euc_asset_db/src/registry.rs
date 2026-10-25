@@ -1,27 +1,35 @@
 //! The runtime registry (`.mreg`): the cooked, read-only table a shipping game resolves asset
 //! ids through, where the database is absent.
 //!
-//! Layout, little-endian, every section on a 16-byte boundary:
+//! Layout, little-endian, every section on a 16-byte boundary (E entries, R redirects,
+//! P packages):
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
 //! | 0 | 4 | magic `MREG` |
 //! | 4 | 2 | version ([`REGISTRY_VERSION`]) |
 //! | 6 | 2 | flags, 0 |
-//! | 8 | 4 | entry count |
-//! | 12 | 4 | redirect count |
-//! | 16 | 8 | type table offset |
+//! | 8 | 4 | entry count E |
+//! | 12 | 4 | redirect count R |
+//! | 16 | 8 | type table offset, exactly 32 + 32·(E + R) + 16·P |
 //! | 24 | 4 | type count |
-//! | 28 | 4 | reserved, 0 |
-//! | 32 | 32 × entries | [`RegistryEntry`] rows sorted by id: id (16), type (4), flags (4), package hint (4), pad (4) |
-//! | … | 32 × redirects | redirects sorted by the old id: from (16), to (16) |
-//! | type table offset | … | type names sorted by name, each a `u32` length and UTF-8 bytes, padded with zeros to 16 |
-//! | end − 32 | 32 | blake3 of everything before it |
+//! | 28 | 4 | package count P |
+//! | 32 | 32·E | [`RegistryEntry`] rows sorted by id: id (16), type index (4), flags (4), package hint (4), pad (4) |
+//! | 32 + 32·E | 32·R | redirects sorted by the old id: from (16), to (16) |
+//! | 32 + 32·(E + R) | 16·P | packages: each `.mpak` header's build id (`u128`), in the order the cook gave them |
+//! | type table offset | … | type names sorted by name, each a `u32` length and its UTF-8 bytes; the table as a whole is padded with zeros to 16 |
+//! | end − 32 | 32 | blake3 of every byte before it |
+//!
+//! An entry's package hint is the row of its package in the package table. A registry with
+//! entries lists at least one package, no build id twice, and no hint past the table; every
+//! type name is used, ids are never [`AssetId::NONE`], and every redirect starts at an id with
+//! no entry and reaches one within [`MAX_REDIRECT_HOPS`].
 //!
 //! The same entries always give the same bytes. [`RuntimeRegistry::from_bytes`] checks every
 //! field and the trailer before it answers, so a cut or altered file is refused rather than
 //! read. It keeps the rows decoded, 28 B per asset with the ids in an array of their own, and
-//! answers lookups by binary search over the ids. Engine crates forbid `unsafe`, so the file is read rather than mapped.
+//! answers lookups by binary search over the ids. Engine crates forbid `unsafe`, so the file
+//! is read rather than mapped.
 
 use std::path::Path;
 
@@ -37,6 +45,7 @@ pub const MAX_REDIRECT_HOPS: usize = 16;
 const HEADER: usize = 32;
 const ROW: usize = 32;
 const TRAILER: usize = 32;
+const PACKAGE_ROW: usize = 16;
 
 /// Bits of [`RegistryEntry::flags`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -65,7 +74,8 @@ pub struct RegistryEntry {
     /// An index into the registry's type names ([`RuntimeRegistry::type_name`]).
     pub type_index: u32,
     pub flags: EntryFlags,
-    /// Which package holds the asset, by the cook's package order; 0 while a cook writes one.
+    /// Which package holds the asset: its row in the package table
+    /// ([`RuntimeRegistry::packages`]).
     pub package_hint: u32,
 }
 
@@ -82,6 +92,7 @@ fn align16(n: usize) -> usize {
 pub struct RegistryWriter {
     entries: std::collections::BTreeMap<AssetId, (String, EntryFlags, u32)>,
     redirects: std::collections::BTreeMap<AssetId, AssetId>,
+    packages: Vec<u128>,
 }
 
 impl RegistryWriter {
@@ -89,7 +100,18 @@ impl RegistryWriter {
         Self::default()
     }
 
-    /// Adds an asset. An id can be added once.
+    /// Lists a package by its `.mpak` header's build id and returns its hint for
+    /// [`Self::add`]. A build id can be listed once.
+    pub fn package(&mut self, build_id: u128) -> Result<u32, AssetDbError> {
+        if self.packages.contains(&build_id) {
+            return Err(bad(format!("package {build_id:032x} is listed twice")));
+        }
+        let hint = u32::try_from(self.packages.len()).map_err(|_| bad("too many packages"))?;
+        self.packages.push(build_id);
+        Ok(hint)
+    }
+
+    /// Adds an asset in the package `package_hint` names. An id can be added once.
     pub fn add(
         &mut self,
         id: AssetId,
@@ -99,6 +121,9 @@ impl RegistryWriter {
     ) -> Result<(), AssetDbError> {
         if type_name.is_empty() {
             return Err(bad(format!("{id} has no type")));
+        }
+        if id == AssetId::NONE {
+            return Err(bad("the none id cannot be an asset"));
         }
         if self
             .entries
@@ -126,9 +151,16 @@ impl RegistryWriter {
         self.entries.is_empty()
     }
 
-    /// The file's bytes. A redirect must start at an id with no entry and end, within
-    /// [`MAX_REDIRECT_HOPS`], at one with an entry.
+    /// The file's bytes. Every hint must name a listed package, and a redirect must start at
+    /// an id with no entry and end, within [`MAX_REDIRECT_HOPS`], at one with an entry.
     pub fn finish(&self) -> Result<Vec<u8>, AssetDbError> {
+        if let Some((id, _)) = self
+            .entries
+            .iter()
+            .find(|(_, (_, _, hint))| *hint as usize >= self.packages.len())
+        {
+            return Err(bad(format!("{id} names a package that is not listed")));
+        }
         for from in self.redirects.keys() {
             if self.entries.contains_key(from) {
                 return Err(bad(format!("{from} has an entry and a redirect")));
@@ -150,10 +182,10 @@ impl RegistryWriter {
         types.sort_unstable();
         types.dedup();
 
-        let mut out = Vec::with_capacity(
-            HEADER + ROW * (self.entries.len() + self.redirects.len()) + TRAILER,
-        );
-        let type_table = HEADER + ROW * (self.entries.len() + self.redirects.len());
+        let type_table = HEADER
+            + ROW * (self.entries.len() + self.redirects.len())
+            + PACKAGE_ROW * self.packages.len();
+        let mut out = Vec::with_capacity(type_table + TRAILER);
         out.extend_from_slice(&REGISTRY_MAGIC);
         out.extend_from_slice(&REGISTRY_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
@@ -161,18 +193,21 @@ impl RegistryWriter {
         out.extend_from_slice(&count(self.redirects.len(), "redirects")?.to_le_bytes());
         out.extend_from_slice(&(type_table as u64).to_le_bytes());
         out.extend_from_slice(&count(types.len(), "types")?.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&count(self.packages.len(), "packages")?.to_le_bytes());
         for (id, (type_name, flags, hint)) in &self.entries {
             let index = types.binary_search(&type_name.as_str()).expect("listed") as u32;
-            out.extend_from_slice(&id.0.to_le_bytes());
+            out.extend_from_slice(&id.to_bytes());
             out.extend_from_slice(&index.to_le_bytes());
             out.extend_from_slice(&flags.0.to_le_bytes());
             out.extend_from_slice(&hint.to_le_bytes());
             out.extend_from_slice(&0u32.to_le_bytes());
         }
         for (from, to) in &self.redirects {
-            out.extend_from_slice(&from.0.to_le_bytes());
-            out.extend_from_slice(&to.0.to_le_bytes());
+            out.extend_from_slice(&from.to_bytes());
+            out.extend_from_slice(&to.to_bytes());
+        }
+        for build_id in &self.packages {
+            out.extend_from_slice(&build_id.to_le_bytes());
         }
         for name in &types {
             out.extend_from_slice(&count(name.len(), "bytes in a type name")?.to_le_bytes());
@@ -199,6 +234,7 @@ pub struct RuntimeRegistry {
     /// Type index, flags and package hint, by the same index as `ids`.
     rows: Vec<(u32, EntryFlags, u32)>,
     redirects: Vec<(AssetId, AssetId)>,
+    packages: Vec<u128>,
     types: Vec<String>,
     byte_len: usize,
 }
@@ -230,8 +266,8 @@ impl RuntimeRegistry {
     }
 
     /// Checks a registry file's bytes: the header, every size and offset, the trailer hash,
-    /// sorted unique ids, type indices in range, redirects that end at an asset, and zeroed
-    /// padding.
+    /// sorted unique ids, type indices and package hints in range, distinct packages, used
+    /// type names, redirects that end at an asset, and zeroed padding.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, AssetDbError> {
         if bytes.len() < HEADER + TRAILER {
             return Err(bad(format!("{} bytes is too short", bytes.len())));
@@ -245,27 +281,36 @@ impl RuntimeRegistry {
                 "version {version}, this build reads {REGISTRY_VERSION}"
             )));
         }
-        if u16_at(&bytes, 6) != 0 || u32_at(&bytes, 28) != 0 {
-            return Err(bad("reserved header fields are not zero"));
+        if u16_at(&bytes, 6) != 0 {
+            return Err(bad("the header's flags are not zero"));
         }
         let entries = u32_at(&bytes, 8) as usize;
         let redirects = u32_at(&bytes, 12) as usize;
         let type_count = u32_at(&bytes, 24) as usize;
+        let package_count = u32_at(&bytes, 28) as usize;
         let rows_end = entries
             .checked_add(redirects)
             .and_then(|rows| rows.checked_mul(ROW))
             .and_then(|size| size.checked_add(HEADER))
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| bad("the rows run past the end"))?;
-        if u64_at(&bytes, 16) != rows_end as u64 {
-            return Err(bad("the type table is not after the rows"));
+        let packages_end = package_count
+            .checked_mul(PACKAGE_ROW)
+            .and_then(|size| size.checked_add(rows_end))
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| bad("the package table runs past the end"))?;
+        if u64_at(&bytes, 16) != packages_end as u64 {
+            return Err(bad("the type table is not after the package table"));
+        }
+        if package_count == 0 && entries > 0 {
+            return Err(bad("entries but no package"));
         }
         let body = bytes.len() - TRAILER;
         if blake3::hash(&bytes[..body]).as_bytes() != &bytes[body..] {
             return Err(bad("the trailer hash does not match"));
         }
         let mut types = Vec::with_capacity(type_count.min(body / 4));
-        let mut at = rows_end;
+        let mut at = packages_end;
         for _ in 0..type_count {
             let len = (at + 4 <= body)
                 .then(|| u32_at(&bytes, at) as usize)
@@ -304,6 +349,9 @@ impl RuntimeRegistry {
             redirects: (entries..entries + redirects)
                 .map(|i| (id_at(&bytes, row(i)), id_at(&bytes, row(i) + 16)))
                 .collect(),
+            packages: (0..package_count)
+                .map(|i| id_at(&bytes, rows_end + i * PACKAGE_ROW).0)
+                .collect(),
             types,
             byte_len: bytes.len(),
         };
@@ -318,6 +366,24 @@ impl RuntimeRegistry {
         if self.ids.windows(2).any(|w| w[0] >= w[1]) {
             return Err(bad("entries are not sorted by id"));
         }
+        if self.ids.first() == Some(&AssetId::NONE) {
+            return Err(bad("the none id is an entry"));
+        }
+        let mut packages = self.packages.clone();
+        packages.sort_unstable();
+        if packages.windows(2).any(|w| w[0] == w[1]) {
+            return Err(bad("a package is listed twice"));
+        }
+        if let Some(entry) = self
+            .entries()
+            .find(|e| e.package_hint as usize >= self.packages.len())
+        {
+            return Err(bad(format!(
+                "{} names a package the table does not have",
+                entry.id
+            )));
+        }
+        let mut used = vec![false; self.types.len()];
         if let Some(entry) = self
             .entries()
             .find(|e| e.type_index as usize >= self.types.len())
@@ -326,6 +392,12 @@ impl RuntimeRegistry {
                 "{} names a type the table does not have",
                 entry.id
             )));
+        }
+        for (type_index, _, _) in &self.rows {
+            used[*type_index as usize] = true;
+        }
+        if used.contains(&false) {
+            return Err(bad("a type name no entry uses"));
         }
         if self.redirects.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(bad("redirects are not sorted"));
@@ -378,6 +450,19 @@ impl RuntimeRegistry {
     /// Every entry, sorted by id.
     pub fn entries(&self) -> impl Iterator<Item = RegistryEntry> + '_ {
         (0..self.ids.len()).map(|i| self.entry(i))
+    }
+
+    /// The build ids of the packages the entries live in, by package hint.
+    pub fn packages(&self) -> &[u128] {
+        &self.packages
+    }
+
+    /// The package hint of the package with this `.mpak` build id.
+    pub fn package_index(&self, build_id: u128) -> Option<u32> {
+        self.packages
+            .iter()
+            .position(|p| *p == build_id)
+            .map(|i| i as u32)
     }
 
     /// Every redirect, `(from, to)`, sorted by `from`.

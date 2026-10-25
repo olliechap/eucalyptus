@@ -11,10 +11,14 @@ fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture.mreg")
 }
 
+/// The fixture's one package.
+const PACKAGE: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
+
 /// A small cook: a scene with a mesh and a material, a texture, a sound and a data file, one
 /// id merged into the texture and an old id that redirects through it.
 fn fixture() -> RegistryWriter {
     let mut w = RegistryWriter::new();
+    assert_eq!(w.package(PACKAGE).unwrap(), 0);
     let scene = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0001);
     let rows = [
         (scene, "euc.scene", EntryFlags::default()),
@@ -65,8 +69,9 @@ fn golden_mreg_matches_the_fixture() {
     );
     assert_eq!(&bytes[..4], &REGISTRY_MAGIC);
     assert_eq!(bytes.len() % 16, 0);
-    // 32 B header, 6 entries and 2 redirects at 32 B, the type table, the 32 B trailer.
-    assert_eq!(bytes.len(), 32 + 8 * 32 + 96 + 32);
+    // 32 B header, 6 entries and 2 redirects at 32 B, one 16 B package, the 81 B type table
+    // padded to a 16 B boundary, the 32 B trailer.
+    assert_eq!(bytes.len(), 432);
     // `EUC_BLESS=1` writes the golden after a deliberate format change; a person reviews it.
     if std::env::var_os("EUC_BLESS").is_some() {
         std::fs::write(golden_path(), &bytes).unwrap();
@@ -82,6 +87,9 @@ fn golden_mreg_matches_the_fixture() {
 fn resolve_by_id() {
     let registry = RuntimeRegistry::from_bytes(fixture().finish().unwrap()).unwrap();
     assert_eq!(registry.len(), 6);
+    assert_eq!(registry.packages(), &[PACKAGE]);
+    assert_eq!(registry.package_index(PACKAGE), Some(0));
+    assert_eq!(registry.package_index(7), None);
     let scene = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0001);
     let mesh = AssetId::derive(scene, "mesh/Body");
     let entry = registry.resolve(mesh).unwrap();
@@ -115,6 +123,11 @@ fn resolve_by_id() {
 #[test]
 fn writer_refuses_bad_entries_and_redirects() {
     let mut w = RegistryWriter::new();
+    w.package(PACKAGE).unwrap();
+    assert!(w.package(PACKAGE).is_err(), "a package twice");
+    assert!(w
+        .add(AssetId::NONE, "euc.data", EntryFlags::default(), 0)
+        .is_err());
     w.add(AssetId(1), "euc.data", EntryFlags::default(), 0)
         .unwrap();
     assert!(w
@@ -137,6 +150,16 @@ fn writer_refuses_bad_entries_and_redirects() {
         long.redirect(AssetId(100 + k), AssetId(to)).unwrap();
     }
     assert!(long.finish().is_err());
+    // A hint past the package table.
+    let mut far = w.clone();
+    far.add(AssetId(9), "euc.data", EntryFlags::default(), 1)
+        .unwrap();
+    assert!(far.finish().is_err());
+    let mut unlisted = RegistryWriter::new();
+    unlisted
+        .add(AssetId(1), "euc.data", EntryFlags::default(), 0)
+        .unwrap();
+    assert!(unlisted.finish().is_err(), "entries but no package");
     let empty = RuntimeRegistry::from_bytes(RegistryWriter::new().finish().unwrap()).unwrap();
     assert!(empty.is_empty());
 }
@@ -151,6 +174,84 @@ impl Bytes {
         self.0 ^= self.0 << 17;
         self.0
     }
+}
+
+#[test]
+fn same_entries_in_any_order_give_the_same_bytes() {
+    let rows: Vec<(AssetId, &str)> = (1..=200u128)
+        .map(|k| {
+            (
+                AssetId(k * 0x9E37_79B9),
+                ["euc.mesh", "euc.data", "euc.audio"][k as usize % 3],
+            )
+        })
+        .collect();
+    let build = |order: &[usize]| {
+        let mut w = RegistryWriter::new();
+        w.package(PACKAGE).unwrap();
+        for i in order {
+            let (id, type_name) = rows[*i];
+            w.add(id, type_name, EntryFlags::default(), 0).unwrap();
+        }
+        w.finish().unwrap()
+    };
+    let forward: Vec<usize> = (0..rows.len()).collect();
+    let mut shuffled = forward.clone();
+    let mut rng = Bytes(99);
+    for i in (1..shuffled.len()).rev() {
+        shuffled.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+    }
+    assert_eq!(build(&forward), build(&shuffled));
+}
+
+/// `bytes` with its trailer hash recomputed, so the checks behind the hash see the change.
+fn reseal(mut bytes: Vec<u8>) -> Vec<u8> {
+    let body = bytes.len() - 32;
+    let hash = blake3_of(&bytes[..body]);
+    bytes[body..].copy_from_slice(&hash);
+    bytes
+}
+
+#[test]
+fn reader_refuses_bad_packages_behind_a_valid_hash() {
+    let good = fixture().finish().unwrap();
+    assert!(RuntimeRegistry::from_bytes(reseal(good.clone())).is_ok());
+    // The first entry's hint past the one package.
+    let mut far = good.clone();
+    far[32 + 24..32 + 28].copy_from_slice(&1u32.to_le_bytes());
+    assert!(RuntimeRegistry::from_bytes(reseal(far)).is_err());
+    // Two packages with the same build id.
+    let mut two = fixture();
+    two.package(PACKAGE + 1).unwrap();
+    let twice = two.finish().unwrap();
+    let second = 32 + 8 * 32 + 16;
+    let mut dup = twice.clone();
+    dup[second..second + 16].copy_from_slice(&PACKAGE.to_le_bytes());
+    assert!(RuntimeRegistry::from_bytes(reseal(twice)).is_ok());
+    assert!(RuntimeRegistry::from_bytes(reseal(dup)).is_err());
+    // No package table under six entries, with the offsets made consistent.
+    let table = 32 + 8 * 32;
+    let mut none: Vec<u8> = good[..table]
+        .iter()
+        .chain(&good[table + 16..])
+        .copied()
+        .collect();
+    none[28..32].copy_from_slice(&0u32.to_le_bytes());
+    none[16..24].copy_from_slice(&(table as u64).to_le_bytes());
+    assert!(RuntimeRegistry::from_bytes(reseal(none)).is_err());
+    // A type name no entry uses: the scene's entry moved to the next type (only the scene is
+    // a scene).
+    let mut unused = good.clone();
+    let scene_row = (0..6)
+        .map(|i| 32 + i * 32)
+        .find(|at| {
+            u128::from_le_bytes(good[*at..at + 16].try_into().unwrap())
+                == 0x0193_0000_0000_7000_8000_0000_0000_0001
+        })
+        .unwrap();
+    let scene_type = u32::from_le_bytes(good[scene_row + 16..scene_row + 20].try_into().unwrap());
+    unused[scene_row + 16..scene_row + 20].copy_from_slice(&((scene_type + 1) % 6).to_le_bytes());
+    assert!(RuntimeRegistry::from_bytes(reseal(unused)).is_err());
 }
 
 #[test]
@@ -181,14 +282,13 @@ fn random_bytes_are_refused_without_panicking() {
             bytes[6..8].fill(0);
             bytes[8..12].copy_from_slice(&((rng.next() % 4) as u32).to_le_bytes());
             bytes[12..16].copy_from_slice(&((rng.next() % 3) as u32).to_le_bytes());
+            let packages = rng.next() % 3;
             let rows = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as u64
                 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as u64;
-            bytes[16..24].copy_from_slice(&(32 + rows * 32).to_le_bytes());
+            bytes[16..24].copy_from_slice(&(32 + rows * 32 + packages * 16).to_le_bytes());
             bytes[24..28].copy_from_slice(&((rng.next() % 4) as u32).to_le_bytes());
-            bytes[28..32].fill(0);
-            let body = len - 32;
-            let hash = blake3_of(&bytes[..body]);
-            bytes[body..].copy_from_slice(&hash);
+            bytes[28..32].copy_from_slice(&(packages as u32).to_le_bytes());
+            bytes = reseal(bytes);
         }
         if let Ok(registry) = RuntimeRegistry::from_bytes(bytes) {
             // Anything that passes answers lookups without panicking.
@@ -210,6 +310,7 @@ fn blake3_of(bytes: &[u8]) -> [u8; 32] {
 #[allow(clippy::disallowed_methods)] // Times resolves on the wall clock; not sim code.
 fn bench_mreg_resolve() {
     let mut w = RegistryWriter::new();
+    w.package(PACKAGE).unwrap();
     let mut rng = Bytes(7);
     let mut ids = Vec::new();
     for k in 0..100_000u32 {

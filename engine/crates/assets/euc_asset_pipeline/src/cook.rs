@@ -2,9 +2,9 @@
 //! and stored in the derived-data cache. The asset database's rules run once the metrics are
 //! extracted, against the project's budget profiles. A release cook runs the ship rules,
 //! refuses when anything blocks (an unapproved generated or third-party asset, a missing
-//! licence, an error), and writes an `.mpak` package, its `.mreg` runtime registry, a manifest and the licence
-//! report. A
-//! playtest cook writes the same files and reports ship-blockers without refusing them.
+//! licence, an error), and writes an `.mpak` package, its `.mreg` runtime registry, a
+//! manifest and the licence report. A playtest cook writes the same files and reports
+//! ship-blockers without refusing them.
 //!
 //! Each source cooks as a pure step keyed by its bytes, the files it read, the importer and
 //! processor versions, and the target. Steps run in parallel on kernel jobs.
@@ -613,8 +613,9 @@ impl Cooker {
     /// with an asset record (fonts, scripts, style sheets) are packed as they are, after the
     /// importable sources, unless an import read them (a glTF's buffers). A release cook
     /// returns [`AssetError::Blocked`] when anything blocks, and a playtest cook when an error
-    /// does; otherwise both write `<out>/<target>/content.mpak`, `content.mreg`, `manifest.ron`, the licence
-    /// report and the content's notices (`out` defaults to `<project>/.eucalyptus/cooked`).
+    /// does; otherwise both write `<out>/<target>/content.mpak`, `content.mreg`,
+    /// `manifest.ron`, the licence report and the content's notices (`out` defaults to
+    /// `<project>/.eucalyptus/cooked`).
     pub fn cook(
         &self,
         db: &mut AssetDb,
@@ -1739,14 +1740,18 @@ fn write_release(
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
+    // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
+        build.field(&artifact.id.to_bytes());
+        build.field(artifact.type_id.as_bytes());
     }
     let build_id = u128::from_le_bytes(build.finish().0[..16].try_into().expect("16"));
     let platform = euc_io::package::type_code(&target.platform);
     let mut writer = PackageWriter::new(build_id, platform);
     let mut entries = Vec::new();
     let mut registry = RegistryWriter::new();
+    let package_hint = registry.package(build_id)?;
     for source in &report.sources {
         for artifact in &source.artifacts {
             let path = match &artifact.sub_path {
@@ -1767,7 +1772,7 @@ fn write_release(
             } else {
                 EntryFlags::default()
             };
-            registry.add(artifact.id, &artifact.type_id, flags, 0)?;
+            registry.add(artifact.id, &artifact.type_id, flags, package_hint)?;
             entries.push(ManifestEntry {
                 id: artifact.id,
                 type_id: artifact.type_id.clone(),

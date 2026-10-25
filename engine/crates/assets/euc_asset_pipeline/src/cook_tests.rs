@@ -724,6 +724,33 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
     assert_eq!(package.read_id(tuning).unwrap(), b"(speed: 3)");
     assert!(package.read_id(AssetId(7)).is_err());
     assert!(folder.read_id(tuning).is_err() && folder.resolve(tuning).is_none());
+    let header =
+        euc_io::package::PackageReader::open(&out.join("editor/content.mpak"), VerifyMode::Never)
+            .unwrap()
+            .header()
+            .clone();
+    assert_eq!(registry.packages(), &[header.build_id]);
+
+    // A registry from another cook beside the package refuses the open.
+    let stale = project.0.join("stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::copy(out.join("editor/content.mpak"), stale.join("content.mpak")).unwrap();
+    let mut other = euc_asset_db::RegistryWriter::new();
+    let hint = other.package(header.build_id ^ 1).unwrap();
+    other
+        .add(
+            tuning,
+            "euc.data",
+            euc_asset_db::EntryFlags::default(),
+            hint,
+        )
+        .unwrap();
+    other.write_to(&stale.join(crate::REGISTRY_FILE)).unwrap();
+    let err = Content::open(ContentSource::at(&stale))
+        .err()
+        .expect("a stale registry is refused")
+        .to_string();
+    assert!(err.contains("lists packages"), "{err}");
 
     // No source: every load says so.
     let none = Content::empty();
