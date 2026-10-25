@@ -408,7 +408,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - Read coalescing within `io.coalesce_gap_kb` and a prefetch share cap of `io.prefetch_bandwidth_pct` under contention (IO-02, review).
 - Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, review).
 - The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, review).
-- `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05, review).
+- `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs when a job system is supplied; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05, review). Game reads through `Content` and `Io` still decode on the IO thread until IO-12.
 
 **To do**
 - **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; zstd dictionary training in the cook and LZ4; `Content` mounting with a trusted key.

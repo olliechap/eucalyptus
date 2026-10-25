@@ -194,6 +194,8 @@ impl BlockDecoder {
                 output: dst.len() as u64,
             });
         }
+        // This header check is what enforces the window limit: libzstd's one-shot decode into a
+        // sized buffer does not apply `WindowLogMax`.
         if let Some(window) = window_size(src).filter(|w| *w > 1 << MAX_WINDOW_LOG) {
             return Err(CompressError::Window(window));
         }

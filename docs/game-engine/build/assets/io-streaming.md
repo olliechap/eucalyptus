@@ -18,7 +18,9 @@
   with per-category budgets and pressure.
 - IO-05 (review): `.mpak` v2 compresses blocks with zstd through the new L0 crate `euc_compress`
   (libzstd 1.5.7, BSD-3-Clause), with a raw fallback, per-type dictionaries and decoding on kernel
-  jobs; v1 still mounts. The cook writes at `io.zstd_level` (default 9).
+  jobs when a job system is supplied (`read_level_on`, `PackageMount::with_jobs`); v1 still
+  mounts. The cook writes at `io.zstd_level` (default 9). `Content` and `Io` pass no job system
+  yet, so game reads still decode on the IO thread (IO-12).
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
   io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
   Settings: 20 keys, 16 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
@@ -198,6 +200,23 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### IO-12 Decode stage for game reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | IO-05 | todo |
+
+**Scope.** IO-05 decodes a level's blocks as kernel jobs only when the caller supplies a job system
+(`PackageReader::read_level_on`, or a `PackageMount` built `with_jobs`). `Content` and `Io` do not
+pass one yet, so game reads of compressed packages still decode on the IO thread that read them.
+Give `Io` and `Content` the engine's `JobSystem` so package mounts decode on jobs at streaming
+priority, and make decoding its own stage: `io.max_in_flight_mb` counts stored bytes in flight and
+decoded bytes awaiting a consumer separately, and admission checks a level's uncompressed size from
+the TOC before it reads (IO-05 review ruling 2). Test that IO threads never decode with a job
+system present, and point `bench_zstd_parallel` at the streaming path.
+
+**Spec.** This module's Architecture ("IO threads ... doing no decoding") and Memory.
 
 ## Module rules for implementers
 

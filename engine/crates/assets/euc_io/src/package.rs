@@ -738,7 +738,10 @@ impl PackageReader {
         let extents = Extents::check(&header, len, &name)?;
         let tables = read_at(&mut file, header.toc_off, extents.tables_len)?;
         let names = read_at(&mut file, header.names_off, header.names_len)?;
-        let dicts = read_at(&mut file, header.dict_off, extents.dicts_len)?;
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => read_at(&mut file, header.dict_off, n)?,
+        };
         Self::build(
             name,
             Source::File(Mutex::new(file)),
@@ -764,8 +767,10 @@ impl PackageReader {
         let names = bytes
             [header.names_off as usize..(header.names_off + header.names_len) as usize]
             .to_vec();
-        let dicts = bytes[header.dict_off as usize..(header.dict_off + extents.dicts_len) as usize]
-            .to_vec();
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => bytes[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
+        };
         Self::build(
             name.to_string(),
             Source::Memory(bytes),
@@ -1010,6 +1015,11 @@ impl PackageReader {
         Ok(out)
     }
 
+    /// How many blocks a level is stored in; 0 for a level the package lacks.
+    pub fn level_block_count(&self, id: AssetId, level: u8) -> u32 {
+        self.sub(id, level).map_or(0, |sub| sub.block_count)
+    }
+
     /// [`Self::read_level`], with each block read and decoded as a job on `jobs`.
     pub fn read_level_on(
         &self,
@@ -1221,6 +1231,10 @@ impl Extents {
             return Err(bad("tables overlap"));
         }
         let dicts_len = if header.dict_count == 0 {
+            // Version 1 never read the field; version 2 writes 0 with no dictionaries.
+            if header.version >= 2 && header.dict_off != 0 {
+                return Err(bad("a dictionary offset with no dictionaries"));
+            }
             0
         } else {
             if header.version == 1 || header.dict_count > MAX_DICTS {
@@ -1235,7 +1249,11 @@ impl Extents {
             }
             header.data_off - header.dict_off
         };
-        if dicts_len > u64::from(MAX_DICTS) * (DICT_ENTRY + u64::from(MAX_DICT_BYTES)) {
+        // The region is read whole before any block is checked, so it is bounded by what the
+        // table can describe: each entry and its dictionary, and the padding before the data.
+        let most = u64::from(header.dict_count) * (DICT_ENTRY + u64::from(MAX_DICT_BYTES))
+            + (BLOCK_ALIGN - 1);
+        if header.dict_count > 0 && dicts_len > most {
             return Err(bad("dictionaries run too long"));
         }
         Ok(Self {
@@ -1263,7 +1281,9 @@ fn read_dictionaries(
             zstd_dict_id: r.u32()?,
             codec: {
                 let codec = r.u8()?;
-                r.take(3)?;
+                if r.take(3)? != [0, 0, 0] {
+                    return Err(bad(format!("dictionary {k} has padding set")));
+                }
                 codec
             },
             hash: r.u32()?,

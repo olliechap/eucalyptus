@@ -650,8 +650,8 @@ this crate is in-house. The table lists what we borrow and the references we des
 | `zstd`, `blake3` | latest stable | 0 | Save compression and checksums | None | Keep |
 | `proptest`, `criterion`/`divan` | latest stable | 0 | Property tests and benches | Test-only | Keep |
 
-Licences: each Tier 0 crate here offers MIT or Apache-2.0, except `zstd`, which is not a dependency
-yet; its licence is decided when it is added. GPL engines are studied for design ideas only;
+Licences: each Tier 0 crate here offers MIT or Apache-2.0, except `zstd`, which is decided
+(BSD-3-Clause, IO-05) and used only through `euc_compress`. GPL engines are studied for design ideas only;
 no code, comments or data are copied (agents must be told this explicitly, see traps).
 
 ## Everything needed to be fully operational

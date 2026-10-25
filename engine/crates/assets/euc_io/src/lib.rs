@@ -277,14 +277,32 @@ impl MountSource for MemoryMount {
     }
 }
 
-/// A mounted `.mpak`. Path reads return level 0 of the asset stored for that path.
+/// A mounted `.mpak`. Path reads return level 0 of the asset stored for that path. With a job
+/// system, a level of more than one block is decoded as jobs, one a block; without one, the
+/// IO thread that reads it decodes it.
 pub struct PackageMount {
     reader: PackageReader,
+    jobs: Option<Arc<euc_kernel::JobSystem>>,
 }
 
 impl PackageMount {
     pub fn new(reader: PackageReader) -> Self {
-        Self { reader }
+        Self { reader, jobs: None }
+    }
+
+    /// Decodes multi-block levels as jobs on `jobs`.
+    pub fn with_jobs(mut self, jobs: Arc<euc_kernel::JobSystem>) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    fn read_level(&self, id: AssetId, level: u8) -> Result<Vec<u8>, IoError> {
+        match &self.jobs {
+            Some(jobs) if self.reader.level_block_count(id, level) > 1 => {
+                self.reader.read_level_on(id, level, jobs)
+            }
+            _ => self.reader.read_level(id, level),
+        }
     }
 
     pub fn open(path: &Path, verify: VerifyMode) -> Result<Self, IoError> {
@@ -303,7 +321,7 @@ impl MountSource for PackageMount {
 
     fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
         let id = self.reader.lookup_path(path)?;
-        Some(self.reader.read_level(id, 0))
+        Some(self.read_level(id, 0))
     }
 
     fn contains_asset(&self, id: AssetId) -> bool {
@@ -311,9 +329,7 @@ impl MountSource for PackageMount {
     }
 
     fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
-        self.reader
-            .contains(id)
-            .then(|| self.reader.read_level(id, level))
+        self.reader.contains(id).then(|| self.read_level(id, level))
     }
 
     fn read_asset_range(

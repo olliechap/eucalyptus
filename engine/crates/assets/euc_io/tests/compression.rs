@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use ed25519_dalek::Signer;
 use euc_asset_db::{AssetId, ContentHash};
 use euc_io::package::{Codec, MAX_BLOCK, REQUIRED_FLAGS, VERSION};
+use euc_io::MountSource;
 use euc_io::{
     sign_package, IoError, PackageAsset, PackageMount, PackageReader, PackageSigner, PackageWriter,
     VerifyMode, VerifyingKey, Vfs,
@@ -165,7 +166,25 @@ fn compressed_round_trip() {
         50,
     );
     assert_eq!(vfs.read("mesh.bin").unwrap(), mesh);
+    // A mount with a job system decodes the level's blocks as jobs, to the same bytes.
+    let jobs = std::sync::Arc::new(JobSystem::new(2));
+    let parallel = Vfs::new();
+    parallel.mount(
+        Box::new(
+            PackageMount::open(&path, VerifyMode::FirstRead)
+                .unwrap()
+                .with_jobs(jobs),
+        ),
+        50,
+    );
+    assert!(parallel_reader_blocks(&path) > 1);
+    assert_eq!(parallel.read("mesh.bin").unwrap(), mesh);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn parallel_reader_blocks(path: &std::path::Path) -> u32 {
+    let reader = PackageReader::open(path, VerifyMode::Never).unwrap();
+    reader.level_block_count(AssetId(1), 0)
 }
 
 #[test]
@@ -337,6 +356,14 @@ fn hostile_tables_refused_before_allocation() {
         "too many dictionaries",
     );
     assert_eq!(l.dict_off, 0, "no dictionaries in this fixture");
+    // A dictionary offset with no dictionaries: refused in version 2, never read in version 1.
+    refused(
+        &|b| b[46..54].copy_from_slice(&(u64::MAX - 8).to_le_bytes()),
+        "a dictionary offset past the end with no dictionaries",
+    );
+    let mut v1 = v1_fixture();
+    v1[46..54].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
+    assert!(open(v1).is_ok(), "version 1 ignores the dictionary offset");
 
     // With a dictionary: one over 1 MiB, and one outside its region.
     let mut writer = PackageWriter::new(9, 1);
@@ -361,6 +388,9 @@ fn hostile_tables_refused_before_allocation() {
         }
         assert!(open(bytes).is_err(), "{what} was accepted");
     }
+    let mut padded = with_dict.clone();
+    padded[d + 17] = 1;
+    assert!(open(padded).is_err(), "dictionary padding was accepted");
 }
 
 /// Recomputes block `index`'s stored hash after its bytes changed, so the frame itself, not
@@ -565,12 +595,14 @@ fn bench_zstd_parallel() {
     let data = mesh_vertices(size);
     let bytes = pack(vec![asset(1, "euc.mesh", "big.bin", vec![data.clone()])], 9);
     let reader = PackageReader::from_bytes("bench", bytes, VerifyMode::Never).unwrap();
-    let jobs = JobSystem::new(4);
-    assert_eq!(reader.read_level_on(AssetId(1), 0, &jobs).unwrap(), data);
+    // Through the mount, as streaming reads it.
+    let mount = PackageMount::new(reader).with_jobs(std::sync::Arc::new(JobSystem::new(4)));
+    let read = || mount.read_asset(AssetId(1), 0).unwrap().unwrap();
+    assert_eq!(read(), data);
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
             let started = std::time::Instant::now();
-            std::hint::black_box(reader.read_level_on(AssetId(1), 0, &jobs).unwrap());
+            std::hint::black_box(read());
             size as f64 / started.elapsed().as_secs_f64()
         })
         .collect();
