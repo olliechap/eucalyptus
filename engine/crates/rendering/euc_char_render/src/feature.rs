@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, QueryState, World};
-use euc_geometry::{SkinSource, Skinning};
+use euc_geometry::{SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_reflect::settings::SettingValue;
@@ -155,6 +155,8 @@ struct MeshEntry {
     first_index: u32,
     index_count: u32,
     geometry: euc_renderer::GeometryId,
+    /// The mesh's skinning method; `None` follows `geo.skinning_method`.
+    method: Option<SkinningMethod>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,8 +229,42 @@ impl Characters {
             first_index: range.first_index,
             index_count: range.index_count,
             geometry,
+            method: None,
         });
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
+    }
+
+    /// Skins every character of `mesh`, now and later, with `method`: dual quaternions for a
+    /// mesh whose wrists or forearms twist (no candy-wrapper collapse). `None`, the default,
+    /// follows `geo.skinning_method`, which is linear blending unless changed.
+    pub fn set_mesh_skinning(
+        &self,
+        mesh: CharacterMeshId,
+        method: Option<SkinningMethod>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownMesh(mesh))?
+            .method = method;
+        let state = &*state;
+        for entry in state.characters.values().filter(|c| c.mesh == mesh) {
+            state.skinning.set_instance_method(entry.instance, method);
+        }
+        Ok(())
+    }
+
+    /// The method a mesh's characters are skinned with when set, else `None`.
+    pub fn mesh_skinning(&self, mesh: CharacterMeshId) -> Option<SkinningMethod> {
+        self.lock().meshes.get(mesh.0 as usize)?.method
+    }
+
+    /// The method a character is skinned with: its mesh's, else `geo.skinning_method`'s.
+    pub fn skinning_method(&self, id: CharacterId) -> Option<SkinningMethod> {
+        let state = self.lock();
+        let entry = state.characters.get(&id.0)?;
+        state.skinning.instance_method(entry.instance)
     }
 
     /// Spawns a character in its bind pose (identity joints).
@@ -258,6 +294,7 @@ impl Characters {
         })?;
         scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.source.joints as usize])?;
         state.skinning.add(instance, mesh.source);
+        state.skinning.set_instance_method(instance, mesh.method);
         let id = state.next_id;
         state.next_id += 1;
         state.characters.insert(

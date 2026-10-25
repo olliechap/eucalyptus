@@ -2,7 +2,8 @@
 //! Each test returns early when there is no adapter.
 
 use euc_char_render::{
-    skin_normal, skin_point, CharacterDesc, CharacterFeature, Characters, SkinProfile, SkinWeights,
+    middle_ring_ratio, skin_normal, skin_point, skin_point_dq, twist_arm_mesh, twist_pose,
+    CharacterDesc, CharacterFeature, Characters, SkinProfile, SkinWeights, SkinningMethod,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_renderer::{DebugView, FrameInput, Mat4, MeshData, Renderer, RendererDesc, View, ViewId};
@@ -429,4 +430,115 @@ fn static_meshes_are_refused() {
         .add_mesh(&device, r.scene_mut(), &MeshData::cube(0.5))
         .unwrap_err();
     assert!(matches!(error, euc_char_render::CharacterError::NotSkinned));
+}
+
+fn arm_points(mesh: &MeshData) -> impl Iterator<Item = (Vec3, SkinWeights)> + '_ {
+    mesh.positions.iter().enumerate().map(|(i, p)| {
+        (
+            Vec3::new(p[0], p[1], p[2]),
+            SkinWeights {
+                joints: mesh.joints[i],
+                weights: mesh.weights[i],
+            },
+        )
+    })
+}
+
+#[test]
+fn dq_skinning_preserves_volume_on_twist() {
+    let mesh = twist_arm_mesh();
+    // On the CPU oracles: linear blending collapses the middle of the arm as the twist grows,
+    // dual quaternions keep its cross-section.
+    for degrees in [90.0f32, 135.0, 170.0] {
+        let joints = twist_pose(degrees.to_radians());
+        let linear: Vec<Vec3> = arm_points(&mesh)
+            .map(|(p, w)| skin_point(p, &joints, w))
+            .collect();
+        let dq: Vec<Vec3> = arm_points(&mesh)
+            .map(|(p, w)| skin_point_dq(p, &joints, w))
+            .collect();
+        let (linear, dq) = (middle_ring_ratio(&linear), middle_ring_ratio(&dq));
+        assert!((dq - 1.0).abs() < 0.01, "{degrees}°: dual quaternions {dq}");
+        assert!(linear < 0.75, "{degrees}°: linear {linear}");
+        assert!(dq > linear);
+    }
+
+    // On the GPU: a mesh set to dual quaternions skins that way while geometry's method stays
+    // linear, and another mesh's characters stay linear.
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let twisted = characters
+        .add_mesh(&device, r.scene_mut(), &mesh)
+        .expect("mesh");
+    let plain = characters
+        .add_mesh(&device, r.scene_mut(), &mesh)
+        .expect("mesh");
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.45, 0.4]).standard_material());
+    let spawn = |r: &mut Renderer, mesh, x| {
+        characters
+            .spawn(
+                r.scene_mut(),
+                CharacterDesc::new(mesh, material, at(x, -1.0, 0.0)),
+            )
+            .expect("spawn")
+    };
+    // One spawned before the mesh is set, one after: both follow the mesh.
+    let before = spawn(&mut r, twisted, -0.5);
+    characters
+        .set_mesh_skinning(twisted, Some(SkinningMethod::DualQuat))
+        .unwrap();
+    let after = spawn(&mut r, twisted, 0.0);
+    let linear = spawn(&mut r, plain, 0.5);
+    assert_eq!(characters.skinning().method(), SkinningMethod::Linear);
+    assert_eq!(characters.mesh_skinning(plain), None);
+    let joints = twist_pose(170f32.to_radians());
+    for id in [before, after, linear] {
+        characters
+            .set_pose(r.scene_mut(), id, &matrices(&joints))
+            .unwrap();
+    }
+    r.render(&FrameInput {
+        views: &[camera()],
+        time: 0.0,
+    })
+    .expect("frame");
+    let ratio = |id| {
+        let positions = positions_of(&characters.read_skinned(&device, id).expect("readback"));
+        let r = middle_ring_ratio(&positions);
+        (positions, r)
+    };
+    for id in [before, after] {
+        assert_eq!(
+            characters.skinning_method(id),
+            Some(SkinningMethod::DualQuat)
+        );
+        let (positions, r) = ratio(id);
+        assert!((r - 1.0).abs() < 0.01, "{r}");
+        for (v, (p, w)) in positions.iter().zip(arm_points(&mesh)) {
+            assert!(near([v.x, v.y, v.z], skin_point_dq(p, &joints, w), 1e-4));
+        }
+    }
+    assert_eq!(
+        characters.skinning_method(linear),
+        Some(SkinningMethod::Linear)
+    );
+    assert!(ratio(linear).1 < 0.75);
+    // Back to the default.
+    characters.set_mesh_skinning(twisted, None).unwrap();
+    assert_eq!(
+        characters.skinning_method(after),
+        Some(SkinningMethod::Linear)
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+fn positions_of(skinned: &[euc_char_render::SkinnedVertex]) -> Vec<Vec3> {
+    skinned
+        .iter()
+        .map(|v| Vec3::new(v.position[0], v.position[1], v.position[2]))
+        .collect()
 }

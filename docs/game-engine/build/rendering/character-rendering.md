@@ -105,7 +105,7 @@ no view sees are not skinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | GEOM-04 | todo |
+| P3a | S | GEOM-04 | review |
 
 **Goal.** Optional dual-quaternion skinning per mesh (no candy-wrapper twist at wrists), and `char.*`
 tools (list characters, LOD, drawn counts) with goldens.
@@ -115,6 +115,19 @@ tools (list characters, LOD, drawn counts) with goldens.
 **Done when.** `cargo test -p euc_char_render -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Linear blend stays the default.
+
+**Built.** `Characters::set_mesh_skinning(mesh, Some(method))` skins a mesh's characters, those
+spawned before and after, with that method through a per-instance override in geometry's
+`Skinning` (`set_instance_method`, which fills each job's existing method word); `None`, the
+default, follows `geo.skinning_method`, which stays linear. The tools are named `char_list`
+(`world.read`: a session's `SkinnedCharacter` entities, LOD always `full` until CHAR-05) and
+`char_capture` (`capture`: the built-in twisted arm, linear beside dual quaternions, with each
+arm's cross-section ratio and the drawn counts), with underscores as the other surfaces use rather
+than the `char.*` this WP named. A session has no renderer or character meshes, so the capture
+draws its own scene. The goldens are the full responses written out in
+`euc_engine_mcp/tests/char.rs`; nothing was added under `verify/`. These choices came from the
+decision agent. Tests: `dq_skinning_preserves_volume_on_twist` (CPU oracles at 90° to 170°, and the
+GPU pass against the oracle), and the three contract tests.
 
 ### CHAR-07 Crowds with animation textures
 

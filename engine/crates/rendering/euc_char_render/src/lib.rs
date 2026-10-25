@@ -10,15 +10,24 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod components;
 mod feature;
+mod sample;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
 pub use components::{CharacterPose, SkinnedCharacter};
-pub use euc_geometry::{skin_normal, skin_point, PassTimings, SkinWeights, Skinning};
+pub use euc_geometry::{
+    skin_normal, skin_normal_dq, skin_point, skin_point_dq, PassTimings, SkinWeights, Skinning,
+    SkinningMethod,
+};
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
     CharacterStats, Characters, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
 };
+pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
 
 use euc_renderer::{MaterialParams, RenderError};
 use euc_rhi::RhiError;
