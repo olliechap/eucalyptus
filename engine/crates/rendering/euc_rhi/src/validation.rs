@@ -73,15 +73,26 @@ impl fmt::Display for RhiValidationError {
 /// Most errors the log keeps before it drops the oldest.
 const LOG_CAPACITY: usize = 256;
 
+/// Errors a device-lost report carries: the newest ones, whether or not they were taken.
+pub const RECENT_ERRORS: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct ErrorLog {
     errors: Mutex<Vec<RhiValidationError>>,
+    /// The last [`RECENT_ERRORS`], kept when [`ErrorLog::take`] drains `errors`.
+    recent: Mutex<std::collections::VecDeque<RhiValidationError>>,
     total: AtomicU64,
 }
 
 impl ErrorLog {
     pub(crate) fn push(&self, error: RhiValidationError) {
         self.total.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut recent) = self.recent.lock() {
+            if recent.len() >= RECENT_ERRORS {
+                recent.pop_front();
+            }
+            recent.push_back(error.clone());
+        }
         if let Ok(mut errors) = self.errors.lock() {
             if errors.len() >= LOG_CAPACITY {
                 errors.remove(0);
@@ -98,6 +109,14 @@ impl ErrorLog {
         self.errors
             .lock()
             .map(|mut errors| std::mem::take(&mut *errors))
+            .unwrap_or_default()
+    }
+
+    /// The newest errors, oldest first, without taking them.
+    pub(crate) fn recent(&self) -> Vec<RhiValidationError> {
+        self.recent
+            .lock()
+            .map(|recent| recent.iter().cloned().collect())
             .unwrap_or_default()
     }
 

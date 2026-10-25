@@ -339,6 +339,15 @@ pub struct EncoderStats {
     pub validation_errors: u32,
 }
 
+/// A breadcrumb: one pass a command list recorded, with the pipelines it bound, kept by the
+/// device per submit so a device loss can say which passes were on the GPU (RHI-08).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassMark {
+    pub name: String,
+    /// Labels of the pipelines bound in the pass, in first-bound order.
+    pub pipelines: Vec<String>,
+}
+
 /// A pass's query set with its begin and end slots.
 type PassQueries = Option<(wgpu::QuerySet, Option<u32>, Option<u32>)>;
 
@@ -374,6 +383,7 @@ pub struct CommandEncoder {
     stats: EncoderStats,
     /// The staging ring's frame at the first `copy_from_staging`.
     staging_frame: Option<u64>,
+    passes: Vec<PassMark>,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -383,6 +393,7 @@ pub struct CommandList {
     stats: EncoderStats,
     /// The staging frame its copies read; `Queue::submit` refuses it in a later frame.
     pub(crate) staging_frame: Option<u64>,
+    pub(crate) passes: Vec<PassMark>,
 }
 
 impl CommandList {
@@ -398,6 +409,11 @@ impl CommandList {
 
     pub fn queue(&self) -> QueueKind {
         self.queue
+    }
+
+    /// The passes it recorded, in order.
+    pub fn passes(&self) -> &[PassMark] {
+        &self.passes
     }
 }
 
@@ -418,6 +434,7 @@ impl CommandEncoder {
             open_splits: HashSet::new(),
             stats: EncoderStats::default(),
             staging_frame: None,
+            passes: Vec::new(),
         }
     }
 
@@ -609,6 +626,7 @@ impl CommandEncoder {
         }
         self.bound = Bound::None;
         self.pass_markers = 0;
+        self.breadcrumb(&desc.label);
         let mut colors = Vec::with_capacity(desc.color.len());
         for attachment in &desc.color {
             let view = match self.attachment_view(attachment.target, false) {
@@ -736,6 +754,7 @@ impl CommandEncoder {
         }
         self.bound = Bound::None;
         self.pass_markers = 0;
+        self.breadcrumb(&desc.label);
         let timestamps = self.pass_timestamps(desc.timestamps).unwrap_or(None);
         let timestamp_writes =
             timestamps
@@ -868,9 +887,25 @@ impl CommandEncoder {
 
     // ----- state -----
 
+    /// Records a breadcrumb named `name`: every pass records one as it begins, and a list that
+    /// only copies can name its work with this. On loss the device reports the passes of the
+    /// submits the GPU had not finished.
+    pub fn breadcrumb(&mut self, name: &str) {
+        self.passes.push(PassMark {
+            name: name.to_string(),
+            pipelines: Vec::new(),
+        });
+    }
+
     /// Binds a pipeline. A pending pipeline skips the following draws or dispatches; a failed
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
+        if let Some(mark) = self.passes.last_mut()
+            && let Some(label) = self.device.pipeline_cache().label(pipeline)
+            && !mark.pipelines.contains(&label)
+        {
+            mark.pipelines.push(label);
+        }
         let result = self.device.pipeline_cache().compiled(pipeline);
         match (&mut self.pass, result) {
             (Pass::Render(pass), Ok((CompiledPipeline::Render(raw), push))) => {
@@ -1701,6 +1736,7 @@ impl CommandEncoder {
             stats,
             queue,
             staging_frame,
+            passes,
             ..
         } = self;
         CommandList {
@@ -1708,6 +1744,7 @@ impl CommandEncoder {
             queue,
             stats,
             staging_frame,
+            passes,
         }
     }
 

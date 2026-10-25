@@ -368,7 +368,7 @@ and `SystemClock` sleeps the thread, which the web build will need another way t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-02 | todo |
+| P3a | M | DIAG-02 | review |
 
 **Goal.** A lost device writes a crash report with the last completed pass, and the client can
 recreate the device and its resources or exit cleanly.
@@ -379,6 +379,39 @@ if it can simulate loss, otherwise on the fake path.
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** No panic on loss.
+
+**Built.** The breadcrumbs are kept on the CPU, per submit. `wgpu` cannot write a buffer between
+passes from the command stream, and nothing can be mapped after a loss. Every render and compute
+pass records a `PassMark` (its label and the labels of the pipelines it binds), and
+`CommandEncoder::breadcrumb(name)` names a copy-only list. The timeline keeps the marks of the last
+64 submits by serial. A loss, reported by the driver or made by `Device::simulate_loss(reason)`
+(which marks the timeline, then calls `wgpu`'s `destroy` so the real driver path runs), snapshots
+the completed and submitted serials and the marks. Pending work-done callbacks no longer move the
+completed serial. `Device::lost_info` gives a `DeviceLostInfo`:
+- the last finished pass, which is the last pass of the newest finished submit;
+- the first pass that may have been running;
+- the in-flight passes;
+- the last frame passed to `end_frame`;
+- the newest 64 validation errors, kept even when taken.
+
+The granularity is one submit. `Device::lost_report` and `write_lost_report(dir)` make the crash
+report: diagnostics' new `CrashKind::DeviceLost` with a one-line summary as its message (for
+telemetry's upload), the in-flight passes as its frames, and an `rhi.gpu_crash` attachment
+(`CrashReport::attachments`, a new optional field, so older reports still read). After a loss,
+submits return 0 and submit nothing, `end_frame` and `poll` do nothing, and fallible calls return
+`RhiError::DeviceLost` before reaching `wgpu`. Those calls are `Queue::submit`, `wait`,
+`wait_idle`, buffer, texture, sampler, bind group and timestamp-pool creation, `write_buffer`, the
+reads and readbacks, and swapchain `acquire`. Recovery is the client's job. When `render` finds the
+device lost, it writes the report to `crash_dir` of its crash base (the platform's logs folder,
+none offscreen, or `set_crash_base`), then builds a new device, renderer, features, low-latency
+provider and swapchain, for the same window. `take_device_lost` tells the game to reload what it
+uploaded. `render` returns an error only if no new device can be made. Tests:
+`device_lost_writes_report`, `a_loss_with_work_in_flight_names_the_running_passes` and
+`a_new_device_after_loss_works` on lavapipe (`tests/lost.rs`); the breadcrumb split in
+`lost.rs`; diagnostics' `attachments_round_trip_and_old_reports_still_read`; and the client's
+`recreate_after_loss`. Not built: vendor crash dumps (a licence decision with the native backends,
+P4), the `rhi.simulate_device_lost` agent command (engine-mcp), and reading `rhi.breadcrumbs`
+(phase 4; the marks are always kept). The windowed recovery path is not tested on a real window.
 
 ### RHI-09 Conformance suite to 300 tests
 

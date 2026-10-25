@@ -21,6 +21,16 @@ pub enum CrashKind {
     /// A Windows exception code.
     Exception(u32),
     Hang,
+    /// The GPU device was lost; the RHI's `rhi.gpu_crash` attachment says where.
+    DeviceLost,
+}
+
+/// Structured data a module adds to a report, as JSON text under a dotted name
+/// (`rhi.gpu_crash`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashAttachment {
+    pub name: String,
+    pub json: String,
 }
 
 /// One crash.
@@ -37,6 +47,9 @@ pub struct CrashReport {
     /// The last log lines before the crash.
     pub tail: Vec<LogRecord>,
     pub time_unix_ms: u64,
+    /// Modules' structured data; absent from reports that have none, and from older ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<CrashAttachment>,
 }
 
 /// The build id and session this process writes into its reports.
@@ -91,7 +104,25 @@ impl CrashReport {
             frames,
             tail: Vec::new(),
             time_unix_ms: now_unix_ms(),
+            attachments: Vec::new(),
         }
+    }
+
+    /// Adds `json` under `name`.
+    pub fn with_attachment(mut self, name: impl Into<String>, json: impl Into<String>) -> Self {
+        self.attachments.push(CrashAttachment {
+            name: name.into(),
+            json: json.into(),
+        });
+        self
+    }
+
+    /// The attachment called `name`, if the report has one.
+    pub fn attachment(&self, name: &str) -> Option<&str> {
+        self.attachments
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.json.as_str())
     }
 
     /// Writes the report into `dir` as `report.json`, or `report-2.json` and on when a report
@@ -201,7 +232,26 @@ mod tests {
                 message: "low memory".into(),
             }],
             time_unix_ms,
+            attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn attachments_round_trip_and_old_reports_still_read() {
+        let dir = temp("attachments");
+        let mut lost = report("8", 2_000).with_attachment("rhi.gpu_crash", r#"{"frame":3}"#);
+        lost.kind = CrashKind::DeviceLost;
+        let path = lost.write(&dir).unwrap();
+        let read = CrashReport::read(&path).unwrap();
+        assert_eq!(read, lost);
+        assert_eq!(read.attachment("rhi.gpu_crash"), Some(r#"{"frame":3}"#));
+        assert_eq!(read.attachment("other"), None);
+        // A report with no attachments writes no field, and one written before the field
+        // existed reads with none.
+        let plain = serde_json::to_string(&report("8", 3_000)).unwrap();
+        assert!(!plain.contains("attachments"), "{plain}");
+        let old: CrashReport = serde_json::from_str(&plain).unwrap();
+        assert!(old.attachments.is_empty());
     }
 
     #[test]

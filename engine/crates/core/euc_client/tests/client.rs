@@ -391,3 +391,50 @@ fn client_pauses_and_steps_under_play() {
         "{text}"
     );
 }
+
+#[test]
+fn recreate_after_loss() {
+    let dir = temp("device_lost");
+    let mut client = Client::headless(desc()).unwrap();
+    client.set_crash_base(Some(dir.clone()));
+    let camera = Camera::looking_at(
+        WorldPos(euc_math::DVec3::new(0.0, 2.0, 6.0)),
+        WorldPos::ORIGIN,
+        1.0,
+    );
+    client.render(&camera, None).unwrap();
+    assert!(client.take_device_lost().is_none());
+
+    let old = client.renderer.device().clone();
+    old.simulate_loss("driver reset (test)");
+    // The frame finds the device lost: the client reports it and draws on a new one.
+    client.render(&camera, None).unwrap();
+    let lost = client.take_device_lost().expect("recovered");
+    assert_eq!(lost.info.reason, "driver reset (test)");
+    let report = lost.report.expect("report written");
+    assert!(report.starts_with(&dir), "{}", report.display());
+    let read = euc_diagnostics::CrashReport::read(&report).unwrap();
+    assert_eq!(read.kind, euc_diagnostics::CrashKind::DeviceLost);
+    assert!(read.attachment(euc_rhi::GPU_CRASH_ATTACHMENT).is_some());
+
+    let device = client.renderer.device().clone();
+    assert!(!device.is_lost());
+    assert!(old.is_lost());
+    let features: Vec<&str> = client
+        .renderer
+        .features()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in FEATURES {
+        assert!(features.contains(&name), "{name} in {features:?}");
+    }
+    // The new device draws.
+    client.render(&camera, None).unwrap();
+    assert!(client.take_device_lost().is_none());
+    let (w, h, rgba) = client.capture().unwrap();
+    assert_eq!((w, h), (160, 90));
+    assert!(rgba.iter().any(|&b| b != 0));
+    assert!(device.take_validation_errors().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
