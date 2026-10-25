@@ -23,9 +23,13 @@
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
 - The on-disk pipeline cache (RHI-05, review): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
   at `rhi.pso_cache_path`, versioned, checksummed and written atomically.
+- The upload staging ring (RHI-06, review): every upload (`write_buffer`, `write_buffer_with`,
+  `write_texture`, `create_buffer_init`, `create_texture_with_levels`, `update_buffer`) goes
+  through `Device::staging`, mapped chunks on native and write-through on the web, retired by
+  submission serial; in-stream slices copy between passes (`copy_from_staging`).
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
-  and copy queues, a staging ring, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
-  Settings: 11 keys, 3 live.
+  and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
+  Settings: 11 keys, 4 live.
 
 ## Work packages
 
@@ -156,6 +160,13 @@ the three above plus `a_device_without_a_cache_path_writes_nothing`, codec tests
 Vulkan driver with and without the blob, the driver's own cache warm; if the blob gives no
 meaningful gain, delete `driver_cache` and restore `forbid`.
 
+**Measured (2026-10-25).** A person ran `pso_cache_timing` (27 pipelines, 6 materials) on an
+NVIDIA GeForce RTX 4070 Laptop GPU, Vulkan, driver 566.24, Windows 10.0.26200, with the driver's
+own cache warm: 10 launches without the blob had a median compile of 56.6 ms (spread 11.3 ms), 10
+with the blob 43.5 ms, a 23.1% cut larger than the spread; a cold launch took 270.6 ms. The blob
+gives a meaningful gain on this driver, so `driver_cache` and its `unsafe` call stay. One vendor
+has been measured.
+
 ### RHI-19 Pipeline cache crash-loop guard
 
 | Milestone | Size | Depends on | Status |
@@ -189,20 +200,77 @@ CPU-hour nightly, zero crashes), seeded with files the tests write.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Per-frame uploads (GPU scene deltas, particles, UI) go through a ring of mapped staging
 memory instead of a buffer write per call.
 
-**API.** `StagingRing::alloc(&mut self, bytes: u64, align: u64) -> StagingSlice` and copy helpers;
-frames retire their slices by submission serial.
+**Read first.** `reviews/rhi06-staging-ring.md` (the binding design); `src/device.rs` upload and
+frame code; `src/queue.rs` `Timeline`; `src/command.rs` copies and `update_buffer`;
+`euc_renderer/src/scene.rs` `upload`.
 
-**Tests.** `ring_wraps_after_retire`, `ring_grows_when_full_and_reports`, a property test of
-allocate and retire sequences.
+**API.**
+- `StagingRing` (`Device::staging`, every method `&self`): `alloc(bytes, align, fill) ->
+  Result<StagingSlice, RhiError>`, `write(data, align)`, `write_texture(format, extent, data,
+  bytes_per_row) -> StagingTextureSlice`, `backing`, `frame`, `stats`, `take_events`, `trim`.
+- `CommandEncoder::copy_from_staging` and `copy_staging_to_texture` copy a slice here in the
+  stream; a slice is valid until the end of its frame.
+- `Device::write_buffer_with`, `flush_uploads`; `write_buffer`, `write_texture`,
+  `create_buffer_init`, `create_texture_with_levels` and `update_buffer` keep their signatures and
+  run on the ring.
+- `DeviceDesc::staging: StagingDesc { cap_bytes, backing }`, `StagingStats`, `StagingEvent`,
+  `RhiMemoryReport::staging_bytes` and `staging_in_flight_bytes`, `STAGING_METRICS` and
+  `publish_staging`, `RhiSettings::staging_desc`, `FrameReport::staging` in `euc_renderer`.
+- Frames retire their slices by submission serial.
 
-**Done when.** `cargo test -p euc_rhi -p euc_renderer`; `cargo run -p xtask -- ci`.
+**Settings.** `rhi.staging_ring_mb` live, now the cap on pooled upload staging (read at device
+creation, `restart: true`).
 
-**Review.** No slice is reused before its submission completes.
+**Tests.** In `src/staging.rs`: `ring_wraps_after_retire`, `ring_grows_when_full_and_reports`,
+`staging_alloc_and_retire_hold_their_invariants` (2,000 seeds), `slices_are_aligned_and_padded`,
+`pinned_chunks_wait_for_the_frame_end`, `idle_chunks_trim_after_300_frames`,
+`lost_mappings_drop_the_chunk`, `backing_follows_the_backend`, `staging_metrics_publish_every_gauge`;
+in `src/settings.rs`: `staging_cap_follows_the_setting`. In `tests/staging.rs`, on both backings:
+`write_buffer_goes_through_the_ring`, `in_stream_copies_land_between_commands`,
+`uploads_reuse_chunks_after_the_gpu_finishes`, `large_uploads_use_a_dedicated_chunk`,
+`textures_upload_through_the_ring`, `destroy_after_upload_before_submit_is_safe`,
+`staging_misuse_is_reported_not_panicking`, `both_backings_upload_the_same_bytes`,
+`wait_idle_flushes_pending_uploads`, `parallel_writers_share_the_ring`, `fills_may_upload_again`. In `euc_renderer`:
+`frame_uploads_go_through_the_staging_ring`, `staging_backings_render_identical_frames`. In
+`euc_client`: `device_desc_takes_the_staging_cap`.
+
+**Done when.** `cargo test -p euc_rhi`; `cargo test -p euc_renderer`; `cargo test -p euc_client`;
+`cargo test -p euc_vfx -p euc_ui -p euc_geometry -p euc_lighting -p euc_post -p euc_materials
+-p euc_env_render -p euc_char_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No slice is reused before its submission completes. One ordered upload stream: no
+engine crate calls the `wgpu` queue's writes.
+
+**Built.** `src/staging.rs`: `StagingCore` holds the bookkeeping without `wgpu` (4 MiB pooled
+chunks, dedicated chunks for larger uploads, over-cap chunks past `rhi.staging_ring_mb` that are
+destroyed at retire, LIFO free list, one idle chunk trimmed per frame after 300 frames), and
+`StagingRing` applies it: on Vulkan, D3D12 and Metal `MAP_WRITE | COPY_SRC` chunks created mapped
+and recalled with `map_async`; on WebGPU, GL and Noop a CPU arena sent with one queue write per
+chunk per submit. Each submit closes the open chunks, waits only for in-progress CPU fills, and
+runs the ring's pending copies first; unpinned chunks take that serial, chunks with an in-stream
+slice take the frame's last serial at `end_frame`, and only `serial <= completed` with the mapping
+back returns a chunk to the free list. Deviations from the build spec's API line, as the design
+states: `alloc` takes `&self` (one ring shared by recording threads), a fill closure (no mapped
+view outlives its chunk's unmap) and returns `Result`. `rhi.staging_ring_mb` changes from a
+per-frame ring size to the cap on pooled staging; key, default and range are unchanged. Other
+deviations: `wgpu` 30's mapped views are write-only, so a fill closure writes a per-thread
+scratch that is then copied into the chunk, on both backings, with no lock held and no view open
+while it runs (a fill may upload again; a scratch grown past one chunk is freed after use;
+`write`, `write_buffer` and texture uploads copy straight in); the design's numbers for two CPU tests are inconsistent with
+their setups (three 3 MiB slices cannot share two 4 MiB chunks, and a one-serial lag needs two
+chunks, not three), so `ring_grows_when_full_and_reports` uses 2 MiB slices and
+`ring_wraps_after_retire` checks both the stated clock (two chunks) and a two-frame lag (the stated
+three chunks, 12 MiB); a lost chunk is destroyed once its serial completes, not before;
+`device_desc_takes_the_staging_cap` feeds the setting through a lookup, since the key's `Game`
+scope keeps it out of the player's document. Before `done`: measure one `Renderer::render` with
+10,000 instances dirty a frame and 1,000 small `write_buffer` calls, on lavapipe and one real GPU,
+on `main` and on this change.
 
 ### RHI-07 Frame pacing markers and the low-latency fallback
 
@@ -259,7 +327,8 @@ target. Give the implementer only the API and the module spec, not the backend s
 |---|---|---|---|
 | P4 | XL | RHI-09 | todo |
 
-**Scope.** `euc_rhi_vulkan` over `ash`: instance, device, queue families, TLSF heaps with aliasing.
+**Scope.** `euc_rhi_vulkan` over `ash`: instance, device, queue families, TLSF heaps with aliasing;
+persistently mapped staging behind `StagingRing` (same serial rule) and ReBAR `DeviceUpload` writes.
 `unsafe` is needed here; the crate gets a reviewed `unsafe` allowance and every block a `SAFETY`
 comment.
 
@@ -348,6 +417,47 @@ gated, on Vulkan and D3D12.
 capability-gated neural-shader ops.
 
 **Spec.** Evolution path v3.
+
+### RHI-21 Upload scheduler
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-06 | todo |
+
+**Scope.** Streaming uploads with per-frame byte budgets and deadlines on top of the staging ring;
+held chunks, which stay mapped across an async read and are excluded from submit-close, so
+io-streaming's `GpuUploadSink::begin` can hand out a slice an IO thread fills later; a
+GDeflate-class compute decompression entry point; per-thread allocation blocks if contention shows
+in a benchmark; on the native backends, a real copy queue with timeline waits. Benchmark:
+`bench_staging_alloc` (single thread and 8 threads).
+
+**Read first.** `reviews/rhi06-staging-ring.md`; the io-streaming spec's GPU path
+(`GpuUploadSink`, IO-D6); the module spec's item 11.
+
+### RHI-22 Readback ring
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | RHI-06 | todo |
+
+**Scope.** Pooled `MAP_READ | COPY_DST` chunks for `read_buffer_async`, `read_texture` and the
+pass timer's per-frame resolve readback (today each makes a buffer), retired by the same serial
+rule, with fence-gated futures (module spec item 11).
+
+**Tests.** `readbacks_reuse_chunks`, `async_readback_never_blocks`.
+
+### RHI-23 Staging telemetry and trim on pressure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | RHI-06 | todo |
+
+**Scope.** The client calls `publish_staging` each frame, and the `rhi.memory_report` agent command
+gains the staging rows. GPU memory pressure calls `StagingRing::trim()`; how the pressure signal
+reaches the client is decided with the memory module's owner, and `euc_memory` changes only with
+that owner's approval.
+
+**Tests.** `staging_gauges_follow_the_ring`, `pressure_trims_idle_chunks`.
 
 ## Module rules for implementers
 

@@ -17,6 +17,9 @@ pub const API_VALIDATION: &str = "rhi.api_validation";
 /// `rhi.pso_cache_path`: the folder compiled pipelines persist in; empty is the platform's cache
 /// folder.
 pub const PSO_CACHE_PATH: &str = "rhi.pso_cache_path";
+/// `rhi.staging_ring_mb`: the cap on pooled upload staging, in MiB (16 to 2048), read at device
+/// creation.
+pub const STAGING_RING_MB: &str = "rhi.staging_ring_mb";
 /// The cache file's name inside that folder.
 pub const PSO_CACHE_FILE: &str = "pipelines.mpso";
 
@@ -48,6 +51,8 @@ pub struct RhiSettings {
     pub max_frames_in_flight: u8,
     pub validate: bool,
     pub api_validation: bool,
+    /// `rhi.staging_ring_mb`, for [`RhiSettings::staging_desc`].
+    pub staging_ring_mb: u32,
 }
 
 impl Default for RhiSettings {
@@ -57,6 +62,7 @@ impl Default for RhiSettings {
             max_frames_in_flight: 2,
             validate: cfg!(debug_assertions),
             api_validation: false,
+            staging_ring_mb: 256,
         }
     }
 }
@@ -81,11 +87,23 @@ impl RhiSettings {
         if let Some(on) = lookup(API_VALIDATION).and_then(|v| v.as_bool()) {
             out.api_validation = on;
         }
+        if let Some(mb) = lookup(STAGING_RING_MB).and_then(|v| v.as_f64()) {
+            out.staging_ring_mb = mb.clamp(16.0, 2048.0) as u32;
+        }
         out
     }
 
     pub fn from_resolved(resolved: &Resolved) -> Self {
         Self::from_lookup(&|key| resolved.get(key).cloned())
+    }
+
+    /// The staging ring a new device gets: `rhi.staging_ring_mb` as the cap, the backing
+    /// chosen by the backend.
+    pub fn staging_desc(&self) -> crate::StagingDesc {
+        crate::StagingDesc {
+            cap_bytes: u64::from(self.staging_ring_mb) << 20,
+            backing: crate::StagingBacking::Auto,
+        }
     }
 
     /// Applies the settings that can change on a live device.
@@ -112,6 +130,23 @@ mod tests {
         assert_eq!(settings.max_frames_in_flight, 3);
         assert_eq!(settings.validate, RhiSettings::default().validate);
         assert!(!settings.api_validation);
+    }
+
+    #[test]
+    fn staging_cap_follows_the_setting() {
+        let cap = |value: Option<SettingValue>| {
+            let lookup = move |key: &str| (key == STAGING_RING_MB).then(|| value.clone()).flatten();
+            RhiSettings::from_lookup(&lookup).staging_desc()
+        };
+        assert_eq!(cap(Some(SettingValue::Int(512))).cap_bytes, 512 << 20);
+        assert_eq!(cap(Some(SettingValue::Int(7))).cap_bytes, 16 << 20);
+        assert_eq!(cap(Some(SettingValue::Int(99_999))).cap_bytes, 2048 << 20);
+        assert_eq!(cap(None).cap_bytes, 256 << 20);
+        assert_eq!(
+            cap(Some(SettingValue::Text("lots".into()))).cap_bytes,
+            256 << 20
+        );
+        assert_eq!(cap(None).backing, crate::StagingBacking::Auto);
     }
 
     #[test]

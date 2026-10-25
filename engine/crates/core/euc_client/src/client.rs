@@ -14,7 +14,7 @@ use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
     WindowDesc, WindowMode,
 };
-use euc_reflect::settings::Tier;
+use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
     FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
 };
@@ -261,7 +261,10 @@ impl Client {
             .adapter_for_surface(&surface)
             .ok_or("no GPU adapter can draw to the window")?;
         let device = instance
-            .create_device(adapter, &device_desc(&program, Some(&settings)))
+            .create_device(
+                adapter,
+                &device_desc(&program, Some(&|k| settings.value(k))),
+            )
             .map_err(|e| e.to_string())?;
         // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
         euc_package::prewarm::warm_pipelines(&program, &device);
@@ -790,15 +793,39 @@ fn seconds(ns: u64) -> f64 {
     ns as f64 * 1e-9
 }
 
-/// The device for `program`. With the player's settings, pipelines persist between runs in the
-/// file `rhi.pso_cache_path` names (RHI-05); a headless client keeps them in memory.
-fn device_desc(program: &str, settings: Option<&PlayerSettings>) -> DeviceDesc {
+/// The device for `program`. With the player's settings (`lookup`), pipelines persist between
+/// runs in the file `rhi.pso_cache_path` names (RHI-05) and the staging ring takes
+/// `rhi.staging_ring_mb` as its cap (RHI-06); a headless client keeps pipelines in memory and the
+/// default cap.
+/// Reads one setting by key.
+type SettingLookup<'a> = &'a dyn Fn(&str) -> Option<SettingValue>;
+
+fn device_desc(program: &str, lookup: Option<SettingLookup<'_>>) -> DeviceDesc {
     DeviceDesc {
         label: program.into(),
         max_frames_in_flight: 2,
-        pso_cache: settings.and_then(|settings| {
-            euc_rhi::settings::pso_cache_file(&|k| settings.value(k), program)
-        }),
+        pso_cache: lookup.and_then(|lookup| euc_rhi::settings::pso_cache_file(lookup, program)),
+        staging: lookup
+            .map(|lookup| RhiSettings::from_lookup(lookup).staging_desc())
+            .unwrap_or_default(),
         ..DeviceDesc::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_desc_takes_the_staging_cap() {
+        let lookup = |key: &str| (key == "rhi.staging_ring_mb").then_some(SettingValue::Int(64));
+        assert_eq!(
+            device_desc("game", Some(&lookup)).staging.cap_bytes,
+            64 << 20
+        );
+        assert_eq!(
+            device_desc("game", None).staging,
+            euc_rhi::StagingDesc::default()
+        );
     }
 }

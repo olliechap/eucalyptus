@@ -13,6 +13,8 @@
 //! - [`CommandEncoder`] records passes, draws (direct, indirect, indirect-count), dispatches,
 //!   copies, timestamps and markers into a [`CommandList`] for [`Queue::submit`]. [`Fence`]s are
 //!   timeline values mapped to submissions.
+//! - [`StagingRing`]: the device's upload staging ([`Device::staging`]); `write_buffer` and
+//!   `write_texture` go through it.
 //! - Readback: [`Device::read_texture`] ([`TextureData`] as RGBA8 or floats),
 //!   [`Device::read_buffer`] and [`Device::read_buffer_async`].
 //! - Validation: bad handles and wrong calls are skipped and recorded as coded
@@ -39,6 +41,7 @@ mod queue;
 mod resources;
 pub mod settings;
 mod sprites;
+mod staging;
 mod swapchain;
 mod timed_pass;
 mod types;
@@ -80,6 +83,11 @@ pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};
 pub use settings::RhiSettings;
 pub use sprites::{
     render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteRenderer, SpriteVertex,
+};
+pub use staging::{
+    publish_staging, StagingBacking, StagingDesc, StagingEvent, StagingRing, StagingSlice,
+    StagingStats, StagingTextureSlice, STAGING_CHUNK_BYTES, STAGING_DEFAULT_CAP_BYTES,
+    STAGING_METRICS, STAGING_MIN_ALIGN, STAGING_TEXTURE_ALIGN, STAGING_TRIM_FRAMES,
 };
 pub use swapchain::{PresentMode, Surface, Swapchain, SwapchainDesc, SwapchainImage};
 pub use timed_pass::{

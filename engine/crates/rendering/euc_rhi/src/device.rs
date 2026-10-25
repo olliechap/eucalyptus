@@ -1,7 +1,7 @@
 //! Instance, adapters and the device: resource creation, uploads, readback and frame pacing.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use crate::handle::{handle_type, Pool, RawHandle};
 use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
 use crate::queue::{Fence, Queue, QueueKind, Timeline};
+use crate::staging::{self, StagingDesc, StagingRing};
 use crate::types::{
     AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
     SamplerDesc, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureViewDesc,
@@ -81,6 +82,8 @@ pub struct DeviceDesc {
     /// The `.mpso` file pipelines persist in between runs (RHI-05, `rhi.pso_cache_path`). `None`
     /// keeps them in memory only.
     pub pso_cache: Option<std::path::PathBuf>,
+    /// The upload staging ring's cap and backing (RHI-06, `rhi.staging_ring_mb`).
+    pub staging: StagingDesc,
 }
 
 impl Default for DeviceDesc {
@@ -90,6 +93,7 @@ impl Default for DeviceDesc {
             max_frames_in_flight: 2,
             compressed_textures: true,
             pso_cache: None,
+            staging: StagingDesc::default(),
         }
     }
 }
@@ -324,6 +328,10 @@ pub struct RhiMemoryReport {
     pub pipelines: u32,
     /// Destroyed resources waiting for the GPU to finish with them.
     pub pending_destroy: u32,
+    /// Upload staging alive (pooled plus dedicated chunks; not in `buffers`).
+    pub staging_bytes: u64,
+    /// Upload staging the GPU has not finished reading.
+    pub staging_in_flight_bytes: u64,
 }
 
 /// A texture read back to the CPU, rows tightly packed.
@@ -590,10 +598,20 @@ impl Device {
             Arc::clone(&errors),
             desc.pso_cache.clone(),
         );
+        let completed = Arc::new(AtomicU64::new(0));
+        let staging = Arc::new(StagingRing::new(
+            device.clone(),
+            queue.clone(),
+            info.backend,
+            desc.staging,
+            Arc::clone(&completed),
+        ));
         let timeline = Arc::new(Timeline::new(
             device.clone(),
             queue.clone(),
             Arc::clone(&errors),
+            staging,
+            completed,
         ));
         Ok(Device {
             shared: Arc::new(Shared {
@@ -666,6 +684,20 @@ impl Device {
         &self.shared.pipelines
     }
 
+    /// The upload staging ring every upload goes through.
+    pub fn staging(&self) -> &StagingRing {
+        &self.shared.timeline.staging
+    }
+
+    /// Submits the pending uploads alone. Returns the serial, or 0 when nothing was pending.
+    pub fn flush_uploads(&self) -> u64 {
+        if self.staging().has_pending() {
+            self.shared.timeline.submit_raw(Vec::new())
+        } else {
+            0
+        }
+    }
+
     pub fn create_fence(&self, initial: u64) -> Result<Fence, RhiError> {
         Ok(Fence::new(initial, Arc::clone(&self.shared.timeline)))
     }
@@ -695,7 +727,8 @@ impl Device {
         &self.shared.device
     }
 
-    /// The `wgpu` queue, for such a painter's texture and buffer uploads.
+    /// The `wgpu` queue, for such a painter's texture and buffer uploads. The engine's own
+    /// uploads never use it: they go through [`Device::staging`], in one ordered stream.
     pub fn wgpu_queue(&self) -> &wgpu::Queue {
         &self.shared.queue
     }
@@ -829,11 +862,46 @@ impl Device {
     }
 
     /// Queues an upload that lands before the next submit. Short writes are padded to 4 bytes
-    /// when the buffer has room.
+    /// when the buffer has room. The bytes go through the staging ring and the ring's pending
+    /// upload list copies them.
     pub fn write_buffer(&self, buffer: Buffer, offset: u64, data: &[u8]) -> Result<(), RhiError> {
         if data.is_empty() {
             return Ok(());
         }
+        let raw = self.checked_write(buffer, offset, data.len() as u64)?;
+        self.staging().upload_buffer::<fn(&mut [u8])>(
+            &raw,
+            buffer.raw(),
+            offset,
+            data.len() as u64,
+            Some(data),
+            None,
+        )
+    }
+
+    /// `write_buffer` whose bytes `fill` writes in place (exactly `size` long).
+    /// `fill` follows [`StagingRing::alloc`]'s rules: it may upload again but should only write bytes.
+    pub fn write_buffer_with(
+        &self,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(), RhiError> {
+        if size == 0 {
+            return Ok(());
+        }
+        let raw = self.checked_write(buffer, offset, size)?;
+        self.staging()
+            .upload_buffer(&raw, buffer.raw(), offset, size, None, Some(fill))
+    }
+
+    fn checked_write(
+        &self,
+        buffer: Buffer,
+        offset: u64,
+        len: u64,
+    ) -> Result<wgpu::Buffer, RhiError> {
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -843,21 +911,13 @@ impl Device {
                 "write_buffer offset {offset} is not a multiple of 4"
             )));
         }
-        let padded = (data.len() as u64).div_ceil(4) * 4;
+        let padded = len.div_ceil(4) * 4;
         if offset + padded > size {
             return Err(validation(format!(
-                "write_buffer of {} bytes at {offset} overruns a {size}-byte buffer",
-                data.len()
+                "write_buffer of {len} bytes at {offset} overruns a {size}-byte buffer"
             )));
         }
-        if padded == data.len() as u64 {
-            self.shared.queue.write_buffer(&raw, offset, data);
-        } else {
-            let mut bytes = data.to_vec();
-            bytes.resize(padded as usize, 0);
-            self.shared.queue.write_buffer(&raw, offset, &bytes);
-        }
-        Ok(())
+        Ok(raw)
     }
 
     /// Destroys the buffer once the GPU has finished the work submitted so far.
@@ -1009,29 +1069,26 @@ impl Device {
             Some(entry) => entry.raw.clone(),
             None => return Err(RhiError::InvalidHandle(texture.raw())),
         };
-        let written = self.scoped(|| {
-            for ((mip, row, width, height, depth), data) in copies.into_iter().zip(levels) {
-                self.shared.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &raw,
-                        mip_level: mip,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: Some(height / bh),
-                    },
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: depth,
-                    },
-                );
+        let mut written = Ok(());
+        for ((mip, row, width, height, depth), data) in copies.into_iter().zip(levels) {
+            let region = TextureRegion {
+                mip,
+                origin: [0; 3],
+                extent: [width, height, depth],
+                aspect: TextureAspect::All,
+            };
+            written = self.staging().upload_texture(
+                &raw,
+                texture.raw(),
+                &region,
+                desc.format,
+                data,
+                Some(row),
+            );
+            if written.is_err() {
+                break;
             }
-        });
+        }
         match written {
             Ok(()) => Ok(texture),
             Err(err) => {
@@ -1041,8 +1098,9 @@ impl Device {
         }
     }
 
-    /// Uploads texels into one mip region. `data` rows are tightly packed unless
-    /// `bytes_per_row` says otherwise.
+    /// Uploads texels into one mip region; lands before the next submit. `data` rows are tightly
+    /// packed unless `bytes_per_row` says otherwise. Every check is made before anything is
+    /// staged.
     pub fn write_texture(
         &self,
         texture: Texture,
@@ -1058,8 +1116,7 @@ impl Device {
                 .ok_or(RhiError::InvalidHandle(texture.raw()))?;
             (entry.raw.clone(), entry.desc.clone())
         };
-        let format = desc.format;
-        let (bw, bh, block) = format.block_size();
+        let (bw, bh, block) = desc.format.block_size();
         let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * block);
         let rows = region.extent[1].div_ceil(bh);
         let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
@@ -1070,37 +1127,17 @@ impl Device {
                 data.len()
             )));
         }
-        if region.mip >= u32::from(desc.mip_levels.max(1)) {
-            return Err(validation(format!(
-                "{} has no mip {}",
-                desc.label, region.mip
-            )));
-        }
-        self.scoped(|| {
-            self.shared.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &raw,
-                    mip_level: region.mip,
-                    origin: wgpu::Origin3d {
-                        x: region.origin[0],
-                        y: region.origin[1],
-                        z: region.origin[2],
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(rows),
-                },
-                wgpu::Extent3d {
-                    width: region.extent[0],
-                    height: region.extent[1],
-                    depth_or_array_layers: region.extent[2].max(1),
-                },
-            )
-        })
+        staging::check_texture_upload(&desc, region)?;
+        let mut region = *region;
+        region.extent[2] = region.extent[2].max(1);
+        self.staging().upload_texture(
+            &raw,
+            texture.raw(),
+            &region,
+            desc.format,
+            data,
+            bytes_per_row,
+        )
     }
 
     /// Destroys the texture once the GPU has finished the work submitted so far.
@@ -1607,6 +1644,7 @@ impl Device {
         offset: u64,
         size: u64,
     ) -> Result<Readback, RhiError> {
+        refuse_inside_fill()?;
         if !offset.is_multiple_of(4)
             || !size.is_multiple_of(4)
             || size == 0
@@ -1663,6 +1701,7 @@ impl Device {
         mip: u32,
         layer: u32,
     ) -> Result<TextureData, RhiError> {
+        refuse_inside_fill()?;
         let (raw, desc) = {
             let resources = self.resources();
             let entry = resources
@@ -1765,7 +1804,11 @@ impl Device {
     // ---------- Frames and lifetime ----------
 
     fn retire(&self, item: Retired) {
-        let serial = self.shared.timeline.submitted();
+        // A copy in the staging ring's pending list still writes it: wait for that submit too.
+        // Read before the serial, so a submit in between can only make the wait one longer.
+        let pending = matches!(item, Retired::Buffer(h) | Retired::Texture(h)
+            if self.staging().is_pending_dst(h));
+        let serial = self.shared.timeline.submitted() + u64::from(pending);
         if let Ok(mut retired) = self.shared.retired.lock() {
             retired.push((serial, item));
         }
@@ -1775,6 +1818,7 @@ impl Device {
     pub fn collect_garbage(&self) -> usize {
         self.shared.timeline.poll();
         let done = self.shared.timeline.completed();
+        self.staging().retire(done);
         let ready: Vec<Retired> = match self.shared.retired.lock() {
             Ok(mut retired) => {
                 let (ready, waiting): (Vec<_>, Vec<_>) =
@@ -1824,8 +1868,11 @@ impl Device {
         self.shared.timeline.poll();
     }
 
-    /// Blocks until the GPU has finished everything submitted.
+    /// Blocks until the GPU has finished everything submitted, after submitting any pending
+    /// uploads. Ends the staging ring's frame, so in-stream slices from before it are stale.
     pub fn wait_idle(&self) -> Result<(), RhiError> {
+        self.flush_uploads();
+        self.shared.timeline.end_staging_frame();
         self.shared.timeline.wait_idle()?;
         self.collect_garbage();
         Ok(())
@@ -1842,11 +1889,12 @@ impl Device {
         self.shared.max_frames_in_flight.load(Ordering::Relaxed) as u8
     }
 
-    /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), waits so no more than
-    /// `max_frames_in_flight` frames are queued, then frees destroyed resources the GPU has
-    /// finished with.
+    /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), ends the staging
+    /// ring's frame, waits so no more than `max_frames_in_flight` frames are queued, then frees
+    /// destroyed resources and staging the GPU has finished with.
     pub fn end_frame(&self, _frame: u64) {
         self.resolve_timed_passes();
+        self.shared.timeline.end_staging_frame();
         let serial = self.shared.timeline.submitted();
         let limit = self.max_frames_in_flight() as usize;
         let mut wait_for = Vec::new();
@@ -1873,6 +1921,7 @@ impl Device {
     pub fn memory_report(&self) -> RhiMemoryReport {
         let resources = self.resources();
         let pending = self.shared.retired.lock().map(|r| r.len()).unwrap_or(0);
+        let staging = self.staging().stats();
         RhiMemoryReport {
             buffers: resources.buffers.live() as u32,
             buffer_bytes: resources.buffers.iter().map(|e| e.desc.size).sum(),
@@ -1889,6 +1938,8 @@ impl Device {
             bind_group_layouts: self.shared.layouts.len() as u32,
             pipelines: self.shared.pipelines.stats().entries,
             pending_destroy: pending as u32,
+            staging_bytes: staging.pooled_bytes + staging.dedicated_bytes,
+            staging_in_flight_bytes: staging.in_flight_bytes,
         }
     }
 
@@ -1896,6 +1947,14 @@ impl Device {
     pub fn info_json(&self) -> String {
         self.shared.info.to_json()
     }
+}
+
+/// Readbacks submit, which a staging fill closure may not do.
+fn refuse_inside_fill() -> Result<(), RhiError> {
+    if staging::inside_fill() {
+        return Err(validation("readback inside a staging fill closure".into()));
+    }
+    Ok(())
 }
 
 fn validation(message: String) -> RhiError {

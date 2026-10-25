@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::command::CommandList;
+use crate::staging::{self, StagingRing};
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
 use crate::RhiError;
 
@@ -26,6 +27,9 @@ pub(crate) struct Timeline {
     device: wgpu::Device,
     queue: wgpu::Queue,
     errors: Arc<ErrorLog>,
+    /// Every upload's staging; each submit closes its open chunks and runs its pending copies
+    /// first.
+    pub(crate) staging: Arc<StagingRing>,
     /// Serial of the newest submit; 0 before any.
     submitted: Mutex<u64>,
     completed: Arc<AtomicU64>,
@@ -33,13 +37,21 @@ pub(crate) struct Timeline {
 }
 
 impl Timeline {
-    pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue, errors: Arc<ErrorLog>) -> Self {
+    /// `completed` is shared with `staging`, which reads it to retire chunks.
+    pub(crate) fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        errors: Arc<ErrorLog>,
+        staging: Arc<StagingRing>,
+        completed: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             device,
             queue,
             errors,
+            staging,
             submitted: Mutex::new(0),
-            completed: Arc::new(AtomicU64::new(0)),
+            completed,
             indices: Mutex::new(VecDeque::new()),
         }
     }
@@ -52,14 +64,26 @@ impl Timeline {
         self.completed.load(Ordering::Acquire)
     }
 
-    /// Submits raw command buffers as one serial and returns it.
+    /// Submits raw command buffers as one serial and returns it, after the staging ring's
+    /// pending uploads. Returns 0, and submits nothing, inside a staging fill closure.
     pub(crate) fn submit_raw(&self, buffers: Vec<wgpu::CommandBuffer>) -> u64 {
+        if staging::inside_fill() {
+            self.errors.report(
+                ValidationKind::EncoderState,
+                "submit inside a staging fill closure",
+            );
+            return 0;
+        }
         let Ok(mut submitted) = self.submitted.lock() else {
             return 0;
         };
-        let index = self.queue.submit(buffers);
+        let index = match self.staging.before_submit() {
+            Some(uploads) => self.queue.submit(std::iter::once(uploads).chain(buffers)),
+            None => self.queue.submit(buffers),
+        };
         *submitted += 1;
         let serial = *submitted;
+        self.staging.after_submit(serial);
         let completed = Arc::clone(&self.completed);
         self.queue.on_submitted_work_done(move || {
             completed.fetch_max(serial, Ordering::AcqRel);
@@ -71,6 +95,15 @@ impl Timeline {
             }
         }
         serial
+    }
+
+    /// Ends the staging ring's frame at the newest serial, inside the submit lock so no submit
+    /// can use a pinned chunk once its map is issued.
+    pub(crate) fn end_staging_frame(&self) {
+        let Ok(submitted) = self.submitted.lock() else {
+            return;
+        };
+        self.staging.end_frame(*submitted);
     }
 
     /// Checks for finished work without blocking.
@@ -243,6 +276,25 @@ impl Queue {
         waits: &[(Fence, u64)],
         signals: &[(Fence, u64)],
     ) -> Result<u64, RhiError> {
+        let refuse = |message: String| {
+            let error = RhiValidationError::new(ValidationKind::EncoderState, message);
+            self.errors.push(error.clone());
+            Err(RhiError::Validation(error))
+        };
+        if staging::inside_fill() {
+            return refuse("submit inside a staging fill closure".into());
+        }
+        let frame = self.timeline.staging.frame();
+        for list in &lists {
+            if let Some(copied) = list.staging_frame
+                && copied != frame
+            {
+                return refuse(format!(
+                    "command list copies a staging slice from frame {copied}; the ring is at \
+                     frame {frame}"
+                ));
+            }
+        }
         for (fence, value) in waits {
             if fence.signalled_value() < *value {
                 let error = RhiValidationError::new(
