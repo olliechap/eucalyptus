@@ -136,7 +136,7 @@ where
             return;
         };
         if let Some(raw) = raw_from_window_event(&event, now_ns()) {
-            client.input.push(raw);
+            client.push_input(raw);
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),

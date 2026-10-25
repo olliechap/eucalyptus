@@ -129,7 +129,7 @@ timeline as CPU zones.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-04 | todo |
+| P3a | M | DIAG-04 | review |
 
 **Goal.** An in-game overlay (toggled by a key) shows frame, memory, jobs and net pages from metrics,
 drawn with `euc_ui` by the client.
@@ -145,6 +145,8 @@ drawn with `euc_ui` by the client.
 **Done when.** `cargo test -p euc_diagnostics -p euc_client`; manual check in a game; `cargo run -p xtask -- ci`.
 
 **Review.** Diagnostics stays at L0: no UI dependency.
+
+**Notes (implementer).** The client draws the overlay into the game's own UI tree (`Client::update_ui` or `Client::overlay_ui`), since the client has no font of its own; a game with no UI tree shows none. `ClientDesc::new` starts it hidden so screenshot goldens do not change, and the key works from the start. The manual check in a windowed game has not been done here (the cloud session has no display); `overlay_draws_frame_page_rows` checks the panel's rows, glyphs and sparklines on the CPU, and a CPU render of the frame page is on the dashboard.
 
 ### DIAG-07 Capture sessions
 

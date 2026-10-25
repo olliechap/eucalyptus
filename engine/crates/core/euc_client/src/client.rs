@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
+use euc_diagnostics::{MetricRegistry, Metrics, OverlayPageId, OverlaySettings};
 use euc_kernel::pie::PieLink;
 use euc_kernel::{FramePacer, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
-    known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
-    WindowDesc, WindowMode,
+    known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
+    RawInputEvent, Side, WindowDesc, WindowMode,
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
@@ -27,12 +28,14 @@ use euc_settings::{
     RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
+use euc_ui::{ReactiveCx, UiFrameOutput, UiTree};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, Window};
 
 use crate::audio::Audio;
 use crate::features::Features;
 use crate::input::{Input, InputDesc, PLAYER};
+use crate::overlay::Overlay;
 use crate::play::WindowPlay;
 use crate::telemetry::{forward_settings, open_telemetry, telemetry_settings};
 
@@ -93,6 +96,11 @@ pub struct ClientDesc {
     /// The studio's Play link, for a window that takes pause, step and stop
     /// ([`ClientDesc::play`]).
     pub play: Option<(PieLink, bool)>,
+    /// The diagnostics overlay (`diag.overlay`, `diag.overlay_key`): the page it starts on and
+    /// the key that cycles the pages. It starts hidden here, so screenshots stay clean; a game
+    /// passes `OverlaySettings::from_lookup` of its config for the setting's default, the
+    /// frame page. The key works either way.
+    pub overlay: OverlaySettings,
 }
 
 impl ClientDesc {
@@ -116,6 +124,10 @@ impl ClientDesc {
             strict_math: false,
             pacing: Pacing::Vsync,
             play: None,
+            overlay: OverlaySettings {
+                page: None,
+                ..OverlaySettings::default()
+            },
         }
     }
 
@@ -225,6 +237,7 @@ pub struct Client {
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
     device_lost: Option<DeviceLost>,
+    overlay: Overlay,
 }
 
 /// A GPU device loss the client recovered from (RHI-08). The renderer and its features are new,
@@ -374,6 +387,7 @@ impl Client {
             crash_base,
             device_lost: None,
             frame_dt: None,
+            overlay: Overlay::new(&desc.overlay),
         })
     }
 
@@ -437,6 +451,7 @@ impl Client {
         }
         self.time += dt;
         self.frame_dt = Some(dt);
+        self.overlay.frame(dt, self.latency.last());
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }
@@ -449,6 +464,51 @@ impl Client {
             f64::from(self.time),
         );
         dt
+    }
+
+    /// Hands a window's input event to the game's actions, unless it is the overlay key.
+    pub fn push_input(&mut self, event: RawInputEvent) {
+        if !self.overlay.key_event(&event) {
+            self.input.push(event);
+        }
+    }
+
+    /// The gauges the diagnostics overlay reads. The client sets the frame, latency and memory
+    /// ones; a game sets its job pool's (`euc_diagnostics::publish_jobs`) and its session's
+    /// here too, after registering them in [`Client::metric_registry`].
+    pub fn metrics(&self) -> &Metrics {
+        self.overlay.metrics()
+    }
+
+    /// The metrics the overlay's pages list. The engine's frame, latency, memory and job
+    /// gauges are registered; a page shows the rows whose names start with its prefixes.
+    pub fn metric_registry(&self) -> &MetricRegistry {
+        self.overlay.registry()
+    }
+
+    /// The overlay page shown, `None` when it is hidden.
+    pub fn overlay_page(&self) -> Option<OverlayPageId> {
+        self.overlay.page()
+    }
+
+    pub fn set_overlay_page(&mut self, page: Option<OverlayPageId>) {
+        self.overlay.set_page(page);
+    }
+
+    /// Adds the overlay's panel to `ui` on a HUD screen of its own, updates it, or removes it
+    /// when the overlay is hidden. Call it before `ui.update`, or use [`Client::update_ui`].
+    pub fn overlay_ui(&mut self, ui: &mut UiTree) {
+        self.overlay.apply(ui);
+    }
+
+    /// One frame of the game's UI: the overlay's panel, the update with this frame's menu
+    /// input, and the submit to the UI feature.
+    pub fn update_ui(&mut self, ui: &mut UiTree, cx: &mut ReactiveCx, dt: f32) -> UiFrameOutput {
+        self.overlay.apply(ui);
+        let input = self.input.ui_frame(dt);
+        let out = ui.update(cx, &input);
+        self.features.ui.submit(ui);
+        out
     }
 
     /// Marks `point` now, for a game that steps its own simulation: the client marks the input

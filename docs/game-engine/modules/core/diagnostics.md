@@ -28,7 +28,9 @@
 
 **Done (DIAG-04).** The registry has histogram metrics (`MetricDesc::histogram`) and interned keys: `MetricRegistry::key(name)` returns a `MetricKey`, its index in the catalogue. `Metrics::record(key, value)` adds a sample to the calling thread's own shard with relaxed atomics and no lock after that thread's first record; `Metrics::merge` sums every shard at frame end into the count, sum and five-bucket histogram that `Metrics::recorded(key)` and `snapshot` read. GPU spans share the CPU timeline: `TracyProfiler::record_gpu_spans(&[GpuSpan])` adds each pass as a Tracy GPU zone (a GPU context whose clock is the profiler's) and as a `trace.json` complete event on the `GPU_TRACE_TID` thread with its frame number, and frame marks carry their frame number too. `TracyProfiler::clock` is the `ProfilerClock` the events are stamped with; the RHI takes it (`Device::use_profiler_clock`) and hands its resolved passes over with `Device::record_gpu_spans`, so diagnostics does not depend on the RHI.
 
-**Still to do.** Calling `Metrics::merge` from the kernel's frame end, the `CrashReport`'s `tail.txt`, `write_nonfatal` (the RHI writes its device-lost report with `CrashReport::write` itself), and lookup by session for the engine tools, the `math.*` agent commands, and naming the return addresses in leak diffs. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. Render features time their passes through their own timestamp pools, so they do not show as GPU spans until they move to `Device::timed_pass`, and no client installs the profiler yet. The phase game's overlay is still to do.
+**Done (DIAG-06).** Overlay page models (`overlay.rs`, data only): `OverlayPages` keeps the frame, memory, jobs and net pages (`OverlayPageId`), each the registry's rows under its prefixes (`euc.frame.` and `euc.kernel.latency.`, `euc.mem.`, `euc.kernel.jobs.`, `euc.net.transport.`) with a 120-sample sparkline ring per row. `sample` reads each value once a frame and re-reads the registry's rows only when it grows, so sampling allocates nothing; `view_into` fills a `PageView` (a title and at most 16 `OverlayRow`s), and an empty page says "No data", or "No session" for net. `publish_frame` sets `euc.frame.time_us` and `euc.frame.fps` (`FRAME_METRICS`), `publish_jobs` the `euc.kernel.jobs.*` gauges from a `JobStats` (`JOB_METRICS`), and `publish_memory_system` the memory gauges from the process's `MemorySystem`. `OverlaySettings::from_lookup` reads `diag.overlay` (the page at start, `off` hides it; pages not built yet show the frame page) and `diag.overlay_key` (F1 to F12, F3 by default). `OverlayPageId::next` cycles frame, memory, jobs, net, off. The game client draws the pages with `euc_ui` (see the runtime-kernel spec's game client); this crate has no UI dependency.
+
+**Still to do.** Calling `Metrics::merge` from the kernel's frame end, the `CrashReport`'s `tail.txt`, `write_nonfatal` (the RHI writes its device-lost report with `CrashReport::write` itself), and lookup by session for the engine tools, the `math.*` agent commands, and naming the return addresses in leak diffs. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. Render features time their passes through their own timestamp pools, so they do not show as GPU spans until they move to `Device::timed_pass`, and no client installs the profiler yet. The budgets, tick and slowest-spans pages, and the shipping build's single page, are still to do (v2, P4). Transport and the job system do not publish into the client's `Metrics` themselves: a game calls `publish_jobs` with its pool's stats, and the net page shows "No session" until the session's transport metrics reach the client's registry.
 
 
 ## Purpose and scope
@@ -291,11 +293,13 @@ impl DebugDraw {
 pub struct DebugCommand { /* op, channel, color, space, positions, inline text */ }
 
 // ---------- Overlay ----------
-pub struct OverlayPage;
-impl OverlayPage {
-    pub fn get(name: &str) -> Option<PageView>;   // "frame", "memory", "budgets", "spans"
+pub enum OverlayPageId { Frame, Memory, Jobs, Net }   // budgets, tick, spans arrive at v2
+pub struct OverlayPages;
+impl OverlayPages {
+    pub fn sample(&mut self, registry: &MetricRegistry, metrics: &Metrics);
+    pub fn view_into(&self, id: OverlayPageId, out: &mut PageView);
 }
-pub struct PageView { pub rows: Vec<OverlayRow> }
+pub struct PageView { pub title: &'static str, pub rows: Vec<OverlayRow> }
 pub struct OverlayRow { pub label: &'static str, pub value: f64, pub unit: &'static str, pub spark: [f32; 120] }
 
 // ---------- Crash ----------
@@ -368,7 +372,8 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 | `diag.capture` | false | Boot-time Tracy/Chrome capture |
 | `diag.debug_draw` | true in dev, false in shipping | Master switch |
 | `diag.debug_draw_mask` | all channels in dev | Bitmask of `DebugChannel` |
-| `diag.overlay` | `budgets` in dev, `frame` in shipping | Page name or `off` |
+| `diag.overlay` | `frame` | Page name or `off`; the overlay key cycles the pages |
+| `diag.overlay_key` | `f3` | `f1` to `f12` |
 | `diag.budget_breach_frames` | 3 | Default for monitors that do not override |
 | `diag.crash_tail_lines` | 64 | Refresh cost is part of the aggregate budget |
 

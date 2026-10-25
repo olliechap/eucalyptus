@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use euc_kernel::{LatencyMarkers, ProfilerHooks, TaskPriority, LATENCY_SPANS};
+use euc_kernel::{JobStats, LatencyMarkers, ProfilerHooks, TaskPriority, LATENCY_SPANS};
 
 use crate::{MetricDesc, Metrics};
 
@@ -304,6 +304,21 @@ pub const LATENCY_METRICS: [MetricDesc; 7] = [
         "Render submit to the GPU finishing the frame, last frame",
     ),
 ];
+
+/// The `euc.kernel.jobs.*` gauges: the job system's counts since it started.
+pub const JOB_METRICS: [MetricDesc; 3] = [
+    MetricDesc::gauge("euc.kernel.jobs.submitted", "count", "Jobs submitted"),
+    MetricDesc::gauge("euc.kernel.jobs.completed", "count", "Jobs completed"),
+    MetricDesc::gauge("euc.kernel.jobs.panicked", "count", "Jobs that panicked"),
+];
+
+/// Sets the job gauges from the kernel's [`JobStats`].
+pub fn publish_jobs(metrics: &Metrics, stats: &JobStats) {
+    let gauge = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    metrics.set_gauge(JOB_METRICS[0].name, gauge(stats.submitted));
+    metrics.set_gauge(JOB_METRICS[1].name, gauge(stats.completed));
+    metrics.set_gauge(JOB_METRICS[2].name, gauge(stats.panicked));
+}
 
 /// Sets each latency gauge from `markers`. A span the frame missed keeps its last value.
 pub fn publish_latency(metrics: &Metrics, markers: &LatencyMarkers) {
