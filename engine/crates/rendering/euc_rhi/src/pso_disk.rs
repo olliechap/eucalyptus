@@ -83,6 +83,9 @@ pub enum PsoCacheDrop {
     Checksum,
     /// Written on another adapter or driver: the keys are kept, the blob is not.
     DriverChanged,
+    /// The last launch that handed this blob to the driver never presented a frame (its crash
+    /// marker was left behind): the keys are kept, the blob is not.
+    CrashMarker,
 }
 
 /// What the cache found on disk when the device opened.
@@ -214,6 +217,15 @@ pub(crate) fn load(path: &Path, expected: Fingerprint) -> Result<Option<Loaded>,
 }
 
 /// Writes the file at `path` atomically.
+/// The crash marker beside a cache file: `pipelines.mpso` → `pipelines.mpso.loading`. It is
+/// written before a blob is handed to the driver and removed once a frame has presented (or the
+/// cache closes cleanly), so a driver that crashes on its own blob skips it on the next launch.
+pub(crate) fn marker_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".loading");
+    PathBuf::from(name)
+}
+
 pub(crate) fn store(path: &Path, bytes: &[u8]) -> Result<(), String> {
     euc_platform::write_atomic(path, bytes).map_err(|err| err.to_string())
 }

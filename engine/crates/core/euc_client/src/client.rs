@@ -676,6 +676,8 @@ impl Client {
                         }
                         parts.swapchain.present(image);
                         self.latency.mark(LatencyPoint::Present, now_ns());
+                        // The driver survived its cache blob (RHI-19); later calls do nothing.
+                        self.renderer.device().pipeline_cache().mark_first_frame();
                     }
                     Ok(None) => {}
                     Err(e) => eprintln!("{}: swapchain: {e}", self.program),
@@ -692,6 +694,7 @@ impl Client {
                         time,
                     })
                     .map_err(|e| e.to_string())?;
+                self.renderer.device().pipeline_cache().mark_first_frame();
                 match capture {
                     Some(path) => self.save_capture(path),
                     None => Ok(()),

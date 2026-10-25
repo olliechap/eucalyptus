@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::binding::BindGroupLayout;
-use crate::pso_disk::{self, Fingerprint, PsoDiskReport};
+use crate::pso_disk::{self, Fingerprint, PsoCacheDrop, PsoDiskReport};
 use crate::types::{CompareFunction, Format};
 use crate::validation::{ErrorLog, ValidationKind};
 use crate::LayoutStore;
@@ -510,6 +510,9 @@ struct Disk {
     known: HashSet<PipelineKey>,
     /// A pipeline the file did not know compiled, or the file was dropped: save rewrites it.
     dirty: bool,
+    /// The crash marker this run wrote before handing the blob to the driver, until a frame
+    /// presents.
+    marker: Option<PathBuf>,
 }
 
 /// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
@@ -533,8 +536,9 @@ impl PipelineCache {
         let mut known = HashSet::new();
         let mut driver = None;
         let mut dirty = false;
+        let mut marker = None;
         let report = disk.map(|path| {
-            let (loaded, dropped) = match pso_disk::load(&path, fingerprint) {
+            let (loaded, mut dropped) = match pso_disk::load(&path, fingerprint) {
                 Ok(Some(loaded)) => {
                     let dropped = loaded.dropped.clone();
                     (Some(loaded), dropped)
@@ -542,6 +546,14 @@ impl PipelineCache {
                 Ok(None) => (None, None),
                 Err(dropped) => (None, Some(dropped)),
             };
+            let mut blob = loaded.as_ref().and_then(|loaded| loaded.blob.as_ref());
+            let marker_path = pso_disk::marker_path(&path);
+            if blob.is_some() && marker_path.exists() {
+                // The last launch handed this blob over and never presented: skip it once.
+                blob = None;
+                dropped = Some(PsoCacheDrop::CrashMarker);
+            }
+            let _ = std::fs::remove_file(&marker_path);
             if let Some(dropped) = &dropped {
                 dirty = true;
                 errors.report(
@@ -549,8 +561,16 @@ impl PipelineCache {
                     format!("pipeline cache {}: dropped ({dropped:?})", path.display()),
                 );
             }
-            let blob = loaded.as_ref().and_then(|loaded| loaded.blob.as_ref());
+            // Written before the driver sees the blob, so a crash inside it leaves the marker.
+            if blob.is_some() && std::fs::write(&marker_path, b"").is_ok() {
+                marker = Some(marker_path.clone());
+            }
             driver = pso_disk::driver_cache(&device, info, blob);
+            if driver.is_none()
+                && let Some(marker) = marker.take()
+            {
+                let _ = std::fs::remove_file(marker);
+            }
             let blob_bytes = match &driver {
                 Some(_) => blob.map_or(0, |blob| blob.len() as u64),
                 None => 0,
@@ -583,6 +603,7 @@ impl PipelineCache {
                     report,
                     known,
                     dirty,
+                    marker,
                 }),
                 hits: AtomicU64::new(0),
                 misses: AtomicU64::new(0),
@@ -717,6 +738,21 @@ impl PipelineCache {
             }
         }
         stats
+    }
+
+    /// Call once a frame has presented: the driver took this run's cache blob without crashing,
+    /// so its crash marker is removed and the next launch hands the blob over again. Also done
+    /// when the cache closes. Later calls, and calls when no blob was handed over, do nothing.
+    pub fn mark_first_frame(&self) {
+        if let Some(marker) = self
+            .inner
+            .disk
+            .lock()
+            .ok()
+            .and_then(|mut d| d.marker.take())
+        {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 
     /// What the on-disk cache found when the device opened; `None` without a cache path.
@@ -1129,7 +1165,14 @@ impl CacheInner {
 
 impl Drop for CacheInner {
     fn drop(&mut self) {
-        let dirty = self.disk.lock().is_ok_and(|disk| disk.dirty);
+        let (dirty, marker) = match self.disk.lock() {
+            Ok(mut disk) => (disk.dirty, disk.marker.take()),
+            Err(_) => (false, None),
+        };
+        // A clean close is as good as a presented frame: the driver survived the blob.
+        if let Some(marker) = marker {
+            let _ = std::fs::remove_file(marker);
+        }
         // Nothing can report a failure now; the next run starts from the old file.
         if dirty {
             let _ = self.save();
