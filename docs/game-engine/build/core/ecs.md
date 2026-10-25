@@ -453,15 +453,17 @@ server shards; a flagship-scale soak (2M entities, 1 hour, no budget violations)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | todo |
+| P3a | S | MCP-15 | review |
 
-**Scope.** The `ecs_*` tools live in `euc_engine_mcp/src/sessions.rs (`EcsSurface`)` today. Move them into `euc_ecs`
+**Scope.** The `ecs_*` tools lived in `euc_engine_mcp/src/sessions.rs` (`EcsSurface`). Move them into `euc_ecs`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
 diagnostics' `mem_*` surface did (MEM-05). `euc_engine_mcp` only registers the surface and keeps
 its tests passing unchanged. The tools reach a session through the session access that MCP-15 adds, not through `euc_engine_mcp`'s `Sessions`. `euc_ecs` is at L0 like `euc_agent_surface`, so the move needs the peer edge `("euc_ecs", "euc_agent_surface")` in `engine/layers.ron`, a protected file whose change goes to the protected-file review first. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Notes (implementer).** The protected-file review approved the peer edge `("euc_ecs", "euc_agent_surface")` in `engine/layers.ron` on 2026-10-25 (PR #174). The surface is `euc_ecs/src/agent_surface.rs`: `EcsSurface::new(Arc<dyn SessionAccess>, Arc<[ComponentType]>)`, with the entity cap a constructor setting (`max_entities`, default 10,000; the host sets its own beside `MAX_SESSIONS`). `euc_engine_mcp::EcsSurface(SharedSessions)` stays a thin wrapper that hands it the sessions' component types; replacing it with a re-export and a host helper, as KERN-14 did, is a later tidy-up. Tool names, schemas and versions are unchanged.
 
 ## Module rules for implementers
 

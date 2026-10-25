@@ -96,6 +96,8 @@
         // (engine-mcp build spec, MCP-01).
         ("euc_agent_surface", "euc_agent_surface_macros"),
         ("euc_agent_surface", "euc_reflect"),
+        // The ecs_* agent surface, behind ECS's `tools` feature (ECS-15, EMCP-D1, MCP-15).
+        ("euc_ecs", "euc_agent_surface"),
         ("euc_ecs", "euc_kernel"),
         ("euc_ecs", "euc_memory"),
         // Components that derive `Reflect` are read and written by name (ECS-07).

@@ -11,11 +11,15 @@
 // Only `chunk` (aligned column chunks) uses `unsafe`; it allows it locally.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod chunk;
 mod query;
 mod storage;
 mod system;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{ComponentType, EcsSurface};
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,

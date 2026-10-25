@@ -19,7 +19,8 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }
-euc_ecs = { workspace = true }
+# ECS hosts the ecs_* surface (ECS-15); this crate registers it.
+euc_ecs = { workspace = true, features = ["tools"] }
 euc_kernel = { workspace = true, features = ["tools"] }
 euc_io = { workspace = true, features = ["tools"] }
 euc_input = { workspace = true, features = ["tools"] }
