@@ -914,6 +914,11 @@ impl AudioEngine {
         self.emitters.insert(entity.to_bits(), pose);
     }
 
+    /// Where an emitter is, when it has been placed.
+    pub fn emitter(&self, entity: Entity) -> Option<EmitterPose> {
+        self.emitters.get(&entity.to_bits()).copied()
+    }
+
     pub fn remove_emitter(&mut self, entity: Entity) {
         self.emitters.remove(&entity.to_bits());
     }

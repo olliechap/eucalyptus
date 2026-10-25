@@ -108,7 +108,7 @@ the allocation test still passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-02 | todo |
+| P3a | M | AUD-02 | review |
 
 **Goal.** `euc_audio_world` (L3) syncs listener and emitters from the ECS and implements
 `AcousticQuery` over physics' `SceneQuery`, so occlusion uses real geometry.
