@@ -656,41 +656,7 @@ impl AnimGraphInstance {
             BNode::Blend2D { x, y, points } => {
                 let p = [self.float(*x), self.float(*y)];
                 let n = points.len();
-                // Gradient-band interpolation (Johansen 2009).
-                let mut sum = 0.0;
-                for i in 0..n {
-                    let pi = points[i].0;
-                    let mut w: f32 = 1.0;
-                    for (j, (pj, _)) in points.iter().enumerate() {
-                        if i == j {
-                            continue;
-                        }
-                        let e = [pj[0] - pi[0], pj[1] - pi[1]];
-                        let len2 = e[0] * e[0] + e[1] * e[1];
-                        let d = [p[0] - pi[0], p[1] - pi[1]];
-                        let h = 1.0 - (d[0] * e[0] + d[1] * e[1]) / len2;
-                        w = w.min(h.clamp(0.0, 1.0));
-                    }
-                    out[i] = w;
-                    sum += w;
-                }
-                if sum > 1e-12 {
-                    for w in out.iter_mut().take(n) {
-                        *w /= sum;
-                    }
-                } else {
-                    // Degenerate: the nearest point.
-                    let near = (0..n)
-                        .min_by(|a, b| {
-                            let d = |i: usize| {
-                                let q = points[i].0;
-                                (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)
-                            };
-                            d(*a).total_cmp(&d(*b))
-                        })
-                        .unwrap_or(0);
-                    out[near] = 1.0;
-                }
+                crate::aim::gradient_band_weights(|i| points[i].0, n, p, out);
                 n
             }
             _ => 0,

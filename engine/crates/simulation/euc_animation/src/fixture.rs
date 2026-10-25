@@ -1,5 +1,5 @@
 //! Small neutral fixtures for tests: a two-bone arm, a ten-joint biped (and one with the balls
-//! of its feet), and procedural clips built as importer output (`SkeletonIr`, `AnimationIr`).
+//! of its feet, and one with arms), and procedural clips built as importer output (`SkeletonIr`, `AnimationIr`).
 //! Joint `i` is scene node `i`.
 
 use euc_asset_pipeline::ir::{
@@ -80,6 +80,24 @@ pub fn biped_with_balls() -> SkeletonIr {
         .push(joint("ball_l", Some(4), [0.0, -0.05, 0.12], 10));
     ir.joints
         .push(joint("ball_r", Some(7), [0.0, -0.05, 0.12], 11));
+    ir.inverse_bind = inverse_binds(&ir.joints);
+    ir
+}
+
+/// [`biped`] with arms, after the biped's ten joints: `upperarm_l`, `lowerarm_l` and `hand_l`
+/// from a shoulder 40 cm up the spine and 20 cm to the left, each bone 30 cm along +X, and the
+/// same on the right along -X.
+pub fn biped_with_arms() -> SkeletonIr {
+    let mut ir = biped();
+    ir.name = "biped_with_arms".into();
+    ir.joints.extend([
+        joint("upperarm_l", Some(8), [0.2, 0.4, 0.0], 10),
+        joint("lowerarm_l", Some(10), [0.3, 0.0, 0.0], 11),
+        joint("hand_l", Some(11), [0.3, 0.0, 0.0], 12),
+        joint("upperarm_r", Some(8), [-0.2, 0.4, 0.0], 13),
+        joint("lowerarm_r", Some(13), [-0.3, 0.0, 0.0], 14),
+        joint("hand_r", Some(14), [-0.3, 0.0, 0.0], 15),
+    ]);
     ir.inverse_bind = inverse_binds(&ir.joints);
     ir
 }
