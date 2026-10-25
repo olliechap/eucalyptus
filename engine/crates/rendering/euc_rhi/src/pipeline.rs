@@ -8,13 +8,15 @@
 //! compiles in the caller, for start-up and tools. A pipeline that fails to compile is
 //! [`PipelineStatus::Failed`] with the backend's message; nothing panics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::binding::BindGroupLayout;
+use crate::pso_disk::{self, Fingerprint, PsoDiskReport};
 use crate::types::{CompareFunction, Format};
 use crate::validation::{ErrorLog, ValidationKind};
 use crate::LayoutStore;
@@ -449,6 +451,10 @@ pub struct PipelineCacheStats {
     pub blocking_compiles: u64,
     pub background_compiles: u64,
     pub compile_micros: u64,
+    /// New pipelines whose key the on-disk cache knew (RHI-05). Only counted with a cache path.
+    pub disk_hits: u64,
+    /// New pipelines the on-disk cache did not know.
+    pub disk_misses: u64,
 }
 
 #[derive(Clone)]
@@ -484,11 +490,26 @@ pub(crate) struct CacheInner {
     modules: Mutex<HashMap<ContentHash, wgpu::ShaderModule>>,
     changed: Condvar,
     worker: Mutex<Option<mpsc::Sender<Box<Job>>>>,
+    /// `wgpu`'s driver-level cache, when the backend has one and a cache path is set.
+    driver: Option<wgpu::PipelineCache>,
+    disk: Mutex<Disk>,
     hits: AtomicU64,
     misses: AtomicU64,
     blocking: AtomicU64,
     background: AtomicU64,
     compile_micros: AtomicU64,
+    disk_hits: AtomicU64,
+    disk_misses: AtomicU64,
+}
+
+/// The on-disk side of the cache.
+struct Disk {
+    fingerprint: Fingerprint,
+    report: Option<PsoDiskReport>,
+    /// Keys the file listed, plus those saved since.
+    known: HashSet<PipelineKey>,
+    /// A pipeline the file did not know compiled, or the file was dropped: save rewrites it.
+    dirty: bool,
 }
 
 /// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
@@ -498,12 +519,53 @@ pub struct PipelineCache {
 }
 
 impl PipelineCache {
+    /// A cache for `device`. With `disk`, it reads that `.mpso` file now and writes it back on
+    /// [`Self::save_to_disk`] and when the device is dropped.
     pub(crate) fn new(
         device: wgpu::Device,
+        info: &wgpu::AdapterInfo,
         layouts: Arc<LayoutStore>,
         errors: Arc<ErrorLog>,
+        disk: Option<PathBuf>,
     ) -> Self {
         let features = device.features();
+        let fingerprint = Fingerprint::of(info);
+        let mut known = HashSet::new();
+        let mut driver = None;
+        let mut dirty = false;
+        let report = disk.map(|path| {
+            let (loaded, dropped) = match pso_disk::load(&path, fingerprint) {
+                Ok(Some(loaded)) => {
+                    let dropped = loaded.dropped.clone();
+                    (Some(loaded), dropped)
+                }
+                Ok(None) => (None, None),
+                Err(dropped) => (None, Some(dropped)),
+            };
+            if let Some(dropped) = &dropped {
+                dirty = true;
+                errors.report(
+                    ValidationKind::Backend,
+                    format!("pipeline cache {}: dropped ({dropped:?})", path.display()),
+                );
+            }
+            let blob = loaded.as_ref().and_then(|loaded| loaded.blob.as_ref());
+            driver = pso_disk::driver_cache(&device, info, blob);
+            let blob_bytes = match &driver {
+                Some(_) => blob.map_or(0, |blob| blob.len() as u64),
+                None => 0,
+            };
+            if let Some(loaded) = &loaded {
+                known.extend(loaded.keys.iter().copied());
+            }
+            PsoDiskReport {
+                path,
+                loaded_keys: known.len() as u32,
+                blob_bytes,
+                driver_cache: driver.is_some(),
+                dropped,
+            }
+        });
         Self {
             inner: Arc::new(CacheInner {
                 device,
@@ -515,11 +577,20 @@ impl PipelineCache {
                 modules: Mutex::new(HashMap::new()),
                 changed: Condvar::new(),
                 worker: Mutex::new(None),
+                driver,
+                disk: Mutex::new(Disk {
+                    fingerprint,
+                    report,
+                    known,
+                    dirty,
+                }),
                 hits: AtomicU64::new(0),
                 misses: AtomicU64::new(0),
                 blocking: AtomicU64::new(0),
                 background: AtomicU64::new(0),
                 compile_micros: AtomicU64::new(0),
+                disk_hits: AtomicU64::new(0),
+                disk_misses: AtomicU64::new(0),
             }),
         }
     }
@@ -631,6 +702,8 @@ impl PipelineCache {
             blocking_compiles: self.inner.blocking.load(Ordering::Relaxed),
             background_compiles: self.inner.background.load(Ordering::Relaxed),
             compile_micros: self.inner.compile_micros.load(Ordering::Relaxed),
+            disk_hits: self.inner.disk_hits.load(Ordering::Relaxed),
+            disk_misses: self.inner.disk_misses.load(Ordering::Relaxed),
             ..PipelineCacheStats::default()
         };
         if let Ok(entries) = self.inner.entries.lock() {
@@ -644,6 +717,18 @@ impl PipelineCache {
             }
         }
         stats
+    }
+
+    /// What the on-disk cache found when the device opened; `None` without a cache path.
+    pub fn disk_report(&self) -> Option<PsoDiskReport> {
+        self.inner.disk.lock().ok()?.report.clone()
+    }
+
+    /// Writes the `.mpso` file now: every key it knew plus every pipeline ready this run, and
+    /// the driver blob where there is one. Returns the bytes written. The cache also saves
+    /// itself when the device is dropped, if anything new compiled.
+    pub fn save_to_disk(&self) -> Result<usize, String> {
+        self.inner.save()
     }
 
     pub(crate) fn compiled(
@@ -680,6 +765,16 @@ impl PipelineCache {
             return (*index, None);
         }
         self.inner.misses.fetch_add(1, Ordering::Relaxed);
+        if let Ok(disk) = self.inner.disk.lock()
+            && disk.report.is_some()
+        {
+            let counter = if disk.known.contains(&key) {
+                &self.inner.disk_hits
+            } else {
+                &self.inner.disk_misses
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         let Ok(mut entries) = self.inner.entries.lock() else {
             return (u32::MAX, None);
         };
@@ -795,6 +890,38 @@ impl PipelineCache {
 }
 
 impl CacheInner {
+    fn save(&self) -> Result<usize, String> {
+        let mut disk = self
+            .disk
+            .lock()
+            .map_err(|_| "pipeline cache lock poisoned")?;
+        let path = disk
+            .report
+            .as_ref()
+            .map(|report| report.path.clone())
+            .ok_or("the device has no pipeline cache path")?;
+        let mut keys = disk.known.clone();
+        if let Ok(entries) = self.entries.lock() {
+            keys.extend(
+                entries
+                    .iter()
+                    .filter(|entry| entry.status == PipelineStatus::Ready)
+                    .map(|entry| entry.key),
+            );
+        }
+        let keys: Vec<PipelineKey> = keys.into_iter().collect();
+        let blob = self
+            .driver
+            .as_ref()
+            .and_then(wgpu::PipelineCache::get_data)
+            .unwrap_or_default();
+        let bytes = pso_disk::encode(disk.fingerprint, &keys, &blob);
+        pso_disk::store(&path, &bytes)?;
+        disk.known.extend(keys);
+        disk.dirty = false;
+        Ok(bytes.len())
+    }
+
     fn module(&self, hash: ContentHash, source: &[u8]) -> wgpu::ShaderModule {
         if let Ok(modules) = self.modules.lock()
             && let Some(module) = modules.get(&hash)
@@ -844,7 +971,7 @@ impl CacheInner {
                         module,
                         entry_point: Some(&desc.shader.entry),
                         compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        cache: None,
+                        cache: self.driver.as_ref(),
                     },
                 ))
             }
@@ -870,6 +997,12 @@ impl CacheInner {
                 None => {
                     entry.status = PipelineStatus::Ready;
                     entry.compiled = Some(compiled);
+                    if let Ok(mut disk) = self.disk.lock()
+                        && disk.report.is_some()
+                        && !disk.known.contains(&entry.key)
+                    {
+                        disk.dirty = true;
+                    }
                 }
                 Some(error) => {
                     entry.status = PipelineStatus::Failed;
@@ -989,8 +1122,18 @@ impl CacheInner {
                 },
                 fragment,
                 multiview_mask: None,
-                cache: None,
+                cache: self.driver.as_ref(),
             })
+    }
+}
+
+impl Drop for CacheInner {
+    fn drop(&mut self) {
+        let dirty = self.disk.lock().is_ok_and(|disk| disk.dirty);
+        // Nothing can report a failure now; the next run starts from the old file.
+        if dirty {
+            let _ = self.save();
+        }
     }
 }
 
@@ -1021,5 +1164,73 @@ mod tests {
         assert_eq!(library.len(), 1);
         library.add_wgsl("@compute @workgroup_size(1) fn main() {}");
         assert_eq!(library.len(), 1);
+    }
+
+    #[test]
+    fn driver_change_invalidates() {
+        let dir = std::env::temp_dir().join(format!("euc_rhi_driver_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("pipelines.mpso");
+        let desc = crate::DeviceDesc {
+            pso_cache: Some(path.clone()),
+            ..crate::DeviceDesc::default()
+        };
+        let open = || match crate::Device::headless_with(&desc) {
+            Ok(device) => Some(device),
+            Err(crate::RhiError::NoAdapter) => None,
+            Err(err) => panic!("device: {err}"),
+        };
+        let library = ShaderLibrary::new();
+        let descs: Vec<PipelineDesc> = (1..=2)
+            .map(|n| {
+                PipelineDesc::Compute(ComputePipelineDesc {
+                    label: format!("driver {n}"),
+                    shader: library.stage(
+                        &format!("@compute @workgroup_size({n}, 2) fn main() {{}}"),
+                        "main",
+                    ),
+                    layouts: Vec::new(),
+                    push_constant_bytes: 0,
+                })
+            })
+            .collect();
+        let fingerprint = {
+            let Some(first) = open() else { return };
+            assert_eq!(first.pipeline_cache().prewarm(&descs, &library), 2);
+            first
+                .pipeline_cache()
+                .inner
+                .disk
+                .lock()
+                .unwrap()
+                .fingerprint
+        };
+        // Rewrite the file as if an older driver had written it, blob and all.
+        let bytes = std::fs::read(&path).unwrap();
+        let loaded = pso_disk::decode(&bytes, fingerprint).unwrap();
+        let old = Fingerprint {
+            driver: fingerprint.driver ^ 1,
+            ..fingerprint
+        };
+        std::fs::write(
+            &path,
+            pso_disk::encode(old, &loaded.keys, b"an old driver's blob"),
+        )
+        .unwrap();
+        let device = open().unwrap();
+        let cache = device.pipeline_cache();
+        let report = cache.disk_report().unwrap();
+        assert_eq!(report.dropped, Some(crate::PsoCacheDrop::DriverChanged));
+        assert_eq!((report.loaded_keys, report.blob_bytes), (2, 0));
+        // The keys still count, so prewarm rebuilds the blob for the new driver.
+        assert_eq!(cache.prewarm(&descs, &library), 2);
+        assert_eq!((cache.stats().disk_hits, cache.stats().disk_misses), (2, 0));
+        drop(device);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(pso_disk::decode(&bytes, fingerprint)
+            .unwrap()
+            .dropped
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

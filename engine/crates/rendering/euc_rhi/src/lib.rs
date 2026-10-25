@@ -22,7 +22,9 @@
 //! overlay, reaches it through the `wgpu_*` interop calls on [`Device`], [`CommandEncoder`],
 //! [`CommandList`] and [`Swapchain`], with the `wgpu` re-exported here so the versions match.
 
-#![forbid(unsafe_code)]
+// Only `pso_disk::driver_cache` uses `unsafe` (loading wgpu's pipeline cache, RHI-05); it
+// allows it locally.
+#![deny(unsafe_code)]
 
 mod binding;
 mod caps;
@@ -31,6 +33,7 @@ mod device;
 mod handle;
 mod pass_timer;
 mod pipeline;
+mod pso_disk;
 mod query;
 mod queue;
 mod resources;
@@ -70,6 +73,7 @@ pub use pipeline::{
     RasterState, ShaderLibrary, ShaderStageRef, StableHasher, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode,
 };
+pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};
 pub use queue::{Fence, Queue, QueueKind};
 pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};

@@ -261,7 +261,7 @@ impl Client {
             .adapter_for_surface(&surface)
             .ok_or("no GPU adapter can draw to the window")?;
         let device = instance
-            .create_device(adapter, &device_desc(&program))
+            .create_device(adapter, &device_desc(&program, Some(&settings)))
             .map_err(|e| e.to_string())?;
         // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
         euc_package::prewarm::warm_pipelines(&program, &device);
@@ -287,7 +287,7 @@ impl Client {
         desc.offscreen = true;
         let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
         let device =
-            Device::headless_with(&device_desc(&desc.program)).map_err(|e| e.to_string())?;
+            Device::headless_with(&device_desc(&desc.program, None)).map_err(|e| e.to_string())?;
         let output_format = RendererDesc::default().output_format;
         Self::finish(desc, settings, &device, output_format, None)
     }
@@ -790,10 +790,15 @@ fn seconds(ns: u64) -> f64 {
     ns as f64 * 1e-9
 }
 
-fn device_desc(program: &str) -> DeviceDesc {
+/// The device for `program`. With the player's settings, pipelines persist between runs in the
+/// file `rhi.pso_cache_path` names (RHI-05); a headless client keeps them in memory.
+fn device_desc(program: &str, settings: Option<&PlayerSettings>) -> DeviceDesc {
     DeviceDesc {
         label: program.into(),
         max_frames_in_flight: 2,
+        pso_cache: settings.and_then(|settings| {
+            euc_rhi::settings::pso_cache_file(&|k| settings.value(k), program)
+        }),
         ..DeviceDesc::default()
     }
 }

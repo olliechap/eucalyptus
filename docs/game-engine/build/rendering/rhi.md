@@ -21,10 +21,11 @@
 - No UI code (RHI-04, review): `gpu.rs` and the `egui` feature moved to the studio
   (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
-- **Missing:** native backends, issued split barriers and aliasing, bindless heap, the on-disk
-  pipeline cache (`rhi.pso_cache_path`), separate compute and copy queues, a staging ring, GPU
-  breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
-  Settings: 11 keys, 2 live.
+- The on-disk pipeline cache (RHI-05, review): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
+  at `rhi.pso_cache_path`, versioned, checksummed and written atomically.
+- **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
+  and copy queues, a staging ring, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
+  Settings: 11 keys, 3 live.
 
 ## Work packages
 
@@ -116,7 +117,7 @@ dependencies. Anything the moved code needs from the RHI becomes public API with
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Compiled pipelines persist at `rhi.pso_cache_path`, keyed by content hash, adapter and
 driver version, so the second launch creates no shaders (P3: zero runtime shader compiles).
@@ -134,6 +135,55 @@ WGSL modules. Version and checksum the file; a mismatch drops it.
 **Done when.** `cargo test -p euc_rhi -p euc_materials`; `cargo run -p xtask -- ci`.
 
 **Review.** Cache writes are atomic (temp file and rename).
+
+**Built.** `src/pso_disk.rs` reads and writes the `.mpso` file (format version 1, see the module
+spec's data formats); `DeviceDesc::pso_cache` turns it on, and `euc_client` sets it from
+`rhi.pso_cache_path` (live), by default the user's cache folder for the game. The file keeps the
+keys of every pipeline that compiled and, on Vulkan, `wgpu`'s driver pipeline cache blob, which the
+two `create_*_pipeline` calls now use. A damaged or other-version file is dropped whole; another
+adapter or driver drops only the blob. Saves are `euc_platform::write_atomic`, on
+`PipelineCache::save_to_disk` and on drop when anything new compiled. `PipelineCache::disk_report`
+and the `disk_hits` / `disk_misses` stats show what happened. Loading the blob takes one `unsafe`
+call, approved by a person on 2026-10-25 after an independent design review: the crate's lint is `deny`, the one
+function `pso_disk::driver_cache` allows it, and clippy's `undocumented_unsafe_blocks` is denied.
+Two deviations: the key index holds keys, not replayable descriptions (bind group layout handles
+are per process; prewarm descriptions come from materials' manifest), and the Goal's "creates no
+shaders" cannot hold on `wgpu`, which always builds shader modules, so `second_run_hits_cache`
+asserts zero disk misses and zero blocking compiles, with the blob handed back on Vulkan. Tests:
+the three above plus `a_device_without_a_cache_path_writes_nothing`, codec tests in
+`pso_disk` (round trip, damage, version, other driver, short and random bytes never panic) and
+`the_cache_file_follows_the_setting`. Before `done`: measure the second-launch prewarm on one real
+Vulkan driver with and without the blob, the driver's own cache warm; if the blob gives no
+meaningful gain, delete `driver_cache` and restore `forbid`.
+
+### RHI-19 Pipeline cache crash-loop guard
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | RHI-05 | todo |
+
+**Goal.** A driver that crashes on its own cache blob cannot crash every launch: a marker file is
+written before the blob is handed to the driver and removed after the first frame presents; if the
+marker is still there at boot, the blob is skipped (the keys are kept) and the drop is reported.
+
+**Read first.** `src/pso_disk.rs`, `euc_client`'s first frame.
+
+**Tests.** `a_left_marker_skips_the_blob`, `the_marker_clears_after_the_first_frame`.
+
+**Done when.** `cargo test -p euc_rhi -p euc_client`; `cargo run -p xtask -- ci`.
+
+### RHI-20 Fuzz the `.mpso` loader
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | RHI-05 | todo |
+
+**Goal.** A `cargo fuzz` target on `pso_disk::decode`, as the module spec's fuzz row asks (1
+CPU-hour nightly, zero crashes), seeded with files the tests write.
+
+**Read first.** `src/pso_disk.rs`; the module spec's "Testing and acceptance criteria".
+
+**Done when.** The target builds and a 10-minute local run finds nothing; `cargo run -p xtask -- ci`.
 
 ### RHI-06 Staging ring
 
@@ -303,5 +353,7 @@ capability-gated neural-shader ops.
 
 1. Misuse is a validation error, never a panic.
 2. `wgpu` types never appear in the public API.
-3. `unsafe` only in native backend crates, each block with a `SAFETY` comment and a person's review.
+3. `unsafe` only in native backend crates and the single pipeline-cache load in `euc_rhi`
+   (`pso_disk::driver_cache`, RHI-05), each block with a `SAFETY` comment and a person's review.
+   FFI calls are reviewed and tested on the software driver, not Miri-checked.
 4. The `wgpu` backend stays as the portable fallback.

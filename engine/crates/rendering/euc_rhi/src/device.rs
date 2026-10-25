@@ -78,6 +78,9 @@ pub struct DeviceDesc {
     /// Asks for BC texture compression when the adapter has it. False makes a device that
     /// refuses BC formats as an adapter without them does, to test a decode fallback.
     pub compressed_textures: bool,
+    /// The `.mpso` file pipelines persist in between runs (RHI-05, `rhi.pso_cache_path`). `None`
+    /// keeps them in memory only.
+    pub pso_cache: Option<std::path::PathBuf>,
 }
 
 impl Default for DeviceDesc {
@@ -86,6 +89,7 @@ impl Default for DeviceDesc {
             label: "euc_rhi".into(),
             max_frames_in_flight: 2,
             compressed_textures: true,
+            pso_cache: None,
         }
     }
 }
@@ -216,6 +220,7 @@ fn wanted_features() -> wgpu::Features {
         | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
         | wgpu::Features::RG11B10UFLOAT_RENDERABLE
         | wgpu::Features::CLEAR_TEXTURE
+        | wgpu::Features::PIPELINE_CACHE
 }
 
 /// Limits for a new device.
@@ -578,8 +583,13 @@ impl Device {
         );
         info.caps = caps.clone();
         let layouts = Arc::new(LayoutStore::default());
-        let pipelines =
-            PipelineCache::new(device.clone(), Arc::clone(&layouts), Arc::clone(&errors));
+        let pipelines = PipelineCache::new(
+            device.clone(),
+            &adapter.get_info(),
+            Arc::clone(&layouts),
+            Arc::clone(&errors),
+            desc.pso_cache.clone(),
+        );
         let timeline = Arc::new(Timeline::new(
             device.clone(),
             queue.clone(),

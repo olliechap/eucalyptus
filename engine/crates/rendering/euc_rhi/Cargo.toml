@@ -21,9 +21,11 @@ pollster = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]
-unsafe_code = "forbid"
+# `src/pso_disk.rs` allows it for one call, `wgpu::Device::create_pipeline_cache` (RHI-05).
+unsafe_code = "deny"
 
 [lints.clippy]
+undocumented_unsafe_blocks = "deny"
 # euc_rhi is a client crate: it never runs on the fixed tick of a server, so the determinism
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
