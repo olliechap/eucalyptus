@@ -1161,3 +1161,24 @@ fn the_marker_clears_after_the_first_frame() {
     assert!(!marker_of(&path).exists());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn a_killed_skip_launch_does_not_bring_the_blob_back() {
+    let Some(path) = cache_with_blob("killed_skip") else {
+        return;
+    };
+    std::fs::write(marker_of(&path), b"").unwrap();
+    let skip = cached_device(&path).unwrap();
+    assert_eq!(
+        skip.pipeline_cache().disk_report().unwrap().dropped,
+        Some(PsoCacheDrop::CrashMarker)
+    );
+    // Killed before it saves or closes.
+    std::mem::forget(skip);
+    let next = cached_device(&path).unwrap();
+    let report = next.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.loaded_keys, 2, "the keys survive");
+    assert_eq!(report.blob_bytes, 0, "the blob that crashed is gone");
+    drop(next);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

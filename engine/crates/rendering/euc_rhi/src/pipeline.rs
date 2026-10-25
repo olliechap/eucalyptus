@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -500,6 +500,8 @@ pub(crate) struct CacheInner {
     compile_micros: AtomicU64,
     disk_hits: AtomicU64,
     disk_misses: AtomicU64,
+    /// `mark_first_frame` ran, so later calls skip the disk lock.
+    marked: AtomicBool,
 }
 
 /// The on-disk side of the cache.
@@ -549,11 +551,18 @@ impl PipelineCache {
             let mut blob = loaded.as_ref().and_then(|loaded| loaded.blob.as_ref());
             let marker_path = pso_disk::marker_path(&path);
             if blob.is_some() && marker_path.exists() {
-                // The last launch handed this blob over and never presented: skip it once.
+                // The last launch handed this blob over and never presented. The file is
+                // rewritten without it at once, so a launch killed before it saves cannot hand
+                // the same blob over unguarded; until that rewrite lands the marker stays.
                 blob = None;
                 dropped = Some(PsoCacheDrop::CrashMarker);
+                let keys = loaded.as_ref().map_or(&[][..], |loaded| &loaded.keys[..]);
+                if pso_disk::store(&path, &pso_disk::encode(fingerprint, keys, &[])).is_ok() {
+                    let _ = std::fs::remove_file(&marker_path);
+                }
+            } else {
+                let _ = std::fs::remove_file(&marker_path);
             }
-            let _ = std::fs::remove_file(&marker_path);
             if let Some(dropped) = &dropped {
                 dirty = true;
                 errors.report(
@@ -561,9 +570,15 @@ impl PipelineCache {
                     format!("pipeline cache {}: dropped ({dropped:?})", path.display()),
                 );
             }
-            // Written before the driver sees the blob, so a crash inside it leaves the marker.
-            if blob.is_some() && std::fs::write(&marker_path, b"").is_ok() {
-                marker = Some(marker_path.clone());
+            // Written durably before the driver sees the blob, so a crash inside it, or a hang
+            // that ends in a reboot, leaves the marker. Fail closed: a marker that cannot be
+            // written means no blob this launch.
+            if blob.is_some() {
+                if pso_disk::store(&marker_path, b"").is_ok() {
+                    marker = Some(marker_path.clone());
+                } else {
+                    blob = None;
+                }
             }
             driver = pso_disk::driver_cache(&device, info, blob);
             if driver.is_none()
@@ -612,6 +627,7 @@ impl PipelineCache {
                 compile_micros: AtomicU64::new(0),
                 disk_hits: AtomicU64::new(0),
                 disk_misses: AtomicU64::new(0),
+                marked: AtomicBool::new(false),
             }),
         }
     }
@@ -744,6 +760,9 @@ impl PipelineCache {
     /// so its crash marker is removed and the next launch hands the blob over again. Also done
     /// when the cache closes. Later calls, and calls when no blob was handed over, do nothing.
     pub fn mark_first_frame(&self) {
+        if self.inner.marked.swap(true, Ordering::Relaxed) {
+            return;
+        }
         if let Some(marker) = self
             .inner
             .disk
@@ -1169,8 +1188,9 @@ impl Drop for CacheInner {
             Ok(mut disk) => (disk.dirty, disk.marker.take()),
             Err(_) => (false, None),
         };
-        // A clean close is as good as a presented frame: the driver survived the blob.
-        if let Some(marker) = marker {
+        // A clean close is as good as a presented frame: the driver survived the blob. Unwinding
+        // from a panic is not clean, so the marker stays.
+        if let Some(marker) = marker.filter(|_| !std::thread::panicking()) {
             let _ = std::fs::remove_file(marker);
         }
         // Nothing can report a failure now; the next run starts from the old file.

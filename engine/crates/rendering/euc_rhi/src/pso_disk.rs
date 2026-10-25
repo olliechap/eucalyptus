@@ -216,16 +216,18 @@ pub(crate) fn load(path: &Path, expected: Fingerprint) -> Result<Option<Loaded>,
     }
 }
 
-/// Writes the file at `path` atomically.
 /// The crash marker beside a cache file: `pipelines.mpso` → `pipelines.mpso.loading`. It is
-/// written before a blob is handed to the driver and removed once a frame has presented (or the
-/// cache closes cleanly), so a driver that crashes on its own blob skips it on the next launch.
+/// written, durably, before a blob is handed to the driver and removed once a frame has presented
+/// (or the cache closes without a panic), so a driver that crashes on its own blob skips it on
+/// the next launch. Two instances sharing one cache file share the marker too: the second can
+/// take the first's live marker for a crash and drop the blob, which costs only a recompile.
 pub(crate) fn marker_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".loading");
     PathBuf::from(name)
 }
 
+/// Writes the file at `path` atomically.
 pub(crate) fn store(path: &Path, bytes: &[u8]) -> Result<(), String> {
     euc_platform::write_atomic(path, bytes).map_err(|err| err.to_string())
 }
