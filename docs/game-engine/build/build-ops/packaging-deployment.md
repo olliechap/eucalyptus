@@ -27,8 +27,11 @@
   `package_pack` (`asset.write`: a sideload image and zip for this machine, signed with a dev key
   the server makes in memory on its first pack) and `package_verify` (`asset.read`: an image or an
   archive against that key). Nothing reads a key from the repository or uploads.
-- **Missing:** a warm-up that lasts past the first launch (needs the RHI's on-disk pipeline
-  cache, RHI-05) and its loading-screen progress, real signing and store upload (need a person with
+- PKG-04 (review): the warm-up lasts. The first launch's blocking walk writes the RHI's on-disk
+  pipeline cache before it records done; every later launch starts a background boot walk
+  (`BootWarmup`) that builds the payload's pipelines from that cache without blocking the first
+  frame, with progress for a menu. `launch_install` picks the walk; `warm_pipelines` calls it.
+- **Missing:** a loading screen or menu that draws the warm-up progress, real signing and store upload (need a person with
   certificates and accounts), the delta applicator and live patch, DLC, the mod packer, console
   targets, server images, certification reports. Settings: 4
   keys, 2 live.
@@ -101,7 +104,7 @@ the base image reference as a setting for that person to fill.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-05 | todo |
+| P3a | M | RHI-05 | review |
 
 **Goal.** The first-launch warm-up writes the RHI's on-disk pipeline cache, later launches reuse it,
 and a loading screen shows warm-up progress through the existing progress callback.
@@ -115,6 +118,31 @@ and a loading screen shows warm-up progress through the existing progress callba
 
 **Review.** The first-launch hitch gate on the reference GPU needs a person with that GPU; record it
 as not run if none is available.
+
+**Built.** The Decision Maker agent chose the walk for later launches (2026-10-25), since the
+materials spec asks for install-time and background boot prewarm and zero uber-fallback frames
+after boot: a blocking walk on every later launch would grow with the payload and has no driver
+blob to speed it on D3D12 or Metal. `prewarm.rs` now has:
+
+- The blocking walk (`warm_install`, `warm_install_with`). Its `PipelinePrewarm` hook's `finish`
+  calls `PipelineCache::save_to_disk` when the device has a cache path, so the record says done
+  only once the `.mpso` file is written. A device without a path keeps pipelines in memory.
+- `launch_install`, which `warm_pipelines` calls: the blocking walk on a first launch, a driver
+  change, a payload change or an interrupted run, and otherwise a `BootWarmup`. Both come back in
+  `LaunchWarmup`.
+- `BootWarmup` requests every entry through `PsoPrewarmer::request_entry` (new: a non-blocking
+  `get_or_create` on the RHI's compile worker), so a run-time request for the same pipeline shares
+  its handle. `progress()` counts the pipelines no longer pending and never goes down; `wait` and
+  `is_finished` are for tests and tools.
+
+Tests (`tests/prewarm.rs`): `second_launch_skips_compiled_pipelines` (the first launch walks 8
+pipelines and writes the file; the second has no blocking walk, and its boot walk makes 8 disk hits,
+no disk miss and no blocking compile, and a later request shares a handle), `driver_change_reruns_warmup`
+(a record for another driver walks again, then the next launch boots), `progress_reports_monotonic`
+(a walk stopped at 4 and resumed, and a polled boot walk). No test depends on timing: on lavapipe a
+compile from the blob costs as much as a fresh one. The first-launch hitch gate on the reference GPU
+was not run (no person with that GPU). No loading screen draws the progress yet: the client warms
+before it has a swapchain, and it drops the boot walk's handle.
 
 ### PKG-05 Real signing and store upload runs
 

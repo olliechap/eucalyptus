@@ -1,17 +1,28 @@
-//! The first-launch PSO warm-up in one call (`euc_package::prewarm`): a packed install with the
-//! engine's standard payload warms once per driver on a real device, a changed blob is not read,
-//! and a game run from cargo has no package to warm. Returns early with no GPU adapter.
+//! The PSO warm-up in one call (`euc_package::prewarm`): a packed install with the engine's
+//! standard payload warms once per driver on a real device, a changed blob is not read, and a
+//! game run from cargo has no package to warm. The warm-up lasts (PKG-04): the first launch
+//! writes the RHI's on-disk pipeline cache, a later launch builds every pipeline from it in the
+//! background with no new compile, a driver change walks again, and progress never goes back.
+//! Returns early with no GPU adapter.
+
+use std::ops::ControlFlow;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use euc_materials::{MaterialSettings, PsoCook};
 use euc_package::codesign::CodeSignConfig;
 use euc_package::notices::{CrateNotice, Notices};
 use euc_package::pack::{PackRequest, Packager};
-use euc_package::prewarm::{driver_id, warm_install, warm_pipelines, PSO_WARMUP_RECORD};
+use euc_package::prewarm::{
+    driver_id, launch_install, warm_install, warm_install_with, warm_pipelines, PSO_WARMUP_RECORD,
+};
 use euc_package::settings::PackageSettings;
 use euc_package::sign::SigningKey;
-use euc_package::warmup::WarmupOutcome;
+use euc_package::warmup::{
+    DriverId, PrewarmFn, PsoEntry, PsoWarmup, WarmupOutcome, WarmupProgress,
+};
 use euc_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget};
-use euc_rhi::Device;
+use euc_rhi::{Device, DeviceDesc};
 
 fn temp(name: &str) -> std::path::PathBuf {
     let dir =
@@ -114,5 +125,184 @@ fn a_game_run_from_cargo_has_no_package_to_warm() {
     let dir = temp("cargo");
     assert!(warm_install(&dir, &device, &dir.join("record.ron")).is_err());
     assert!(warm_pipelines("euc-package-prewarm-test", &device).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The game's device on this launch, with its on-disk pipeline cache at `cache`.
+fn launch(cache: &Path) -> Option<Device> {
+    Device::headless_with(&DeviceDesc {
+        pso_cache: Some(cache.to_path_buf()),
+        ..DeviceDesc::default()
+    })
+    .ok()
+}
+
+const WAIT: Duration = Duration::from_secs(120);
+
+#[test]
+fn second_launch_skips_compiled_pipelines() {
+    let dir = temp("second");
+    let cache = dir.join("cache").join("pipelines.mpso");
+    let Some(device) = launch(&cache) else {
+        return;
+    };
+    let root = packed(&dir);
+    let record = dir.join("cache").join(PSO_WARMUP_RECORD);
+    let go = &mut |_: &WarmupProgress| ControlFlow::Continue(());
+
+    // The first launch walks the payload, blocking, and writes the cache file.
+    let first = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.report.outcome, WarmupOutcome::Finished);
+    assert_eq!(first.report.prewarmed, 8);
+    assert!(first.boot.is_none());
+    assert!(cache.exists());
+    drop(device);
+
+    // The second launch: no blocking walk, and the boot walk compiles nothing new.
+    let device = launch(&cache).unwrap();
+    let report = device.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.loaded_keys, 8, "{report:?}");
+    let before = device.pipeline_cache().stats();
+    let second = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.report.outcome, WarmupOutcome::AlreadyDone);
+    assert_eq!(second.report.prewarmed, 0);
+    let boot = second.boot.expect("a boot walk");
+    let progress = boot.wait(WAIT);
+    assert_eq!((progress.done, progress.total, progress.failed), (8, 8, 0));
+    assert!(boot.is_finished());
+    let after = device.pipeline_cache().stats();
+    assert_eq!(after.disk_hits - before.disk_hits, 8, "{after:?}");
+    assert_eq!(after.disk_misses, before.disk_misses, "{after:?}");
+    assert_eq!(
+        after.blocking_compiles, before.blocking_compiles,
+        "{after:?}"
+    );
+    assert_eq!(after.ready - before.ready, 8);
+
+    // A run-time request for the same pipeline shares the boot walk's handle.
+    let manifest = std::fs::read_to_string(root.join("pso").join("pso_manifest.ron")).unwrap();
+    let entry = euc_package::warmup::pso_entries(&manifest)
+        .unwrap()
+        .remove(0);
+    let prewarmer = euc_materials::PsoPrewarmer::from_payload(&device, &root.join("pso")).unwrap();
+    prewarmer.request_entry(&entry.text).unwrap();
+    assert_eq!(device.pipeline_cache().stats().misses, after.misses);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn driver_change_reruns_warmup() {
+    let dir = temp("driver");
+    let cache = dir.join("cache").join("pipelines.mpso");
+    let Some(device) = launch(&cache) else {
+        return;
+    };
+    let root = packed(&dir);
+    let record = dir.join("cache").join(PSO_WARMUP_RECORD);
+    // The record says the payload is warm, but for another driver.
+    let payload = PsoWarmup::checked_install(&root, &record).unwrap().unwrap();
+    let old = DriverId {
+        driver_version: "an older driver".into(),
+        ..driver_id(&device)
+    };
+    let mut nothing = PrewarmFn::new(old, |_: &PsoEntry| Ok(()));
+    let ran = payload
+        .warmup
+        .run(&mut nothing, &mut |_| ControlFlow::Continue(()))
+        .unwrap();
+    assert_eq!(ran.outcome, WarmupOutcome::Finished);
+
+    let go = &mut |_: &WarmupProgress| ControlFlow::Continue(());
+    let launch = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    assert_eq!(launch.report.outcome, WarmupOutcome::Finished);
+    assert_eq!(launch.report.prewarmed, 8);
+    assert!(launch.boot.is_none());
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains(&driver_id(&device).label()), "{text}");
+    // Now warm for this driver: the next launch boots instead.
+    let next = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.report.outcome, WarmupOutcome::AlreadyDone);
+    assert!(next.boot.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn progress_reports_monotonic() {
+    let dir = temp("progress");
+    let cache = dir.join("cache").join("pipelines.mpso");
+    let Some(device) = launch(&cache) else {
+        return;
+    };
+    let root = packed(&dir);
+    let record = dir.join("cache").join(PSO_WARMUP_RECORD);
+    let check = |seen: &[WarmupProgress]| {
+        assert_eq!(seen.first().map(|p| p.done), Some(0), "{seen:?}");
+        assert_eq!(
+            seen.last().map(|p| (p.done, p.total)),
+            Some((8, 8)),
+            "{seen:?}"
+        );
+        for pair in seen.windows(2) {
+            assert!(pair[1].done >= pair[0].done, "{seen:?}");
+            assert!(pair[1].fraction() >= pair[0].fraction(), "{seen:?}");
+        }
+        assert!(seen.iter().all(|p| (0.0..=1.0).contains(&p.fraction())));
+    };
+
+    // The blocking walk, stopped half way and resumed: each run's reports go up, and the
+    // resumed run starts where the first stopped.
+    let mut seen = Vec::new();
+    let stopped = warm_install_with(&root, &device, &record, &mut |p| {
+        seen.push(*p);
+        if p.done == 4 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(stopped.outcome, WarmupOutcome::Cancelled);
+    let mut resumed = Vec::new();
+    let finished = warm_install_with(&root, &device, &record, &mut |p| {
+        resumed.push(*p);
+        ControlFlow::Continue(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(finished.outcome, WarmupOutcome::Finished);
+    assert_eq!(resumed.first().map(|p| p.done), Some(4));
+    seen.extend(resumed);
+    check(&seen);
+    drop(device);
+
+    // The boot walk of the next launch, polled as a menu does.
+    let device = launch(&cache).unwrap();
+    let go = &mut |_: &WarmupProgress| ControlFlow::Continue(());
+    let boot = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap()
+        .boot
+        .unwrap();
+    let mut polled = vec![WarmupProgress {
+        done: 0,
+        total: 8,
+        failed: 0,
+    }];
+    let started = Instant::now();
+    while !boot.is_finished() && started.elapsed() < WAIT {
+        polled.push(boot.progress());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    polled.push(boot.progress());
+    check(&polled);
     let _ = std::fs::remove_dir_all(&dir);
 }

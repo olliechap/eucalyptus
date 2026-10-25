@@ -400,6 +400,22 @@ impl PsoPrewarmer {
         }
     }
 
+    /// Asks for one manifest entry's pipeline without waiting: the RHI's compile worker builds
+    /// it, from the driver's cache blob where the on-disk cache has one, and a run-time request
+    /// for the same pipeline gets the same handle, so nothing compiles twice. For the boot walk
+    /// of a later launch.
+    pub fn request_entry(&self, text: &str) -> Result<PipelineHandle, MaterialError> {
+        self.request(&PsoRecord::from_ron(text)?)
+    }
+
+    pub fn request(&self, record: &PsoRecord) -> Result<PipelineHandle, MaterialError> {
+        let desc = record.desc(&self.device)?;
+        Ok(self
+            .device
+            .pipeline_cache()
+            .get_or_create(&desc, &self.library))
+    }
+
     /// Prewarms every entry; returns how many are ready and the errors of the rest.
     pub fn prewarm_all(&self, manifest: &PsoManifest) -> (usize, Vec<MaterialError>) {
         let mut ready = 0;
