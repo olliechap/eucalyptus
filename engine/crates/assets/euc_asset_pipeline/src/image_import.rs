@@ -3,7 +3,7 @@
 //! JPEG decodes through the `image` crate's `jpeg` feature to sRGB RGBA8. KTX2 is read with the
 //! `ktx2` crate: one 2D image (no array layers, cube faces or depth), no supercompression, in a
 //! format the cooked texture has (`R8G8B8A8_UNORM`/`_SRGB`, `R16G16B16A16_SFLOAT`,
-//! `BC5_UNORM_BLOCK`, `BC7_UNORM_BLOCK`/`_SRGB_BLOCK`). Its levels are kept as they are, so a
+//! `BC5_UNORM_BLOCK`, `BC6H_UFLOAT_BLOCK`, `BC7_UNORM_BLOCK`/`_SRGB_BLOCK`). Its levels are kept as they are, so a
 //! cook passes block-compressed levels through without encoding them again. Sizes are checked
 //! against [`MAX_IMAGE_PIXELS`] before any pixels are allocated.
 
@@ -26,6 +26,7 @@ const KTX2_FORMATS: &[(u32, TextureFormat)] = &[
     (37, TextureFormat::Rgba8),
     (43, TextureFormat::Rgba8Srgb),
     (97, TextureFormat::Rgba16F),
+    (143, TextureFormat::Bc6h),
     (141, TextureFormat::Bc5),
     (145, TextureFormat::Bc7),
     (146, TextureFormat::Bc7Srgb),
@@ -127,7 +128,7 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<CookedTexture, AssetError> {
         .map(|(_, format)| *format)
         .ok_or_else(|| {
             fail(format!(
-                "format {raw} is not supported (RGBA8, RGBA16F, BC5, BC7 are)"
+                "format {raw} is not supported (RGBA8, RGBA16F, BC5, BC6H, BC7 are)"
             ))
         })?;
     let (width, height) = (header.pixel_width, header.pixel_height.max(1));

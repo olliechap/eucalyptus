@@ -705,12 +705,13 @@ fn uncooked(texture: &TextureIr) -> CookedTexture {
 }
 
 /// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float
-/// for RGBA16F.
+/// for RGBA16F and BC6H.
 pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
     let (pixels, srgb) = match cooked.format {
-        TextureFormat::Rgba16F => (
+        TextureFormat::Rgba16F | TextureFormat::Bc6h => (
             Pixels::RgbaF32(
-                cooked.mips[0]
+                cooked
+                    .level_rgba16f(0)?
                     .as_chunks::<2>()
                     .0
                     .iter()

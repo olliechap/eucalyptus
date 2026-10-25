@@ -1,5 +1,5 @@
-//! Cooked textures upload to the GPU as their blocks (APIPE-01), on whatever adapter is present
-//! (lavapipe in CI). Returns early when there is no adapter.
+//! Cooked textures upload to the GPU as their blocks (APIPE-01, BC6H in APIPE-06), on whatever
+//! adapter is present (lavapipe in CI). Returns early when there is no adapter.
 
 use euc_asset_pipeline::{
     cook_texture, Compression, CookedTexture, Pixels, TextureFormat, TextureIr, TextureUsage,
@@ -73,6 +73,77 @@ fn sampled(device: &Device, texture: Texture, w: u32, h: u32) -> Vec<u8> {
         encoder.end_compute_pass();
     });
     device.read_buffer(out, 0, size).unwrap()
+}
+
+/// Writes every texel of mip 0 as four floats.
+const PROBE_F32: &str = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(tex, 0);
+    out[id.y * size.x + id.x] = textureLoad(tex, vec2<i32>(id.xy), 0);
+}
+"#;
+
+/// Mip 0 of `texture`, `w` by `h`, as floats sampled on the GPU.
+fn sampled_f32(device: &Device, texture: Texture, w: u32, h: u32) -> Vec<f32> {
+    let layout = device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "float probe",
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::COMPUTE,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+                BindGroupLayoutEntry::new(1, ShaderStages::COMPUTE, BindingType::STORAGE_RW),
+            ],
+        ))
+        .unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "float probe".into(),
+            shader: library.stage(PROBE_F32, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let size = u64::from(w * h * 16);
+    let out = device
+        .create_buffer(&BufferDesc::new(
+            "float probe out",
+            size,
+            BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+        ))
+        .unwrap();
+    let group = device
+        .create_bind_group(&BindGroupDesc::sequential(
+            "float probe",
+            layout,
+            vec![
+                BindingResource::Texture(texture),
+                BindingResource::buffer(out),
+            ],
+        ))
+        .unwrap();
+    device.submit_with("float probe", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("float probe"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch(w, h, 1);
+        encoder.end_compute_pass();
+    });
+    device
+        .read_buffer(out, 0, size)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
 }
 
 /// A 16x16 image with gradients and a hard edge, cooked with mips.
@@ -156,5 +227,113 @@ fn uncompressed_and_partial_block_textures_upload() {
     let mut empty = odd.clone();
     empty.mips.clear();
     assert!(upload_cooked_texture(&device, "empty", &empty, RhiUsage::empty()).is_err());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// The GPU's samples equal the CPU decode bit for bit: both are half floats widened to f32.
+fn assert_exact(gpu: &[f32], cpu: &[f32]) {
+    assert_eq!(gpu.len(), cpu.len());
+    for (i, (g, c)) in gpu.iter().zip(cpu).enumerate() {
+        if i % 4 == 3 {
+            assert_eq!(*g, 1.0, "no alpha in BC6H");
+            continue;
+        }
+        assert_eq!(
+            g.to_bits(),
+            c.to_bits(),
+            "texel {} channel {}: GPU {g}, CPU {c}",
+            i / 4,
+            i % 4
+        );
+    }
+}
+
+fn cpu_decode(texture: &CookedTexture) -> Vec<f32> {
+    texture
+        .level_rgba16f(0)
+        .unwrap()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| euc_asset_pipeline::f16_to_f32(u16::from_le_bytes(*c)))
+        .collect()
+}
+
+/// BC6H's bit layout is checked against the GPU's own decoder: the cook's blocks sample to the
+/// same half floats the CPU decode gives (or, with no BC support, the CPU decode is uploaded
+/// as RGBA16F).
+#[test]
+fn bc6h_samples_like_the_cpu_decode() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let side = 16u32;
+    let texels: Vec<f32> = (0..side * side)
+        .flat_map(|i| {
+            let (x, y) = (i % side, i / side);
+            let level = 0.02 * 2f32.powf(x as f32 * 0.9);
+            [
+                level,
+                level * (0.3 + y as f32 * 0.04),
+                40.0 / (1.0 + y as f32),
+                1.0,
+            ]
+        })
+        .collect();
+    let image = TextureIr {
+        name: "hdr".into(),
+        width: side,
+        height: side,
+        pixels: Pixels::RgbaF32(texels),
+        srgb: false,
+    };
+    let bc6h = cook_texture(&image, TextureUsage::Linear, Compression::Block, true).unwrap();
+    assert_eq!(bc6h.format, TextureFormat::Bc6h);
+    let up = upload_cooked_texture(&device, "bc6h", &bc6h, RhiUsage::empty()).unwrap();
+    if device.caps().texture_compression_bc {
+        assert_eq!((up.format, up.cpu_decoded), (Format::Bc6hRgbUfloat, false));
+    } else {
+        assert_eq!((up.format, up.cpu_decoded), (Format::Rgba16Float, true));
+    }
+    let gpu = sampled_f32(&device, up.texture, side, side);
+    assert_exact(&gpu, &cpu_decode(&bc6h));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// A hand-built mode 11 block that uses every index, between endpoints 0 and 1023 with an
+/// anchor of 7, samples on the GPU exactly as the CPU decodes it.
+#[test]
+fn bc6h_every_index_matches_the_gpu() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut value, mut at) = (0u128, 0u32);
+    let mut put = |v: u32, n: u32| {
+        value |= u128::from(v & ((1 << n) - 1)) << at;
+        at += n;
+    };
+    put(0b00011, 5);
+    for endpoint in [0, 0, 0, 1023, 1023, 1023] {
+        put(endpoint, 10);
+    }
+    put(7, 3);
+    for index in (0..16).filter(|i| *i != 7) {
+        put(index, 4);
+    }
+    let block = CookedTexture {
+        name: "bc6h-indices".into(),
+        format: TextureFormat::Bc6h,
+        usage: TextureUsage::Linear,
+        width: 4,
+        height: 4,
+        mips: vec![value.to_le_bytes().to_vec()],
+    };
+    let cpu = cpu_decode(&block);
+    let mut steps: Vec<u32> = cpu.chunks(4).map(|t| t[0].to_bits()).collect();
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps.len(), 16, "all 16 palette entries are used");
+    let up = upload_cooked_texture(&device, "bc6h-indices", &block, RhiUsage::empty()).unwrap();
+    assert_exact(&sampled_f32(&device, up.texture, 4, 4), &cpu);
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
