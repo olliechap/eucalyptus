@@ -50,8 +50,8 @@ pub const HISTOGRAM: &str = "post.histogram";
 pub const TAA_HISTORY: &str = "post.taa";
 /// Per-view history of the depth TAA saw, for disocclusion.
 pub const TAA_DEPTH: &str = "post.taa_depth";
-/// Per-view history of TAAU's thin-feature lock (Rgba16Float: lock, then the motion it was set
-/// with), only under render scale.
+/// Per-view history of TAA's thin-feature lock (Rgba16Float: lock, then the motion it was set
+/// with), at native resolution and under render scale.
 pub const TAA_LOCK: &str = "post.taa_lock";
 /// HDR after bloom, before exposure and grading (Rgba16Float).
 pub const POST_COLOR: &str = "post.color";
@@ -209,9 +209,8 @@ struct Gpu {
     histogram_layout: BindGroupLayout,
     exposure: PipelineHandle,
     exposure_layout: BindGroupLayout,
+    /// TAA and TAAU (`fs_taa`), which also writes the thin-feature lock.
     taa: PipelineHandle,
-    /// TAA under render scale: `fs_taau`, which also writes the thin-feature lock.
-    taau: PipelineHandle,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
     down: PipelineHandle,
@@ -595,15 +594,6 @@ impl RenderFeature for PostFeature {
                 "fs_taa",
                 taa_layout,
                 hdr,
-                &[ColorTarget::new(Format::R32Float)],
-            )?,
-            taau: fullscreen(
-                ctx,
-                "post.taau",
-                TAA_WGSL,
-                "fs_taau",
-                taa_layout,
-                hdr,
                 &[
                     ColorTarget::new(Format::R32Float),
                     ColorTarget::new(Format::Rgba16Float),
@@ -906,19 +896,13 @@ impl RenderFeature for PostFeature {
                 TAA_DEPTH,
                 GraphTextureDesc::new(ow, oh, Format::R32Float),
             );
-            // Under render scale TAAU also keeps the thin-feature lock.
-            let lock_history = ((w, h) != (ow, oh)).then(|| {
-                graph.history_texture(
-                    view.id,
-                    TAA_LOCK,
-                    GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
-                )
-            });
-            let taa_pipe = if lock_history.is_some() {
-                gpu.taau
-            } else {
-                gpu.taa
-            };
+            // The thin-feature lock, at native resolution and under render scale (POST-14).
+            let lock_history = graph.history_texture(
+                view.id,
+                TAA_LOCK,
+                GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
+            );
+            let taa_pipe = gpu.taa;
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
             graph.add_pass(
@@ -945,10 +929,14 @@ impl RenderFeature for PostFeature {
                         LoadOp::Clear([0.0; 4]),
                         StoreOp::Store,
                     );
-                    let previous_lock = lock_history.map(|lock| {
-                        pass.color_target(2, lock.current, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-                        pass.read_texture(lock.previous, TextureRead::Sampled)
-                    });
+                    pass.color_target(
+                        2,
+                        lock_history.current,
+                        LoadOp::Clear([0.0; 4]),
+                        StoreOp::Store,
+                    );
+                    let previous_lock =
+                        pass.read_texture(lock_history.previous, TextureRead::Sampled);
                     Box::new(move |ctx| {
                         let mut resources: Vec<BindingResource> = Vec::with_capacity(11);
                         for input in inputs {
@@ -961,17 +949,13 @@ impl RenderFeature for PostFeature {
                         ) else {
                             return;
                         };
-                        let prev_lock = match previous_lock {
-                            Some(lock) => match texture(ctx, Some(lock)) {
-                                Some(r) => Some(r),
-                                None => return,
-                            },
-                            None => None,
+                        let Some(prev_lock) = texture(ctx, Some(previous_lock)) else {
+                            return;
                         };
                         let valid = !reset
                             && ctx.resources.history_valid(previous)
                             && ctx.resources.history_valid(previous_depth)
-                            && previous_lock.is_none_or(|l| ctx.resources.history_valid(l));
+                            && ctx.resources.history_valid(previous_lock);
                         let reactive = texture(ctx, reactive);
                         let words: Vec<u8> = [
                             u32::from(valid),
@@ -990,7 +974,7 @@ impl RenderFeature for PostFeature {
                             BindingResource::buffer(env.exposure),
                             BindingResource::buffer(env.params),
                             BindingResource::buffer(env.flags),
-                            prev_lock.unwrap_or(BindingResource::Texture(dummy)),
+                            prev_lock,
                         ]);
                         let slot = {
                             let name = ctx.pass_name().to_string();

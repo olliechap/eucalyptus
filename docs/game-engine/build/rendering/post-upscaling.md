@@ -212,7 +212,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | POST-03 | todo |
+| P3a | S | POST-03 | review |
 
 **Scope.** Run TAAU's nearer-surface rule, thin-feature lock and motion-divergence release at
 native resolution too, with one pipeline. Add the spec's temporal-stability test (still camera,
@@ -223,6 +223,12 @@ The probe measured native thin wires at 0.0285 to 0.0155 FLIP (flicker 0.0066 to
 pan at 0.0246 to 0.0205, with the existing native TAA tests still passing.
 
 **Spec.** TAAU details; Testing.
+
+**Built.** One `fs_taa` entry point for both paths; only the reconstruction filter depends on
+render scale. The lock history is kept at native too, and the reactive mask ends locks and sets
+none. Native thin wires 0.0157 FLIP and 0.00067 flicker, pan 0.0207, moving wire 0.0070 with
+0.54% ghosted pixels, all on lavapipe; the temporal-stability test, a reactive-mask rig and the
+native moving-wire and pan checks are in `tests/gpu.rs`.
 
 ## Module rules for implementers
 

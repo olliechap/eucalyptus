@@ -14,9 +14,9 @@ use euc_post::{
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    BuildContext, FrameInput, GeometryId, InsertionPoint, InstanceDesc, InstanceId, MaterialParams,
-    MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer,
-    RendererDesc, TextureWrite, View, ViewId, SCENE_HDR,
+    BuildContext, FrameInput, GeometryId, GraphTextureDesc, InsertionPoint, InstanceDesc,
+    InstanceId, MaterialParams, MeshData, PassKind, PrepareContext, RenderError, RenderFeature,
+    RenderGraph, Renderer, RendererDesc, TextureRead, TextureWrite, View, ViewId, SCENE_HDR,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
 
@@ -99,6 +99,16 @@ fn view() -> View {
 impl Rig {
     /// A renderer with post; with `source`, `scene.hdr` is replaced by [`Rig::show`]'s image.
     fn new(source: bool, stack: PostStack) -> Option<Self> {
+        Self::with_features(source, stack, Vec::new(), Vec::new())
+    }
+
+    /// As [`Rig::new`], with features added before post and after it.
+    fn with_features(
+        source: bool,
+        stack: PostStack,
+        before: Vec<Box<dyn RenderFeature>>,
+        after: Vec<Box<dyn RenderFeature>>,
+    ) -> Option<Self> {
         let device = Device::headless().ok()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let image: Image = Arc::default();
@@ -109,10 +119,16 @@ impl Rig {
             }))
             .expect("source");
         }
+        for f in before {
+            r.add_feature(f).expect("feature");
+        }
         let feature = PostFeature::new();
         let post = feature.handle();
         post.set_stack(stack);
         r.add_feature(Box::new(feature)).expect("post");
+        for f in after {
+            r.add_feature(f).expect("feature");
+        }
         post.request_capture(&[
             Stage::PreUpscale,
             Stage::PostUpscale,
@@ -1093,3 +1109,245 @@ fn competitive_floor_holds_on_render_scale() {
         "{json}"
     );
 }
+
+/// Mean over pixels of the spread (largest less smallest) of each pixel's luma across `images`.
+fn luma_spread(images: &[Image8]) -> f32 {
+    let pixels = (OUT * OUT) as usize;
+    let mut sum = 0.0f64;
+    for i in 0..pixels {
+        let lumas = images.iter().map(|image| luma8(image, i));
+        let (lo, hi) = lumas.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        sum += f64::from(hi - lo);
+    }
+    (sum / pixels as f64) as f32
+}
+
+// Native TAA runs the nearer-surface rule and the thin-feature lock too (POST-14). The bounds are
+// the lavapipe measurements in the comments plus about 30%; a person confirms them at review.
+
+#[test]
+fn native_taa_keeps_thin_wires_stable() {
+    // The spec's temporal-stability test: a still camera, 30 frames to settle, then the spread
+    // of each pixel's luminance over the next frames.
+    let frames = 30 + SCORED;
+    let Some(ev) = scene_exposure(Scene::ThinWires) else {
+        return;
+    };
+    let Some(goldens) = run(
+        Scene::ThinWires,
+        manual(ev),
+        OUT * SUPERSAMPLE,
+        frames,
+        false,
+    ) else {
+        return;
+    };
+    let mut stack = manual(ev);
+    stack.taa.enabled = true;
+    let Some(images) = run(Scene::ThinWires, stack, OUT, frames, true) else {
+        return;
+    };
+    let scores = score(&images, &goldens);
+    let spread = luma_spread(&images);
+    eprintln!("native thin wires: {scores:?}, luma spread {spread}");
+    assert!(scores.flip <= NATIVE_WIRES_FLIP, "{scores:?}");
+    assert!(scores.temporal <= NATIVE_WIRES_TEMPORAL, "{scores:?}");
+    assert!(spread <= NATIVE_WIRES_SPREAD, "{spread}");
+}
+
+#[test]
+fn native_taa_does_not_trail_a_moving_thin_wire() {
+    let Some((taa, plain)) = upscale_scores(Scene::MovingWire, 1.0, 36) else {
+        return;
+    };
+    assert!(taa.ghost <= NATIVE_MOVING_GHOST, "{taa:?}");
+    assert!(taa.flip <= NATIVE_MOVING_FLIP, "{taa:?}");
+    assert!(taa.flip < plain.flip, "{taa:?} {plain:?}");
+}
+
+#[test]
+fn native_taa_pan_stays_within_its_bound() {
+    let Some((taa, plain)) = upscale_scores(Scene::Pan, 1.0, 36) else {
+        return;
+    };
+    assert!(taa.flip <= NATIVE_PAN_FLIP, "{taa:?}");
+    assert!(taa.flip < plain.flip, "{taa:?} {plain:?}");
+}
+
+/// Writes `post.reactive_mask` before post: `value` in the left half of the view, 0 in the
+/// right.
+struct ReactiveMask {
+    value: Arc<Mutex<f32>>,
+    texture: Option<Texture>,
+    written: Option<f32>,
+}
+
+impl RenderFeature for ReactiveMask {
+    fn name(&self) -> &'static str {
+        "test.reactive_mask"
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.texture = Some(ctx.device.create_texture(&TextureDesc::d2(
+            "test.reactive_mask",
+            OUT,
+            OUT,
+            Format::Rgba16Float,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
+        ))?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let value = *self.value.lock().unwrap();
+        if let (Some(texture), true) = (self.texture, self.written != Some(value)) {
+            let bytes: Vec<u8> = (0..OUT * OUT)
+                .flat_map(|i| {
+                    let r = if i % OUT < OUT / 2 { value } else { 0.0 };
+                    [r, 0.0, 0.0, 1.0].map(|v| euc_rhi::f32_to_f16(v).to_le_bytes())
+                })
+                .flatten()
+                .collect();
+            ctx.device
+                .write_texture(texture, &TextureRegion::full(OUT, OUT), &bytes, None)?;
+            self.written = Some(value);
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        let Some(source) = self.texture else { return };
+        let mask = graph.create_texture(
+            euc_post::REACTIVE_MASK,
+            GraphTextureDesc::new(OUT, OUT, Format::Rgba16Float),
+        );
+        graph.add_pass(
+            "test.reactive_mask",
+            InsertionPoint::PostOpaque,
+            PassKind::Copy,
+            move |pass| {
+                let target = pass.write_texture(mask, TextureWrite::Copy);
+                Box::new(move |ctx| {
+                    if let Some(dst) = ctx.texture(target) {
+                        let region = TextureRegion::full(OUT, OUT);
+                        ctx.encoder.copy_texture(source, &region, dst, &region);
+                    }
+                })
+            },
+        );
+    }
+}
+
+/// Copies TAA's thin-feature lock out after post, for the test to read.
+struct LockReadback {
+    texture: Arc<Mutex<Option<Texture>>>,
+}
+
+impl RenderFeature for LockReadback {
+    fn name(&self) -> &'static str {
+        "test.lock_readback"
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        *self.texture.lock().unwrap() = Some(ctx.device.create_texture(&TextureDesc::d2(
+            "test.lock_readback",
+            OUT,
+            OUT,
+            Format::Rgba16Float,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+        ))?);
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        let Some(out) = *self.texture.lock().unwrap() else {
+            return;
+        };
+        let name = format!("{}.current", euc_post::TAA_LOCK);
+        graph.add_pass(
+            "test.lock_readback",
+            InsertionPoint::Post,
+            PassKind::Copy,
+            move |pass| {
+                // It writes outside the graph only.
+                pass.side_effect();
+                let lock = pass
+                    .texture(&name)
+                    .map(|t| pass.read_texture(t, TextureRead::Copy));
+                Box::new(move |ctx| {
+                    if let Some(src) = lock.and_then(|t| ctx.texture(t)) {
+                        let region = TextureRegion::full(OUT, OUT);
+                        ctx.encoder.copy_texture(src, &region, out, &region);
+                    }
+                })
+            },
+        );
+    }
+}
+
+#[test]
+fn the_reactive_mask_ends_thin_feature_locks() {
+    let Some(ev) = scene_exposure(Scene::ThinWires) else {
+        return;
+    };
+    let value = Arc::new(Mutex::new(0.0f32));
+    let lock_out = Arc::new(Mutex::new(None));
+    let mut stack = manual(ev);
+    stack.taa.enabled = true;
+    let Some(mut rig) = Rig::with_features(
+        false,
+        stack,
+        vec![Box::new(ReactiveMask {
+            value: value.clone(),
+            texture: None,
+            written: None,
+        })],
+        vec![Box::new(LockReadback {
+            texture: lock_out.clone(),
+        })],
+    ) else {
+        return;
+    };
+    let movers = Scene::ThinWires.build(&mut rig);
+    let v = Scene::ThinWires.pose(&mut rig, &movers, OUT, 0);
+    let locked = |rig: &Rig| -> (usize, usize) {
+        let texture = lock_out.lock().unwrap().expect("readback texture");
+        let texels = rig.r.device().read_texture_f32(texture).expect("lock");
+        let half = |left: bool| {
+            texels
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| (*i as u32 % OUT < OUT / 2) == left && t[0] > 0.0)
+                .count()
+        };
+        (half(true), half(false))
+    };
+    // With no mask, the wires lock pixels on both sides of the view.
+    rig.render_view(&v, 16, 1.0 / 60.0);
+    let (left, right) = locked(&rig);
+    assert!(left > 0 && right > 0, "locks: {left} left, {right} right");
+    // Masked on the left, the locks there end at once and none are set; the right keeps its own.
+    *value.lock().unwrap() = 0.5;
+    rig.render_view(&v, 1, 1.0 / 60.0);
+    let (masked, kept) = locked(&rig);
+    assert_eq!(masked, 0, "a lock survived the reactive mask");
+    assert!(kept > 0);
+    rig.render_view(&v, 8, 1.0 / 60.0);
+    assert_eq!(locked(&rig).0, 0);
+    // Without the mask they come back.
+    *value.lock().unwrap() = 0.0;
+    rig.render_view(&v, 8, 1.0 / 60.0);
+    assert!(locked(&rig).0 > 0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+// Measured on lavapipe: thin wires FLIP 0.0157, flicker 0.00067 and luma spread 0.0021 (the
+// probe before POST-14 measured 0.0285 and 0.0066 flicker); moving wire FLIP 0.0070 with 0.54%
+// ghosted pixels; pan FLIP 0.0207 (0.0246 before).
+const NATIVE_WIRES_FLIP: f32 = 0.020;
+const NATIVE_WIRES_TEMPORAL: f32 = 0.0009;
+const NATIVE_WIRES_SPREAD: f32 = 0.0028;
+// The spec's ghosting bound.
+const NATIVE_MOVING_GHOST: f32 = 0.01;
+const NATIVE_MOVING_FLIP: f32 = 0.0091;
+const NATIVE_PAN_FLIP: f32 = 0.027;
