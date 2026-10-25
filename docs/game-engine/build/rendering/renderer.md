@@ -196,7 +196,7 @@ shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials
 
 **Review.** Tools are read-only except debug view selection.
 
-**Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped.
+**Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped. After review: `read_timestamps_async` takes `(pool, first, count)` like the blocking read and returns nanoseconds through `TimestampReadback`, with one tick decoder in `euc_rhi`; the renderer keeps one timestamp pool across frames and frees it on drop; the `render_*` tools reuse one headless device.
 
 ### REND-04 Virtual texturing
 

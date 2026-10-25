@@ -218,13 +218,8 @@ impl Device {
                 timer.spare.push(frame.passes);
                 continue;
             };
-            let gpu_ns = |slot: u32| {
-                let at = slot as usize * 8;
-                bytes
-                    .get(at..at + 8)
-                    .and_then(|b| b.try_into().ok())
-                    .map(|b: [u8; 8]| u64::from_le_bytes(b) as f64 * period)
-            };
+            let ns = crate::device::ticks_to_ns(&bytes, period);
+            let gpu_ns = |slot: u32| ns.get(slot as usize).copied();
             if let (Some(cpu), Some(gpu)) = (frame.calibrated_at, gpu_ns(CALIBRATION_SLOT)) {
                 timer.offset_ns = Some(i128::from(cpu) - gpu as i128);
             }

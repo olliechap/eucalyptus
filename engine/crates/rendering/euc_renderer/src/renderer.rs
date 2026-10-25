@@ -144,12 +144,23 @@ pub struct Renderer {
     pass_timing: bool,
     /// Frames whose pass timings are still on the GPU, oldest first, with their frame number.
     timings_pending: VecDeque<(u64, PendingPassTimings)>,
+    /// The pass timer's pool and its slot count, kept across frames.
+    timings_pool: Option<(euc_rhi::TimestampPool, u32)>,
     /// The last frame whose timings came back, and its passes' GPU milliseconds.
     pass_timings: Option<(u64, Vec<(String, f64)>)>,
 }
 
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
 const TIMINGS_IN_FLIGHT: usize = 4;
+
+impl Drop for Renderer {
+    /// Frees the pass timer's pool; timings still on their way back drop with their own copy.
+    fn drop(&mut self) {
+        if let Some((pool, _)) = self.timings_pool.take() {
+            self.device.destroy_timestamp_pool(pool);
+        }
+    }
+}
 
 impl Renderer {
     /// A renderer with the features of `desc.settings.pipeline`.
@@ -179,6 +190,7 @@ impl Renderer {
             last_graph: None,
             pass_timing: false,
             timings_pending: VecDeque::new(),
+            timings_pool: None,
             pass_timings: None,
             last_report: FrameReport::default(),
             jobs: None,
@@ -372,6 +384,26 @@ impl Renderer {
         self.pass_timings()
     }
 
+    /// The renderer's timestamp pool with room for `passes` passes, and its slot count. It is
+    /// kept across frames, grown only when a frame has more passes, and freed when the
+    /// renderer drops: reads copy the slots out, so a frame still on its way back never
+    /// holds it.
+    fn timing_pool(&mut self, passes: u32) -> Option<(euc_rhi::TimestampPool, u32)> {
+        let slots = PassTimer::slots(passes);
+        if let Some((pool, capacity)) = self.timings_pool
+            && capacity >= slots
+        {
+            return Some((pool, capacity));
+        }
+        if let Some((old, _)) = self.timings_pool.take() {
+            self.device.destroy_timestamp_pool(old);
+        }
+        let capacity = slots.next_power_of_two().min(4096);
+        let pool = self.device.create_timestamp_pool(capacity).ok()?;
+        self.timings_pool = Some((pool, capacity));
+        Some((pool, capacity))
+    }
+
     /// Takes every landed frame of timings, oldest first, without blocking.
     fn take_pass_timings(&mut self) {
         if self.timings_pending.is_empty() {
@@ -379,7 +411,7 @@ impl Renderer {
         }
         self.device.poll();
         while let Some((frame, pending)) = self.timings_pending.front_mut() {
-            let Some(passes) = pending.try_take(&self.device) else {
+            let Some(passes) = pending.try_take() else {
                 break;
             };
             self.pass_timings = Some((*frame, passes));
@@ -628,7 +660,8 @@ impl Renderer {
         frame_ctx.time = input.time;
         // A timed frame records into one list: the timer's slots are in recording order.
         let mut timer = if self.timing_passes() {
-            PassTimer::new(&device, compiled.execution_order().len() as u32)
+            self.timing_pool(compiled.execution_order().len() as u32)
+                .map(|(pool, slots)| PassTimer::with_pool(pool, slots))
         } else {
             None
         };
@@ -664,10 +697,8 @@ impl Renderer {
         report.command_lists = lists.len();
         report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
         if let Some(pending) = timer.and_then(|timer| timer.start_read(&device)) {
-            if self.timings_pending.len() >= TIMINGS_IN_FLIGHT
-                && let Some((_, oldest)) = self.timings_pending.pop_front()
-            {
-                oldest.discard(&device);
+            if self.timings_pending.len() >= TIMINGS_IN_FLIGHT {
+                self.timings_pending.pop_front();
             }
             self.timings_pending.push_back((self.frame, pending));
         }

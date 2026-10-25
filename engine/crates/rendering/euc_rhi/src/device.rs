@@ -523,6 +523,48 @@ impl Readback {
     }
 }
 
+/// Resolved timestamps on their way to the CPU ([`Device::read_timestamps_async`]).
+pub struct TimestampReadback {
+    readback: Readback,
+    period_ns: f64,
+}
+
+impl TimestampReadback {
+    /// Nanoseconds on the GPU clock, one per slot read, once the GPU has finished; `None`
+    /// while it has not, and after the first `Some`.
+    pub fn try_take(&mut self) -> Option<Result<Vec<f64>, RhiError>> {
+        let period_ns = self.period_ns;
+        Some(
+            self.readback
+                .try_take()?
+                .map(|bytes| ticks_to_ns(&bytes, period_ns)),
+        )
+    }
+
+    /// The timeline serial the copy was submitted with.
+    pub fn serial(&self) -> u64 {
+        self.readback.serial()
+    }
+
+    /// Blocks until the nanoseconds are ready.
+    pub fn wait(self, device: &Device) -> Result<Vec<f64>, RhiError> {
+        let period_ns = self.period_ns;
+        self.readback
+            .wait(device)
+            .map(|bytes| ticks_to_ns(&bytes, period_ns))
+    }
+}
+
+/// Resolved timestamp bytes (little-endian `u64` ticks) as nanoseconds.
+pub(crate) fn ticks_to_ns(bytes: &[u8], period_ns: f64) -> Vec<f64> {
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| u64::from_le_bytes(*b) as f64 * period_ns)
+        .collect()
+}
+
 impl Drop for Readback {
     /// An untaken read unmaps (or cancels its pending map), so a readback buffer read in place
     /// can be written again.
@@ -1678,30 +1720,32 @@ impl Device {
         first: u32,
         count: u32,
     ) -> Result<Vec<f64>, RhiError> {
+        self.read_timestamps_async(pool, first, count)?.wait(self)
+    }
+
+    /// [`Device::read_timestamps`] without blocking: starts copying `count` resolved slots
+    /// from `first` to the CPU, after all work submitted before this call. Resolve the slots
+    /// with `CommandEncoder::resolve_timestamps` and submit first; take the nanoseconds with
+    /// [`TimestampReadback::try_take`], calling [`Device::poll`] between tries. The read copies
+    /// into its own staging buffer, so the pool can be written and resolved again at once.
+    pub fn read_timestamps_async(
+        &self,
+        pool: TimestampPool,
+        first: u32,
+        count: u32,
+    ) -> Result<TimestampReadback, RhiError> {
         self.alive()?;
         let (_, resolve, size) = self
             .query_resolve(pool)
             .ok_or(RhiError::InvalidHandle(pool.raw()))?;
-        if first + count > size || count == 0 {
+        if first.checked_add(count).is_none_or(|end| end > size) || count == 0 {
             return Err(validation("timestamp range out of the pool".to_string()));
         }
-        let bytes = self.read_raw_buffer(&resolve, u64::from(first) * 8, u64::from(count) * 8)?;
-        let period = f64::from(self.shared.caps.timestamp_period_ns);
-        Ok(bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| u64::from_le_bytes(*b) as f64 * period)
-            .collect())
-    }
-
-    /// Starts copying a whole pool's resolved ticks to the CPU without blocking: raw ticks,
-    /// 8 bytes each; multiply by `caps().timestamp_period_ns` for nanoseconds. Resolve the
-    /// slots with `CommandEncoder::resolve_timestamps` and submit first; take the bytes with
-    /// [`Readback::try_take`] after [`Device::poll`].
-    pub fn read_timestamps_async(&self, pool: TimestampPool) -> Result<Readback, RhiError> {
-        self.alive()?;
-        self.read_timestamp_pool_async(pool)
+        let readback = self.start_readback(&resolve, u64::from(first) * 8, u64::from(count) * 8)?;
+        Ok(TimestampReadback {
+            readback,
+            period_ns: f64::from(self.shared.caps.timestamp_period_ns),
+        })
     }
 
     /// Starts copying a whole pool's resolved ticks to the CPU.

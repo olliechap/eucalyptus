@@ -2309,26 +2309,44 @@ impl ResourcePool {
 pub struct PassTimer {
     pool: euc_rhi::TimestampPool,
     capacity: u32,
+    /// Whether the timer made the pool and frees it when read.
+    owned: bool,
     next: u32,
     open: Option<(String, u32)>,
     spans: Vec<(String, u32, u32)>,
 }
 
 impl PassTimer {
-    /// `None` when the adapter has no timestamps inside encoders.
+    /// Slots a timer of `passes` passes uses: two per pass, 2 to 4096.
+    pub fn slots(passes: u32) -> u32 {
+        passes.saturating_mul(2).clamp(2, 4096)
+    }
+
+    /// A timer with its own pool, freed when it is read. `None` when the adapter has no
+    /// timestamps inside encoders.
     pub fn new(device: &Device, passes: u32) -> Option<Self> {
         if !device.caps().timestamps_in_encoders {
             return None;
         }
-        let capacity = (passes * 2).clamp(2, 4096);
+        let capacity = Self::slots(passes);
         let pool = device.create_timestamp_pool(capacity).ok()?;
         Some(Self {
+            owned: true,
+            ..Self::with_pool(pool, capacity)
+        })
+    }
+
+    /// A timer over the first `capacity` slots of a pool the caller keeps and frees, such as
+    /// one reused every frame. Passes past the capacity are not timed.
+    pub fn with_pool(pool: euc_rhi::TimestampPool, capacity: u32) -> Self {
+        Self {
             pool,
             capacity,
+            owned: false,
             next: 0,
             open: None,
             spans: Vec::new(),
-        })
+        }
     }
 
     fn begin(&mut self, encoder: &mut CommandEncoder, name: &str) {
@@ -2362,78 +2380,63 @@ impl PassTimer {
     }
 
     /// Starts reading the timings back without blocking; call after the frame's submit.
-    /// `None` when nothing was timed or the read could not start (the pool is freed).
+    /// `None` when nothing was timed or the read could not start. The read copies the slots
+    /// out, so the pool can be reused at once; a pool the timer made is freed here.
     pub fn start_read(self, device: &Device) -> Option<PendingPassTimings> {
-        if self.next > 0
-            && let Ok(readback) = device.read_timestamps_async(self.pool)
-        {
-            return Some(PendingPassTimings {
-                pool: self.pool,
-                spans: self.spans,
-                readback,
-            });
+        let read = (self.next > 0)
+            .then(|| device.read_timestamps_async(self.pool, 0, self.next).ok())
+            .flatten();
+        if self.owned {
+            device.destroy_timestamp_pool(self.pool);
         }
-        device.destroy_timestamp_pool(self.pool);
-        None
+        Some(PendingPassTimings {
+            spans: self.spans,
+            readback: read?,
+        })
     }
 
     /// Per-pass GPU milliseconds. Blocks until the frame is done.
     pub fn read(self, device: &Device) -> Vec<(String, f64)> {
-        if self.next == 0 {
+        let times = if self.next == 0 {
+            Vec::new()
+        } else {
+            device
+                .read_timestamps(self.pool, 0, self.next)
+                .unwrap_or_default()
+        };
+        if self.owned {
             device.destroy_timestamp_pool(self.pool);
-            return Vec::new();
         }
-        let times = device
-            .read_timestamps(self.pool, 0, self.next)
-            .unwrap_or_default();
-        device.destroy_timestamp_pool(self.pool);
-        self.spans
-            .into_iter()
-            .filter_map(|(name, a, b)| {
-                let start = times.get(a as usize)?;
-                let end = times.get(b as usize)?;
-                Some((name, ((end - start).max(0.0)) / 1.0e6))
-            })
-            .collect()
+        span_millis(self.spans, &times)
     }
 }
 
-/// A frame's pass timings on their way back from the GPU ([`PassTimer::start_read`]).
+/// Each span's milliseconds from the slots' nanoseconds; spans with a slot missing are left
+/// out.
+fn span_millis(spans: Vec<(String, u32, u32)>, times: &[f64]) -> Vec<(String, f64)> {
+    spans
+        .into_iter()
+        .filter_map(|(name, a, b)| {
+            let start = times.get(a as usize)?;
+            let end = times.get(b as usize)?;
+            Some((name, (end - start).max(0.0) / 1.0e6))
+        })
+        .collect()
+}
+
+/// A frame's pass timings on their way back from the GPU ([`PassTimer::start_read`]). It owns
+/// only its copy of the slots: dropping it unread is fine.
 pub struct PendingPassTimings {
-    pool: euc_rhi::TimestampPool,
     spans: Vec<(String, u32, u32)>,
-    readback: euc_rhi::Readback,
+    readback: euc_rhi::TimestampReadback,
 }
 
 impl PendingPassTimings {
     /// Per-pass GPU milliseconds once the frame has finished, `None` before. Never blocks;
-    /// call [`Device::poll`] between tries. The first `Some` frees the pool; a failed read
-    /// gives an empty list.
-    pub fn try_take(&mut self, device: &Device) -> Option<Vec<(String, f64)>> {
-        let bytes = self.readback.try_take()?;
-        device.destroy_timestamp_pool(self.pool);
-        let Ok(bytes) = bytes else {
-            return Some(Vec::new());
-        };
-        let period = f64::from(device.caps().timestamp_period_ns);
-        let ns = |slot: u32| {
-            let at = slot as usize * 8;
-            bytes
-                .get(at..at + 8)
-                .and_then(|b| b.try_into().ok())
-                .map(|b: [u8; 8]| u64::from_le_bytes(b) as f64 * period)
-        };
-        Some(
-            self.spans
-                .drain(..)
-                .filter_map(|(name, a, b)| Some((name, (ns(b)? - ns(a)?).max(0.0) / 1.0e6)))
-                .collect(),
-        )
-    }
-
-    /// Drops the read and frees the pool, for a frame whose timings are no longer wanted.
-    pub fn discard(self, device: &Device) {
-        device.destroy_timestamp_pool(self.pool);
+    /// call [`Device::poll`] between tries. A failed read gives an empty list.
+    pub fn try_take(&mut self) -> Option<Vec<(String, f64)>> {
+        let times = self.readback.try_take()?.unwrap_or_default();
+        Some(span_millis(std::mem::take(&mut self.spans), &times))
     }
 }
 
