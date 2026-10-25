@@ -1,5 +1,7 @@
 # Licence policy for dependencies that are already in the tree.
-# zstd, OpenUSD, and the DirectStorage SDK are not dependencies and are not chosen here.
+# zstd is decided (IO-05): zstd, zstd-safe and zstd-sys declare BSD-3-Clause, the BSD option of
+# libzstd's BSD-or-GPLv2 licence, so the allow list below already covers them. Never add a GPL
+# licence here. OpenUSD and the DirectStorage SDK are not dependencies and are not chosen here.
 
 [graph]
 targets = []
@@ -26,6 +28,13 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
+
+# zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
+# without the legacy (pre-v0.8) frame decoders, and compresses on one thread so cooked bytes are
+# reproducible. Kernel jobs give the parallelism.
+[[bans.features]]
+crate = "zstd-sys"
+deny = ["legacy", "zstdmt", "pkg-config", "bindgen"]
 
 [sources]
 unknown-registry = "deny"

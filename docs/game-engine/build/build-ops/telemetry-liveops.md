@@ -18,7 +18,7 @@
   `LOCKED_CVARS`, rollout buckets). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
   the game client opens telemetry and forwards each settings commit as `settings.applied`.
 - **Missing:** TLS (no TLS crate is a dependency; plain HTTP off loopback is refused), zstd batches
-  (zstd's licence is undecided), platform minidumps, the symbol server and publish step, consent and
+  (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, consent and
   region checks at ingest, network and session events,
   `telemetry.trace_export`, experiments, heatmaps, alerts, regression
   tasks, the agent surface, `euc_telemetry_svc`. Settings: 8 keys, 5 live.
@@ -148,10 +148,10 @@ with raw positions deleted after the window.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-03 | blocked: decision (zstd licence) |
+| P3b | S | TELE-03, IO-05 | todo |
 
-**Scope.** zstd batch compression once a person decides zstd's licence (BSD-3 expected); JSON stays
-the fallback.
+**Scope.** zstd batch compression through `euc_compress` (licence decided in IO-05: BSD-3-Clause);
+JSON stays the fallback.
 
 **Spec.** Module spec upload format; AGENTS.md "Licences".
 

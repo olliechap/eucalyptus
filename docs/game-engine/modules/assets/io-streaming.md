@@ -14,7 +14,7 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `euc_io` (scheduler, VFS, packages, residency, and the backend adapters over platform `PlatformFs` async submission; OS paths such as io_uring, IOCP, dispatch IO and console SDKs live in [platform](../core/platform.md)) |
+| Crate(s) | `euc_io` (scheduler, VFS, packages, residency, and the backend adapters over platform `PlatformFs` async submission; OS paths such as io_uring, IOCP, dispatch IO and console SDKs live in [platform](../core/platform.md)); `euc_compress` (L0, codecs: zstd for `.mpak` blocks, and later snapshots, saves and telemetry batches) |
 | Depends on | [memory](../core/memory.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [asset-database](asset-database.md) (IDs, runtime registry) |
 | Used by | [world-partition](../world/world-partition.md), [renderer](../rendering/renderer.md) (also the screenshots write mount), [geometry](../rendering/geometry.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [terrain-foliage](../world/terrain-foliage.md), [asset-pipeline](asset-pipeline.md) (dev mounts), [packaging-deployment](../build-ops/packaging-deployment.md) (package format), [scripting](../gameplay/scripting.md) (mod mount, P7), every module that loads assets |
 | Phase first needed | P1 (stub: sync loads), P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
@@ -34,7 +34,9 @@
 
 **Done (agent surface in this crate, IO-11).** The `io_*` tools (`io_stats`, `io_residency`, `io_misses`, `io_mounts`, `io_overlay`) live in `IoSurface` behind the `tools` feature, over `euc_agent_surface` without `host`, and `euc_engine_mcp` only registers it. Names, schemas and versions are unchanged, and a build without `tools` links none of it.
 
-**Still to do.** Compression (zstd, GDeflate), GPU decompression, the DirectStorage and io_uring backends, `Content` mounting with a trusted key, patch and DLC packages, and drawing the overlay page (DIAG-06). The spec's write tools (`io.load`, `io.hint`, `io.set_budget`, `io.pressure`), `io.resolve`, traces and `io.verify_package` are not built. The simulator is a model of the device alone: nothing yet records or replays IO traces through it. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen. Nothing streams texture mips or mesh levels in and out by distance yet: `Content` reads whole assets while a game loads and hands their bytes to the game, so residency stops counting them.
+**Done (block compression, IO-05, review).** `.mpak` v2 compresses blocks with zstd through `euc_compress`, a new L0 crate that is the only one depending on the `zstd` crate (libzstd 1.5.7, BSD-3-Clause, exact pins) and exposes no zstd type. A block is one frame at the cook's `io.zstd_level` (default 9), stored raw unless that saves a 4 KiB unit, and decoded into exactly its stated size with a 128 KiB window limit; skippable, trailing and legacy frames are refused. Each asset type may have a dictionary (`PackageWriter::set_dictionary`); dictionaries sit before the data, so the signature covers them, and are prepared once at mount. Hashes and the Merkle root cover the stored bytes, so `verify_all` and signing never decompress. Hostile tables (oversize blocks, sizes that do not fit the codec, unknown codecs, codec flags or required header flags, out-of-range or oversize dictionaries) are refused at open, and a bad frame is `IoError::Corrupt`. `PackageReader::read_level_on` decodes a level's blocks as kernel jobs, reusing pooled decoder contexts, and the writer compresses on jobs with the same bytes for any worker count. The cook's build id also hashes the format version, the codec fingerprint and the level. v1 packages still mount, tested against a fixture the v1 writer made. `bench_zstd_parallel` decodes level-9 mesh vertices at 1.66 GB/s on 4 workers on a 4-vCPU cloud VM (target 2 GB/s, hard limit 1.5 GB/s on PC min). The scheduler counts decoded bytes in `io.max_in_flight_mb`, since a read decodes before it completes.
+
+**Still to do.** Dictionary training in the cook, LZ4, GDeflate, GPU decompression, the DirectStorage and io_uring backends, `Content` mounting with a trusted key, patch and DLC packages, and drawing the overlay page (DIAG-06). The spec's write tools (`io.load`, `io.hint`, `io.set_budget`, `io.pressure`), `io.resolve`, traces and `io.verify_package` are not built. The simulator is a model of the device alone: nothing yet records or replays IO traces through it. The DirectStorage SDK is not a dependency; its licence is not chosen. Nothing streams texture mips or mesh levels in and out by distance yet: `Content` reads whole assets while a game loads and hands their bytes to the game, so residency stops counting them.
 
 ## Purpose and scope
 
@@ -499,8 +501,26 @@ fn update_texture_levels(
 - **TOC entry (32 B)**: `{asset_id u128, type_id u32, first_sub u32, sub_count u16, flags u16, pad u32}`.
 - **Sub-resource entry (24 B)**: `{first_block u32, block_count u32, uncompressed_size u64,
   level u8, codec u8, dest_kind u8 (Cpu/Gpu), pad [u8;5]}`.
-- **Block entry (24 B)**: `{offset u64, csize u32, usize u32, dict u16, codec u8, pad u8, xxh3_32 u32}`.
-- **Codecs**: `0 Raw`, `1 Lz4`, `2 Zstd`, `3 GDeflate`, `4 Reserved (Oodle-class plugin)`.
+- **Block entry (24 B)**: `{offset u64, csize u32, usize u32, dict u16, codec u8, codec_flags u8,
+  xxh3_32 u32}`. v1 named `codec_flags` `pad`; it must be 0 for every codec defined so far.
+- **Dictionary entry (24 B)**, `dict_count` of them at `dict_off`, after the path table:
+  `{offset u64, size u32, zstd_dict_id u32 (0 for raw content), codec u8, pad [u8;3], xxh3_32 u32}`.
+  The decision record listed a further `pad u32`, which would make 28 B; the 24 B size is kept
+  and that pad dropped. The dictionaries' bytes follow the table, before `data_off`, so the
+  signature covers them. At most 1,024 dictionaries of at most 1 MiB each. A block's `dict` is
+  1-based (0 is none) and must be 0 for `Raw` blocks.
+- **Version 2 (IO-05).** Writers write 2; readers take 1 and 2, and a v1 package's blocks are all
+  `Raw`. The codec in each block is authoritative; a level's `codec` is the one codec its blocks
+  may use besides `Raw`. A block is stored `Raw` unless compressing it saves at least one 4 KiB
+  unit. A `Zstd` block is exactly one frame with its content size, no checksum or dictionary id,
+  decoded with a 128 KiB window limit into exactly `usize` bytes, and `0 < csize < usize`. Block
+  hashes and the Merkle root cover the stored bytes and are checked before anything is
+  decompressed. Header flag bits 0–7 are informational; bits 8–15 name required features, and a
+  reader that does not know one refuses the package. A block codec this build cannot decode makes
+  the mount fail; nothing falls back silently. Alignment is writer policy: readers do not require
+  it. Decision record: `reviews/io05-zstd-decision.md` (project files).
+- **Codecs**: `0 Raw`, `1 Lz4`, `2 Zstd`, `3 GDeflate`, `4 Reserved (Oodle-class plugin)`, `5–127`
+  reserved for engine codecs, `128–255` for platform and vendor codecs.
   Defaults by category: textures and geometry pages GDeflate (GPU path) with Zstd fallback;
   audio Raw (already Opus/ADPCM encoded); animation and collision Zstd level 9 with per-type
   dictionary; small metadata LZ4.
@@ -524,6 +544,7 @@ fn update_texture_levels(
 | `io.max_in_flight_mb` | 512 (console), 256 (PC min) | Read buffers awaiting decode |
 | `io.residency_tick_ms` | 100 | Score update period |
 | `io.verify_blocks` | `FirstRead` (shipping), `Always` (debug) | Block hash checking |
+| `io.zstd_level` | 9 | zstd level for package blocks in the cook (0 to 19; 0 stores them raw) |
 | `io.gpu_decompress` | auto | Use GPU decompression when the RHI sink supports it |
 
 ## Integration points
@@ -604,7 +625,7 @@ Verify current versions and licences at implementation time.
 | `tokio` / `glommio` | latest stable | Reference only | Design reference for async runtimes and thread-per-core IO | General-purpose executors conflict with kernel jobs and priorities | Not used at runtime; IO threads are ours (README §8.2 exception). Why: one scheduler for priorities and deadlines |
 | DirectStorage SDK (Microsoft, proprietary redistributable) | latest | 0 (Windows only, flag licence) | GPU decompression and batched NVMe reads on Windows | Windows-only; licence needs human approval; vendor-controlled | Wrapped in platform's Windows backend behind a feature (`gpu_direct_io`); own GDeflate compute path (via RHI) as the portable fallback. Why: same `.mpak` must run everywhere |
 | GDeflate reference codec (open source in the DirectStorage repo, permissive; verify) | latest | 1 | CPU encoder for the cook and CPU fallback decoder | Encoder speed; reference quality | Port encoder hot loops to SIMD Rust in v2; GPU decoder shader lives with the RHI. Why: cook time and portability |
-| `zstd` crate over libzstd (BSD-3-Clause option of the BSD/GPL dual licence; confirm in `deny.toml`) | latest stable | 0 → 1 | Default CPU codec, dictionary training | FFI; one context per thread required | Pool decoder contexts per worker; in v2 evaluate a pure-Rust decoder for Miri-testable paths. Why: per-block parallel decode with zero allocation |
+| `zstd` =0.14.3 over libzstd 1.5.7 (BSD-3-Clause, decided 2026-10-25), wrapped by `euc_compress` | =0.14.3 | 0 → 1 | Default CPU codec, dictionary training | FFI; one context per thread required | Pool decoder contexts per worker; in v2 evaluate a pure-Rust decoder for Miri-testable paths. Why: per-block parallel decode with zero allocation |
 | `lz4_flex` (MIT) | latest stable | 0 | Low-latency codec for small and critical data | Lower ratio | Keep |
 | Oodle-class commercial codec | — | Optional plugin | Higher ratio at similar speed | Commercial licence | Codec slot `4` reserved; human licence decision required. Why: smaller downloads and faster loads on some platforms |
 | `memmap2` (MIT/Apache-2.0) | latest stable | 0 | Memory-mapping package headers and TOCs | Page-fault latency on cold maps | Pre-touch TOCs at mount on a background job |
@@ -761,8 +782,12 @@ traces without touching consumers.
   layout ordering is data (`LocalityKey`) produced by the cook, not hard-coded here.
 - **Console SDK constraints** (NDA, file system limits) may force format variants. Mitigation:
   `platform` field in the header; per-platform writer options.
-- **zstd.** Not a dependency yet. When it is added, the expected choice is BSD-3. BSL-1.0
-  (`xxhash-rust`) is on the README §7.2 allow-list.
+- **zstd.** Decided 2026-10-25 under Ollie's delegation (IO-05): `zstd` =0.14.3 over libzstd
+  1.5.7, BSD-3-Clause (the BSD option of its dual licence), only through `euc_compress`, with
+  exact pins and the `legacy`, `zstdmt`, `pkg-config` and `bindgen` features banned in
+  `deny.toml`. A bump changes cooked bytes, so it is a reviewed change with new goldens. Decision
+  record: `reviews/io05-zstd-decision.md` (project files). BSL-1.0 (`xxhash-rust`) is on the
+  README §7.2 allow-list.
 - **Open question**: should virtual texture and geometry page streaming bypass `StreamHandle`
   and use raw `IoRequest` ranges only? Current lean: yes; the renderer owns GPU page residency
   and uses `IoSource::AssetRange` with `IoDestination::Gpu`.

@@ -27,6 +27,8 @@ pub struct IoSettings {
     /// `io.budget_*_mb` by category; 0 takes the category's share of the pool.
     pub budgets_mb: [u64; 7],
     pub verify_blocks: VerifyMode,
+    /// `io.zstd_level`: the level the cook compresses package blocks at; 0 stores them raw.
+    pub zstd_level: u8,
 }
 
 impl Default for IoSettings {
@@ -42,6 +44,7 @@ impl Default for IoSettings {
             streaming_pool_mb: 10240,
             budgets_mb: [0; 7],
             verify_blocks: VerifyMode::FirstRead,
+            zstd_level: 9,
         }
     }
 }
@@ -104,6 +107,9 @@ impl IoSettings {
             if let Some(value) = Self::budget_key(category).and_then(int) {
                 out.budgets_mb[category as usize] = value;
             }
+        }
+        if let Some(value) = int("io.zstd_level") {
+            out.zstd_level = value.min(u64::from(crate::package::MAX_ZSTD_LEVEL)) as u8;
         }
         if let Some(mode) = values
             .get("io.verify_blocks")
@@ -180,6 +186,7 @@ mod tests {
                 "io.streaming_pool_mb": 1000,
                 "io.budget_textures_mb": 300,
                 "io.verify_blocks": "always",
+                "io.zstd_level": 25,
             }"#,
         )
         .unwrap();
@@ -200,6 +207,8 @@ mod tests {
             "geometry share of the pool"
         );
         assert_eq!(settings.verify_blocks, VerifyMode::Always);
+        assert_eq!(settings.zstd_level, 19, "levels past 19 are not offered");
+        assert_eq!(IoSettings::default().zstd_level, 9);
         assert_eq!(IoSettings::default().io_config().threads, 4);
         let shares: u64 = StreamCategory::ALL
             .iter()

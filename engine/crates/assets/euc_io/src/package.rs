@@ -1,4 +1,4 @@
-//! `.mpak` v1: the release package format, its writer and its reader.
+//! `.mpak` v2: the release package format, its writer and its reader. v1 packages still read.
 //!
 //! Layout (little-endian), as in the IO and streaming spec, "Data formats and schemas":
 //!
@@ -8,15 +8,22 @@
 //!        sub-resource table, 24 B per (asset, level)
 //!        block table, 24 B per block
 //!        path table: per TOC entry, u16 length + UTF-8 (0 = no path)
-//! align  data blocks, each 4 KiB aligned, at most 64 KiB
+//!        dictionary table, 24 B per dictionary, then the dictionaries' bytes
+//! align  data blocks, each 4 KiB aligned, at most 64 KiB decompressed
 //! ```
 //!
-//! v1 writes every block with codec `Raw`; codecs are not chosen yet. Each block carries the
-//! low 32 bits of its xxh3-64 hash, and the header carries a blake3 root over the blocks.
+//! v2 (IO-05) compresses blocks with zstd through `euc_compress`. Each block names its codec,
+//! and a block is stored `Raw` unless compressing it saves at least one 4 KiB unit, so
+//! incompressible data costs no decode time. Each block is one zstd frame, decoded into exactly
+//! its stated size. A block may use one of the package's dictionaries (`dict` is 1-based, 0 is
+//! none). v1 packages, every block `Raw`, still read. Each block carries the low 32 bits of the
+//! xxh3-64 hash of its stored bytes, and the header carries a blake3 root over the stored
+//! blocks, so hashes are checked before anything is decompressed.
 //! [`crate::sign_package`] signs the header, tables and that root with ed25519, and
 //! [`crate::Vfs::mount_package_verified`] refuses a package whose signature or blocks do not
 //! check.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -24,23 +31,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use euc_asset_db::{write_atomic, AssetId, ContentHash};
+use euc_compress::{BlockDecoder, DecoderDict, EncoderDict};
+use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 
 use crate::IoError;
 
 pub const MAGIC: [u8; 4] = *b"MPAK";
-pub const VERSION: u16 = 1;
+/// The version the writer writes. Readers take [`OLDEST_VERSION`] to this.
+pub const VERSION: u16 = 2;
+pub const OLDEST_VERSION: u16 = 1;
 pub const HEADER_SIZE: u64 = 4096;
 pub const BLOCK_ALIGN: u64 = 4096;
 pub const MAX_BLOCK: u32 = 64 * 1024;
 const TOC_ENTRY: u64 = 32;
 const SUB_ENTRY: u64 = 24;
 const BLOCK_ENTRY: u64 = 24;
+const DICT_ENTRY: u64 = 24;
+/// The most dictionaries a package may hold, and the largest one.
+pub const MAX_DICTS: u16 = 1024;
+pub const MAX_DICT_BYTES: u32 = 1024 * 1024;
+/// The highest zstd level a package is written at (`io.zstd_level`).
+pub const MAX_ZSTD_LEVEL: u8 = euc_compress::MAX_LEVEL;
 /// Header flag: the package has a path table.
 pub const FLAG_PATHS: u16 = 1;
 /// Header flag: the signature field is set.
 pub const FLAG_SIGNED: u16 = 2;
+/// Header flag bits 8 to 15 name features a reader must understand to mount the package; bits
+/// 0 to 7 are informational and ignored when unknown. No required feature is defined yet.
+pub const REQUIRED_FLAGS: u16 = 0xff00;
 
-/// Block codecs. v1 reads and writes `Raw` only.
+/// Block codecs, by the id stored in each block. Ids 5 to 127 are kept for engine codecs and
+/// 128 to 255 for platform and vendor codecs. This build decodes `Raw` and `Zstd`; a package
+/// with any other block codec does not mount.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Codec {
@@ -48,6 +70,15 @@ pub enum Codec {
     Lz4 = 1,
     Zstd = 2,
     GDeflate = 3,
+    /// An Oodle-class commercial codec, as a plugin.
+    Plugin = 4,
+}
+
+impl Codec {
+    /// Whether this build decodes the codec with id `id`.
+    pub fn readable(id: u8) -> bool {
+        id == Self::Raw as u8 || id == Self::Zstd as u8
+    }
 }
 
 /// When block hashes are checked (`io.verify_blocks`).
@@ -64,6 +95,12 @@ pub enum VerifyMode {
 /// A stable 32-bit code for an asset type name, stored in the TOC.
 pub fn type_code(type_name: &str) -> u32 {
     xxhash_rust::xxh3::xxh3_64(type_name.as_bytes()) as u32
+}
+
+/// What decides compressed block bytes besides their input and level: the libzstd version and
+/// the codec's parameters. Build ids hash it.
+pub fn codec_fingerprint() -> u64 {
+    euc_compress::fingerprint()
 }
 
 fn block_hash(bytes: &[u8]) -> u32 {
@@ -130,12 +167,17 @@ impl PackageHeader {
             return Err(IoError::Package("not an .mpak file".into()));
         }
         let version = r.u16()?;
-        if version != VERSION {
+        if !(OLDEST_VERSION..=VERSION).contains(&version) {
             return Err(IoError::Package(format!(
-                "version {version}; this build reads {VERSION}"
+                "version {version}; this build reads {OLDEST_VERSION} to {VERSION}"
             )));
         }
         let flags = r.u16()?;
+        if flags & REQUIRED_FLAGS != 0 {
+            return Err(IoError::Unsupported(format!(
+                "the package needs features this build lacks (flags {flags:#06x})"
+            )));
+        }
         let asset_count = r.u32()?;
         let sub_count = r.u32()?;
         let block_count = r.u32()?;
@@ -200,7 +242,21 @@ pub struct BlockEntry {
     pub offset: u64,
     pub csize: u32,
     pub usize: u32,
+    /// 1-based index into the dictionary table; 0 for none.
     pub dict: u16,
+    pub codec: u8,
+    /// Codec variants; 0 for every codec this build reads.
+    pub codec_flags: u8,
+    pub hash: u32,
+}
+
+/// One dictionary table entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DictEntry {
+    pub offset: u64,
+    pub size: u32,
+    /// The zstd dictionary id from a trained dictionary's header; 0 for raw content.
+    pub zstd_dict_id: u32,
     pub codec: u8,
     pub hash: u32,
 }
@@ -228,22 +284,61 @@ pub struct PackageSummary {
     pub merkle_root: ContentHash,
 }
 
-/// Builds an `.mpak`. The output depends only on the assets added, not on the order they
-/// were added in, so the same cook writes byte-identical packages.
+/// Builds an `.mpak`. The output depends only on the assets added and the compression set, not
+/// on the order they were added in or on how many workers compress, so the same cook writes
+/// byte-identical packages.
 #[derive(Clone, Debug, Default)]
 pub struct PackageWriter {
     build_id: u128,
     platform: u32,
     assets: BTreeMap<AssetId, PackageAsset>,
+    zstd_level: u8,
+    /// Dictionaries by asset type name.
+    dictionaries: BTreeMap<String, Vec<u8>>,
 }
 
 impl PackageWriter {
+    /// A writer that stores every block raw until [`Self::set_zstd_level`] says otherwise.
     pub fn new(build_id: u128, platform: u32) -> Self {
         Self {
             build_id,
             platform,
-            assets: BTreeMap::new(),
+            ..Self::default()
         }
+    }
+
+    /// Compresses blocks with zstd at `level` (1 to 19); 0 stores every block raw.
+    pub fn set_zstd_level(&mut self, level: u8) -> Result<(), IoError> {
+        if level > MAX_ZSTD_LEVEL {
+            return Err(IoError::Package(format!(
+                "zstd level {level}; 0 to {MAX_ZSTD_LEVEL} are allowed"
+            )));
+        }
+        self.zstd_level = level;
+        Ok(())
+    }
+
+    pub fn zstd_level(&self) -> u8 {
+        self.zstd_level
+    }
+
+    /// Compresses the blocks of every asset of `type_name` with `dictionary`: a trained zstd
+    /// dictionary or raw content, at most 1 MiB. Dictionaries are kept only when blocks are
+    /// compressed.
+    pub fn set_dictionary(&mut self, type_name: &str, dictionary: Vec<u8>) -> Result<(), IoError> {
+        if dictionary.is_empty() || dictionary.len() > MAX_DICT_BYTES as usize {
+            return Err(IoError::Package(format!(
+                "the {type_name} dictionary is {} bytes; 1 to {MAX_DICT_BYTES} are allowed",
+                dictionary.len()
+            )));
+        }
+        if !self.dictionaries.contains_key(type_name)
+            && self.dictionaries.len() >= usize::from(MAX_DICTS)
+        {
+            return Err(IoError::Package("too many dictionaries".into()));
+        }
+        self.dictionaries.insert(type_name.to_string(), dictionary);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -285,8 +380,25 @@ impl PackageWriter {
         Ok(())
     }
 
-    /// The whole package as bytes.
+    /// The whole package as bytes, compressed on this thread.
     pub fn finish(self) -> Result<Vec<u8>, IoError> {
+        self.finish_on(None)
+    }
+
+    /// The whole package as bytes, compressing blocks as jobs on `jobs` when given. The bytes
+    /// are the same for any number of workers.
+    pub fn finish_on(self, jobs: Option<&JobSystem>) -> Result<Vec<u8>, IoError> {
+        let level = self.zstd_level;
+        let dictionaries: Vec<(String, Vec<u8>)> = if level > 0 {
+            self.dictionaries.into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        let encoders = dictionaries
+            .iter()
+            .map(|(_, bytes)| EncoderDict::new(bytes, level))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| IoError::Package(err.to_string()))?;
         let assets: Vec<PackageAsset> = self.assets.into_values().collect();
         let too_many = |what: &str| IoError::Package(format!("too many {what} for one package"));
         let asset_count = u32::try_from(assets.len()).map_err(|_| too_many("assets"))?;
@@ -321,7 +433,34 @@ impl PackageWriter {
         let sub_off = toc_off + u64::from(asset_count) * TOC_ENTRY;
         let block_off = sub_off + u64::from(sub_count) * SUB_ENTRY;
         let names_off = block_off + u64::from(block_count) * BLOCK_ENTRY;
-        let data_off = align(names_off + names.len() as u64);
+        let dict_off = names_off + names.len() as u64;
+        let dict_bytes_off = dict_off + dictionaries.len() as u64 * DICT_ENTRY;
+        let mut dict_table = Vec::with_capacity(dictionaries.len() * DICT_ENTRY as usize);
+        let mut dict_data = Vec::new();
+        for (_, bytes) in &dictionaries {
+            dict_table.extend((dict_bytes_off + dict_data.len() as u64).to_le_bytes());
+            dict_table.extend((bytes.len() as u32).to_le_bytes());
+            dict_table.extend(euc_compress::dictionary_id(bytes).to_le_bytes());
+            dict_table.extend([Codec::Zstd as u8, 0, 0, 0]);
+            dict_table.extend(block_hash(bytes).to_le_bytes());
+            dict_data.extend_from_slice(bytes);
+        }
+        let data_off = align(dict_bytes_off + dict_data.len() as u64);
+
+        // Every block's stored bytes: compressed where that saves a 4 KiB unit, else raw.
+        let mut pieces: Vec<(&[u8], u16)> = Vec::with_capacity(block_count as usize);
+        for (_, _, _, id, index) in &order {
+            let asset = &assets[assets.binary_search_by_key(id, |a| a.id).expect("id")];
+            let dict = dictionaries
+                .binary_search_by(|(name, _)| name.as_str().cmp(&asset.type_name))
+                .map_or(0, |k| k as u16 + 1);
+            let bytes = &asset.levels[*index];
+            if bytes.is_empty() {
+                pieces.push((&[], 0));
+            }
+            pieces.extend(bytes.chunks(MAX_BLOCK as usize).map(|chunk| (chunk, dict)));
+        }
+        let stored = compress_blocks(&pieces, level, &encoders, jobs)?;
 
         // Lay out the data blocks.
         let mut data: Vec<u8> = Vec::new();
@@ -330,34 +469,40 @@ impl PackageWriter {
         leaves.field(b"euc.mpak merkle v1");
         // (asset id, level) -> (first block, block count, size)
         let mut placed: BTreeMap<(AssetId, u8), (u32, u32, u64)> = BTreeMap::new();
-        for (_, level, _, id, index) in &order {
+        for (_, mip, _, id, index) in &order {
             let asset = &assets[assets.binary_search_by_key(id, |a| a.id).expect("id")];
             let bytes = &asset.levels[*index];
             let first = blocks.len() as u32;
-            let mut chunks: Vec<&[u8]> = bytes.chunks(MAX_BLOCK as usize).collect();
-            if chunks.is_empty() {
-                chunks.push(&[]);
-            }
-            for chunk in chunks {
+            let count = blocks_for(bytes.len() as u64) as usize;
+            for _ in 0..count {
+                let (chunk, dict) = pieces[blocks.len()];
+                let (codec, dict, kept) = match &stored[blocks.len()] {
+                    Some(frame) => (Codec::Zstd, dict, frame.as_slice()),
+                    None => (Codec::Raw, 0, chunk),
+                };
                 let pad = align(data.len() as u64) as usize;
                 data.resize(pad, 0);
                 blocks.push(BlockEntry {
                     offset: data_off + data.len() as u64,
-                    csize: chunk.len() as u32,
+                    csize: kept.len() as u32,
                     usize: chunk.len() as u32,
-                    dict: 0,
-                    codec: Codec::Raw as u8,
-                    hash: block_hash(chunk),
+                    dict,
+                    codec: codec as u8,
+                    codec_flags: 0,
+                    hash: block_hash(kept),
                 });
-                leaves.update(&ContentHash::of(chunk).0);
-                data.extend_from_slice(chunk);
+                leaves.update(&ContentHash::of(kept).0);
+                data.extend_from_slice(kept);
             }
             placed.insert(
-                (*id, *level),
+                (*id, *mip),
                 (first, blocks.len() as u32 - first, bytes.len() as u64),
             );
         }
         let merkle_root = leaves.finish();
+
+        // A level's codec is the one its blocks may use besides `Raw`.
+        let level_codec = if level > 0 { Codec::Zstd } else { Codec::Raw };
 
         // Tables in TOC order.
         let mut toc = Vec::with_capacity((u64::from(asset_count) * TOC_ENTRY) as usize);
@@ -375,7 +520,7 @@ impl PackageWriter {
                 subs.extend(first.to_le_bytes());
                 subs.extend(count.to_le_bytes());
                 subs.extend(size.to_le_bytes());
-                subs.extend([level as u8, Codec::Raw as u8, 0, 0, 0, 0, 0, 0]);
+                subs.extend([level as u8, level_codec as u8, 0, 0, 0, 0, 0, 0]);
                 sub_index += 1;
             }
         }
@@ -386,7 +531,7 @@ impl PackageWriter {
             block_table.extend(block.usize.to_le_bytes());
             block_table.extend(block.dict.to_le_bytes());
             block_table.push(block.codec);
-            block_table.push(0);
+            block_table.push(block.codec_flags);
             block_table.extend(block.hash.to_le_bytes());
         }
         let header = PackageHeader {
@@ -395,11 +540,11 @@ impl PackageWriter {
             asset_count,
             sub_count,
             block_count,
-            dict_count: 0,
+            dict_count: dictionaries.len() as u16,
             toc_off,
             sub_off,
             block_off,
-            dict_off: 0,
+            dict_off: if dictionaries.is_empty() { 0 } else { dict_off },
             data_off,
             merkle_root: merkle_root.0,
             signature: Vec::new(),
@@ -413,6 +558,8 @@ impl PackageWriter {
         out.extend(subs);
         out.extend(block_table);
         out.extend(names);
+        out.extend(dict_table);
+        out.extend(dict_data);
         out.resize(data_off as usize, 0);
         out.extend(data);
         Ok(out)
@@ -420,8 +567,17 @@ impl PackageWriter {
 
     /// Writes the package atomically to `path`.
     pub fn write_to(self, path: &Path) -> Result<PackageSummary, IoError> {
+        self.write_to_on(path, None)
+    }
+
+    /// Writes the package atomically to `path`, compressing on `jobs` when given.
+    pub fn write_to_on(
+        self,
+        path: &Path,
+        jobs: Option<&JobSystem>,
+    ) -> Result<PackageSummary, IoError> {
         let assets = self.assets.len() as u32;
-        let bytes = self.finish()?;
+        let bytes = self.finish_on(jobs)?;
         let header = PackageHeader::parse(&bytes)?;
         write_atomic(path, &bytes).map_err(|err| IoError::Read {
             path: path.display().to_string(),
@@ -435,6 +591,63 @@ impl PackageWriter {
         })
     }
 }
+
+/// Compresses each piece at `level` with its dictionary (1-based; 0 for none). `None` keeps a
+/// piece raw: level 0, an empty piece, or a frame that does not save a 4 KiB unit.
+fn compress_blocks(
+    pieces: &[(&[u8], u16)],
+    level: u8,
+    dictionaries: &[EncoderDict],
+    jobs: Option<&JobSystem>,
+) -> Result<Vec<Option<Vec<u8>>>, IoError> {
+    let compress = |(chunk, dict): &(&[u8], u16)| -> Result<Option<Vec<u8>>, IoError> {
+        if level == 0 || chunk.is_empty() {
+            return Ok(None);
+        }
+        let dict = dict.checked_sub(1).map(|k| &dictionaries[usize::from(k)]);
+        let mut frame = Vec::new();
+        euc_compress::compress_zstd(chunk, level, dict, &mut frame)
+            .map_err(|err| IoError::Package(err.to_string()))?;
+        let saves = align(frame.len() as u64) < align(chunk.len() as u64);
+        Ok(saves.then_some(frame))
+    };
+    let mut stored: Vec<Result<Option<Vec<u8>>, IoError>> =
+        (0..pieces.len()).map(|_| Ok(None)).collect();
+    match jobs {
+        Some(jobs) if jobs.worker_count() > 0 => {
+            // Groups of 16 blocks a job; results land in block order.
+            jobs.scope(|scope| {
+                for (inputs, outputs) in pieces.chunks(16).zip(stored.chunks_mut(16)) {
+                    let compress = &compress;
+                    scope.spawn(COMPRESS_JOB, move || {
+                        for (input, output) in inputs.iter().zip(outputs) {
+                            *output = compress(input);
+                        }
+                    });
+                }
+            });
+        }
+        _ => {
+            for (input, output) in pieces.iter().zip(&mut stored) {
+                *output = compress(input);
+            }
+        }
+    }
+    stored.into_iter().collect()
+}
+
+const COMPRESS_JOB: JobDesc = JobDesc {
+    name: "euc.io.compress_blocks",
+    priority: TaskPriority::Normal,
+    // euc_memory has no IO tag yet.
+    tag: euc_memory::MemTag::Untagged,
+};
+
+const DECODE_JOB: JobDesc = JobDesc {
+    name: "euc.io.decode_blocks",
+    priority: TaskPriority::High,
+    tag: euc_memory::MemTag::Untagged,
+};
 
 fn blocks_for(len: u64) -> u64 {
     len.div_ceil(u64::from(MAX_BLOCK)).max(1)
@@ -488,6 +701,9 @@ pub struct PackageReader {
     by_path: BTreeMap<String, u32>,
     verify: VerifyMode,
     verified: Vec<AtomicBool>,
+    dictionaries: Vec<DecoderDict>,
+    /// Decoders kept between reads, so steady-state decoding reuses their contexts.
+    decoders: Mutex<Vec<BlockDecoder>>,
 }
 
 impl std::fmt::Debug for PackageReader {
@@ -522,6 +738,7 @@ impl PackageReader {
         let extents = Extents::check(&header, len, &name)?;
         let tables = read_at(&mut file, header.toc_off, extents.tables_len)?;
         let names = read_at(&mut file, header.names_off, header.names_len)?;
+        let dicts = read_at(&mut file, header.dict_off, extents.dicts_len)?;
         Self::build(
             name,
             Source::File(Mutex::new(file)),
@@ -529,6 +746,7 @@ impl PackageReader {
             header,
             &tables,
             &names,
+            &dicts,
             verify,
         )
     }
@@ -546,6 +764,8 @@ impl PackageReader {
         let names = bytes
             [header.names_off as usize..(header.names_off + header.names_len) as usize]
             .to_vec();
+        let dicts = bytes[header.dict_off as usize..(header.dict_off + extents.dicts_len) as usize]
+            .to_vec();
         Self::build(
             name.to_string(),
             Source::Memory(bytes),
@@ -553,10 +773,12 @@ impl PackageReader {
             header,
             &tables,
             &names,
+            &dicts,
             verify,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         name: String,
         source: Source,
@@ -564,9 +786,11 @@ impl PackageReader {
         header: PackageHeader,
         tables: &[u8],
         names: &[u8],
+        dicts: &[u8],
         verify: VerifyMode,
     ) -> Result<Self, IoError> {
         let bad = |what: String| IoError::Package(format!("{name}: {what}"));
+        let v1 = header.version == 1;
         let mut r = Cursor::new(tables);
         let mut toc = Vec::with_capacity(header.asset_count as usize);
         for _ in 0..header.asset_count {
@@ -603,6 +827,12 @@ impl PackageReader {
             if entry.block_count == 0 || end > u64::from(header.block_count) {
                 return Err(bad("a level has a bad block range".into()));
             }
+            if !Codec::readable(entry.codec) || (v1 && entry.codec != Codec::Raw as u8) {
+                return Err(IoError::Unsupported(format!(
+                    "{name}: a level uses codec {}",
+                    entry.codec
+                )));
+            }
             subs.push(entry);
         }
         let mut blocks: Vec<BlockEntry> = Vec::with_capacity(header.block_count as usize);
@@ -616,20 +846,29 @@ impl PackageReader {
                 usize: r.u32()?,
                 dict: r.u16()?,
                 codec: r.u8()?,
-                hash: {
-                    r.u8()?;
-                    r.u32()?
-                },
+                codec_flags: r.u8()?,
+                hash: r.u32()?,
             };
-            if entry.codec != Codec::Raw as u8 {
+            if !Codec::readable(entry.codec) || (v1 && entry.codec != Codec::Raw as u8) {
                 return Err(IoError::Unsupported(format!(
-                    "{name}: block {index} uses codec {}; this build reads raw blocks only",
+                    "{name}: block {index} uses codec {}; this build reads raw and zstd blocks",
                     entry.codec
                 )));
             }
+            if entry.codec_flags != 0 {
+                return Err(IoError::Unsupported(format!(
+                    "{name}: block {index} has codec flags {:#04x}",
+                    entry.codec_flags
+                )));
+            }
+            let sizes_ok = if entry.codec == Codec::Raw as u8 {
+                entry.csize == entry.usize && entry.dict == 0
+            } else {
+                entry.csize > 0 && entry.csize < entry.usize && entry.dict <= header.dict_count
+            };
             let end = entry.offset.checked_add(u64::from(entry.csize));
-            if entry.csize > MAX_BLOCK
-                || entry.csize != entry.usize
+            if entry.usize > MAX_BLOCK
+                || !sizes_ok
                 || entry.offset < data_end
                 || end.is_none_or(|end| end > len)
             {
@@ -643,11 +882,21 @@ impl PackageReader {
         }
         for sub in &subs {
             let range = sub.first_block as usize..(sub.first_block + sub.block_count) as usize;
-            let total: u64 = blocks[range].iter().map(|b| u64::from(b.usize)).sum();
+            let total: u64 = blocks[range.clone()]
+                .iter()
+                .map(|b| u64::from(b.usize))
+                .sum();
             if total != sub.size {
                 return Err(bad("a level's size does not match its blocks".into()));
             }
+            if blocks[range]
+                .iter()
+                .any(|b| b.codec != Codec::Raw as u8 && b.codec != sub.codec)
+            {
+                return Err(bad("a block's codec is not its level's".into()));
+            }
         }
+        let dictionaries = read_dictionaries(&name, &header, dicts)?;
         let mut paths = Vec::with_capacity(toc.len());
         let mut by_path = BTreeMap::new();
         if header.flags & FLAG_PATHS != 0 {
@@ -681,6 +930,8 @@ impl PackageReader {
             by_path,
             verify,
             verified,
+            dictionaries,
+            decoders: Mutex::new(Vec::new()),
         })
     }
 
@@ -749,11 +1000,50 @@ impl PackageReader {
     /// The bytes of one level of an asset.
     pub fn read_level(&self, id: AssetId, level: u8) -> Result<Vec<u8>, IoError> {
         let sub = *self.sub(id, level)?;
-        let mut out = Vec::with_capacity(sub.size as usize);
+        let mut out = vec![0u8; sub.size as usize];
+        let mut at = 0;
         for index in sub.first_block..sub.first_block + sub.block_count {
-            out.extend(self.read_block(index)?);
+            let size = self.blocks[index as usize].usize as usize;
+            self.read_block_into(index, &mut out[at..at + size])?;
+            at += size;
         }
         Ok(out)
+    }
+
+    /// [`Self::read_level`], with each block read and decoded as a job on `jobs`.
+    pub fn read_level_on(
+        &self,
+        id: AssetId,
+        level: u8,
+        jobs: &JobSystem,
+    ) -> Result<Vec<u8>, IoError> {
+        let sub = *self.sub(id, level)?;
+        let mut out = vec![0u8; sub.size as usize];
+        let first = sub.first_block;
+        let mut slices = Vec::with_capacity(sub.block_count as usize);
+        let mut rest = out.as_mut_slice();
+        for index in first..first + sub.block_count {
+            let (slice, tail) = rest.split_at_mut(self.blocks[index as usize].usize as usize);
+            slices.push((index, slice));
+            rest = tail;
+        }
+        let errors: Mutex<Vec<(u32, IoError)>> = Mutex::new(Vec::new());
+        jobs.scope(|scope| {
+            for (index, slice) in slices {
+                let errors = &errors;
+                scope.spawn(DECODE_JOB, move || {
+                    if let Err(err) = self.read_block_into(index, slice) {
+                        lock(errors).push((index, err));
+                    }
+                });
+            }
+        });
+        // The first failing block's error, whatever order the jobs ran in.
+        let first_error = lock(&errors).drain(..).min_by_key(|(index, _)| *index);
+        match first_error {
+            Some((_, err)) => Err(err),
+            None => Ok(out),
+        }
     }
 
     /// `len` bytes at `offset` of level 0, reading only the blocks that hold them.
@@ -778,6 +1068,7 @@ impl PackageReader {
         Ok(out)
     }
 
+    /// A block's stored bytes, before any decompression.
     fn raw_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
         let block = self.blocks[index as usize];
         self.bytes_at(block.offset, u64::from(block.csize))
@@ -807,8 +1098,53 @@ impl PackageReader {
         }
     }
 
+    /// A block's bytes, decompressed.
     fn read_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
-        let bytes = self.raw_block(index)?;
+        let mut out = vec![0u8; self.blocks[index as usize].usize as usize];
+        self.read_block_into(index, &mut out)?;
+        Ok(out)
+    }
+
+    /// Reads block `index`, checks its stored bytes, and decompresses it into `out`, which is
+    /// exactly its decompressed size.
+    fn read_block_into(&self, index: u32, out: &mut [u8]) -> Result<(), IoError> {
+        let stored = self.stored_block(index)?;
+        let block = self.blocks[index as usize];
+        if block.codec == Codec::Raw as u8 {
+            out.copy_from_slice(&stored);
+            return Ok(());
+        }
+        let corrupt = || IoError::Corrupt {
+            package: self.name.clone(),
+            block: index,
+        };
+        let dict = match block.dict {
+            0 => None,
+            k => Some(&self.dictionaries[usize::from(k) - 1]),
+        };
+        let mut decoder = match lock(&self.decoders).pop() {
+            Some(decoder) => decoder,
+            None => BlockDecoder::new().map_err(|err| IoError::Package(err.to_string()))?,
+        };
+        let result = decoder.decompress_zstd(&stored, out, dict);
+        lock(&self.decoders).push(decoder);
+        result.map_err(|_| corrupt())
+    }
+
+    /// A block's stored bytes, with its hash checked as `io.verify_blocks` says.
+    fn stored_block(&self, index: u32) -> Result<Cow<'_, [u8]>, IoError> {
+        let block = self.blocks[index as usize];
+        let bytes =
+            match &self.source {
+                // Borrowed from memory: nothing is copied before decompression.
+                Source::Memory(bytes) => {
+                    let start = block.offset as usize;
+                    Cow::Borrowed(bytes.get(start..start + block.csize as usize).ok_or_else(
+                        || IoError::Package(format!("{}: read past the end", self.name)),
+                    )?)
+                }
+                Source::File(_) => Cow::Owned(self.raw_block(index)?),
+            };
         let check = match self.verify {
             VerifyMode::Never => false,
             VerifyMode::Always => true,
@@ -826,7 +1162,18 @@ impl PackageReader {
         Ok(bytes)
     }
 
-    /// Checks every block hash and the blake3 root (`io.verify_package`).
+    /// The package's dictionaries.
+    pub fn dictionary_count(&self) -> usize {
+        self.dictionaries.len()
+    }
+
+    /// The block table, in data order.
+    pub fn blocks(&self) -> &[BlockEntry] {
+        &self.blocks
+    }
+
+    /// Checks every block hash and the blake3 root (`io.verify_package`). Hashes cover the
+    /// stored bytes, so nothing is decompressed.
     pub fn verify_all(&self) -> Result<PackageCheck, IoError> {
         let mut check = PackageCheck::default();
         let mut leaves = ContentHash::hasher();
@@ -846,6 +1193,8 @@ impl PackageReader {
 /// Table extents checked against the file length.
 struct Extents {
     tables_len: u64,
+    /// The dictionary table and the dictionaries' bytes, from `dict_off` to the data.
+    dicts_len: u64,
 }
 
 impl Extents {
@@ -871,15 +1220,75 @@ impl Extents {
         if header.names_off < tables_end || header.data_off < names_end {
             return Err(bad("tables overlap"));
         }
-        if header.dict_count != 0 {
-            return Err(IoError::Unsupported(format!(
-                "{name}: dictionaries are not supported yet"
-            )));
+        let dicts_len = if header.dict_count == 0 {
+            0
+        } else {
+            if header.version == 1 || header.dict_count > MAX_DICTS {
+                return Err(bad("bad dictionary count"));
+            }
+            let table_end = header
+                .dict_off
+                .checked_add(u64::from(header.dict_count) * DICT_ENTRY)
+                .ok_or_else(|| bad("dictionary table overflows"))?;
+            if header.dict_off < names_end || table_end > header.data_off {
+                return Err(bad("the dictionary table is out of place"));
+            }
+            header.data_off - header.dict_off
+        };
+        if dicts_len > u64::from(MAX_DICTS) * (DICT_ENTRY + u64::from(MAX_DICT_BYTES)) {
+            return Err(bad("dictionaries run too long"));
         }
         Ok(Self {
             tables_len: tables_end - header.toc_off,
+            dicts_len,
         })
     }
+}
+
+/// Reads the dictionary table and prepares each dictionary. `region` runs from `dict_off` to
+/// the data blocks.
+fn read_dictionaries(
+    name: &str,
+    header: &PackageHeader,
+    region: &[u8],
+) -> Result<Vec<DecoderDict>, IoError> {
+    let bad = |what: String| IoError::Package(format!("{name}: {what}"));
+    let mut r = Cursor::new(region);
+    let table_end = header.dict_off + u64::from(header.dict_count) * DICT_ENTRY;
+    let mut out = Vec::with_capacity(usize::from(header.dict_count));
+    for k in 0..header.dict_count {
+        let entry = DictEntry {
+            offset: r.u64()?,
+            size: r.u32()?,
+            zstd_dict_id: r.u32()?,
+            codec: {
+                let codec = r.u8()?;
+                r.take(3)?;
+                codec
+            },
+            hash: r.u32()?,
+        };
+        let end = entry.offset.checked_add(u64::from(entry.size));
+        if entry.codec != Codec::Zstd as u8
+            || entry.size == 0
+            || entry.size > MAX_DICT_BYTES
+            || entry.offset < table_end
+            || end.is_none_or(|end| end > header.data_off)
+        {
+            return Err(bad(format!("dictionary {k} is out of place")));
+        }
+        let at = (entry.offset - header.dict_off) as usize;
+        let bytes = &region[at..at + entry.size as usize];
+        if block_hash(bytes) != entry.hash {
+            return Err(bad(format!("dictionary {k} does not match its hash")));
+        }
+        out.push(DecoderDict::new(bytes).map_err(|err| bad(format!("dictionary {k}: {err}")))?);
+    }
+    Ok(out)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// Bounds-checked little-endian reads.

@@ -4,7 +4,7 @@
 //!   patch and DLC packages over base packages over loose development files.
 //! - [`Io`] serves [`IoRequest`]s on its own IO threads with five priority levels, deadlines,
 //!   promotion and aging, a reserve for `Critical` reads and a cap on unclaimed bytes.
-//! - [`package`] writes and reads `.mpak` v1 packages; [`PackageMount`] mounts one.
+//! - [`package`] writes `.mpak` v2 packages and reads v1 and v2; [`PackageMount`] mounts one.
 //!   [`sign_package`] signs one with ed25519 and [`Vfs::mount_package_verified`] mounts it only
 //!   when the signature, every block and the Merkle root check.
 //! - [`ResidencyManager`] keeps each [`StreamCategory`] within its budget and reports use.

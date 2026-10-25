@@ -581,6 +581,74 @@ fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
     out
 }
 
+/// Release packages compress their blocks at `io.zstd_level` (IO-05): cooking twice, with any
+/// number of workers, gives the same bytes; the level is in the build id; level 0 stores every
+/// block raw.
+#[test]
+fn release_packages_compress_and_cook_identically() {
+    use euc_io::package::{Codec, PackageReader};
+
+    let project = Project::new("zstd");
+    fill(&project);
+    // Enough repetitive data that blocks compress.
+    let rows: Vec<String> = (0..4000).map(|i| format!("(row: {i}, speed: 3)")).collect();
+    let table = format!("[\n{}\n]", rows.join(",\n"));
+    project.write("data/table.ron", table.as_bytes());
+    let cook = |level: u8, workers: usize, name: &str| {
+        let settings = PipelineSettings {
+            local_parallelism: workers as u32,
+            hot_reload_debounce_ms: 0,
+            ddc_local_max_gb: 1,
+            ..PipelineSettings::default()
+        };
+        let mut cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+        cooker.set_zstd_level(level);
+        let out = project.0.join(name);
+        cooker
+            .cook(
+                &mut project.db(),
+                &CookTarget::editor(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        out.join("editor").join(crate::PACKAGE_FILE)
+    };
+    let first = cook(9, 1, "a");
+    let second = cook(9, 4, "b");
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        std::fs::read(&second).unwrap(),
+        "a cook is byte-identical, whatever its workers"
+    );
+    let reader = PackageReader::open(&first, VerifyMode::Always).unwrap();
+    assert!(reader.blocks().iter().any(|b| b.codec == Codec::Zstd as u8));
+    assert!(reader.verify_all().unwrap().ok());
+    let raw_path = cook(0, 2, "c");
+    let raw = PackageReader::open(&raw_path, VerifyMode::Always).unwrap();
+    assert!(raw.blocks().iter().all(|b| b.codec == Codec::Raw as u8));
+    assert_ne!(
+        raw.header().build_id,
+        reader.header().build_id,
+        "the level is in the build id"
+    );
+    assert_ne!(
+        PackageReader::open(&cook(3, 2, "d"), VerifyMode::Never)
+            .unwrap()
+            .header()
+            .build_id,
+        reader.header().build_id
+    );
+    // Both load the same content.
+    for path in [&first, &raw_path] {
+        let content =
+            crate::content::Content::open(crate::content::ContentSource::Package(path.clone()))
+                .unwrap();
+        assert_eq!(content.read("data/table.ron").unwrap(), table.as_bytes());
+        assert_eq!(content.read("data/tuning.ron").unwrap(), b"(speed: 3)");
+    }
+}
+
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.

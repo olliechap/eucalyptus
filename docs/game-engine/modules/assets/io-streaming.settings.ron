@@ -230,6 +230,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "io.zstd_level",
+            name: "Package compression level",
+            help: "The zstd level the cook compresses package blocks at. Higher levels make smaller packages and cook more slowly; loading speed barely changes. 0 stores every block uncompressed.",
+            section: "Decompression",
+            kind: Int(min: 0, max: 19),
+            default: 9,
+            scope: Game,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "io.simulate_device",
             name: "Simulated storage",
             help: "Replaces the real storage device with a latency and throughput model, for tests and agents.",
