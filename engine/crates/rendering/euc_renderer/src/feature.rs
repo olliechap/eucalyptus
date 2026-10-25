@@ -80,6 +80,10 @@ pub struct PrepareContext<'a> {
     /// White for the UI and paper-white scene values, in nits, on an HDR output (a float,
     /// scRGB target): `r.post.paper_white`. `None` on an SDR output.
     pub paper_white_nits: Option<f32>,
+    /// This frame's views as the caller passed them, before render scale and jitter; empty
+    /// in [`RenderFeature::register`]. For work a feature does once per frame for every view,
+    /// such as skipping what no view sees.
+    pub views: &'a [View],
     pub frame: u64,
 }
 

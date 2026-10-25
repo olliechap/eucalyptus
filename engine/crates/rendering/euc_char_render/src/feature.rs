@@ -21,7 +21,10 @@
 //!    does not reach the shadow.
 //!
 //! Each view draws only the characters whose posed bounding sphere touches its frustum (see
-//! [`Characters::drawn`]). Geometry keeps the sphere ([`euc_geometry::posed_sphere`]): every
+//! [`Characters::drawn`]). Before the skinning pass, a character whose sphere touches no view's
+//! frustum (a shadow view's counts when it casts shadows) is left out of `geo.skin` that frame
+//! ([`Skinning::set_skipped`]); a view draws only characters skinned that frame. Each frame
+//! also picks every character's LOD from the main view ([`CharacterLodChain`]). Geometry keeps the sphere ([`euc_geometry::posed_sphere`]): every
 //! joint moves the mesh's bind sphere, and the skinned mesh lies inside the sphere around all of
 //! the moved ones.
 //!
@@ -53,6 +56,7 @@ use euc_rhi::{
 };
 
 use crate::components::{CharacterPose, SkinnedCharacter};
+use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::CharacterError;
 use euc_geometry::PassTimings;
 
@@ -145,8 +149,13 @@ pub use euc_geometry::SkinnedVertex;
 /// Counters of the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CharacterStats {
+    /// Characters skinned and drawn.
     pub characters: u32,
     pub skinned_vertices: u32,
+    /// Characters no view saw, so not skinned.
+    pub unseen: u32,
+    /// Seen characters at each LOD, by [`CharacterLod::index`].
+    pub lods: [u32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +175,11 @@ struct CharacterEntry {
     cast_shadow: bool,
     /// 0 solid to 1 gone.
     fade: f32,
+    tier: CharacterTier,
+    /// From the last prepared frame.
+    lod: CharacterLod,
+    /// Whether a view saw it in the last prepared frame.
+    seen: bool,
 }
 
 #[derive(Default)]
@@ -177,6 +191,7 @@ struct State {
     stats: CharacterStats,
     /// Characters each view drew last frame, after culling.
     drawn: BTreeMap<ViewId, u32>,
+    chain: CharacterLodChain,
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -304,6 +319,9 @@ impl Characters {
                 mesh: desc.mesh,
                 cast_shadow: desc.cast_shadow,
                 fade: 0.0,
+                tier: CharacterTier::default(),
+                lod: CharacterLod::default(),
+                seen: true,
             },
         );
         Ok(CharacterId(id))
@@ -385,6 +403,35 @@ impl Characters {
         self.lock().characters.get(&id.0).map(|e| e.fade)
     }
 
+    /// Sets which row of the LOD table the character uses. Characters start
+    /// [`CharacterTier::Active`].
+    pub fn set_tier(&self, id: CharacterId, tier: CharacterTier) -> Result<(), CharacterError> {
+        self.lock()
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?
+            .tier = tier;
+        Ok(())
+    }
+
+    pub fn tier(&self, id: CharacterId) -> Option<CharacterTier> {
+        self.lock().characters.get(&id.0).map(|e| e.tier)
+    }
+
+    /// The LOD the last prepared frame picked for the character.
+    pub fn lod(&self, id: CharacterId) -> Option<CharacterLod> {
+        self.lock().characters.get(&id.0).map(|e| e.lod)
+    }
+
+    /// The LOD distances and hero cap, from `r.char.lod_distances_m` and `r.char.hero_cap`.
+    pub fn lod_chain(&self) -> CharacterLodChain {
+        self.lock().chain
+    }
+
+    pub fn set_lod_chain(&self, chain: CharacterLodChain) {
+        self.lock().chain = chain;
+    }
+
     /// The character's GPU scene instance, for materials and bounds.
     pub fn instance(&self, id: CharacterId) -> Option<InstanceId> {
         self.lock().characters.get(&id.0).map(|e| e.instance)
@@ -434,6 +481,56 @@ impl Characters {
         }
         Ok(state.skinning.read(device, entry.instance)?)
     }
+}
+
+/// Marks each character seen when its sphere touches a view's frustum (a shadow view's only
+/// when it casts shadows), leaves the unseen out of the skinning pass, and picks the seen ones'
+/// LODs from the main view (else the first view that is not a shadow view). With no views, every
+/// character is seen. Returns how many were unseen.
+fn classify(state: &mut State, skinning: &Skinning, scene: &GpuScene, views: &[View]) -> u32 {
+    let origin = scene.origin();
+    let frustums: Vec<(bool, [[f32; 4]; 6])> = views
+        .iter()
+        .map(|v| {
+            (
+                v.kind == ViewKind::Shadow,
+                v.view_proj(origin).frustum_planes(),
+            )
+        })
+        .collect();
+    let main = views
+        .iter()
+        .find(|v| v.kind == ViewKind::Main)
+        .or_else(|| views.iter().find(|v| v.kind != ViewKind::Shadow));
+    let mut unseen = 0;
+    let mut seen = Vec::new();
+    for entry in state.characters.values_mut() {
+        let bounds = skinning.bounds(scene, entry.instance);
+        entry.seen = views.is_empty()
+            || bounds.is_none_or(|sphere| {
+                frustums.iter().any(|(shadow, planes)| {
+                    (!shadow || entry.cast_shadow) && sphere_in_frustum(planes, sphere)
+                })
+            });
+        skinning.set_skipped(entry.instance, !entry.seen);
+        let distance = match (main, bounds) {
+            (Some(view), Some((center, _))) => {
+                screen_distance(view, (center - view.position.relative_to(origin)).length())
+            }
+            _ => 0.0,
+        };
+        if entry.seen {
+            seen.push((entry.tier, distance));
+        } else {
+            unseen += 1;
+            entry.lod = state.chain.classify(entry.tier, distance);
+        }
+    }
+    let lods = state.chain.assign(&seen);
+    for (entry, lod) in state.characters.values_mut().filter(|e| e.seen).zip(lods) {
+        entry.lod = lod;
+    }
+    unseen
 }
 
 /// True unless the sphere is wholly outside one of the planes. A sphere that is not finite,
@@ -496,7 +593,8 @@ pub struct CharacterFeature {
 pub enum CharacterDebugView {
     #[default]
     Off,
-    /// By LOD. Every character is drawn at the hero LOD for now, so all are green.
+    /// By LOD: green hero, yellow near, orange crowd, red impostor. Every LOD draws the
+    /// character's own mesh for now.
     Lod,
     /// By skin profile: one colour per material.
     Profile,
@@ -514,10 +612,15 @@ impl CharacterDebugView {
 }
 
 /// The colour a debug view tints a character's albedo with.
-fn debug_tint(view: CharacterDebugView, material: MaterialId) -> [f32; 4] {
+fn debug_tint(view: CharacterDebugView, material: MaterialId, lod: CharacterLod) -> [f32; 4] {
     match view {
         CharacterDebugView::Off => [1.0; 4],
-        CharacterDebugView::Lod => [0.1, 1.0, 0.1, 1.0],
+        CharacterDebugView::Lod => match lod {
+            CharacterLod::Hero => [0.1, 1.0, 0.1, 1.0],
+            CharacterLod::Near => [1.0, 0.9, 0.1, 1.0],
+            CharacterLod::Crowd => [1.0, 0.5, 0.1, 1.0],
+            CharacterLod::Impostor => [1.0, 0.1, 0.1, 1.0],
+        },
         CharacterDebugView::Profile => {
             const PALETTE: [[f32; 4]; 6] = [
                 [1.0, 0.2, 0.2, 1.0],
@@ -532,7 +635,12 @@ fn debug_tint(view: CharacterDebugView, material: MaterialId) -> [f32; 4] {
     }
 }
 
-const KEYS: &[&str] = &["r.char.debug_view", "geo.skinning_method"];
+const KEYS: &[&str] = &[
+    "r.char.debug_view",
+    "r.char.lod_distances_m",
+    "r.char.hero_cap",
+    "geo.skinning_method",
+];
 
 /// One ECS character as extract copied it.
 #[derive(Clone, Debug, PartialEq)]
@@ -685,7 +793,7 @@ impl CharacterFeature {
                 continue;
             };
             let tinted = InstanceOverrides {
-                tint: debug_tint(self.debug_view, material),
+                tint: debug_tint(self.debug_view, material, entry.lod),
                 ..saved.1
             };
             if own != tinted {
@@ -856,10 +964,16 @@ impl RenderFeature for CharacterFeature {
             }
         }
         state.drawn.clear();
+        let unseen = classify(&mut state, &skinning, scene, ctx.views);
+        let mut lods = [0u32; 4];
         let mut visible = Vec::new();
         self.draws.clear();
         let mut vertices = 0u32;
         for entry in state.characters.values() {
+            if !entry.seen {
+                continue;
+            }
+            lods[entry.lod.index() as usize] += 1;
             let (Some(slot), Some(mesh), Some(first)) = (
                 scene.slot(entry.instance),
                 state.meshes.get(entry.mesh.0 as usize),
@@ -882,6 +996,8 @@ impl RenderFeature for CharacterFeature {
         state.stats = CharacterStats {
             characters: self.draws.len() as u32,
             skinned_vertices: vertices,
+            unseen,
+            lods,
         };
         drop(state);
         skinning.prepare(ctx)?;
@@ -921,6 +1037,7 @@ impl RenderFeature for CharacterFeature {
             .iter()
             .enumerate()
             .filter(|(_, d)| !shadow || d.cast_shadow)
+            .filter(|(_, d)| skinning.skinned(d.instance))
             .filter(|(_, d)| {
                 skinning
                     .bounds(ctx.scene, d.instance)
@@ -1033,6 +1150,19 @@ impl RenderFeature for CharacterFeature {
                     None => false,
                 }
             }
+            ("r.char.lod_distances_m", SettingValue::Text(text)) => {
+                match CharacterLodChain::parse_distances(text) {
+                    Some(distances) => {
+                        self.shared.lock().chain.distances_m = distances;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            ("r.char.hero_cap", SettingValue::Int(cap)) if (1..=32).contains(cap) => {
+                self.shared.lock().chain.hero_cap = *cap as u32;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -1043,6 +1173,7 @@ impl RenderFeature for CharacterFeature {
             ("characters", self.draws.len() as u64),
             ("skinned_vertices", self.total_vertices as u64),
             ("drawn", drawn as u64),
+            ("unseen", self.shared.lock().stats.unseen as u64),
         ]
     }
 }

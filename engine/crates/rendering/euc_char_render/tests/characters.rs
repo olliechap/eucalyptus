@@ -3,7 +3,8 @@
 
 use euc_char_render::{
     middle_ring_ratio, skin_normal, skin_point, skin_point_dq, twist_arm_mesh, twist_pose,
-    CharacterDesc, CharacterFeature, Characters, SkinProfile, SkinWeights, SkinningMethod,
+    CharacterDesc, CharacterFeature, CharacterLod, CharacterTier, Characters, SkinProfile,
+    SkinWeights, SkinningMethod,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_renderer::{DebugView, FrameInput, Mat4, MeshData, Renderer, RendererDesc, View, ViewId};
@@ -253,7 +254,12 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
     );
     assert_eq!(
         r.feature_counters(CharacterFeature::NAME),
-        vec![("characters", 1), ("skinned_vertices", 24), ("drawn", 2)]
+        vec![
+            ("characters", 1),
+            ("skinned_vertices", 24),
+            ("drawn", 2),
+            ("unseen", 0)
+        ]
     );
     let depth = r.capture(ViewId(1)).unwrap().to_f32().unwrap();
     assert!(
@@ -356,7 +362,12 @@ fn each_view_draws_only_the_characters_in_its_frustum() {
     assert!(!passes.iter().any(|p| p == "view1/char.gbuffer"));
     assert_eq!(
         r.feature_counters(CharacterFeature::NAME),
-        vec![("characters", 2), ("skinned_vertices", 56), ("drawn", 1)]
+        vec![
+            ("characters", 1),
+            ("skinned_vertices", 28),
+            ("drawn", 1),
+            ("unseen", 1)
+        ]
     );
 
     // Its upper joint reaches 3 m left, into the view: the bounds follow the pose.
@@ -541,4 +552,95 @@ fn positions_of(skinned: &[euc_char_render::SkinnedVertex]) -> Vec<Vec3> {
         .iter()
         .map(|v| Vec3::new(v.position[0], v.position[1], v.position[2]))
         .collect()
+}
+
+#[test]
+fn unseen_character_not_skinned() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = two_bone_bar();
+    let mesh_id = characters.add_mesh(&device, r.scene_mut(), &mesh).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.5, 0.5, 0.5]).standard_material());
+    let spawn = |r: &mut Renderer, position: WorldPos, cast_shadow: bool| {
+        let desc = CharacterDesc {
+            cast_shadow,
+            ..CharacterDesc::new(mesh_id, material, position)
+        };
+        characters.spawn(r.scene_mut(), desc).unwrap()
+    };
+    // The camera at z = 4 looks at the origin. In front of it: `seen`. Behind it, under a
+    // shadow view that covers x and z within 3 m of (0, 8): `shadowed`, which casts shadows,
+    // and `no_shadow`, which does not. Far behind it, under no view: `behind`.
+    let seen = spawn(&mut r, at(0.0, -1.0, 0.0), true);
+    let shadowed = spawn(&mut r, at(0.0, -1.0, 8.0), true);
+    let no_shadow = spawn(&mut r, at(1.5, -1.0, 8.0), false);
+    let behind = spawn(&mut r, at(0.0, -1.0, 30.0), true);
+    let shadow =
+        View::shadow(ViewId(1), at(0.0, 10.0, 8.0), 6.0, 20.0, 32).looking_at(at(0.0, 0.0, 8.0));
+    let views = [camera(), shadow];
+    let frame = |r: &mut Renderer, views: &[View], time: f32| {
+        r.render(&FrameInput { views, time }).expect("frame");
+    };
+    // `behind` takes a pose while unseen.
+    let joints = [
+        Transform::IDENTITY,
+        Transform {
+            translation: Vec3::new(0.5, 0.0, 0.0),
+            ..Transform::IDENTITY
+        },
+    ];
+    characters
+        .set_pose(r.scene_mut(), behind, &matrices(&joints))
+        .unwrap();
+    frame(&mut r, &views, 0.0);
+    let stats = characters.stats();
+    assert_eq!((stats.characters, stats.unseen), (2, 2));
+    assert_eq!(stats.skinned_vertices, 2 * mesh.positions.len() as u32);
+    let skinning = characters.skinning().stats();
+    assert_eq!((skinning.instances, skinning.skipped), (2, 2));
+    assert_eq!(characters.drawn(ViewId(0)), 1);
+    // Seen only by the shadow view, a shadow caster is still skinned and drawn there.
+    assert_eq!(characters.drawn(ViewId(1)), 1);
+    let counters = r.feature_counters(CharacterFeature::NAME);
+    assert!(counters.contains(&("unseen", 2)), "{counters:?}");
+    assert!(counters.contains(&("characters", 2)), "{counters:?}");
+    let shadowed_vertices = characters.read_skinned(&device, shadowed).unwrap();
+    assert!(near(
+        shadowed_vertices[0].position,
+        Vec3::new(-0.2, 0.0, -0.2),
+        1e-4
+    ));
+
+    // The camera turns round to see `behind` alone: it is skinned that frame with the pose it
+    // took while unseen, and the rest are left out.
+    let back = View::perspective(ViewId(0), at(0.0, 0.0, 26.0), 1.0, SIZE, SIZE)
+        .looking_at(at(0.0, 0.0, 30.0));
+    frame(&mut r, std::slice::from_ref(&back), 0.1);
+    let stats = characters.stats();
+    assert_eq!((stats.characters, stats.unseen), (1, 3));
+    let posed = characters.read_skinned(&device, behind).unwrap();
+    for (i, v) in posed.iter().enumerate() {
+        let p = mesh.positions[i];
+        let weights = SkinWeights {
+            joints: mesh.joints[i],
+            weights: mesh.weights[i],
+        };
+        let expected = skin_point(Vec3::new(p[0], p[1], p[2]), &joints, weights);
+        assert!(near(v.position, expected, 1e-4), "vertex {i}");
+    }
+    assert_eq!(characters.drawn(ViewId(0)), 1);
+
+    // LODs come from the main view: `behind` is 4 m away at about 57 degrees, the hero LOD; a
+    // Minimal tier never draws above the impostor.
+    assert_eq!(characters.lod(behind), Some(CharacterLod::Hero));
+    characters.set_tier(behind, CharacterTier::Minimal).unwrap();
+    frame(&mut r, &[back], 0.2);
+    assert_eq!(characters.lod(behind), Some(CharacterLod::Impostor));
+    assert_eq!(characters.stats().lods, [0, 0, 0, 1]);
+    let _ = (seen, no_shadow);
+    assert_eq!(device.take_validation_errors(), Vec::new());
 }

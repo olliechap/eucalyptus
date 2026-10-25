@@ -14,6 +14,7 @@
 mod agent_surface;
 mod components;
 mod feature;
+mod lod;
 mod sample;
 
 #[cfg(feature = "tools")]
@@ -26,6 +27,9 @@ pub use euc_geometry::{
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
     CharacterStats, Characters, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
+};
+pub use lod::{
+    screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
 };
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
 
