@@ -2322,8 +2322,9 @@ impl PassTimer {
         passes.saturating_mul(2).clamp(2, 4096)
     }
 
-    /// A timer with its own pool, freed when it is read. `None` when the adapter has no
-    /// timestamps inside encoders.
+    /// A timer with its own pool, freed by [`Self::read`] or [`Self::start_read`]; a timer
+    /// dropped without either leaks its pool. `None` when the adapter has no timestamps inside
+    /// encoders.
     pub fn new(device: &Device, passes: u32) -> Option<Self> {
         if !device.caps().timestamps_in_encoders {
             return None;

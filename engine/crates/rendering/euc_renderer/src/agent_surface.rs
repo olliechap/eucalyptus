@@ -14,7 +14,7 @@ use euc_agent_surface::session::{session_arg, SessionAccess};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_rhi::{Device, DeviceType, RhiError};
+use euc_rhi::{Device, DeviceCaps, DeviceType, RhiError};
 use serde_json::{json, Value};
 
 use crate::test_scene::{SharedScene, SHARED_SCENE_SIZE};
@@ -34,37 +34,31 @@ pub struct RenderDebugView(pub DebugView);
 /// Debug views, captures, graph dumps and pass timings over the shared test scene.
 pub struct RenderSurface {
     sessions: Arc<dyn SessionAccess>,
-    /// The headless device the tools render on, made on first use and remade after a loss.
-    device: Mutex<Option<Device>>,
+    /// The adapter's caps and description, read once from a headless device so the debug view
+    /// tools need no device of their own. Rendering tools make a device per call, so its
+    /// renderer and scene go when the call ends.
+    adapter: Mutex<Option<(DeviceCaps, Value)>>,
 }
 
 impl RenderSurface {
     pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
         Self {
             sessions,
-            device: Mutex::new(None),
+            adapter: Mutex::new(None),
         }
     }
 
-    fn device(&self) -> Result<Device, ToolError> {
+    /// The adapter's caps and description, or `None` without an adapter.
+    fn adapter(&self) -> Option<(DeviceCaps, Value)> {
         let mut cached = self
-            .device
+            .adapter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(device) = cached.as_ref().filter(|d| d.lost_info().is_none()) {
-            return Ok(device.clone());
+        if cached.is_none() {
+            let device = Device::headless().ok()?;
+            *cached = Some((device.caps().clone(), adapter(&device)));
         }
-        let device = match Device::headless() {
-            Ok(device) => device,
-            Err(RhiError::NoAdapter) => {
-                return Err(ToolError::failed(
-                    "this machine has no GPU adapter, so there is nothing to render",
-                ));
-            }
-            Err(err) => return Err(ToolError::failed(err.to_string())),
-        };
-        *cached = Some(device.clone());
-        Ok(device)
+        cached.clone()
     }
 
     fn debug_view(&self, session: &str) -> Result<DebugView, ToolError> {
@@ -74,16 +68,26 @@ impl RenderSurface {
     }
 }
 
+fn device() -> Result<Device, ToolError> {
+    match Device::headless() {
+        Ok(device) => Ok(device),
+        Err(RhiError::NoAdapter) => Err(ToolError::failed(
+            "this machine has no GPU adapter, so there is nothing to render",
+        )),
+        Err(err) => Err(ToolError::failed(err.to_string())),
+    }
+}
+
 fn failed(err: impl std::fmt::Display) -> ToolError {
     ToolError::failed(err.to_string())
 }
 
-/// Whether `device` draws `view`: line mode for the wireframe, timestamps inside encoders for
-/// the GPU timings.
-fn supported(device: &Device, view: DebugView) -> bool {
+/// Whether an adapter with `caps` draws `view`: line mode for the wireframe, timestamps inside
+/// encoders for the GPU timings.
+fn supported(caps: &DeviceCaps, view: DebugView) -> bool {
     match view {
-        DebugView::Wireframe => device.caps().wireframe,
-        DebugView::GpuTimings => device.caps().timestamps_in_encoders,
+        DebugView::Wireframe => caps.wireframe,
+        DebugView::GpuTimings => caps.timestamps_in_encoders,
         _ => true,
     }
 }
@@ -235,14 +239,14 @@ impl AgentSurface for RenderSurface {
                     Some(id) => Some(self.debug_view(id)?),
                     None => None,
                 };
-                let device = self.device().ok();
+                let adapter = self.adapter();
                 let mut views: Vec<Value> = DebugView::ALL
                     .iter()
                     .map(|v| {
                         json!({
                             "view": v.key(),
                             "built": true,
-                            "supported": device.as_ref().map(|d| supported(d, *v)),
+                            "supported": adapter.as_ref().map(|(caps, _)| supported(caps, *v)),
                         })
                     })
                     .collect();
@@ -254,7 +258,7 @@ impl AgentSurface for RenderSurface {
                 json!({
                     "views": views,
                     "session_view": shown.map(DebugView::key),
-                    "adapter": device.as_ref().map(adapter),
+                    "adapter": adapter.map(|(_, info)| info),
                 })
             }
             "render_set_debug_view" => {
@@ -273,7 +277,7 @@ impl AgentSurface for RenderSurface {
                     *s.get_or_insert_with(RenderDebugView::default) = RenderDebugView(view);
                     Ok(())
                 })?;
-                let supported = self.device().ok().map(|d| supported(&d, view));
+                let supported = self.adapter().map(|(caps, _)| supported(&caps, view));
                 json!({ "ok": true, "session": id, "view": key, "supported": supported })
             }
             "render_capture_frame" => {
@@ -285,7 +289,7 @@ impl AgentSurface for RenderSurface {
                     width.clamp(8, MAX_CAPTURE_SIZE) as u32,
                     height.clamp(8, MAX_CAPTURE_SIZE) as u32,
                 );
-                let device = self.device()?;
+                let device = device()?;
                 let (mut renderer, _) = scene(&device, debug)?;
                 let mut view = SharedScene::view(0);
                 (view.width, view.height) = (width, height);
@@ -315,7 +319,7 @@ impl AgentSurface for RenderSurface {
             "render_graph_dump" => {
                 let id = args.required_str("session")?;
                 let debug = self.debug_view(id)?;
-                let device = self.device()?;
+                let device = device()?;
                 let (mut renderer, _) = scene(&device, debug)?;
                 renderer.set_pass_timing(true);
                 let view = SharedScene::view(0);
@@ -330,7 +334,7 @@ impl AgentSurface for RenderSurface {
                 let id = args.required_str("session")?;
                 let debug = self.debug_view(id)?;
                 let frames = args.u64("frames").unwrap_or(8).clamp(1, MAX_TIMING_FRAMES);
-                let device = self.device()?;
+                let device = device()?;
                 let (mut renderer, _) = scene(&device, debug)?;
                 renderer.set_pass_timing(true);
                 let view = SharedScene::view(0);
