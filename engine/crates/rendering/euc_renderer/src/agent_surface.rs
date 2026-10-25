@@ -1,0 +1,383 @@
+//! `render_*`: the renderer's debug views, frame captures, render graph dumps and GPU pass
+//! timings, for agents (REND-08).
+//!
+//! It lives here behind the `tools` feature and reaches sessions through the host's
+//! [`SessionAccess`]; `euc_engine_mcp` registers it. Every tool renders the built-in shared test
+//! scene ([`SharedScene`]: a floor, a crate, a sphere, a sign seen from behind, a skinned bar,
+//! a mirrored glowing cube and a fence) on this machine's adapter: sessions do not extract
+//! their worlds to a renderer yet. The debug view is a session's choice
+//! ([`render_set_debug_view`](RenderSurface), `r.debug_view`), the only thing the tools change.
+
+use std::sync::{Arc, Mutex};
+
+use euc_agent_surface::session::{session_arg, SessionAccess};
+use euc_agent_surface::{
+    AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
+};
+use euc_rhi::{Device, DeviceCaps, DeviceType, RhiError};
+use serde_json::{json, Value};
+
+use crate::test_scene::{SharedScene, SHARED_SCENE_SIZE};
+use crate::{DebugView, FrameInput, Renderer, RendererDesc, View};
+
+/// Most frames `render_pass_timings` renders.
+pub const MAX_TIMING_FRAMES: u64 = 60;
+/// The largest side `render_capture_frame` draws.
+pub const MAX_CAPTURE_SIZE: u64 = 2048;
+/// `r.debug_view` choices the renderer does not draw yet.
+pub const UNBUILT_DEBUG_VIEWS: [&str; 2] = ["cluster_ids", "vt_residency"];
+
+/// A session's `r.debug_view`, set by `render_set_debug_view`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderDebugView(pub DebugView);
+
+/// Debug views, captures, graph dumps and pass timings over the shared test scene.
+pub struct RenderSurface {
+    sessions: Arc<dyn SessionAccess>,
+    /// The adapter's caps and description, read once from a headless device so the debug view
+    /// tools need no device of their own. Rendering tools make a device per call, so its
+    /// renderer and scene go when the call ends.
+    adapter: Mutex<Option<(DeviceCaps, Value)>>,
+}
+
+impl RenderSurface {
+    pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
+        Self {
+            sessions,
+            adapter: Mutex::new(None),
+        }
+    }
+
+    /// The adapter's caps and description, or `None` without an adapter.
+    fn adapter(&self) -> Option<(DeviceCaps, Value)> {
+        let mut cached = self
+            .adapter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cached.is_none() {
+            let device = Device::headless().ok()?;
+            *cached = Some((device.caps().clone(), adapter(&device)));
+        }
+        cached.clone()
+    }
+
+    fn debug_view(&self, session: &str) -> Result<DebugView, ToolError> {
+        self.sessions.with_session(session, |s| {
+            Ok(s.get::<RenderDebugView>().copied().unwrap_or_default().0)
+        })
+    }
+}
+
+fn device() -> Result<Device, ToolError> {
+    match Device::headless() {
+        Ok(device) => Ok(device),
+        Err(RhiError::NoAdapter) => Err(ToolError::failed(
+            "this machine has no GPU adapter, so there is nothing to render",
+        )),
+        Err(err) => Err(ToolError::failed(err.to_string())),
+    }
+}
+
+fn failed(err: impl std::fmt::Display) -> ToolError {
+    ToolError::failed(err.to_string())
+}
+
+/// Whether an adapter with `caps` draws `view`: line mode for the wireframe, timestamps inside
+/// encoders for the GPU timings.
+fn supported(caps: &DeviceCaps, view: DebugView) -> bool {
+    match view {
+        DebugView::Wireframe => caps.wireframe,
+        DebugView::GpuTimings => caps.timestamps_in_encoders,
+        _ => true,
+    }
+}
+
+/// A renderer with the shared test scene, showing `view`.
+fn scene(device: &Device, view: DebugView) -> Result<(Renderer, SharedScene), ToolError> {
+    let mut renderer = Renderer::new(device, RendererDesc::default()).map_err(failed)?;
+    let shared = SharedScene::build(device, renderer.scene_mut()).map_err(failed)?;
+    renderer.set_debug_view(view);
+    Ok((renderer, shared))
+}
+
+fn adapter(device: &Device) -> Value {
+    let info = device.info();
+    json!({
+        "name": info.name,
+        "backend": format!("{:?}", info.backend).to_lowercase(),
+        "software": info.device_type == DeviceType::Cpu,
+    })
+}
+
+fn frame(renderer: &mut Renderer, view: &View) -> Result<(), ToolError> {
+    renderer
+        .render(&FrameInput {
+            views: std::slice::from_ref(view),
+            time: 0.0,
+        })
+        .map(|_| ())
+        .map_err(failed)
+}
+
+/// The graph dump of the last frame, with each pass's measured `gpu_us` where `timings` has it.
+fn dump(renderer: &Renderer, timings: &[(String, f64)]) -> Result<Value, ToolError> {
+    let text = renderer
+        .graph_json()
+        .ok_or_else(|| ToolError::failed("no frame was rendered"))?;
+    let mut graph: Value = serde_json::from_str(text).map_err(failed)?;
+    if let Some(passes) = graph["passes"].as_array_mut() {
+        for pass in passes {
+            let name = pass["name"].as_str().unwrap_or_default();
+            if let Some((_, ms)) = timings.iter().find(|(p, _)| p == name) {
+                pass["gpu_us"] = json!((ms * 1000.0).round());
+                pass["measured"] = json!(true);
+            } else {
+                pass["measured"] = json!(false);
+            }
+        }
+    }
+    Ok(graph)
+}
+
+fn view_names() -> Value {
+    json!(DebugView::ALL.iter().map(|v| v.key()).collect::<Vec<_>>())
+}
+
+impl AgentSurface for RenderSurface {
+    fn namespace(&self) -> &'static str {
+        "render"
+    }
+
+    fn summary(&self) -> &'static str {
+        "The renderer's debug views, frame captures, render graph dumps and GPU pass timings, drawn from the built-in shared test scene on this machine's adapter. The debug view is set per session."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        let session_only = json!({
+            "type": "object",
+            "properties": { "session": session_arg() },
+            "required": ["session"],
+            "additionalProperties": false
+        });
+        vec![
+            ToolDesc::new(
+                "render_debug_views",
+                "List debug views",
+                "Every `r.debug_view` value with whether the renderer draws it and whether this machine's adapter can (the wireframe needs line mode, the GPU timings overlay needs timestamps), and the view a session shows when `session` is given.",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": { "session": session_arg() },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "render_set_debug_view",
+                "Set the debug view",
+                "Sets the debug view a session's captures, graph dumps and timings draw with (`r.debug_view`): `none` for the lit frame, a G-buffer channel, IDs, overdraw, mip level, wireframe or the GPU timings overlay. Nothing else changes.",
+                Permission::WorldWrite,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "view": { "enum": DebugView::ALL.iter().map(|v| v.key()).collect::<Vec<_>>() }
+                },
+                "required": ["session", "view"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "render_capture_frame",
+                "Capture a frame",
+                "Renders the shared test scene with the session's debug view at a size (default 124 by 92) and returns it as a PNG, with a sidecar: the view, frame, jitter, exposure, build and adapter. Writes nothing to disk.",
+                Permission::Capture,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "width": { "type": "integer", "minimum": 8, "maximum": MAX_CAPTURE_SIZE },
+                    "height": { "type": "integer", "minimum": 8, "maximum": MAX_CAPTURE_SIZE }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "render_graph_dump",
+                "Dump the render graph",
+                "Renders the shared test scene with the session's debug view and returns that frame's render graph: passes with their insertion point, inputs, outputs, barriers and GPU microseconds (measured where the adapter has timestamps), resources with lifetimes and aliasing, and culled passes.",
+                Permission::WorldRead,
+            )
+            .input(session_only.clone()),
+            ToolDesc::new(
+                "render_pass_timings",
+                "Render pass timings",
+                "Renders the shared test scene with the session's debug view for a number of frames (default 8) on this machine's GPU and returns each pass's mean and 99th percentile GPU milliseconds, in recording order. Software adapters time a CPU rasteriser, not a frame budget. Passes are empty without timestamp support.",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "frames": { "type": "integer", "minimum": 1, "maximum": MAX_TIMING_FRAMES }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            })),
+        ]
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        _: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let value = match tool {
+            "render_debug_views" => {
+                let shown = match args.str("session") {
+                    Some(id) => Some(self.debug_view(id)?),
+                    None => None,
+                };
+                let adapter = self.adapter();
+                let mut views: Vec<Value> = DebugView::ALL
+                    .iter()
+                    .map(|v| {
+                        json!({
+                            "view": v.key(),
+                            "built": true,
+                            "supported": adapter.as_ref().map(|(caps, _)| supported(caps, *v)),
+                        })
+                    })
+                    .collect();
+                views.extend(
+                    UNBUILT_DEBUG_VIEWS
+                        .iter()
+                        .map(|key| json!({ "view": key, "built": false, "supported": false })),
+                );
+                json!({
+                    "views": views,
+                    "session_view": shown.map(DebugView::key),
+                    "adapter": adapter.map(|(_, info)| info),
+                })
+            }
+            "render_set_debug_view" => {
+                let id = args.required_str("session")?;
+                let key = args.required_str("view")?;
+                let view = DebugView::from_key(key).ok_or_else(|| {
+                    ToolError::invalid(
+                        "/view",
+                        format!(
+                            "`{key}` is not a debug view the renderer draws; pick one of {}",
+                            view_names()
+                        ),
+                    )
+                })?;
+                self.sessions.with_session(id, |s| {
+                    *s.get_or_insert_with(RenderDebugView::default) = RenderDebugView(view);
+                    Ok(())
+                })?;
+                let supported = self.adapter().map(|(caps, _)| supported(&caps, view));
+                json!({ "ok": true, "session": id, "view": key, "supported": supported })
+            }
+            "render_capture_frame" => {
+                let id = args.required_str("session")?;
+                let debug = self.debug_view(id)?;
+                let width = args.u64("width").unwrap_or(u64::from(SHARED_SCENE_SIZE.0));
+                let height = args.u64("height").unwrap_or(u64::from(SHARED_SCENE_SIZE.1));
+                let (width, height) = (
+                    width.clamp(8, MAX_CAPTURE_SIZE) as u32,
+                    height.clamp(8, MAX_CAPTURE_SIZE) as u32,
+                );
+                let device = device()?;
+                let (mut renderer, _) = scene(&device, debug)?;
+                let mut view = SharedScene::view(0);
+                (view.width, view.height) = (width, height);
+                (view.output_width, view.output_height) = (width, height);
+                let image = renderer
+                    .render_and_capture(std::slice::from_ref(&view), view.id)
+                    .map_err(failed)?;
+                let rgba = image
+                    .to_rgba8()
+                    .ok_or_else(|| ToolError::failed("the capture is not in an 8-bit format"))?;
+                let png = euc_asset_pipeline::encode_png(width, height, &rgba).map_err(failed)?;
+                let sidecar = json!({
+                    "view": { "id": view.id.0, "width": width, "height": height },
+                    "debug_view": debug.key(),
+                    "frame": renderer.frame() - 1,
+                    "jitter": [view.jitter[0], view.jitter[1]],
+                    "exposure": 1.0,
+                    "build": option_env!("EUC_BUILD_ID").unwrap_or("dev"),
+                    "adapter": adapter(&device),
+                    "format": "png",
+                });
+                return Ok(
+                    ToolOutput::new(json!({ "session": id, "sidecar": sidecar }))
+                        .with_image(Image::png(png)),
+                );
+            }
+            "render_graph_dump" => {
+                let id = args.required_str("session")?;
+                let debug = self.debug_view(id)?;
+                let device = device()?;
+                let (mut renderer, _) = scene(&device, debug)?;
+                renderer.set_pass_timing(true);
+                let view = SharedScene::view(0);
+                frame(&mut renderer, &view)?;
+                let timings = renderer
+                    .wait_pass_timings()
+                    .map(|(_, t)| t.to_vec())
+                    .unwrap_or_default();
+                json!({ "session": id, "debug_view": debug.key(), "graph": dump(&renderer, &timings)? })
+            }
+            "render_pass_timings" => {
+                let id = args.required_str("session")?;
+                let debug = self.debug_view(id)?;
+                let frames = args.u64("frames").unwrap_or(8).clamp(1, MAX_TIMING_FRAMES);
+                let device = device()?;
+                let (mut renderer, _) = scene(&device, debug)?;
+                renderer.set_pass_timing(true);
+                let view = SharedScene::view(0);
+                // Each frame waits for its own timings, so every frame counts once.
+                let mut samples: Vec<(String, Vec<f64>)> = Vec::new();
+                for _ in 0..frames {
+                    frame(&mut renderer, &view)?;
+                    let Some((_, passes)) = renderer.wait_pass_timings() else {
+                        continue;
+                    };
+                    for (pass, ms) in passes {
+                        match samples.iter_mut().find(|(name, _)| name == pass) {
+                            Some((_, list)) => list.push(*ms),
+                            None => samples.push((pass.clone(), vec![*ms])),
+                        }
+                    }
+                }
+                let passes: Vec<Value> = samples
+                    .into_iter()
+                    .map(|(pass, mut list)| {
+                        list.sort_by(f64::total_cmp);
+                        let mean = list.iter().sum::<f64>() / list.len() as f64;
+                        let p99 = list
+                            [((list.len() as f64 * 0.99).ceil() as usize).clamp(1, list.len()) - 1];
+                        json!({
+                            "pass": pass,
+                            "gpu_ms_mean": mean,
+                            "gpu_ms_p99": p99,
+                            "frames": list.len(),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "session": id,
+                    "debug_view": debug.key(),
+                    "adapter": adapter(&device),
+                    "timestamps": device.caps().timestamps_in_encoders,
+                    "frames": frames,
+                    "passes": passes,
+                })
+            }
+            _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        };
+        Ok(value.into())
+    }
+}

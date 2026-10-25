@@ -84,7 +84,7 @@ pub use command::{
 };
 pub use device::{
     BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
-    RhiMemoryReport, Sampler, Texture, TextureData,
+    RhiMemoryReport, Sampler, Texture, TextureData, TimestampReadback,
 };
 pub use handle::RawHandle;
 pub use latency::{

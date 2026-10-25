@@ -13,8 +13,11 @@ ships = true
 # The shared test scene of the visibility-buffer work (MAT-03, REND-06, GEOM-02); never in a
 # shipping build.
 test-scene = []
+# The `render_*` agent surface (REND-08): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json", "test-scene"]
 
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
 euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
@@ -22,6 +25,7 @@ euc_math = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 euc_rhi = { workspace = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

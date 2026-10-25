@@ -497,3 +497,99 @@ fn features_build_in_the_order_their_uses_need() {
     );
     assert!(names(&r).len() == 5 && !names(&r).contains(&"test.bad"));
 }
+
+#[test]
+fn mip_level_wireframe_and_gpu_timings_views() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    let far = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let near = [camera(at(0.0, 0.0, 0.9), WorldPos::ORIGIN)];
+
+    // A 1 m face about 15 pixels wide samples a 1024 texture at mip 5 or more (red-orange
+    // to red); filling the view, at a low mip (blue through yellow).
+    r.set_debug_view(DebugView::MipLevel);
+    let image = capture(&mut r, &far);
+    let (c, bg) = (pixel(&image, SIZE / 2, SIZE / 2), pixel(&image, 1, 1));
+    let high = [[255, srgb(0.3), 0], [255, 0, 0]];
+    assert!(high.iter().any(|h| close(c, *h, 1)), "far mip {c:?}");
+    assert!(close(bg, [0, 0, 0], 0), "nothing drawn {bg:?}");
+    let c = pixel(&capture(&mut r, &near), SIZE / 2, SIZE / 2);
+    assert!(c[1] > 200 || c[2] > 200, "near mip {c:?}");
+    assert!(r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p == "view0/renderer.mip_level"));
+
+    // Edges in white over the dimmed albedo, where the device draws lines.
+    r.set_debug_view(DebugView::Wireframe);
+    let image = capture(&mut r, &far);
+    let white = (0..SIZE * SIZE)
+        .filter(|i| close(pixel(&image, i % SIZE, i / SIZE), [255, 255, 255], 0))
+        .count();
+    if r.device().caps().wireframe {
+        assert!(white > 20, "{white} edge pixels");
+        assert!(r
+            .last_report()
+            .passes
+            .iter()
+            .any(|p| p == "view0/renderer.wireframe"));
+    } else {
+        assert_eq!(white, 0);
+    }
+
+    // The lit frame stays under the timing bars; timings come back a few frames later.
+    r.set_debug_view(DebugView::GpuTimings);
+    let lit = capture(&mut r, &far);
+    let report = r.last_report().clone();
+    assert!(report.passes.iter().any(|p| p == "view0/renderer.lighting"));
+    assert!(report
+        .passes
+        .iter()
+        .any(|p| p == "view0/renderer.gpu_timings"));
+    let face = pixel(&lit, SIZE / 2, SIZE / 2 + 4);
+    assert!(face[0] > 10, "the lit face shows: {face:?}");
+    if r.timing_passes() {
+        for _ in 0..3 {
+            capture(&mut r, &far);
+        }
+        let rendered = r.frame();
+        let (frame, passes) = r.wait_pass_timings().expect("timings");
+        assert!(frame < rendered);
+        assert!(passes
+            .iter()
+            .any(|(p, ms)| p == "view0/renderer.gbuffer" && *ms >= 0.0));
+        // The panel's corner is drawn over the sky.
+        let panel = pixel(&capture(&mut r, &far), 9, 9);
+        assert!(
+            panel[..3] != pixel(&lit, 9, 30)[..3] || panel[0] < 20,
+            "{panel:?}"
+        );
+    }
+    r.set_debug_view(DebugView::None);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn pass_timing_does_not_block_and_lands_later() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    r.set_pass_timing(true);
+    if !r.timing_passes() {
+        return;
+    }
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    for _ in 0..4 {
+        r.render(&FrameInput {
+            views: &views,
+            time: 0.0,
+        })
+        .unwrap();
+    }
+    let report = r.last_report().clone();
+    assert_eq!(report.command_lists, 1);
+    let (_, passes) = r.wait_pass_timings().expect("timings");
+    let names: Vec<&str> = passes.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(names, report.passes, "every executed pass, in order");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}

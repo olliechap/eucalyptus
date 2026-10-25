@@ -47,6 +47,10 @@ fn submit(device: &Device, name: &str, passes: u32) -> u64 {
 fn device_lost_writes_report() {
     let Some(device) = device() else { return };
     let target = buffer(&device, "target");
+    let timestamps = device
+        .caps()
+        .timestamps
+        .then(|| device.create_timestamp_pool(2).expect("pool"));
     let first = submit(&device, "shadow", 1);
     let second = submit(&device, "gbuffer", 2);
     device.wait_idle().unwrap();
@@ -103,6 +107,10 @@ fn device_lost_writes_report() {
             .map(drop),
     );
     lost(device.read_buffer_async(target, 0, 16).map(drop));
+    if let Some(pool) = timestamps {
+        lost(device.read_timestamps(pool, 0, 2).map(drop));
+        lost(device.read_timestamps_async(pool, 0, 2).map(drop));
+    }
     device.end_frame(10);
     device.poll();
     assert_eq!(

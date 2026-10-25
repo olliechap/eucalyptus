@@ -1,6 +1,6 @@
 //! The renderer: owns the GPU scene, the features and the per-frame graph.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use euc_kernel::JobSystem;
@@ -16,7 +16,10 @@ use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeatu
 use crate::feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse,
 };
-use crate::graph::{AliasReport, CompileOptions, GraphTextureDesc, RenderGraph, ResourcePool};
+use crate::graph::{
+    AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
+    ResourcePool,
+};
 use crate::math::Mat4;
 use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
@@ -137,6 +140,26 @@ pub struct Renderer {
     last_graph: Option<String>,
     last_report: FrameReport,
     jobs: Option<Arc<JobSystem>>,
+    /// Time every pass ([`Renderer::set_pass_timing`]); the GPU timings view times them too.
+    pass_timing: bool,
+    /// Frames whose pass timings are still on the GPU, oldest first, with their frame number.
+    timings_pending: VecDeque<(u64, PendingPassTimings)>,
+    /// The pass timer's pool and its slot count, kept across frames.
+    timings_pool: Option<(euc_rhi::TimestampPool, u32)>,
+    /// The last frame whose timings came back, and its passes' GPU milliseconds.
+    pass_timings: Option<(u64, Vec<(String, f64)>)>,
+}
+
+/// Frames of pass timings in flight at most; an older frame's are dropped unread.
+const TIMINGS_IN_FLIGHT: usize = 4;
+
+impl Drop for Renderer {
+    /// Frees the pass timer's pool; timings still on their way back drop with their own copy.
+    fn drop(&mut self) {
+        if let Some((pool, _)) = self.timings_pool.take() {
+            self.device.destroy_timestamp_pool(pool);
+        }
+    }
 }
 
 impl Renderer {
@@ -165,6 +188,10 @@ impl Renderer {
             output_format: desc.output_format,
             frame: 0,
             last_graph: None,
+            pass_timing: false,
+            timings_pending: VecDeque::new(),
+            timings_pool: None,
+            pass_timings: None,
             last_report: FrameReport::default(),
             jobs: None,
         };
@@ -324,6 +351,74 @@ impl Renderer {
         self.settings.debug_view
     }
 
+    /// Times every graph pass on the GPU from the next frame on, on adapters with timestamps
+    /// inside encoders. Timings come back a few frames later without blocking
+    /// ([`Renderer::pass_timings`]); while timing, a frame records into one command list. The
+    /// GPU timings debug view times passes whether this is on or not.
+    pub fn set_pass_timing(&mut self, on: bool) {
+        self.pass_timing = on;
+    }
+
+    /// Whether the next frame's passes are timed: [`Renderer::set_pass_timing`] or the GPU
+    /// timings view, on an adapter that can.
+    pub fn timing_passes(&self) -> bool {
+        (self.pass_timing || self.settings.debug_view == DebugView::GpuTimings)
+            && self.device.caps().timestamps_in_encoders
+    }
+
+    /// The newest frame whose pass timings have come back, with each executed pass's GPU
+    /// milliseconds in recording order (names as in [`FrameReport::passes`]).
+    pub fn pass_timings(&self) -> Option<(u64, &[(String, f64)])> {
+        self.pass_timings
+            .as_ref()
+            .map(|(frame, passes)| (*frame, passes.as_slice()))
+    }
+
+    /// Waits for every frame's timings still on the GPU and returns the newest. For tools and
+    /// tests; a frame loop reads [`Renderer::pass_timings`] instead.
+    pub fn wait_pass_timings(&mut self) -> Option<(u64, &[(String, f64)])> {
+        if !self.timings_pending.is_empty() {
+            let _ = self.device.wait_idle();
+            self.take_pass_timings();
+        }
+        self.pass_timings()
+    }
+
+    /// The renderer's timestamp pool with room for `passes` passes, and its slot count. It is
+    /// kept across frames, grown only when a frame has more passes, and freed when the
+    /// renderer drops: reads copy the slots out, so a frame still on its way back never
+    /// holds it.
+    fn timing_pool(&mut self, passes: u32) -> Option<(euc_rhi::TimestampPool, u32)> {
+        let slots = PassTimer::slots(passes);
+        if let Some((pool, capacity)) = self.timings_pool
+            && capacity >= slots
+        {
+            return Some((pool, capacity));
+        }
+        if let Some((old, _)) = self.timings_pool.take() {
+            self.device.destroy_timestamp_pool(old);
+        }
+        let capacity = slots.next_power_of_two().min(4096);
+        let pool = self.device.create_timestamp_pool(capacity).ok()?;
+        self.timings_pool = Some((pool, capacity));
+        Some((pool, capacity))
+    }
+
+    /// Takes every landed frame of timings, oldest first, without blocking.
+    fn take_pass_timings(&mut self) {
+        if self.timings_pending.is_empty() {
+            return;
+        }
+        self.device.poll();
+        while let Some((frame, pending)) = self.timings_pending.front_mut() {
+            let Some(passes) = pending.try_take() else {
+                break;
+            };
+            self.pass_timings = Some((*frame, passes));
+            self.timings_pending.pop_front();
+        }
+    }
+
     /// Passes the quality tier to every feature.
     pub fn set_quality(&mut self, tier: QualityTier) {
         for slot in &mut self.features {
@@ -390,6 +485,7 @@ impl Renderer {
     /// Renders one frame of `input.views` and submits it.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
         let device = self.device.clone();
+        self.take_pass_timings();
         for slot in &mut self.features {
             if slot.enabled {
                 slot.feature
@@ -524,6 +620,10 @@ impl Renderer {
                 output_format: self.output_format,
                 paper_white_nits,
                 debug_view: self.settings.debug_view,
+                pass_timings: self
+                    .pass_timings
+                    .as_ref()
+                    .map_or(&[], |(_, p)| p.as_slice()),
                 frame: self.frame,
                 features: &names,
             };
@@ -558,10 +658,16 @@ impl Renderer {
         };
         let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;
-        let jobs = self
-            .jobs
-            .as_ref()
-            .filter(|jobs| self.settings.parallel_record && jobs.worker_count() > 0);
+        // A timed frame records into one list: the timer's slots are in recording order.
+        let mut timer = if self.timing_passes() {
+            self.timing_pool(compiled.execution_order().len() as u32)
+                .map(|(pool, slots)| PassTimer::with_pool(pool, slots))
+        } else {
+            None
+        };
+        let jobs = self.jobs.as_ref().filter(|jobs| {
+            timer.is_none() && self.settings.parallel_record && jobs.worker_count() > 0
+        });
         let (executed, lists) = match jobs {
             Some(jobs) => compiled.execute_parallel(
                 &device,
@@ -575,13 +681,27 @@ impl Renderer {
                     QueueKind::Graphics,
                     &format!("renderer.frame{}", self.frame),
                 );
-                let executed =
-                    compiled.execute(&device, &mut encoder, &mut self.pool, &frame_ctx, None)?;
+                let executed = compiled.execute(
+                    &device,
+                    &mut encoder,
+                    &mut self.pool,
+                    &frame_ctx,
+                    timer.as_mut(),
+                )?;
+                if let Some(timer) = &timer {
+                    timer.resolve(&mut encoder);
+                }
                 (executed, vec![encoder.finish()])
             }
         };
         report.command_lists = lists.len();
         report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
+        if let Some(pending) = timer.and_then(|timer| timer.start_read(&device)) {
+            if self.timings_pending.len() >= TIMINGS_IN_FLIGHT {
+                self.timings_pending.pop_front();
+            }
+            self.timings_pending.push_back((self.frame, pending));
+        }
         self.outputs.clear();
         for view in &views {
             if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {

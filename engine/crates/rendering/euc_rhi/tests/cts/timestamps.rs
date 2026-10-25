@@ -327,3 +327,69 @@ fn resolves_from_any_first_slot_land_in_place() {
     assert_eq!(device.read_buffer(marker, 0, 64).unwrap(), [7; 64]);
     no_errors(&device);
 }
+
+#[test]
+fn async_timestamp_reads_match_the_blocking_read() {
+    let Some(device) = timestamp_device() else {
+        return;
+    };
+    let pool = device.create_timestamp_pool(4).unwrap();
+    let timed = |encoder: &mut CommandEncoder| {
+        for pass in 0..2 {
+            encoder.begin_compute_pass(&ComputePassDesc {
+                label: format!("cts.async.{pass}"),
+                timestamps: Some(PassTimestamps {
+                    begin: Some(pool.at(pass * 2)),
+                    end: Some(pool.at(pass * 2 + 1)),
+                }),
+            });
+            encoder.end_compute_pass();
+        }
+        encoder.resolve_timestamps(pool, 0, 4);
+    };
+    submit(&device, timed);
+    let sync = device.read_timestamps(pool, 1, 3).unwrap();
+    let mut read = device.read_timestamps_async(pool, 1, 3).unwrap();
+    let start = Instant::now();
+    let async_ns = loop {
+        device.poll();
+        if let Some(result) = read.try_take() {
+            break result.unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the read never landed"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(async_ns, sync);
+    assert!(read.try_take().is_none(), "a read is taken once");
+
+    // A read dropped unread leaves the pool free to be written, resolved and read again.
+    drop(device.read_timestamps_async(pool, 0, 4).unwrap());
+    submit(&device, timed);
+    let again = device
+        .read_timestamps_async(pool, 0, 4)
+        .unwrap()
+        .wait(&device)
+        .unwrap();
+    assert_eq!(again.len(), 4);
+    assert!(again[0] <= again[1] && again[2] <= again[3], "{again:?}");
+
+    // The same range checks as the blocking read, and a freed pool is an invalid handle.
+    for (first, count) in [(0, 0), (3, 2), (u32::MAX, 2)] {
+        assert!(
+            matches!(
+                device.read_timestamps_async(pool, first, count),
+                Err(RhiError::Validation(_))
+            ),
+            "{first}+{count}"
+        );
+    }
+    device.destroy_timestamp_pool(pool);
+    assert!(matches!(
+        device.read_timestamps_async(pool, 0, 1),
+        Err(RhiError::InvalidHandle(_))
+    ));
+    no_errors(&device);
+}

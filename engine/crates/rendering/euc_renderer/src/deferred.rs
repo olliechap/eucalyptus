@@ -37,8 +37,8 @@ use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
     ColorTarget, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
-    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, RasterState, RhiError,
-    ShaderLibrary, ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState,
+    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, PolygonMode, RasterState,
+    RhiError, ShaderLibrary, ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState,
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
@@ -52,7 +52,8 @@ use crate::mesh::{
 };
 use crate::scene::{GpuScene, FLAG_HIDDEN, FLAG_MIRRORED};
 use crate::shaders::{
-    DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
+    DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TIMINGS_WGSL,
+    TONEMAP_WGSL, VIEW_WGSL,
 };
 use crate::translucency::{ForwardDirectional, ForwardLight};
 use crate::view::{View, ViewKind};
@@ -147,10 +148,26 @@ pub enum DebugView {
     Overdraw,
     /// The material occlusion in the albedo target's alpha, as grey.
     Occlusion,
+    /// The mip a texture of [`MIP_REFERENCE_SIZE`] texels would sample, from the surface's UV
+    /// derivatives: blue for mip 0 through red for mip 6 and above.
+    MipLevel,
+    /// Triangle edges in white over the dimmed albedo. Needs `DeviceCaps::wireframe`; without
+    /// it, only the dimmed albedo.
+    Wireframe,
+    /// The lit frame with a bar per timed pass, up to [`MAX_TIMING_BARS`]: its GPU time against
+    /// a 60 Hz frame, green under 1 ms, amber under 4 ms, red above.
+    GpuTimings,
 }
 
+/// The texture size the mip level view measures against, in texels per UV unit.
+pub const MIP_REFERENCE_SIZE: u32 = 1024;
+/// Passes the GPU timings view draws a bar for, at most.
+pub const MAX_TIMING_BARS: usize = 16;
+/// What the mip level and wireframe views draw the scene into, `Rgba16Float`.
+pub const DEBUG_SCENE: &str = "debug.scene";
+
 impl DebugView {
-    pub const ALL: [DebugView; 12] = [
+    pub const ALL: [DebugView; 15] = [
         DebugView::None,
         DebugView::Albedo,
         DebugView::Normals,
@@ -163,6 +180,9 @@ impl DebugView {
         DebugView::MaterialIds,
         DebugView::Overdraw,
         DebugView::Occlusion,
+        DebugView::MipLevel,
+        DebugView::Wireframe,
+        DebugView::GpuTimings,
     ];
 
     /// The mode number shaders see in `u_view.info.x`.
@@ -185,6 +205,9 @@ impl DebugView {
             DebugView::MaterialIds => "material_ids",
             DebugView::Overdraw => "overdraw",
             DebugView::Occlusion => "occlusion",
+            DebugView::MipLevel => "mip_level",
+            DebugView::Wireframe => "wireframe",
+            DebugView::GpuTimings => "gpu_timings",
         }
     }
 
@@ -290,6 +313,46 @@ fn layout(
         .map(|(i, (stages, ty))| BindGroupLayoutEntry::new(i as u32, stages, ty))
         .collect();
     Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
+}
+
+/// Scene re-draw pipelines for a debug view (static and skinned, either winding), culling
+/// nothing and depth-tested against the G-buffer depth without writing it: `fragment` of
+/// [`GBUFFER_WGSL`] into one `Rgba16Float` target, in `polygon` mode.
+fn debug_scene_pipelines(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    layouts: &[BindGroupLayout],
+    label: &str,
+    fragment: &str,
+    polygon: PolygonMode,
+) -> Result<BinPipelines, RenderError> {
+    let source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}");
+    let make = |skinned: bool| {
+        let path = if skinned { "skinned" } else { "static" };
+        let mut desc = GraphicsPipelineDesc::new(
+            format!("{label}.{path}"),
+            shaders.stage(&source, &format!("vs_{path}")),
+        );
+        desc.fragment = Some(shaders.stage(&source, fragment));
+        desc.vertex_buffers = vec![vertex_layout(skinned)];
+        desc.raster = RasterState {
+            cull: CullMode::None,
+            polygon,
+            ..RasterState::default()
+        };
+        // Lines sit on their own triangles' depth; a nudge towards the camera (reverse-Z)
+        // keeps them from losing the test to it.
+        let lines = polygon == PolygonMode::Line;
+        desc.depth = Some(DepthState {
+            bias: if lines { 4 } else { 0 },
+            bias_slope_scale: if lines { 1.0 } else { 0.0 },
+            ..DepthState::reverse_z(Format::Depth32Float, false)
+        });
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+        desc.layouts = layouts.to_vec();
+        ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+    };
+    Ok(any_winding([make(false)?, make(true)?]))
 }
 
 pub(crate) fn vertex_layout(skinned: bool) -> VertexBufferLayout {
@@ -714,6 +777,110 @@ struct DeferredGpu {
     debug_layout: BindGroupLayout,
     light_buffer: Buffer,
     tonemap_buffer: Buffer,
+    /// The mip level and wireframe views' pipelines, made the first time each is shown; the
+    /// wireframe's is `None` on a device without line mode.
+    mip_level: Option<BinPipelines>,
+    wireframe: Option<Option<BinPipelines>>,
+    /// The GPU timings view's pipeline, layout and bar buffer, made the first time it shows.
+    timings: Option<(PipelineHandle, BindGroupLayout, Buffer)>,
+}
+
+impl DeferredGpu {
+    /// The scene re-draw pipelines `view` needs, made on first use. `None` when it needs none,
+    /// or they cannot be made here (reported once).
+    fn debug_scene(&mut self, view: DebugView, ctx: &BuildContext<'_>) -> Option<BinPipelines> {
+        let layouts = [
+            self.scene.view_layout,
+            ctx.scene.layout(),
+            self.scene.draw_layout,
+        ];
+        let make = |label: &str, fragment: &str, polygon: PolygonMode| {
+            debug_scene_pipelines(ctx.device, ctx.shaders, &layouts, label, fragment, polygon)
+                .inspect_err(|e| eprintln!("renderer: the {label} debug view is off: {e}"))
+                .ok()
+        };
+        match view {
+            DebugView::MipLevel => {
+                if self.mip_level.is_none() {
+                    self.mip_level = make("renderer.mip_level", "fs_mip_level", PolygonMode::Fill);
+                }
+                self.mip_level
+            }
+            DebugView::Wireframe => *self.wireframe.get_or_insert_with(|| {
+                ctx.device
+                    .caps()
+                    .wireframe
+                    .then(|| make("renderer.wireframe", "fs_wireframe", PolygonMode::Line))
+                    .flatten()
+            }),
+            _ => None,
+        }
+    }
+
+    /// The GPU timings view's pipeline, layout and buffer, made on first use.
+    fn timings(
+        &mut self,
+        ctx: &BuildContext<'_>,
+    ) -> Option<(PipelineHandle, BindGroupLayout, Buffer)> {
+        if self.timings.is_none() {
+            let made = (|| {
+                let layout = layout(
+                    ctx.device,
+                    "renderer.gpu_timings",
+                    vec![(ShaderStages::FRAGMENT, BindingType::UniformBuffer)],
+                )?;
+                let pipeline = fullscreen(
+                    ctx.device,
+                    ctx.shaders,
+                    "renderer.gpu_timings",
+                    TIMINGS_WGSL,
+                    "fs_gpu_timings",
+                    vec![ctx.view_layout, ctx.scene.layout(), layout],
+                    ctx.output_format,
+                )?;
+                let buffer = ctx.device.create_buffer(&BufferDesc::new(
+                    "renderer.gpu_timings",
+                    TIMINGS_BYTES,
+                    BufferUsage::UNIFORM,
+                ))?;
+                Ok::<_, RenderError>((pipeline, layout, buffer))
+            })();
+            self.timings = made
+                .inspect_err(|e| eprintln!("renderer: the GPU timings view is off: {e}"))
+                .ok();
+        }
+        self.timings
+    }
+}
+
+/// The GPU timings view's uniform: a header and [`MAX_TIMING_BARS`] milliseconds.
+const TIMINGS_BYTES: u64 = 16 + MAX_TIMING_BARS as u64 * 4;
+
+/// A 60 Hz frame, the GPU timings view's full bar, in milliseconds.
+const TIMING_BUDGET_MS: f32 = 1000.0 / 60.0;
+
+/// The GPU timings view's uniform bytes for `passes`: the first [`MAX_TIMING_BARS`] passes
+/// of `view`'s own (named `view<id>/...`), else the first of all.
+fn timings_bytes(passes: &[(String, f64)], view: &View) -> Vec<u8> {
+    let prefix = format!("view{}/", view.id.0);
+    let own: Vec<f32> = passes
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .map(|(_, ms)| *ms as f32)
+        .collect();
+    let mut ms: Vec<f32> = if own.is_empty() {
+        passes.iter().map(|(_, ms)| *ms as f32).collect()
+    } else {
+        own
+    };
+    ms.truncate(MAX_TIMING_BARS);
+    let count = ms.len() as f32;
+    ms.resize(MAX_TIMING_BARS, 0.0);
+    [count, TIMING_BUDGET_MS, 0.0, 0.0]
+        .iter()
+        .chain(&ms)
+        .flat_map(|v| v.to_le_bytes())
+        .collect()
 }
 
 /// The deferred path: G-buffer, lighting, tonemap and debug views for main, capture and editor
@@ -867,6 +1034,9 @@ impl RenderFeature for DeferredFeature {
                 16,
                 BufferUsage::UNIFORM,
             ))?,
+            mip_level: None,
+            wireframe: None,
+            timings: None,
         };
         self.gpu = Some(gpu);
         Ok(())
@@ -888,7 +1058,7 @@ impl RenderFeature for DeferredFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        let Some(gpu) = &self.gpu else { return };
+        let Some(gpu) = &mut self.gpu else { return };
         let (w, h) = (view.width, view.height);
         let scene_group = ctx.scene_group;
         let pipelines = gpu.scene;
@@ -1031,6 +1201,92 @@ impl RenderFeature for DeferredFeature {
         if ctx.debug_view == DebugView::None {
             return;
         }
+        if ctx.debug_view == DebugView::GpuTimings {
+            // The lit frame stays; the bars draw over it.
+            let Some((pipeline, timings_layout, buffer)) = gpu.timings(ctx) else {
+                return;
+            };
+            if let Err(e) =
+                ctx.device
+                    .write_buffer(buffer, 0, &timings_bytes(ctx.pass_timings, view))
+            {
+                eprintln!("renderer: GPU timings: {e}");
+                return;
+            }
+            graph.add_pass(
+                "renderer.gpu_timings",
+                InsertionPoint::Debug,
+                PassKind::Raster,
+                move |pass| {
+                    if let Some(output) = pass.texture(OUTPUT) {
+                        pass.color_target(0, output, LoadOp::Load, StoreOp::Store);
+                    }
+                    Box::new(move |ctx| {
+                        fullscreen_draw(
+                            ctx,
+                            pipeline,
+                            view_layout,
+                            Some(scene_group),
+                            &[(2, timings_layout, vec![BindingResource::buffer(buffer)])],
+                        );
+                    })
+                },
+            );
+            return;
+        }
+        // The mip level and wireframe views draw the scene again into `DEBUG_SCENE`, tested
+        // against the G-buffer depth so only what is seen counts.
+        let scene_view = matches!(ctx.debug_view, DebugView::MipLevel | DebugView::Wireframe);
+        if scene_view {
+            graph.create_texture(
+                DEBUG_SCENE,
+                GraphTextureDesc::new(w, h, Format::Rgba16Float),
+            );
+            if let Some(bins) = gpu.debug_scene(ctx.debug_view, ctx) {
+                let label = if ctx.debug_view == DebugView::MipLevel {
+                    "renderer.mip_level"
+                } else {
+                    "renderer.wireframe"
+                };
+                graph.add_pass(
+                    label,
+                    InsertionPoint::PostOpaque,
+                    PassKind::Raster,
+                    move |pass| {
+                        let draw = draw_template.declare(pass);
+                        if let Some(t) = pass.texture(DEBUG_SCENE) {
+                            pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                        }
+                        if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                            pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                        }
+                        Box::new(move |ctx| {
+                            if ctx.begin_render_pass() {
+                                draw.record(ctx, bins);
+                                ctx.end_render_pass();
+                            }
+                        })
+                    },
+                );
+            } else {
+                // Nothing draws it: a cleared texture, so the view shows only its base.
+                graph.add_pass(
+                    "renderer.debug_scene_clear",
+                    InsertionPoint::PostOpaque,
+                    PassKind::Raster,
+                    move |pass| {
+                        if let Some(t) = pass.texture(DEBUG_SCENE) {
+                            pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                        }
+                        Box::new(move |ctx| {
+                            if ctx.begin_render_pass() {
+                                ctx.end_render_pass();
+                            }
+                        })
+                    },
+                );
+            }
+        }
         let overdraw = ctx.debug_view == DebugView::Overdraw;
         if overdraw {
             graph.create_texture(OVERDRAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
@@ -1058,7 +1314,13 @@ impl RenderFeature for DeferredFeature {
             InsertionPoint::Debug,
             PassKind::Raster,
             move |pass| {
-                let last = if overdraw { OVERDRAW } else { GBUFFER_ALBEDO };
+                let last = if overdraw {
+                    OVERDRAW
+                } else if scene_view {
+                    DEBUG_SCENE
+                } else {
+                    GBUFFER_ALBEDO
+                };
                 let inputs = sampled(
                     pass,
                     &[

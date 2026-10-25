@@ -596,6 +596,27 @@ fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
 fn fs_overdraw(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
 }
+
+// `deferred::MIP_REFERENCE_SIZE`.
+const MIP_REFERENCE_SIZE: f32 = 1024.0;
+
+// `DebugView::MipLevel`: one plus the mip a `MIP_REFERENCE_SIZE` texture would sample here, so
+// zero is "nothing drawn".
+@fragment
+fn fs_mip_level(in: VsOut) -> @location(0) vec4<f32> {
+    let t = in.uv * MIP_REFERENCE_SIZE;
+    let dx = dpdx(t);
+    let dy = dpdy(t);
+    let rho2 = max(dot(dx, dx), dot(dy, dy));
+    let mip = max(0.5 * log2(max(rho2, 1.0e-8)), 0.0);
+    return vec4<f32>(mip + 1.0, 0.0, 0.0, 1.0);
+}
+
+// `DebugView::Wireframe`: a line-mode draw marks every edge.
+@fragment
+fn fs_wireframe(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}
 "#;
 
 /// A fullscreen triangle.
@@ -751,7 +772,67 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         case 10u: { c = heat(textureLoad(overdraw_tex, p, 0).r / 8.0); }
+        case 12u: {
+            let v = textureLoad(overdraw_tex, p, 0).r;
+            if (v > 0.0) {
+                let ramp = array<vec3<f32>, 7>(
+                    vec3<f32>(0.0, 0.2, 1.0), vec3<f32>(0.0, 0.8, 1.0), vec3<f32>(0.0, 1.0, 0.2),
+                    vec3<f32>(0.9, 1.0, 0.0), vec3<f32>(1.0, 0.6, 0.0), vec3<f32>(1.0, 0.3, 0.0),
+                    vec3<f32>(1.0, 0.0, 0.0));
+                c = ramp[min(u32(v - 1.0), 6u)];
+            }
+        }
+        case 13u: {
+            c = textureLoad(albedo_tex, p, 0).rgb * 0.35;
+            if (textureLoad(overdraw_tex, p, 0).r > 0.0) {
+                c = vec3<f32>(1.0);
+            }
+        }
         default: { c = vec3<f32>(1.0, 0.0, 1.0); }
+    }
+    return vec4<f32>(c, 1.0);
+}
+"#;
+
+/// The GPU timings view's bars over the lit output, after [`VIEW_WGSL`]: up to
+/// [`crate::MAX_TIMING_BARS`] passes' milliseconds at group 2 binding 0; pixels outside the
+/// panel are discarded.
+pub const TIMINGS_WGSL: &str = r#"
+struct Timings {
+    // x: bars in use; y: the frame budget in ms.
+    info: vec4<f32>,
+    ms: array<vec4<f32>, 4>,
+};
+@group(2) @binding(0) var<uniform> timings: Timings;
+
+const BAR_H: f32 = 6.0;
+const BAR_GAP: f32 = 2.0;
+const PANEL_X: f32 = 8.0;
+const PANEL_Y: f32 = 8.0;
+
+@fragment
+fn fs_gpu_timings(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let count = u32(timings.info.x);
+    let width = max(floor(u_view.output.x * 0.4), 16.0);
+    let local = pos.xy - vec2<f32>(PANEL_X, PANEL_Y);
+    let height = f32(count) * (BAR_H + BAR_GAP) + BAR_GAP;
+    if (count == 0u || local.x < 0.0 || local.y < 0.0 || local.x >= width + 2.0 * BAR_GAP || local.y >= height) {
+        discard;
+    }
+    var c = vec3<f32>(0.04);
+    let row = u32((local.y - BAR_GAP) / (BAR_H + BAR_GAP));
+    let in_row = local.y - BAR_GAP - f32(row) * (BAR_H + BAR_GAP);
+    let x = local.x - BAR_GAP;
+    if (row < count && in_row >= 0.0 && in_row < BAR_H) {
+        let ms = timings.ms[row / 4u][row % 4u];
+        let len = clamp(ms / timings.info.y, 0.0, 1.0) * width;
+        if (x >= 0.0 && x < len) {
+            c = select(select(vec3<f32>(1.0, 0.15, 0.1), vec3<f32>(1.0, 0.7, 0.1), ms < 4.0), vec3<f32>(0.2, 0.85, 0.3), ms < 1.0);
+        }
+    }
+    // The budget's end.
+    if (abs(x - width) < 1.0) {
+        c = vec3<f32>(1.0);
     }
     return vec4<f32>(c, 1.0);
 }
