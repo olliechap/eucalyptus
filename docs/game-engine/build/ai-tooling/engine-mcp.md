@@ -305,7 +305,7 @@ approved and the port applied in KERN-14.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | todo |
+| P3a | S | — | review |
 
 **Scope.** `xtask check-deps` refuses a non-dev dependency on `euc_agent_surface` from a crate
 below L6 unless it is `optional = true` and only a `tools` feature turns it on, so "shipping and
@@ -314,6 +314,12 @@ Recorded by the protected-file review of the kernel and ECS edges (KERN-14, ECS-
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live";
 README §7.1 rule 6.
+
+**Built.** `xtask/src/agent_code.rs`, run by `check-deps` as "agent code check": from `cargo
+metadata`, every workspace crate below L6 with a normal, build or target-specific dependency on
+`euc_agent_surface` must mark it optional, and no feature but `tools` may turn it on (`dep:`, the
+implicit feature, or `euc_agent_surface/<feature>`; the weak `?/` form is allowed). Unit tests
+cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the workspace.
 
 ## Module rules for implementers
 

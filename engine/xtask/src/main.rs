@@ -1,4 +1,5 @@
 mod affected;
+mod agent_code;
 mod build;
 mod determinism;
 mod filing;
@@ -58,6 +59,10 @@ fn check_deps() {
     let checks = [
         ("layer check", layers::check_layers(&root)),
         ("side check", sides::check_sides(&root)),
+        (
+            "agent code check",
+            agent_code::check_agent_code(&root).map(|_| ()),
+        ),
     ];
     let mut failed = false;
     for (name, result) in checks {

@@ -1041,6 +1041,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - `#[agent_tool]`: a tool as a doc-commented function, its schema from the argument type's reflection; `engine_*` ported with schemas unchanged (MCP-01, review).
 - ed25519 capability tokens with scopes, expiry and per-token quotas; `eucalyptus-mcp serve --task` issues one per run with a key it never stores (MCP-02, review).
 - Session access for module surfaces: `SessionAccess` and `SessionMut` in `euc_agent_surface`, implemented over the host's sessions, with `physics_*` as the first surface on it (MCP-15, review).
+- `xtask check-deps` refuses agent code in shipping and server builds: below L6, `euc_agent_surface` only as an optional dependency under `tools` (MCP-16, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; `Process` sessions; game plugins in sessions; input injection; `run_until`; a live-world surface on the sync lane; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
