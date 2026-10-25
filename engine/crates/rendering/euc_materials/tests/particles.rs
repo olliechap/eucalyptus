@@ -9,19 +9,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::rig::{
-    at, hit, neighbourhood_edge, ray, settings, test_quads, view, Scene, SIZE, WAIT,
+    at, hit, lit_test_quads, neighbourhood_edge, ray, settings, test_quads, test_quads_callable,
+    view, Scene, SIZE, WAIT,
 };
 use euc_materials::particle::twin;
 use euc_materials::{
-    particle_inputs_group, particle_inputs_layout_desc, standard_material, InstanceStatus,
-    Material, MaterialDomain, MaterialError, MaterialGraph, MaterialInstance, MaterialLibrary,
-    MaterialSettings, NodeOp, ParameterDecl, ParameterValue, ParticleBlend, ParticleDraw,
-    ParticleLighting, ParticleOptions, ParticleStageId, SharedRuntime, STANDARD_OPAQUE,
+    particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
+    particle_lit_inputs_layout_desc, standard_material, InstanceStatus, Material, MaterialDomain,
+    MaterialError, MaterialGraph, MaterialInstance, MaterialLibrary, MaterialSettings, NodeOp,
+    ParameterDecl, ParameterValue, ParticleBlend, ParticleDraw, ParticleInputs, ParticleLighting,
+    ParticleOptions, ParticleStageId, ParticleVertexStage, SharedRuntime, STANDARD_OPAQUE,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{
-    BuildContext, InsertionPoint, MaterialId, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
+    BuildContext, ForwardLightReads, InsertionPoint, MaterialId, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewKind,
+    GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc, BufferUsage,
@@ -82,7 +85,16 @@ struct TestParticles {
     stage: Arc<Mutex<Option<ParticleStageId>>>,
     shared: Arc<Mutex<Shared>>,
     on: Arc<AtomicBool>,
-    gpu: Option<(BindGroupLayout, BindGroupLayout, Buffer, BindGroup)>,
+    gpu: Option<Gpu>,
+}
+
+/// The stage's group 1 and its buffer, and both group 2 layouts.
+#[derive(Clone, Copy)]
+struct Gpu {
+    inputs: BindGroupLayout,
+    lit_inputs: BindGroupLayout,
+    buffer: Buffer,
+    group: BindGroup,
 }
 
 impl RenderFeature for TestParticles {
@@ -101,6 +113,7 @@ impl RenderFeature for TestParticles {
         let device = ctx.device;
         let stage_layout = device.create_bind_group_layout(&test_quads().layout)?;
         let inputs = device.create_bind_group_layout(&particle_inputs_layout_desc())?;
+        let lit_inputs = device.create_bind_group_layout(&particle_lit_inputs_layout_desc())?;
         let buffer = device.create_buffer(&BufferDesc::new(
             "test.particles",
             64 * 16,
@@ -111,12 +124,17 @@ impl RenderFeature for TestParticles {
             stage_layout,
             vec![BindingResource::buffer(buffer)],
         ))?;
-        self.gpu = Some((stage_layout, inputs, buffer, group));
+        self.gpu = Some(Gpu {
+            inputs,
+            lit_inputs,
+            buffer,
+            group,
+        });
         Ok(())
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let Some((_, _, buffer, _)) = self.gpu else {
+        let Some(Gpu { buffer, .. }) = self.gpu else {
             return Ok(());
         };
         let shared = self.shared.lock().unwrap();
@@ -131,10 +149,11 @@ impl RenderFeature for TestParticles {
         if view.kind == ViewKind::Shadow {
             return;
         }
-        let (Some((_, inputs, _, group)), Some(stage)) = (self.gpu, *self.stage.lock().unwrap())
-        else {
+        let (Some(gpu), Some(stage)) = (self.gpu, *self.stage.lock().unwrap()) else {
             return;
         };
+        // No feature publishes forward lighting here: the lit group binds the fallbacks.
+        let bindings = ctx.scene.forward_bindings();
         let mut shared = self.shared.lock().unwrap();
         let draws: Vec<Option<ParticleDraw>> = {
             let mut rt = self.runtime.lock().unwrap();
@@ -177,13 +196,24 @@ impl RenderFeature for TestParticles {
                             vec![BindingResource::buffer(view)],
                         ),
                     );
-                    ctx.encoder.set_bind_group(1, group);
-                    ctx.encoder
-                        .bind_transient(2, &particle_inputs_group(inputs, depth));
+                    ctx.encoder.set_bind_group(1, gpu.group);
+                    let mut bound = None;
                     for (i, draw) in draws.iter().enumerate() {
                         let Some(draw) = draw else {
                             continue;
                         };
+                        if bound != Some(draw.inputs) {
+                            let group2 = match draw.inputs {
+                                ParticleInputs::Depth => particle_inputs_group(gpu.inputs, depth),
+                                ParticleInputs::ForwardLit => particle_lit_inputs_group(
+                                    gpu.lit_inputs,
+                                    depth,
+                                    ForwardLightReads::default().entries(ctx, &bindings),
+                                ),
+                            };
+                            ctx.encoder.bind_transient(2, &group2);
+                            bound = Some(draw.inputs);
+                        }
                         ctx.encoder.set_pipeline(draw.pipeline);
                         ctx.encoder.set_bind_group(3, draw.bind_group);
                         ctx.encoder.draw(6, 1, 0, i as u32);
@@ -240,12 +270,16 @@ fn rig(settings: MaterialSettings) -> Option<Rig> {
 
 impl Rig {
     fn add_stage(&mut self) -> ParticleStageId {
+        self.add_stage_of(test_quads())
+    }
+
+    fn add_stage_of(&mut self, stage: ParticleVertexStage) -> ParticleStageId {
         let id = self
             .s
             .runtime
             .lock()
             .unwrap()
-            .add_particle_stage(test_quads())
+            .add_particle_stage(stage)
             .unwrap();
         *self.stage.lock().unwrap() = Some(id);
         id
@@ -548,6 +582,291 @@ fn particle_fallback_draws_while_compiling() {
         .particle_draw(id, stage)
         .unwrap();
     assert!(!draw.fallback);
+}
+
+#[test]
+fn lit_fallback_draws_while_compiling() {
+    let Some(mut rig) = rig(settings()) else {
+        return;
+    };
+    let stage = rig.add_stage_of(lit_test_quads());
+    rig.on.store(false, Ordering::Relaxed);
+    let pre = rig.settle();
+    rig.on.store(true, Ordering::Relaxed);
+    let lit = options(ParticleLighting::Lit, ParticleBlend::Alpha);
+    rig.material("p.lit_late", lit);
+    rig.material("p.unlit_late", ParticleOptions::default());
+    let lit_id = rig.instance(MaterialInstance::new("lit_late", "p.lit_late"));
+    let unlit_id = rig.instance(MaterialInstance::new("unlit_late", "p.unlit_late"));
+    let draw_of = |rig: &Rig, id| {
+        rig.s
+            .runtime
+            .lock()
+            .unwrap()
+            .particle_draw(id, stage)
+            .expect("a draw")
+    };
+    let draw = draw_of(&rig, lit_id);
+    assert!(draw.fallback, "the lit fallback while compiling");
+    assert_eq!(draw.inputs, ParticleInputs::ForwardLit);
+    let unlit = draw_of(&rig, unlit_id);
+    assert_eq!(unlit.inputs, ParticleInputs::Depth);
+    rig.shared.lock().unwrap().particles = vec![Particle {
+        options: lit,
+        ..one_particle(lit_id)
+    }];
+    rig.render();
+    let frame = rig.s.read();
+    assert!(changed(&pre, &frame) > 50, "the lit fallback draws");
+    assert_eq!(rig.s.r.device().take_validation_errors(), Vec::new());
+
+    rig.s.wait();
+    rig.render();
+    let draw = draw_of(&rig, lit_id);
+    assert!(!draw.fallback);
+    assert_eq!(draw.inputs, ParticleInputs::ForwardLit);
+    let unlit = draw_of(&rig, unlit_id);
+    assert!(!unlit.fallback);
+    assert_eq!(unlit.inputs, ParticleInputs::Depth);
+    rig.render();
+    let own = rig.s.read();
+    assert!(changed(&pre, &own) > 50, "the lit pipeline draws");
+    assert_eq!(rig.s.r.device().take_validation_errors(), Vec::new());
+
+    // A stage without a lit entry binds the depth-only group 2 for both.
+    let Some(mut plain) = rig_blocking() else {
+        return;
+    };
+    let stage = plain.add_stage();
+    plain.material("p.lit", lit);
+    plain.material("p.unlit", ParticleOptions::default());
+    for (name, material) in [("lit", "p.lit"), ("unlit", "p.unlit")] {
+        let id = plain.instance(MaterialInstance::new(name, material));
+        let draw = plain
+            .s
+            .runtime
+            .lock()
+            .unwrap()
+            .particle_draw(id, stage)
+            .unwrap();
+        assert_eq!(draw.inputs, ParticleInputs::Depth, "{name}");
+    }
+}
+
+/// `test_quads` reading a flipbook from the particle's `lighting` lanes: x the frame a, y the
+/// frame b and z the blend, on a 4 × 2 grid; it lights nothing.
+fn flip_test_quads() -> ParticleVertexStage {
+    let mut stage = test_quads_callable();
+    stage.name = "test_flip".into();
+    stage.wgsl.push_str(
+        r#"
+fn test_frame_origin(frame: f32, size: vec2<f32>) -> vec2<f32> {
+    let row = floor(frame / 4.0);
+    return vec2<f32>(frame - row * 4.0, row) * size;
+}
+
+@vertex
+fn vs_test_flip(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ParticleVarying {
+    var out = test_quad(vi, ii);
+    let p = test_particles[ii];
+    let size = vec2<f32>(0.25, 0.5);
+    let local = out.uv;
+    out.uv = test_frame_origin(p.lighting_soft.x, size) + local * size;
+    out.uv1 = test_frame_origin(p.lighting_soft.y, size) + local * size;
+    out.misc = vec4<f32>(p.lighting_soft.w, 0.0, 0.0, p.lighting_soft.z);
+    out.frame_size = size;
+    out.lighting = vec3<f32>(1.0);
+    return out;
+}
+"#,
+    );
+    stage.entry = "vs_test_flip".into();
+    stage
+}
+
+/// The flipbook test's 64 × 32 Rgba8Unorm atlas of 4 × 2 frames of 16 px: frame 0's red is
+/// the local u ramp, frame 1's green the local v ramp, everything else 0 with alpha 1.
+fn atlas_texels() -> Vec<[u8; 4]> {
+    let mut texels = vec![[0, 0, 0, 255]; 64 * 32];
+    for y in 0..16 {
+        for x in 0..16 {
+            let ramp = |i: usize| ((i as f32 + 0.5) / 16.0 * 255.0).round() as u8;
+            texels[y * 64 + x][0] = ramp(x);
+            texels[y * 64 + 16 + x][1] = ramp(y);
+        }
+    }
+    texels
+}
+
+/// A bilinear, repeating read of `texels` (`width` × `height`, unorm) at `uv`.
+fn bilinear(texels: &[[u8; 4]], width: usize, height: usize, uv: [f32; 2]) -> [f32; 4] {
+    let x = uv[0] * width as f32 - 0.5;
+    let y = uv[1] * height as f32 - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |i: f32, j: f32| {
+        let i = (i as i64).rem_euclid(width as i64) as usize;
+        let j = (j as i64).rem_euclid(height as i64) as usize;
+        texels[j * width + i].map(|c| f32::from(c) / 255.0)
+    };
+    let (a, b, c, d) = (
+        at(x0, y0),
+        at(x0 + 1.0, y0),
+        at(x0, y0 + 1.0),
+        at(x0 + 1.0, y0 + 1.0),
+    );
+    std::array::from_fn(|k| {
+        let top = a[k] + (b[k] - a[k]) * fx;
+        let bottom = c[k] + (d[k] - c[k]) * fx;
+        top + (bottom - top) * fy
+    })
+}
+
+fn upload(rig: &Rig, name: &str, width: u32, height: u32, texels: &[[u8; 4]]) {
+    use euc_rhi::{Format, TextureDesc, TextureUsage};
+    let device = rig.s.r.device().clone();
+    let desc = TextureDesc::d2(
+        name,
+        width,
+        height,
+        Format::Rgba8Unorm,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+    );
+    let bytes: Vec<u8> = texels.iter().flatten().copied().collect();
+    let texture = device
+        .create_texture_with_levels(&desc, &[bytes.as_slice()])
+        .unwrap();
+    rig.s.runtime.lock().unwrap().add_texture(name, texture);
+}
+
+#[test]
+fn standard_flipbook_blends_frames_and_follows_motion() {
+    use euc_materials::{
+        standard_particle_flipbook_material, TextureRef, STANDARD_PARTICLE_FLIPBOOK,
+    };
+    let Some(mut rig) = rig(settings()) else {
+        return;
+    };
+    rig.add_stage_of(flip_test_quads());
+    let atlas = atlas_texels();
+    // rg (0.75, 0.5): half a frame along +u per frame, before motion_strength.
+    let motion = vec![[191, 128, 0, 255]; 64 * 32];
+    upload(&rig, "test.atlas", 64, 32, &atlas);
+    upload(&rig, "test.motion", 64, 32, &motion);
+    let strength = 0.2;
+    let (off, on) = {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        rt.add_material(standard_particle_flipbook_material())
+            .unwrap();
+        let instance = |name: &str, motion_vectors: bool| {
+            let mut i = MaterialInstance::new(name, STANDARD_PARTICLE_FLIPBOOK)
+                .with(
+                    "base_color_map",
+                    ParameterValue::Texture(TextureRef::Named("test.atlas".into())),
+                )
+                .with(
+                    "motion_map",
+                    ParameterValue::Texture(TextureRef::Named("test.motion".into())),
+                )
+                .with("motion_strength", ParameterValue::Float(strength));
+            i.static_switches
+                .insert("motion_vectors".into(), motion_vectors);
+            i
+        };
+        let off = rt
+            .add_instance(rig.s.r.scene_mut(), instance("flip.off", false))
+            .unwrap();
+        let on = rt
+            .add_instance(rig.s.r.scene_mut(), instance("flip.on", true))
+            .unwrap();
+        (off, on)
+    };
+    let blend = 0.25;
+    let particle = |material| Particle {
+        material,
+        options: ParticleOptions::default(),
+        centre: Vec3::new(0.2, 0.1, -0.8),
+        size: 1.6,
+        color: [1.0; 4],
+        lighting: [0.0, 1.0, blend],
+        soft_m: 0.0,
+        emissive: [0.0; 3],
+    };
+    let sample = |uv: [f32; 2]| bilinear(&atlas, 64, 32, uv);
+    let motion_at = |uv: [f32; 2]| {
+        let m = bilinear(&motion, 64, 32, uv);
+        [
+            (m[0] * 2.0 - 1.0) * strength * 0.25,
+            (m[1] * 2.0 - 1.0) * strength * 0.5,
+        ]
+    };
+    // At least 1.5 texels inside its frame.
+    let inside = |uv: [f32; 2]| {
+        let (x, y) = (uv[0] * 64.0, uv[1] * 32.0);
+        let (lx, ly) = (x - (x / 16.0).floor() * 16.0, y - (y / 16.0).floor() * 16.0);
+        (1.5..=14.5).contains(&lx) && (1.5..=14.5).contains(&ly)
+    };
+    for (material, motion_vectors) in [(off, false), (on, true)] {
+        rig.shared.lock().unwrap().particles = vec![particle(material)];
+        let frame = rig.settle();
+        assert!(
+            rig.shared.lock().unwrap().draws[0].is_some_and(|d| !d.fallback),
+            "own pipeline"
+        );
+        let p = particle(material);
+        let (mut compared, mut apart) = (0, 0);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let r = ray(&rig.view, WorldPos::ORIGIN, x, y);
+                let Some((local, _)) = quad_uv(&rig.view, &p, r) else {
+                    continue;
+                };
+                let uv0 = [local[0] * 0.25, local[1] * 0.5];
+                let uv1 = [0.25 + local[0] * 0.25, local[1] * 0.5];
+                let linear: [f32; 4] = {
+                    let (a, b) = (sample(uv0), sample(uv1));
+                    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * blend)
+                };
+                let (from, to) = if motion_vectors {
+                    let (m0, m1) = (motion_at(uv0), motion_at(uv1));
+                    (
+                        [uv0[0] - m0[0] * blend, uv0[1] - m0[1] * blend],
+                        [
+                            uv1[0] + m1[0] * (1.0 - blend),
+                            uv1[1] + m1[1] * (1.0 - blend),
+                        ],
+                    )
+                } else {
+                    (uv0, uv1)
+                };
+                if !(inside(uv0) && inside(uv1) && inside(from) && inside(to)) {
+                    continue;
+                }
+                let want: [f32; 4] = {
+                    let (a, b) = (sample(from), sample(to));
+                    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * blend)
+                };
+                let got = frame.hdr[(y * SIZE + x) as usize];
+                for c in 0..3 {
+                    assert!(
+                        (got[c] - want[c]).abs() <= 2e-3 + 1e-2 * want[c].abs(),
+                        "motion {motion_vectors} ({x}, {y}) channel {c}: {} want {}",
+                        got[c],
+                        want[c]
+                    );
+                }
+                compared += 1;
+                if (0..3).any(|c| (got[c] - linear[c]).abs() > 0.01) {
+                    apart += 1;
+                }
+            }
+        }
+        println!("motion {motion_vectors}: compared {compared}, apart from linear {apart}");
+        assert!(compared >= 150, "{compared} compared pixels");
+        if motion_vectors {
+            assert!(apart * 10 >= compared * 9, "{apart} of {compared} differ");
+        }
+    }
 }
 
 fn rig_blocking() -> Option<Rig> {

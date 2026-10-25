@@ -4,10 +4,11 @@
 mod common;
 
 use euc_materials::{
-    standard_decal_material, standard_material, standard_particle_material, BlobLibrary, Material,
-    MaterialDomain, MaterialError, MaterialGraph, MaterialInstance, MaterialRuntime,
-    MaterialSettings, NodeOp, PsoCook, PsoManifest, StaticSwitchDecl, PSO_MANIFEST_FILE,
-    STANDARD_OPAQUE, STANDARD_TRANSLUCENT,
+    standard_decal_material, standard_material, standard_particle_flipbook_material,
+    standard_particle_material, BlobLibrary, Material, MaterialDomain, MaterialError,
+    MaterialGraph, MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp, ParticleLighting,
+    PipelineSpec, PsoCook, PsoManifest, StaticSwitchDecl, PSO_MANIFEST_FILE, STANDARD_OPAQUE,
+    STANDARD_TRANSLUCENT,
 };
 use euc_renderer::{Renderer, RendererDesc};
 use euc_rhi::Device;
@@ -282,4 +283,74 @@ fn the_cook_matches_the_runtime_with_decals_and_particles() {
     let kept = decal_records(&off);
     assert_eq!(records(&cook, &kept), records(&cook_on, &kept));
     assert_eq!(decal_records(&on), kept);
+}
+
+/// A Particle material that shades its vertex colour, with `lighting`.
+fn vertex_colour_particle(name: &str, lighting: ParticleLighting) -> Material {
+    let mut g = MaterialGraph::new(MaterialDomain::Particle);
+    let colour = g.add(NodeOp::VertexColor);
+    g.connect_output(colour, "rgb", "base_color");
+    g.connect_output(colour, "a", "opacity");
+    let mut material = Material::new(name, g);
+    material.particle.lighting = lighting;
+    material
+}
+
+#[test]
+fn the_cook_matches_the_runtime_with_lit_particle_stages() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let materials = || {
+        [
+            standard_particle_material(),
+            standard_particle_flipbook_material(),
+            vertex_colour_particle("test.lit", ParticleLighting::Lit),
+            vertex_colour_particle("test.unlit", ParticleLighting::Unlit),
+        ]
+    };
+    let stage = common::rig::lit_test_quads;
+    let mut cook = PsoCook::new(settings());
+    for material in materials() {
+        cook.add_material(material).unwrap();
+    }
+    cook.add_particle_stage(stage()).unwrap();
+    let from_cook = cook.manifest().unwrap();
+    let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
+    for material in materials() {
+        runtime.add_material(material).unwrap();
+    }
+    runtime.add_particle_stage(stage()).unwrap();
+    let from_runtime = runtime.pso_manifest().unwrap();
+    assert_eq!(from_cook.records.len(), from_runtime.records.len());
+    for (a, b) in from_cook.records.iter().zip(&from_runtime.records) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(from_cook.to_ron().unwrap(), from_runtime.to_ron().unwrap());
+
+    let record = |label: &str| {
+        from_cook
+            .records
+            .iter()
+            .find(|r| r.label == label)
+            .unwrap_or_else(|| panic!("{label}"))
+    };
+    let group2 = |label: &str| match &record(label).spec {
+        PipelineSpec::Graphics { layouts, .. } => layouts[2].clone(),
+        other => panic!("{other:?}"),
+    };
+    record("materials.fallback.particle.test_quads_lit");
+    assert_eq!(
+        group2("materials.fallback.particle.test_quads_lit.lit"),
+        euc_materials::particle_lit_inputs_layout_desc()
+    );
+    assert_eq!(
+        group2("materials.test.lit.particle.test_quads_lit"),
+        euc_materials::particle_lit_inputs_layout_desc()
+    );
+    assert_eq!(
+        group2("materials.test.unlit.particle.test_quads_lit"),
+        euc_materials::particle_inputs_layout_desc()
+    );
+    record("materials.standard.particle_flipbook.particle.test_quads_lit");
 }

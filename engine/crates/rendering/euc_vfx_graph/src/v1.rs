@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::flipbook::{Flipbook, FlipbookEnd, FlipbookMode};
+
 /// The module-list version: what [`VfxSystem`] reads and what graphs lower to.
 pub const ASSET_VERSION: u32 = 1;
 
@@ -155,7 +157,69 @@ pub enum EmitterModule {
     /// Size multiplier over normalised age, up to four keys.
     SizeOverLife { keys: Vec<(f32, f32)> },
     /// Camera-facing sprite. `soft_m` fades it where it nears opaque surfaces.
-    Sprite { blend: SpriteBlend, soft_m: f32 },
+    Sprite {
+        blend: SpriteBlend,
+        soft_m: f32,
+        /// The Particle-domain material instance the sprites draw with. None: VFX's built-in
+        /// soft dot in `blend`. With a material, `blend` is ignored: the material's options win.
+        #[serde(default)]
+        material: Option<String>,
+        /// Lit materials: how far each corner's normal bends from facing the camera toward the
+        /// corner (0 a flat card, 1 a sphere's silhouette). 0 to 1.
+        #[serde(default = "default_normal_bend")]
+        normal_bend: f32,
+    },
+    /// Sub-UV flipbook: the material's texture is a grid of `columns` × `rows` frames,
+    /// row-major from the top-left. Applies to the emitter's sprites.
+    Flipbook {
+        columns: u32,
+        rows: u32,
+        /// Frames used, from frame 0; 0 means columns × rows.
+        #[serde(default)]
+        frames: u32,
+        #[serde(default)]
+        mode: FlipbookMode,
+        /// OverLife: plays per lifetime.
+        #[serde(default = "one")]
+        cycles: f32,
+        /// Rate: frames per second. 0 holds the start frame.
+        #[serde(default)]
+        fps: f32,
+        #[serde(default)]
+        end: FlipbookEnd,
+        /// Start at frame floor(random · frames), from the particle's seeded random value.
+        #[serde(default)]
+        random_start: bool,
+        /// Blend toward the next frame (`frame_blend`); off, frame_blend is 0 and uv1 = uv.
+        #[serde(default = "yes")]
+        blend: bool,
+    },
+}
+
+/// `Sprite.normal_bend` when a file leaves it out.
+pub const DEFAULT_NORMAL_BEND: f32 = 0.5;
+
+/// Longest material instance name a `Sprite` may name, in bytes.
+pub const MAX_MATERIAL_NAME: usize = 128;
+
+fn default_normal_bend() -> f32 {
+    DEFAULT_NORMAL_BEND
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Whether `name` may name a material instance: non-empty, at most [`MAX_MATERIAL_NAME`] bytes,
+/// with no whitespace or control characters.
+pub(crate) fn material_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_MATERIAL_NAME
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 impl EmitterModule {
@@ -176,6 +240,7 @@ impl EmitterModule {
             EmitterModule::ColorOverLife { .. } => "ColorOverLife",
             EmitterModule::SizeOverLife { .. } => "SizeOverLife",
             EmitterModule::Sprite { .. } => "Sprite",
+            EmitterModule::Flipbook { .. } => "Flipbook",
         }
     }
 
@@ -283,6 +348,10 @@ pub struct CompiledEmitter {
     /// The longest a particle lives, in steps.
     pub max_life_steps: u32,
     pub blend: SpriteBlend,
+    /// The Particle-domain material instance the sprites draw with; None draws VFX's built-in
+    /// soft dot in `blend`.
+    pub material: Option<String>,
+    pub flipbook: Option<Flipbook>,
     pub params: [f32; EMITTER_PARAMS_BYTES / 4],
 }
 
@@ -390,6 +459,8 @@ const COLOR_T: usize = 40;
 const SIZES: usize = 44;
 const SIZE_T: usize = 48;
 const RENDER: usize = 52;
+const FLIPBOOK: usize = 56;
+const SPRITE: usize = 60;
 
 fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     if e.name.trim().is_empty() {
@@ -411,11 +482,14 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     p[SIZES] = 1.0;
     p[RENDER + 2] = 1.0;
     p[RENDER + 3] = 1.0;
+    p[SPRITE + 1] = DEFAULT_NORMAL_BEND;
     let mut rate = 0.0f64;
     let mut bursts = Vec::new();
     let mut rate_steps = None;
     let mut lifetime = None;
     let mut blend = SpriteBlend::Alpha;
+    let mut material = None;
+    let mut flipbook = None;
     for m in &e.modules {
         let group = m.group();
         if !matches!(m, EmitterModule::SpawnBurst { .. }) {
@@ -525,11 +599,63 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                 p[RENDER + 3] = keys.len() as f32;
             }
             EmitterModule::Sprite {
-                blend: b, soft_m, ..
+                blend: b,
+                soft_m,
+                material: mat,
+                normal_bend,
             } => {
                 range(e, m, 0.0, *soft_m)?;
+                if !normal_bend.is_finite() || !(0.0..=1.0).contains(normal_bend) {
+                    return Err(bad(e, m, "normal_bend must be 0 to 1"));
+                }
+                if let Some(name) = mat
+                    && !material_name_ok(name)
+                {
+                    return Err(bad(
+                        e,
+                        m,
+                        "material must be a name of 1 to 128 bytes with no spaces",
+                    ));
+                }
                 blend = *b;
+                material = mat.clone();
                 p[RENDER + 1] = *soft_m;
+                p[SPRITE + 1] = *normal_bend;
+            }
+            EmitterModule::Flipbook {
+                columns,
+                rows,
+                frames,
+                mode,
+                cycles,
+                fps,
+                end,
+                random_start,
+                blend: frame_blend,
+            } => {
+                if !(1..=64).contains(columns) || !(1..=64).contains(rows) {
+                    return Err(bad(e, m, "columns and rows must be 1 to 64"));
+                }
+                if *frames > columns * rows {
+                    return Err(bad(e, m, "frames must be at most columns × rows"));
+                }
+                if !cycles.is_finite() || *cycles <= 0.0 {
+                    return Err(bad(e, m, "cycles must be greater than 0"));
+                }
+                if !fps.is_finite() || *fps < 0.0 {
+                    return Err(bad(e, m, "fps must be 0 or more"));
+                }
+                flipbook = Some(Flipbook {
+                    columns: *columns,
+                    rows: *rows,
+                    frames: *frames,
+                    mode: *mode,
+                    cycles: *cycles,
+                    fps: *fps,
+                    end: *end,
+                    random_start: *random_start,
+                    blend: *frame_blend,
+                });
             }
         }
     }
@@ -550,6 +676,15 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
         SpriteBlend::Additive => 1.0,
         SpriteBlend::Premultiplied => 2.0,
     };
+    if let Some(f) = &flipbook {
+        p[FLIPBOOK..FLIPBOOK + 4].copy_from_slice(&[
+            f.columns as f32,
+            f.rows as f32,
+            f.frame_count() as f32,
+            f.flags(),
+        ]);
+        p[SPRITE] = f.rate();
+    }
     Ok(CompiledEmitter {
         name: e.name.clone(),
         max_particles: e.max_particles,
@@ -558,6 +693,8 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
         rate_steps,
         max_life_steps: steps(max_life).max(1),
         blend,
+        material,
+        flipbook,
         params: p,
     })
 }

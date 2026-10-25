@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::flipbook::{FlipbookEnd, FlipbookMode};
 use crate::v1::{
-    CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError, VfxCategory,
-    VfxDeterminism, VfxSystem,
+    material_name_ok, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
+    VfxCategory, VfxDeterminism, VfxSystem,
 };
 use crate::{ModuleDesc, ModuleRegistry};
 
@@ -70,6 +71,8 @@ pub enum ParamType {
     ColorCurve,
     /// One of a module's named choices.
     Choice,
+    /// A Particle-domain material instance's name; empty for none.
+    Material,
 }
 
 /// A value of a parameter or module input.
@@ -83,6 +86,8 @@ pub enum ParamValue {
     Curve(Vec<(f32, f32)>),
     ColorCurve(Vec<(f32, (f32, f32, f32, f32))>),
     Choice(String),
+    /// A Particle-domain material instance's name; "" means none.
+    Material(String),
 }
 
 impl ParamValue {
@@ -96,6 +101,7 @@ impl ParamValue {
             ParamValue::Curve(_) => ParamType::Curve,
             ParamValue::ColorCurve(_) => ParamType::ColorCurve,
             ParamValue::Choice(_) => ParamType::Choice,
+            ParamValue::Material(_) => ParamType::Material,
         }
     }
 }
@@ -214,6 +220,12 @@ pub enum VfxGraphError {
         module: String,
         input: String,
         allowed: String,
+    },
+    #[error("emitter {emitter}: {module}.{input} must name a material: at most 128 bytes, with no spaces or control characters")]
+    BadMaterial {
+        emitter: String,
+        module: String,
+        input: String,
     },
 }
 
@@ -348,7 +360,12 @@ fn node_of(m: &EmitterModule) -> Node {
             Stage::Update,
             vec![("keys", ParamValue::Curve(keys.clone()))],
         ),
-        EmitterModule::Sprite { blend, soft_m } => node(
+        EmitterModule::Sprite {
+            blend,
+            soft_m,
+            material,
+            normal_bend,
+        } => node(
             name,
             Stage::Render,
             vec![
@@ -364,6 +381,54 @@ fn node_of(m: &EmitterModule) -> Node {
                     ),
                 ),
                 ("soft_m", Float(*soft_m)),
+                (
+                    "material",
+                    ParamValue::Material(material.clone().unwrap_or_default()),
+                ),
+                ("normal_bend", Float(*normal_bend)),
+            ],
+        ),
+        EmitterModule::Flipbook {
+            columns,
+            rows,
+            frames,
+            mode,
+            cycles,
+            fps,
+            end,
+            random_start,
+            blend,
+        } => node(
+            name,
+            Stage::Render,
+            vec![
+                ("columns", Int(i64::from(*columns))),
+                ("rows", Int(i64::from(*rows))),
+                ("frames", Int(i64::from(*frames))),
+                (
+                    "mode",
+                    ParamValue::Choice(
+                        match mode {
+                            FlipbookMode::OverLife => "OverLife",
+                            FlipbookMode::Rate => "Rate",
+                        }
+                        .into(),
+                    ),
+                ),
+                ("cycles", Float(*cycles)),
+                ("fps", Float(*fps)),
+                (
+                    "end",
+                    ParamValue::Choice(
+                        match end {
+                            FlipbookEnd::Hold => "Hold",
+                            FlipbookEnd::Loop => "Loop",
+                        }
+                        .into(),
+                    ),
+                ),
+                ("random_start", ParamValue::Bool(*random_start)),
+                ("blend", ParamValue::Bool(*blend)),
             ],
         ),
     }
@@ -384,6 +449,27 @@ impl Resolved<'_> {
     fn float(&self, name: &str) -> f32 {
         match self.get(name) {
             ParamValue::Float(v) => *v,
+            _ => unreachable!("validated"),
+        }
+    }
+
+    fn int(&self, name: &str) -> i64 {
+        match self.get(name) {
+            ParamValue::Int(v) => *v,
+            _ => unreachable!("validated"),
+        }
+    }
+
+    fn bool(&self, name: &str) -> bool {
+        match self.get(name) {
+            ParamValue::Bool(v) => *v,
+            _ => unreachable!("validated"),
+        }
+    }
+
+    fn choice(&self, name: &str) -> &str {
+        match self.get(name) {
+            ParamValue::Choice(v) => v,
             _ => unreachable!("validated"),
         }
     }
@@ -515,6 +601,16 @@ impl VfxGraph {
                             module: n.module.clone(),
                             input: name.clone(),
                             allowed: want.choices.join(", "),
+                        });
+                    }
+                    if let ParamValue::Material(m) = value
+                        && !m.is_empty()
+                        && !material_name_ok(m)
+                    {
+                        return Err(VfxGraphError::BadMaterial {
+                            emitter: e.name.clone(),
+                            module: n.module.clone(),
+                            input: name.clone(),
                         });
                     }
                 }
@@ -653,16 +749,41 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
             EmitterModule::SizeOverLife { keys: keys.clone() }
         }
         "Sprite" => {
-            let ParamValue::Choice(blend) = r.get("blend") else {
+            let ParamValue::Material(material) = r.get("material") else {
                 unreachable!("validated")
             };
             EmitterModule::Sprite {
-                blend: match blend.as_str() {
+                blend: match r.choice("blend") {
                     "Additive" => SpriteBlend::Additive,
                     "Premultiplied" => SpriteBlend::Premultiplied,
                     _ => SpriteBlend::Alpha,
                 },
                 soft_m: f("soft_m"),
+                material: (!material.is_empty()).then(|| material.clone()),
+                normal_bend: f("normal_bend"),
+            }
+        }
+        "Flipbook" => {
+            let count = |n: &str| {
+                u32::try_from(r.int(n))
+                    .map_err(|_| bad("columns, rows and frames must be 0 to 2^32 - 1"))
+            };
+            EmitterModule::Flipbook {
+                columns: count("columns")?,
+                rows: count("rows")?,
+                frames: count("frames")?,
+                mode: match r.choice("mode") {
+                    "Rate" => FlipbookMode::Rate,
+                    _ => FlipbookMode::OverLife,
+                },
+                cycles: f("cycles"),
+                fps: f("fps"),
+                end: match r.choice("end") {
+                    "Loop" => FlipbookEnd::Loop,
+                    _ => FlipbookEnd::Hold,
+                },
+                random_start: r.bool("random_start"),
+                blend: r.bool("blend"),
             }
         }
         other => {

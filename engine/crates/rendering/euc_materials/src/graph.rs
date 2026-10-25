@@ -164,8 +164,9 @@ pub enum NodeOp {
     /// The particle's colour from its vertex stage: outputs `rgba`, `rgb`, `a`. White (1, 1, 1, 1)
     /// outside the particle domain.
     VertexColor,
-    /// Particle domain only: outputs `age` (seconds), `random` ([0, 1), fixed per particle) and
-    /// `frame_blend` ([0, 1], the flipbook blend between `uv` and `uv1`).
+    /// Particle domain only: outputs `age` (seconds), `random` ([0, 1), fixed per particle),
+    /// `frame_blend` ([0, 1], the flipbook blend between `uv` and `uv1`) and `frame_size` (one
+    /// flipbook frame's size in atlas UV, (1, 1) without a flipbook).
     ParticleData,
     /// Inputs `texture`, `sampler` (optional), `uv` (optional, UV0); outputs `rgba`, `rgb`,
     /// `r`, `g`, `b`, `a`.
@@ -380,7 +381,9 @@ impl NodeOp {
             NodeOp::VertexColor => {
                 "The particle's colour from its vertex stage; white outside particles."
             }
-            NodeOp::ParticleData => "A particle's age, random value and flipbook frame blend.",
+            NodeOp::ParticleData => {
+                "A particle's age, random value, flipbook frame blend and frame size."
+            }
             NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
             NodeOp::Add => "a + b, per component.",
             NodeOp::Subtract => "a - b, per component.",
@@ -527,7 +530,7 @@ impl NodeOp {
             NodeOp::Output => &[],
             NodeOp::TextureSample => &["rgba", "rgb", "r", "g", "b", "a"],
             NodeOp::VertexColor => &["rgba", "rgb", "a"],
-            NodeOp::ParticleData => &["age", "random", "frame_blend"],
+            NodeOp::ParticleData => &["age", "random", "frame_blend", "frame_size"],
             _ => &["out"],
         }
     }

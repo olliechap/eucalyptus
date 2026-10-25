@@ -304,6 +304,7 @@ pub fn test_quads() -> euc_materials::ParticleVertexStage {
         name: "test_quads".into(),
         wgsl: TEST_QUADS_WGSL.into(),
         entry: "vs_test_quads".into(),
+        lit_entry: None,
         layout: BindGroupLayoutDesc::new(
             "test.particles",
             vec![BindGroupLayoutEntry::new(
@@ -315,6 +316,44 @@ pub fn test_quads() -> euc_materials::ParticleVertexStage {
         topology: euc_rhi::PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
     }
+}
+
+/// `test_quads` with its entry's body as `test_quad`, so other entries can call it.
+pub fn test_quads_callable() -> euc_materials::ParticleVertexStage {
+    let mut stage = test_quads();
+    stage.wgsl = stage
+        .wgsl
+        .replace(
+            "@vertex\nfn vs_test_quads(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)",
+            "fn test_quad(vi: u32, ii: u32)",
+        )
+        + r#"
+@vertex
+fn vs_test_quads(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ParticleVarying {
+    return test_quad(vi, ii);
+}
+"#;
+    stage
+}
+
+/// `test_quads` with a lit entry that lights every vertex (2, 2, 2) and reads the forward
+/// lighting, so the lit group 2 must be bound.
+pub fn lit_test_quads() -> euc_materials::ParticleVertexStage {
+    let mut stage = test_quads_callable();
+    stage.name = "test_quads_lit".into();
+    stage.wgsl.push_str(
+        r#"
+@vertex
+fn vs_test_quads_lit(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ParticleVarying {
+    var out = test_quad(vi, ii);
+    let ambient = fwd_ambient_irradiance(out.world, out.normal);
+    out.lighting = vec3<f32>(2.0) + min(ambient, vec3<f32>(0.0));
+    return out;
+}
+"#,
+    );
+    stage.lit_entry = Some("vs_test_quads_lit".into());
+    stage
 }
 
 // ---- Graphs ----

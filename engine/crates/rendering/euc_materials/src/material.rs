@@ -25,6 +25,9 @@ pub const STANDARD_TRANSLUCENT: &str = "standard.translucent";
 pub const STANDARD_DECAL: &str = "standard.decal";
 /// The standard particle material: unlit, alpha-blended, coloured by its vertex stage.
 pub const STANDARD_PARTICLE: &str = "standard.particle";
+/// The standard flipbook particle material: unlit, alpha-blended, blending a stage's two
+/// flipbook frames, optionally along a motion-vector atlas (`motion_vectors`, VFX-07).
+pub const STANDARD_PARTICLE_FLIPBOOK: &str = "standard.particle_flipbook";
 
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -696,6 +699,109 @@ pub fn standard_particle_material() -> Material {
     let emissive = param(&mut graph, EMISSIVE_FACTOR);
     graph.connect_output(emissive, "out", "emissive");
     Material::new(STANDARD_PARTICLE, graph)
+}
+
+/// `standard.particle_flipbook`'s motion atlas parameter: a linear texture whose rg in [0, 1]
+/// maps to the displacement, in frame UV, from this frame to the next.
+pub const MOTION_MAP: &str = "motion_map";
+/// How far `motion_map`'s displacement reaches, as a multiple.
+pub const MOTION_STRENGTH: &str = "motion_strength";
+/// `standard.particle_flipbook`'s static switch for motion-vector blending.
+pub const MOTION_VECTORS: &str = "motion_vectors";
+
+/// `standard.particle_flipbook` (VFX-07): Particle domain, unlit, alpha-blended. Off,
+/// `c = mix(base(uv), base(uv1), frame_blend)`. With the `motion_vectors` switch, each frame is
+/// read displaced along its motion: `m = (motion(uv).rg · 2 − 1) · strength · frame_size`, and
+/// `c = mix(base(uv − m0 · blend), base(uv1 + m1 · (1 − blend)), blend)`. Base colour and
+/// opacity are `factor · c · vertex colour`; it emits nothing. Authors clone it to make a lit
+/// one, since instances cannot override options.
+pub fn standard_particle_flipbook_material() -> Material {
+    use crate::graph::StaticSwitchDecl;
+    let mut graph = MaterialGraph::new(MaterialDomain::Particle);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::texture(MOTION_MAP, TextureRef::Builtin(BuiltinTexture::FlatNormal)),
+        ParameterDecl::float(MOTION_STRENGTH, 1.0),
+    ];
+    graph.static_switches.push(StaticSwitchDecl {
+        name: MOTION_VECTORS.into(),
+        default: false,
+    });
+    let g = &mut graph;
+    let param = |g: &mut MaterialGraph, name: &str| g.add(NodeOp::Parameter { name: name.into() });
+    let binary = |g: &mut MaterialGraph, op: NodeOp, a: (NodeId, &str), b: (NodeId, &str)| {
+        let node = g.add(op);
+        g.connect(a.0, a.1, node, "a");
+        g.connect(b.0, b.1, node, "b");
+        node
+    };
+    let constant = |g: &mut MaterialGraph, v: f32| g.add(NodeOp::Constant { value: vec![v] });
+    let sample = |g: &mut MaterialGraph, texture: NodeId, uv: (NodeId, &str)| {
+        let node = g.add(NodeOp::TextureSample);
+        g.connect(texture, "out", node, "texture");
+        g.connect(uv.0, uv.1, node, "uv");
+        node
+    };
+    let lerp = |g: &mut MaterialGraph, a: NodeId, b: NodeId, t: NodeId| {
+        let node = g.add(NodeOp::Lerp);
+        g.connect(a, "rgba", node, "a");
+        g.connect(b, "rgba", node, "b");
+        g.connect(t, "frame_blend", node, "t");
+        node
+    };
+    let base_map = param(g, BASE_COLOR_MAP);
+    let motion_map = param(g, MOTION_MAP);
+    let strength = param(g, MOTION_STRENGTH);
+    let uv0 = g.add(NodeOp::TexCoord);
+    let uv1 = g.add(NodeOp::TexCoord1);
+    let data = g.add(NodeOp::ParticleData);
+    let two = constant(g, 2.0);
+    let one = constant(g, 1.0);
+
+    // Off: the two frames blended.
+    let a = sample(g, base_map, (uv0, "out"));
+    let b = sample(g, base_map, (uv1, "out"));
+    let off = lerp(g, a, b, data);
+
+    // On: each frame's motion in atlas UV.
+    let motion = |g: &mut MaterialGraph, uv: NodeId| {
+        let texel = sample(g, motion_map, (uv, "out"));
+        let rg = g.add(NodeOp::Swizzle { mask: "rg".into() });
+        g.connect(texel, "rgba", rg, "x");
+        let doubled = binary(g, NodeOp::Multiply, (rg, "out"), (two, "out"));
+        let signed = binary(g, NodeOp::Subtract, (doubled, "out"), (one, "out"));
+        let scaled = binary(g, NodeOp::Multiply, (signed, "out"), (strength, "out"));
+        binary(g, NodeOp::Multiply, (scaled, "out"), (data, "frame_size"))
+    };
+    let m0 = motion(g, uv0);
+    let m1 = motion(g, uv1);
+    let back = binary(g, NodeOp::Multiply, (m0, "out"), (data, "frame_blend"));
+    let from = binary(g, NodeOp::Subtract, (uv0, "out"), (back, "out"));
+    let rest = g.add(NodeOp::OneMinus);
+    g.connect(data, "frame_blend", rest, "x");
+    let ahead = binary(g, NodeOp::Multiply, (m1, "out"), (rest, "out"));
+    let to = binary(g, NodeOp::Add, (uv1, "out"), (ahead, "out"));
+    let a = sample(g, base_map, (from, "out"));
+    let b = sample(g, base_map, (to, "out"));
+    let on = lerp(g, a, b, data);
+
+    let c = g.add(NodeOp::StaticSwitch {
+        name: MOTION_VECTORS.into(),
+    });
+    g.connect(on, "out", c, "on");
+    g.connect(off, "out", c, "off");
+    let factor = param(g, BASE_COLOR_FACTOR);
+    let tinted = binary(g, NodeOp::Multiply, (c, "out"), (factor, "out"));
+    let color = g.add(NodeOp::VertexColor);
+    let shaded = binary(g, NodeOp::Multiply, (tinted, "out"), (color, "rgba"));
+    let rgb = g.add(NodeOp::Swizzle { mask: "rgb".into() });
+    g.connect(shaded, "out", rgb, "x");
+    g.connect_output(rgb, "out", "base_color");
+    let alpha = g.add(NodeOp::Swizzle { mask: "a".into() });
+    g.connect(shaded, "out", alpha, "x");
+    g.connect_output(alpha, "out", "opacity");
+    Material::new(STANDARD_PARTICLE_FLIPBOOK, graph)
 }
 
 #[cfg(test)]

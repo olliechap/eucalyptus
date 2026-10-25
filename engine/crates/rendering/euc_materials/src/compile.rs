@@ -34,6 +34,7 @@ use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
     MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL,
 };
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
@@ -672,6 +673,10 @@ impl<'a> Emitter<'a> {
                     (
                         "frame_blend".into(),
                         Val::code("s.particle.z", ValueType::Float),
+                    ),
+                    (
+                        "frame_size".into(),
+                        Val::code("s.frame_size", ValueType::Vec2),
                     ),
                 ])
             }
@@ -1681,7 +1686,11 @@ pub fn compile(
     match graph.domain {
         MaterialDomain::Decal => module.push_text(DECAL_TEMPLATE_WGSL, LineOrigin::Generated),
         MaterialDomain::Particle => {
+            // The renderer's forward lighting, for a stage's lit entry (VFX-07); the fragment
+            // entry never calls it, so unlit pipelines bind only the scene depth.
+            module.push_text(FORWARD_LIGHT_WGSL, LineOrigin::Generated);
             module.push_text(FORWARD_WGSL, LineOrigin::Generated);
+            module.push_text(PARTICLE_VARYING_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
         }
         _ => {
@@ -2372,6 +2381,7 @@ mod tests {
             name: "unit".into(),
             wgsl: "// a stage\n".into(),
             entry: "vs_unit".into(),
+            lit_entry: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -2393,13 +2403,83 @@ mod tests {
     }
 
     #[test]
+    fn particle_modules_include_forward_lighting() {
+        let graph = crate::standard_particle_material().graph;
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        let at = |text: &str| {
+            compiled
+                .wgsl
+                .find(text)
+                .unwrap_or_else(|| panic!("missing {}", &text[..text.len().min(60)]))
+        };
+        assert!(at(FORWARD_LIGHT_WGSL) < at(FORWARD_WGSL));
+        assert!(at(PARTICLE_VARYING_WGSL) < at("fn fs_material_particle"));
+        let start = at("fn fs_material_particle");
+        let end = start + compiled.wgsl[start..].find("\n}\n").unwrap();
+        let body = &compiled.wgsl[start..end];
+        assert!(!body.contains("fwd_direct"));
+        assert!(!body.contains("fwd_ambient_"));
+        // Surface modules do not take the particle varying.
+        let surface = compile(
+            &crate::standard_material(MaterialDomain::Surface).graph,
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(!surface.wgsl.contains("struct ParticleVarying"));
+    }
+
+    #[test]
+    fn particle_data_frame_size() {
+        // frame_size into the output's xy.
+        let frame_size_to = |domain: MaterialDomain, pin: &str| {
+            let mut graph = MaterialGraph::new(domain);
+            let data = graph.add(NodeOp::ParticleData);
+            let xyx = graph.add(NodeOp::Swizzle { mask: "xyx".into() });
+            graph.connect(data, "frame_size", xyx, "x");
+            graph.connect_output(xyx, "out", pin);
+            graph
+        };
+        let compiled = compile(
+            &frame_size_to(MaterialDomain::Particle, "emissive"),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(material_fn(&compiled.wgsl).contains("s.frame_size"));
+        assert!(compiled.wgsl.contains("s.frame_size = in.frame_size;"));
+        assert_eq!(
+            NodeOp::ParticleData.output_names(),
+            &["age", "random", "frame_blend", "frame_size"]
+        );
+        for domain in [MaterialDomain::Surface, MaterialDomain::Decal] {
+            let graph = frame_size_to(domain, "base_color");
+            let errors = compile(&graph, &options(ShaderVariant::Raster)).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.is_error() && d.message.contains("material.particle_data")),
+                "{domain:?}: {errors:?}"
+            );
+        }
+        let surface = to_output(
+            MaterialDomain::Surface,
+            NodeOp::Constant { value: vec![1.0] },
+            "out",
+            "roughness",
+        );
+        let (raster, resolve) = both(&surface);
+        for compiled in [&raster, &resolve] {
+            assert!(compiled.wgsl.contains("s.frame_size = vec2<f32>(1.0);"));
+        }
+    }
+
+    #[test]
     fn catalogue_lists_the_particle_nodes() {
         let catalogue = crate::catalogue();
         for (kind, outputs) in [
             ("material.vertex_color", &["rgba", "rgb", "a"][..]),
             (
                 "material.particle_data",
-                &["age", "random", "frame_blend"][..],
+                &["age", "random", "frame_blend", "frame_size"][..],
             ),
         ] {
             let desc = catalogue

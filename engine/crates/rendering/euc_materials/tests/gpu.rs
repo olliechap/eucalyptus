@@ -736,6 +736,7 @@ fn test_quads() -> euc_materials::ParticleVertexStage {
         name: "test_quads".into(),
         wgsl: TEST_QUADS_WGSL.into(),
         entry: "vs_test_quads".into(),
+        lit_entry: None,
         layout: BindGroupLayoutDesc::new(
             "test.particles",
             vec![BindGroupLayoutEntry::new(
