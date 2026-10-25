@@ -1182,3 +1182,41 @@ fn a_killed_skip_launch_does_not_bring_the_blob_back() {
     drop(next);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
+    use euc_kernel::{FramePacingHook, LatencyLog, LatencyPoint};
+    use std::sync::Arc;
+
+    let Some(device) = device() else { return };
+    let provider = Arc::new(FallbackLatency::for_device(&device));
+    provider.set_enabled(true);
+    let mut log = LatencyLog::new();
+    log.set_pacing_hook(Some(provider.clone()));
+    let buffer = readable(&device, "pacing", 256);
+    let queue = device.queue(QueueKind::Graphics);
+    for _ in 0..5 {
+        log.pace();
+        for (frame, t) in provider.take_gpu_done() {
+            log.mark_gpu_done(frame, t);
+        }
+        log.mark(LatencyPoint::InputSample, euc_platform::now_ns());
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.clear_buffer(buffer, 0, None);
+        log.mark(LatencyPoint::RenderSubmit, euc_platform::now_ns());
+        queue.submit(vec![encoder.finish()], &[], &[]).unwrap();
+        log.mark(LatencyPoint::Present, euc_platform::now_ns());
+    }
+    // The sleep before the next frame waits for the queue, so the frame before it is done.
+    provider.sleep(log.next_frame());
+    for (frame, t) in provider.take_gpu_done() {
+        log.mark_gpu_done(frame, t);
+    }
+    let done = log.last_gpu_done();
+    assert!(done.frame >= 4, "{done:?}");
+    assert!(done.get(LatencyPoint::GpuDone) >= done.get(LatencyPoint::Present));
+    let report = provider.report();
+    assert_eq!(report.frames, 6);
+    assert!(report.in_flight <= 1, "{report:?}");
+    assert_eq!(report.timeouts, 0);
+}

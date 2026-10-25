@@ -320,7 +320,7 @@ on `main` and on this change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-01, KERN-06 | todo |
+| P3a | M | RHI-01, KERN-06 | review |
 
 **Goal.** The RHI reports present and GPU-done markers to the kernel's latency markers, and a
 fallback latency provider waits before input sampling so the queue holds one frame
@@ -333,6 +333,31 @@ fallback latency provider waits before input sampling so the queue holds one fra
 **Done when.** `cargo test -p euc_rhi -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** Vendor SDKs are not added here (RHI-14).
+
+**Built.** The kernel owns the hook: `euc_kernel::FramePacingHook` (`sleep(frame)` before input
+sampling, `marker(frame, point, t_ns)` for every marker), registered on a `LatencyLog` with
+`set_pacing_hook` or on the `FrameLoop`, where `App::step_frames` calls `LatencyLog::pace` before
+each frame's phases. `LatencyPoint::GpuDone` is new, with the span
+`euc.kernel.latency.submit_to_gpu_done_us`. It never finishes a frame: `mark_gpu_done(frame, t)`
+lands on the frame being marked or one of the last `GPU_DONE_DEPTH` (4) submitted frames, and
+`last_gpu_done()` is the newest frame with every marker. In `euc_rhi::latency`, the
+`LatencyProvider` trait (backend and `LatencyReport`) sits on the hook, and `FallbackLatency` is the
+vendor-neutral provider over a `GpuProgress` (submission serials; `Device` implements it) and a
+`PacingClock` (`SystemClock` is `euc_platform::now_ns` and a thread sleep). It records each
+presented frame's serial and reports its GPU-done (`take_gpu_done`). When it is on, its sleep waits,
+polling every 0.2 ms, until at most one earlier frame is on the GPU. Then it waits until that frame
+should finish (smoothed GPU frame time), less the smoothed input-to-present CPU time and a 0.5 ms
+margin. A sleep gives up after 100 ms. The client registers one on its latency log, paces and takes
+GPU-done at the top of `begin_frame`, turns it on from `rhi.low_latency` (on or boost; auto when
+`gameplay.competitive` is on), which is now `live: true`, and reports it with `Client::latency_report`
+and `Client::gpu_latency`. Tests: `fallback_provider_limits_frames_in_flight`, with a fake clock and
+GPU (2 ms CPU, 10 ms GPU, the device's three frames in flight). Unpaced, three frames are queued and
+input waits more than 20 ms to reach the GPU. Paced, at most two frames are unfinished at submit,
+input reaches the GPU within 5 ms, and the frame rate holds. `markers_appear_in_order`,
+`a_hung_gpu_times_the_sleep_out`, the kernel's `gpu_done_lands_on_its_frame_after_present` and
+`the_pacing_hook_sees_markers_in_order_and_sleeps_first`, and
+`the_fallback_provider_reports_gpu_done_on_a_real_device` on lavapipe. Not measured yet: the
+end-to-end latency on a real GPU and display (the module spec's latency rig).
 
 ### RHI-08 GPU breadcrumbs and device-lost handling
 

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const PROFILES: &str = "ci/profiles.ron";
 
 /// Features a shipping profile may never turn on, by name or as `crate/name`.
-pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools", "leak-sampling"];
+pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools", "leak-sampling", "fuzzing"];
 
 /// What a profile builds for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
