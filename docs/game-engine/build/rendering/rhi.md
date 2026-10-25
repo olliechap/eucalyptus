@@ -389,7 +389,12 @@ looked up only on a loss), and
 dropped, and the snapshot is taken on first read when the callback could not take it, so
 `lost_info` is `Some` whenever `is_lost` is true. `wgpu` 30 panics inside `Device::poll` on a
 driver loss (`handle_error_fatal`), so every poll (timeline poll, wait, wait idle and the staging
-ring's) goes through a guard that catches it and marks the loss. A loss, reported by the driver,
+ring's) goes through a guard that catches it. `wgpu-core` runs the lost callback first, so a panic that
+comes with a loss is the loss, and any other panic keeps unwinding. The guard needs
+`panic = "unwind"` (under abort the process ends) and is tied to `wgpu` 30: it goes once `wgpu`
+reports a loss through `PollError`. An installed panic hook (`euc_platform`'s) still sees the
+caught panic and writes a `Panic` report for each recovered loss; an "expected panic" scope in
+diagnostics is a follow-up. A `PassMark` keeps at most 16 pipelines. A loss, reported by the driver,
 caught in a poll, or made by `Device::simulate_loss(reason)`
 (which marks the timeline, then calls `wgpu`'s `destroy` so the real driver path runs), snapshots
 the completed and submitted serials and the marks. Pending work-done callbacks no longer move the

@@ -80,7 +80,7 @@ pub use command::{
     AccessScope, Barrier, BufferTextureLayout, ColorAttachment, CommandEncoder, CommandList,
     ComputePassDesc, DepthAttachment, EncoderStats, PassMark, PassTimestamps, QueueTransfer,
     RenderPassDesc, SplitPhase, SubresourceRange, TextureRegion, TextureState, ViewRef,
-    MAX_PUSH_CONSTANT_BYTES,
+    MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
 };
 pub use device::{
     BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,

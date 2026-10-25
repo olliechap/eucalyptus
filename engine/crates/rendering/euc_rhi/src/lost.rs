@@ -8,7 +8,7 @@
 //! have run some of its passes. The native backends (P4) will write real GPU breadcrumbs behind
 //! the same encoder calls.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -54,34 +54,30 @@ impl LossState {
     }
 
     /// `device.poll(poll)`, or `None` when the device is lost. `wgpu` 30 panics in
-    /// `Device::poll` when the driver reports the device lost (`handle_error_fatal`), so the
-    /// call is caught here and the panic becomes the loss. An installed panic hook still sees
-    /// that panic.
+    /// `Device::poll` when the driver reports the device lost (`handle_error_fatal`), after
+    /// `wgpu-core` has run the lost callback that marks this state, so the call is caught here
+    /// and a panic that comes with a loss becomes the loss. An installed panic hook still sees
+    /// it, and it needs `panic = "unwind"`: under abort the process ends. Tied to `wgpu` 30;
+    /// remove it once `wgpu` reports a loss through `PollError`.
     pub(crate) fn poll(
         &self,
         device: &wgpu::Device,
         poll: wgpu::PollType,
     ) -> Option<Result<wgpu::PollStatus, wgpu::PollError>> {
-        self.guard("Device::poll", || device.poll(poll))
+        self.guard(|| device.poll(poll))
     }
 
-    /// Runs `call` unless the device is lost; a panic in it marks the device lost.
-    pub(crate) fn guard<T>(&self, what: &str, call: impl FnOnce() -> T) -> Option<T> {
+    /// Runs `call` unless the device is lost. A panic in it while the device became lost is
+    /// the loss; any other panic is a bug, not a loss, and goes on unwinding.
+    pub(crate) fn guard<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
         if self.is_lost() {
             return None;
         }
         match catch_unwind(AssertUnwindSafe(call)) {
             Ok(value) if !self.is_lost() => Some(value),
             Ok(_) => None,
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .unwrap_or("panic");
-                self.mark(&format!("{what}: {message}"));
-                None
-            }
+            Err(_) if self.is_lost() => None,
+            Err(payload) => resume_unwind(payload),
         }
     }
 }
@@ -283,24 +279,33 @@ mod tests {
 
     #[test]
     fn a_panicking_poll_becomes_the_loss() {
-        // `wgpu` 30 panics in `Device::poll` on a driver loss; the guard turns that into one.
+        // `wgpu` 30 runs the lost callback, then panics in `Device::poll`.
         let loss = LossState::default();
-        let polled = loss.guard("Device::poll", || -> u32 {
+        let polled = loss.guard(|| -> u32 {
+            loss.mark("Parent device is lost");
             panic!("Error in Device::poll: Parent device is lost")
         });
         assert_eq!(polled, None);
         assert!(loss.is_lost());
-        assert_eq!(
-            loss.reason(),
-            "Device::poll: Error in Device::poll: Parent device is lost"
-        );
+        assert_eq!(loss.reason(), "Parent device is lost");
         // Once lost, nothing runs, and the first reason stays.
-        assert_eq!(loss.guard("again", || 1), None);
+        assert_eq!(loss.guard(|| 1), None);
         assert!(!loss.mark("later"));
-        assert!(loss.reason().ends_with("Parent device is lost"));
+        assert_eq!(loss.reason(), "Parent device is lost");
         let fresh = LossState::default();
-        assert_eq!(fresh.guard("ok", || 2), Some(2));
+        assert_eq!(fresh.guard(|| 2), Some(2));
         assert!(!fresh.is_lost());
+    }
+
+    #[test]
+    fn a_panic_without_a_loss_propagates() {
+        let loss = LossState::default();
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            loss.guard(|| -> u32 { panic!("a wgpu bug") })
+        }));
+        let payload = result.expect_err("the panic goes on");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"a wgpu bug"));
+        assert!(!loss.is_lost(), "a bug is not a loss");
     }
 
     #[test]
@@ -324,13 +329,17 @@ mod tests {
             Err(crate::RhiError::DeviceLost(_))
         ));
 
-        // A poll that panics inside `wgpu` (a hal loss) becomes the loss, on a fresh device.
+        // A poll that panics inside `wgpu` after its lost callback (a hal loss) becomes the
+        // loss, on a fresh device.
         let Ok(device) = crate::Device::headless() else {
             return;
         };
         let loss = &device.shared.timeline.loss;
         assert_eq!(
-            loss.guard("Device::poll", || -> () { panic!("Parent device is lost") }),
+            loss.guard(|| -> () {
+                loss.mark("Parent device is lost");
+                panic!("Error in Device::poll: Parent device is lost")
+            }),
             None
         );
         assert!(device.is_lost());

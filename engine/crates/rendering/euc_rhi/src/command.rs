@@ -339,6 +339,9 @@ pub struct EncoderStats {
     pub validation_errors: u32,
 }
 
+/// The pipelines a [`PassMark`] keeps; later binds in the pass are not recorded.
+pub const MAX_MARK_PIPELINES: usize = 16;
+
 /// A breadcrumb: one pass a command list recorded, with the pipelines it bound, kept by the
 /// device per submit so a device loss can say which passes were on the GPU (RHI-08).
 /// Recording one costs the pass's label and a handle per pipeline; labels are looked up only
@@ -346,7 +349,7 @@ pub struct EncoderStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassMark {
     pub name: String,
-    /// The pipelines bound in the pass, in first-bound order.
+    /// The pipelines bound in the pass, in first-bound order, at most [`MAX_MARK_PIPELINES`].
     pub pipelines: Vec<PipelineHandle>,
 }
 
@@ -903,6 +906,7 @@ impl CommandEncoder {
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
         if let Some(mark) = self.passes.last_mut()
+            && mark.pipelines.len() < MAX_MARK_PIPELINES
             && mark.pipelines.last() != Some(&pipeline)
             && !mark.pipelines.contains(&pipeline)
         {
