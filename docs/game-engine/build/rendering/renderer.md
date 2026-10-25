@@ -31,6 +31,8 @@
 - Forward lighting v2 (LGT-14, review): `forward_light.rs`, the forward-lighting contract
   (six `forward.*` graph names, `ForwardViewLight`, `ForwardLocalLight`, group 2 bindings 2..=9,
   `ForwardLightReads` with fallbacks from `GpuScene::forward_bindings`) and its CPU twin.
+- GPU scene deltas fill the RHI staging ring in place (`Device::write_buffer_with`); `FrameReport::staging`
+  carries the ring's stats (RHI-06).
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game

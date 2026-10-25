@@ -101,6 +101,8 @@ pub struct FrameReport {
     pub serial: u64,
     /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
     pub command_lists: usize,
+    /// The RHI staging ring after the frame ended: what it uploaded and holds (RHI-06).
+    pub staging: euc_rhi::StagingStats,
 }
 
 struct FeatureSlot {
@@ -552,6 +554,7 @@ impl Renderer {
             scene: scene_stats,
             serial: 0,
             command_lists: 0,
+            staging: euc_rhi::StagingStats::default(),
         };
         let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;
@@ -601,6 +604,7 @@ impl Renderer {
         }
         self.pool.end_frame(&device);
         device.end_frame(self.frame);
+        report.staging = device.staging().stats();
         self.scene.end_frame();
         self.frame += 1;
         self.last_report = report.clone();

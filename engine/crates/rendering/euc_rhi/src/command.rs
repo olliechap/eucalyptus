@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use crate::binding::{BindGroup, BindGroupDesc};
 use crate::pipeline::{CompiledPipeline, PipelineHandle, PipelineStatus};
 use crate::query::GpuTimestamp;
+use crate::staging::{self, StagingSlice, StagingTextureSlice};
 use crate::types::{IndexFormat, LoadOp, StoreOp, TextureAspect, TextureUsage};
 use crate::validation::ValidationKind;
 use crate::{Buffer, Device, QueueKind, Texture, TextureView, TextureViewDesc};
@@ -371,6 +372,8 @@ pub struct CommandEncoder {
     texture_states: HashMap<(Texture, u32), TextureState>,
     open_splits: HashSet<(Texture, SubresourceRange)>,
     stats: EncoderStats,
+    /// The staging ring's frame at the first `copy_from_staging`.
+    staging_frame: Option<u64>,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -378,6 +381,8 @@ pub struct CommandList {
     pub(crate) raw: wgpu::CommandBuffer,
     pub(crate) queue: QueueKind,
     stats: EncoderStats,
+    /// The staging frame its copies read; `Queue::submit` refuses it in a later frame.
+    pub(crate) staging_frame: Option<u64>,
 }
 
 impl CommandList {
@@ -412,6 +417,7 @@ impl CommandEncoder {
             texture_states: HashMap::new(),
             open_splits: HashSet::new(),
             stats: EncoderStats::default(),
+            staging_frame: None,
         }
     }
 
@@ -1369,26 +1375,125 @@ impl CommandEncoder {
             );
             return;
         }
-        let Some(dst) = self.device.buffer_raw(buffer) else {
+        if self.device.buffer_raw(buffer).is_none() {
             self.report(
                 ValidationKind::InvalidHandle,
                 "update_buffer on a destroyed buffer",
             );
             return;
-        };
-        let staging = self.device.raw().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.update_buffer"),
-            size: data.len() as u64,
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: true,
-        });
-        if let Ok(mut view) = staging.slice(..).get_mapped_range_mut() {
-            view.copy_from_slice(data);
         }
-        staging.unmap();
+        match self.device.staging().write(data, 4) {
+            Ok(slice) => self.copy_from_staging(&slice, buffer, offset),
+            Err(err) => self.report(ValidationKind::Backend, format!("update_buffer: {err}")),
+        }
+    }
+
+    /// Copies `src` (its size rounded up to 4) to `dst` at `dst_offset` here in the stream.
+    pub fn copy_from_staging(&mut self, src: &StagingSlice, dst: Buffer, dst_offset: u64) {
+        if !self.require_no_pass("copy_from_staging") {
+            return;
+        }
+        let Some(src_raw) = self.staging_source(src) else {
+            return;
+        };
+        let Some(dst_raw) = self.device.buffer_raw(dst) else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                "copy_from_staging into a destroyed buffer",
+            );
+            return;
+        };
+        let size = src.copy_size();
+        if !dst_offset.is_multiple_of(4) || dst_offset + size > dst_raw.size() {
+            self.report(
+                ValidationKind::EncoderState,
+                format!(
+                    "copy_from_staging of {size} bytes at {dst_offset} into a {}-byte buffer \
+                     (offset a multiple of 4)",
+                    dst_raw.size()
+                ),
+            );
+            return;
+        }
+        self.staging_frame.get_or_insert(src.frame());
         self.stats.copies += 1;
         self.raw
-            .copy_buffer_to_buffer(&staging, 0, &dst, offset, data.len() as u64);
+            .copy_buffer_to_buffer(&src_raw, src.offset(), &dst_raw, dst_offset, size);
+    }
+
+    /// Copies a texture slice into `region` of `dst` (the extents must match) here in the stream.
+    pub fn copy_staging_to_texture(
+        &mut self,
+        src: &StagingTextureSlice,
+        dst: Texture,
+        region: &TextureRegion,
+    ) {
+        if !self.require_no_pass("copy_staging_to_texture") {
+            return;
+        }
+        let Some(src_raw) = self.staging_source(&src.slice()) else {
+            return;
+        };
+        let (Some(desc), Some(texture)) =
+            (self.device.texture_desc(dst), self.device.texture_raw(dst))
+        else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                "copy_staging_to_texture into a destroyed texture",
+            );
+            return;
+        };
+        if desc.format != src.format() || region.extent != src.extent() {
+            self.report(
+                ValidationKind::EncoderState,
+                format!(
+                    "copy_staging_to_texture of {:?} {:?} into {:?} {:?} of {}",
+                    src.format(),
+                    src.extent(),
+                    desc.format,
+                    region.extent,
+                    desc.label
+                ),
+            );
+            return;
+        }
+        if let Err(err) = staging::check_texture_upload(&desc, region) {
+            self.report(
+                ValidationKind::EncoderState,
+                format!("copy_staging_to_texture: {err}"),
+            );
+            return;
+        }
+        self.staging_frame.get_or_insert(src.slice().frame());
+        self.stats.copies += 1;
+        self.raw.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &src_raw,
+                layout: staging::texel_layout(src),
+            },
+            staging::raw_image(&texture, region),
+            staging::copy_extent(desc.format, region.extent),
+        );
+    }
+
+    /// The chunk behind a slice of this frame, or an error recorded.
+    fn staging_source(&mut self, slice: &StagingSlice) -> Option<wgpu::Buffer> {
+        let frame = self.device.staging().frame();
+        if slice.frame() != frame {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!(
+                    "staging slice from frame {} used in frame {frame}",
+                    slice.frame()
+                ),
+            );
+            return None;
+        }
+        let buffer = self.device.staging().slice_buffer(slice);
+        if buffer.is_none() {
+            self.report(ValidationKind::InvalidHandle, "stale staging slice");
+        }
+        buffer
     }
 
     // ----- timestamps and markers -----
@@ -1503,12 +1608,17 @@ impl CommandEncoder {
             self.report(ValidationKind::EncoderState, "marker left open at finish");
         }
         let Self {
-            raw, stats, queue, ..
+            raw,
+            stats,
+            queue,
+            staging_frame,
+            ..
         } = self;
         CommandList {
             raw: raw.finish(),
             queue,
             stats,
+            staging_frame,
         }
     }
 

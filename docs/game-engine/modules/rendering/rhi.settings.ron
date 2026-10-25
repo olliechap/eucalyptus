@@ -35,8 +35,8 @@
         ),
         (
             key: "rhi.staging_ring_mb",
-            name: "Upload ring",
-            help: "Memory for uploading data to the GPU each frame.",
+            name: "Upload ring limit",
+            help: "Most memory kept for sending data to the GPU. Uploads past it still work, in memory freed as soon as the GPU is done with it, and are reported.",
             section: "Device",
             kind: Int(min: 16, max: 2048),
             default: 256,
@@ -44,6 +44,7 @@
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

@@ -1049,33 +1049,54 @@ impl GpuScene {
         stats: &mut SceneStats,
     ) -> Result<(), RenderError> {
         let count = (end - start) as usize;
-        let mut transforms = Vec::with_capacity(count * 48);
-        let mut previous = Vec::with_capacity(count * 48);
-        let mut bounds = Vec::with_capacity(count * 16);
-        let mut info = Vec::with_capacity(count * 16);
-        let mut overrides = Vec::with_capacity(count * 32);
-        for instance in &self.instances[start as usize..end as usize] {
-            let rows = self.matrix(&instance.current).to_affine_rows();
-            transforms.extend(rows.iter().flat_map(|v| v.to_le_bytes()));
-            let rows = self.matrix(&instance.previous).to_affine_rows();
-            previous.extend(rows.iter().flat_map(|v| v.to_le_bytes()));
-            let (c, r) = self.sphere(instance);
-            bounds.extend([c.x, c.y, c.z, r].iter().flat_map(|v| v.to_le_bytes()));
-            let skin = instance.skin.map_or(NO_SKIN, |(offset, _)| offset);
-            let words = [
-                instance.geometry.0,
-                instance.material.0,
-                instance.flags | mirrored_flag(&instance.current),
-                skin,
-            ];
-            info.extend(words.iter().flat_map(|v| v.to_le_bytes()));
-            overrides.extend(instance.overrides.to_bytes());
-        }
-        device.write_buffer(self.transforms, start as u64 * 48, &transforms)?;
-        device.write_buffer(self.previous, start as u64 * 48, &previous)?;
-        device.write_buffer(self.bounds, start as u64 * 16, &bounds)?;
-        device.write_buffer(self.info, start as u64 * 16, &info)?;
-        device.write_buffer(self.overrides, start as u64 * 32, &overrides)?;
+        let this = &*self;
+        let instances = &this.instances[start as usize..end as usize];
+        let words = |out: &mut [u8], stride: usize, row: &dyn Fn(&Instance, &mut [u8])| {
+            for (instance, bytes) in instances.iter().zip(out.chunks_exact_mut(stride)) {
+                row(instance, bytes);
+            }
+        };
+        let put = |bytes: &mut [u8], values: &[f32]| {
+            for (slot, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                slot.copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        // Each range fills the staging ring in place, rows in instance order.
+        let at = |stride: u64| start as u64 * stride;
+        let len = |stride: u64| count as u64 * stride;
+        device.write_buffer_with(this.transforms, at(48), len(48), |out| {
+            words(out, 48, &|i, b| {
+                put(b, &this.matrix(&i.current).to_affine_rows())
+            })
+        })?;
+        device.write_buffer_with(this.previous, at(48), len(48), |out| {
+            words(out, 48, &|i, b| {
+                put(b, &this.matrix(&i.previous).to_affine_rows())
+            })
+        })?;
+        device.write_buffer_with(this.bounds, at(16), len(16), |out| {
+            words(out, 16, &|i, b| {
+                let (c, r) = this.sphere(i);
+                put(b, &[c.x, c.y, c.z, r]);
+            })
+        })?;
+        device.write_buffer_with(this.info, at(16), len(16), |out| {
+            words(out, 16, &|i, b| {
+                let skin = i.skin.map_or(NO_SKIN, |(offset, _)| offset);
+                let values = [
+                    i.geometry.0,
+                    i.material.0,
+                    i.flags | mirrored_flag(&i.current),
+                    skin,
+                ];
+                for (slot, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    slot.copy_from_slice(&v.to_le_bytes());
+                }
+            })
+        })?;
+        device.write_buffer_with(this.overrides, at(32), len(32), |out| {
+            words(out, 32, &|i, b| b.copy_from_slice(&i.overrides.to_bytes()))
+        })?;
         stats.uploaded_slots += count as u32;
         stats.upload_ranges += 1;
         stats.uploaded_bytes += (count * 160) as u64;
