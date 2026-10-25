@@ -347,7 +347,9 @@ vendor-neutral provider over a `GpuProgress` (submission serials; `Device` imple
 presented frame's serial and reports its GPU-done (`take_gpu_done`). When it is on, its sleep waits,
 polling every 0.2 ms, until at most one earlier frame is on the GPU. Then it waits until that frame
 should finish (smoothed GPU frame time), less the smoothed input-to-present CPU time and a 0.5 ms
-margin. A sleep gives up after 100 ms. The client registers one on its latency log, paces and takes
+margin, still polling the GPU and starting at once when nothing is left on it. Each sample is held
+to twice its estimate, so one hitch moves the estimates by an eighth of that, not of the hitch. A
+sleep gives up after 100 ms. The client registers one on its latency log, paces and takes
 GPU-done at the top of `begin_frame`, turns it on from `rhi.low_latency` (on or boost; auto when
 `gameplay.competitive` is on), which is now `live: true`, and reports it with `Client::latency_report`
 and `Client::gpu_latency`. Tests: `fallback_provider_limits_frames_in_flight`, with a fake clock and
@@ -356,8 +358,11 @@ input waits more than 20 ms to reach the GPU. Paced, at most two frames are unfi
 input reaches the GPU within 5 ms, and the frame rate holds. `markers_appear_in_order`,
 `a_hung_gpu_times_the_sleep_out`, the kernel's `gpu_done_lands_on_its_frame_after_present` and
 `the_pacing_hook_sees_markers_in_order_and_sleeps_first`, and
-`the_fallback_provider_reports_gpu_done_on_a_real_device` on lavapipe. Not measured yet: the
-end-to-end latency on a real GPU and display (the module spec's latency rig).
+`the_fallback_provider_reports_gpu_done_on_a_real_device` on lavapipe. `one_gpu_hitch_does_not_hold_the_frame_rate_down` (one 200 ms GPU frame, GPU-bound and
+CPU-bound: frame times are back within six frames). Not measured yet: the end-to-end latency on a
+real GPU and display (the module spec's latency rig). Follow-ups: GPU-done is when the CPU saw the
+work finish, not a GPU timestamp (resolved timestamps would be exact where the adapter has them),
+and `SystemClock` sleeps the thread, which the web build will need another way to do.
 
 ### RHI-08 GPU breadcrumbs and device-lost handling
 

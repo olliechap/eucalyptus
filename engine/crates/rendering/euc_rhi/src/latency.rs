@@ -124,6 +124,16 @@ fn smooth(old: Option<u64>, sample: u64) -> u64 {
     }
 }
 
+/// [`smooth`] with the sample held to twice the estimate, so one hitch (a 200 ms GPU frame, a
+/// frame blocked on the device) moves the estimate by an eighth of it, not of the hitch.
+fn smooth_clamped(old: Option<u64>, sample: u64) -> u64 {
+    let sample = match old {
+        Some(old) => sample.min(old.saturating_mul(2).max(POLL_NS)),
+        None => sample,
+    };
+    smooth(old, sample)
+}
+
 impl State {
     /// Records every tracked frame the GPU finished by serial `completed`, seen at `now`.
     fn collect(&mut self, completed: u64, now: u64) {
@@ -138,7 +148,7 @@ impl State {
                 .last_done_ns
                 .map_or(presented, |done| done.max(presented));
             if self.last_done_ns.is_some() {
-                self.gpu_ns = Some(smooth(self.gpu_ns, now.saturating_sub(began)));
+                self.gpu_ns = Some(smooth_clamped(self.gpu_ns, now.saturating_sub(began)));
             }
             self.last_done_ns = Some(now);
             self.done.push((frame, now));
@@ -249,10 +259,19 @@ impl FramePacingHook for FallbackLatency {
                 _ => None,
             }
         };
+        // The prediction can be wrong (a hitch skews the estimates), so the wait still watches
+        // the GPU and stops as soon as nothing is left on it.
         if let Some(target) = target {
-            let now = self.clock.now_ns();
-            if target > now {
-                self.clock.sleep_ns(target - now);
+            loop {
+                let completed = self.gpu.completed();
+                let now = self.clock.now_ns();
+                let mut state = self.state();
+                state.collect(completed, now);
+                if now >= target || state.in_flight.is_empty() {
+                    break;
+                }
+                drop(state);
+                self.clock.sleep_ns(POLL_NS.min(target - now));
             }
         }
         let slept = self.clock.now_ns().saturating_sub(start);
@@ -271,7 +290,8 @@ impl FramePacingHook for FallbackLatency {
                 if let Some((input_frame, input_ns)) = state.input.take()
                     && input_frame == frame
                 {
-                    state.cpu_ns = Some(smooth(state.cpu_ns, t_ns.saturating_sub(input_ns)));
+                    state.cpu_ns =
+                        Some(smooth_clamped(state.cpu_ns, t_ns.saturating_sub(input_ns)));
                 }
                 state.in_flight.push_back((frame, serial, t_ns));
                 if state.in_flight.len() > MAX_TRACKED {
@@ -323,11 +343,12 @@ mod tests {
         }
     }
 
-    /// A GPU that runs each submission for [`GPU`] after the one before it.
+    /// A GPU that runs each submission after the one before it, for `gpu(index)` nanoseconds.
     struct FakeGpu {
         clock: Arc<FakeClock>,
         /// Start and end of each submission, serial 1 first.
         runs: Mutex<Vec<(u64, u64)>>,
+        gpu: Box<dyn Fn(usize) -> u64 + Send + Sync>,
     }
 
     impl FakeGpu {
@@ -335,7 +356,8 @@ mod tests {
             let now = self.clock.now_ns();
             let mut runs = self.runs.lock().unwrap();
             let start = runs.last().map_or(now, |&(_, end)| end.max(now));
-            runs.push((start, start + GPU));
+            let length = (self.gpu)(runs.len());
+            runs.push((start, start + length));
         }
         fn unfinished(&self) -> usize {
             let now = self.clock.now_ns();
@@ -362,6 +384,8 @@ mod tests {
     struct Run {
         /// Input sample to the frame starting on the GPU, per frame.
         input_to_gpu: Vec<u64>,
+        /// When each frame sampled input.
+        starts: Vec<u64>,
         /// Unfinished submissions right after each submit, this one included.
         unfinished: Vec<usize>,
         elapsed: u64,
@@ -372,22 +396,35 @@ mod tests {
     /// 60 frames of [`CPU`] work on a [`GPU`]-bound game. The device holds the CPU at three
     /// frames in flight, as `rhi.max_frames_in_flight` does.
     fn run(paced: bool) -> Run {
+        run_with(paced, 60, CPU, |_| GPU)
+    }
+
+    /// `frames` frames of `cpu` work each on a GPU that takes `gpu(frame)`.
+    fn run_with(
+        paced: bool,
+        frames: usize,
+        cpu: u64,
+        gpu: impl Fn(usize) -> u64 + Send + Sync + 'static,
+    ) -> Run {
         let clock = Arc::new(FakeClock::default());
         let gpu = Arc::new(FakeGpu {
             clock: clock.clone(),
             runs: Mutex::new(Vec::new()),
+            gpu: Box::new(gpu),
         });
         let provider = Arc::new(FallbackLatency::new(gpu.clone(), clock.clone()));
         provider.set_enabled(paced);
         let mut log = LatencyLog::new();
         log.set_pacing_hook(Some(provider.clone()));
         let mut input_to_gpu = Vec::new();
+        let mut starts = Vec::new();
         let mut unfinished = Vec::new();
-        for _ in 0..60 {
+        for _ in 0..frames {
             log.pace();
             let input = clock.now_ns();
+            starts.push(input);
             log.mark(LatencyPoint::InputSample, input);
-            clock.sleep_ns(CPU);
+            clock.sleep_ns(cpu);
             while gpu.unfinished() >= 3 {
                 clock.sleep_ns(POLL_NS);
             }
@@ -402,6 +439,7 @@ mod tests {
         }
         Run {
             input_to_gpu,
+            starts,
             unfinished,
             elapsed: clock.now_ns(),
             log,
@@ -469,6 +507,40 @@ mod tests {
                 .unwrap();
             assert!(gpu >= GPU, "paced {paced}: {gpu}");
         }
+    }
+
+    /// Frame times from the starts, from frame `from` on.
+    fn frame_times(run: &Run, from: usize) -> Vec<u64> {
+        run.starts[from..].windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[test]
+    fn one_gpu_hitch_does_not_hold_the_frame_rate_down() {
+        const HITCH: usize = 30;
+        let gpu = |i: usize| if i == HITCH { 200 * MS } else { 5 * MS };
+        let free = run_with(false, 120, CPU, gpu);
+        let paced = run_with(true, 120, CPU, gpu);
+        // A few frames after the hitch, paced frames are back at the GPU's 5 ms.
+        let after = frame_times(&paced, HITCH + 6);
+        assert!(after.iter().all(|&t| t < 6 * MS), "{after:?}");
+        assert!(
+            paced.elapsed < free.elapsed + 10 * MS,
+            "{} {}",
+            paced.elapsed,
+            free.elapsed
+        );
+        // A CPU-bound game (5 ms CPU, 1 ms GPU) keeps its CPU rate through a hitch.
+        let gpu = |i: usize| if i == HITCH { 200 * MS } else { MS };
+        let free = run_with(false, 120, 5 * MS, gpu);
+        let paced = run_with(true, 120, 5 * MS, gpu);
+        let after = frame_times(&paced, HITCH + 6);
+        assert!(after.iter().all(|&t| t < 6 * MS), "{after:?}");
+        assert!(
+            paced.elapsed < free.elapsed + 10 * MS,
+            "{} {}",
+            paced.elapsed,
+            free.elapsed
+        );
     }
 
     #[test]
