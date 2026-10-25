@@ -14,11 +14,16 @@
   `signing.rs`: `sign_package`, `PackageSigner`, `VerifyingKey` and `Vfs::mount_package_verified`
   (IO-03, review).
 - `Io`: worker-thread reads, five priorities, deadlines, aging, critical reserve, cancellation.
-  `.mpak` v1 with xxh3 block hashes and a blake3 Merkle root. `Vfs` mount stack. `ResidencyManager`
+  `.mpak` v2 with xxh3 block hashes and a blake3 Merkle root over the stored blocks. `Vfs` mount stack. `ResidencyManager`
   with per-category budgets and pressure.
-- **Missing:** compression (zstd licence open), GPU decompression and DirectStorage (licence open),
+- IO-05 (review): `.mpak` v2 compresses blocks with zstd through the new L0 crate `euc_compress`
+  (libzstd 1.5.7, BSD-3-Clause), with a raw fallback, per-type dictionaries and decoding on kernel
+  jobs when a job system is supplied (`read_level_on`, `PackageMount::with_jobs`); v1 still
+  mounts. The cook writes at `io.zstd_level` (default 9). `Content` and `Io` pass no job system
+  yet, so game reads still decode on the IO thread (IO-12).
+- **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
   io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
-  Settings: 19 keys, 15 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
+  Settings: 20 keys, 16 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
 - IO-02 (review): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
@@ -114,12 +119,13 @@ diagnostics' overlay (DIAG-06) has an IO page model.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | IO-02 | blocked: decision (zstd licence) |
+| P3a | M | IO-02 | review |
 
 **Goal.** `.mpak` blocks compress with zstd (format v2), decoding in parallel on kernel jobs.
 
-**Steps.** Wait for Ollie's licence decision (AGENTS.md "Licences": BSD-3 expected). Then add the
-format version, compress per block, keep v1 readable.
+**Steps.** Licence decided (BSD-3-Clause, `euc_compress`; decision record
+`reviews/io05-zstd-decision.md`). Add `euc_compress`, then add the format version, compress per
+block, keep v1 readable.
 
 **Tests.** `v1_and_v2_both_mount`, `compressed_round_trip`, decode throughput budget row.
 
@@ -195,9 +201,27 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### IO-12 Decode stage for game reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | IO-05 | todo |
+
+**Scope.** IO-05 decodes a level's blocks as kernel jobs only when the caller supplies a job system
+(`PackageReader::read_level_on`, or a `PackageMount` built `with_jobs`). `Content` and `Io` do not
+pass one yet, so game reads of compressed packages still decode on the IO thread that read them.
+Give `Io` and `Content` the engine's `JobSystem` so package mounts decode on jobs at streaming
+priority, and make decoding its own stage: `io.max_in_flight_mb` counts stored bytes in flight and
+decoded bytes awaiting a consumer separately, and admission checks a level's uncompressed size from
+the TOC before it reads (IO-05 review ruling 2). Test that IO threads never decode with a job
+system present, and point `bench_zstd_parallel` at the streaming path.
+
+**Spec.** This module's Architecture ("IO threads ... doing no decoding") and Memory.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.
 2. `Critical` reads keep their reserve; nothing starves them.
 3. The request model (priority, deadline, level) stays stable; consumers never see backend details.
-4. zstd and DirectStorage are not dependencies until a person decides their licences.
+4. DirectStorage is not a dependency until a person decides its licence. zstd is used only through
+   `euc_compress`, at the pinned versions.

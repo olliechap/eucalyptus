@@ -1,0 +1,29 @@
+[package]
+name = "euc_compress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[features]
+# Dictionary training, for the cook only (a follow-up to IO-05).
+train = ["zstd/zdict_builder"]
+
+[dependencies]
+zstd = { workspace = true }
+# Listed only to hold the exact pins (IO-05 decision).
+zstd-safe = { workspace = true }
+zstd-sys = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

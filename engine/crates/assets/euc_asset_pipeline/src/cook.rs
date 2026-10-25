@@ -19,6 +19,7 @@ use euc_asset_db::{
     SubAssetIdPolicy, Trigger, ValidationReport, BUDGET_PROFILES_PATH,
 };
 use euc_io::package::{PackageAsset, PackageWriter};
+use euc_io::IoSettings;
 use euc_kernel::JobSystem;
 use euc_reflect::settings::SettingValue;
 use serde::Serialize;
@@ -382,6 +383,8 @@ pub struct Cooker {
     gate: Arc<MemoryGate>,
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
+    /// `io.zstd_level`: the zstd level `content.mpak`'s blocks are written at; 0 stores them raw.
+    zstd_level: u8,
 }
 
 /// What one cook step can see.
@@ -494,10 +497,13 @@ struct Job {
 
 impl Cooker {
     /// Opens the project's cache under `.eucalyptus/ddc/v1` with the project's saved
-    /// pipeline settings.
+    /// pipeline settings, and its package compression level (`io.zstd_level`).
     pub fn new(project_root: &Path, content_root: &Path) -> Result<Self, AssetError> {
         let settings = PipelineSettings::load(project_root)?;
-        Self::with_settings(project_root, content_root, settings)
+        let io = IoSettings::load(project_root).map_err(|e| AssetError::Cook(e.to_string()))?;
+        let mut cooker = Self::with_settings(project_root, content_root, settings)?;
+        cooker.zstd_level = io.zstd_level;
+        Ok(cooker)
     }
 
     pub fn with_settings(
@@ -515,7 +521,14 @@ impl Cooker {
             settings,
             fbx: FbxWorker::find().ok(),
             anim: AnimSettings::default(),
+            zstd_level: IoSettings::default().zstd_level,
         })
+    }
+
+    /// The zstd level release packages are written at (`io.zstd_level`, 0 to 19); 0 stores
+    /// every block raw.
+    pub fn set_zstd_level(&mut self, level: u8) {
+        self.zstd_level = level.min(euc_io::package::MAX_ZSTD_LEVEL);
     }
 
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
@@ -696,7 +709,8 @@ impl Cooker {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.project_root.join(COOKED_DIR))
                 .join(&target.name);
-            let (package, registry, manifest) = write_release(&report, target, &dir)?;
+            let (package, registry, manifest) =
+                write_release(&report, target, &dir, self.zstd_level, &self.jobs)?;
             report.package = Some(package);
             report.registry = Some(registry);
             report.manifest = Some(manifest);
@@ -1736,10 +1750,18 @@ fn write_release(
     report: &CookReport,
     target: &CookTarget,
     dir: &Path,
+    zstd_level: u8,
+    jobs: &JobSystem,
 ) -> Result<(PathBuf, PathBuf, PathBuf), AssetError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
+    // What decides the stored bytes besides the artifacts: the package format and its codec
+    // (the libzstd version, the codec's parameters and the level). Two packages whose bytes
+    // differ never share a build id.
+    build.field(&euc_io::package::VERSION.to_le_bytes());
+    build.field(&euc_io::package::codec_fingerprint().to_le_bytes());
+    build.field(&[zstd_level]);
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
@@ -1749,6 +1771,9 @@ fn write_release(
     let build_id = u128::from_le_bytes(build.finish().0[..16].try_into().expect("16"));
     let platform = euc_io::package::type_code(&target.platform);
     let mut writer = PackageWriter::new(build_id, platform);
+    writer
+        .set_zstd_level(zstd_level)
+        .map_err(|e| AssetError::Cook(e.to_string()))?;
     let mut entries = Vec::new();
     let mut registry = RegistryWriter::new();
     let package_hint = registry.package(build_id)?;
@@ -1784,7 +1809,7 @@ fn write_release(
     }
     let package = dir.join(PACKAGE_FILE);
     let summary = writer
-        .write_to(&package)
+        .write_to_on(&package, Some(jobs))
         .map_err(|e| AssetError::Cook(e.to_string()))?;
     let registry_path = dir.join(REGISTRY_FILE);
     registry.write_to(&registry_path)?;

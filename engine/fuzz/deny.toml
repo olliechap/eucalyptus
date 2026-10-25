@@ -1,6 +1,7 @@
 # cargo-deny for the fuzz tool (RHI-20): the engine's allow list plus NCSA.
 # Licence policy for dependencies that are already in the tree.
-# zstd, OpenUSD, and the DirectStorage SDK are not dependencies and are not chosen here.
+# zstd is decided (IO-05, BSD-3-Clause, already allowed). OpenUSD and the DirectStorage SDK are
+# not dependencies and are not chosen here.
 
 [graph]
 targets = []

@@ -270,5 +270,6 @@ Implementation status.
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
 2. Importers check sizes before they allocate and never panic on hostile input.
 3. Release cooks refuse unapproved generated or third-party assets and missing licences.
-4. USD, Alembic and zstd are not dependencies until a person decides their licences.
+4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
+   `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.

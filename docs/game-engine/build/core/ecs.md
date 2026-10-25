@@ -23,7 +23,7 @@
   `Vec<Entity>` per call, then `get`/`get_mut` per entity.
 - Chunks are not 64-byte aligned (needs an aligned allocator from `euc_memory`).
 - No `EntityGuid`, no `Relation<R>`, no per-job command buffers, no lock-free id reservation.
-- Snapshots: RON and an uncompressed `MSNP` binary (zstd is undecided; do not add it).
+- Snapshots: RON and an uncompressed `MSNP` binary (compression comes through `euc_compress` in its own WP).
 - Settings: `ecs.settings.ron` has 3 keys, none live.
 
 ## Work packages
@@ -386,7 +386,7 @@ test over random edits; a budget row for 10k entities × 8 components.
 
 **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
-**Review.** No compression (zstd undecided). Restore never leaves a half-applied world on error.
+**Review.** No compression (compression comes through `euc_compress` in its own WP). Restore never leaves a half-applied world on error.
 
 ### ECS-11 Change iteration for replication
 

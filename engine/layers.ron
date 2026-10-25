@@ -15,6 +15,9 @@
         "euc_kernel": 0,
         "euc_diagnostics": 0,
         "euc_ecs": 0,
+        // Block and stream codecs (zstd) for every module: .mpak blocks, snapshots, saves,
+        // telemetry. Depends on no euc_* crate; owned by io-streaming (IO-05 decision).
+        "euc_compress": 0,
         // At L0 by EMCP-D1 so any module may implement the agent surface; an L0 crate still needs a
         // peer edge, optional under its `tools` feature. It depends on no euc_* crate but
         // euc_reflect and its macros.

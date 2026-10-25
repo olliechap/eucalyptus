@@ -551,7 +551,7 @@ borrow building blocks and study engines for design.
 | `morton-encoding` or in-house bit interleave | latest stable | 0 → 2 | Morton order for manifest sorting | Trivial | Replace with 20 lines in `euc_math` |
 
 Licences: the Rust crates are MIT, Apache-2.0 or zlib; `xatlas` (MIT) stays tools-only. zstd is
-not a dependency yet; its licence is decided when it is added.
+decided (BSD-3-Clause, IO-05) and used only through `euc_compress`, which `euc_io` wraps.
 
 ## Everything needed to be fully operational
 

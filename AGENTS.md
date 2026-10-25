@@ -12,7 +12,7 @@ Read a module's spec and build spec before changing it. Do not mark an Open sect
 
 ## Licences
 
-The engine is licensed under MIT OR Apache-2.0. New third-party crates need a licence `engine/deny.toml` allows. zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet; decide each one when it is added. The expected choices are BSD-3 for zstd, glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
+The engine is licensed under MIT OR Apache-2.0. New third-party crates need a licence `engine/deny.toml` allows. zstd is decided: BSD-3-Clause, the BSD option of libzstd's dual licence, through the `zstd` crate at the exact versions pinned in `engine/Cargo.toml`, used only through `euc_compress`. OpenUSD and the DirectStorage SDK are not dependencies yet; decide each one when it is added. The expected choices are glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
 
 ## Engine tools
 
