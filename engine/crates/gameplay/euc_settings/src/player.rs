@@ -391,6 +391,20 @@ impl PlayerSettings {
         }
     }
 
+    /// The first-launch card while it is pending (SET-03), with the game's photosensitivity
+    /// line.
+    pub fn first_launch_card(
+        &self,
+        photosensitivity: Option<LocKey>,
+    ) -> Option<crate::FirstLaunchCard> {
+        self.store.first_launch_card(photosensitivity)
+    }
+
+    /// Closes the first-launch card with the brightness the player picked.
+    pub fn finish_first_launch(&mut self, brightness: f32) -> Result<(), SettingsError> {
+        self.store.finish_first_launch(brightness)
+    }
+
     /// The value of a row the game honours. Rows it does not show read as unset, so their
     /// owners keep their own defaults. Pass `|k| settings.value(k)` to a module's
     /// `from_settings` or `apply_settings`.

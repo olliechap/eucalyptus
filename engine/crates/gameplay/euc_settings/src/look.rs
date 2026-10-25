@@ -8,11 +8,7 @@
 
 use euc_reflect::settings::SettingValue;
 
-pub use euc_input::{CM_PER_360_KEY, CM_PER_INCH, DPI_KEY};
-/// `input.mouse.aim_ratio`.
-pub const AIM_RATIO_KEY: &str = "input.mouse.aim_ratio";
-/// `input.mouse.monitor_match`, in percent.
-pub const MONITOR_MATCH_KEY: &str = "input.mouse.monitor_match";
+pub use euc_input::{AIM_RATIO_KEY, CM_PER_360_KEY, CM_PER_INCH, DPI_KEY, MONITOR_MATCH_KEY};
 
 pub use euc_input::{counts_per_turn, degrees_per_count};
 
@@ -48,24 +44,11 @@ impl Default for LookUnits {
 }
 
 impl LookUnits {
-    /// Reads the `input.mouse.*` look settings by key; missing keys keep their defaults and
+    /// Reads the `input.mouse.*` look settings by key, as input does
+    /// ([`euc_input::MouseSensitivity::from_settings`]): missing keys keep their defaults and
     /// values are clamped to the typed ranges (0.5 to 200 cm, 100 to 32,000 DPI).
     pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
-        let mut s = Self::default();
-        let num = |k: &str| get(k).and_then(|v| v.as_f64());
-        if let Some(v) = num(CM_PER_360_KEY) {
-            s.cm_per_360 = v.clamp(0.5, 200.0);
-        }
-        if let Some(v) = num(DPI_KEY) {
-            s.dpi = v.clamp(100.0, 32_000.0);
-        }
-        if let Some(v) = num(AIM_RATIO_KEY) {
-            s.aim_ratio = v.clamp(0.1, 4.0);
-        }
-        if let Some(v) = num(MONITOR_MATCH_KEY) {
-            s.monitor_match = (v / 100.0).clamp(0.0, 1.0);
-        }
-        s
+        Self::from(euc_input::MouseSensitivity::from_settings(get))
     }
 
     /// Mouse counts in one full turn at the hip.
@@ -79,12 +62,10 @@ impl LookUnits {
     }
 
     /// Degrees per count while aiming through a zoom from `hip_fov_deg` to `zoom_fov_deg`
-    /// (horizontal): the aim ratio, blended towards the field-of-view ratio by monitor matching.
+    /// (horizontal): the aim ratio, blended towards the field-of-view ratio by monitor matching,
+    /// with input's formula.
     pub fn zoom_degrees_per_count(&self, hip_fov_deg: f64, zoom_fov_deg: f64) -> f64 {
-        let half = |d: f64| (d.clamp(1.0, 179.0).to_radians() * 0.5).tan();
-        let fov_ratio = half(zoom_fov_deg) / half(hip_fov_deg);
-        let ratio = 1.0 + (fov_ratio - 1.0) * self.monitor_match;
-        self.hip_degrees_per_count() * self.aim_ratio * ratio
+        euc_input::MouseSensitivity::from(*self).aim_degrees_per_count(hip_fov_deg, zoom_fov_deg)
     }
 
     /// The same look at a new DPI: the distance stays and the scale follows.
@@ -92,6 +73,28 @@ impl LookUnits {
         Self {
             dpi: dpi.clamp(100.0, 32_000.0),
             ..self
+        }
+    }
+}
+
+impl From<euc_input::MouseSensitivity> for LookUnits {
+    fn from(s: euc_input::MouseSensitivity) -> Self {
+        Self {
+            cm_per_360: s.cm_per_360,
+            dpi: s.dpi,
+            aim_ratio: s.aim_ratio,
+            monitor_match: s.monitor_match,
+        }
+    }
+}
+
+impl From<LookUnits> for euc_input::MouseSensitivity {
+    fn from(s: LookUnits) -> Self {
+        Self {
+            cm_per_360: s.cm_per_360,
+            dpi: s.dpi,
+            aim_ratio: s.aim_ratio,
+            monitor_match: s.monitor_match,
         }
     }
 }

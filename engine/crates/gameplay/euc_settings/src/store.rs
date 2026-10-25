@@ -166,6 +166,10 @@ impl SettingsStore {
             Err(_) => report.set_aside.extend(set_aside(&profile_path)),
         }
         report.first_launch = found == 0 && report.set_aside.is_empty();
+        // The first-launch card waits until the player confirms it (`finish_first_launch`).
+        if report.first_launch {
+            store.machine.first_launch_card = true;
+        }
         report.dropped = store.sanitize();
         store.safe_video = report.safe_video();
         (store, report)
@@ -213,6 +217,10 @@ impl SettingsStore {
 
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue
+    }
+
+    pub(crate) fn machine_mut(&mut self) -> &mut MachineSettings {
+        &mut self.machine
     }
 
     pub fn machine(&self) -> &MachineSettings {
