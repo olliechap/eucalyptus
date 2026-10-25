@@ -1,0 +1,236 @@
+//! The runtime registry (`.mreg`): the golden file, lookups and redirects, refusal of damaged
+//! files, and the resolve benchmark.
+
+use std::path::PathBuf;
+
+use euc_asset_db::{
+    AssetId, EntryFlags, RegistryWriter, RuntimeRegistry, MAX_REDIRECT_HOPS, REGISTRY_MAGIC,
+};
+
+fn golden_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture.mreg")
+}
+
+/// A small cook: a scene with a mesh and a material, a texture, a sound and a data file, one
+/// id merged into the texture and an old id that redirects through it.
+fn fixture() -> RegistryWriter {
+    let mut w = RegistryWriter::new();
+    let scene = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0001);
+    let rows = [
+        (scene, "euc.scene", EntryFlags::default()),
+        (
+            AssetId::derive(scene, "mesh/Body"),
+            "euc.mesh",
+            EntryFlags::SUB_ASSET,
+        ),
+        (
+            AssetId::derive(scene, "material/Paint"),
+            "euc.material",
+            EntryFlags::SUB_ASSET,
+        ),
+        (
+            AssetId(0x0193_0000_0000_7000_8000_0000_0000_0002),
+            "euc.texture",
+            EntryFlags::default(),
+        ),
+        (
+            AssetId(0x0193_0000_0000_7000_8000_0000_0000_0003),
+            "euc.audio",
+            EntryFlags::default(),
+        ),
+        (
+            AssetId(0x0193_0000_0000_7000_8000_0000_0000_0004),
+            "euc.data",
+            EntryFlags::default(),
+        ),
+    ];
+    for (id, type_name, flags) in rows {
+        w.add(id, type_name, flags, 0).unwrap();
+    }
+    let texture = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0002);
+    let merged = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0010);
+    let older = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0011);
+    w.redirect(merged, texture).unwrap();
+    w.redirect(older, merged).unwrap();
+    w
+}
+
+#[test]
+fn golden_mreg_matches_the_fixture() {
+    let bytes = fixture().finish().unwrap();
+    assert_eq!(
+        bytes,
+        fixture().finish().unwrap(),
+        "same entries, same bytes"
+    );
+    assert_eq!(&bytes[..4], &REGISTRY_MAGIC);
+    assert_eq!(bytes.len() % 16, 0);
+    // 32 B header, 6 entries and 2 redirects at 32 B, the type table, the 32 B trailer.
+    assert_eq!(bytes.len(), 32 + 8 * 32 + 96 + 32);
+    // `EUC_BLESS=1` writes the golden after a deliberate format change; a person reviews it.
+    if std::env::var_os("EUC_BLESS").is_some() {
+        std::fs::write(golden_path(), &bytes).unwrap();
+    }
+    let golden = std::fs::read(golden_path()).expect("tests/golden/fixture.mreg");
+    assert_eq!(
+        bytes, golden,
+        "the .mreg layout changed; it is a format change (ADB spec)"
+    );
+}
+
+#[test]
+fn resolve_by_id() {
+    let registry = RuntimeRegistry::from_bytes(fixture().finish().unwrap()).unwrap();
+    assert_eq!(registry.len(), 6);
+    let scene = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0001);
+    let mesh = AssetId::derive(scene, "mesh/Body");
+    let entry = registry.resolve(mesh).unwrap();
+    assert_eq!(entry.id, mesh);
+    assert!(entry.flags.contains(EntryFlags::SUB_ASSET));
+    assert_eq!(registry.type_of(mesh), Some("euc.mesh"));
+    assert_eq!(registry.type_of(scene), Some("euc.scene"));
+    assert_eq!(registry.resolve(AssetId(42)), None);
+
+    // A merged id and an older one that pointed at it both reach the texture.
+    let texture = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0002);
+    for old in [0x10, 0x11] {
+        let id = AssetId(0x0193_0000_0000_7000_8000_0000_0000_0000 | old);
+        assert_eq!(registry.resolve(id).map(|e| e.id), Some(texture));
+        assert_eq!(registry.type_of(id), Some("euc.texture"));
+    }
+    assert_eq!(registry.redirects().count(), 2);
+    let ids: Vec<AssetId> = registry.entries().map(|e| e.id).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "sorted by id");
+
+    // Through a file, as a game opens it.
+    let dir = std::env::temp_dir().join(format!("euc_mreg_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("content.mreg");
+    fixture().write_to(&path).unwrap();
+    let opened = RuntimeRegistry::open(&path).unwrap();
+    assert_eq!(opened.resolve(mesh), Some(entry));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn writer_refuses_bad_entries_and_redirects() {
+    let mut w = RegistryWriter::new();
+    w.add(AssetId(1), "euc.data", EntryFlags::default(), 0)
+        .unwrap();
+    assert!(w
+        .add(AssetId(1), "euc.data", EntryFlags::default(), 0)
+        .is_err());
+    assert!(w.add(AssetId(2), "", EntryFlags::default(), 0).is_err());
+    assert!(w.redirect(AssetId(3), AssetId(3)).is_err());
+    // A redirect from an id that still has an entry, and one that leads nowhere.
+    let mut entry_and_redirect = w.clone();
+    entry_and_redirect.redirect(AssetId(1), AssetId(5)).unwrap();
+    assert!(entry_and_redirect.finish().is_err());
+    let mut dangling = w.clone();
+    dangling.redirect(AssetId(7), AssetId(8)).unwrap();
+    assert!(dangling.finish().is_err());
+    // A chain longer than the hop limit leads nowhere too.
+    let mut long = w.clone();
+    let hops = MAX_REDIRECT_HOPS as u128 + 1;
+    for k in 0..hops {
+        let to = if k == 0 { 1 } else { 100 + k - 1 };
+        long.redirect(AssetId(100 + k), AssetId(to)).unwrap();
+    }
+    assert!(long.finish().is_err());
+    let empty = RuntimeRegistry::from_bytes(RegistryWriter::new().finish().unwrap()).unwrap();
+    assert!(empty.is_empty());
+}
+
+/// A small xorshift: the robustness test's bytes are the same on every run.
+struct Bytes(u64);
+
+impl Bytes {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn random_bytes_are_refused_without_panicking() {
+    let good = fixture().finish().unwrap();
+    let mut rng = Bytes(0x9E37_79B9_7F4A_7C15);
+    // Every cut of the file.
+    for len in 0..good.len() {
+        assert!(
+            RuntimeRegistry::from_bytes(good[..len].to_vec()).is_err(),
+            "cut at {len}"
+        );
+    }
+    // Single-byte changes anywhere.
+    for at in 0..good.len() {
+        let mut bad = good.clone();
+        bad[at] ^= 1 + (rng.next() % 255) as u8;
+        assert!(RuntimeRegistry::from_bytes(bad).is_err(), "byte {at}");
+    }
+    // Noise, with and without a valid header and trailer hash, so the checks behind the hash
+    // run on garbage too.
+    for round in 0..2000 {
+        let len = (rng.next() % 600) as usize;
+        let mut bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        if round % 2 == 0 && len >= 64 {
+            bytes[..4].copy_from_slice(&REGISTRY_MAGIC);
+            bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+            bytes[6..8].fill(0);
+            bytes[8..12].copy_from_slice(&((rng.next() % 4) as u32).to_le_bytes());
+            bytes[12..16].copy_from_slice(&((rng.next() % 3) as u32).to_le_bytes());
+            let rows = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as u64
+                + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as u64;
+            bytes[16..24].copy_from_slice(&(32 + rows * 32).to_le_bytes());
+            bytes[24..28].copy_from_slice(&((rng.next() % 4) as u32).to_le_bytes());
+            bytes[28..32].fill(0);
+            let body = len - 32;
+            let hash = blake3_of(&bytes[..body]);
+            bytes[body..].copy_from_slice(&hash);
+        }
+        if let Ok(registry) = RuntimeRegistry::from_bytes(bytes) {
+            // Anything that passes answers lookups without panicking.
+            for entry in registry.entries() {
+                assert_eq!(registry.resolve(entry.id), Some(entry));
+            }
+        }
+    }
+}
+
+fn blake3_of(bytes: &[u8]) -> [u8; 32] {
+    euc_asset_db::ContentHash::of(bytes).0
+}
+
+/// `bench_mreg_resolve`: resolves of 100,000 ids against a 100,000-asset registry, as ns per
+/// resolve. The spec's target is 100 ns (`docs/game-engine/modules/assets/asset-database.md`).
+#[test]
+#[ignore = "a benchmark"]
+#[allow(clippy::disallowed_methods)] // Times resolves on the wall clock; not sim code.
+fn bench_mreg_resolve() {
+    let mut w = RegistryWriter::new();
+    let mut rng = Bytes(7);
+    let mut ids = Vec::new();
+    for k in 0..100_000u32 {
+        let id = AssetId((rng.next() as u128) << 64 | rng.next() as u128);
+        let type_name = ["euc.mesh", "euc.texture", "euc.audio"][k as usize % 3];
+        w.add(id, type_name, EntryFlags::default(), 0).unwrap();
+        ids.push(id);
+    }
+    let registry = RuntimeRegistry::from_bytes(w.finish().unwrap()).unwrap();
+    let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
+        .map(|_| {
+            let started = std::time::Instant::now();
+            for id in &ids {
+                std::hint::black_box(registry.resolve(*id));
+            }
+            started.elapsed().as_secs_f64() * 1e9 / ids.len() as f64
+        })
+        .collect();
+    euc_verify_harness::bench::record(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_mreg_resolve"),
+        "ns",
+        &samples,
+    );
+}

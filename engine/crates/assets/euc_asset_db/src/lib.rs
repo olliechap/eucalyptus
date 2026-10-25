@@ -11,7 +11,8 @@
 //! Approvals are data here ([`WriteTxn::approve`]); the task board records one when a person
 //! marks an asset's review task done. A game's source list of downloaded files
 //! ([`SourceList`], `assets.json`) imports as `ThirdParty` provenance and is checked against
-//! the database.
+//! the database. Shipping builds, which have no database, resolve ids through the cook's
+//! read-only [`RuntimeRegistry`] (`.mreg`).
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +24,7 @@ mod id;
 mod meta;
 mod provenance;
 mod record;
+mod registry;
 mod search;
 mod sources;
 mod validate;
@@ -43,6 +45,10 @@ pub use provenance::{
 };
 pub use record::{
     metrics, types, AssetRecord, CookTargetKey, CookedEntry, ImporterMeta, MetadataMap,
+};
+pub use registry::{
+    EntryFlags, RegistryEntry, RegistryWriter, RuntimeRegistry, MAX_REDIRECT_HOPS, REGISTRY_MAGIC,
+    REGISTRY_VERSION,
 };
 pub use search::{tokenize, AssetQuery, QueryPage, Scored, TextIndex};
 pub use sources::{
@@ -71,6 +77,8 @@ pub enum AssetDbError {
     BadMeta { path: String, reason: String },
     #[error("io: {0}")]
     Io(String),
+    #[error("runtime registry: {0}")]
+    Registry(String),
 }
 
 #[cfg(test)]

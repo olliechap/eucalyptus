@@ -40,7 +40,7 @@ pub use cook::{
     importer_for, is_notice_file, texture_preview, texture_usage, Artifact, CookMode, CookReport,
     CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats, MemoryGate, MemoryPermit,
     SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON, LICENCE_REPORT_MD,
-    NOTICES_DIR, PACKAGE_FILE,
+    NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
 pub use fbx_import::{
