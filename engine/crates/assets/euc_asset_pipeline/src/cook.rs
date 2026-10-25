@@ -2,8 +2,9 @@
 //! and stored in the derived-data cache. The asset database's rules run once the metrics are
 //! extracted, against the project's budget profiles. A release cook runs the ship rules,
 //! refuses when anything blocks (an unapproved generated or third-party asset, a missing
-//! licence, an error), and writes an `.mpak` package, a manifest and the licence report. A
-//! playtest cook writes the same files and reports ship-blockers without refusing them.
+//! licence, an error), and writes an `.mpak` package, its `.mreg` runtime registry, a
+//! manifest and the licence report. A playtest cook writes the same files and reports
+//! ship-blockers without refusing them.
 //!
 //! Each source cooks as a pure step keyed by its bytes, the files it read, the importer and
 //! processor versions, and the target. Steps run in parallel on kernel jobs.
@@ -14,8 +15,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use euc_asset_db::{
     load_budget_profiles, metrics, relative, types, AssetDb, AssetId, ContentHash, CookTargetKey,
-    CookedEntry, EdgeKind, ImporterMeta, MetadataMap, Origin, Severity, SubAssetIdPolicy, Trigger,
-    ValidationReport, BUDGET_PROFILES_PATH,
+    CookedEntry, EdgeKind, EntryFlags, ImporterMeta, MetadataMap, Origin, RegistryWriter, Severity,
+    SubAssetIdPolicy, Trigger, ValidationReport, BUDGET_PROFILES_PATH,
 };
 use euc_io::package::{PackageAsset, PackageWriter};
 use euc_kernel::JobSystem;
@@ -54,6 +55,10 @@ pub const COOKED_DIR: &str = ".eucalyptus/cooked";
 
 /// The package a release or playtest cook writes in `<out>/<target>/`.
 pub const PACKAGE_FILE: &str = "content.mpak";
+/// The runtime registry beside the package: every packaged asset's id, type and package, so
+/// a shipping game resolves ids without the asset database
+/// ([`euc_asset_db::RuntimeRegistry`]).
+pub const REGISTRY_FILE: &str = "content.mreg";
 /// The cook's manifest beside the package: every artifact with its type, path, hash and size.
 pub const COOK_MANIFEST_FILE: &str = "manifest.ron";
 /// The folder beside the package that holds the content's notices as they are: licence texts
@@ -234,6 +239,8 @@ pub struct CookReport {
     /// Cache counters for this cook.
     pub ddc: DdcStats,
     pub package: Option<PathBuf>,
+    /// The runtime registry beside the package ([`REGISTRY_FILE`]).
+    pub registry: Option<PathBuf>,
     pub manifest: Option<PathBuf>,
     /// The licence report (`licences.json`), for release and playtest cooks.
     pub licences: Option<PathBuf>,
@@ -606,8 +613,9 @@ impl Cooker {
     /// with an asset record (fonts, scripts, style sheets) are packed as they are, after the
     /// importable sources, unless an import read them (a glTF's buffers). A release cook
     /// returns [`AssetError::Blocked`] when anything blocks, and a playtest cook when an error
-    /// does; otherwise both write `<out>/<target>/content.mpak`, `manifest.ron`, the licence
-    /// report and the content's notices (`out` defaults to `<project>/.eucalyptus/cooked`).
+    /// does; otherwise both write `<out>/<target>/content.mpak`, `content.mreg`,
+    /// `manifest.ron`, the licence report and the content's notices (`out` defaults to
+    /// `<project>/.eucalyptus/cooked`).
     pub fn cook(
         &self,
         db: &mut AssetDb,
@@ -674,6 +682,7 @@ impl Cooker {
                 ..after
             },
             package: None,
+            registry: None,
             manifest: None,
             licences: None,
             notices: Vec::new(),
@@ -687,8 +696,9 @@ impl Cooker {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.project_root.join(COOKED_DIR))
                 .join(&target.name);
-            let (package, manifest) = write_release(&report, target, &dir)?;
+            let (package, registry, manifest) = write_release(&report, target, &dir)?;
             report.package = Some(package);
+            report.registry = Some(registry);
             report.manifest = Some(manifest);
             report.licences = Some(write_licence_report(db, &report, &dir)?);
             report.notices = copy_notices(&self.content_root, &dir.join(NOTICES_DIR))?;
@@ -1726,17 +1736,22 @@ fn write_release(
     report: &CookReport,
     target: &CookTarget,
     dir: &Path,
-) -> Result<(PathBuf, PathBuf), AssetError> {
+) -> Result<(PathBuf, PathBuf, PathBuf), AssetError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
+    // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
+        build.field(&artifact.id.to_bytes());
+        build.field(artifact.type_id.as_bytes());
     }
     let build_id = u128::from_le_bytes(build.finish().0[..16].try_into().expect("16"));
     let platform = euc_io::package::type_code(&target.platform);
     let mut writer = PackageWriter::new(build_id, platform);
     let mut entries = Vec::new();
+    let mut registry = RegistryWriter::new();
+    let package_hint = registry.package(build_id)?;
     for source in &report.sources {
         for artifact in &source.artifacts {
             let path = match &artifact.sub_path {
@@ -1752,6 +1767,12 @@ fn write_release(
                     levels: vec![artifact.bytes.clone()],
                 })
                 .map_err(|e| AssetError::Cook(e.to_string()))?;
+            let flags = if artifact.sub_path.is_some() {
+                EntryFlags::SUB_ASSET
+            } else {
+                EntryFlags::default()
+            };
+            registry.add(artifact.id, &artifact.type_id, flags, package_hint)?;
             entries.push(ManifestEntry {
                 id: artifact.id,
                 type_id: artifact.type_id.clone(),
@@ -1765,6 +1786,8 @@ fn write_release(
     let summary = writer
         .write_to(&package)
         .map_err(|e| AssetError::Cook(e.to_string()))?;
+    let registry_path = dir.join(REGISTRY_FILE);
+    registry.write_to(&registry_path)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let manifest = Manifest {
         target: target.name.clone(),
@@ -1777,7 +1800,7 @@ fn write_release(
             .map_err(|e| AssetError::Cook(e.to_string()))?;
     let manifest_path = dir.join(COOK_MANIFEST_FILE);
     euc_asset_db::write_atomic(&manifest_path, text.as_bytes())?;
-    Ok((package, manifest_path))
+    Ok((package, registry_path, manifest_path))
 }
 
 /// One row of the licence report. `asset`, `licence` and `attribution` are the fields

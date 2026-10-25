@@ -20,7 +20,9 @@
   `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, review).
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
-- **Missing:** `.mreg`, placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
+- ADB-05 (review): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
+  `Content::read_id` reads a package by id through it.
+- **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, review).
   Settings: 4 keys, 2 live.
 
@@ -100,7 +102,7 @@ cooks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ADB-01 | todo |
+| P3a | M | ADB-01 | review |
 
 **Goal.** Cooks write a compact registry (asset id → package entry, type, dependencies) and games
 resolve ids through it, so cooked content no longer needs path lookups.

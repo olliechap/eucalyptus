@@ -32,7 +32,9 @@ Built-in placeholders are made in code (`euc_asset_pipeline::placeholder`): a ma
 
 **Done (agent surface, ADB-02).** The engine MCP server's `asset` namespace reads the database of a content folder: `asset_get` (a record by id or path), `asset_query` (the `AssetQuery` filters, paged), `asset_search` (BM25), `asset_dependencies` and `asset_dependents` (nodes and edges to a depth, by edge kind) and `asset_provenance`, all with `asset.read`, beside the earlier `asset_validate`. `asset_record_write` (`asset.write`) hashes a file an agent wrote and records it through `AssetDb::record_write`: an `Origin::Agent` entry with the caller's client, run and task, on a new record and `.meta` when the file has none. Bytes already recorded add nothing, and no tool approves: approval stays a person's action on the task board.
 
-**Still to do.** `.mreg`, placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search, and the agent surface's `asset.create`, `asset.move`, `asset.set_tags`, `asset.merge`, `asset.fix_redirects`, `asset.closure`, `asset.licence_report` and `asset.schema`. No third-party batch in the repository waits for approval now.
+**Done (runtime registry, ADB-05, review).** `RegistryWriter` writes the `.mreg` layout under [Data formats](#data-formats-and-schemas): sorted entries (id, type index, flags, package hint), id redirects, a package table of the `.mpak` build ids the entries live in, a sorted type-name table and a blake3 trailer, so the same entries always give the same bytes in any insertion order. `RegistryWriter::package` lists a package and returns its hint. `RuntimeRegistry::from_bytes` (and `open`) checks every rule listed there before it answers, so a cut, altered or inconsistent file is refused, never read; `resolve` follows redirects and binary-searches the ids, `type_of` names the type, and `packages` and `package_index` read the package table. Engine crates forbid `unsafe`, so the file is read into memory rather than mapped; it keeps 28 B per asset (the ids in an array of their own). A release or playtest cook writes `content.mreg` beside `content.mpak` with every packed artifact (`EntryFlags::SUB_ASSET` for a sub-asset) and the package's build id, which now hashes each artifact's id and type as well as its bytes; packaging already ships `.mreg` files, and `CookReport::registry` names it. `Content` opened on such a package refuses a registry that does not list the package's build id (a registry from another cook), and resolves and reads an asset by id (`Content::resolve`, `Content::read_id`) with no path lookup, refusing an entry in another package. A content folder is read by path, and the database's path redirects stay in the project: the registry's redirects are id to id, for merges, which nothing writes yet, and how the registries of several packages, patches and DLC layer at mount is open. Tests: a golden `tests/golden/fixture.mreg` (432 B, one package), `resolve_by_id` with a two-hop redirect, writer refusals, reader refusals behind a valid hash (hint out of range, a package twice, entries with no package, an unused type), the same bytes from shuffled insertion, every cut and single-byte change of the golden refused plus 2,000 rounds of noise without a panic, and a cook whose registry matches its package, with a stale registry refused. `bench_mreg_resolve` (100,000 random ids) measured about 200 ns per resolve on the shared build container, over the 100 ns target and under the 300 ns hard limit; it has no baseline in `verify/baselines/` yet, and the Eytzinger layout is v2.
+
+**Still to do.** Placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search, and the agent surface's `asset.create`, `asset.move`, `asset.set_tags`, `asset.merge`, `asset.fix_redirects`, `asset.closure`, `asset.licence_report` and `asset.schema`. No third-party batch in the repository waits for approval now.
 
 ## Purpose and scope
 
@@ -490,10 +492,30 @@ pub enum AssetDbError {
   plus `text.idx/` (full-text). Never committed; safe to delete.
 - **Budget profiles** (`<project>/assetdb/budget_profiles.ron`, version-controlled): a list of
   `BudgetProfile`. Rule data for `budget.profile`; changing a limit is a reviewed data change.
-- **Runtime registry `.mreg`**: header `{magic "MREG", version u16, entry_count u32,
-  redirect_count u32, type_table_offset u64}`, sorted `RegistryEntry` array (32 B each,
-  16 B ID + 4 B type + 4 B flags + 4 B package hint + 4 B pad), redirect array (32 B each),
-  type-name table. Little-endian, 16-byte aligned, memory-mappable, blake3 trailer.
+- **Runtime registry `.mreg`**: little-endian, every section on a 16-byte boundary (E entries,
+  R redirects, P packages), version 1:
+
+  | Offset | Size | Field |
+  |---|---|---|
+  | 0 | 4 | magic `MREG` |
+  | 4 | 2 | version, `u16` |
+  | 6 | 2 | flags, `u16`, 0 |
+  | 8 | 4 | entry count E, `u32` |
+  | 12 | 4 | redirect count R, `u32` |
+  | 16 | 8 | type table offset, `u64`, exactly 32 + 32·(E + R) + 16·P |
+  | 24 | 4 | type count, `u32` |
+  | 28 | 4 | package count P, `u32` |
+  | 32 | 32·E | entries sorted by id: id (16), type index (4), flags (4), package hint (4), zero pad (4) |
+  | 32 + 32·E | 32·R | id redirects sorted by the old id: from (16), to (16) |
+  | 32 + 32·(E + R) | 16·P | packages: each `.mpak` header's `build_id` (`u128`), in the cook's order; an entry's package hint is its row here |
+  | type table offset | … | type names sorted and unique, each a `u32` length and its UTF-8 bytes; the table as a whole is zero-padded to 16 |
+  | end − 32 | 32 | blake3 of every byte before it |
+
+  The writer and the reader both refuse: a duplicate id or build id, the none id as an entry,
+  a package hint at or past P, entries with P = 0, a type name no entry uses, unsorted
+  entries, redirects or type names, a redirect from an id with an entry or one that does not
+  reach an entry within 16 hops, non-zero padding or flags, and (the reader) any size or offset
+  that does not match the counts, checked without overflow, and a trailer that does not match.
 - **JSON Schemas**: `AssetRecord`, `AssetQuery`, `Provenance` and every registered asset type's
   metadata are exported via `euc_reflect` `SchemaExport` for agents.
 - **Licence report**: JSON + human-readable Markdown per ship build: SPDX per shipped asset,

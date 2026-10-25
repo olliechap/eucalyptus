@@ -694,6 +694,64 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
     assert_eq!(triangles(&a.meshes[0]), triangles(&b.meshes[0]));
     assert!(package.io().stats().completed > 0);
 
+    // The cook's registry has every packaged artifact with its type, and the package reads by
+    // id through it with no path lookup.
+    let registry_path = report
+        .registry
+        .clone()
+        .expect("a registry beside the package");
+    assert_eq!(registry_path, out.join("editor").join(crate::REGISTRY_FILE));
+    let registry = euc_asset_db::RuntimeRegistry::open(&registry_path).unwrap();
+    assert_eq!(registry.len(), report.artifacts().count());
+    for artifact in report.artifacts() {
+        let entry = registry.resolve(artifact.id).expect("packed");
+        assert_eq!(
+            registry.type_of(artifact.id),
+            Some(artifact.type_id.as_str())
+        );
+        assert_eq!(
+            entry.flags.contains(euc_asset_db::EntryFlags::SUB_ASSET),
+            artifact.sub_path.is_some()
+        );
+        assert_eq!(package.resolve(artifact.id), Some(entry));
+    }
+    let tuning = report
+        .sources
+        .iter()
+        .find(|s| s.path == "data/tuning.ron")
+        .map(|s| s.id)
+        .unwrap();
+    assert_eq!(package.read_id(tuning).unwrap(), b"(speed: 3)");
+    assert!(package.read_id(AssetId(7)).is_err());
+    assert!(folder.read_id(tuning).is_err() && folder.resolve(tuning).is_none());
+    let header =
+        euc_io::package::PackageReader::open(&out.join("editor/content.mpak"), VerifyMode::Never)
+            .unwrap()
+            .header()
+            .clone();
+    assert_eq!(registry.packages(), &[header.build_id]);
+
+    // A registry from another cook beside the package refuses the open.
+    let stale = project.0.join("stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::copy(out.join("editor/content.mpak"), stale.join("content.mpak")).unwrap();
+    let mut other = euc_asset_db::RegistryWriter::new();
+    let hint = other.package(header.build_id ^ 1).unwrap();
+    other
+        .add(
+            tuning,
+            "euc.data",
+            euc_asset_db::EntryFlags::default(),
+            hint,
+        )
+        .unwrap();
+    other.write_to(&stale.join(crate::REGISTRY_FILE)).unwrap();
+    let err = Content::open(ContentSource::at(&stale))
+        .err()
+        .expect("a stale registry is refused")
+        .to_string();
+    assert!(err.contains("lists packages"), "{err}");
+
     // No source: every load says so.
     let none = Content::empty();
     assert!(none

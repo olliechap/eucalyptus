@@ -24,7 +24,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use euc_asset_db::{meta_path_for, types, AssetId, MetaFile};
+use euc_asset_db::{meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry};
 use euc_io::package::type_code;
 use euc_io::{
     priority, Deadline, DirMount, Io, IoConfig, IoPriority, IoRequest, IoSettings, LoadingScope,
@@ -97,6 +97,9 @@ pub struct Content {
     io: Io,
     /// For a package: each path it names, with the asset and its type code.
     paths: BTreeMap<String, (AssetId, u32)>,
+    /// For a package with the cook's registry beside it: ids, types and redirects, and the
+    /// package's row in the registry's package table.
+    registry: Option<(RuntimeRegistry, u32)>,
     /// Hand out placeholders for missing or broken content (on for a folder).
     placeholders: bool,
     /// Placeholders handed out, in order.
@@ -114,6 +117,7 @@ impl Content {
     pub fn open_with(source: ContentSource, settings: &IoSettings) -> Result<Self, AssetError> {
         let vfs = Vfs::new();
         let mut paths = BTreeMap::new();
+        let mut registry = None;
         match &source {
             ContentSource::Folder(dir) => {
                 if !dir.is_dir() {
@@ -131,6 +135,27 @@ impl Content {
                         paths.insert(path, (asset.id, asset.type_code));
                     }
                 }
+                // The registry beside the package must list the package's build id, so a
+                // registry from another cook is refused rather than read.
+                let beside = file.with_extension("mreg");
+                if beside.is_file() {
+                    let read = RuntimeRegistry::open(&beside)?;
+                    let build_id = mount.reader().header().build_id;
+                    let index = read.package_index(build_id).ok_or_else(|| {
+                        let listed: Vec<String> = read
+                            .packages()
+                            .iter()
+                            .map(|p| format!("{p:032x}"))
+                            .collect();
+                        AssetError::Format(format!(
+                            "{} lists packages [{}], not {} (build {build_id:032x})",
+                            beside.display(),
+                            listed.join(", "),
+                            file.display()
+                        ))
+                    })?;
+                    registry = Some((read, index));
+                }
                 vfs.mount(Box::new(mount), priority::BASE);
             }
         }
@@ -140,6 +165,7 @@ impl Content {
             source: Some(source),
             io: Io::new(Arc::new(vfs), residency, settings.io_config()),
             paths,
+            registry,
             placeholders,
             served: Mutex::new(Vec::new()),
         })
@@ -159,6 +185,7 @@ impl Content {
                 config,
             ),
             paths: BTreeMap::new(),
+            registry: None,
             placeholders: false,
             served: Mutex::new(Vec::new()),
         }
@@ -233,6 +260,43 @@ impl Content {
             Some(ContentSource::Package(_)) => self.paths.contains_key(path),
             None => false,
         }
+    }
+
+    /// The cook's runtime registry, for a package that has one beside it.
+    pub fn registry(&self) -> Option<&RuntimeRegistry> {
+        self.registry.as_ref().map(|(registry, _)| registry)
+    }
+
+    /// The registry's entry for `id`, after redirects from a moved or merged id. `None` for a
+    /// content folder, a package without a registry, or an id the cook did not pack.
+    pub fn resolve(&self, id: AssetId) -> Option<RegistryEntry> {
+        self.registry()?.resolve(id)
+    }
+
+    /// The cooked bytes of the asset `id`, resolved through the registry, with no path
+    /// lookup: what a shipping game reads by id. A content folder is read by path, so it has
+    /// no ids to read.
+    pub fn read_id(&self, id: AssetId) -> Result<Vec<u8>, AssetError> {
+        let missing =
+            |why: &str| AssetError::Io(euc_io::IoError::NotFound(format!("asset {id} ({why})")));
+        let (registry, package) = match &self.source {
+            Some(ContentSource::Package(_)) => self
+                .registry
+                .as_ref()
+                .ok_or_else(|| missing("the package has no registry beside it"))?,
+            Some(ContentSource::Folder(_)) => {
+                return Err(missing("a content folder is read by path"))
+            }
+            None => return Err(missing("the game has no content source")),
+        };
+        let entry = registry
+            .resolve(id)
+            .ok_or_else(|| missing("not in the registry"))?;
+        if entry.package_hint != *package {
+            return Err(missing("in another package"));
+        }
+        let scope = LoadingScope::begin(format!("content {id}"));
+        self.fetch_asset(entry.id, StreamCategory::Misc, &scope)
     }
 
     /// The bytes of a data file or a plain file (see the module notes).
