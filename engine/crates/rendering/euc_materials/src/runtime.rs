@@ -106,6 +106,9 @@ pub struct MaterialCounters {
     pub modules: u32,
     pub pso_hits: u64,
     pub pso_misses: u64,
+    /// Pipelines the runtime asked for that the device had not compiled or started: none
+    /// after a warm-up that covered every material drawn ([`PrewarmGate`]).
+    pub pso_compiles: u64,
     pub swaps: u64,
     pub compile_errors: u64,
     pub param_bytes: u64,
@@ -195,6 +198,8 @@ struct PsoCache {
     handles: HashMap<PsoKey, PipelineHandle>,
     hits: u64,
     misses: u64,
+    /// Misses the RHI cache did not have either, so they compiled here.
+    compiles: u64,
 }
 
 impl PsoCache {
@@ -213,11 +218,15 @@ impl PsoCache {
         self.misses += 1;
         let desc = record.desc(device)?;
         let cache = device.pipeline_cache();
+        let before = cache.stats().misses;
         let handle = if blocking {
             cache.get_or_create_blocking(&desc, store)
         } else {
             cache.get_or_create(&desc, store)
         };
+        if cache.stats().misses != before {
+            self.compiles += 1;
+        }
         self.handles.insert(key, handle);
         Ok(handle)
     }
@@ -2619,6 +2628,7 @@ impl MaterialRuntime {
                 .sum(),
             pso_hits: self.pso.hits,
             pso_misses: self.pso.misses,
+            pso_compiles: self.pso.compiles,
             swaps: self.swaps,
             compile_errors: self.compile_errors,
             param_bytes: self.blocks.used,

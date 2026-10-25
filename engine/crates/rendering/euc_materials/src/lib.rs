@@ -92,8 +92,8 @@ pub use particle::{
     ParticleStageId, ParticleVertexStage,
 };
 pub use pso::{
-    decode_blob, encode_blob, write_payload, BlobLibrary, PipelineSpec, PsoManifest, PsoPrewarmer,
-    PsoRecord, MPSO_FORMAT, PSO_FORMAT, PSO_MANIFEST_FILE,
+    decode_blob, encode_blob, write_payload, BlobLibrary, PipelineSpec, PrewarmGate, PsoManifest,
+    PsoPrewarmer, PsoRecord, MPSO_FORMAT, PSO_FORMAT, PSO_MANIFEST_FILE,
 };
 pub use runtime::{
     DecalBuffers, DecalRun, InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime,

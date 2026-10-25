@@ -284,6 +284,7 @@ impl RenderFeature for MaterialFeature {
             ("modules", u64::from(c.modules)),
             ("pso.hits", c.pso_hits),
             ("pso.misses", c.pso_misses),
+            ("pso.compiles", c.pso_compiles),
             ("swaps", c.swaps),
             ("compile_errors", c.compile_errors),
             ("param_bytes", c.param_bytes),

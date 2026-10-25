@@ -19,6 +19,8 @@
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 9 of 10 settings live.
+- Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
+  after warm-up draws no fallback frame and compiles nothing.
 - Visibility-buffer resolve (MAT-03, review): a resolve variant of every Surface material from the
   same compile, with chain-rule texture gradients, drawn over each bin's tiles by
   `MaterialFeature` when `set_resolve` is on and the visibility resources are in the graph.
@@ -137,7 +139,7 @@ the resolve's range over its quad.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-05 | todo |
+| P3a | M | RHI-05 | review |
 
 **Goal.** Zero uber-fallback frames after warm-up in the P3a game, checked by a test that plays a
 recording and counts fallback draws.
@@ -147,6 +149,24 @@ recording and counts fallback draws.
 **Done when.** `cargo test -p euc_materials`; `cargo run -p xtask -- ci`.
 
 **Review.** The game's materials are in its PSO payload.
+
+**Built.** `PrewarmGate` counts a recording frame by frame from `MaterialCounters`: draws by the
+default material, particle draws with the fallback and decals skipped while compiling, plus
+`pso_compiles`, a new counter of pipelines the runtime asked for that the RHI cache had not
+compiled or started (also the feature's `pso.compiles` counter). `passed()` means no fallback draw
+and no compile. The game is in its own repository, so `tests/prewarm_gate.rs` stands in for its
+level with generated content: six materials (opaque, masked, translucent, a two-switch surface, a
+decal, a particle material on a stage) and two-sided culls, cooked with `PsoCook` and no device,
+prewarmed on a fresh device with `PsoPrewarmer`, then a 96-frame headless recording that spawns
+props as the camera moves, adds two decals, draws particles, and removes and respawns a prop.
+`no_fallback_frames_after_warmup` passes with 856 own-pipeline draws, no fallback and no compile.
+The same recording without the warm-up compiles 39 pipelines and falls back on every frame
+(`the_gate_sees_a_level_that_was_not_warmed`). A payload cooked without the switched material
+compiles exactly its 16 pipelines from its first prop's frame
+(`a_payload_missing_a_material_fails_the_gate`). The engine needed no other change: a pipeline
+the warm-up compiled is a cache hit when `add_instance` asks for it, so the instance binds before
+the frame's scene upload. A game runs the same gate on its own recording and payload; that check
+is its review item.
 
 ### MAT-07 Decal and particle domains
 
