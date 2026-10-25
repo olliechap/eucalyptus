@@ -850,6 +850,11 @@ impl FramePacer {
     }
 }
 
+/// The player's frame pacing row: `vsync`, `frame_cap`, `unlimited` or `low_latency`.
+pub const PACING_KEY: &str = "kernel.pacing";
+/// The frame cap's rate in Hz; 0 follows the display.
+pub const PACING_HZ_KEY: &str = "kernel.pacing_hz";
+
 /// When a windowed game starts each frame (`kernel.pacing`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pacing {

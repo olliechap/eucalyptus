@@ -99,7 +99,7 @@ in `euc_input`. No game draws the card yet, and the renderer does not apply brig
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | INPUT-05, RHI-07 | todo |
+| P3a | S | INPUT-05, RHI-07 | review |
 
 **Goal.** Rows for a frame cap (replacing the present-mode stand-in in `SettingsApplied`), aim-assist
 tiers, and subtitle size and background.
@@ -109,6 +109,14 @@ tiers, and subtitle size and background.
 **Done when.** `cargo test -p euc_settings`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Competitive locks cover the new rows where needed.
+
+**Built.** The decision agent chose the kernel's existing `kernel.pacing` and `kernel.pacing_hz`
+as the frame cap rows (one declaration per behaviour) over a new `settings.frame_cap`: they became
+machine player rows, live, read by the game client. `SettingsApplied.frame_cap` reports `vsync`,
+`unlimited`, `low_latency`, `cap:<hz>` or `cap:display`. Aim assist tier and subtitle rows were
+already live; tests check their pages and scopes. `SessionLocks::from_rules` builds locks from the
+settings rules a mode turns on; no rules were added and subtitles stay unlocked. Not built: the
+VRR refresh-minus-3 default.
 
 ### SET-05 Roaming through online services
 

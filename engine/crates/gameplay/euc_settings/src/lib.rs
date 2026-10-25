@@ -108,8 +108,8 @@ pub use menu::{
 };
 pub use player::{
     db_to_percent, device_facts, engine_modules, known_facts, percent_to_db, renderer_tier,
-    PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect, SettingsApplied,
-    SettingsView, ViewRow, ENGINE_SETTINGS,
+    FrameCap, PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect,
+    SettingsApplied, SettingsView, ViewRow, ENGINE_SETTINGS,
 };
 pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
 pub use screen::{
@@ -119,8 +119,8 @@ pub use screen::{
 pub use store::{
     safe_video_values, write_cvar, DisplayChange, ImportReport, P1Files, QualityPreset,
     RoamingProfile, RoamingReport, SettingsStore, BINDINGS_CATEGORY, BRIGHTNESS_KEY,
-    CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY, QUALITY_PRESET_KEY, ROAMING_KEY,
-    SAFE_VIDEO_KEY,
+    CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PACING_HZ_KEY, PACING_KEY, PRESENT_MODE_KEY,
+    QUALITY_PRESET_KEY, ROAMING_KEY, SAFE_VIDEO_KEY,
 };
 
 /// Errors at the crate boundary.

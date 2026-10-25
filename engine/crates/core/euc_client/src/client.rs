@@ -23,8 +23,8 @@ use euc_rhi::{
     LatencyReport, RhiSettings, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
-    device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, RebindProgress,
-    ScreenCommand, ScreenEffect, ScreenState,
+    device_facts, renderer_tier, FrameCap, Page, PlayerSettings, PlayerSettingsDesc,
+    RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use winit::event_loop::ActiveEventLoop;
@@ -87,7 +87,8 @@ pub struct ClientDesc {
     /// to match; the client applies it once, before the game starts.
     pub strict_math: bool,
     /// When each frame starts (`kernel.pacing`): with the display (the default), at a frame
-    /// cap, or as fast as frames finish.
+    /// cap, or as fast as frames finish. When the game shows the frame cap rows, the player's
+    /// choice replaces it once settings apply.
     pub pacing: Pacing,
     /// The studio's Play link, for a window that takes pause, step and stop
     /// ([`ClientDesc::play`]).
@@ -538,7 +539,8 @@ impl Client {
 
     /// Applies the player's settings: the preset's quality tier and every row the renderer's
     /// features read, from the module settings files and the player's saved values; the
-    /// swapchain's present mode (`rhi.present_mode`) and low-latency pacing (`rhi.low_latency`); the
+    /// swapchain's present mode (`rhi.present_mode`), low-latency pacing (`rhi.low_latency`) and the
+    /// frame cap (`kernel.pacing`, `kernel.pacing_hz`); the
     /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
@@ -557,6 +559,22 @@ impl Client {
         {
             // The surface falls back to a mode it has, so this does not fail.
             let _ = parts.swapchain.set_present_mode(present_mode);
+        }
+        // The frame cap rows, when the game shows them; otherwise the pacing it set in code.
+        if settings.value(euc_kernel::PACING_KEY).is_some() {
+            let pacing = match settings.frame_cap() {
+                FrameCap::Unlimited => Pacing::Unlimited,
+                cap @ FrameCap::Cap { .. } => Pacing::FrameCap(
+                    cap.cap_hz(settings.refresh_hz(&self.monitors))
+                        .unwrap_or(60.0),
+                ),
+                // Low latency is the RHI's provider (`rhi.low_latency`) on top of the display.
+                FrameCap::Vsync | FrameCap::LowLatency => Pacing::Vsync,
+            };
+            if pacing != self.pacing {
+                self.pacing = pacing;
+                self.pacer = pacer(pacing);
+            }
         }
         if let Some(audio) = &mut self.audio {
             audio
@@ -973,6 +991,12 @@ fn device_desc(program: &str, lookup: Option<SettingLookup<'_>>) -> DeviceDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_and_the_kernel_name_the_same_pacing_rows() {
+        assert_eq!(euc_kernel::PACING_KEY, euc_settings::PACING_KEY);
+        assert_eq!(euc_kernel::PACING_HZ_KEY, euc_settings::PACING_HZ_KEY);
+    }
 
     #[test]
     fn device_desc_takes_the_staging_cap() {

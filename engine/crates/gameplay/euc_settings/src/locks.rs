@@ -4,7 +4,7 @@
 //! when the lock lifts.
 
 use euc_post::PostProfileRules;
-use euc_reflect::settings::SettingValue;
+use euc_reflect::settings::{Catalogue, Cond, Kind, SettingValue};
 use euc_reflect::LocKey;
 
 /// What a lock allows.
@@ -93,6 +93,65 @@ impl SessionLocks {
                 },
                 reason,
             );
+        }
+        locks
+    }
+
+    /// The locks a mode's settings rules mean: for every rule in `catalogue` whose `when`
+    /// `applies` says holds (`On("gameplay.competitive")` for a competitive playlist), its
+    /// `then` becomes a lock. `On`, `Off` and `Is` pin the row; `In` and `Not(Is)` leave choices
+    /// out; `AtLeast` and `AtMost` narrow the row to the setting's own range. Rules of other
+    /// shapes are left to the code that reads them.
+    pub fn from_rules(
+        catalogue: &Catalogue,
+        applies: impl Fn(&Cond) -> bool,
+        reason: LocKey,
+    ) -> Self {
+        let mut locks = Self::new();
+        for (_, rule) in catalogue.rules() {
+            if !applies(&rule.when) {
+                continue;
+            }
+            let kind = |key: &str| catalogue.setting(key).map(|s| &s.kind);
+            match &rule.then {
+                Cond::On(key) => {
+                    locks.pin(key, SettingValue::Bool(true), reason);
+                }
+                Cond::Off(key) => {
+                    locks.pin(key, SettingValue::Bool(false), reason);
+                }
+                Cond::Is(key, value) => {
+                    locks.pin(key, value.clone(), reason);
+                }
+                Cond::Not(inner) => {
+                    if let Cond::Is(key, value) = inner.as_ref() {
+                        locks.add(key, LockRule::Forbid(vec![value.clone()]), reason);
+                    }
+                }
+                Cond::In(key, allowed) => {
+                    if let Some(Kind::Choice(choices)) = kind(key) {
+                        let forbid = choices
+                            .iter()
+                            .map(|c| SettingValue::Text(c.value.clone()))
+                            .filter(|v| !allowed.iter().any(|a| same(a, v)))
+                            .collect();
+                        locks.add(key, LockRule::Forbid(forbid), reason);
+                    }
+                }
+                Cond::AtLeast(key, bound) | Cond::AtMost(key, bound) => {
+                    let (min, max) = match kind(key) {
+                        Some(Kind::Int { min, max }) => (*min as f64, *max as f64),
+                        Some(Kind::Float { min, max }) => (*min, *max),
+                        _ => continue,
+                    };
+                    let (min, max) = match &rule.then {
+                        Cond::AtLeast(..) => (bound.max(min), max),
+                        _ => (min, bound.min(max)),
+                    };
+                    locks.add(key, LockRule::Range { min, max }, reason);
+                }
+                _ => {}
+            }
         }
         locks
     }
