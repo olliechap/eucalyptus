@@ -35,11 +35,11 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GraphTexture, GraphTextureDesc, InsertionPoint,
-    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
-    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, TextureRead, TextureWrite,
-    UseKind, View, ViewId, ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    BufferRead, BufferWrite, BuildContext, ForwardDirectional, ForwardLight, GraphTexture,
+    GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext,
+    Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
+    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, GBUFFER_ALBEDO,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -96,6 +96,7 @@ const FILTER_RADIUS_TEXELS: f32 = 1.5;
 const MAX_INDEX_ENTRIES: u64 = 1 << 22;
 /// Most directional lights the resolve shades.
 const MAX_DIRECTIONAL: usize = 4;
+const _: () = assert!(MAX_DIRECTIONAL == euc_renderer::MAX_FORWARD_DIRECTIONAL);
 /// Most shadow cascades.
 const MAX_CASCADES: u32 = 4;
 
@@ -1263,6 +1264,20 @@ impl RenderFeature for LightingFeature {
         }
         self.denoiser.retain_since(ctx, keep_after);
         s.sun = self.directional.first().map(SunState::from_light);
+        // Translucent surfaces are lit by the same sun and sky as the opaque scene (REND-07).
+        let (sky_up, sky_down) = s.ecs_sky.or(s.sky).unwrap_or(([0.0; 3], [0.0; 3]));
+        ctx.scene.set_forward_light(ForwardLight {
+            directional: self
+                .directional
+                .iter()
+                .map(|d| ForwardDirectional {
+                    direction: d.direction,
+                    color: d.color.map(|c| c * d.intensity),
+                })
+                .collect(),
+            sky_up,
+            sky_down,
+        });
         s.packed = self.lights.slots().to_vec();
         s.stats = LightingStats {
             local_lights: self.lights.count(),

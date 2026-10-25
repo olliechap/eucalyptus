@@ -21,6 +21,7 @@ use crate::math::Mat4;
 use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
+use crate::translucency::TranslucencyFeature;
 use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 use crate::{FrameContext, RenderError};
 
@@ -54,6 +55,7 @@ impl PipelineKind {
             PipelineKind::Deferred => vec![
                 Box::new(DirectDrawFeature::new()),
                 Box::new(DeferredFeature::new()),
+                Box::new(TranslucencyFeature::new()),
             ],
         }
     }
@@ -416,6 +418,7 @@ impl Renderer {
                 slot.feature.prepare(&mut ctx)?;
             }
         }
+        self.scene.upload_forward_light(&device)?;
 
         // Render scale and then jitter from the feature that owns them (post's upscaler), then
         // view uniforms with last frame's camera for motion vectors.

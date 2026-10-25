@@ -13,8 +13,9 @@ use euc_lighting::{
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    FrameInput, GeometryId, InstanceDesc, Mat4Ext, MaterialParams, MeshData, Renderer,
-    RendererDesc, View, ViewId, GBUFFER_ALBEDO, GBUFFER_NORMAL,
+    DirectionalLight, ForwardDirectional, FrameInput, GeometryId, InstanceDesc, InstanceId,
+    Mat4Ext, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
+    FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_NORMAL, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::Device;
 
@@ -938,4 +939,103 @@ fn probe_bakes_leave_out_emissive_mesh_lights() {
         registered <= 0.1 * unregistered,
         "the bake counts the registered sign's emission: {registered} against {unregistered}"
     );
+}
+
+#[test]
+fn forward_light_follows_the_lighting_sun_and_sky() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    // The brighter light casts no shadow, so the shadowed one comes first anyway.
+    let mut bright =
+        LightDesc::directional(Vec3::new(0.3, -1.0, 0.2), 30_000.0).with_color([1.0, 0.9, 0.8]);
+    bright.casts_shadows = false;
+    let sun = LightDesc::directional(Vec3::new(-0.5, -1.0, 0.0), 10_000.0);
+    s.lighting.set_light(1, bright);
+    s.lighting.set_light(2, sun);
+    let sky = SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [300.0, 320.0, 400.0],
+        lower_hemisphere_color: [100.0, 90.0, 80.0],
+    };
+    s.lighting.set_sky(sky);
+    let view = camera(at(0.0, 3.0, 4.0), WorldPos::ORIGIN);
+    s.render(&view, 1);
+    let light = s.r.scene().forward_light().clone();
+    let expect = |d: &LightDesc| ForwardDirectional {
+        direction: d.direction,
+        color: d.color.map(|c| c * d.intensity),
+    };
+    assert_eq!(light.directional, vec![expect(&sun), expect(&bright)]);
+    assert_eq!((light.sky_up, light.sky_down), sky.radiance());
+
+    // Without the lighting feature, the deferred fallback's light.
+    let device = s.r.device().clone();
+    let mut plain = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    plain
+        .render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: 0.0,
+        })
+        .expect("frame");
+    assert_eq!(
+        plain.scene().forward_light(),
+        &DirectionalLight::default().forward_light()
+    );
+}
+
+#[test]
+fn translucent_casters_leave_shadow_maps_unchanged() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    s.lighting.set_light(
+        1,
+        LightDesc::directional(Vec3::new(0.0, -1.0, -1.0), 20_000.0),
+    );
+    // Above the camera's frustum; with a 45° sun its shadow falls on the floor in view.
+    let view = camera(at(0.0, 1.5, 4.0), at(0.0, 0.0, -1.0));
+    let pane = |s: &mut Scene, translucent: bool| {
+        let scene = s.r.scene_mut();
+        let material = scene.add_material(MaterialParams {
+            base_color: [0.5, 0.5, 0.5, 0.4],
+            ..MaterialParams::default()
+        });
+        if translucent {
+            scene
+                .set_material_flags(material, MATERIAL_FLAG_TRANSLUCENT)
+                .unwrap();
+        }
+        let mut desc = InstanceDesc::new(s.cube, at(0.0, 4.0, 1.5));
+        desc.scale = Vec3::new(3.0, 0.05, 3.0);
+        desc.material = material;
+        desc.flags = FLAG_CAST_SHADOW | FLAG_HIDDEN;
+        scene.spawn(desc).unwrap()
+    };
+    let glass = pane(&mut s, true);
+    let opaque = pane(&mut s, false);
+    let shot = |s: &mut Scene, shown: Option<InstanceId>| {
+        for id in [glass, opaque] {
+            let flags = if Some(id) == shown {
+                FLAG_CAST_SHADOW
+            } else {
+                FLAG_CAST_SHADOW | FLAG_HIDDEN
+            };
+            s.r.scene_mut().set_flags(id, flags).unwrap();
+        }
+        s.render(&view, 2).hdr
+    };
+    let hidden = shot(&mut s, None);
+    let with_glass = shot(&mut s, Some(glass));
+    let with_opaque = shot(&mut s, Some(opaque));
+    let bits = |f: &[[f32; 4]]| -> Vec<u32> { f.iter().flatten().map(|c| c.to_bits()).collect() };
+    assert!(
+        bits(&hidden) == bits(&with_glass),
+        "the glass casts no shadow"
+    );
+    // Control: the same pane, opaque, shadows the floor.
+    let darker = hidden
+        .iter()
+        .zip(&with_opaque)
+        .filter(|(a, b)| luminance([b[0], b[1], b[2]]) < 0.95 * luminance([a[0], a[1], a[2]]))
+        .count();
+    assert!(darker >= 50, "the opaque pane shadows {darker} pixels");
 }

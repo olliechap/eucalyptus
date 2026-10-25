@@ -143,6 +143,75 @@ pub struct ParticleOptions {
     pub blend: ParticleBlend,
 }
 
+/// How a translucent surface is lit (REND-07).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TranslucentLighting {
+    /// The frame's forward light: directional lights and the sky, unshadowed.
+    #[default]
+    Lit,
+    /// base · opacity + emissive.
+    Unlit,
+}
+
+/// How a translucent surface blends over the scene (REND-07).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TranslucentBlend {
+    /// Over the scene by opacity.
+    #[default]
+    Alpha,
+    /// Adds light, occludes nothing.
+    Additive,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Options of a Translucent-domain material (REND-07). They are packed into the parameter
+/// block header, so they cost no permutations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TranslucentOptions {
+    #[serde(default)]
+    pub lighting: TranslucentLighting,
+    #[serde(default)]
+    pub blend: TranslucentBlend,
+    /// Alpha blend only: reflections and emission keep full strength at low opacity (glass).
+    #[serde(default = "yes")]
+    pub preserve_specular: bool,
+}
+
+impl Default for TranslucentOptions {
+    fn default() -> Self {
+        Self {
+            lighting: TranslucentLighting::Lit,
+            blend: TranslucentBlend::Alpha,
+            preserve_specular: true,
+        }
+    }
+}
+
+impl TranslucentOptions {
+    /// The header bits `TRANSLUCENT_WGSL`'s `translucent_shade` reads.
+    pub fn bits(self) -> u32 {
+        use euc_renderer::translucency::{OPTION_ADDITIVE, OPTION_LIT, OPTION_PRESERVE_SPECULAR};
+        let lit = if self.lighting == TranslucentLighting::Lit {
+            OPTION_LIT
+        } else {
+            0
+        };
+        let blend = match self.blend {
+            TranslucentBlend::Alpha => 0,
+            TranslucentBlend::Additive => OPTION_ADDITIVE,
+        };
+        let preserve = if self.preserve_specular {
+            OPTION_PRESERVE_SPECULAR
+        } else {
+            0
+        };
+        lit | blend | preserve
+    }
+}
+
 /// A material: a graph plus the render state the graph does not hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material {
@@ -161,6 +230,9 @@ pub struct Material {
     /// Surface and Masked domains: how this material takes decals. Ignored by other domains.
     #[serde(default)]
     pub decal_receiver: DecalReceiver,
+    /// Translucent domain only; ignored by other domains.
+    #[serde(default)]
+    pub translucent: TranslucentOptions,
 }
 
 impl Material {
@@ -172,6 +244,7 @@ impl Material {
             decal: DecalOptions::default(),
             particle: ParticleOptions::default(),
             decal_receiver: DecalReceiver::default(),
+            translucent: TranslucentOptions::default(),
         }
     }
 
@@ -698,6 +771,36 @@ mod tests {
         assert_eq!(material.particle, ParticleOptions::default());
         assert_eq!(material.decal_receiver, DecalReceiver::All);
         assert!(!material.two_sided);
+    }
+
+    #[test]
+    fn translucent_options_round_trip_in_ron() {
+        assert_eq!(
+            TranslucentOptions::default().bits(),
+            euc_renderer::translucency::DEFAULT_OPTIONS
+        );
+        let mut material = standard_material(MaterialDomain::Translucent);
+        material.translucent = TranslucentOptions {
+            lighting: TranslucentLighting::Unlit,
+            blend: TranslucentBlend::Additive,
+            preserve_specular: false,
+        };
+        let back = Material::from_ron(&material.to_ron().unwrap()).unwrap();
+        assert_eq!(back, material);
+        // A file from before REND-07 loads with the defaults.
+        let graph = standard_material(MaterialDomain::Translucent).graph;
+        let old = format!("(name: \"old\", graph: {})", graph.to_ron().unwrap());
+        let material = Material::from_ron(&old).unwrap();
+        assert_eq!(material.translucent, TranslucentOptions::default());
+        // So does one that names some options only.
+        let partial = format!(
+            "(name: \"old\", graph: {}, translucent: (blend: Additive))",
+            graph.to_ron().unwrap()
+        );
+        let material = Material::from_ron(&partial).unwrap();
+        assert_eq!(material.translucent.lighting, TranslucentLighting::Lit);
+        assert_eq!(material.translucent.blend, TranslucentBlend::Additive);
+        assert!(material.translucent.preserve_specular);
     }
 
     #[test]

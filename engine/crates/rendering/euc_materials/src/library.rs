@@ -373,7 +373,10 @@ impl MaterialLibrary {
                 MaterialDomain::Decal => decal += count,
                 // A library registers no particle stage, so particle modules cook nothing.
                 MaterialDomain::Particle => {}
-                domain if domain.is_deferred() => surface += count,
+                // Translucent permutations count against the Surface budget, as in the cook.
+                domain if domain.is_deferred() || domain == MaterialDomain::Translucent => {
+                    surface += count
+                }
                 _ => {}
             }
             if cook.add_material(material.clone()).is_ok() {
@@ -450,7 +453,11 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
     let rest = rest.strip_suffix(".mirrored").unwrap_or(rest);
     matches!(
         rest.split('.').collect::<Vec<_>>().as_slice(),
-        ["gbuffer" | "forward" | "shadow", "static" | "skinned"] | ["decal"] | ["particle", _]
+        [
+            "gbuffer" | "forward" | "forward_back" | "shadow",
+            "static" | "skinned"
+        ] | ["decal"]
+            | ["particle", _]
     )
 }
 
@@ -584,10 +591,10 @@ mod tests {
         assert_eq!(weather.pipelines, Some(4));
         // The standard opaque material is drawn in both cull states.
         assert_eq!(row(STANDARD_OPAQUE).pipelines, Some(8));
-        // Masked adds its shadow pipelines; translucent has no pass yet.
+        // Masked adds its shadow pipelines; translucent has its four forward pipelines.
         assert_eq!(row(STANDARD_MASKED).pipelines, Some(6));
-        assert_eq!(row("standard.translucent").pipelines, Some(0));
-        assert_eq!(report.surface, 8 + 2 + 2);
+        assert_eq!(row("standard.translucent").pipelines, Some(4));
+        assert_eq!(report.surface, 8 + 2 + 2 + 2);
         assert_eq!(report.error, None);
         let listed: u32 = report.materials.iter().filter_map(|m| m.pipelines).sum();
         assert_eq!(report.pipelines, Some(listed));

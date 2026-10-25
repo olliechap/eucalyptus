@@ -564,8 +564,10 @@ fn fs_decal_merge(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The forward helpers on group 2, binding 1 (the opaque scene depth), shared by particle
-/// modules and REND-07's translucent pass. Binding 0 is left for REND-07's visible list.
+/// The forward helpers on group 2, binding 1 (the opaque scene depth), used by particle
+/// modules. Translucent pipelines (REND-07) use the renderer's `translucent_layout_desc`, whose
+/// binding 0 is the visible list and binding 2 the forward light; they do not include this, and
+/// binding 1 stays the scene-depth slot for a later depth-fade node.
 pub const FORWARD_WGSL: &str = r#"
 @group(2) @binding(1) var fwd_scene_depth: texture_depth_2d;
 
@@ -597,6 +599,33 @@ fn fwd_soft_fade(px: vec2<i32>, frag_view_depth: f32, soft_m: f32) -> f32 {
         return clamp(gap / soft_m, 0.0, 1.0);
     }
     return select(0.0, 1.0, gap >= 0.0);
+}
+"#;
+
+/// The translucent domain's shading (REND-07), after the renderer's `FORWARD_LIGHT_WGSL` and
+/// `TRANSLUCENT_WGSL`: the material and the instance's overrides into `translucent_shade`, with
+/// the material's options in `u_mat.header.y`.
+pub const MATERIAL_FORWARD_WGSL: &str = r#"
+// A translucent surface from the material and the instance's overrides (tint rgb on the base
+// colour, tint alpha on the opacity, added emission). r.mat.debug_bins shades it unlit in
+// its bin colour.
+fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>) -> vec4<f32> {
+    let tint = instance_overrides[px.ids.x * 2u];
+    var t: TranslucentSurface;
+    t.base_color = m.base_color * tint.rgb;
+    t.opacity = m.opacity * tint.a;
+    t.emissive = m.emissive + instance_overrides[px.ids.x * 2u + 1u].rgb;
+    t.roughness = m.roughness;
+    t.metallic = m.metallic;
+    t.normal = n;
+    t.view_dir = s.view_dir;
+    var options = u_mat.header.y;
+    if ((options & 1u) != 0u) {
+        t.base_color = mat_bin_color(u_mat.header.z);
+        t.emissive = vec3<f32>(0.0);
+        options = options & ~TRANSLUCENT_LIT;
+    }
+    return translucent_shade(t, options);
 }
 "#;
 
@@ -677,8 +706,12 @@ pub const GBUFFER_FORMATS: [Format; 5] = [
 pub enum MaterialPass {
     /// The G-buffer, at `MaterialResolve`.
     GBuffer,
-    /// Blended over `scene.hdr` (translucent; compiled, not drawn in v1).
+    /// Blended over `scene.hdr` by the renderer's translucency pass (REND-07): a translucent
+    /// material's only pass, or a two-sided one's front faces. Culls back faces.
     Forward,
+    /// A two-sided translucent material's back faces, drawn before its front faces. Culls
+    /// front faces.
+    ForwardBack,
     /// Alpha-tested depth into shadow maps (masked), with the renderer's shadow bias.
     Shadow,
 }
@@ -829,6 +862,9 @@ pub struct SceneLayouts {
     pub visible: BindGroupLayoutDesc,
     /// Group 2 of resolve pipelines: the renderer's visibility buffer.
     pub vis: BindGroupLayoutDesc,
+    /// Group 2 of forward (translucent) pipelines: the renderer's sorted instance list and
+    /// forward light.
+    pub translucent: BindGroupLayoutDesc,
 }
 
 impl Default for SceneLayouts {
@@ -838,6 +874,7 @@ impl Default for SceneLayouts {
             scene: scene_layout_desc(),
             visible: visible_layout_desc(),
             vis: euc_renderer::vis::vis_resolve_layout_desc(),
+            translucent: euc_renderer::translucent_layout_desc(),
         }
     }
 }
@@ -1010,7 +1047,7 @@ pub fn material_pipeline(
                 .collect(),
             DepthState::reverse_z(Format::Depth32Float, true),
         ),
-        MaterialPass::Forward => (
+        MaterialPass::Forward | MaterialPass::ForwardBack => (
             FS_FORWARD,
             vec![ColorTarget::blended(
                 Format::Rgba16Float,
@@ -1038,6 +1075,7 @@ pub fn material_pipeline(
     let pass_name = match pass {
         MaterialPass::GBuffer => "gbuffer",
         MaterialPass::Forward => "forward",
+        MaterialPass::ForwardBack => "forward_back",
         MaterialPass::Shadow => "shadow",
     };
     let path_name = match path {
@@ -1056,11 +1094,14 @@ pub fn material_pipeline(
             fragment: Some(stage(fragment)),
             vertex_buffers: vec![vertex_layout(path)],
             raster: RasterState {
-                // Shadow casters draw both faces, as the renderer's shadow pipelines do.
-                cull: if two_sided || pass == MaterialPass::Shadow {
-                    CullMode::None
-                } else {
-                    CullMode::Back
+                // Shadow casters draw both faces, as the renderer's shadow pipelines do. A
+                // two-sided translucent material draws its faces in two passes, back then front.
+                cull: match pass {
+                    MaterialPass::Forward => CullMode::Back,
+                    MaterialPass::ForwardBack => CullMode::Front,
+                    MaterialPass::Shadow => CullMode::None,
+                    MaterialPass::GBuffer if two_sided => CullMode::None,
+                    MaterialPass::GBuffer => CullMode::Back,
                 },
                 front_face: if mirrored {
                     FrontFace::Cw
@@ -1075,7 +1116,10 @@ pub fn material_pipeline(
             layouts: vec![
                 scene.view.clone(),
                 scene.scene.clone(),
-                scene.visible.clone(),
+                match pass {
+                    MaterialPass::Forward | MaterialPass::ForwardBack => scene.translucent.clone(),
+                    _ => scene.visible.clone(),
+                },
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

@@ -182,6 +182,49 @@ mod tests {
     }
 
     #[test]
+    fn forward_brdf_matches_brdf_cos() {
+        // The translucency pass's BRDF (REND-07) is this one split into diffuse and specular.
+        use euc_renderer::translucency::twin;
+        let base = [0.9, 0.5, 0.1];
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        // A unit vector at `cos` to n, `azimuth` round it.
+        let at = |cos: f32, azimuth: f32| {
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            Vec3::new(sin * azimuth.cos(), sin * azimuth.sin(), cos)
+        };
+        let mut checked = 0;
+        for nl in [0.05, 0.3, 0.7, 1.0] {
+            for nv in [0.05, 0.3, 0.7, 1.0] {
+                for azimuth in [0.0, 1.3] {
+                    let (l, v) = (at(nl, 0.0), at(nv, azimuth));
+                    for roughness in [0.0, 0.045, 0.3, 0.7, 1.0] {
+                        for metallic in [0.0, 1.0] {
+                            let surface = SurfaceParams {
+                                base_color: base,
+                                roughness,
+                                metallic,
+                            };
+                            let want = brdf_cos(n, v, l, &surface);
+                            let (d, s) = twin::brdf(n, v, l, base, roughness, metallic);
+                            for i in 0..3 {
+                                let got = d[i] + s[i];
+                                assert!(
+                                    (got - want[i]).abs() <= 1e-5 * want[i].abs().max(1.0),
+                                    "nl {nl} nv {nv} az {azimuth} r {roughness} m {metallic}: \
+                                     {got} vs {}",
+                                    want[i]
+                                );
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 320);
+    }
+
+    #[test]
     fn unit_conversions_round_trip() {
         // A 1000 lm bulb: 79.577 cd, 7.9577 lx at 1 m... at √10 m.
         let cd = point_intensity_cd(1000.0);

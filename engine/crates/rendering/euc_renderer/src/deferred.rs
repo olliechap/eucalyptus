@@ -54,6 +54,7 @@ use crate::scene::{GpuScene, FLAG_HIDDEN, FLAG_MIRRORED};
 use crate::shaders::{
     DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
 };
+use crate::translucency::{ForwardDirectional, ForwardLight};
 use crate::view::{View, ViewKind};
 use crate::RenderError;
 
@@ -221,6 +222,21 @@ impl Default for DirectionalLight {
 }
 
 impl DirectionalLight {
+    /// The forward light this light stands for: itself, and a sky of its ambient on both
+    /// hemispheres, so forward diffuse ambient equals the deferred path's `ambient × albedo`
+    /// for non-metals.
+    pub fn forward_light(&self) -> ForwardLight {
+        let sky = self.ambient.map(|c| c * self.ambient_intensity);
+        ForwardLight {
+            directional: vec![ForwardDirectional {
+                direction: self.direction,
+                color: self.color.map(|c| c * self.illuminance),
+            }],
+            sky_up: sky,
+            sky_down: sky,
+        }
+    }
+
     fn to_bytes(self) -> Vec<u8> {
         let d = self.direction.normalize_or_zero();
         let values = [
@@ -276,7 +292,7 @@ fn layout(
     Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
 }
 
-fn vertex_layout(skinned: bool) -> VertexBufferLayout {
+pub(crate) fn vertex_layout(skinned: bool) -> VertexBufferLayout {
     let mut attributes = vec![
         VertexAttribute {
             location: 0,
@@ -378,12 +394,14 @@ impl ScenePipelines {
                     depth: Option<DepthState>,
                     cull: CullMode| {
             let skinned = bin_is_skinned(bin);
-            // The G-buffer pipelines skip instances whose material a feature draws.
-            let vertex = match (skinned, fragment == Some("fs_gbuffer")) {
-                (false, false) => "vs_static",
-                (false, true) => "vs_static_default",
-                (true, false) => "vs_skinned",
-                (true, true) => "vs_skinned_default",
+            // The G-buffer pipelines skip instances whose material a feature draws or that are
+            // translucent; depth-only and shadow pipelines skip translucent ones; overdraw counts
+            // every fragment.
+            let path = if skinned { "skinned" } else { "static" };
+            let vertex = match fragment {
+                Some("fs_gbuffer") => format!("vs_{path}_default"),
+                Some(_) => format!("vs_{path}"),
+                None => format!("vs_{path}_opaque"),
             };
             let mirrored = if bin_is_mirrored(bin) {
                 ".mirrored"
@@ -395,7 +413,7 @@ impl ScenePipelines {
                     "{label}.{}{mirrored}",
                     if skinned { "skinned" } else { "static" }
                 ),
-                shaders.stage(&source, vertex),
+                shaders.stage(&source, &vertex),
             );
             desc.fragment = fragment.map(|entry| shaders.stage(&source, entry));
             desc.vertex_buffers = vec![vertex_layout(skinned)];
@@ -855,6 +873,8 @@ impl RenderFeature for DeferredFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        // Forward passes' stand-in light; a lighting feature later in the order replaces it.
+        ctx.scene.set_forward_light(self.light.forward_light());
         if let Some(gpu) = &self.gpu {
             ctx.device
                 .write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
