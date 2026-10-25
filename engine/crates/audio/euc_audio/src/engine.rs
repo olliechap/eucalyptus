@@ -2009,13 +2009,15 @@ impl AudioEngine {
             }
             s
         };
-        // The HRTF budget: threat cues first, then the most audible.
+        // The HRTF budget: threat cues first, then the most audible. In a competitive mix every
+        // threat cue takes the HRTF path whatever the budget, so no setting turns its direction
+        // off (AUD-06).
         let budget_hrtf = usize::from(self.settings.hrtf_voices);
         let mut use_hrtf = vec![false; self.voices.len()];
         let mut on_hrtf = 0;
         for threat in [true, false] {
             for &i in &order {
-                if on_hrtf >= budget_hrtf {
+                if on_hrtf >= budget_hrtf && !(threat && self.settings.competitive) {
                     break;
                 }
                 let eligible = selected[i]
