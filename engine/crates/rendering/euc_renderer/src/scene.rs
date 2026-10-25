@@ -30,9 +30,9 @@ use euc_rhi::{
 };
 
 use crate::deferred::BinPipelines;
+use crate::forward_light::{ForwardBindings, ForwardLight};
 use crate::math::{Mat4, Mat4Ext};
 use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
-use crate::translucency::ForwardLight;
 use crate::RenderError;
 
 /// Instance flag: drawn into shadow views.
@@ -310,6 +310,7 @@ pub struct GpuScene {
     translucent: Vec<TranslucentDraw>,
     forward_light: ForwardLight,
     forward_light_buffer: Buffer,
+    forward_fallbacks: ForwardBindings,
     epoch: u64,
     stats: SceneStats,
 }
@@ -328,6 +329,11 @@ impl GpuScene {
     /// An empty scene holding at most `max_instances` instances (`r.max_instances`).
     pub fn new(device: &Device, max_instances: u32) -> Result<Self, RenderError> {
         let capacity = INITIAL_INSTANCES.min(max_instances.max(1));
+        let forward_light_buffer = device.create_buffer(&BufferDesc::new(
+            "renderer.forward_light",
+            ForwardLight::BYTES,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
         let entries = (0..9)
             .map(|binding| {
                 BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
@@ -379,11 +385,8 @@ impl GpuScene {
             masked_shadow: Vec::new(),
             translucent: Vec::new(),
             forward_light: ForwardLight::default(),
-            forward_light_buffer: device.create_buffer(&BufferDesc::new(
-                "renderer.forward_light",
-                ForwardLight::BYTES,
-                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ))?,
+            forward_light_buffer,
+            forward_fallbacks: ForwardBindings::new(device, forward_light_buffer)?,
             epoch: 0,
             stats: SceneStats::default(),
         };
@@ -817,6 +820,13 @@ impl GpuScene {
     /// frame's prepare on.
     pub fn forward_light_buffer(&self) -> Buffer {
         self.forward_light_buffer
+    }
+
+    /// What forward passes bind at group 2 bindings 2..=9 when a feature published nothing for
+    /// their view: the frame's forward light and a zero, empty or unshadowed stand-in for each
+    /// other input (LGT-14). Created with the scene, labelled `renderer.forward.*`.
+    pub fn forward_bindings(&self) -> ForwardBindings {
+        self.forward_fallbacks
     }
 
     /// Writes [`Self::forward_light`] to its buffer. The renderer calls it once per frame, after
@@ -1281,6 +1291,36 @@ mod tests {
         let bytes = device.read_buffer(buffer, offset, n * 4).unwrap();
         let (chunks, _) = bytes.as_chunks::<4>();
         chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    }
+
+    #[test]
+    fn forward_bindings_are_the_fallbacks() {
+        let Some((device, scene, _)) = scene() else {
+            return;
+        };
+        let b = scene.forward_bindings();
+        assert_eq!(b.light, scene.forward_light_buffer());
+        for (buffer, size) in [
+            (b.view_light, 432),
+            (b.lights, 64),
+            (b.froxel_grid, 8),
+            (b.froxel_lights, 4),
+            (b.probes, 144),
+        ] {
+            assert_eq!(device.buffer_desc(buffer).map(|d| d.size), Some(size));
+            let bytes = device.read_buffer(buffer, 0, size).unwrap();
+            assert!(
+                bytes.iter().all(|&x| x == 0),
+                "{size}-byte fallback is not zero"
+            );
+        }
+        let texture = device.view_texture(b.cascades).unwrap();
+        let desc = device.texture_desc(texture).unwrap();
+        assert_eq!(
+            (desc.extent, desc.array_layers, desc.format),
+            ([1, 1, 1], 1, euc_rhi::Format::Depth32Float)
+        );
+        assert_eq!(device.validation_error_count(), 0);
     }
 
     #[test]

@@ -24,7 +24,9 @@
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
   `bench_city_night_signs` (LGT-05, review).
 - The forward light for translucent passes (REND-07, review): the directional lights and sky
-  published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows.
+  published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
+  and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
+  probes (LGT-14, review).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
@@ -207,15 +209,65 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | REND-07 | todo |
+| P3a | M | REND-07 | review |
 
-**Scope.** Lighting publishes its froxel light lists and packed lights, the sun's cascades and the
-probe volume, per view, through the renderer's forward-light contract (group 2 bindings 3 and up of
+**Goal.** Lighting publishes its froxel light lists and packed lights, the sun's cascades and the
+probe volume, per view, through the renderer's forward-lighting contract (group 2 bindings 2..=9 of
 `translucent_layout_desc`), so translucent surfaces and lit particles take local lights, received
-shadows and probes. Decided in `reviews/rend07-scope-decisions.md` item 3.
+shadows and probes. Decided in `reviews/rend07-scope-decisions.md` item 3; the design is
+`reviews/lgt14-forward-lighting-v2.md`.
 
-**Spec.** This module's spec; renderer spec, translucency; `reviews/rend07-translucency-forward.md`
-planning note 5.
+**Read first.** `reviews/lgt14-forward-lighting-v2.md`; `reviews/rend07-translucency-forward.md`
+(API and test rules); `euc_renderer/src/translucency.rs`, `shaders.rs` (`FORWARD_LIGHT_WGSL`,
+`TRANSLUCENT_WGSL`), `scene.rs` (forward light), `graph.rs` (`import_buffer`, `PassBuilder::buffer`,
+compile-time setup); `euc_lighting/src/feature.rs` (`build_view`), `shaders.rs` (`COMMON_WGSL`,
+`AMBIENT_WGSL`, `RESOLVE_WGSL`'s `sun_shadow`, `froxel_of`, the light loop), `lights.rs`,
+`probes.rs`; `euc_materials/src/shader.rs` (`MATERIAL_FORWARD_WGSL`, `FORWARD_WGSL`), `compile.rs`
+(the `FS_FORWARD` entry).
+
+**Tests.** Renderer: the packing, constant, layout and twin unit tests in `forward_light.rs`,
+`twin_shade_with_none_is_shade`, `forward_bindings_are_the_fallbacks`, and the GPU tests
+`published_forward_lighting_matches_the_cpu_twin` and `missing_forward_inputs_fall_back_per_binding`
+(`tests/forward_light.rs`, a test-local publisher). Lighting (`tests/forward.rs`):
+`translucent_at_full_opacity_matches_its_opaque_twin` (the golden: the opaque resolve is the
+oracle), `one_cascade_still_shadows_translucent_surfaces`, `forward_view_light_follows_the_view`,
+`gpu_light_is_the_forward_record`, `forward_local_twin_matches_the_lighting_oracles` and
+`forward_probe_twin_matches_probe_volume_sample`. Materials:
+`forward_light_composes_with_the_particle_forward_template`. Every existing renderer, materials
+and lighting test passes without edits.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_lighting` (and `--features tools`);
+`cargo test -p euc_materials` (and `--features tools`); `cargo test -p euc_vfx -p euc_geometry
+-p euc_char_render -p euc_env_render -p euc_post -p euc_engine_mcp`; `cargo run -p xtask --
+check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** The renderer names no feature: `forward_light.rs` and `translucency.rs` have no
+`lighting` string or import, and lighting's four constants equal the renderer's. No physical
+buffer is imported under two names, and shadow pass names are unchanged. Feature order is
+unchanged (no `uses` added). The WGSL does not depend on present features: with nothing published
+every flag is 0 and the shade is v1's. The twin moved with the WGSL term for term. The opaque
+resolve's output is unchanged. No new setting, no new crate, nothing under `verify/` or
+`goldens/`.
+
+**Built.** `euc_renderer::forward_light` holds the contract: six `forward.*` graph names,
+`ForwardViewLight` (432 bytes) and `ForwardLocalLight` (64 bytes), `forward_light_layout_entries`
+(bindings 2..=9), `ForwardLightReads` (reads declared in setup, each resolved to the published
+resource or to the fallback from `GpuScene::forward_bindings`) and the CPU twin (`twin::local`,
+`froxel`, `cascade_index`, `probe_sh`, `direct`, `irradiance_from`, `radiance_from`).
+`FORWARD_LIGHT_WGSL` v2 adds `fwd_direct`, `fwd_ambient_*` and `fwd_pixel_of`; `translucent_shade`
+takes the fragment's position and pixel, `translucent.forward_lit` counts lit views, and
+`translucency::twin::shade_with` is its twin. Lighting fills the contract per view in `build_view`
+(the view light from the cluster grid, cascades and splits, the PCF filter and the probe grid; the
+cascade array has at least two layers), renames its four shared outputs to the contract's names,
+packs `GpuLight` as `ForwardLocalLight` (`From`, with compile-time checks), shares
+`ProbeVolume::gpu_coefficients` with its own upload, and adds `LightingHandle::forward_view_light`.
+Materials' `mat_forward` passes the position and pixel. Two test choices differ from the design:
+the renderer fixture creates `forward.froxel_lights` as a graph buffer filled by its copy pass
+rather than importing it, since the graph never culls the final write to an imported buffer; and
+the golden's shadow control (and test 13) run sun-only, since beside the design's local lights
+the 20-lux sun is a few percent of the light and the slat's shadow cannot show as a 5% ratio. The
+golden's equality runs on the design's scene unchanged: every compared pixel is within the tight
+bound.
 
 ## Module rules for implementers
 

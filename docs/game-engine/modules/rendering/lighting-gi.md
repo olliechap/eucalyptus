@@ -47,6 +47,8 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Done (forward light, REND-07).** Every frame, at the end of `prepare`, lighting publishes its directional lights (shadowed first, then brightest, at most four, each colour times intensity) and the sky's two hemisphere radiances to the renderer's `ForwardLight` for forward passes, and translucent instances (`MATERIAL_FLAG_TRANSLUCENT`) cast no shadows. Tests: `forward_light_follows_the_lighting_sun_and_sky`, `translucent_casters_leave_shadow_maps_unchanged` and `forward_brdf_matches_brdf_cos`.
 
+**Done (forward lighting v2, LGT-14).** Per view, lighting publishes to the renderer's forward-lighting contract: `forward.view_light` (a 432-byte `ForwardViewLight`: the froxel grid's parameters, the sun's cascades and their filter, the probe grid), `forward.lights`, `forward.froxel_grid`, `forward.froxel_lights`, `forward.probes` and `forward.cascades` (allocated with at least two layers, so a one-cascade setting still binds as an array). Four outputs were renamed to the contract's names: `lighting.lights`, `lighting.froxel_grid`, `lighting.froxel_lights` and `lighting.shadow_cascades` are now `forward.lights`, `forward.froxel_grid`, `forward.froxel_lights` and `forward.cascades`, and the crate's `LIGHT_BUFFER`, `FROXEL_GRID`, `FROXEL_LIGHTS` and `CASCADE_SHADOWS` constants alias the renderer's. `GpuLight` is the renderer's `ForwardLocalLight` byte for byte (`From<GpuLight>`, with compile-time checks of the stride and kind codes), and `ProbeVolume::gpu_coefficients` is the probe buffer both read. `LightingHandle::forward_view_light` returns what a view was given. Forward surfaces take the directional lights (the first through the cascades, with the resolve's PCF), the froxel's local lights unshadowed, area lights as points, and the probes or else the sky; the opaque resolve is unchanged. Tests: `translucent_at_full_opacity_matches_its_opaque_twin` (the golden: the opaque resolve is the oracle for the same pane drawn translucent at alpha 1), `one_cascade_still_shadows_translucent_surfaces`, `forward_view_light_follows_the_view`, `gpu_light_is_the_forward_record`, `forward_local_twin_matches_the_lighting_oracles` and `forward_probe_twin_matches_probe_volume_sample`.
+
 **Still to do.** Virtual shadow maps, ray-traced shadows, cached static shadow
 pages and the `r.shadow.method` `baked` option (lightmaps). The SDF
 and HWRT GI paths, surface and radiance caches, ReSTIR DI and GI; for the path-traced
@@ -54,7 +56,7 @@ reference, spot lights by shadow rays, scenes taken from the renderer's GPU scen
 Tube and IES lights, soft area-light shadows, shadowed emissive meshes (ReSTIR); night-city light aggregation. Half-resolution GTAO and the
 SVGF variance guide. Probe relighting at runtime, probe placement tools, and the separate
 `euc_lighting_bake` crate (the baker lives in `euc_lighting`). The rest of the `light.*` agent surface (`set_settings`, `set_tier`, `capture`, `debug_view`,
-`explain_pixel`, `bake`, `golden_compare`, invariants) and editor panels. Shadowed directional lights beyond the first, and more than four directional
+`explain_pixel`, `bake`, `golden_compare`, invariants) and editor panels. Local-light shadows and LTC area lights on forward surfaces. Shadowed directional lights beyond the first, and more than four directional
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
@@ -293,8 +295,8 @@ Other features find the outputs by graph name in each view: `scene.hdr` (the lit
 `LIT_HDR`), `lighting.sun` (a 32-byte uniform: direction to the sun and angular radius, then
 linear colour and lux), `lighting.linear_depth`, `lighting.ao`, `lighting.diffuse_indirect`,
 `lighting.reflections`, `lighting.ssr_trace`, `lighting.gi_source`,
-`lighting.lights`, `lighting.froxel_grid`, `lighting.froxel_lights`, `lighting.shadow_cascades`
-and `lighting.shadow_local`. `LightingHandle::sun` gives the same sun on the CPU. The AO signal
+`forward.view_light`, `forward.lights`, `forward.froxel_grid`, `forward.froxel_lights`,
+`forward.probes`, `forward.cascades` and `lighting.shadow_local`. `LightingHandle::sun` gives the same sun on the CPU. The AO signal
 takes at most two à-trous passes; SSGI rays reach 4 m and treat surfaces as 0.25 m thick.
 
 ### Frame timeline (GPU, 60 fps High, 4K output, internal 1440p)

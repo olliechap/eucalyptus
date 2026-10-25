@@ -228,6 +228,28 @@ impl GpuLight {
     }
 }
 
+/// The forward-lighting record is the packed light, byte for byte (LGT-14).
+impl From<GpuLight> for euc_renderer::ForwardLocalLight {
+    fn from(light: GpuLight) -> Self {
+        Self {
+            pos_range: light.pos_range,
+            color: light.color,
+            dir_kind: light.dir_kind,
+            cone: light.cone,
+        }
+    }
+}
+
+const _: () = {
+    assert!(LIGHT_STRIDE == euc_renderer::ForwardLocalLight::BYTES);
+    assert!(KIND_POINT == euc_renderer::FORWARD_KIND_POINT);
+    assert!(KIND_SPOT == euc_renderer::FORWARD_KIND_SPOT);
+    assert!(KIND_QUAD == euc_renderer::FORWARD_KIND_QUAD);
+    assert!(KIND_DISC == euc_renderer::FORWARD_KIND_DISC);
+    assert!(KIND_TRIANGLE == euc_renderer::FORWARD_KIND_TRIANGLE);
+    assert!(AREA_TWO_SIDED == euc_renderer::FORWARD_AREA_TWO_SIDED);
+};
+
 /// Point and spot lights in persistent slots, with the byte ranges that changed since the last
 /// upload.
 #[derive(Default)]

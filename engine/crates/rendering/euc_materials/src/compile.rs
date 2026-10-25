@@ -1832,7 +1832,7 @@ fn fragment_entry(domain: MaterialDomain, uses_normal: bool, variant: ShaderVari
                 "s.normal"
             };
             format!(
-                "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n    return mat_forward(px, s, m, n);\n}}\n"
+                "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n    return mat_forward(px, s, m, n, in.clip.xy);\n}}\n"
             )
         }
         _ => {

@@ -1,0 +1,1313 @@
+//! The forward-lighting contract (REND-07 v1, LGT-14 v2): what forward passes (translucent
+//! surfaces, lit particles) are lit by, at group 2 bindings 2..=9 of their pipelines. The
+//! renderer defines the names, layouts and WGSL ([`crate::shaders::FORWARD_LIGHT_WGSL`]); a
+//! lighting feature publishes into them per view by importing graph resources under the names
+//! below; anything not published is bound from the GPU scene's fallbacks
+//! ([`crate::GpuScene::forward_bindings`]), which shade as v1 does. No feature names another.
+
+use euc_math::{Mat4, Vec3};
+use euc_rhi::{
+    BindGroupEntry, BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferDesc,
+    BufferUsage, CompareFunction, Device, FilterMode, Format, SampleKind, Sampler, SamplerDesc,
+    SamplerKind, ShaderStages, TextureDesc, TextureUsage, TextureView, TextureViewDesc,
+    ViewDimension,
+};
+
+use crate::graph::{BufferRead, GraphBuffer, GraphTexture, PassBuilder, PassContext, TextureRead};
+use crate::RenderError;
+
+/// Most directional lights a forward pass shades.
+pub const MAX_FORWARD_DIRECTIONAL: usize = 4;
+
+/// One directional light for forward passes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForwardDirectional {
+    /// The direction the light travels in (normalised when packed).
+    pub direction: Vec3,
+    /// Linear colour times illuminance, in the units `scene.hdr` is lit in.
+    pub color: [f32; 3],
+}
+
+/// What forward passes (translucent surfaces; later lit particles) are lit by this frame: the
+/// directional lights and the sky's two hemisphere radiances, as the lighting feature lights
+/// the opaque scene. Set in `prepare`; the renderer uploads it after every feature's `prepare`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForwardLight {
+    /// In priority order; packing keeps the first [`MAX_FORWARD_DIRECTIONAL`] with a non-zero
+    /// direction.
+    pub directional: Vec<ForwardDirectional>,
+    /// Radiance of the upper (y ≥ 0) and lower hemisphere.
+    pub sky_up: [f32; 3],
+    pub sky_down: [f32; 3],
+}
+
+impl ForwardLight {
+    pub const BYTES: u64 = 176;
+
+    /// The lights the shader sees: the first four with a direction, normalised.
+    pub fn packed(&self) -> Vec<ForwardDirectional> {
+        self.directional
+            .iter()
+            .filter(|d| d.direction.length() >= 1e-6)
+            .take(MAX_FORWARD_DIRECTIONAL)
+            .map(|d| ForwardDirectional {
+                direction: d.direction.normalize_or_zero(),
+                color: d.color,
+            })
+            .collect()
+    }
+
+    /// The uniform block `FORWARD_LIGHT_WGSL` reads: counts, the two sky radiances, then four
+    /// `(direction, colour)` pairs, each a `vec4`.
+    pub fn to_bytes(&self) -> [u8; 176] {
+        let packed = self.packed();
+        let mut words = [0u32; 44];
+        words[0] = packed.len() as u32;
+        let mut put = |at: usize, v: [f32; 3]| {
+            for (i, c) in v.into_iter().enumerate() {
+                words[at + i] = c.to_bits();
+            }
+        };
+        put(4, self.sky_up);
+        put(8, self.sky_down);
+        for (i, d) in packed.iter().enumerate() {
+            put(12 + 8 * i, [d.direction.x, d.direction.y, d.direction.z]);
+            put(16 + 8 * i, d.color);
+        }
+        let mut out = [0u8; 176];
+        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// Graph names a lighting feature imports per view (one publisher per view).
+/// Uniform, [`ForwardViewLight::BYTES`].
+pub const FORWARD_VIEW_LIGHT: &str = "forward.view_light";
+/// Storage: [`ForwardLocalLight`] records, indexed by the froxel light list.
+pub const FORWARD_LIGHTS: &str = "forward.lights";
+/// Storage: per froxel `(first index, count)` into [`FORWARD_FROXEL_LIGHTS`], two u32s.
+pub const FORWARD_FROXEL_GRID: &str = "forward.froxel_grid";
+/// Storage: light slots per froxel, u32, packed.
+pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
+/// Storage: 9 `vec4<f32>` per probe, x fastest (`(z·dy + y)·dx + x`): L2 SH radiance rgb;
+/// coefficient 0's `w` is 1 for a valid probe, every other `w` is 0.
+pub const FORWARD_PROBES: &str = "forward.probes";
+/// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
+/// least two layers, so its default view is a 2D array.
+pub const FORWARD_CASCADES: &str = "forward.cascades";
+
+/// `ForwardViewLight.counts.y` bits.
+pub const FORWARD_FLAG_LOCAL_LIGHTS: u32 = 1;
+pub const FORWARD_FLAG_SUN_SHADOW: u32 = 2;
+pub const FORWARD_FLAG_PROBES: u32 = 4;
+/// `ForwardLocalLight.dir_kind.w` codes and the area flag in `color.w`; a publisher's light
+/// record uses the same.
+pub const FORWARD_KIND_POINT: u32 = 0;
+pub const FORWARD_KIND_SPOT: u32 = 1;
+pub const FORWARD_KIND_QUAD: u32 = 2;
+pub const FORWARD_KIND_DISC: u32 = 3;
+pub const FORWARD_KIND_TRIANGLE: u32 = 4;
+pub const FORWARD_AREA_TWO_SIDED: u32 = 1;
+/// Most cascades packed.
+pub const MAX_FORWARD_CASCADES: usize = 4;
+
+/// One local light as forward passes read it, 64 bytes. Positions are relative to the GPU
+/// scene origin; a range of 0 lights nothing.
+///
+/// ```text
+/// kind          pos_range        color                dir_kind        cone
+/// point (0)     position, range  rgb × cd, any        any, 0          -1, 0, 1, any
+/// spot (1)      position, range  rgb × cd, any        axis, 1         cos(outer), scale, offset, any
+/// quad (2)      centre, range    rgb × nits, flags    half_v, 2       half_u, any
+/// disc (3)      centre, range    rgb × nits, flags    unit normal, 3  radius, 0, 0, any
+/// triangle (4)  vertex a, range  rgb × nits, flags    edge1, 4        edge2, any
+/// ```
+///
+/// The spot axis is the way the light travels; a quad faces half_u × half_v, a triangle
+/// edge1 × edge2. `flags` is [`FORWARD_AREA_TWO_SIDED`] (and other bits forward passes ignore),
+/// as a float.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForwardLocalLight {
+    pub pos_range: [f32; 4],
+    pub color: [f32; 4],
+    pub dir_kind: [f32; 4],
+    pub cone: [f32; 4],
+}
+
+impl ForwardLocalLight {
+    pub const BYTES: u64 = 64;
+
+    /// The four `vec4`s in field order, little-endian `f32`.
+    pub fn to_bytes(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        let words = self
+            .pos_range
+            .iter()
+            .chain(&self.color)
+            .chain(&self.dir_kind)
+            .chain(&self.cone);
+        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn kind(&self) -> u32 {
+        (self.dir_kind[3] + 0.5) as u32
+    }
+}
+
+/// The froxel grid of a view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForwardFroxels {
+    pub dims: [u32; 3],
+    /// Most lights one froxel's list is read for.
+    pub max_per_froxel: u32,
+    /// Slice near and far (view distance, m).
+    pub near_m: f32,
+    pub far_m: f32,
+    /// Slices per unit of ln(d / near) (perspective) or per metre (orthographic).
+    pub slice_scale: f32,
+    /// Tile size in render pixels.
+    pub tile_px: u32,
+}
+
+/// One cascade of directional light 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForwardCascade {
+    /// Relative to the scene origin, reverse-Z.
+    pub view_proj: Mat4,
+    pub texel_m: f32,
+    pub depth_m: f32,
+    /// The cascade's far split, view distance in metres.
+    pub far_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForwardShadowFilter {
+    /// Cascade resolution in texels (packed as at least 1).
+    pub resolution: u32,
+    pub normal_bias_texels: f32,
+    pub constant_bias_texels: f32,
+    pub radius_texels: f32,
+    /// PCF taps (packed as at least 1).
+    pub samples: u32,
+}
+
+impl Default for ForwardShadowFilter {
+    fn default() -> Self {
+        Self {
+            resolution: 1,
+            normal_bias_texels: 0.0,
+            constant_bias_texels: 0.0,
+            radius_texels: 0.0,
+            samples: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForwardProbeGrid {
+    /// Probe (0, 0, 0), relative to the scene origin.
+    pub origin: Vec3,
+    pub spacing_m: f32,
+    pub dims: [u32; 3],
+}
+
+/// The per-view half of forward lighting (LGT-14), written by the publisher into
+/// [`FORWARD_VIEW_LIGHT`]. `Default` lights nothing beyond [`ForwardLight`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForwardViewLight {
+    /// None: no local lights.
+    pub froxels: Option<ForwardFroxels>,
+    /// Directional light 0's cascades, nearest first. Empty: it is unshadowed.
+    pub cascades: Vec<ForwardCascade>,
+    pub shadow: ForwardShadowFilter,
+    /// None: ambient light is the sky's.
+    pub probes: Option<ForwardProbeGrid>,
+}
+
+impl ForwardViewLight {
+    pub const BYTES: u64 = 432;
+
+    /// The froxels, when every dimension is non-zero.
+    fn live_froxels(&self) -> Option<&ForwardFroxels> {
+        self.froxels
+            .as_ref()
+            .filter(|f| f.dims.iter().all(|d| *d > 0))
+    }
+
+    /// The probe grid, when it has probes and a spacing.
+    fn live_probes(&self) -> Option<&ForwardProbeGrid> {
+        self.probes
+            .as_ref()
+            .filter(|p| p.dims.iter().product::<u32>() > 0 && p.spacing_m > 0.0)
+    }
+
+    /// `counts.y` as packed.
+    pub fn flags(&self) -> u32 {
+        let mut flags = 0;
+        if self.live_froxels().is_some() {
+            flags |= FORWARD_FLAG_LOCAL_LIGHTS;
+        }
+        if !self.cascades.is_empty() {
+            flags |= FORWARD_FLAG_SUN_SHADOW;
+        }
+        if self.live_probes().is_some() {
+            flags |= FORWARD_FLAG_PROBES;
+        }
+        flags
+    }
+
+    /// The uniform block `FORWARD_LIGHT_WGSL` reads as `ForwardViewLight`.
+    pub fn to_bytes(&self) -> [u8; 432] {
+        let mut words = [0u32; 108];
+        let flags = self.flags();
+        if flags == 0 && *self == Self::default() {
+            return [0; 432];
+        }
+        let cascades: Vec<&ForwardCascade> =
+            self.cascades.iter().take(MAX_FORWARD_CASCADES).collect();
+        let f = |v: f32| v.to_bits();
+        words[0] = cascades.len() as u32;
+        words[1] = flags;
+        words[2] = self.shadow.samples.max(1);
+        if let Some(fx) = self.live_froxels() {
+            words[4..8].copy_from_slice(&[fx.dims[0], fx.dims[1], fx.dims[2], fx.max_per_froxel]);
+            words[8..12].copy_from_slice(&[
+                f(fx.near_m),
+                f(fx.far_m),
+                f(fx.slice_scale),
+                f(fx.tile_px as f32),
+            ]);
+        }
+        words[12..16].copy_from_slice(&[
+            f(self.shadow.resolution.max(1) as f32),
+            f(self.shadow.normal_bias_texels),
+            f(self.shadow.constant_bias_texels),
+            f(self.shadow.radius_texels),
+        ]);
+        for (i, c) in cascades.iter().enumerate() {
+            words[16 + i] = f(c.far_m);
+        }
+        if let Some(p) = self.live_probes() {
+            words[20..24].copy_from_slice(&[
+                f(p.origin.x),
+                f(p.origin.y),
+                f(p.origin.z),
+                f(p.spacing_m),
+            ]);
+            words[24..28].copy_from_slice(&[
+                p.dims[0],
+                p.dims[1],
+                p.dims[2],
+                p.dims.iter().product(),
+            ]);
+        }
+        for (i, c) in cascades.iter().enumerate() {
+            let at = 28 + 20 * i;
+            for (k, v) in c
+                .view_proj
+                .to_cols_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                words[at + k] = f(v);
+            }
+            words[at + 16..at + 20].copy_from_slice(&[f(c.texel_m), f(c.depth_m), f(c.far_m), 0]);
+        }
+        let mut out = [0u8; 432];
+        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// The cascade binding's type: a depth 2D array.
+const DEPTH_2D_ARRAY: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Depth,
+    dimension: ViewDimension::D2Array,
+    multisampled: false,
+};
+
+/// Group 2 bindings 2..=9 of every forward pipeline, visible to `visibility`:
+/// 2 ForwardLight (uniform), 3 ForwardViewLight (uniform), 4 lights, 5 froxel grid,
+/// 6 froxel lights, 7 probes (storage, read), 8 cascades (depth, 2D array),
+/// 9 shadow sampler (comparison). Bindings 0 and 1 are the pipeline's own (the translucent
+/// list; materials' scene depth); 10 and up are reserved (local shadows or VSM, fog, captures).
+pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
+    let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
+    vec![
+        entry(2, BindingType::UniformBuffer),
+        entry(3, BindingType::UniformBuffer),
+        entry(4, BindingType::STORAGE_READ),
+        entry(5, BindingType::STORAGE_READ),
+        entry(6, BindingType::STORAGE_READ),
+        entry(7, BindingType::STORAGE_READ),
+        entry(8, DEPTH_2D_ARRAY),
+        entry(9, BindingType::Sampler(SamplerKind::Comparison)),
+    ]
+}
+
+/// What the GPU scene keeps for forward passes: the frame's ForwardLight and a fallback for
+/// every input a feature may not publish ([`crate::GpuScene::forward_bindings`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ForwardBindings {
+    /// Binding 2: [`crate::GpuScene::forward_light_buffer`].
+    pub light: Buffer,
+    /// Fallbacks for 3 to 8: a zero ForwardViewLight (432 bytes), one zero light (64), one
+    /// empty froxel (8), one index (4), one invalid probe (144), and a 1×1, one-layer
+    /// Depth32Float texture (SAMPLED | DEPTH_STENCIL) as an explicit D2Array view.
+    pub view_light: Buffer,
+    pub lights: Buffer,
+    pub froxel_grid: Buffer,
+    pub froxel_lights: Buffer,
+    pub probes: Buffer,
+    pub cascades: TextureView,
+    /// Binding 9, always the renderer's: a linear `GreaterEqual` comparison sampler for
+    /// reverse-Z shadow maps.
+    pub shadow_sampler: Sampler,
+}
+
+impl ForwardBindings {
+    /// The fallbacks, created with the GPU scene; they live as long as the device.
+    pub(crate) fn new(device: &Device, light: Buffer) -> Result<Self, RenderError> {
+        let zeros = |label: &str, size: u64, usage: BufferUsage| -> Result<Buffer, RenderError> {
+            let buffer = device.create_buffer(&BufferDesc::new(
+                label,
+                size,
+                usage | BufferUsage::COPY_DST | BufferUsage::COPY_SRC,
+            ))?;
+            device.write_buffer(buffer, 0, &vec![0u8; size as usize])?;
+            Ok(buffer)
+        };
+        let storage = BufferUsage::STORAGE;
+        let cascade_texture = device.create_texture(
+            &TextureDesc::d2(
+                "renderer.forward.cascades",
+                1,
+                1,
+                Format::Depth32Float,
+                TextureUsage::SAMPLED | TextureUsage::DEPTH_STENCIL,
+            )
+            .with_layers(1),
+        )?;
+        let cascades = device.create_texture_view(
+            cascade_texture,
+            &TextureViewDesc {
+                dimension: Some(ViewDimension::D2Array),
+                ..TextureViewDesc::default()
+            },
+        )?;
+        let shadow_sampler = device.create_sampler(&SamplerDesc {
+            label: "renderer.forward.shadow".into(),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mip_filter: FilterMode::Nearest,
+            address: Default::default(),
+            anisotropy: 1,
+            compare: Some(CompareFunction::GreaterEqual),
+        })?;
+        Ok(Self {
+            light,
+            view_light: zeros(
+                "renderer.forward.view_light",
+                ForwardViewLight::BYTES,
+                BufferUsage::UNIFORM,
+            )?,
+            lights: zeros("renderer.forward.lights", ForwardLocalLight::BYTES, storage)?,
+            froxel_grid: zeros("renderer.forward.froxel_grid", 8, storage)?,
+            froxel_lights: zeros("renderer.forward.froxel_lights", 4, storage)?,
+            probes: zeros("renderer.forward.probes", 144, storage)?,
+            cascades,
+            shadow_sampler,
+        })
+    }
+}
+
+/// A forward pass's reads of its view's published forward lighting. Declared in setup,
+/// resolved in the executor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForwardLightReads {
+    view_light: Option<GraphBuffer>,
+    lights: Option<GraphBuffer>,
+    froxel_grid: Option<GraphBuffer>,
+    froxel_lights: Option<GraphBuffer>,
+    probes: Option<GraphBuffer>,
+    cascades: Option<GraphTexture>,
+}
+
+impl ForwardLightReads {
+    /// Declares a read of each `forward.*` resource the pass's view has: the view light as
+    /// `BufferRead::Uniform`, the four buffers as `BufferRead::Storage`, the cascades as
+    /// `TextureRead::Sampled`. Absent ones stay unread.
+    pub fn declare(pass: &mut PassBuilder<'_>) -> Self {
+        let mut buffer =
+            |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
+        let view_light = buffer(FORWARD_VIEW_LIGHT, BufferRead::Uniform);
+        let lights = buffer(FORWARD_LIGHTS, BufferRead::Storage);
+        let froxel_grid = buffer(FORWARD_FROXEL_GRID, BufferRead::Storage);
+        let froxel_lights = buffer(FORWARD_FROXEL_LIGHTS, BufferRead::Storage);
+        let probes = buffer(FORWARD_PROBES, BufferRead::Storage);
+        let cascades = pass
+            .texture(FORWARD_CASCADES)
+            .map(|t| pass.read_texture(t, TextureRead::Sampled));
+        Self {
+            view_light,
+            lights,
+            froxel_grid,
+            froxel_lights,
+            probes,
+            cascades,
+        }
+    }
+
+    /// The view has `forward.view_light`: a feature published forward lighting for it.
+    pub fn published(&self) -> bool {
+        self.view_light.is_some()
+    }
+
+    /// Entries for bindings 2..=9 in binding order: each published resource, else its
+    /// fallback. A published `forward.cascades` whose texture has fewer than two array layers
+    /// binds the fallback.
+    pub fn entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> Vec<BindGroupEntry> {
+        let buffer = |read: Option<GraphBuffer>, fallback: Buffer| {
+            BindingResource::buffer(read.and_then(|b| ctx.buffer(b)).unwrap_or(fallback))
+        };
+        let cascades = self
+            .cascades
+            .and_then(|t| ctx.texture(t))
+            .filter(|t| {
+                let layers = ctx.device.texture_desc(*t).map_or(0, |d| d.array_layers);
+                debug_assert!(
+                    layers >= 2,
+                    "{FORWARD_CASCADES} needs at least two layers, has {layers}"
+                );
+                layers >= 2
+            })
+            .map_or(
+                BindingResource::View(bindings.cascades),
+                BindingResource::Texture,
+            );
+        let resources = [
+            BindingResource::buffer(bindings.light),
+            buffer(self.view_light, bindings.view_light),
+            buffer(self.lights, bindings.lights),
+            buffer(self.froxel_grid, bindings.froxel_grid),
+            buffer(self.froxel_lights, bindings.froxel_lights),
+            buffer(self.probes, bindings.probes),
+            cascades,
+            BindingResource::Sampler(bindings.shadow_sampler),
+        ];
+        resources
+            .into_iter()
+            .zip(2..)
+            .map(|(resource, binding)| BindGroupEntry { binding, resource })
+            .collect()
+    }
+}
+
+/// The CPU copy of `FORWARD_LIGHT_WGSL`, term for term: the goldens' reference.
+pub mod twin {
+    use std::f32::consts::PI;
+
+    use euc_math::Vec3;
+
+    use super::{
+        ForwardLight, ForwardLocalLight, ForwardViewLight, FORWARD_AREA_TWO_SIDED,
+        FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, MAX_FORWARD_CASCADES,
+    };
+
+    pub(crate) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    pub(crate) fn mul(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+    }
+
+    pub(crate) fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
+        [a[0] * s, a[1] * s, a[2] * s]
+    }
+
+    pub(crate) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+        [
+            a[0] * (1.0 - t) + b[0] * t,
+            a[1] * (1.0 - t) + b[1] * t,
+            a[2] * (1.0 - t) + b[2] * t,
+        ]
+    }
+
+    fn v3(a: [f32; 4]) -> Vec3 {
+        Vec3::new(a[0], a[1], a[2])
+    }
+
+    /// `fwd_brdf`: Lambert plus GGX (the deferred resolve's BRDF) split into (diffuse, specular),
+    /// each times n·l.
+    pub fn brdf(
+        n: Vec3,
+        v: Vec3,
+        l: Vec3,
+        base: [f32; 3],
+        roughness: f32,
+        metallic: f32,
+    ) -> ([f32; 3], [f32; 3]) {
+        let nl = n.dot(l).max(0.0);
+        if nl <= 0.0 {
+            return ([0.0; 3], [0.0; 3]);
+        }
+        let nv = n.dot(v).abs().max(1e-4);
+        let h = (v + l).normalize_or_zero();
+        let nh = n.dot(h).clamp(0.0, 1.0);
+        let vh = v.dot(h).clamp(0.0, 1.0);
+        let roughness = roughness.clamp(0.045, 1.0);
+        let a = roughness * roughness;
+        let a2 = a * a;
+        let f = (nh * a2 - nh) * nh + 1.0;
+        let d = a2 / (PI * f * f);
+        let gv = nl * (nv * nv * (1.0 - a2) + a2).sqrt();
+        let gl = nv * (nl * nl * (1.0 - a2) + a2).sqrt();
+        let vis = 0.5 / (gv + gl).max(1e-5);
+        let f0 = mix([0.04; 3], base, metallic);
+        let w = (1.0 - vh).powf(5.0);
+        let fresnel = add(f0, scale([1.0 - f0[0], 1.0 - f0[1], 1.0 - f0[2]], w));
+        (
+            scale(base, (1.0 - metallic) / PI * nl),
+            scale(fresnel, d * vis * nl),
+        )
+    }
+
+    /// `fwd_env_brdf`: Karis' analytic fit.
+    pub fn env_brdf(f0: [f32; 3], roughness: f32, nv: f32) -> [f32; 3] {
+        let c0 = [-1.0, -0.0275, -0.572, 0.022];
+        let c1 = [1.0, 0.0425, 1.04, -0.04];
+        let r: [f32; 4] = std::array::from_fn(|i| roughness * c0[i] + c1[i]);
+        let a004 = (r[0] * r[0]).min((-9.28 * nv).exp2()) * r[0] + r[1];
+        let ab = [-1.04 * a004 + r[2], 1.04 * a004 + r[3]];
+        [
+            f0[0] * ab[0] + ab[1],
+            f0[1] * ab[0] + ab[1],
+            f0[2] * ab[0] + ab[1],
+        ]
+    }
+
+    pub fn sky_radiance(light: &ForwardLight, d: Vec3) -> [f32; 3] {
+        if d.y >= 0.0 {
+            light.sky_up
+        } else {
+            light.sky_down
+        }
+    }
+
+    pub fn sky_irradiance(light: &ForwardLight, n: Vec3) -> [f32; 3] {
+        let t = 0.5 + 0.5 * n.y.clamp(-1.0, 1.0);
+        scale(
+            add(scale(light.sky_up, t), scale(light.sky_down, 1.0 - t)),
+            PI,
+        )
+    }
+
+    /// `fwd_area_normal`.
+    fn area_normal(light: &ForwardLocalLight, kind: u32) -> Vec3 {
+        let (dir, cone) = (v3(light.dir_kind), v3(light.cone));
+        if kind == FORWARD_KIND_QUAD {
+            return cone.cross(dir).normalize_or_zero();
+        }
+        if kind == FORWARD_KIND_TRIANGLE {
+            return dir.cross(cone).normalize_or_zero();
+        }
+        dir.normalize_or_zero()
+    }
+
+    /// `fwd_area_center_extent`: the centre (a triangle's centroid) and the largest distance
+    /// from it to the emitter's edge.
+    fn area_center_extent(light: &ForwardLocalLight, kind: u32) -> (Vec3, f32) {
+        let p = v3(light.pos_range);
+        let (dir, cone) = (v3(light.dir_kind), v3(light.cone));
+        if kind == FORWARD_KIND_QUAD {
+            return (p, (cone + dir).length().max((cone - dir).length()));
+        }
+        if kind == FORWARD_KIND_TRIANGLE {
+            let g = p + (dir + cone) * (1.0 / 3.0);
+            let e = (p - g)
+                .length()
+                .max((p + dir - g).length())
+                .max((p + cone - g).length());
+            return (g, e);
+        }
+        (p, light.cone[0].max(0.0))
+    }
+
+    /// `fwd_area_size`: one face's area.
+    fn area_size(light: &ForwardLocalLight, kind: u32) -> f32 {
+        let (dir, cone) = (v3(light.dir_kind), v3(light.cone));
+        if kind == FORWARD_KIND_QUAD {
+            return 4.0 * cone.cross(dir).length();
+        }
+        if kind == FORWARD_KIND_TRIANGLE {
+            return 0.5 * dir.cross(cone).length();
+        }
+        PI * light.cone[0] * light.cone[0]
+    }
+
+    /// `fwd_local`: one local light at `p`, unshadowed; (diffuse, specular).
+    pub fn local(
+        light: &ForwardLocalLight,
+        p: Vec3,
+        n: Vec3,
+        v: Vec3,
+        base: [f32; 3],
+        roughness: f32,
+        metallic: f32,
+    ) -> ([f32; 3], [f32; 3]) {
+        let zero = ([0.0; 3], [0.0; 3]);
+        let kind = light.kind();
+        let range = light.pos_range[3];
+        let color = [light.color[0], light.color[1], light.color[2]];
+        if kind >= FORWARD_KIND_QUAD {
+            let two_sided = ((light.color[3] + 0.5) as u32 & FORWARD_AREA_TWO_SIDED) != 0;
+            let normal = area_normal(light, kind);
+            if !two_sided && normal.dot(p - v3(light.pos_range)) <= 0.0 {
+                return zero;
+            }
+            let (centre, extent) = area_center_extent(light, kind);
+            let d = ((p - centre).length() - extent).max(0.0);
+            let ratio = d * d / (range * range).max(1e-8);
+            let w = (1.0 - ratio * ratio).clamp(0.0, 1.0);
+            let window = w * w;
+            if window <= 0.0 {
+                return zero;
+            }
+            let to = centre - p;
+            let d2 = to.dot(to).max(1e-8);
+            let l = to * (1.0 / d2.sqrt());
+            let cos_l = -normal.dot(l);
+            let cos_l = if two_sided {
+                cos_l.abs()
+            } else {
+                cos_l.max(0.0)
+            };
+            let (bd, bs) = brdf(n, v, l, base, roughness, metallic);
+            let s = scale(color, area_size(light, kind) * cos_l / d2 * window);
+            return (mul(bd, s), mul(bs, s));
+        }
+        let to_light = v3(light.pos_range) - p;
+        let dist2 = to_light.dot(to_light);
+        if dist2 >= range * range {
+            return zero;
+        }
+        let dist = dist2.sqrt();
+        let l = to_light * (1.0 / dist.max(1e-5));
+        let ratio = dist2 / (range * range);
+        let window = (1.0 - ratio * ratio).clamp(0.0, 1.0);
+        let mut attenuation = window * window / dist2.max(1e-4);
+        if kind == FORWARD_KIND_SPOT {
+            let a = ((l * -1.0).dot(v3(light.dir_kind)) * light.cone[1] + light.cone[2])
+                .clamp(0.0, 1.0);
+            attenuation *= a * a;
+        }
+        if attenuation <= 0.0 {
+            return zero;
+        }
+        let (bd, bs) = brdf(n, v, l, base, roughness, metallic);
+        (
+            scale(mul(bd, color), attenuation),
+            scale(mul(bs, color), attenuation),
+        )
+    }
+
+    /// `fwd_froxel`; None when the view has no froxels (LOCAL_LIGHTS clear).
+    pub fn froxel(
+        view: &ForwardViewLight,
+        pixel: [f32; 2],
+        view_depth: f32,
+        perspective: bool,
+    ) -> Option<u32> {
+        let fx = view.live_froxels()?;
+        let g = fx.dims.map(|d| d.max(1));
+        let tile_px = (fx.tile_px as f32).max(1.0);
+        let tile = pixel.map(|p| (p.max(0.0) / tile_px) as u32);
+        let near = fx.near_m.max(1e-6);
+        let k = if perspective {
+            (view_depth.max(1e-6) / near).ln() * fx.slice_scale
+        } else {
+            (view_depth - near) * fx.slice_scale
+        };
+        let slice = (k.floor().max(0.0) as u32).min(g[2] - 1);
+        Some((slice * g[1] + tile[1].min(g[1] - 1)) * g[0] + tile[0].min(g[0] - 1))
+    }
+
+    /// `fwd_cascade_index` over the packed cascades.
+    pub fn cascade_index(view: &ForwardViewLight, view_depth: f32) -> usize {
+        let count = view.cascades.len().min(MAX_FORWARD_CASCADES);
+        view.cascades[..count]
+            .iter()
+            .position(|c| view_depth < c.far_m)
+            .unwrap_or(count)
+    }
+
+    /// `fwd_probe_sh`: the blended coefficients, or None where it gives weight 0 (or PROBES
+    /// clear). `probes` is the buffer, 9 entries per probe.
+    pub fn probe_sh(
+        view: &ForwardViewLight,
+        probes: &[[f32; 4]],
+        p: Vec3,
+    ) -> Option<[[f32; 3]; 9]> {
+        let grid = view.live_probes()?;
+        let dims = grid.dims;
+        let g = (p - grid.origin) * (1.0 / grid.spacing_m);
+        let g = [g.x, g.y, g.z];
+        if (0..3).any(|i| g[i] < 0.0 || g[i] > dims[i] as f32 - 1.0) {
+            return None;
+        }
+        let base: [u32; 3] = std::array::from_fn(|i| (g[i].floor() as u32).min(dims[i].max(2) - 2));
+        let t: [f32; 3] = std::array::from_fn(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
+        let mut out = [[0.0f32; 3]; 9];
+        let mut weight = 0.0;
+        for corner in 0..8u32 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let c: [u32; 3] = std::array::from_fn(|i| (base[i] + o[i]).min(dims[i] - 1));
+            let index = ((c[2] * dims[1] + c[1]) * dims[0] + c[0]) as usize;
+            if (index + 1) * 9 > probes.len() {
+                continue;
+            }
+            if probes[index * 9][3] < 0.5 {
+                continue;
+            }
+            let w: f32 = (0..3)
+                .map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] })
+                .product();
+            if w <= 0.0 {
+                continue;
+            }
+            for (k, coefficient) in out.iter_mut().enumerate() {
+                let c = probes[index * 9 + k];
+                *coefficient = add(*coefficient, [c[0] * w, c[1] * w, c[2] * w]);
+            }
+            weight += w;
+        }
+        if weight <= 1e-6 {
+            return None;
+        }
+        Some(out.map(|c| scale(c, 1.0 / weight)))
+    }
+
+    fn sh_basis(d: Vec3) -> [f32; 9] {
+        [
+            0.282095,
+            0.488603 * d.y,
+            0.488603 * d.z,
+            0.488603 * d.x,
+            1.092548 * d.x * d.y,
+            1.092548 * d.y * d.z,
+            0.315392 * (3.0 * d.z * d.z - 1.0),
+            1.092548 * d.x * d.z,
+            0.546274 * (d.x * d.x - d.y * d.y),
+        ]
+    }
+
+    /// `fwd_sh_radiance`: clamped at 0, as the WGSL.
+    pub fn sh_radiance(sh: &[[f32; 3]; 9], d: Vec3) -> [f32; 3] {
+        let b = sh_basis(d);
+        let out = (0..9).fold([0.0; 3], |acc, k| add(acc, scale(sh[k], b[k])));
+        out.map(|c| c.max(0.0))
+    }
+
+    pub fn sh_irradiance(sh: &[[f32; 3]; 9], n: Vec3) -> [f32; 3] {
+        let b = sh_basis(n);
+        let out = (0..9).fold([0.0; 3], |acc, k| {
+            let a = match k {
+                0 => PI,
+                1..=3 => 2.0 * PI / 3.0,
+                _ => PI / 4.0,
+            };
+            add(acc, scale(sh[k], b[k] * a))
+        });
+        out.map(|c| c.max(0.0))
+    }
+
+    /// What one fragment's forward lighting sees beyond ForwardLight, already looked up.
+    #[derive(Clone, Copy, Debug)]
+    pub struct ForwardInputs<'a> {
+        /// World position relative to the scene origin.
+        pub position: Vec3,
+        /// The local lights its froxel lists, in list order.
+        pub locals: &'a [ForwardLocalLight],
+        /// Directional light 0's cascade visibility (1 unshadowed).
+        pub sun_visibility: f32,
+        /// probe_sh at `position`, or None for the sky.
+        pub probe: Option<[[f32; 3]; 9]>,
+    }
+
+    impl ForwardInputs<'static> {
+        /// No local lights, unshadowed, the sky: what a fragment sees with nothing published.
+        pub fn none() -> Self {
+            Self {
+                position: Vec3::new(0.0, 0.0, 0.0),
+                locals: &[],
+                sun_visibility: 1.0,
+                probe: None,
+            }
+        }
+    }
+
+    /// `fwd_direct` given the inputs: directional lights in packed order, light 0 times
+    /// `sun_visibility`, then each local in order.
+    pub fn direct(
+        light: &ForwardLight,
+        inputs: &ForwardInputs<'_>,
+        n: Vec3,
+        v: Vec3,
+        base: [f32; 3],
+        roughness: f32,
+        metallic: f32,
+    ) -> ([f32; 3], [f32; 3]) {
+        let mut diffuse = [0.0; 3];
+        let mut specular = [0.0; 3];
+        for (i, d) in light.packed().iter().enumerate() {
+            let l = d.direction * -1.0;
+            let (bd, bs) = brdf(n, v, l, base, roughness, metallic);
+            let shadow = if i == 0 { inputs.sun_visibility } else { 1.0 };
+            diffuse = add(diffuse, scale(mul(bd, d.color), shadow));
+            specular = add(specular, scale(mul(bs, d.color), shadow));
+        }
+        for local_light in inputs.locals {
+            let (bd, bs) = local(
+                local_light,
+                inputs.position,
+                n,
+                v,
+                base,
+                roughness,
+                metallic,
+            );
+            diffuse = add(diffuse, bd);
+            specular = add(specular, bs);
+        }
+        (diffuse, specular)
+    }
+
+    /// `fwd_irradiance_from`: the probes where they cover the point, else the sky.
+    pub fn irradiance_from(
+        light: &ForwardLight,
+        probe: Option<&[[f32; 3]; 9]>,
+        n: Vec3,
+    ) -> [f32; 3] {
+        match probe {
+            Some(sh) => sh_irradiance(sh, n),
+            None => sky_irradiance(light, n),
+        }
+    }
+
+    /// `fwd_radiance_from`.
+    pub fn radiance_from(light: &ForwardLight, probe: Option<&[[f32; 3]; 9]>, d: Vec3) -> [f32; 3] {
+        match probe {
+            Some(sh) => sh_radiance(sh, d),
+            None => sky_radiance(light, d),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::twin::{self, ForwardInputs};
+    use super::*;
+
+    fn word(bytes: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
+    }
+
+    fn float(bytes: &[u8], i: usize) -> f32 {
+        f32::from_bits(word(bytes, i))
+    }
+
+    fn cascade(far_m: f32) -> ForwardCascade {
+        ForwardCascade {
+            view_proj: Mat4::from_cols_array(std::array::from_fn(|c| {
+                std::array::from_fn(|r| (c * 4 + r) as f32 + far_m)
+            })),
+            texel_m: far_m * 0.01,
+            depth_m: far_m * 2.0,
+            far_m,
+        }
+    }
+
+    fn froxels(dims: [u32; 3]) -> ForwardFroxels {
+        ForwardFroxels {
+            dims,
+            max_per_froxel: 32,
+            near_m: 0.1,
+            far_m: 500.0,
+            slice_scale: 2.5,
+            tile_px: 64,
+        }
+    }
+
+    #[test]
+    fn forward_view_light_packs_like_the_wgsl() {
+        assert_eq!(ForwardViewLight::default().to_bytes(), [0u8; 432]);
+        assert_eq!(ForwardViewLight::default().flags(), 0);
+        let view = ForwardViewLight {
+            froxels: Some(froxels([16, 9, 24])),
+            cascades: (1..=5).map(|i| cascade(i as f32 * 10.0)).collect(),
+            shadow: ForwardShadowFilter {
+                resolution: 0,
+                normal_bias_texels: 1.5,
+                constant_bias_texels: 0.5,
+                radius_texels: 2.0,
+                samples: 0,
+            },
+            probes: Some(ForwardProbeGrid {
+                origin: Vec3::new(-1.0, 2.0, -3.0),
+                spacing_m: 4.0,
+                dims: [2, 3, 4],
+            }),
+        };
+        let b = view.to_bytes();
+        assert_eq!(b.len() as u64, ForwardViewLight::BYTES);
+        let all = FORWARD_FLAG_LOCAL_LIGHTS | FORWARD_FLAG_SUN_SHADOW | FORWARD_FLAG_PROBES;
+        // counts: four of five cascades, the flags, samples 0 packs as 1.
+        assert_eq!(
+            [word(&b, 0), word(&b, 1), word(&b, 2), word(&b, 3)],
+            [4, all, 1, 0]
+        );
+        // grid at 16, cluster at 32.
+        assert_eq!(
+            [word(&b, 4), word(&b, 5), word(&b, 6), word(&b, 7)],
+            [16, 9, 24, 32]
+        );
+        assert_eq!(
+            [float(&b, 8), float(&b, 9), float(&b, 10), float(&b, 11)],
+            [0.1, 500.0, 2.5, 64.0]
+        );
+        // shadow at 48: resolution 0 packs as 1.
+        assert_eq!(
+            [float(&b, 12), float(&b, 13), float(&b, 14), float(&b, 15)],
+            [1.0, 1.5, 0.5, 2.0]
+        );
+        // splits at 64: each cascade's far split.
+        assert_eq!(
+            [float(&b, 16), float(&b, 17), float(&b, 18), float(&b, 19)],
+            [10.0, 20.0, 30.0, 40.0]
+        );
+        // probes at 80 and 96.
+        assert_eq!(
+            [float(&b, 20), float(&b, 21), float(&b, 22), float(&b, 23)],
+            [-1.0, 2.0, -3.0, 4.0]
+        );
+        assert_eq!(
+            [word(&b, 24), word(&b, 25), word(&b, 26), word(&b, 27)],
+            [2, 3, 4, 24]
+        );
+        // cascades[i] at 112 + 80 i: the matrix column-major, then the params.
+        for i in 0..4 {
+            let at = 28 + 20 * i;
+            let c = cascade((i + 1) as f32 * 10.0);
+            let cols: Vec<f32> = c.view_proj.to_cols_array().into_iter().flatten().collect();
+            for (k, v) in cols.iter().enumerate() {
+                assert_eq!(float(&b, at + k), *v);
+            }
+            assert_eq!(
+                [
+                    float(&b, at + 16),
+                    float(&b, at + 17),
+                    float(&b, at + 18),
+                    float(&b, at + 19)
+                ],
+                [c.texel_m, c.depth_m, c.far_m, 0.0]
+            );
+        }
+        // A zero dimension turns local lights off; spacing 0 turns probes off.
+        let mut off = view.clone();
+        off.froxels = Some(froxels([16, 0, 24]));
+        off.probes.as_mut().unwrap().spacing_m = 0.0;
+        off.cascades.clear();
+        assert_eq!(off.flags(), 0);
+        let b = off.to_bytes();
+        assert_eq!(word(&b, 0), 0);
+        assert!((4..12).chain(16..28).all(|i| word(&b, i) == 0));
+    }
+
+    #[test]
+    fn forward_local_light_is_64_bytes_in_field_order() {
+        let light = ForwardLocalLight {
+            pos_range: [1.0, 2.0, 3.0, 4.0],
+            color: [5.0, 6.0, 7.0, 8.0],
+            dir_kind: [9.0, 10.0, 11.0, 2.0],
+            cone: [13.0, 14.0, 15.0, 16.0],
+        };
+        let b = light.to_bytes();
+        assert_eq!(b.len() as u64, ForwardLocalLight::BYTES);
+        let expected = [
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 2.0, 13.0, 14.0, 15.0, 16.0,
+        ];
+        for (i, e) in expected.iter().enumerate() {
+            assert_eq!(float(&b, i), *e);
+        }
+        assert_eq!(light.kind(), FORWARD_KIND_QUAD);
+    }
+
+    #[test]
+    fn forward_constants_match_the_wgsl() {
+        let constant = |name: &str| -> u32 {
+            let prefix = format!("const {name}: u32 = ");
+            crate::shaders::FORWARD_LIGHT_WGSL
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+                .unwrap_or_else(|| panic!("{name} is not in FORWARD_LIGHT_WGSL"))
+                .trim_end_matches("u;")
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(constant("FWD_LOCAL_LIGHTS"), FORWARD_FLAG_LOCAL_LIGHTS);
+        assert_eq!(constant("FWD_SUN_SHADOW"), FORWARD_FLAG_SUN_SHADOW);
+        assert_eq!(constant("FWD_PROBES"), FORWARD_FLAG_PROBES);
+        assert_eq!(constant("FWD_KIND_SPOT"), FORWARD_KIND_SPOT);
+        assert_eq!(constant("FWD_KIND_QUAD"), FORWARD_KIND_QUAD);
+        assert_eq!(constant("FWD_KIND_DISC"), FORWARD_KIND_DISC);
+        assert_eq!(constant("FWD_KIND_TRIANGLE"), FORWARD_KIND_TRIANGLE);
+        assert_eq!(constant("FWD_AREA_TWO_SIDED"), FORWARD_AREA_TWO_SIDED);
+    }
+
+    #[test]
+    fn forward_layout_is_bindings_2_to_9() {
+        let entries = forward_light_layout_entries(ShaderStages::FRAGMENT);
+        let bindings: Vec<u32> = entries.iter().map(|e| e.binding).collect();
+        assert_eq!(bindings, (2..=9).collect::<Vec<_>>());
+        let types: Vec<BindingType> = entries.iter().map(|e| e.ty).collect();
+        assert_eq!(
+            types,
+            [
+                BindingType::UniformBuffer,
+                BindingType::UniformBuffer,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                DEPTH_2D_ARRAY,
+                BindingType::Sampler(SamplerKind::Comparison),
+            ]
+        );
+        let desc = crate::translucent_layout_desc();
+        let mut bindings: Vec<u32> = desc.entries.iter().map(|e| e.binding).collect();
+        bindings.sort_unstable();
+        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let fragment: Vec<BindingType> = desc
+            .entries
+            .iter()
+            .filter(|e| e.visibility.contains(ShaderStages::FRAGMENT))
+            .map(|e| e.ty)
+            .collect();
+        let count = |ty: BindingType| fragment.iter().filter(|t| **t == ty).count();
+        assert_eq!(count(BindingType::STORAGE_READ), 4);
+        assert_eq!(count(BindingType::UniformBuffer), 2);
+        assert_eq!(count(DEPTH_2D_ARRAY), 1);
+        assert_eq!(count(BindingType::Sampler(SamplerKind::Comparison)), 1);
+    }
+
+    #[test]
+    fn twin_froxel_matches_the_resolve_rule() {
+        let mut view = ForwardViewLight {
+            froxels: Some(ForwardFroxels {
+                dims: [4, 3, 8],
+                max_per_froxel: 8,
+                near_m: 0.5,
+                far_m: 128.0,
+                slice_scale: 8.0 / (128.0f32 / 0.5).ln(),
+                tile_px: 16,
+            }),
+            ..ForwardViewLight::default()
+        };
+        // Perspective: slice from ln(d / near); tile from the pixel.
+        let k = |d: f32| ((d / 0.5f32).ln() * 8.0 / 256.0f32.ln()).floor() as u32;
+        assert_eq!(
+            twin::froxel(&view, [20.0, 40.0], 3.0, true),
+            Some((k(3.0) * 3 + 2) * 4 + 1)
+        );
+        // A tile past the grid clamps to the last column and row.
+        assert_eq!(
+            twin::froxel(&view, [500.0, 500.0], 3.0, true),
+            Some((k(3.0) * 3 + 2) * 4 + 3)
+        );
+        // Before near: slice 0; past far: the last slice.
+        assert_eq!(twin::froxel(&view, [0.0, 0.0], 0.1, true), Some(0));
+        assert_eq!(twin::froxel(&view, [0.0, 0.0], 1e6, true), Some(7 * 12));
+        // Orthographic: slice from metres past near.
+        if let Some(f) = view.froxels.as_mut() {
+            f.slice_scale = 0.5;
+        }
+        assert_eq!(twin::froxel(&view, [0.0, 0.0], 6.5, false), Some(3 * 12));
+        view.froxels = None;
+        assert_eq!(twin::froxel(&view, [0.0, 0.0], 3.0, true), None);
+    }
+
+    /// A 2×2×2 grid of probes; probe i's coefficient k is `(i, k, 1)`.
+    fn probe_buffer(count: usize, invalid: &[usize]) -> Vec<[f32; 4]> {
+        (0..count)
+            .flat_map(|i| {
+                (0..9).map(move |k| {
+                    let w = if k == 0 && !invalid.contains(&i) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    [i as f32, k as f32, 1.0, w]
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn twin_cascade_index_and_probe_blend() {
+        let mut view = ForwardViewLight {
+            cascades: vec![cascade(10.0), cascade(30.0), cascade(80.0)],
+            probes: Some(ForwardProbeGrid {
+                origin: Vec3::new(0.0, 0.0, 0.0),
+                spacing_m: 2.0,
+                dims: [2, 2, 2],
+            }),
+            ..ForwardViewLight::default()
+        };
+        assert_eq!(twin::cascade_index(&view, 5.0), 0);
+        // Equal to a split goes to the next cascade; past the last returns the count.
+        assert_eq!(twin::cascade_index(&view, 10.0), 1);
+        assert_eq!(twin::cascade_index(&view, 79.9), 2);
+        assert_eq!(twin::cascade_index(&view, 80.0), 3);
+        // Trilinear inside the volume.
+        let probes = probe_buffer(8, &[]);
+        let p = Vec3::new(0.5, 1.0, 1.5);
+        let t = [0.25f32, 0.5, 0.75];
+        let sh = twin::probe_sh(&view, &probes, p).unwrap();
+        let mut expected = 0.0;
+        for corner in 0..8usize {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let w: f32 = (0..3)
+                .map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] })
+                .product();
+            expected += w * corner as f32;
+        }
+        assert!((sh[0][0] - expected).abs() < 1e-5, "{sh:?}");
+        assert!((sh[4][1] - 4.0).abs() < 1e-5 && (sh[4][2] - 1.0).abs() < 1e-5);
+        // An invalid corner is skipped and the weights renormalise: at a corner's own
+        // position only that probe has weight, so skipping it leaves its neighbours.
+        let without = probe_buffer(8, &[0]);
+        let at_zero = twin::probe_sh(&view, &without, Vec3::new(0.0, 0.0, 0.0));
+        assert!(at_zero.is_none(), "probe 0 alone has weight there");
+        let near_zero = twin::probe_sh(&view, &without, Vec3::new(0.2, 0.0, 0.0)).unwrap();
+        assert!(
+            (near_zero[0][0] - 1.0).abs() < 1e-5,
+            "only probe 1 is left: {near_zero:?}"
+        );
+        // Outside the volume: None.
+        assert!(twin::probe_sh(&view, &probes, Vec3::new(-0.1, 0.0, 0.0)).is_none());
+        assert!(twin::probe_sh(&view, &probes, Vec3::new(0.0, 2.1, 0.0)).is_none());
+        // A buffer shorter than the volume skips the missing probes.
+        let short = probe_buffer(4, &[]);
+        let sh = twin::probe_sh(&view, &short, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        assert!((sh[0][0] - 0.0).abs() < 1e-5, "{sh:?}");
+        view.probes = None;
+        assert!(twin::probe_sh(&view, &probes, p).is_none());
+    }
+
+    fn point(at: [f32; 3], range: f32) -> ForwardLocalLight {
+        ForwardLocalLight {
+            pos_range: [at[0], at[1], at[2], range],
+            color: [10.0, 10.0, 10.0, 0.0],
+            dir_kind: [0.0, 0.0, 0.0, FORWARD_KIND_POINT as f32],
+            cone: [-1.0, 0.0, 1.0, 0.0],
+        }
+    }
+
+    fn sum((d, s): ([f32; 3], [f32; 3])) -> f32 {
+        d.iter().chain(&s).sum()
+    }
+
+    #[test]
+    fn twin_local_light_kinds() {
+        let n = Vec3::new(0.0, 1.0, 0.0);
+        let v = Vec3::new(0.0, 0.6, 0.8);
+        let shade = |light: &ForwardLocalLight, p: Vec3| {
+            sum(twin::local(light, p, n, v, [0.8, 0.5, 0.3], 0.5, 0.0))
+        };
+        let o = Vec3::new(0.0, 0.0, 0.0);
+        // A point light within range lights; beyond it, nothing.
+        assert!(shade(&point([0.0, 2.0, 0.0], 3.0), o) > 0.0);
+        assert_eq!(shade(&point([0.0, 2.0, 0.0], 1.9), o), 0.0);
+        // A spot pointing down lights below it; outside its outer cone, nothing.
+        let outer = 30f32.to_radians().cos();
+        let inner = 15f32.to_radians().cos();
+        let scale = 1.0 / (inner - outer);
+        let spot = ForwardLocalLight {
+            pos_range: [0.0, 2.0, 0.0, 6.0],
+            color: [10.0; 4],
+            dir_kind: [0.0, -1.0, 0.0, FORWARD_KIND_SPOT as f32],
+            cone: [outer, scale, -outer * scale, 0.0],
+        };
+        assert!(shade(&spot, o) > 0.0);
+        assert_eq!(shade(&spot, Vec3::new(3.0, 0.0, 0.0)), 0.0);
+        // A one-sided quad facing down lights below it; from behind (above), nothing.
+        let mut quad = ForwardLocalLight {
+            pos_range: [0.0, 1.0, 0.0, 6.0],
+            color: [20.0, 20.0, 20.0, 0.0],
+            dir_kind: [0.0, 0.0, 0.2, FORWARD_KIND_QUAD as f32],
+            cone: [0.2, 0.0, 0.0, 0.0],
+        };
+        // half_u × half_v = x × z = −y: it faces down.
+        assert!(shade(&quad, o) > 0.0);
+        let above = Vec3::new(0.0, 2.0, 0.0);
+        let n_down = Vec3::new(0.0, -1.0, 0.0);
+        let from_above = |light: &ForwardLocalLight| {
+            sum(twin::local(
+                light,
+                above,
+                n_down,
+                Vec3::new(0.0, -0.6, 0.8),
+                [0.8; 3],
+                0.5,
+                0.0,
+            ))
+        };
+        assert_eq!(from_above(&quad), 0.0);
+        // Two-sided: mirrored points with mirrored normals see the same light.
+        quad.color[3] = FORWARD_AREA_TWO_SIDED as f32;
+        let below = sum(twin::local(&quad, o, n, v, [0.8; 3], 0.5, 0.0));
+        let mirrored = sum(twin::local(
+            &quad,
+            above,
+            n_down,
+            Vec3::new(0.0, -0.6, 0.8),
+            [0.8; 3],
+            0.5,
+            0.0,
+        ));
+        assert!(
+            below > 0.0 && (below - mirrored).abs() <= 1e-5 * below,
+            "{below} {mirrored}"
+        );
+        // A disc facing down lights a point in front of it.
+        let disc = ForwardLocalLight {
+            pos_range: [0.0, 1.5, 0.0, 5.0],
+            color: [25.0, 25.0, 25.0, 0.0],
+            dir_kind: [0.0, -1.0, 0.0, FORWARD_KIND_DISC as f32],
+            cone: [0.15, 0.0, 0.0, 0.0],
+        };
+        assert!(shade(&disc, o) > 0.0);
+        // The fallback record lights nothing.
+        assert_eq!(shade(&ForwardLocalLight::default(), o), 0.0);
+        let inputs = ForwardInputs {
+            position: o,
+            locals: &[ForwardLocalLight::default()],
+            ..ForwardInputs::none()
+        };
+        let none = twin::direct(&ForwardLight::default(), &inputs, n, v, [0.5; 3], 0.5, 0.0);
+        assert_eq!(sum(none), 0.0);
+    }
+}

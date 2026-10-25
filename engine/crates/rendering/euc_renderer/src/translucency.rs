@@ -5,14 +5,17 @@
 //! An instance draws with the [`TranslucentDraw`] a material feature registered for its material
 //! on the [`GpuScene`], or with the renderer's default translucent pipelines, which shade the GPU
 //! scene's material entry (base colour alpha is the opacity). Both shade with
-//! [`crate::shaders::TRANSLUCENT_WGSL`]'s `translucent_shade`, lit by the frame's
-//! [`ForwardLight`] ([`crate::shaders::FORWARD_LIGHT_WGSL`]): up to four directional lights and the sky's two hemisphere radiances,
-//! unshadowed. [`twin`] is its CPU copy, term for term.
+//! [`crate::shaders::TRANSLUCENT_WGSL`]'s `translucent_shade`, lit through the forward-lighting
+//! contract ([`crate::forward_light`]): the frame's [`ForwardLight`] (up to four directional
+//! lights and the sky) and whatever a lighting feature published for the view (the sun's
+//! cascades, the froxel's local lights, the probes). [`twin`] is its CPU copy, term for term.
 //!
 //! Glass draws before later translucent features, such as particles, by feature order: the
 //! renderer adds this feature before any a game adds.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use euc_math::Vec3;
 use euc_rhi::{
@@ -27,6 +30,7 @@ use crate::deferred::{
     BinPipelines, DRAW_BINS, GBUFFER_DEPTH, SCENE_HDR,
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
+use crate::forward_light::{forward_light_layout_entries, ForwardLightReads};
 use crate::graph::{BufferRead, InsertionPoint, PassKind, RenderGraph};
 use crate::math::Mat4Ext;
 use crate::scene::{
@@ -39,8 +43,7 @@ use crate::shaders::{
 use crate::view::{Projection, View, ViewId, ViewKind};
 use crate::RenderError;
 
-/// Most directional lights a forward pass shades, matching euc_lighting's resolve.
-pub const MAX_FORWARD_DIRECTIONAL: usize = 4;
+pub use crate::forward_light::{ForwardDirectional, ForwardLight, MAX_FORWARD_DIRECTIONAL};
 
 /// Bits of a translucent shade's options (materials' `u_mat.header.y`; the fallback's constant).
 /// Bit 0 is materials' debug-bins bit. Bits 1..3 match the particle domain's encoding.
@@ -55,83 +58,19 @@ pub const DEFAULT_OPTIONS: u32 = OPTION_LIT | OPTION_PRESERVE_SPECULAR;
 /// The graph name of a view's sorted translucent list.
 pub const TRANSLUCENT_LIST: &str = "renderer.translucent_list";
 
-/// One directional light for forward passes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ForwardDirectional {
-    /// The direction the light travels in (normalised when packed).
-    pub direction: Vec3,
-    /// Linear colour times illuminance, in the units `scene.hdr` is lit in.
-    pub color: [f32; 3],
-}
-
-/// What forward passes (translucent surfaces; later lit particles) are lit by this frame: the
-/// directional lights and the sky's two hemisphere radiances, as the lighting feature lights
-/// the opaque scene. Set in `prepare`; the renderer uploads it after every feature's `prepare`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ForwardLight {
-    /// In priority order; packing keeps the first [`MAX_FORWARD_DIRECTIONAL`] with a non-zero
-    /// direction.
-    pub directional: Vec<ForwardDirectional>,
-    /// Radiance of the upper (y ≥ 0) and lower hemisphere.
-    pub sky_up: [f32; 3],
-    pub sky_down: [f32; 3],
-}
-
-impl ForwardLight {
-    pub const BYTES: u64 = 176;
-
-    /// The lights the shader sees: the first four with a direction, normalised.
-    pub fn packed(&self) -> Vec<ForwardDirectional> {
-        self.directional
-            .iter()
-            .filter(|d| d.direction.length() >= 1e-6)
-            .take(MAX_FORWARD_DIRECTIONAL)
-            .map(|d| ForwardDirectional {
-                direction: d.direction.normalize_or_zero(),
-                color: d.color,
-            })
-            .collect()
-    }
-
-    /// The uniform block `TRANSLUCENT_WGSL` reads: counts, the two sky radiances, then four
-    /// `(direction, colour)` pairs, each a `vec4`.
-    pub fn to_bytes(&self) -> [u8; 176] {
-        let packed = self.packed();
-        let mut words = [0u32; 44];
-        words[0] = packed.len() as u32;
-        let mut put = |at: usize, v: [f32; 3]| {
-            for (i, c) in v.into_iter().enumerate() {
-                words[at + i] = c.to_bits();
-            }
-        };
-        put(4, self.sky_up);
-        put(8, self.sky_down);
-        for (i, d) in packed.iter().enumerate() {
-            put(12 + 8 * i, [d.direction.x, d.direction.y, d.direction.z]);
-            put(16 + 8 * i, d.color);
-        }
-        let mut out = [0u8; 176];
-        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            chunk.copy_from_slice(&w.to_le_bytes());
-        }
-        out
-    }
-}
-
 /// Group 2 of every translucent pipeline: binding 0 the sorted visible list (storage, vertex),
-/// binding 2 the forward light (uniform, fragment). Binding 1 is reserved for the opaque scene
-/// depth (materials' `FORWARD_WGSL` convention, MAT-07), which v1 does not bind: the pass uses
-/// `gbuffer.depth` as its read-only depth attachment and samples nothing. Bindings 3 and up
-/// are reserved for forward lighting v2 (light lists, cascades, probes), since translucent
-/// pipelines already use all four bind groups.
+/// bindings 2..=9 forward lighting ([`forward_light_layout_entries`] for the fragment stage).
+/// Binding 1 stays reserved for the opaque scene depth (materials' `FORWARD_WGSL` convention,
+/// MAT-07), which the pass does not bind: it uses `gbuffer.depth` as its read-only depth
+/// attachment. Bindings 10 and up are reserved for later forward lighting.
 pub fn translucent_layout_desc() -> BindGroupLayoutDesc {
-    BindGroupLayoutDesc::new(
-        "renderer.translucent",
-        vec![
-            BindGroupLayoutEntry::new(0, ShaderStages::VERTEX, BindingType::STORAGE_READ),
-            BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::UniformBuffer),
-        ],
-    )
+    let mut entries = vec![BindGroupLayoutEntry::new(
+        0,
+        ShaderStages::VERTEX,
+        BindingType::STORAGE_READ,
+    )];
+    entries.extend(forward_light_layout_entries(ShaderStages::FRAGMENT));
+    BindGroupLayoutDesc::new("renderer.translucent", entries)
 }
 
 /// One translucent instance to sort.
@@ -216,90 +155,10 @@ pub mod twin {
     use std::f32::consts::PI;
 
     use super::{ForwardLight, OPTION_BLEND_SHIFT, OPTION_LIT, OPTION_PRESERVE_SPECULAR};
-
-    fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-    }
-
-    fn mul(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-        [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
-    }
-
-    fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
-        [a[0] * s, a[1] * s, a[2] * s]
-    }
-
-    fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-        [
-            a[0] * (1.0 - t) + b[0] * t,
-            a[1] * (1.0 - t) + b[1] * t,
-            a[2] * (1.0 - t) + b[2] * t,
-        ]
-    }
-
-    /// `tl_brdf`: euc_lighting's `brdf_cos` split into (diffuse, specular), each times n·l.
-    pub fn brdf(
-        n: Vec3,
-        v: Vec3,
-        l: Vec3,
-        base: [f32; 3],
-        roughness: f32,
-        metallic: f32,
-    ) -> ([f32; 3], [f32; 3]) {
-        let nl = n.dot(l).max(0.0);
-        if nl <= 0.0 {
-            return ([0.0; 3], [0.0; 3]);
-        }
-        let nv = n.dot(v).abs().max(1e-4);
-        let h = (v + l).normalize_or_zero();
-        let nh = n.dot(h).clamp(0.0, 1.0);
-        let vh = v.dot(h).clamp(0.0, 1.0);
-        let roughness = roughness.clamp(0.045, 1.0);
-        let a = roughness * roughness;
-        let a2 = a * a;
-        let f = (nh * a2 - nh) * nh + 1.0;
-        let d = a2 / (PI * f * f);
-        let gv = nl * (nv * nv * (1.0 - a2) + a2).sqrt();
-        let gl = nv * (nl * nl * (1.0 - a2) + a2).sqrt();
-        let vis = 0.5 / (gv + gl).max(1e-5);
-        let f0 = mix([0.04; 3], base, metallic);
-        let w = (1.0 - vh).powf(5.0);
-        let fresnel = add(f0, scale([1.0 - f0[0], 1.0 - f0[1], 1.0 - f0[2]], w));
-        (
-            scale(base, (1.0 - metallic) / PI * nl),
-            scale(fresnel, d * vis * nl),
-        )
-    }
-
-    /// `tl_env_brdf`: Karis' analytic fit.
-    pub fn env_brdf(f0: [f32; 3], roughness: f32, nv: f32) -> [f32; 3] {
-        let c0 = [-1.0, -0.0275, -0.572, 0.022];
-        let c1 = [1.0, 0.0425, 1.04, -0.04];
-        let r: [f32; 4] = std::array::from_fn(|i| roughness * c0[i] + c1[i]);
-        let a004 = (r[0] * r[0]).min((-9.28 * nv).exp2()) * r[0] + r[1];
-        let ab = [-1.04 * a004 + r[2], 1.04 * a004 + r[3]];
-        [
-            f0[0] * ab[0] + ab[1],
-            f0[1] * ab[0] + ab[1],
-            f0[2] * ab[0] + ab[1],
-        ]
-    }
-
-    pub fn sky_radiance(light: &ForwardLight, d: Vec3) -> [f32; 3] {
-        if d.y >= 0.0 {
-            light.sky_up
-        } else {
-            light.sky_down
-        }
-    }
-
-    pub fn sky_irradiance(light: &ForwardLight, n: Vec3) -> [f32; 3] {
-        let t = 0.5 + 0.5 * n.y.clamp(-1.0, 1.0);
-        scale(
-            add(scale(light.sky_up, t), scale(light.sky_down, 1.0 - t)),
-            PI,
-        )
-    }
+    use crate::forward_light::twin::{add, direct, mix, mul, scale};
+    pub use crate::forward_light::twin::{
+        brdf, env_brdf, irradiance_from, radiance_from, sky_irradiance, sky_radiance, ForwardInputs,
+    };
 
     /// A translucent surface at one pixel.
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -315,9 +174,19 @@ pub mod twin {
         pub view_dir: Vec3,
     }
 
-    /// `translucent_shade`: premultiplied colour. `light` as packed (the first four non-zero
-    /// directions, normalised).
+    /// `translucent_shade` with nothing published for the view: premultiplied colour. `light`
+    /// as packed (the first four non-zero directions, normalised).
     pub fn shade(light: &ForwardLight, s: &Surface, options: u32) -> [f32; 4] {
+        shade_with(light, &ForwardInputs::none(), s, options)
+    }
+
+    /// `translucent_shade`, lit by `light` and the view's published `inputs`.
+    pub fn shade_with(
+        light: &ForwardLight,
+        inputs: &ForwardInputs<'_>,
+        s: &Surface,
+        options: u32,
+    ) -> [f32; 4] {
         let a = s.opacity.clamp(0.0, 1.0);
         let base = s.base_color.map(|c| c.clamp(0.0, 1.0));
         let emissive = s.emissive.map(|c| c.max(0.0));
@@ -328,23 +197,21 @@ pub mod twin {
             let (n, v) = (s.normal, s.view_dir);
             let roughness = s.roughness.clamp(0.0, 1.0);
             let metallic = s.metallic.clamp(0.0, 1.0);
-            diffuse = [0.0; 3];
-            for d in light.packed() {
-                let l = Vec3::new(-d.direction.x, -d.direction.y, -d.direction.z);
-                let (bd, bs) = brdf(n, v, l, base, roughness, metallic);
-                diffuse = add(diffuse, mul(bd, d.color));
-                specular = add(specular, mul(bs, d.color));
-            }
+            (diffuse, specular) = direct(light, inputs, n, v, base, roughness, metallic);
             let nv = n.dot(v).max(1e-4);
             let f0 = mix([0.04; 3], base, metallic);
             let env = env_brdf(f0, roughness, nv);
+            let probe = inputs.probe.as_ref();
             diffuse = add(
                 diffuse,
-                scale(mul(sky_irradiance(light, n), base), (1.0 - metallic) / PI),
+                scale(
+                    mul(irradiance_from(light, probe, n), base),
+                    (1.0 - metallic) / PI,
+                ),
             );
             // reflect(-v, n)
             let r = n * (2.0 * n.dot(v)) - v;
-            specular = add(specular, mul(sky_radiance(light, r), env));
+            specular = add(specular, mul(radiance_from(light, probe, r), env));
             reflectance = ((env[0] + env[1] + env[2]) / 3.0).clamp(0.0, 1.0);
         }
         let all = add(add(diffuse, specular), emissive);
@@ -382,6 +249,8 @@ pub struct TranslucencyFeature {
     fallback: u64,
     culled: u64,
     draws: u64,
+    /// Views this frame whose pass bound a published `forward.view_light`; counted in setup.
+    forward_lit: Arc<AtomicU64>,
 }
 
 impl TranslucencyFeature {
@@ -461,6 +330,7 @@ impl RenderFeature for TranslucencyFeature {
         if self.frame != Some(ctx.frame) {
             self.frame = Some(ctx.frame);
             (self.instances, self.fallback, self.culled, self.draws) = (0, 0, 0, 0);
+            self.forward_lit.store(0, Ordering::Relaxed);
             // Lists of views not built for two frames go.
             let device = ctx.device;
             self.lists.retain(|_, (buffer, _, used)| {
@@ -586,7 +456,8 @@ impl RenderFeature for TranslucencyFeature {
         let scene_group = ctx.scene_group;
         let view_layout = ctx.view_layout;
         let layout = gpu.layout;
-        let light = scene.forward_light_buffer();
+        let bindings = scene.forward_bindings();
+        let forward_lit = Arc::clone(&self.forward_lit);
         let vertices = [
             scene.meshes().static_vertices(),
             scene.meshes().skinned_vertices(),
@@ -606,12 +477,21 @@ impl RenderFeature for TranslucencyFeature {
                 let list = pass
                     .buffer(TRANSLUCENT_LIST)
                     .map(|b| pass.read_buffer(b, BufferRead::Storage));
+                let reads = ForwardLightReads::declare(pass);
+                if reads.published() {
+                    forward_lit.fetch_add(1, Ordering::Relaxed);
+                }
                 Box::new(move |ctx| {
                     let (Some(list), Some(view)) =
                         (list.and_then(|b| ctx.buffer(b)), ctx.view_uniforms())
                     else {
                         return;
                     };
+                    let mut entries = vec![BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::buffer(list),
+                    }];
+                    entries.extend(reads.entries(ctx, &bindings));
                     if !ctx.begin_render_pass() {
                         return;
                     }
@@ -638,16 +518,7 @@ impl RenderFeature for TranslucencyFeature {
                                 &BindGroupDesc {
                                     label: "renderer.translucent".into(),
                                     layout,
-                                    entries: vec![
-                                        BindGroupEntry {
-                                            binding: 0,
-                                            resource: BindingResource::buffer(list),
-                                        },
-                                        BindGroupEntry {
-                                            binding: 2,
-                                            resource: BindingResource::buffer(light),
-                                        },
-                                    ],
+                                    entries: entries.clone(),
                                 },
                             );
                             if let Some(group) = run.group {
@@ -681,6 +552,10 @@ impl RenderFeature for TranslucencyFeature {
             ("translucent.fallback", self.fallback),
             ("translucent.culled", self.culled),
             ("translucent.draws", self.draws),
+            (
+                "translucent.forward_lit",
+                self.forward_lit.load(Ordering::Relaxed),
+            ),
         ]
     }
 }
@@ -837,6 +712,35 @@ mod tests {
                     let e = twin::env_brdf(f0, r as f32 / 10.0, v as f32 / 10.0);
                     assert!(e.iter().all(|c| (0.0..=1.0).contains(c)), "{e:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn twin_shade_with_none_is_shade() {
+        let l = light();
+        let options = [
+            0,
+            OPTION_LIT,
+            OPTION_PRESERVE_SPECULAR,
+            OPTION_LIT | OPTION_ADDITIVE,
+            DEFAULT_OPTIONS,
+        ];
+        let none = twin::ForwardInputs::none();
+        // Nothing listed and no probe: the position must not matter either.
+        let elsewhere = twin::ForwardInputs {
+            position: Vec3::new(3.0, -2.0, 7.0),
+            ..twin::ForwardInputs::none()
+        };
+        for opacity in [0.0, 0.3, 1.0] {
+            let s = surface(opacity);
+            for o in options {
+                let want = twin::shade(&l, &s, o).map(f32::to_bits);
+                assert_eq!(twin::shade_with(&l, &none, &s, o).map(f32::to_bits), want);
+                assert_eq!(
+                    twin::shade_with(&l, &elsewhere, &s, o).map(f32::to_bits),
+                    want
+                );
             }
         }
     }
