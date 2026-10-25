@@ -1,7 +1,7 @@
 //! Decoder benchmarks (AUD-01). `bench_*` tests are ignored; the perf gate runs them with
 //! `--ignored bench_` and judges what they record against `verify/baselines/`.
 //! `bench_stream_decode_*` decodes 20 ms of stereo on the calling thread, as a stream job does;
-//! APIPE-08 adds its codec's row beside the spec's `bench_opus`. `bench_adpcm_mix` mixes one
+//! `bench_stream_decode_opus` is the spec's `bench_opus` row (APIPE-08). `bench_adpcm_mix` mixes one
 //! 256-frame block of a resident ADPCM voice, the decode the mixer does itself.
 
 use euc_audio::{encode_media, open_decoder, AudioConfig, AudioEngine, MediaCodec};
@@ -36,6 +36,31 @@ fn bench_stream_decode_pcm16() {
 #[ignore = "a benchmark"]
 fn bench_stream_decode_adpcm() {
     bench_decode("euc_audio::bench_stream_decode_adpcm", MediaCodec::ImaAdpcm);
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_stream_decode_opus() {
+    // A second of stereo at the music bitrate, decoded 20 ms at a time from seeks, as a stream
+    // job refills; the seek pre-roll is part of the cost when a voice starts, not here.
+    let bytes = euc_audio_codec::encode_opus(
+        &tone(48_000),
+        2,
+        None,
+        euc_audio_codec::OpusEncodeSettings {
+            kbps: 128,
+            signal: euc_audio_codec::OpusSignal::Music,
+            lsb_depth: 24,
+        },
+    )
+    .unwrap();
+    let mut decoder = open_decoder(bytes.into()).unwrap();
+    let mut out = vec![0.0; 960 * 2];
+    euc_verify_harness::bench::measure("euc_audio::bench_stream_decode_opus", || {
+        if decoder.decode(&mut out).unwrap() == 0 {
+            decoder.seek(0).unwrap();
+        }
+    });
 }
 
 #[test]

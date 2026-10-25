@@ -28,9 +28,23 @@ fn main() {
     let adpcm = audio.load_media_encoded("adpcm", adpcm, 0).unwrap();
     let streamed = encode_media(MediaCodec::ImaAdpcm, &wave, 2, 48_000).unwrap();
     let streamed = audio.load_media_streamed("stream", streamed, 1200).unwrap();
+    // An Opus stream too (APIPE-08): libopus decodes on the stream's job, never here.
+    let opus = euc_audio_codec::encode_opus(
+        &wave,
+        1,
+        Some(1200),
+        euc_audio_codec::OpusEncodeSettings {
+            kbps: 64,
+            signal: euc_audio_codec::OpusSignal::Music,
+            lsb_depth: 24,
+        },
+    )
+    .unwrap();
+    let opus = audio.load_media_streamed("opus", opus, 1200).unwrap();
     let music = audio.bus_named("music").unwrap();
     audio.play_media(adpcm, music, 0.3, true).unwrap();
     audio.play_media(streamed, music, 0.3, true).unwrap();
+    audio.play_media(opus, music, 0.3, true).unwrap();
     let mut wind = SoundEvent::simple("wind", "tone", "ambience");
     wind.root = ContainerNode::Sample {
         media: "tone".into(),

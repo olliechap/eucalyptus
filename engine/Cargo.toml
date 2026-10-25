@@ -33,6 +33,7 @@ members = [
     "crates/simulation/euc_animation",
     "crates/audio/euc_audio",
     "crates/audio/euc_audio_chip",
+    "crates/audio/euc_audio_codec",
     "crates/audio/euc_audio_types",
     "crates/gameplay/euc_input",
     "crates/networking/euc_transport",
@@ -100,6 +101,7 @@ euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio_types = { path = "crates/audio/euc_audio_types" }
 euc_audio = { path = "crates/audio/euc_audio" }
 euc_audio_chip = { path = "crates/audio/euc_audio_chip" }
+euc_audio_codec = { path = "crates/audio/euc_audio_codec" }
 euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
@@ -174,6 +176,12 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zstd = { version = "=0.14.3", default-features = false }
 zstd-safe = { version = "=8.2.0", default-features = false, features = ["std"] }
 zstd-sys = { version = "=2.1.2", default-features = false }
+# Opus (BSD-3-Clause; APIPE-08 decision). Only euc_audio_codec depends on these (deny.toml enforces
+# it). Scalar float libopus 1.6.1 built by cmake: the SIMD paths change encoded bytes. Exact pins
+# keep cooked audio reproducible, since no Cargo.lock is committed; a bump is a reviewed change
+# with new goldens and a full audio repatch.
+opus = { version = "=0.4.0" }
+opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-detection"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"

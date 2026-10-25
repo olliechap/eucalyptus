@@ -89,19 +89,71 @@ fn streamed_and_adpcm_voices_sound_like_resident_media() {
     }
 }
 
+/// Opus media as the cook makes it, at the music bitrate, with its loop entry prepared.
+fn opus(pcm: &[f32], channels: usize, loop_start: Option<u64>) -> Vec<u8> {
+    euc_audio_codec::encode_opus(
+        pcm,
+        channels,
+        loop_start,
+        euc_audio_codec::OpusEncodeSettings {
+            kbps: 128,
+            signal: euc_audio_codec::OpusSignal::Music,
+            lsb_depth: 24,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn streamed_opus_sounds_like_resident_opus() {
+    let pcm = signal(RATE as usize * 3, 2, 1);
+    let loop_start = 20_000;
+    let bytes = opus(&pcm, 2, Some(loop_start as u64));
+    // Resident: decoded whole, through the same seek and loop-entry logic the stream uses.
+    let resident_pcm = decode_media(&bytes).unwrap().0;
+    let mut decoder = euc_audio::open_decoder(bytes.clone().into()).unwrap();
+    decoder.seek(loop_start as u64).unwrap();
+    let mut entry = vec![0.0; 4800 * 2];
+    decoder.decode(&mut entry).unwrap();
+    assert!(
+        resident_pcm[loop_start * 2..loop_start * 2 + entry.len()] == entry[..],
+        "the loop entry decodes as linear playback does"
+    );
+    let play = |load: &dyn Fn(&mut AudioEngine) -> euc_audio::MediaId| {
+        let (mut audio, mut renderer) = engine(4);
+        let media = load(&mut audio);
+        let music = audio.bus_named("music").unwrap();
+        audio.play_media(media, music, 0.8, true).unwrap();
+        // Ten seconds: the three-second media loops three times.
+        render(&mut audio, &mut renderer, 10 * RATE as usize / BLOCK_FRAMES)
+    };
+    let resident = play(&|a| {
+        a.load_media_looped("m", &resident_pcm, 2, RATE, loop_start)
+            .unwrap()
+    });
+    let streamed = play(&|a| {
+        a.load_media_streamed("m", bytes.clone(), loop_start)
+            .unwrap()
+    });
+    assert!(resident.iter().any(|s| s.abs() > 0.1));
+    assert!(resident == streamed, "streamed Opus differs from resident");
+}
+
 #[test]
 fn stream_soak_keeps_lead() {
     let (mut audio, mut renderer) = engine(8);
     let music = audio.bus_named("music").unwrap();
     for i in 0..8u32 {
         let channels = 1 + (i % 2) as usize;
-        let codec = if i < 4 {
-            MediaCodec::Pcm16
-        } else {
-            MediaCodec::ImaAdpcm
-        };
         let frames = RATE as usize * 3 + 977 * i as usize;
-        let bytes = encode_media(codec, &signal(frames, channels, i + 2), channels, RATE).unwrap();
+        let pcm = signal(frames, channels, i + 2);
+        // Three of each codec, and two Opus streams (APIPE-08).
+        let bytes = match i {
+            0..3 => encode_media(MediaCodec::Pcm16, &pcm, channels, RATE).unwrap(),
+            3..6 => encode_media(MediaCodec::ImaAdpcm, &pcm, channels, RATE).unwrap(),
+            _ => opus(&pcm, channels, Some(frames as u64 / 3)),
+        };
         let media = audio
             .load_media_streamed(&format!("loop{i}"), bytes, frames / 3)
             .unwrap();

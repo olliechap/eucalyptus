@@ -18,8 +18,11 @@
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
   (APIPE-02, review), `bin/eucalyptus-cook.rs`.
 - APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
+- APIPE-08 (review): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
+  for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
+  `PerHost` with a host math fingerprint.
 - **Missing:** partitioned BC7 and BC6H modes (APIPE-14), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
-  FBX textures and morph targets, meshlets, audio encoding, streaming by distance, shared DDC, cook farm,
+  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
   texture arrays if bleed shows at VFX-14 frame sizes). Settings: 8 keys, 6 live.
@@ -169,24 +172,46 @@ for geometry's cluster culling (GEOM-02).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-01 | todo |
+| P3a | L | AUD-01 | review |
 
-**Goal.** Long sounds and music cook to a compressed format the audio engine streams (AUD-01), so
-packages stop shipping PCM.
+**Goal.** Music, dialogue, long ambiences and any sound past `snd.opus_min_ms` cook to Opus, which
+the audio engine streams through AUD-01's `StreamDecoder`, so packages stop shipping PCM for them.
+Short sounds stay PCM16 (or IMA ADPCM per asset).
 
-**Read first.** Module spec's audio processor; audio engine spec's codec section.
+**Decision.** Opus through libopus 1.6.1 for encode and decode, wrapped by a new L0 crate
+`euc_audio_codec`; pins, features, container, cook rules and checks in the decision record
+`reviews/apipe08-audio-codec-decision.md` (delegated review, 2026-10-25), with its Addendum A (an
+in-house scalar resampler in place of rubato, and a host math fingerprint in the `PerHost` key).
 
-**Steps.** Use Ogg Vorbis if an encoder with an allowed licence exists as a Rust crate; otherwise
-QOA (public-domain spec, hand-written encoder). Record the choice and licence in the PR and the
-module spec's decision log. Implement `StreamDecoder` and a `MediaCodec` variant for it in `euc_audio`
-(AUD-01's seam), add its `bench_stream_decode_*` row, and run `stream_soak_keeps_lead` with it. The
-audio spec's open question on the long-form codec lays out the choice.
+**Read first.** The decision record; the audio spec's Data formats and the budget row
+`bench_stream_decode_opus`; this module spec's Determinism rules.
 
-**Tests.** `encoded_audio_snr_above_threshold`, `short_sounds_stay_pcm` (under the configured length).
+**Steps.**
+1. Add `euc_audio_codec` (L0, `shared`, `ships`, `forbid(unsafe_code)`): move `EAM1`, PCM16 and
+   IMA ADPCM out of `euc_audio::codec` unchanged (same bytes), add Opus decode and, behind `encode`,
+   Opus encode and the 48 kHz resampler; `euc_audio` re-exports the moved items and keeps
+   `StreamDecoder`.
+2. Workspace pins, `deny.toml`, `layers.ron`, AGENTS.md, CONTRIBUTING.md and build README rule 6
+   exactly as the record's section 7 says.
+3. `MediaCodec::Opus` (id 2) and its `StreamDecoder` in `euc_audio`: the container checks, seek
+   procedure, loop entry and tail rules in the record's section 9.
+4. The cook: `AudioCookSettings`, codec choice, the five `snd.opus_*` settings, encoder parameters,
+   resampling, loop-entry preparation, `PerHost` and the fingerprint in the audio cache key and
+   `build_id`. `Content` hands cooked Opus media to the audio engine unchanged.
+5. Add the `bench_stream_decode_opus` row (20 ms stereo at 128 kbps) and run
+   `stream_soak_keeps_lead` with Opus streams.
+6. Record the choice and licences in the PR and the decision logs (audio AUD-D11, AUD-D12;
+   pipeline PIPE-D9).
 
-**Done when.** `cargo test -p euc_asset_pipeline -p euc_audio`; `cargo run -p xtask -- ci`.
+**Tests.** The record's section 12 and Addendum A.5, including `encoded_audio_snr_above_threshold`
+and `short_sounds_stay_pcm` (under `snd.opus_min_ms`).
 
-**Review.** Licence checked; a person approves the codec choice.
+**Done when.** `cargo test -p euc_audio_codec -p euc_asset_pipeline -p euc_audio`;
+`cargo run -p xtask -- ci`; cargo-deny passes with the new `deny.toml`.
+
+**Review.** Licences checked (notices list `opusic-sys`'s libopus BSD text and `opus`'s
+MIT/Apache); no `opus` dependency outside `euc_audio_codec`; no new `unsafe`; a person approves the
+codec choice (Ollie closes the audio spec's open question).
 
 ### APIPE-09 Shared DDC and the double-cook harness
 

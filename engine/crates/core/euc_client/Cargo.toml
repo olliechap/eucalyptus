@@ -37,6 +37,10 @@ euc_ui = { workspace = true }
 euc_vfx = { workspace = true }
 winit = { workspace = true }
 
+[dev-dependencies]
+# content_plays_cooked_opus writes a sound's .meta and cooks it.
+euc_asset_db = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

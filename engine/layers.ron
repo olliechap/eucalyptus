@@ -18,6 +18,9 @@
         // Block and stream codecs (zstd) for every module: .mpak blocks, snapshots, saves,
         // telemetry. Depends on no euc_* crate; owned by io-streaming (IO-05 decision).
         "euc_compress": 0,
+        // Audio media codecs and the EAM container (PCM16, IMA ADPCM, Opus via libopus) for the
+        // cook and the mixer. Depends on no euc_* crate; owned by the audio spec (APIPE-08 decision).
+        "euc_audio_codec": 0,
         // At L0 by EMCP-D1 so any module may implement the agent surface; an L0 crate still needs a
         // peer edge, optional under its `tools` feature. It depends on no euc_* crate but
         // euc_reflect and its macros.

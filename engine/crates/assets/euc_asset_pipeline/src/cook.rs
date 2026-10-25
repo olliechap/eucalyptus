@@ -25,6 +25,9 @@ use euc_reflect::settings::SettingValue;
 use serde::Serialize;
 
 use crate::anim::{compress_clip, AnimSettings, ANIM_PROCESSOR_VERSION};
+use crate::audio_cook::{
+    audio_host_key, cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings,
+};
 use crate::codec::{Reader, Writer};
 use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
 use crate::ir::{
@@ -48,7 +51,8 @@ pub const COOK_VERSION: u32 = 3;
 /// meshes and textures, so a scene loads back from a package (`crate::content`).
 const MSCN_VERSION: u16 = 2;
 const IMAGE_IMPORTER_VERSION: u32 = 1;
-const AUDIO_IMPORTER_VERSION: u32 = 1;
+/// 2: sounds cook to `EAM1` media, PCM16 or Opus (APIPE-08).
+const AUDIO_IMPORTER_VERSION: u32 = 2;
 const DATA_IMPORTER_VERSION: u32 = 1;
 
 /// Where a release cook writes, relative to the project root.
@@ -247,6 +251,8 @@ pub struct CookReport {
     pub licences: Option<PathBuf>,
     /// The content's notices copied beside the package ([`NOTICES_DIR`]), as content paths.
     pub notices: Vec<String>,
+    /// The host maths fingerprint the audio steps were keyed on (APIPE-08), in hex.
+    pub host_math: String,
 }
 
 impl CookReport {
@@ -385,6 +391,8 @@ pub struct Cooker {
     anim: AnimSettings,
     /// `io.zstd_level`: the zstd level `content.mpak`'s blocks are written at; 0 stores them raw.
     zstd_level: u8,
+    /// The `snd.opus_*` settings the audio steps read.
+    opus: OpusCookSettings,
 }
 
 /// What one cook step can see.
@@ -400,6 +408,7 @@ struct Ctx {
     /// Cook without reading or writing the cache: the second cook of a verify sample.
     fresh: bool,
     gate: Arc<MemoryGate>,
+    opus: OpusCookSettings,
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -497,12 +506,14 @@ struct Job {
 
 impl Cooker {
     /// Opens the project's cache under `.eucalyptus/ddc/v1` with the project's saved
-    /// pipeline settings, and its package compression level (`io.zstd_level`).
+    /// pipeline settings, its package compression level (`io.zstd_level`) and its audio
+    /// settings (`snd.opus_*`).
     pub fn new(project_root: &Path, content_root: &Path) -> Result<Self, AssetError> {
         let settings = PipelineSettings::load(project_root)?;
         let io = IoSettings::load(project_root).map_err(|e| AssetError::Cook(e.to_string()))?;
         let mut cooker = Self::with_settings(project_root, content_root, settings)?;
         cooker.zstd_level = io.zstd_level;
+        cooker.opus = OpusCookSettings::load(project_root)?;
         Ok(cooker)
     }
 
@@ -522,6 +533,7 @@ impl Cooker {
             fbx: FbxWorker::find().ok(),
             anim: AnimSettings::default(),
             zstd_level: IoSettings::default().zstd_level,
+            opus: OpusCookSettings::default(),
         })
     }
 
@@ -529,6 +541,11 @@ impl Cooker {
     /// every block raw.
     pub fn set_zstd_level(&mut self, level: u8) {
         self.zstd_level = level.min(euc_io::package::MAX_ZSTD_LEVEL);
+    }
+
+    /// The `snd.opus_*` settings sounds cook with.
+    pub fn set_opus_settings(&mut self, opus: OpusCookSettings) {
+        self.opus = opus;
     }
 
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
@@ -699,6 +716,7 @@ impl Cooker {
             manifest: None,
             licences: None,
             notices: Vec::new(),
+            host_math: host_math_hex().into(),
         };
         if mode.packages() {
             let errors = report.errors();
@@ -783,6 +801,7 @@ impl Cooker {
                 .collect(),
             fresh: false,
             gate: Arc::clone(&self.gate),
+            opus: self.opus,
         };
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
@@ -994,7 +1013,18 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("anim", format!("{:?}", ctx.anim).as_bytes())
         .input("policy", format!("{:?}", ctx.policy).as_bytes())
         .input("target", &ctx.target.fingerprint())
+        .input("audio", audio_key(ctx, job).as_bytes())
         .finish()
+}
+
+/// What an audio step's output depends on beyond its source and importer settings: the
+/// project's Opus settings, the codec's fingerprint, the target triple and the host's maths
+/// (`PerHost`). Empty for every other type, whose keys these never touch.
+fn audio_key(ctx: &Ctx, job: &Job) -> String {
+    if job.type_id != types::AUDIO {
+        return String::new();
+    }
+    format!("{:?}; {}", ctx.opus, audio_host_key())
 }
 
 /// Whether `cook.verify_sample_pct` picks this source, by a hash of its id so the same
@@ -1018,6 +1048,7 @@ impl Ctx {
             ids: ctx.ids.clone(),
             fresh: ctx.fresh,
             gate: Arc::clone(&ctx.gate),
+            opus: ctx.opus,
         }
     }
 }
@@ -1176,11 +1207,12 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 frames / f64::from(wav.sample_rate.max(1)),
             ));
             if ctx.target.audio {
+                let settings = AudioCookSettings::from_importer(Some(&job.importer))?;
                 outputs.push(Output::main(
                     job.id,
                     types::AUDIO,
                     &stem(&job.path),
-                    encode_audio(&wav),
+                    cook_sound(&wav, &settings, &ctx.opus)?,
                 ));
             }
         }
@@ -1676,30 +1708,18 @@ pub fn decode_skeleton(bytes: &[u8]) -> Result<SkeletonIr, AssetError> {
     Ok(skin)
 }
 
-/// `MAUD`: PCM16 when every sample fits exactly, else f32.
-pub fn encode_audio(wav: &crate::PcmWav) -> Vec<u8> {
-    let pcm16 = wav
-        .samples
-        .iter()
-        .all(|s| (*s * 32768.0).fract() == 0.0 && (-1.0..1.0).contains(s));
-    let mut w = Writer::with_magic(b"MAUD", 1);
-    w.u32(wav.sample_rate);
-    w.u16(wav.channels);
-    w.u8(if pcm16 { 0 } else { 1 });
-    let data: Vec<u8> = if pcm16 {
-        wav.samples
-            .iter()
-            .flat_map(|s| ((*s * 32768.0) as i16).to_le_bytes())
-            .collect()
-    } else {
-        wav.samples.iter().flat_map(|s| s.to_le_bytes()).collect()
-    };
-    w.blob(&data);
-    w.finish()
-}
-
-/// Reads `MAUD` back to PCM.
+/// Reads cooked audio back to PCM: `EAM1` media (PCM16, IMA ADPCM or Opus, decoded whole),
+/// or the `MAUD` that packages cooked before APIPE-08 hold.
 pub fn decode_audio(bytes: &[u8]) -> Result<crate::PcmWav, AssetError> {
+    if bytes.starts_with(&euc_audio_codec::MAGIC) {
+        let (samples, format) = euc_audio_codec::decode_media(bytes)
+            .map_err(|e| AssetError::Format(format!("audio: {}", e.0)))?;
+        return Ok(crate::PcmWav {
+            sample_rate: format.sample_rate,
+            channels: format.channels as u16,
+            samples,
+        });
+    }
     let (mut r, _) = Reader::with_magic(bytes, b"MAUD", 1, "cooked audio")?;
     let sample_rate = r.u32()?;
     let channels = r.u16()?;
@@ -1743,6 +1763,8 @@ struct Manifest {
     target: String,
     package: String,
     merkle_root: String,
+    /// The cook host's maths fingerprint, which keys the audio steps (APIPE-08).
+    host_math: String,
     assets: Vec<ManifestEntry>,
 }
 
@@ -1762,6 +1784,9 @@ fn write_release(
     build.field(&euc_io::package::VERSION.to_le_bytes());
     build.field(&euc_io::package::codec_fingerprint().to_le_bytes());
     build.field(&[zstd_level]);
+    // Cooked audio's bytes also depend on the audio codec and the host's maths (APIPE-08).
+    build.field(euc_audio_codec::FINGERPRINT.as_bytes());
+    build.field(host_math_hex().as_bytes());
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
@@ -1818,6 +1843,7 @@ fn write_release(
         target: target.name.clone(),
         package: PACKAGE_FILE.into(),
         merkle_root: summary.merkle_root.to_hex(),
+        host_math: host_math_hex().into(),
         assets: entries,
     };
     let text =

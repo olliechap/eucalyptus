@@ -413,9 +413,21 @@ impl Content {
         Ok(self.sounds(&[path])?.remove(0))
     }
 
-    /// Several sounds' PCM, in order. Every read is sent before the first is waited for. With
-    /// placeholders on, a missing or broken sound is a short click ([`placeholder_sound`]).
+    /// Several sounds' PCM, in order; cooked media is decoded whole. With placeholders on, a
+    /// missing or broken sound is a short click ([`placeholder_sound`]).
     pub fn sounds(&self, paths: &[&str]) -> Result<Vec<PcmWav>, AssetError> {
+        self.sounds_media(paths)?
+            .into_iter()
+            .zip(paths)
+            .map(|(media, path)| media.into_pcm().map_err(|e| context(path, e)))
+            .collect()
+    }
+
+    /// Several sounds as the audio engine loads them, in order. Every read is sent before the
+    /// first is waited for. A cooked package's sounds are `EAM1` media, handed over as they
+    /// are (Opus streams; APIPE-08); loose WAV files are PCM. With placeholders on, a missing or
+    /// broken sound is a short click ([`placeholder_sound`]).
+    pub fn sounds_media(&self, paths: &[&str]) -> Result<Vec<SoundMedia>, AssetError> {
         let scope = LoadingScope::begin(format!("{} sounds", paths.len()));
         let mut reads = Vec::with_capacity(paths.len());
         for path in paths {
@@ -433,21 +445,25 @@ impl Content {
             .zip(reads)
             .map(|(path, read)| {
                 let loaded = read.and_then(|read| match read {
-                    (None, handle) => {
-                        decode_wav(&handle.wait(&scope)?).map_err(|e| context(path, e))
-                    }
-                    (Some(id), handle) => {
-                        decode_audio(&self.claim(id, handle, &scope)?).map_err(|e| context(path, e))
-                    }
+                    (None, handle) => decode_wav(&handle.wait(&scope)?)
+                        .map(SoundMedia::Pcm)
+                        .map_err(|e| context(path, e)),
+                    (Some(id), handle) => SoundMedia::from_cooked(self.claim(id, handle, &scope)?)
+                        .map_err(|e| context(path, e)),
                 });
-                self.fall_back(
-                    path,
-                    types::AUDIO,
-                    "sound",
-                    PlaceholderKind::Sound,
-                    loaded,
-                    placeholder_sound,
-                )
+                match loaded {
+                    Ok(media) => Ok(media),
+                    Err(err) => self
+                        .fall_back(
+                            path,
+                            types::AUDIO,
+                            "sound",
+                            PlaceholderKind::Sound,
+                            Err(err),
+                            placeholder_sound,
+                        )
+                        .map(SoundMedia::Pcm),
+                }
             })
             .collect()
     }
@@ -747,4 +763,49 @@ fn stem(path: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string()
+}
+
+/// A sound as `Content` hands it to the audio engine.
+#[derive(Clone, Debug)]
+pub enum SoundMedia {
+    /// Decoded samples: a loose WAV, a placeholder, or a package cooked before APIPE-08.
+    Pcm(PcmWav),
+    /// Cooked `EAM1` media, as the cook wrote it.
+    Encoded {
+        bytes: std::sync::Arc<[u8]>,
+        codec: euc_audio_codec::MediaCodec,
+        /// The loop start Opus media carries, in its frames.
+        loop_start: Option<u64>,
+    },
+}
+
+impl SoundMedia {
+    fn from_cooked(bytes: Vec<u8>) -> Result<Self, AssetError> {
+        if !bytes.starts_with(&euc_audio_codec::MAGIC) {
+            return decode_audio(&bytes).map(SoundMedia::Pcm);
+        }
+        let bad = |e: euc_audio_codec::CodecError| AssetError::Format(format!("audio: {}", e.0));
+        let format = euc_audio_codec::media_format(&bytes).map_err(bad)?;
+        let loop_start = match format.codec {
+            euc_audio_codec::MediaCodec::Opus => {
+                euc_audio_codec::OpusInfo::parse(&bytes)
+                    .map_err(bad)?
+                    .loop_start
+            }
+            _ => None,
+        };
+        Ok(SoundMedia::Encoded {
+            bytes: bytes.into(),
+            codec: format.codec,
+            loop_start,
+        })
+    }
+
+    /// The sound decoded whole.
+    pub fn into_pcm(self) -> Result<PcmWav, AssetError> {
+        match self {
+            SoundMedia::Pcm(wav) => Ok(wav),
+            SoundMedia::Encoded { bytes, .. } => decode_audio(&bytes),
+        }
+    }
 }

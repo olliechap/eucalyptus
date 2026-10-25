@@ -707,10 +707,21 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
         assert!(content.exists("sounds/blip.wav") && !content.exists("missing.ron"));
     }
     assert!(folder.exists("props/tri.bin") && !package.exists("props/tri.bin"));
-    assert_eq!(
+    // The package holds PCM16 `EAM1` media, whose full scale is 32767 where a WAV's is 32768,
+    // so the samples agree to within one step.
+    let (loose, cooked) = (
         folder.sound("sounds/blip.wav").unwrap(),
-        package.sound("sounds/blip.wav").unwrap()
+        package.sound("sounds/blip.wav").unwrap(),
     );
+    assert_eq!(
+        (loose.sample_rate, loose.channels, loose.samples.len()),
+        (cooked.sample_rate, cooked.channels, cooked.samples.len())
+    );
+    assert!(loose
+        .samples
+        .iter()
+        .zip(&cooked.samples)
+        .all(|(a, b)| (a - b).abs() <= 1.0 / 32767.0));
     for (path, srgb) in [("textures/wall.png", true), ("textures/wall_n.png", false)] {
         let (a, b) = (
             folder.texture(path).unwrap(),
@@ -1206,4 +1217,264 @@ fn content_returns_cooked_bc7_blocks() {
         TextureFormat::Rgba8
     );
     assert!(package.cooked_texture("missing.png").is_err());
+}
+
+/// A 16-bit WAV of a tone mix, `frames` long at `rate`, with the channels apart unless `same`.
+fn tone_wav(frames: usize, rate: u32, channels: u16, same: bool) -> Vec<u8> {
+    let mut data = Vec::with_capacity(frames * usize::from(channels) * 2);
+    for i in 0..frames {
+        let t = i as f64 / f64::from(rate);
+        for ch in 0..channels {
+            let lift = if same { 0.0 } else { f64::from(ch) * 0.5 };
+            let s = 0.3 * (std::f64::consts::TAU * 440.0 * t + lift).sin()
+                + 0.2 * (std::f64::consts::TAU * 1500.0 * t).sin();
+            data.extend(((s * 32767.0).round() as i16).to_le_bytes());
+        }
+    }
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(channels.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    b.extend((channels * 2).to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    b
+}
+
+/// Writes `path`'s `.meta` with these audio importer settings, before the database opens.
+fn audio_meta(
+    project: &Project,
+    path: &str,
+    settings: &[(&str, euc_reflect::settings::SettingValue)],
+) {
+    audio_meta_with_id(project, path, None, settings);
+}
+
+/// [`audio_meta`], with the asset's id given.
+fn audio_meta_with_id(
+    project: &Project,
+    path: &str,
+    id: Option<AssetId>,
+    settings: &[(&str, euc_reflect::settings::SettingValue)],
+) {
+    let mut importer = euc_asset_db::ImporterMeta {
+        name: "wav".into(),
+        version: 2,
+        ..Default::default()
+    };
+    for (key, value) in settings {
+        importer.settings.insert((*key).into(), value.clone());
+    }
+    // Keep the asset's id when its sidecar exists, so only the settings change.
+    let meta_path = project.content().join(format!("{path}.meta"));
+    let id = id.unwrap_or_else(|| {
+        std::fs::read_to_string(&meta_path)
+            .ok()
+            .map(|text| euc_asset_db::MetaFile::parse(&text, path).unwrap().id)
+            .unwrap_or_else(AssetId::new_v7)
+    });
+    let meta = euc_asset_db::MetaFile::new(id, types::AUDIO, importer);
+    meta.write(&meta_path).unwrap();
+}
+
+fn text(value: &str) -> euc_reflect::settings::SettingValue {
+    euc_reflect::settings::SettingValue::Text(value.into())
+}
+
+fn cooked_format(report: &crate::CookReport, path: &str) -> euc_audio_codec::StreamFormat {
+    euc_audio_codec::media_format(&artifact(report, path).bytes).unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn short_sounds_stay_pcm() {
+    let project = Project::new("audio-short");
+    project.write("sounds/click.wav", &tone_wav(24_000, 44_100, 2, false));
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let format = cooked_format(&report, "sounds/click.wav");
+    assert_eq!(format.codec, euc_audio_codec::MediaCodec::Pcm16);
+    // PCM keeps its own rate and channels.
+    assert_eq!(
+        (format.sample_rate, format.channels, format.frames),
+        (44_100, 2, 24_000)
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn long_sounds_cook_to_opus() {
+    let project = Project::new("audio-long");
+    // 11 s at 44.1 kHz, past snd.opus_min_ms (10 s); its channels are identical.
+    project.write("sounds/wind.wav", &tone_wav(44_100 * 11, 44_100, 2, true));
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let format = cooked_format(&report, "sounds/wind.wav");
+    assert_eq!(format.codec, euc_audio_codec::MediaCodec::Opus);
+    assert_eq!(format.sample_rate, 48_000);
+    assert_eq!(format.frames, 48_000 * 11);
+    assert_eq!(format.channels, 1, "dual mono cooks as mono");
+    // Mono effects at 60% of snd.opus_sfx_kbps (58 kbps): far smaller than 16-bit PCM.
+    let bytes = artifact(&report, "sounds/wind.wav").bytes.len();
+    assert!(bytes < 48_000 * 11 * 2 / 8, "{bytes} bytes");
+    let pcm = decode_audio(&artifact(&report, "sounds/wind.wav").bytes).unwrap();
+    assert_eq!(pcm.samples.len(), 48_000 * 11);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn dialogue_cooks_to_opus_at_any_length() {
+    let project = Project::new("audio-dialogue");
+    project.write("vo/line.wav", &tone_wav(48_000, 48_000, 1, false));
+    audio_meta(&project, "vo/line.wav", &[("category", text("dialogue"))]);
+    project.write("sounds/forced.wav", &tone_wav(4_800, 48_000, 1, false));
+    audio_meta(
+        &project,
+        "sounds/forced.wav",
+        &[("codec", text("ima_adpcm"))],
+    );
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(
+        cooked_format(&report, "vo/line.wav").codec,
+        euc_audio_codec::MediaCodec::Opus
+    );
+    assert_eq!(
+        cooked_format(&report, "sounds/forced.wav").codec,
+        euc_audio_codec::MediaCodec::ImaAdpcm
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn audio_cache_key_tracks_settings_and_fingerprint() {
+    let project = Project::new("audio-key");
+    project.write("music/theme.wav", &tone_wav(48_000 * 2, 48_000, 2, false));
+    audio_meta(
+        &project,
+        "music/theme.wav",
+        &[
+            ("category", text("music")),
+            ("loop_start", euc_reflect::settings::SettingValue::Int(4800)),
+        ],
+    );
+    let mut cooker = project.cooker();
+    let cook = |cooker: &Cooker| {
+        cooker
+            .cook(
+                &mut project.db(),
+                &CookTarget::editor(),
+                CookMode::Development,
+                None,
+            )
+            .unwrap()
+    };
+    let first = cook(&cooker);
+    let media = &artifact(&first, "music/theme.wav").bytes;
+    let info = euc_audio_codec::OpusInfo::parse(media).unwrap();
+    assert_eq!(info.loop_start, Some(4800));
+    assert!(info.loop_entry_prepared);
+    let again = cook(&cooker);
+    assert_eq!(again.ddc.misses, 0, "unchanged settings hit the cache");
+    // The project's music bitrate is part of the key.
+    cooker.set_opus_settings(crate::audio_cook::OpusCookSettings {
+        music_kbps: 96,
+        ..Default::default()
+    });
+    let lower = cook(&cooker);
+    assert_eq!(lower.ddc.misses, 1, "a new bitrate misses");
+    assert!(artifact(&lower, "music/theme.wav").bytes.len() < media.len());
+    // So are the asset's category, and the codec fingerprint and host maths.
+    audio_meta(
+        &project,
+        "music/theme.wav",
+        &[("category", text("ambience"))],
+    );
+    let ambience = cook(&cooker);
+    assert_eq!(ambience.ddc.misses, 1, "a new category misses");
+    assert_eq!(
+        artifact(&ambience, "music/theme.wav").id,
+        artifact(&first, "music/theme.wav").id
+    );
+    let key = crate::audio_cook::audio_host_key();
+    assert!(key.contains(euc_audio_codec::FINGERPRINT));
+    assert!(key.contains(crate::audio_cook::host_math_hex()));
+    assert_eq!(first.host_math, crate::audio_cook::host_math_hex());
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn cook_twice_identical() {
+    // Two projects, so the second cook shares no cache with the first.
+    let cook = |name: &str| {
+        let project = Project::new(name);
+        project.write("music/theme.wav", &tone_wav(48_000 * 3, 44_100, 2, false));
+        // The same ids in both projects, so only the cook could make the bytes differ.
+        audio_meta_with_id(
+            &project,
+            "music/theme.wav",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0001)),
+            &[
+                ("category", text("music")),
+                (
+                    "loop_start",
+                    euc_reflect::settings::SettingValue::Int(22_050),
+                ),
+            ],
+        );
+        project.write("sounds/click.wav", &tone_wav(2_000, 48_000, 1, false));
+        audio_meta_with_id(
+            &project,
+            "sounds/click.wav",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0002)),
+            &[],
+        );
+        let out = project.0.join("out");
+        let report = project
+            .cooker()
+            .cook(
+                &mut project.db(),
+                &CookTarget::editor(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        let manifest =
+            std::fs::read_to_string(out.join("editor").join(crate::COOK_MANIFEST_FILE)).unwrap();
+        assert!(manifest.contains(crate::audio_cook::host_math_hex()));
+        std::fs::read(out.join("editor").join(crate::PACKAGE_FILE)).unwrap()
+    };
+    assert_eq!(cook("audio-twice-a"), cook("audio-twice-b"));
 }
