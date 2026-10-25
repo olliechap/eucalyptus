@@ -231,7 +231,7 @@ slice's weapons are game content that uses it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VFX-05 | todo |
+| P3a | M | VFX-05 | review |
 
 **Goal.** A significance manager ranks emitters by distance, screen size and importance and changes
 LOD of running effects, so a spawn storm stays in budget.
