@@ -1233,6 +1233,40 @@ impl CommandEncoder {
 
     // ----- copies -----
 
+    /// Checks a buffer range a copy or clear touches: 4-byte aligned, inside the buffer, with
+    /// `usage`. A bad range is logged and the command skipped, so the rest of the submit runs.
+    fn check_buffer_range(
+        &mut self,
+        what: &str,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+        usage: crate::BufferUsage,
+    ) -> bool {
+        let Some(desc) = self.device.buffer_desc(buffer) else {
+            return true; // the caller reports the destroyed handle
+        };
+        let message = if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
+            format!("{what}: offset {offset} and size {size} must be multiples of 4")
+        } else if offset.checked_add(size).is_none_or(|end| end > desc.size) {
+            format!(
+                "{what}: {offset}..{} is outside {} ({} bytes)",
+                offset.saturating_add(size),
+                desc.label,
+                desc.size
+            )
+        } else if !desc.usage.contains(usage) {
+            format!("{what}: {} lacks {usage:?}", desc.label)
+        } else {
+            return true;
+        };
+        self.report(ValidationKind::EncoderState, message);
+        false
+    }
+
+    /// Copies `size` bytes between buffers. Offsets and size must be multiples of 4, the
+    /// ranges inside `src` (`COPY_SRC`) and `dst` (`COPY_DST`), and not overlapping; a bad copy
+    /// is logged as `EncoderState` and skipped.
     pub fn copy_buffer(
         &mut self,
         src: Buffer,
@@ -1253,6 +1287,28 @@ impl CommandEncoder {
             );
             return;
         };
+        if !self.check_buffer_range(
+            "copy_buffer source",
+            src,
+            src_offset,
+            size,
+            crate::BufferUsage::COPY_SRC,
+        ) || !self.check_buffer_range(
+            "copy_buffer destination",
+            dst,
+            dst_offset,
+            size,
+            crate::BufferUsage::COPY_DST,
+        ) {
+            return;
+        }
+        if src == dst && src_offset < dst_offset + size && dst_offset < src_offset + size {
+            self.report(
+                ValidationKind::EncoderState,
+                "copy_buffer source and destination overlap",
+            );
+            return;
+        }
         self.stats.copies += 1;
         self.raw
             .copy_buffer_to_buffer(&src_raw, src_offset, &dst_raw, dst_offset, size);
@@ -1346,7 +1402,8 @@ impl CommandEncoder {
         );
     }
 
-    /// Zeroes `size` bytes (to the end with `None`). Offset and size must be multiples of 4.
+    /// Zeroes `size` bytes (to the end with `None`). Offset and size must be multiples of 4 and
+    /// inside a `COPY_DST` buffer; a bad clear is logged as `EncoderState` and skipped.
     pub fn clear_buffer(&mut self, buffer: Buffer, offset: u64, size: Option<u64>) {
         if !self.require_no_pass("clear_buffer") {
             return;
@@ -1358,6 +1415,24 @@ impl CommandEncoder {
             );
             return;
         };
+        let capacity = self.device.buffer_desc(buffer).map_or(0, |desc| desc.size);
+        if offset > capacity {
+            self.report(
+                ValidationKind::EncoderState,
+                "clear_buffer offset is past the buffer's end",
+            );
+            return;
+        }
+        let length = size.unwrap_or(capacity - offset);
+        if !self.check_buffer_range(
+            "clear_buffer",
+            buffer,
+            offset,
+            length,
+            crate::BufferUsage::COPY_DST,
+        ) {
+            return;
+        }
         self.stats.copies += 1;
         self.raw.clear_buffer(&raw, offset, size);
     }
@@ -1517,18 +1592,32 @@ impl CommandEncoder {
 
     /// Resolves `count` timestamps from `first` into the pool's buffer for
     /// [`crate::Device::read_timestamps`].
+    /// Any `first` works: one that is not a multiple of 32 resolves through the pool's scratch.
     pub fn resolve_timestamps(&mut self, pool: crate::TimestampPool, first: u32, count: u32) {
         if !self.require_no_pass("resolve_timestamps") || count == 0 {
             return;
         }
         match self.device.query_resolve(pool) {
-            Some((set, buffer, size)) if first + count <= size => {
-                self.raw.resolve_query_set(
-                    &set,
-                    first..first + count,
-                    &buffer,
-                    u64::from(first) * 8,
-                );
+            Some((set, buffer, size))
+                if first.checked_add(count).is_some_and(|end| end <= size) =>
+            {
+                let offset = u64::from(first) * 8;
+                if offset.is_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT) {
+                    self.raw
+                        .resolve_query_set(&set, first..first + count, &buffer, offset);
+                } else if let Some(scratch) = self.device.query_scratch(pool) {
+                    // `wgpu` resolves only to 256-byte offsets: resolve to the scratch's start and
+                    // copy the values into place.
+                    self.raw
+                        .resolve_query_set(&set, first..first + count, &scratch, 0);
+                    self.raw.copy_buffer_to_buffer(
+                        &scratch,
+                        0,
+                        &buffer,
+                        offset,
+                        u64::from(count) * 8,
+                    );
+                }
             }
             _ => self.report(
                 ValidationKind::InvalidHandle,

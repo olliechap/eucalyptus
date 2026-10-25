@@ -179,7 +179,8 @@ pub enum MemoryLocation {
     DeviceLocal,
     /// Written by the CPU every frame (uniforms, staging).
     Upload,
-    /// Read back by the CPU. Only `COPY_DST` usage is allowed.
+    /// Read back by the CPU. Only `COPY_DST` usage is allowed; [`crate::Device::read_buffer`] and
+    /// `read_buffer_async` map it in place.
     Readback,
     /// GPU memory the CPU writes directly where the platform allows it (ReBAR); same as
     /// `DeviceLocal` on `wgpu`.

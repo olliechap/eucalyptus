@@ -49,6 +49,8 @@ pub fn pso_cache_file(lookup: &dyn Fn(&str) -> Option<SettingValue>, app: &str) 
 pub struct RhiSettings {
     pub present_mode: PresentMode,
     pub max_frames_in_flight: u8,
+    /// `rhi.validate`. Unset, it is on in debug builds and off in release, as the setting's help
+    /// says; the file's `default: false` is the release value.
     pub validate: bool,
     pub api_validation: bool,
     /// `rhi.staging_ring_mb`, for [`RhiSettings::staging_desc`].
