@@ -34,6 +34,7 @@ mod command;
 mod device;
 mod handle;
 mod latency;
+mod lost;
 mod pass_timer;
 mod pipeline;
 mod pso_disk;
@@ -77,8 +78,9 @@ pub use caps::{
 };
 pub use command::{
     AccessScope, Barrier, BufferTextureLayout, ColorAttachment, CommandEncoder, CommandList,
-    ComputePassDesc, DepthAttachment, EncoderStats, PassTimestamps, QueueTransfer, RenderPassDesc,
-    SplitPhase, SubresourceRange, TextureRegion, TextureState, ViewRef, MAX_PUSH_CONSTANT_BYTES,
+    ComputePassDesc, DepthAttachment, EncoderStats, PassMark, PassTimestamps, QueueTransfer,
+    RenderPassDesc, SplitPhase, SubresourceRange, TextureRegion, TextureState, ViewRef,
+    MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
 };
 pub use device::{
     BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
@@ -89,6 +91,7 @@ pub use latency::{
     FallbackLatency, GpuProgress, LatencyProvider, LatencyReport, PacingClock, SystemClock,
     MAX_SLEEP_NS, PACING_MARGIN_NS, POLL_NS,
 };
+pub use lost::{DeviceLostInfo, LostPass, GPU_CRASH_ATTACHMENT};
 pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use pipeline::{
     BlendMode, BytecodeSource, BytecodeTarget, ColorTarget, ComputePipelineDesc, ContentHash,
@@ -99,7 +102,7 @@ pub use pipeline::{
 };
 pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};
-pub use queue::{Fence, Queue, QueueKind};
+pub use queue::{Fence, Queue, QueueKind, BREADCRUMB_SUBMITS};
 pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};
 pub use settings::{LowLatencyMode, RhiSettings};
 pub use sprites::{
@@ -121,7 +124,7 @@ pub use types::{
     SharingMode, StoreOp, TextureAspect, TextureDesc, TextureDimension, TextureUsage,
     TextureViewDesc, ViewDimension,
 };
-pub use validation::{RhiValidationError, ValidationKind};
+pub use validation::{RhiValidationError, ValidationKind, RECENT_ERRORS};
 /// The `wgpu` the interop calls take, for painters such as `egui-wgpu` that must match it.
 pub use wgpu;
 

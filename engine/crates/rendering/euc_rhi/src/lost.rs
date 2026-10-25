@@ -1,0 +1,352 @@
+//! Device-lost reports (module spec "GPU crash diagnostics", RHI-08).
+//!
+//! `wgpu` cannot write a buffer between passes from the command stream, and nothing can be
+//! mapped once the device is lost, so the breadcrumbs are kept on the CPU: every submit keeps
+//! the passes its command lists recorded ([`crate::PassMark`]), by serial. When the device is
+//! lost, the newest serial the GPU had finished splits them into finished passes and passes that
+//! were still queued or running. The granularity is one submit: a submit that did not finish may
+//! have run some of its passes. The native backends (P4) will write real GPU breadcrumbs behind
+//! the same encoder calls.
+
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use euc_diagnostics::{CrashKind, CrashReport};
+use serde_json::json;
+
+use crate::command::PassMark;
+use crate::pipeline::PipelineHandle;
+use crate::queue::LostSnapshot;
+use crate::validation::RhiValidationError;
+
+/// Whether the device is lost, and why. Made before the `wgpu` device's lost callback is
+/// registered and shared by the callback, the timeline and the staging ring, so a loss is never
+/// dropped however early it comes.
+#[derive(Default)]
+pub(crate) struct LossState {
+    lost: AtomicBool,
+    reason: Mutex<Option<String>>,
+}
+
+impl LossState {
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Marks the device lost with `reason`. True the first time. The reason lock is only
+    /// tried, since the driver can report the loss from inside a call that reads it.
+    pub(crate) fn mark(&self, reason: &str) -> bool {
+        if let Ok(mut slot) = self.reason.try_lock()
+            && slot.is_none()
+        {
+            *slot = Some(reason.to_string());
+        }
+        !self.lost.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn reason(&self) -> String {
+        self.reason
+            .lock()
+            .ok()
+            .and_then(|r| r.clone())
+            .unwrap_or_else(|| "device lost".into())
+    }
+
+    /// `device.poll(poll)`, or `None` when the device is lost. `wgpu` 30 panics in
+    /// `Device::poll` when the driver reports the device lost (`handle_error_fatal`), after
+    /// `wgpu-core` has run the lost callback that marks this state, so the call is caught here
+    /// and a panic that comes with a loss becomes the loss. An installed panic hook still sees
+    /// it, and it needs `panic = "unwind"`: under abort the process ends. Tied to `wgpu` 30;
+    /// remove it once `wgpu` reports a loss through `PollError`.
+    pub(crate) fn poll(
+        &self,
+        device: &wgpu::Device,
+        poll: wgpu::PollType,
+    ) -> Option<Result<wgpu::PollStatus, wgpu::PollError>> {
+        self.guard(|| device.poll(poll))
+    }
+
+    /// Runs `call` unless the device is lost. A panic in it while the device became lost is
+    /// the loss; any other panic is a bug, not a loss, and goes on unwinding.
+    pub(crate) fn guard<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
+        if self.is_lost() {
+            return None;
+        }
+        match catch_unwind(AssertUnwindSafe(call)) {
+            Ok(value) if !self.is_lost() => Some(value),
+            Ok(_) => None,
+            Err(_) if self.is_lost() => None,
+            Err(payload) => resume_unwind(payload),
+        }
+    }
+}
+
+/// The attachment's name in the crash report.
+pub const GPU_CRASH_ATTACHMENT: &str = "rhi.gpu_crash";
+
+/// A pass that was on the GPU when the device was lost, with its pipelines' labels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LostPass {
+    pub name: String,
+    pub pipelines: Vec<String>,
+}
+
+/// What a lost device was doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLostInfo {
+    /// The driver's message, or the reason given to [`crate::Device::simulate_loss`].
+    pub reason: String,
+    /// The newest frame passed to [`crate::Device::end_frame`].
+    pub frame: u64,
+    /// The newest serial the GPU had finished.
+    pub completed_serial: u64,
+    /// The newest serial submitted.
+    pub submitted_serial: u64,
+    /// The last pass of the newest finished submit the device still had breadcrumbs for.
+    pub last_finished_pass: Option<String>,
+    /// The first pass of the oldest submit that had not finished: the first pass that may have
+    /// been running.
+    pub last_started_pass: Option<String>,
+    /// Every pass of the submits that had not finished, in submission order.
+    pub in_flight_passes: Vec<LostPass>,
+    /// The newest validation errors, oldest first.
+    pub validation_tail: Vec<RhiValidationError>,
+}
+
+impl DeviceLostInfo {
+    /// `label` names a pipeline handle, as the pipeline cache does.
+    pub(crate) fn new(
+        snapshot: LostSnapshot,
+        frame: u64,
+        validation_tail: Vec<RhiValidationError>,
+        label: impl Fn(PipelineHandle) -> Option<String>,
+    ) -> Self {
+        let completed = snapshot.completed;
+        let last_finished_pass = snapshot
+            .breadcrumbs
+            .iter()
+            .rev()
+            .filter(|(serial, _)| *serial <= completed)
+            .find_map(|(_, passes)| passes.last())
+            .map(|pass| pass.name.clone());
+        let in_flight_passes: Vec<LostPass> = snapshot
+            .breadcrumbs
+            .iter()
+            .filter(|(serial, _)| *serial > completed)
+            .flat_map(|(_, passes)| passes.iter())
+            .map(|pass: &PassMark| LostPass {
+                name: pass.name.clone(),
+                pipelines: pass
+                    .pipelines
+                    .iter()
+                    .map(|&p| label(p).unwrap_or_else(|| format!("pipeline {}", p.0)))
+                    .collect(),
+            })
+            .collect();
+        Self {
+            reason: snapshot.reason,
+            frame,
+            completed_serial: completed,
+            submitted_serial: snapshot.submitted,
+            last_finished_pass,
+            last_started_pass: in_flight_passes.first().map(|pass| pass.name.clone()),
+            in_flight_passes,
+            validation_tail,
+        }
+    }
+
+    /// The `rhi.gpu_crash` attachment's JSON.
+    pub fn to_json(&self) -> String {
+        let pipelines: Vec<&str> = {
+            let mut all = Vec::new();
+            for pass in &self.in_flight_passes {
+                for pipeline in &pass.pipelines {
+                    if !all.contains(&pipeline.as_str()) {
+                        all.push(pipeline.as_str());
+                    }
+                }
+            }
+            all
+        };
+        json!({
+            "reason": self.reason,
+            "frame": self.frame,
+            "queue": "graphics",
+            "granularity": "submit",
+            "completed_serial": self.completed_serial,
+            "submitted_serial": self.submitted_serial,
+            "last_started_pass": self.last_started_pass,
+            "last_finished_pass": self.last_finished_pass,
+            "pass_names": self.in_flight_passes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            "pipeline_keys": pipelines,
+            "validation_tail": self.validation_tail.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// A one-line summary, which is what telemetry's crash upload carries.
+    pub fn summary(&self, device: &str) -> String {
+        let after = match &self.last_finished_pass {
+            Some(pass) => format!(" after pass {pass}"),
+            None => String::new(),
+        };
+        format!("GPU device {device} lost{after} ({})", self.reason)
+    }
+
+    /// The crash report: [`CrashKind::DeviceLost`], the summary as its message, the in-flight
+    /// passes as its frames (oldest first) and the `rhi.gpu_crash` attachment.
+    pub fn report(&self, device: &str) -> CrashReport {
+        let frames = self
+            .in_flight_passes
+            .iter()
+            .map(|pass| format!("pass {}", pass.name))
+            .collect();
+        CrashReport::new(CrashKind::DeviceLost, self.summary(device), frames)
+            .with_attachment(GPU_CRASH_ATTACHMENT, self.to_json())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pipeline handles 0.. are named by `NAMES`.
+    const NAMES: [&str; 4] = ["shadow", "pbr", "tonemap", "fxaa"];
+
+    fn mark(name: &str, pipelines: &[&str]) -> PassMark {
+        PassMark {
+            name: name.into(),
+            pipelines: pipelines
+                .iter()
+                .map(|p| PipelineHandle(NAMES.iter().position(|n| n == p).unwrap() as u32))
+                .collect(),
+        }
+    }
+
+    fn label(handle: PipelineHandle) -> Option<String> {
+        NAMES.get(handle.0 as usize).map(|n| n.to_string())
+    }
+
+    #[test]
+    fn breadcrumbs_split_at_the_completed_serial() {
+        let snapshot = LostSnapshot {
+            reason: "reset".into(),
+            completed: 2,
+            submitted: 4,
+            breadcrumbs: vec![
+                (1, vec![mark("shadow", &["shadow"])]),
+                (2, vec![mark("gbuffer", &["pbr"]), mark("lighting", &[])]),
+                // A copy-only submit with no passes.
+                (3, vec![]),
+                (
+                    4,
+                    vec![mark("post", &["tonemap", "fxaa"]), mark("ui", &["tonemap"])],
+                ),
+            ],
+        };
+        let info = DeviceLostInfo::new(snapshot, 7, Vec::new(), label);
+        assert_eq!(info.last_finished_pass.as_deref(), Some("lighting"));
+        assert_eq!(info.last_started_pass.as_deref(), Some("post"));
+        assert_eq!(info.in_flight_passes.len(), 2);
+        let json: serde_json::Value = serde_json::from_str(&info.to_json()).unwrap();
+        assert_eq!(json["frame"], 7);
+        assert_eq!(json["pass_names"], json!(["post", "ui"]));
+        assert_eq!(json["pipeline_keys"], json!(["tonemap", "fxaa"]));
+        let report = info.report("game");
+        assert_eq!(report.kind, CrashKind::DeviceLost);
+        assert_eq!(
+            report.message,
+            "GPU device game lost after pass lighting (reset)"
+        );
+        assert_eq!(report.frames, ["pass post", "pass ui"]);
+        assert!(report.attachment(GPU_CRASH_ATTACHMENT).is_some());
+    }
+
+    #[test]
+    fn a_loss_before_anything_finished_names_no_finished_pass() {
+        let snapshot = LostSnapshot {
+            reason: "hang".into(),
+            completed: 0,
+            submitted: 1,
+            breadcrumbs: vec![(1, vec![mark("first", &[])])],
+        };
+        let info = DeviceLostInfo::new(snapshot, 0, Vec::new(), label);
+        assert_eq!(info.last_finished_pass, None);
+        assert_eq!(info.last_started_pass.as_deref(), Some("first"));
+        assert_eq!(info.summary("d"), "GPU device d lost (hang)");
+    }
+
+    #[test]
+    fn a_panicking_poll_becomes_the_loss() {
+        // `wgpu` 30 runs the lost callback, then panics in `Device::poll`.
+        let loss = LossState::default();
+        let polled = loss.guard(|| -> u32 {
+            loss.mark("Parent device is lost");
+            panic!("Error in Device::poll: Parent device is lost")
+        });
+        assert_eq!(polled, None);
+        assert!(loss.is_lost());
+        assert_eq!(loss.reason(), "Parent device is lost");
+        // Once lost, nothing runs, and the first reason stays.
+        assert_eq!(loss.guard(|| 1), None);
+        assert!(!loss.mark("later"));
+        assert_eq!(loss.reason(), "Parent device is lost");
+        let fresh = LossState::default();
+        assert_eq!(fresh.guard(|| 2), Some(2));
+        assert!(!fresh.is_lost());
+    }
+
+    #[test]
+    fn a_panic_without_a_loss_propagates() {
+        let loss = LossState::default();
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            loss.guard(|| -> u32 { panic!("a wgpu bug") })
+        }));
+        let payload = result.expect_err("the panic goes on");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"a wgpu bug"));
+        assert!(!loss.is_lost(), "a bug is not a loss");
+    }
+
+    #[test]
+    fn a_driver_loss_and_a_caught_poll_panic_report_on_a_real_device() {
+        let Ok(device) = crate::Device::headless() else {
+            return;
+        };
+        device.submit_with("work", |encoder| encoder.breadcrumb("work"));
+        device.wait_idle().unwrap();
+        // The driver's callback marks only the loss state; the snapshot comes on first read.
+        let loss = std::sync::Arc::clone(&device.shared.timeline.loss);
+        assert!(loss.mark("driver reset"));
+        assert!(device.is_lost());
+        let info = device.lost_info().expect("lost info whenever lost");
+        assert_eq!(info.reason, "driver reset");
+        assert_eq!(info.last_finished_pass.as_deref(), Some("work"));
+        // Polls and waits after it return without calling `wgpu`.
+        device.poll();
+        assert!(matches!(
+            device.wait_idle(),
+            Err(crate::RhiError::DeviceLost(_))
+        ));
+
+        // A poll that panics inside `wgpu` after its lost callback (a hal loss) becomes the
+        // loss, on a fresh device.
+        let Ok(device) = crate::Device::headless() else {
+            return;
+        };
+        let loss = &device.shared.timeline.loss;
+        assert_eq!(
+            loss.guard(|| -> () {
+                loss.mark("Parent device is lost");
+                panic!("Error in Device::poll: Parent device is lost")
+            }),
+            None
+        );
+        assert!(device.is_lost());
+        assert!(device
+            .lost_report()
+            .unwrap()
+            .message
+            .contains("Parent device is lost"));
+    }
+}

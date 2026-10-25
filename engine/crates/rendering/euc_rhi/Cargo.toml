@@ -22,6 +22,8 @@ wgpu = { workspace = true }
 raw-window-handle = { workspace = true }
 pollster = { workspace = true }
 thiserror = { workspace = true }
+# The device-lost report's `rhi.gpu_crash` attachment (RHI-08).
+serde_json = { workspace = true }
 
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
@@ -37,6 +39,3 @@ undocumented_unsafe_blocks = "deny"
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
 disallowed_types = "allow"
-
-[dev-dependencies]
-serde_json = { workspace = true }

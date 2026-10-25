@@ -14,6 +14,8 @@ ships = true
 euc_asset_pipeline = { workspace = true }
 euc_audio = { workspace = true }
 euc_char_render = { workspace = true }
+# The crash folder a lost device's report goes to (`crash_dir`, RHI-08).
+euc_diagnostics = { workspace = true }
 euc_env_render = { workspace = true }
 euc_input = { workspace = true, features = ["devices"] }
 # Latency markers (`LatencyLog`, KERN-06).

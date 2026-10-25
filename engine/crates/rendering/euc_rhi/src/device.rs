@@ -14,6 +14,7 @@ use crate::binding::{
 use crate::caps::{AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType};
 use crate::command::{CommandEncoder, TextureRegion};
 use crate::handle::{handle_type, Pool, RawHandle};
+use crate::lost::{DeviceLostInfo, LossState};
 use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
 use crate::queue::{Fence, Queue, QueueKind, Timeline};
@@ -509,6 +510,7 @@ impl Readback {
 
     /// Blocks until the bytes are ready.
     pub fn wait(mut self, device: &Device) -> Result<Vec<u8>, RhiError> {
+        device.alive()?;
         device.shared.timeline.wait(self.serial, None)?;
         for _ in 0..1000 {
             device.poll();
@@ -541,12 +543,13 @@ pub(crate) struct Shared {
     resources: RwLock<Resources>,
     layouts: Arc<LayoutStore>,
     pipelines: PipelineCache,
-    timeline: Arc<Timeline>,
+    pub(crate) timeline: Arc<Timeline>,
     errors: Arc<ErrorLog>,
     retired: Mutex<Vec<(u64, Retired)>>,
     frame_serials: Mutex<VecDeque<u64>>,
     max_frames_in_flight: AtomicU32,
-    lost: Arc<AtomicBool>,
+    /// The newest frame passed to [`Device::end_frame`], for a device-lost report.
+    last_frame: AtomicU64,
     validate: AtomicBool,
     pass_timer: Mutex<crate::pass_timer::PassTimer>,
     /// Kept so surfaces made from it stay valid for the device's life.
@@ -599,12 +602,15 @@ impl Device {
             };
             sink.report(kind, error.to_string());
         }));
-        let lost = Arc::new(AtomicBool::new(false));
-        let lost_flag = Arc::clone(&lost);
+        // The loss state exists before the callback that sets it, so no loss is dropped.
+        let loss = Arc::new(LossState::default());
+        let lost_flag = Arc::clone(&loss);
         let lost_sink = Arc::clone(&errors);
         device.set_device_lost_callback(move |reason, message| {
+            // `Destroyed` is a device dropped on purpose, or `Device::simulate_loss`, which
+            // marks the loss itself.
             if reason != wgpu::DeviceLostReason::Destroyed {
-                lost_flag.store(true, Ordering::Release);
+                lost_flag.mark(&message);
                 lost_sink.report(ValidationKind::Backend, format!("device lost: {message}"));
             }
         });
@@ -631,6 +637,7 @@ impl Device {
             info.backend,
             desc.staging,
             Arc::clone(&completed),
+            Arc::clone(&loss),
         ));
         let timeline = Arc::new(Timeline::new(
             device.clone(),
@@ -638,6 +645,7 @@ impl Device {
             Arc::clone(&errors),
             staging,
             completed,
+            loss,
         ));
         Ok(Device {
             shared: Arc::new(Shared {
@@ -657,7 +665,7 @@ impl Device {
                 max_frames_in_flight: AtomicU32::new(u32::from(
                     desc.max_frames_in_flight.clamp(1, 3),
                 )),
-                lost,
+                last_frame: AtomicU64::new(0),
                 validate: AtomicBool::new(true),
                 pass_timer: Mutex::default(),
                 _instance: instance,
@@ -677,9 +685,60 @@ impl Device {
         &self.shared.caps
     }
 
-    /// True once the driver reported the device lost.
+    /// True once the driver reported the device lost, or [`Device::simulate_loss`] ran. From
+    /// then on the device submits nothing, fallible calls return [`RhiError::DeviceLost`], and
+    /// [`Device::lost_info`] says which passes were on the GPU.
     pub fn is_lost(&self) -> bool {
-        self.shared.lost.load(Ordering::Acquire)
+        self.shared.timeline.is_lost()
+    }
+
+    /// `Err(RhiError::DeviceLost)` once the device is lost, so fallible calls stop before
+    /// `wgpu`.
+    pub(crate) fn alive(&self) -> Result<(), RhiError> {
+        self.shared.timeline.lost_error().map_or(Ok(()), Err)
+    }
+
+    /// Loses the device on purpose, as a driver reset would: the timeline is marked lost with
+    /// `reason`, then the `wgpu` device is destroyed so the real driver path runs. For tests
+    /// and the agent surface's device-lost drill.
+    pub fn simulate_loss(&self, reason: &str) {
+        if self.shared.timeline.mark_lost(reason) {
+            self.shared.errors.report(
+                ValidationKind::Backend,
+                format!("device lost: {reason} (simulated)"),
+            );
+        }
+        self.shared.device.destroy();
+    }
+
+    /// What the device was doing when it was lost; `None` while it is not.
+    pub fn lost_info(&self) -> Option<DeviceLostInfo> {
+        let snapshot = self.shared.timeline.lost_snapshot()?;
+        let pipelines = self.pipeline_cache();
+        Some(DeviceLostInfo::new(
+            snapshot,
+            self.shared.last_frame.load(Ordering::Acquire),
+            self.shared.errors.recent(),
+            |handle| pipelines.label(handle),
+        ))
+    }
+
+    /// The crash report for a lost device: [`euc_diagnostics::CrashKind::DeviceLost`] with the
+    /// `rhi.gpu_crash` attachment. `None` while the device is not lost.
+    pub fn lost_report(&self) -> Option<euc_diagnostics::CrashReport> {
+        self.lost_info().map(|info| info.report(&self.shared.label))
+    }
+
+    /// Writes [`Device::lost_report`] into `dir` (a session's crash folder,
+    /// `euc_diagnostics::crash_dir`) and returns its path; `Ok(None)` while the device is not
+    /// lost.
+    pub fn write_lost_report(
+        &self,
+        dir: &std::path::Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
+        self.lost_report()
+            .map(|report| report.write(dir))
+            .transpose()
     }
 
     pub fn queue(&self, kind: QueueKind) -> Queue {
@@ -703,7 +762,9 @@ impl Device {
         let mut encoder = self.encoder_labeled(QueueKind::Graphics, label);
         record(&mut encoder);
         let list = encoder.finish();
-        self.shared.timeline.submit_raw(vec![list.raw])
+        self.shared
+            .timeline
+            .submit_marked(vec![list.raw], list.passes)
     }
 
     pub fn pipeline_cache(&self) -> &PipelineCache {
@@ -836,6 +897,7 @@ impl Device {
     // ---------- Buffers ----------
 
     pub fn create_buffer(&self, desc: &BufferDesc) -> Result<Buffer, RhiError> {
+        self.alive()?;
         let mut usage = desc.usage;
         match desc.memory {
             MemoryLocation::Readback => {
@@ -891,6 +953,7 @@ impl Device {
     /// when the buffer has room. The bytes go through the staging ring and the ring's pending
     /// upload list copies them.
     pub fn write_buffer(&self, buffer: Buffer, offset: u64, data: &[u8]) -> Result<(), RhiError> {
+        self.alive()?;
         if data.is_empty() {
             return Ok(());
         }
@@ -975,6 +1038,7 @@ impl Device {
     // ---------- Textures ----------
 
     pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError> {
+        self.alive()?;
         let [w, h, d] = desc.extent;
         if w == 0 || h == 0 || d == 0 {
             return Err(validation(format!(
@@ -1288,6 +1352,7 @@ impl Device {
     // ---------- Samplers ----------
 
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler, RhiError> {
+        self.alive()?;
         let filter = |mode| match mode {
             FilterMode::Nearest => wgpu::FilterMode::Nearest,
             FilterMode::Linear => wgpu::FilterMode::Linear,
@@ -1376,6 +1441,7 @@ impl Device {
     }
 
     pub fn create_bind_group(&self, desc: &BindGroupDesc) -> Result<BindGroup, RhiError> {
+        self.alive()?;
         let raw = self.create_raw_bind_group(desc)?;
         Ok(BindGroup(self.resources_mut().bind_groups.insert(raw)))
     }
@@ -1539,6 +1605,7 @@ impl Device {
     // ---------- Timestamps ----------
 
     pub fn create_timestamp_pool(&self, count: u32) -> Result<TimestampPool, RhiError> {
+        self.alive()?;
         if !self.shared.caps.timestamps {
             return Err(RhiError::Unsupported("timestamp queries"));
         }
@@ -1611,6 +1678,7 @@ impl Device {
         first: u32,
         count: u32,
     ) -> Result<Vec<f64>, RhiError> {
+        self.alive()?;
         let (_, resolve, size) = self
             .query_resolve(pool)
             .ok_or(RhiError::InvalidHandle(pool.raw()))?;
@@ -1649,6 +1717,7 @@ impl Device {
 
     /// Copies a buffer range to the CPU. Blocks until the GPU has finished all submitted work.
     pub fn read_buffer(&self, buffer: Buffer, offset: u64, size: u64) -> Result<Vec<u8>, RhiError> {
+        self.alive()?;
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -1675,6 +1744,7 @@ impl Device {
         offset: u64,
         size: u64,
     ) -> Result<Readback, RhiError> {
+        self.alive()?;
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -1754,6 +1824,7 @@ impl Device {
         mip: u32,
         layer: u32,
     ) -> Result<TextureData, RhiError> {
+        self.alive()?;
         refuse_inside_fill()?;
         let (raw, desc) = {
             let resources = self.resources();
@@ -1945,7 +2016,12 @@ impl Device {
     /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), ends the staging
     /// ring's frame, waits so no more than `max_frames_in_flight` frames are queued, then frees
     /// destroyed resources and staging the GPU has finished with.
-    pub fn end_frame(&self, _frame: u64) {
+    /// A lost device does nothing here.
+    pub fn end_frame(&self, frame: u64) {
+        self.shared.last_frame.fetch_max(frame, Ordering::AcqRel);
+        if self.is_lost() {
+            return;
+        }
         self.resolve_timed_passes();
         self.shared.timeline.end_staging_frame();
         let serial = self.shared.timeline.submitted();

@@ -1,7 +1,7 @@
 //! The client a game runs in: its window, GPU device and swapchain, the renderer with the
 //! standard features, the player's settings, input and sound, and the frame's clock.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,8 +19,8 @@ use euc_renderer::{
     FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
 };
 use euc_rhi::{
-    Device, DeviceDesc, FallbackLatency, Instance, InstanceDesc, LatencyProvider, LatencyReport,
-    RhiSettings, Swapchain, SwapchainDesc,
+    Device, DeviceDesc, DeviceLostInfo, FallbackLatency, Instance, InstanceDesc, LatencyProvider,
+    LatencyReport, RhiSettings, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
     device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, RebindProgress,
@@ -219,6 +219,20 @@ pub struct Client {
     latency: LatencyLog,
     /// The RHI's low-latency provider, the latency log's pacing hook (RHI-07).
     low_latency: Arc<FallbackLatency>,
+    pipeline: PipelineKind,
+    canvas: bool,
+    /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
+    crash_base: Option<PathBuf>,
+    device_lost: Option<DeviceLost>,
+}
+
+/// A GPU device loss the client recovered from (RHI-08). The renderer and its features are new,
+/// so a game reloads what it uploaded (meshes, materials, instances) before its next frame.
+#[derive(Clone, Debug)]
+pub struct DeviceLost {
+    pub info: DeviceLostInfo,
+    /// The crash report written for it, when the client has a crash folder.
+    pub report: Option<PathBuf>,
 }
 
 impl Client {
@@ -257,20 +271,7 @@ impl Client {
         {
             eprintln!("{program}: display: {e}");
         }
-        let size = window.inner_size();
-        let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
-        let surface = instance
-            .create_surface(Arc::clone(&window))
-            .map_err(|e| e.to_string())?;
-        let adapter = instance
-            .adapter_for_surface(&surface)
-            .ok_or("no GPU adapter can draw to the window")?;
-        let device = instance
-            .create_device(
-                adapter,
-                &device_desc(&program, Some(&|k| settings.value(k))),
-            )
-            .map_err(|e| e.to_string())?;
+        let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
         // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
         euc_package::prewarm::warm_pipelines(&program, &device);
         if report.first_launch
@@ -278,11 +279,7 @@ impl Client {
         {
             eprintln!("{program}: settings: {e}");
         }
-        let mut swapchain_desc = SwapchainDesc::new([size.width.max(1), size.height.max(1)]);
-        swapchain_desc.present_mode = RhiSettings::from_lookup(&|k| settings.value(k)).present_mode;
-        let swapchain = device
-            .create_swapchain(surface, &swapchain_desc)
-            .map_err(|e| e.to_string())?;
+        let swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
         let output_format = swapchain.format();
         let parts = WindowParts { window, swapchain };
         Self::finish(desc, settings, &device, output_format, Some(parts))
@@ -308,6 +305,11 @@ impl Client {
         window: Option<WindowParts>,
     ) -> Result<Self, String> {
         let program = desc.program;
+        let crash_base = if desc.offscreen {
+            None
+        } else {
+            known_dir(&program, KnownDir::Logs).ok()
+        };
         // `math.strict` needs a restart, so it is applied once, here, before any simulation.
         euc_math::apply_settings(desc.strict_math);
         euc_math::assert_fp_environment();
@@ -366,6 +368,10 @@ impl Client {
                 .map(|(link, paused)| WindowPlay::new(link, paused)),
             latency,
             low_latency,
+            pipeline: desc.pipeline,
+            canvas: desc.canvas,
+            crash_base,
+            device_lost: None,
             frame_dt: None,
         })
     }
@@ -681,7 +687,21 @@ impl Client {
     /// Draws the world from `camera` at [`Client::time`], with the UI the game last submitted
     /// on top: to the window, or offscreen, where `capture` saves the frame as a PNG. A frame
     /// the window cannot show is reported on stderr and skipped.
+    ///
+    /// When the GPU device is lost, the client writes its crash report (the passes that were on
+    /// the GPU) and builds a new device, renderer and features, and the swapchain for the window;
+    /// [`Client::take_device_lost`] then says so, and the game reloads what it uploaded. It
+    /// returns an error, for the game to exit, only when no new device can be made.
     pub fn render(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
+        let drawn = self.draw(camera, capture);
+        if self.renderer.device().is_lost() {
+            self.recover_device()?;
+            return Ok(());
+        }
+        drawn
+    }
+
+    fn draw(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
@@ -729,6 +749,79 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// The device loss the client last recovered from, once: the game reloads its content
+    /// when this returns one.
+    pub fn take_device_lost(&mut self) -> Option<DeviceLost> {
+        self.device_lost.take()
+    }
+
+    /// Sends crash reports for a lost device under `base` (`<base>/crashes/<session>/`), or
+    /// nowhere. A windowed client starts with the platform's logs folder, an offscreen one with
+    /// none.
+    pub fn set_crash_base(&mut self, base: Option<PathBuf>) {
+        self.crash_base = base;
+    }
+
+    /// Writes the lost device's report and replaces the device, renderer, features, swapchain
+    /// and low-latency provider. The window keeps its size and settings.
+    fn recover_device(&mut self) -> Result<(), String> {
+        let old = self.renderer.device().clone();
+        let Some(info) = old.lost_info() else {
+            return Ok(());
+        };
+        eprintln!("{}: {}", self.program, info.summary(old.label()));
+        let report = match &self.crash_base {
+            Some(base) => match old.write_lost_report(&euc_diagnostics::crash_dir(base)) {
+                Ok(path) => path,
+                Err(e) => {
+                    eprintln!("{}: crash report: {e}", self.program);
+                    None
+                }
+            },
+            None => None,
+        };
+        let settings = &self.settings;
+        let lookup = |k: &str| settings.value(k);
+        let (device, output_format) = match self.window.take() {
+            Some(WindowParts { window, swapchain }) => {
+                // The old surface goes before the new one is made from the same window.
+                drop(swapchain);
+                let (device, surface) = window_device(&self.program, &window, &lookup)?;
+                let swapchain = window_swapchain(&device, surface, &window, &lookup)?;
+                let format = swapchain.format();
+                self.window = Some(WindowParts { window, swapchain });
+                (device, format)
+            }
+            None => {
+                let device = Device::headless_with(&device_desc(&self.program, Some(&lookup)))
+                    .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
+                (device, self.renderer.output_format())
+            }
+        };
+        drop(old);
+        let mut renderer = Renderer::new(
+            &device,
+            RendererDesc {
+                output_format,
+                settings: RendererSettings {
+                    pipeline: self.pipeline,
+                    ..RendererSettings::default()
+                },
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.features = Features::add(&mut renderer, self.pipeline, self.canvas)?;
+        self.renderer = renderer;
+        let low_latency = Arc::new(FallbackLatency::for_device(&device));
+        low_latency.set_enabled(self.low_latency.enabled());
+        self.latency.set_pacing_hook(Some(low_latency.clone()));
+        self.low_latency = low_latency;
+        self.quality = None;
+        self.apply_settings();
+        self.device_lost = Some(DeviceLost { info, report });
+        Ok(())
     }
 
     /// The last offscreen frame, as 8-bit RGBA rows: width, height and pixels.
@@ -806,6 +899,40 @@ impl Client {
             window.request_redraw();
         }
     }
+}
+
+/// A device for `window` on the adapter that can draw to it, with the surface it draws to.
+fn window_device(
+    program: &str,
+    window: &Arc<Window>,
+    lookup: SettingLookup<'_>,
+) -> Result<(Device, euc_rhi::Surface), String> {
+    let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
+    let surface = instance
+        .create_surface(Arc::clone(window))
+        .map_err(|e| e.to_string())?;
+    let adapter = instance
+        .adapter_for_surface(&surface)
+        .ok_or("no GPU adapter can draw to the window")?;
+    let device = instance
+        .create_device(adapter, &device_desc(program, Some(lookup)))
+        .map_err(|e| e.to_string())?;
+    Ok((device, surface))
+}
+
+/// The window's swapchain at its inner size, in the player's present mode.
+fn window_swapchain(
+    device: &Device,
+    surface: euc_rhi::Surface,
+    window: &Window,
+    lookup: SettingLookup<'_>,
+) -> Result<Swapchain, String> {
+    let size = window.inner_size();
+    let mut desc = SwapchainDesc::new([size.width.max(1), size.height.max(1)]);
+    desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
+    device
+        .create_swapchain(surface, &desc)
+        .map_err(|e| e.to_string())
 }
 
 /// The frame pacer for `pacing`: its target rate only matters to a frame cap, and every frame

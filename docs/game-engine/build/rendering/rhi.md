@@ -368,7 +368,7 @@ and `SystemClock` sleeps the thread, which the web build will need another way t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-02 | todo |
+| P3a | M | DIAG-02 | review |
 
 **Goal.** A lost device writes a crash report with the last completed pass, and the client can
 recreate the device and its resources or exit cleanly.
@@ -379,6 +379,57 @@ if it can simulate loss, otherwise on the fake path.
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** No panic on loss.
+
+**Built.** The breadcrumbs are kept on the CPU, per submit. `wgpu` cannot write a buffer between
+passes from the command stream, and nothing can be mapped after a loss. Every render and compute
+pass records a `PassMark` (its label and the handles of the pipelines it binds; the labels are
+looked up only on a loss), and
+`CommandEncoder::breadcrumb(name)` names a copy-only list. The timeline keeps the marks of the last
+64 submits by serial. The loss state is made before the `wgpu` lost callback is registered, so an early loss is not
+dropped, and the snapshot is taken on first read when the callback could not take it, so
+`lost_info` is `Some` whenever `is_lost` is true. `wgpu` 30 panics inside `Device::poll` on a
+driver loss (`handle_error_fatal`), so every poll (timeline poll, wait, wait idle and the staging
+ring's) goes through a guard that catches it. `wgpu-core` runs the lost callback first, so a panic that
+comes with a loss is the loss, and any other panic keeps unwinding. The guard needs
+`panic = "unwind"` (under abort the process ends) and is tied to `wgpu` 30: it goes once `wgpu`
+reports a loss through `PollError`. An installed panic hook (`euc_platform`'s) still sees the
+caught panic and writes a `Panic` report for each recovered loss; an "expected panic" scope in
+diagnostics is a follow-up. A `PassMark` keeps at most 16 pipelines. A loss, reported by the driver,
+caught in a poll, or made by `Device::simulate_loss(reason)`
+(which marks the timeline, then calls `wgpu`'s `destroy` so the real driver path runs), snapshots
+the completed and submitted serials and the marks. Pending work-done callbacks no longer move the
+completed serial. `Device::lost_info` gives a `DeviceLostInfo`:
+- the last finished pass, which is the last pass of the newest finished submit;
+- the first pass that may have been running;
+- the in-flight passes;
+- the last frame passed to `end_frame`;
+- the newest 64 validation errors, kept even when taken.
+
+The granularity is one submit. `Device::lost_report` and `write_lost_report(dir)` make the crash
+report: diagnostics' new `CrashKind::DeviceLost` with a one-line summary as its message (for
+telemetry's upload), the in-flight passes as its frames, and an `rhi.gpu_crash` attachment
+(`CrashReport::attachments`, a new optional field, so older reports still read). After a loss,
+submits return 0 and submit nothing, `end_frame` and `poll` do nothing, and fallible calls return
+`RhiError::DeviceLost` before reaching `wgpu`. Those calls are `Queue::submit`, `wait`,
+`wait_idle`, buffer, texture, sampler, bind group and timestamp-pool creation, `write_buffer`, the
+reads and readbacks, and swapchain `acquire`. Recovery is the client's job. When `render` finds the
+device lost, it writes the report to `crash_dir` of its crash base (the platform's logs folder,
+none offscreen, or `set_crash_base`), then builds a new device, renderer, features, low-latency
+provider and swapchain, for the same window. `take_device_lost` tells the game to reload what it
+uploaded. `render` returns an error only if no new device can be made. Tests:
+`device_lost_writes_report`, `a_loss_with_work_in_flight_names_the_running_passes` and
+`a_new_device_after_loss_works` on lavapipe (`tests/lost.rs`); the breadcrumb split in
+`lost.rs`; diagnostics' `attachments_round_trip_and_old_reports_still_read`; and the client's
+`recreate_after_loss`. Not built: vendor crash dumps (a licence decision with the native backends,
+P4), the `rhi.simulate_device_lost` agent command (engine-mcp), and reading `rhi.breadcrumbs`
+(phase 4; the marks are always kept). The windowed recovery path is not tested on a real window. Decided in review (under Ollie's
+delegation): the client rebuilds and the RHI never recovers in place; a device stays lost for its
+whole life, every call after the loss returns `DeviceLost` or does nothing and never panics, and
+waits return at once. Not built: a device epoch in handles, so an old handle is refused by a new
+device; async recovery for the web; the studio's and headless sessions' reuse of
+`recover_device`; capped blocking waits; retrying recovery with backoff. Tests added in review:
+`a_panicking_poll_becomes_the_loss` and
+`a_driver_loss_and_a_caught_poll_panic_report_on_a_real_device`.
 
 ### RHI-09 Conformance suite to 300 tests
 

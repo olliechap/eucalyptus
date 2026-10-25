@@ -956,6 +956,8 @@ pub struct StagingRing {
     queue: wgpu::Queue,
     backing: StagingBacking,
     completed: Arc<AtomicU64>,
+    /// The device's loss: a poll here must not panic on a lost device either.
+    loss: Arc<crate::lost::LossState>,
     frame: AtomicU64,
     inner: Mutex<Inner>,
 }
@@ -967,6 +969,7 @@ impl StagingRing {
         backend: BackendKind,
         desc: StagingDesc,
         completed: Arc<AtomicU64>,
+        loss: Arc<crate::lost::LossState>,
     ) -> Self {
         let backing = desc.backing.resolve(backend);
         Self {
@@ -974,6 +977,7 @@ impl StagingRing {
             queue,
             backing,
             completed,
+            loss,
             frame: AtomicU64::new(0),
             inner: Mutex::new(Inner {
                 core: StagingCore::new(desc.cap_bytes).with_backing(backing),
@@ -1154,7 +1158,7 @@ impl StagingRing {
                 let completed = self.completed.load(Ordering::Acquire);
                 if completed > inner.core.retired_at() {
                     // A failed poll leaves the retirement to the next frame end.
-                    let _ = self.device.poll(wgpu::PollType::Poll);
+                    let _ = self.loss.poll(&self.device, wgpu::PollType::Poll);
                     self.retire_locked(&mut inner, self.completed.load(Ordering::Acquire));
                 }
             }

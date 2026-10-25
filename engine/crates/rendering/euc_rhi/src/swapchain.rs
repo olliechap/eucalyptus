@@ -229,6 +229,7 @@ impl Swapchain {
     /// The next image, or `None` when this frame should be skipped (minimised, hidden, timed
     /// out, or mid-resize; an outdated surface is reconfigured).
     pub fn acquire(&mut self) -> Result<Option<SwapchainImage>, RhiError> {
+        self.device.alive()?;
         let frame = match self.surface.raw.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
