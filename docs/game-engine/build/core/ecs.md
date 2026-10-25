@@ -463,6 +463,8 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+**Notes (implementer).** The protected-file review approved the peer edge `("euc_ecs", "euc_agent_surface")` in `engine/layers.ron` on 2026-10-25 (PR #174). The surface is `euc_ecs/src/agent_surface.rs`: `EcsSurface::new(Arc<dyn SessionAccess>, Arc<[ComponentType]>)`, with the entity cap a constructor setting (`max_entities`, default 10,000; the host sets its own beside `MAX_SESSIONS`). `euc_engine_mcp::EcsSurface(SharedSessions)` stays a thin wrapper that hands it the sessions' component types; replacing it with a re-export and a host helper, as KERN-14 did, is a later tidy-up. Tool names, schemas and versions are unchanged.
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.

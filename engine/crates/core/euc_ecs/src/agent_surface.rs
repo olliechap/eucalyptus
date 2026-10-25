@@ -17,8 +17,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-/// Most live entities a session's world holds; `ecs_spawn` refuses past it.
-pub const MAX_ENTITIES: usize = 10_000;
+/// The sandbox's default cap on live entities in a session's world, past which `ecs_spawn`
+/// refuses. A host sets its own with [`EcsSurface::max_entities`].
+const DEFAULT_AGENT_ENTITY_CAP: usize = 10_000;
 
 /// A component type agents read and write by name, as JSON.
 #[derive(Clone)]
@@ -234,6 +235,7 @@ fn get<T: Component + Serialize>(world: &World, entity: Entity) -> Option<Value>
 pub struct EcsSurface {
     sessions: Arc<dyn SessionAccess>,
     components: Arc<[ComponentType]>,
+    max_entities: usize,
 }
 
 impl EcsSurface {
@@ -242,7 +244,14 @@ impl EcsSurface {
         Self {
             sessions,
             components,
+            max_entities: DEFAULT_AGENT_ENTITY_CAP,
         }
+    }
+
+    /// Caps live entities in a session's world: `ecs_spawn` refuses past `n`.
+    pub fn max_entities(mut self, n: usize) -> Self {
+        self.max_entities = n;
+        self
     }
 }
 
@@ -351,10 +360,11 @@ impl AgentSurface for EcsSurface {
     ) -> Result<ToolOutput, ToolError> {
         let id = args.required_str("session")?;
         let types = &*self.components;
+        let max_entities = self.max_entities;
         let value = self.sessions.with_session(id, |session| {
             let tick = session.tick();
             let world = session.require_mut::<World>("the world", "Reopen the session.")?;
-            run(tool, &args, id, tick, types, world)
+            run(tool, &args, id, tick, types, max_entities, world)
         })?;
         Ok(value.into())
     }
@@ -367,13 +377,14 @@ fn run(
     id: &str,
     tick: u64,
     types: &[ComponentType],
+    max_entities: usize,
     world: &mut World,
 ) -> Result<Value, ToolError> {
     let value = match tool {
         "ecs_spawn" => {
-            if world.alive_count() >= MAX_ENTITIES {
+            if world.alive_count() >= max_entities {
                 return Err(ToolError::failed(format!(
-                    "a session holds at most {MAX_ENTITIES} entities"
+                    "a session holds at most {max_entities} entities"
                 )));
             }
             let given = args

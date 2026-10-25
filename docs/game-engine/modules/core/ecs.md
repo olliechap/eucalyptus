@@ -422,7 +422,7 @@ fn integrate_velocity(
 | [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`); `EntityGuid` for cell source files and patch logs |
 | [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
 | editor-shell (studio), world-editor (studio) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo; `EntityGuid` and `entity_by_guid` for picking and selection |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | ECS commands and queries (see Agent surface) |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `euc_agent_surface`, `tools` only) | ECS commands and queries (see Agent surface) |
 | [verification](../ai-tooling/verification.md) | — | Deterministic mode, snapshot hashing for golden/determinism tests, benchmark worlds |
 
 **Interface requests**: none. Kernel must expose a scoped parallel-for over index ranges

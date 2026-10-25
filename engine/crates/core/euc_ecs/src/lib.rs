@@ -19,7 +19,7 @@ mod storage;
 mod system;
 
 #[cfg(feature = "tools")]
-pub use agent_surface::{ComponentType, EcsSurface, MAX_ENTITIES};
+pub use agent_surface::{ComponentType, EcsSurface};
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,

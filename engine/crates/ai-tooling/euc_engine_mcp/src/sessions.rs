@@ -31,6 +31,8 @@ use euc_kernel::SessionKernel;
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
 const MAX_SESSIONS: usize = 8;
+/// Most live entities a session's world holds; `ecs_spawn` refuses past it.
+const MAX_ENTITIES: usize = 10_000;
 pub(crate) use euc_agent_surface::session::{session_arg, MAX_STEP};
 const MAX_SNAPSHOTS: usize = 16;
 
@@ -549,7 +551,7 @@ pub struct EcsSurface(pub SharedSessions);
 impl EcsSurface {
     fn surface(&self) -> euc_ecs::EcsSurface {
         let components = lock(&self.0).components.clone();
-        euc_ecs::EcsSurface::new(self.0.clone(), components)
+        euc_ecs::EcsSurface::new(self.0.clone(), components).max_entities(MAX_ENTITIES)
     }
 }
 

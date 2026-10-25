@@ -330,5 +330,4 @@ cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the w
 5. No model is called and no credential lives in the repository.
 6. This crate hosts only cross-module tools: `engine_*`, `session_*`, `tasks_*`, `games_*`, the
    studio and `probe`. A module's surface lives in its own crate behind `tools` and is registered
-   here (build README rule 12); the surfaces still hosted here each have a migration WP in their
-   module's build spec.
+   here (build README rule 12).
