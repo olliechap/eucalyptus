@@ -1084,3 +1084,101 @@ fn a_device_without_a_cache_path_writes_nothing() {
     let stats = device.pipeline_cache().stats();
     assert_eq!((stats.disk_hits, stats.disk_misses), (0, 0));
 }
+
+/// The crash marker beside a cache file.
+fn marker_of(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".loading");
+    name.into()
+}
+
+/// Writes a cache file with two pipelines; `None` without an adapter or a driver blob.
+fn cache_with_blob(name: &str) -> Option<std::path::PathBuf> {
+    let path = cache_file(name);
+    let library = ShaderLibrary::new();
+    let first = cached_device(&path)?;
+    assert_eq!(
+        first
+            .pipeline_cache()
+            .prewarm(&cached_pipelines(&library), &library),
+        2
+    );
+    let driver_cache = first.pipeline_cache().disk_report().unwrap().driver_cache;
+    drop(first);
+    driver_cache.then_some(path)
+}
+
+#[test]
+fn a_left_marker_skips_the_blob() {
+    let Some(path) = cache_with_blob("left_marker") else {
+        return;
+    };
+    // A launch that crashed inside the driver leaves its marker behind.
+    std::fs::write(marker_of(&path), b"").unwrap();
+    let second = cached_device(&path).unwrap();
+    let report = second.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.dropped, Some(PsoCacheDrop::CrashMarker));
+    assert_eq!(report.loaded_keys, 2, "the keys are kept");
+    assert_eq!(report.blob_bytes, 0, "the blob is not handed over");
+    assert!(
+        !marker_of(&path).exists(),
+        "no blob was handed over, so no marker"
+    );
+    let errors = second.take_validation_errors();
+    assert!(
+        errors.iter().any(|e| e.message.contains("CrashMarker")),
+        "the drop is reported: {errors:?}"
+    );
+    // The skip lasts one launch: the file is rewritten with a fresh blob.
+    drop(second);
+    let third = cached_device(&path).unwrap();
+    let report = third.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.dropped, None);
+    assert!(report.blob_bytes > 0);
+    drop(third);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn the_marker_clears_after_the_first_frame() {
+    let Some(path) = cache_with_blob("marker_clears") else {
+        return;
+    };
+    let second = cached_device(&path).unwrap();
+    assert!(second.pipeline_cache().disk_report().unwrap().blob_bytes > 0);
+    assert!(
+        marker_of(&path).exists(),
+        "the marker is down while the driver holds the blob"
+    );
+    second.pipeline_cache().mark_first_frame();
+    assert!(!marker_of(&path).exists());
+    second.pipeline_cache().mark_first_frame();
+    // A launch that is never told about a frame clears it when it closes cleanly.
+    drop(second);
+    let third = cached_device(&path).unwrap();
+    assert!(marker_of(&path).exists());
+    drop(third);
+    assert!(!marker_of(&path).exists());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_killed_skip_launch_does_not_bring_the_blob_back() {
+    let Some(path) = cache_with_blob("killed_skip") else {
+        return;
+    };
+    std::fs::write(marker_of(&path), b"").unwrap();
+    let skip = cached_device(&path).unwrap();
+    assert_eq!(
+        skip.pipeline_cache().disk_report().unwrap().dropped,
+        Some(PsoCacheDrop::CrashMarker)
+    );
+    // Killed before it saves or closes.
+    std::mem::forget(skip);
+    let next = cached_device(&path).unwrap();
+    let report = next.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.loaded_keys, 2, "the keys survive");
+    assert_eq!(report.blob_bytes, 0, "the blob that crashed is gone");
+    drop(next);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

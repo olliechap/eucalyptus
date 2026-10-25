@@ -22,7 +22,8 @@
   (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
 - The on-disk pipeline cache (RHI-05, review): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
-  at `rhi.pso_cache_path`, versioned, checksummed and written atomically.
+  at `rhi.pso_cache_path`, versioned, checksummed and written atomically; a crash marker skips
+  the blob once after a launch that died holding it (RHI-19, review).
 - The upload staging ring (RHI-06, review): every upload (`write_buffer`, `write_buffer_with`,
   `write_texture`, `create_buffer_init`, `create_texture_with_levels`, `update_buffer`) goes
   through `Device::staging`, mapped chunks on native and write-through on the web, retired by
@@ -173,7 +174,7 @@ has been measured.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | RHI-05 | todo |
+| P3a | S | RHI-05 | review |
 
 **Goal.** A driver that crashes on its own cache blob cannot crash every launch: a marker file is
 written before the blob is handed to the driver and removed after the first frame presents; if the
@@ -181,9 +182,29 @@ marker is still there at boot, the blob is skipped (the keys are kept) and the d
 
 **Read first.** `src/pso_disk.rs`, `euc_client`'s first frame.
 
-**Tests.** `a_left_marker_skips_the_blob`, `the_marker_clears_after_the_first_frame`.
+**Tests.** `a_left_marker_skips_the_blob`, `the_marker_clears_after_the_first_frame`,
+`a_killed_skip_launch_does_not_bring_the_blob_back`.
 
 **Done when.** `cargo test -p euc_rhi -p euc_client`; `cargo run -p xtask -- ci`.
+
+**Built.** The marker is an empty `<file>.loading` beside the `.mpso` file
+(`pso_disk::marker_path`), written durably like the cache file itself (`write_atomic`: synced,
+renamed, directory synced) just before `driver_cache` takes a blob, so a crash in the driver or a
+hang that ends in a reboot leaves it. It fails closed: when the marker cannot be written, no blob
+is handed over. When the device keeps no driver cache the marker is removed at once. A marker
+found at boot with a blob to hand over skips that blob, keeps the keys, reports
+`PsoCacheDrop::CrashMarker` (new variant) through the validation log like the other drops, and
+rewrites the file at once with the keys and no blob, removing the marker only once that rewrite
+landed, so a skip launch that is itself killed cannot bring the blob back; a stale marker with no
+blob is just removed. `PipelineCache::mark_first_frame` removes it (lock-free after the first
+call); `euc_client` calls it after every present and every offscreen frame. One addition to the
+Goal: closing the cache without a panic also removes it, since a launch that never presents, such
+as a tool or a headless test, still proved the driver survived the blob; unwinding from a panic
+keeps it. Two instances sharing a cache file share the marker, so the second can drop the first's
+blob for a recompile; documented, not guarded. Tests: the two above and
+`a_killed_skip_launch_does_not_bring_the_blob_back`, all on lavapipe, which keeps a driver cache;
+they return early on an adapter that has none. Not done: clearing the marker when frame 1's fence
+completes rather than at present, which would also catch a GPU hang on frame 1.
 
 ### RHI-20 Fuzz the `.mpso` loader
 

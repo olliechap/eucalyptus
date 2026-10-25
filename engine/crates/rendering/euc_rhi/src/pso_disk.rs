@@ -83,6 +83,9 @@ pub enum PsoCacheDrop {
     Checksum,
     /// Written on another adapter or driver: the keys are kept, the blob is not.
     DriverChanged,
+    /// The last launch that handed this blob to the driver never presented a frame (its crash
+    /// marker was left behind): the keys are kept, the blob is not.
+    CrashMarker,
 }
 
 /// What the cache found on disk when the device opened.
@@ -211,6 +214,17 @@ pub(crate) fn load(path: &Path, expected: Fingerprint) -> Result<Option<Loaded>,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(PsoCacheDrop::Unreadable(err.to_string())),
     }
+}
+
+/// The crash marker beside a cache file: `pipelines.mpso` → `pipelines.mpso.loading`. It is
+/// written, durably, before a blob is handed to the driver and removed once a frame has presented
+/// (or the cache closes without a panic), so a driver that crashes on its own blob skips it on
+/// the next launch. Two instances sharing one cache file share the marker too: the second can
+/// take the first's live marker for a crash and drop the blob, which costs only a recompile.
+pub(crate) fn marker_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".loading");
+    PathBuf::from(name)
 }
 
 /// Writes the file at `path` atomically.
