@@ -20,8 +20,9 @@
 
 use euc_rhi::{
     BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, BlendMode, ColorTarget,
-    CompareFunction, CullMode, DepthState, Format, RasterState, SamplerKind, ShaderStageRef,
-    ShaderStages, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    CompareFunction, CullMode, DepthState, Format, FrontFace, RasterState, SamplerKind,
+    ShaderStageRef, ShaderStages, VertexAttribute, VertexBufferLayout, VertexFormat,
+    VertexStepMode,
 };
 
 use crate::compile::{
@@ -353,6 +354,8 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     if (!bary.ok) {
         return r;
     }
+    // A mirrored instance's outer faces wind clockwise (REND-13).
+    let front = bary.front != instance_mirrored(c.slot);
     let b = bary.b;
     r.px.ids = vec2<u32>(c.slot, c.lod);
     r.px.cur_clip = vis_interp4(b, c0, c1, c2);
@@ -363,7 +366,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
         u_view.prev_view_proj * vec4<f32>(v2.prev_world, 1.0),
     );
     r.px.tangent = vis_interp4(b, v0.tangent, v1.tangent, v2.tangent);
-    r.px.front = bary.front;
+    r.px.front = front;
     var s: SurfaceContext;
     s.world_position = vis_interp3(b, v0.world, v1.world, v2.world);
     s.uv = vis_interp2(b, v0.uv, v1.uv, v2.uv);
@@ -376,7 +379,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     s.uv1_dx = vis_interp2(bary.dx, v0.uv1, v1.uv1, v2.uv1);
     s.uv1_dy = vis_interp2(bary.dy, v0.uv1, v1.uv1, v2.uv1);
     var n = normalize(vis_interp3(b, v0.normal, v1.normal, v2.normal));
-    if (!bary.front) {
+    if (!front) {
         n = -n;
     }
     s.normal = n;
@@ -680,7 +683,7 @@ pub enum MaterialPass {
     Shadow,
 }
 
-/// Static or skinned meshes: the renderer's two draw bins.
+/// Static or skinned meshes. The renderer's draw bins are each path, upright then mirrored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum VertexPath {
     Static,
@@ -689,6 +692,15 @@ pub enum VertexPath {
 
 impl VertexPath {
     pub const BOTH: [VertexPath; 2] = [VertexPath::Static, VertexPath::Skinned];
+
+    /// The vertex path of renderer draw bin `bin`.
+    pub fn of_bin(bin: u32) -> Self {
+        if euc_renderer::bin_is_skinned(bin) {
+            VertexPath::Skinned
+        } else {
+            VertexPath::Static
+        }
+    }
 
     pub fn entry(self) -> &'static str {
         match self {
@@ -977,12 +989,16 @@ pub fn particle_pipeline(
 }
 
 /// The pipeline record for one material permutation, pass and vertex path.
+/// `mirrored` pipelines draw the renderer's mirrored draw bins with clockwise front faces
+/// (REND-13); their labels end `.mirrored`.
+#[allow(clippy::too_many_arguments)]
 pub fn material_pipeline(
     label: &str,
     compiled: &CompiledGraph,
     pass: MaterialPass,
     path: VertexPath,
     two_sided: bool,
+    mirrored: bool,
     scene: &SceneLayouts,
 ) -> PsoRecord {
     let (fragment, targets, depth) = match pass {
@@ -1032,8 +1048,9 @@ pub fn material_pipeline(
         bytecode: compiled.hash,
         entry: entry.to_string(),
     };
+    let mirrored_name = if mirrored { ".mirrored" } else { "" };
     PsoRecord::new(
-        format!("materials.{label}.{pass_name}.{path_name}"),
+        format!("materials.{label}.{pass_name}.{path_name}{mirrored_name}"),
         PipelineSpec::Graphics {
             vertex: stage(path.entry()),
             fragment: Some(stage(fragment)),
@@ -1044,6 +1061,11 @@ pub fn material_pipeline(
                     CullMode::None
                 } else {
                     CullMode::Back
+                },
+                front_face: if mirrored {
+                    FrontFace::Cw
+                } else {
+                    FrontFace::Ccw
                 },
                 ..RasterState::default()
             },

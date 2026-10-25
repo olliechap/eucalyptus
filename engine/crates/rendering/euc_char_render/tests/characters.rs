@@ -244,7 +244,11 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
     // The renderer's own skinned bin did not draw it a second time.
     assert_eq!(
         r.feature_counters("renderer.direct_draws"),
-        vec![("draws.static", 0), ("draws.skinned", 0)]
+        vec![
+            ("draws.static", 0),
+            ("draws.skinned", 0),
+            ("draws.mirrored", 0)
+        ]
     );
     assert_eq!(
         r.feature_counters(CharacterFeature::NAME),

@@ -15,7 +15,10 @@
 //! Scene draws are indirect. Each view reads three buffers by name: [`DRAW_ARGS`] (indexed
 //! indirect args, 20 bytes each, bin `b` starting at entry `b * capacity`), [`DRAW_COUNTS`] (one
 //! `u32` per bin) and [`DRAW_VISIBLE`] (entry `first_instance + i` is `slot | lod << 28`).
-//! `capacity` is [`crate::GpuScene::capacity`]. Bin 0 draws static meshes, bin 1 skinned meshes.
+//! `capacity` is [`crate::GpuScene::capacity`]. Bin 0 draws static meshes, bin 1 skinned meshes,
+//! and bins 2 and 3 the same for mirrored instances ([`crate::FLAG_MIRRORED`]), whose winding a
+//! negative-determinant transform reverses: pipelines that cull or read `front_facing` draw them
+//! with clockwise front faces (REND-13).
 //! [`DirectDrawFeature`] fills them on the CPU with no culling, one instanced draw per mesh;
 //! `euc_geometry` replaces it with GPU culling and LOD selection.
 //!
@@ -33,10 +36,10 @@ use euc_reflect::settings::SettingValue;
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
-    ColorTarget, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp,
-    PipelineDesc, PipelineHandle, PipelineStatus, RasterState, RhiError, ShaderLibrary,
-    ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    ColorTarget, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
+    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, RasterState, RhiError,
+    ShaderLibrary, ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
@@ -47,7 +50,7 @@ use crate::graph::{
 use crate::mesh::{
     SKINNED_STRIDE, SKINNED_UV1_OFFSET, STATIC_STRIDE, STATIC_TANGENT_OFFSET, STATIC_UV1_OFFSET,
 };
-use crate::scene::{GpuScene, FLAG_HIDDEN};
+use crate::scene::{GpuScene, FLAG_HIDDEN, FLAG_MIRRORED};
 use crate::shaders::{
     DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
 };
@@ -88,8 +91,41 @@ pub const SHADOW_DEPTH: &str = "shadow.depth";
 pub const DRAW_ARGS: &str = "geometry.draw_args";
 pub const DRAW_COUNTS: &str = "geometry.draw_counts";
 pub const DRAW_VISIBLE: &str = "geometry.visible";
-/// Draw bins: static and skinned.
-pub const DRAW_BINS: u32 = 2;
+/// Draw bins: static, skinned, mirrored static and mirrored skinned ([`bin_of`]).
+pub const DRAW_BINS: u32 = 4;
+
+/// One pipeline per draw bin, in bin order.
+pub type BinPipelines = [PipelineHandle; DRAW_BINS as usize];
+
+/// The draw bin of a mesh: skinned adds 1, a mirrored instance adds 2.
+pub const fn bin_of(skinned: bool, mirrored: bool) -> u32 {
+    skinned as u32 + 2 * mirrored as u32
+}
+
+/// True when draw bin `bin` holds skinned meshes.
+pub const fn bin_is_skinned(bin: u32) -> bool {
+    bin % 2 == 1
+}
+
+/// True when draw bin `bin` holds mirrored instances, drawn with clockwise front faces.
+pub const fn bin_is_mirrored(bin: u32) -> bool {
+    bin >= 2
+}
+
+/// `[static, skinned]` pipelines for every bin, for pipelines that neither cull nor read
+/// `front_facing`, which mirroring does not change.
+pub const fn any_winding(pipelines: [PipelineHandle; 2]) -> BinPipelines {
+    [pipelines[0], pipelines[1], pipelines[0], pipelines[1]]
+}
+
+/// The front face of a draw bin's pipelines.
+pub const fn bin_front_face(bin: u32) -> FrontFace {
+    if bin_is_mirrored(bin) {
+        FrontFace::Cw
+    } else {
+        FrontFace::Ccw
+    }
+}
 /// Bytes per indexed indirect draw.
 pub const DRAW_ARGS_STRIDE: u64 = 20;
 
@@ -308,14 +344,14 @@ pub const SHADOW_CONSTANT_BIAS: i32 = 0;
 /// Pipelines that draw the GPU scene through the indirect draw buffers.
 #[derive(Clone, Copy, Debug)]
 pub struct ScenePipelines {
-    /// `[static, skinned]` G-buffer pipelines.
-    pub gbuffer: [PipelineHandle; 2],
+    /// G-buffer pipelines, one per draw bin.
+    pub gbuffer: BinPipelines,
     /// Depth only, for the depth prepass.
-    pub depth: [PipelineHandle; 2],
+    pub depth: BinPipelines,
     /// Depth only with slope-scaled raster bias ([`SHADOW_SLOPE_BIAS`]), for shadow views.
-    pub shadow: [PipelineHandle; 2],
+    pub shadow: BinPipelines,
     /// Additive fragment counting into [`OVERDRAW`].
-    pub overdraw: [PipelineHandle; 2],
+    pub overdraw: BinPipelines,
     /// Group 2: the visible list.
     pub draw_layout: BindGroupLayout,
     pub view_layout: BindGroupLayout,
@@ -336,11 +372,12 @@ impl ScenePipelines {
         let source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}");
         let layouts = vec![view_layout, scene_layout, draw_layout];
         let make = |label: &str,
-                    skinned: bool,
+                    bin: u32,
                     fragment: Option<&str>,
                     targets: Vec<ColorTarget>,
                     depth: Option<DepthState>,
                     cull: CullMode| {
+            let skinned = bin_is_skinned(bin);
             // The G-buffer pipelines skip instances whose material a feature draws.
             let vertex = match (skinned, fragment == Some("fs_gbuffer")) {
                 (false, false) => "vs_static",
@@ -348,14 +385,23 @@ impl ScenePipelines {
                 (true, false) => "vs_skinned",
                 (true, true) => "vs_skinned_default",
             };
+            let mirrored = if bin_is_mirrored(bin) {
+                ".mirrored"
+            } else {
+                ""
+            };
             let mut desc = GraphicsPipelineDesc::new(
-                format!("{label}.{}", if skinned { "skinned" } else { "static" }),
+                format!(
+                    "{label}.{}{mirrored}",
+                    if skinned { "skinned" } else { "static" }
+                ),
                 shaders.stage(&source, vertex),
             );
             desc.fragment = fragment.map(|entry| shaders.stage(&source, entry));
             desc.vertex_buffers = vec![vertex_layout(skinned)];
             desc.raster = RasterState {
                 cull,
+                front_face: bin_front_face(bin),
                 ..RasterState::default()
             };
             desc.depth = depth;
@@ -371,42 +417,26 @@ impl ScenePipelines {
             ColorTarget::new(Format::R32Uint),
         ];
         let depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-        let gbuffer = [
+        let gbuffer_bin = |bin: u32| {
             make(
                 "renderer.gbuffer",
-                false,
+                bin,
                 Some("fs_gbuffer"),
                 gbuffer_targets.clone(),
                 depth,
                 CullMode::Back,
-            )?,
-            make(
-                "renderer.gbuffer",
-                true,
-                Some("fs_gbuffer"),
-                gbuffer_targets,
-                depth,
-                CullMode::Back,
-            )?,
+            )
+        };
+        let gbuffer = [
+            gbuffer_bin(0)?,
+            gbuffer_bin(1)?,
+            gbuffer_bin(2)?,
+            gbuffer_bin(3)?,
         ];
-        let depth_only = [
-            make(
-                "renderer.depth",
-                false,
-                None,
-                Vec::new(),
-                depth,
-                CullMode::None,
-            )?,
-            make(
-                "renderer.depth",
-                true,
-                None,
-                Vec::new(),
-                depth,
-                CullMode::None,
-            )?,
-        ];
+        let depth_only = any_winding([
+            make("renderer.depth", 0, None, Vec::new(), depth, CullMode::None)?,
+            make("renderer.depth", 1, None, Vec::new(), depth, CullMode::None)?,
+        ]);
         // Reverse-Z: a negative bias pushes caster depth away from the light, more where the
         // surface is steep to the light, so a lit surface does not shadow itself.
         let shadow_depth = depth.map(|state| DepthState {
@@ -414,10 +444,10 @@ impl ScenePipelines {
             bias_slope_scale: -SHADOW_SLOPE_BIAS,
             ..state
         });
-        let shadow = [
+        let shadow = any_winding([
             make(
                 "renderer.shadow",
-                false,
+                0,
                 None,
                 Vec::new(),
                 shadow_depth,
@@ -425,21 +455,21 @@ impl ScenePipelines {
             )?,
             make(
                 "renderer.shadow",
-                true,
+                1,
                 None,
                 Vec::new(),
                 shadow_depth,
                 CullMode::None,
             )?,
-        ];
+        ]);
         let additive = vec![ColorTarget::blended(
             Format::Rgba16Float,
             BlendMode::Additive,
         )];
-        let overdraw = [
+        let overdraw = any_winding([
             make(
                 "renderer.overdraw",
-                false,
+                0,
                 Some("fs_overdraw"),
                 additive.clone(),
                 None,
@@ -447,13 +477,13 @@ impl ScenePipelines {
             )?,
             make(
                 "renderer.overdraw",
-                true,
+                1,
                 Some("fs_overdraw"),
                 additive,
                 None,
                 CullMode::None,
             )?,
-        ];
+        ]);
         Ok(Self {
             gbuffer,
             depth: depth_only,
@@ -480,9 +510,9 @@ pub struct SceneDraw {
 }
 
 impl SceneDraw {
-    /// Records the scene's draws with `pipelines` (`[static, skinned]`) inside the open render
+    /// Records the scene's draws with `pipelines` (one per draw bin) inside the open render
     /// pass. Draws nothing when the draw buffers were not provided.
-    pub fn record(&self, ctx: &mut PassContext<'_>, pipelines: [PipelineHandle; 2]) {
+    pub fn record(&self, ctx: &mut PassContext<'_>, pipelines: BinPipelines) {
         let (Some(args), Some(counts), Some(visible), Some(view)) = (
             self.args.and_then(|b| ctx.buffer(b)),
             self.counts.and_then(|b| ctx.buffer(b)),
@@ -511,7 +541,7 @@ impl SceneDraw {
                 ),
             );
             ctx.encoder
-                .set_vertex_buffer(0, self.vertices[bin as usize], 0);
+                .set_vertex_buffer(0, self.vertices[bin_is_skinned(bin) as usize], 0);
             ctx.encoder
                 .set_index_buffer(self.indices, 0, IndexFormat::U32);
             ctx.encoder.draw_indexed_indirect_count(
@@ -531,8 +561,8 @@ impl SceneDraw {
 pub struct DirectDrawFeature {
     buffers: Option<(Buffer, Buffer, Buffer)>,
     capacity: u32,
-    written: [u32; 2],
-    draws: [u32; 2],
+    written: [u32; DRAW_BINS as usize],
+    draws: [u32; DRAW_BINS as usize],
 }
 
 impl DirectDrawFeature {
@@ -574,19 +604,19 @@ impl RenderFeature for DirectDrawFeature {
                 ))?,
             ));
             self.capacity = capacity;
-            self.written = [capacity; 2];
+            self.written = [capacity; DRAW_BINS as usize];
         }
         let Some((args, counts, visible)) = self.buffers else {
             return Ok(());
         };
-        // (skinned, first_index, base_vertex, index_count, slot)
-        let mut items: Vec<(bool, u32, i32, u32, u32)> = scene
+        // (bin, first_index, base_vertex, index_count, slot)
+        let mut items: Vec<(u32, u32, i32, u32, u32)> = scene
             .draw_items()
             .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
-            .filter_map(|(slot, geometry, _)| {
+            .filter_map(|(slot, geometry, flags)| {
                 let range = scene.meshes().lod_range(geometry, 0)?;
                 Some((
-                    range.skinned,
+                    bin_of(range.skinned, flags & FLAG_MIRRORED != 0),
                     range.first_index,
                     range.base_vertex,
                     range.index_count,
@@ -596,9 +626,8 @@ impl RenderFeature for DirectDrawFeature {
             .collect();
         items.sort_unstable();
         for bin in 0..DRAW_BINS as usize {
-            let skinned = bin == 1;
             let base = bin as u32 * capacity;
-            let list: Vec<_> = items.iter().filter(|i| i.0 == skinned).collect();
+            let list: Vec<_> = items.iter().filter(|i| i.0 == bin as u32).collect();
             let entries: Vec<u8> = list.iter().flat_map(|i| i.4.to_le_bytes()).collect();
             let mut arg_bytes = Vec::new();
             let mut start = 0;
@@ -634,10 +663,7 @@ impl RenderFeature for DirectDrawFeature {
             self.written[bin] = draws;
             self.draws[bin] = draws;
         }
-        let count_bytes: Vec<u8> = [self.draws[0], self.draws[1], 0, 0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let count_bytes: Vec<u8> = self.draws.iter().flat_map(|v| v.to_le_bytes()).collect();
         device.write_buffer(counts, 0, &count_bytes)?;
         Ok(())
     }
@@ -651,9 +677,11 @@ impl RenderFeature for DirectDrawFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
+        // Static and skinned count mirrored draws too; `draws.mirrored` counts them alone.
         vec![
-            ("draws.static", self.draws[0] as u64),
-            ("draws.skinned", self.draws[1] as u64),
+            ("draws.static", (self.draws[0] + self.draws[2]) as u64),
+            ("draws.skinned", (self.draws[1] + self.draws[3]) as u64),
+            ("draws.mirrored", (self.draws[2] + self.draws[3]) as u64),
         ]
     }
 }

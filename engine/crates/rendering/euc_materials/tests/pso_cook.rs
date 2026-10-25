@@ -38,10 +38,10 @@ fn the_device_free_cook_writes_a_payload() {
     let dir = std::env::temp_dir().join(format!("euc_materials_pso_cook_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let manifest = cook().cook(&dir).unwrap();
-    // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. Both
-    // vertex paths each.
+    // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. The
+    // G-buffer pipelines in all four draw bins, the shadow pipeline on both vertex paths.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(manifest.records.len(), 8, "{labels:?}");
+    assert_eq!(manifest.records.len(), 14, "{labels:?}");
     for label in [
         "materials.standard.opaque.two_sided.gbuffer.static",
         "materials.standard.masked.shadow.static",
@@ -100,7 +100,8 @@ fn the_device_free_cook_matches_the_runtime() {
 
 #[test]
 fn masked_shadow_pipelines_do_not_count_against_the_permutation_budget() {
-    // One permutation, two vertex paths: exactly the budget, shadow pipelines on top.
+    // One permutation, two vertex paths: exactly the budget. Mirrored winding variants and
+    // shadow pipelines come on top.
     let mut cook = PsoCook::new(MaterialSettings {
         max_permutations: 2,
         ..settings()
@@ -108,7 +109,7 @@ fn masked_shadow_pipelines_do_not_count_against_the_permutation_budget() {
     cook.add_material(standard_material(MaterialDomain::Masked))
         .unwrap();
     let manifest = cook.manifest().unwrap();
-    assert_eq!(manifest.records.len(), 4);
+    assert_eq!(manifest.records.len(), 6);
     assert_eq!(
         manifest.shaders().len(),
         1,

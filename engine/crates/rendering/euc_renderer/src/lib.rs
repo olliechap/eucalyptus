@@ -30,7 +30,8 @@ pub use canvas::{
     CanvasTexture,
 };
 pub use deferred::{
-    gbuffer_uses, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
+    any_winding, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, gbuffer_uses,
+    BinPipelines, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
     SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
     DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
     GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_CONSTANT_BIAS,
@@ -55,7 +56,7 @@ pub use render_world::RenderWorld;
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
-    MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NO_DECALS,
+    MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
     MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
     MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
 };

@@ -251,8 +251,78 @@ fn skinned_meshes_follow_their_joint_palette() {
     assert_ne!(pixel(&image, SIZE - 12, SIZE / 2)[..3], [0, 0, 0]);
     assert_eq!(
         r.feature_counters("renderer.direct_draws"),
-        vec![("draws.static", 0), ("draws.skinned", 1)]
+        vec![
+            ("draws.static", 0),
+            ("draws.skinned", 1),
+            ("draws.mirrored", 0)
+        ]
     );
+}
+
+/// REND-13: a mirroring transform reverses the winding, so mirrored instances draw in their own
+/// bins with clockwise front faces. A mirrored cube and its upright twin show the same outer
+/// faces: the same coverage, depth and outward normals.
+#[test]
+fn mirrored_instances_show_their_outer_faces() {
+    let Some(mut r) = renderer() else { return };
+    let left = at(-0.8, 0.0, 0.0);
+    let right = at(0.8, 0.0, 0.0);
+    let upright = add_cube(&mut r, MaterialParams::default(), left);
+    let mirrored = add_cube(&mut r, MaterialParams::default(), right);
+    r.scene_mut()
+        .set_transform(mirrored, right, Quat::IDENTITY, Vec3::new(-1.0, 1.0, 1.0))
+        .unwrap();
+    assert_eq!(r.scene().is_mirrored(upright), Some(false));
+    assert_eq!(r.scene().is_mirrored(mirrored), Some(true));
+    // Head-on from 4 m: the twins are mirror images across x = 0.
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let mirror = |x: u32| SIZE - 1 - x;
+
+    r.set_debug_view(DebugView::InstanceIds);
+    let ids = capture(&mut r, &views);
+    let covered = |x: u32, y: u32| pixel(&ids, x, y)[..3] != [0, 0, 0];
+    let mut left_px = 0;
+    let mut differ = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE / 2 {
+            left_px += u32::from(covered(x, y));
+            differ += u32::from(covered(x, y) != covered(mirror(x), y));
+        }
+    }
+    assert!(left_px > 100, "{left_px} pixels");
+    // Rasterisation rules may shift an edge by a pixel.
+    assert!(differ <= SIZE, "{differ} of {left_px} pixels differ");
+    assert_eq!(
+        r.feature_counters("renderer.direct_draws"),
+        vec![
+            ("draws.static", 2),
+            ("draws.skinned", 0),
+            ("draws.mirrored", 1)
+        ]
+    );
+
+    // The +Z faces, 3.5 m away: 1 - 3.5 / 100. Drawing the inner faces would give 4.5 m.
+    r.set_debug_view(DebugView::Depth);
+    let depth = capture(&mut r, &views);
+    // 0.8 m right of centre at 3.5 m.
+    let x = SIZE / 2 + 11;
+    for p in [
+        pixel(&depth, x, SIZE / 2),
+        pixel(&depth, mirror(x), SIZE / 2),
+    ] {
+        assert!(close(p, [srgb(0.965); 3], 2), "depth {p:?}");
+    }
+
+    // Outward normals: +Z at both face centres.
+    r.set_debug_view(DebugView::Normals);
+    let normals = capture(&mut r, &views);
+    for p in [
+        pixel(&normals, x, SIZE / 2),
+        pixel(&normals, mirror(x), SIZE / 2),
+    ] {
+        assert!(close(p, [srgb(0.5), srgb(0.5), 255], 2), "normal {p:?}");
+    }
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
 #[test]

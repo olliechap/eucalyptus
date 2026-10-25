@@ -12,7 +12,7 @@
 //! replays them, so the camera can move and show what was culled from where it stood. Shadow
 //! views always cull. A frozen view culls again when the scene's instance count or capacity
 //! changes, since its lists name instance slots. With [`crate::debug::GeometryDebugFeature`]
-//! showing occlusion, the cull also lists occlusion-culled instances in draw bins 2 and 3.
+//! showing occlusion, the cull also lists occlusion-culled instances in draw bins 4 to 7.
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
@@ -38,9 +38,9 @@ use euc_rhi::{
 pub const ERROR_THRESHOLD_PX: &str = "geo.error_threshold_px";
 /// The setting that keeps the current cull results while the camera moves.
 pub const FREEZE_CULLING: &str = "geo.freeze_culling";
-/// Draw bins with the occlusion-culled lists: the renderer's two, then static and skinned
-/// instances that occlusion culled.
-pub const DEBUG_DRAW_BINS: u32 = 4;
+/// Draw bins with the occlusion-culled lists: the renderer's four, then the instances that
+/// occlusion culled in the same four bins, at `bin + DRAW_BINS`.
+pub const DEBUG_DRAW_BINS: u32 = 2 * DRAW_BINS;
 /// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
 pub const HZB: &str = "geometry.hzb";
 
@@ -71,8 +71,10 @@ struct DrawArgs {
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
-// List occlusion-culled instances in bins 2 and 3, with 4 added to their LOD.
+// List occlusion-culled instances in bins 4 to 7, with 4 added to their LOD.
 const FLAG_LIST_CULLED: u32 = 4u;
+// The renderer's draw bins: skinned adds 1, mirrored (`INSTANCE_MIRRORED`) adds 2.
+const DRAW_BINS: u32 = 4u;
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
 
@@ -165,13 +167,13 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             lod = i;
         }
     }
-    var bin = min(geometries[info.x].header.y, 1u);
+    var bin = min(geometries[info.x].header.y, 1u) + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u);
     if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
         if ((params.flags & FLAG_LIST_CULLED) == 0u) {
             return;
         }
-        bin = bin + 2u;
+        bin = bin + DRAW_BINS;
         let index = atomicAdd(&counts[bin], 1u);
         let at = bin * params.capacity + index;
         let range = geometries[info.x].lods[lod];
