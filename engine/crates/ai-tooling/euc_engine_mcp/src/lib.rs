@@ -58,6 +58,7 @@ pub use euc_animation::AnimSurface;
 pub use euc_asset_pipeline::AssetSurface;
 pub use euc_audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use euc_behavior::AiSurface;
+pub use euc_char_render::CharSurface;
 pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
@@ -135,6 +136,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(InputSurface::new(sessions.clone()))?;
     registry.register(AnimSurface::new(sessions.clone()))?;
     registry.register(LightSurface::new(sessions.clone()))?;
+    registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;
     registry.register(GameplaySurface::new(root))?;

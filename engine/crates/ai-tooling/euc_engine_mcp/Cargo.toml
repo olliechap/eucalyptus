@@ -42,6 +42,7 @@ euc_audio = { workspace = true, features = ["tools"] }
 euc_script = { workspace = true, features = ["tools"] }
 euc_settings = { workspace = true, features = ["tools"] }
 euc_ui = { workspace = true, features = ["tools"] }
+euc_char_render = { workspace = true, features = ["tools"] }
 euc_lighting = { workspace = true, features = ["tools"] }
 euc_post = { workspace = true, features = ["tools"] }
 euc_materials = { workspace = true, features = ["tools"] }

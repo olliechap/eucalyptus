@@ -340,6 +340,8 @@ struct Entry {
     joints: u32,
     /// Model-space bounding sphere of the current pose.
     sphere: (Vec3, f32),
+    /// This instance's method; `None` follows the pass's.
+    method: Option<SkinningMethod>,
 }
 
 struct Gpu {
@@ -417,6 +419,7 @@ impl Skinning {
             out_first,
             joints: source.joints,
             sphere: source.sphere,
+            method: None,
         });
         state.index.insert(instance, at);
         out_first
@@ -503,6 +506,22 @@ impl Skinning {
 
     pub fn set_method(&self, method: SkinningMethod) {
         self.lock().method = method;
+    }
+
+    /// Skins `instance` with `method` whatever the pass's method is, or with the pass's again
+    /// when `None`. Adding the instance again clears it.
+    pub fn set_instance_method(&self, instance: InstanceId, method: Option<SkinningMethod>) {
+        let mut state = self.lock();
+        if let Some(at) = state.index.get(&instance).copied() {
+            state.entries[at].method = method;
+        }
+    }
+
+    /// The method `instance` is skinned with: its own, else the pass's.
+    pub fn instance_method(&self, instance: InstanceId) -> Option<SkinningMethod> {
+        let state = self.lock();
+        let at = *state.index.get(&instance)?;
+        Some(state.entries[at].method.unwrap_or(state.method))
     }
 
     /// The skinned vertex buffer, once a frame was prepared.
@@ -642,7 +661,7 @@ impl Skinning {
         }
         let mut guard = self.lock();
         let state = &mut *guard;
-        let method = state.method as u32;
+        let method = state.method;
         let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
         let mut start = 0u32;
         let mut count = 0u32;
@@ -657,7 +676,7 @@ impl Skinning {
                 e.out_first,
                 e.joints,
                 start,
-                method,
+                e.method.unwrap_or(method) as u32,
                 0,
             ] {
                 jobs.extend(word.to_le_bytes());
