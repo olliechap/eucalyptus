@@ -32,8 +32,9 @@ struct Instance {
     @location(3) color: vec4<f32>,
     // A rounded box's border colour.
     @location(4) color2: vec4<f32>,
-    // Kind, then per kind: radius, inner radius, border width; a glyph shadow's blur; 1 for an
-    // arc that is a whole ring; a turned image's angle and pivot.
+    // Kind, then per kind: radius, inner radius, border width; a box shadow's radius and blur;
+    // a glyph shadow's blur; 1 for an arc that is a whole ring; a turned image's angle and
+    // pivot.
     @location(5) params: vec4<f32>,
     // `DrawCmd::Occlude`: anchor x, y, depth in metres, 1 when set.
     @location(6) occluder: vec4<f32>,
@@ -105,6 +106,11 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 // Coverage of a rounded box at a pixel centre: one pixel of anti-aliasing.
 fn coverage(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
+    return ramped_coverage(r, radius, 1.0, p);
+}
+
+// `draw::box_shadow_coverage`: the rounded box's edge ramped over `ramp` pixels.
+fn ramped_coverage(r: vec4<f32>, radius: f32, ramp: f32, p: vec2<f32>) -> f32 {
     if r.z <= 0.0 || r.w <= 0.0 {
         return 0.0;
     }
@@ -112,7 +118,7 @@ fn coverage(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
     let q = abs(p - c) - r.zw * 0.5 + vec2<f32>(radius);
     let outside = length(max(q, vec2<f32>(0.0)));
     let d = outside + min(max(q.x, q.y), 0.0) - radius;
-    return clamp(0.5 - d, 0.0, 1.0);
+    return clamp(0.5 - d / ramp, 0.0, 1.0);
 }
 
 fn inside(r: vec4<f32>, p: vec2<f32>) -> bool {
@@ -270,6 +276,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
                 }
                 out = vec4<f32>(t.rgb * in.color.rgb, t.a * in.color.a * cover);
             }
+        }
+        case 9u: {
+            let c = ramped_coverage(in.a, in.params.y, in.params.z, p);
+            out = vec4<f32>(in.color.rgb, in.color.a * c);
         }
         default: {}
     }

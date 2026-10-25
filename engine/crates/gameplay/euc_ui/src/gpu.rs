@@ -32,7 +32,8 @@ use euc_rhi::{
 };
 
 use crate::draw::{
-    arc_frame, line_area, shadow_area, turned_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage,
+    arc_frame, box_shadow_area, line_area, shadow_area, turned_area, DrawCmd, DrawList, ImageId,
+    ImageStore, UiImage,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -52,6 +53,7 @@ const KIND_GLYPH_SHADOW: f32 = 5.0;
 const KIND_ARC: f32 = 6.0;
 const KIND_LINE: f32 = 7.0;
 const KIND_TURNED_IMAGE: f32 = 8.0;
+const KIND_BOX_SHADOW: f32 = 9.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -1077,6 +1079,26 @@ impl UiRenderer {
                     image: None,
                 }
             }
+            DrawCmd::BoxShadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => Quad {
+                area: box_shadow_area(*rect, *blur),
+                a: rect4(rect),
+                b: [0.0; 4],
+                color: *color,
+                color2: Color::TRANSPARENT,
+                params: [
+                    KIND_BOX_SHADOW,
+                    radius.clamp(0.0, rect.w.min(rect.h) * 0.5),
+                    blur.max(1.0),
+                    0.0,
+                ],
+                page: None,
+                image: None,
+            },
             DrawCmd::Circle {
                 center,
                 radius,

@@ -33,9 +33,9 @@ pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
-    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
-    StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition, TransitionProperty,
-    DEFAULT_THEME,
+    Align, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition,
+    TransitionProperty, DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

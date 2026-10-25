@@ -262,3 +262,62 @@ fn rotated_round_minimap_matches_its_golden() {
     );
     against_golden(&device, "rotated_minimap", &gpu);
 }
+
+/// A card with a soft `box-shadow` over a lit background, whose title inherits the card's
+/// colour and whose body text is sized in `em` (UI-05).
+fn shadowed_card() -> UiTree {
+    let mut ui = UiTree::new(euc_ui::UiRootDesc {
+        width: W as f32,
+        height: H as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    ui.add_style_sheet(
+        ".card { width: 200; padding: 1em; gap: 0.5em; font-size: 20; color: #ffd24a; background: #2b3140; corner-radius: 10; box-shadow: 6 8 14 2 #000000c0; }\n\
+         .card Text { color: inherit; font-size: inherit; }\n\
+         .card .body { font-size: 0.7em; color: #e8eaf0; }",
+    )
+    .unwrap();
+    let (_, screen) = ui.push_screen(euc_ui::ScreenLayer::Hud);
+    ui.set_style(screen, "align-items", "start");
+    ui.set_style(screen, "padding", "40");
+    ui.set_style(screen, "background", "#5a6a80");
+    let card = ui.insert(screen, euc_ui::Panel).unwrap();
+    ui.add_class(card, "card");
+    ui.insert(
+        card,
+        euc_ui::Text::new(euc_ui::TextSource::Raw("Shadow".into())),
+    )
+    .unwrap();
+    let body = ui
+        .insert(
+            card,
+            euc_ui::Text::new(euc_ui::TextSource::Raw("Soft edge".into())),
+        )
+        .unwrap();
+    ui.add_class(body, "body");
+    ui.update(&mut ReactiveCx::new(), &euc_ui::UiFrameInput::default());
+    ui
+}
+
+#[test]
+fn box_shadow_matches_its_golden() {
+    let ui = shadowed_card();
+    let shadows = ui
+        .draw_list()
+        .cmds
+        .iter()
+        .filter(|c| matches!(c, euc_ui::DrawCmd::BoxShadow { .. }))
+        .count();
+    assert_eq!(shadows, 1);
+    // The shadow's ramp is the same f32 maths on both sides: within one level everywhere.
+    if let Ok(device) = Device::headless() {
+        let gpu = render(&device, &ui);
+        let mut canvas = Canvas::new(W, H, Color::BLACK);
+        canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
+        let cpu: Vec<u8> = canvas.pixels.iter().flatten().copied().collect();
+        let (worst, _) = diff(&gpu, &cpu);
+        assert!(worst <= 1, "GPU and canvas differ by {worst} levels");
+    }
+    check("box_shadow", &ui);
+}

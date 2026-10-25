@@ -104,7 +104,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | UI-03 | todo |
+| P3a | M | UI-03 | review |
 
 **Goal.** Inherited properties (font, colour), box shadows, `em` units.
 

@@ -25,6 +25,15 @@ pub enum DrawCmd {
         border_width: f32,
         border_color: Color,
     },
+    /// A box's soft shadow (`box-shadow`): the rounded box `rect` with corner `radius`, its
+    /// edge ramped linearly over `blur` pixels (at least one), drawn in `color`. It covers
+    /// `rect` grown by half the blur and a pixel on every side ([`box_shadow_area`]).
+    BoxShadow {
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        color: Color,
+    },
     /// An image, sampled over `uv` (0..1 on each axis) and multiplied by `tint`.
     Image {
         rect: Rect,
@@ -250,6 +259,13 @@ impl DrawCmd {
                 *rect = p.rect(*rect);
                 *blur *= s;
             }
+            DrawCmd::BoxShadow {
+                rect, radius, blur, ..
+            } => {
+                *rect = p.rect(*rect);
+                *radius *= s;
+                *blur *= s;
+            }
             DrawCmd::Circle {
                 center,
                 radius,
@@ -357,6 +373,7 @@ impl DrawList {
             match cmd {
                 DrawCmd::Rect { .. }
                 | DrawCmd::RoundedRect { .. }
+                | DrawCmd::BoxShadow { .. }
                 | DrawCmd::Circle { .. }
                 | DrawCmd::Arc { .. }
                 | DrawCmd::Line { .. } => out.0 += 1,
@@ -368,6 +385,32 @@ impl DrawList {
         }
         out
     }
+}
+
+/// The area a [`DrawCmd::BoxShadow`] can touch: `rect` grown by half the blur and a pixel.
+pub fn box_shadow_area(rect: Rect, blur: f32) -> Rect {
+    let grow = blur.max(0.0) * 0.5 + 1.0;
+    Rect::new(
+        rect.x - grow,
+        rect.y - grow,
+        rect.w + grow * 2.0,
+        rect.h + grow * 2.0,
+    )
+}
+
+/// A box shadow's coverage at `(x, y)`: the rounded box's signed distance, ramped over
+/// `blur` pixels (at least one, which is the one pixel of anti-aliasing of a sharp box).
+pub fn box_shadow_coverage(rect: Rect, radius: f32, blur: f32, x: f32, y: f32) -> f32 {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return 0.0;
+    }
+    let radius = radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
+    let (cx, cy) = rect.center();
+    let qx = (x - cx).abs() - rect.w * 0.5 + radius;
+    let qy = (y - cy).abs() - rect.h * 0.5 + radius;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let d = outside + qx.max(qy).min(0.0) - radius;
+    (0.5 - d / blur.max(1.0)).clamp(0.0, 1.0)
 }
 
 /// Taps on each side of the centre of a glyph shadow's tent filter, at most.

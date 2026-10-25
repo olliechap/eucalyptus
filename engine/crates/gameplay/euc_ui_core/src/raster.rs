@@ -5,8 +5,8 @@
 //! nearest. A GPU render feature should match it to within a few levels per channel.
 
 use crate::draw::{
-    arc_distance, arc_frame, line_area, line_distance, shadow_area, shadow_coverage, turned_area,
-    turned_sample, DrawCmd, DrawList, ImageStore,
+    arc_distance, arc_frame, box_shadow_area, box_shadow_coverage, line_area, line_distance,
+    shadow_area, shadow_coverage, turned_area, turned_sample, DrawCmd, DrawList, ImageStore,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -66,6 +66,14 @@ impl Canvas {
                     border_width,
                     border_color,
                 } => self.rounded(*rect, clip, *radius, *color, *border_width, *border_color),
+                DrawCmd::BoxShadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                } => self.fill(box_shadow_area(*rect, *blur), clip, |x, y| {
+                    (*color, box_shadow_coverage(*rect, *radius, *blur, x, y))
+                }),
                 DrawCmd::Circle {
                     center,
                     radius,
