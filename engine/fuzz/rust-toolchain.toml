@@ -1,0 +1,4 @@
+# cargo fuzz needs a nightly (-Zsanitizer); the engine itself stays on engine/rust-toolchain.toml.
+[toolchain]
+channel = "nightly-2026-10-01"
+profile = "minimal"

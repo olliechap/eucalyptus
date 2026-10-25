@@ -1,0 +1,27 @@
+# Fuzz targets (RHI-20). Not a workspace member: it builds on the nightly in its own
+# rust-toolchain.toml with `cargo fuzz`, and its one dependency, libfuzzer-sys, carries LLVM's
+# NCSA licence, allowed (a person signed off, 2026-10-25) for this dev-only tool in
+# `fuzz/deny.toml` and never in the engine's.
+[package]
+name = "euc_fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+euc_rhi = { path = "../crates/rendering/euc_rhi", features = ["fuzzing"] }
+
+[[bin]]
+name = "pso_decode"
+path = "fuzz_targets/pso_decode.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so the engine's never sees it.
+[workspace]

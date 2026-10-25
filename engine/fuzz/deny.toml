@@ -1,0 +1,37 @@
+# cargo-deny for the fuzz tool (RHI-20): the engine's allow list plus NCSA.
+# Licence policy for dependencies that are already in the tree.
+# zstd, OpenUSD, and the DirectStorage SDK are not dependencies and are not chosen here.
+
+[graph]
+targets = []
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "MPL-2.0",
+    # egui 0.36, already on main: clipboard-win, error-code, and the default fonts.
+    "BSL-1.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    # libfuzzer-sys bundles LLVM's libFuzzer. Allowed for the dev-only fuzz tool, never for
+    # anything the engine ships (the engine's deny.toml does not list it).
+    "NCSA",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

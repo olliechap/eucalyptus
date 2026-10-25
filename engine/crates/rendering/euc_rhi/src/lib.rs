@@ -40,6 +40,22 @@ mod query;
 mod queue;
 mod resources;
 pub mod settings;
+
+/// The fuzz targets' entry points (`engine/fuzz`, RHI-20). Not part of the API.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing {
+    /// Decodes `bytes` as a `.mpso` file, as given and with its checksum resealed. Panics only
+    /// on a bug.
+    pub fn decode_pso_cache(bytes: &[u8]) {
+        crate::pso_disk::fuzz_decode(bytes);
+    }
+
+    /// The seed files, by name.
+    pub fn pso_cache_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        crate::pso_disk::fuzz_seeds()
+    }
+}
 mod sprites;
 mod staging;
 mod swapchain;
