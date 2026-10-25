@@ -1,13 +1,16 @@
 //! Graph modules inside [`ScriptHost`]: load, tick, hot reload, faults and stats.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use euc_ecs::Entity;
 
 use crate::api::{ApiVersion, HostBindings};
-use crate::graph::{PinType, Value};
+use crate::debug::BreakpointHit;
+use crate::graph::{NodeId, PinType, Value};
 use crate::interp::{
-    delay_targets, resolve, Counters, GraphState, Run, Scratch, ScriptEvent, SlotState, TickEnv,
+    delay_targets, resolve, Counters, GraphState, RawHit, Run, Scratch, ScriptEvent, SlotState,
+    TickEnv,
 };
 use crate::ir::{BlockId, CapabilitySet, EntryEvent, GraphProgram};
 use crate::{FaultPolicy, MigrationPolicy, ScriptError, ScriptHost};
@@ -84,12 +87,16 @@ pub struct GraphReloadReport {
 pub struct TickReport {
     pub events_dispatched: u32,
     pub faults: Vec<(ScriptModuleId, String)>,
+    /// The debugger has the host paused, so this tick ran nothing: hold the tick number.
+    pub paused: bool,
+    /// The first breakpoint this tick hit. The tick ran to its end and the host is now paused.
+    pub breakpoint: Option<BreakpointHit>,
 }
 
 pub(crate) struct GraphModule {
-    info: ModuleInfo,
-    program: Arc<GraphProgram>,
-    state: GraphState,
+    pub(crate) info: ModuleInfo,
+    pub(crate) program: Arc<GraphProgram>,
+    pub(crate) state: GraphState,
     scratch: Scratch,
     delays: Vec<Option<BlockId>>,
     last_good: Option<(Arc<GraphProgram>, GraphState)>,
@@ -102,6 +109,10 @@ pub(crate) struct GraphModule {
     counters: Counters,
     cpu_us: u64,
     clean_ticks: u64,
+    pub(crate) breakpoints: BTreeSet<NodeId>,
+    /// `breakpoints` as a flag per block of `program`, empty when there are none.
+    breaks: Vec<bool>,
+    hit: Option<RawHit>,
 }
 
 impl GraphModule {
@@ -134,7 +145,30 @@ impl GraphModule {
             counters: Counters::default(),
             cpu_us: 0,
             clean_ticks: 0,
+            breakpoints: BTreeSet::new(),
+            breaks: Vec::new(),
+            hit: None,
         }
+    }
+
+    /// Marks the blocks of every node with a breakpoint. A node the program no longer has
+    /// keeps its breakpoint without a block.
+    pub(crate) fn mark_breaks(&mut self) {
+        self.breaks.clear();
+        if self.breakpoints.is_empty() {
+            return;
+        }
+        self.breaks = self
+            .program
+            .blocks
+            .iter()
+            .map(|b| self.breakpoints.contains(&b.node))
+            .collect();
+    }
+
+    /// The first breakpoint the module hit since the last call.
+    pub(crate) fn take_hit(&mut self) -> Option<RawHit> {
+        self.hit.take()
     }
 
     fn runnable(&self) -> bool {
@@ -151,6 +185,7 @@ impl GraphModule {
         self.state = state;
         self.resolved_for = None;
         self.clean_ticks = 0;
+        self.mark_breaks();
     }
 
     /// Runs every entry `matches` accepts, writing `payload` into the entry's outputs first.
@@ -210,6 +245,8 @@ impl GraphModule {
             queue,
             budget: &mut self.budget,
             counters: &mut self.counters,
+            breaks: &self.breaks,
+            hit: &mut self.hit,
         };
         run.run(start)
     }
@@ -323,14 +360,17 @@ impl ScriptHost {
         ScriptModuleId(self.next_id)
     }
 
-    fn graph(&self, id: ScriptModuleId) -> Result<&GraphModule, ScriptError> {
+    pub(crate) fn graph(&self, id: ScriptModuleId) -> Result<&GraphModule, ScriptError> {
         self.graphs
             .iter()
             .find(|m| m.info.id == id)
             .ok_or(ScriptError::UnknownModule(id))
     }
 
-    fn graph_mut(&mut self, id: ScriptModuleId) -> Result<&mut GraphModule, ScriptError> {
+    pub(crate) fn graph_mut(
+        &mut self,
+        id: ScriptModuleId,
+    ) -> Result<&mut GraphModule, ScriptError> {
         self.graphs
             .iter_mut()
             .find(|m| m.info.id == id)
@@ -504,6 +544,11 @@ impl ScriptHost {
         env: &TickEnv,
     ) -> TickReport {
         let mut report = TickReport::default();
+        if self.debugger.paused && !self.debugger.step {
+            report.paused = true;
+            return report;
+        }
+        let stepping = std::mem::take(&mut self.debugger.step);
         let budget = self.settings.max_ops_per_tick;
         for i in 0..self.graphs.len() {
             let module = &mut self.graphs[i];
@@ -593,6 +638,17 @@ impl ScriptHost {
             if !module.skip && module.runnable() {
                 module.clean_ticks += 1;
             }
+        }
+        for i in 0..self.graphs.len() {
+            // Every module's hit is taken, and the first one is kept.
+            let hit = self.graphs[i].take_hit();
+            if let Some(raw) = hit.filter(|_| report.breakpoint.is_none()) {
+                report.breakpoint = Some(self.hit_of(i, raw, env.tick));
+            }
+        }
+        if stepping || report.breakpoint.is_some() {
+            self.debugger.paused = true;
+            self.debugger.hit = report.breakpoint.clone();
         }
         report
     }

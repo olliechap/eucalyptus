@@ -285,6 +285,19 @@ pub struct GraphProgram {
     pub event_names: Vec<String>,
     /// Most arguments any host call takes.
     pub max_args: usize,
+    /// The register behind each data pin the program reads or writes, by node, inputs first,
+    /// for the debugger's pin values.
+    pub pin_registers: Vec<PinRegister>,
+}
+
+/// Where a data pin's value lives while a program runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinRegister {
+    pub node: NodeId,
+    pub pin: String,
+    /// An output pin, or an input: an input reads its link's register or a constant.
+    pub output: bool,
+    pub reg: Reg,
 }
 
 impl GraphProgram {
@@ -303,5 +316,12 @@ impl GraphProgram {
 
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// The data pins of `node` and their registers, inputs first.
+    pub fn pins_of(&self, node: NodeId) -> &[PinRegister] {
+        let start = self.pin_registers.partition_point(|p| p.node < node);
+        let end = self.pin_registers.partition_point(|p| p.node <= node);
+        &self.pin_registers[start..end]
     }
 }

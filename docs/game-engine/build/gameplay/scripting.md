@@ -22,10 +22,13 @@
 - SCRIPT-02 (review): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
-  builder, the debugger, migration across a real game crate's library build, the 2 s edit-to-running target on a
+  builder, migration across a real game crate's library build, the 2 s edit-to-running target on a
   game. Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
+- SCRIPT-04 (review): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
+  pin values from `GraphProgram::pin_registers`, and the serde `DebugRequest`/`DebugResponse`
+  protocol through `ScriptHost::debug`. No agent tool serves it yet.
 
 ## Work packages
 
@@ -81,7 +84,7 @@ is read, and `script.*` tools compile a graph, list errors and reload.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | SCRIPT-03 | todo |
+| P3a | M | SCRIPT-03 | review |
 
 **Goal.** Breakpoints on nodes, stepping on the tick, and pin values over a protocol the studio's graph
 view and agents use.

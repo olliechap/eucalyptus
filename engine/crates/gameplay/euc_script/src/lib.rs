@@ -6,8 +6,11 @@
 //! game crate as a [`GamePlugin`], statically or from a `cdylib` built with
 //! [`export_plugin!`], and swaps the library while the world's components are restored by name.
 //!
-//! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends, the WASM
-//! sandbox and the debugger are later phases.
+//! [`ScriptHost::debug`] serves the graph debugger: breakpoints on nodes, stepping on the tick
+//! and pin values, as [`DebugRequest`] and [`DebugResponse`].
+//!
+//! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends and the WASM
+//! sandbox are later phases.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +18,7 @@
 mod agent_surface;
 pub mod api;
 pub mod compile;
+pub mod debug;
 pub mod graph;
 mod host;
 pub mod interp;
@@ -34,6 +38,7 @@ use euc_reflect::settings::SettingValue;
 pub use agent_surface::ScriptSurface;
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
 pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
+pub use debug::{BreakpointHit, DebugRequest, DebugResponse, DebugValue, PinValue, VariableValue};
 pub use graph::{
     GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
     Value, GRAPH_EXTENSION, GRAPH_VERSION,
@@ -43,7 +48,7 @@ pub use host::{
     ScriptModuleId, TickReport,
 };
 pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
-pub use ir::{CapabilitySet, GraphProgram, HostCapability};
+pub use ir::{CapabilitySet, GraphProgram, HostCapability, PinRegister};
 pub use plugin::{
     GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
     PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC,
@@ -105,6 +110,8 @@ pub enum ScriptError {
     Load(String),
     #[error("world snapshot: {0}")]
     Snapshot(String),
+    #[error("node {0:?} has no exec input to break on")]
+    NoBreakTarget(NodeId),
 }
 
 /// What a reload does when a changed type has no migration.
@@ -204,6 +211,7 @@ pub struct ScriptHost {
     next_id: u64,
     graphs: Vec<host::GraphModule>,
     queue: VecDeque<ScriptEvent>,
+    debugger: debug::Debugger,
     in_play: bool,
     /// The running game plugin, with the library that holds its code.
     plugin: Option<plugin::LoadedPlugin>,
@@ -235,6 +243,7 @@ impl ScriptHost {
             next_id: 0,
             graphs: Vec::new(),
             queue: VecDeque::new(),
+            debugger: debug::Debugger::default(),
             in_play: false,
             plugin: None,
             world_setup: None,
