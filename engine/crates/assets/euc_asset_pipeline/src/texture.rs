@@ -1,6 +1,7 @@
 //! Texture cooking: mip chains, BC7 (mode 6) for colour and linear data, BC5 for normal
-//! maps, an uncompressed fallback, and the cooked `MTEX` format. Decoders for BC7 mode 6 and
-//! BC5 are here too, so tests and previews can measure the error.
+//! maps, BC6H (unsigned, mode 11) for HDR sources, an uncompressed fallback, and the cooked
+//! `MTEX` format. Decoders for BC7 mode 6, BC6H mode 11 and BC5 are here too, so tests and
+//! previews can measure the error.
 
 use crate::codec::{f16_to_f32, f32_to_f16, Reader, Writer};
 use crate::ir::{Pixels, TextureIr, TextureUsage};
@@ -8,7 +9,7 @@ use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
 
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 1;
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 2;
 
 const MTEX_MAGIC: &[u8; 4] = b"MTEX";
 const MTEX_VERSION: u16 = 1;
@@ -22,24 +23,28 @@ pub enum TextureFormat {
     Bc7Srgb,
     /// Two channels (normal X and Y); Z is rebuilt in the shader.
     Bc5,
-    /// Half-float RGBA, for HDR sources.
+    /// Half-float RGBA, for HDR sources in uncompressed cooks.
     Rgba16F,
+    /// BC6H unsigned float RGB, for HDR sources in block cooks: an eighth of RGBA16F's size.
+    /// It has no alpha.
+    Bc6h,
 }
 
 impl TextureFormat {
-    const ALL: [TextureFormat; 6] = [
+    const ALL: [TextureFormat; 7] = [
         TextureFormat::Rgba8,
         TextureFormat::Rgba8Srgb,
         TextureFormat::Bc7,
         TextureFormat::Bc7Srgb,
         TextureFormat::Bc5,
         TextureFormat::Rgba16F,
+        TextureFormat::Bc6h,
     ];
 
     pub fn is_block(self) -> bool {
         matches!(
             self,
-            TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5
+            TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 | TextureFormat::Bc6h
         )
     }
 
@@ -51,6 +56,7 @@ impl TextureFormat {
             TextureFormat::Bc7Srgb => "bc7-srgb",
             TextureFormat::Bc5 => "bc5",
             TextureFormat::Rgba16F => "rgba16f",
+            TextureFormat::Bc6h => "bc6h",
         }
     }
 
@@ -71,7 +77,7 @@ pub enum Compression {
     /// RGBA8 (or RGBA16F for HDR): fast to cook, for the editor.
     #[default]
     Uncompressed,
-    /// BC7 for colour and linear data, BC5 for normal maps.
+    /// BC7 for colour and linear data, BC5 for normal maps, BC6H for HDR.
     Block,
 }
 
@@ -138,7 +144,45 @@ impl CookedTexture {
         Ok(out)
     }
 
-    /// One level as 8-bit RGBA. BC5 gives X, Y, rebuilt Z and alpha 255; RGBA16F is clamped.
+    /// One level as half-float RGBA (little-endian bit patterns), for the HDR formats: RGBA16F
+    /// as stored, BC6H decoded with alpha 1.
+    pub fn level_rgba16f(&self, level: usize) -> Result<Vec<u8>, AssetError> {
+        let (w, h) = self.level_size(level);
+        let data = self
+            .mips
+            .get(level)
+            .ok_or_else(|| AssetError::Texture(format!("no level {level}")))?;
+        match self.format {
+            TextureFormat::Rgba16F => Ok(data.clone()),
+            TextureFormat::Bc6h => {
+                let (w, h) = (w as usize, h as usize);
+                let bw = w.div_ceil(4);
+                let mut out = vec![0u8; w * h * 8];
+                for (index, bytes) in data.as_chunks::<16>().0.iter().enumerate() {
+                    let texels = bc6h_decode_block(bytes)?;
+                    let (bx, by) = (index % bw * 4, index / bw * 4);
+                    for (i, texel) in texels.iter().enumerate() {
+                        let (x, y) = (bx + i % 4, by + i / 4);
+                        if x < w && y < h {
+                            let at = (y * w + x) * 8;
+                            for (c, half) in texel.iter().chain(&[0x3c00]).enumerate() {
+                                out[at + c * 2..at + c * 2 + 2]
+                                    .copy_from_slice(&half.to_le_bytes());
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            other => Err(AssetError::Texture(format!(
+                "{} is not a half-float format",
+                other.as_str()
+            ))),
+        }
+    }
+
+    /// One level as 8-bit RGBA. BC5 gives X, Y, rebuilt Z and alpha 255; RGBA16F and BC6H are
+    /// clamped.
     pub fn level_rgba8(&self, level: usize) -> Result<Vec<u8>, AssetError> {
         let (w, h) = self.level_size(level);
         let data = self
@@ -147,7 +191,8 @@ impl CookedTexture {
             .ok_or_else(|| AssetError::Texture(format!("no level {level}")))?;
         match self.format {
             TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => Ok(data.clone()),
-            TextureFormat::Rgba16F => Ok(data
+            TextureFormat::Rgba16F | TextureFormat::Bc6h => Ok(self
+                .level_rgba16f(level)?
                 .as_chunks::<2>()
                 .0
                 .iter()
@@ -199,7 +244,7 @@ fn decode_blocks(
 }
 
 /// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
-/// RGBA16F (BC6H is not written yet).
+/// RGBA16F uncompressed and BC6H in block cooks, dropping alpha.
 pub fn cook_texture(
     texture: &TextureIr,
     usage: TextureUsage,
@@ -233,7 +278,8 @@ pub fn cook_texture(
             .collect(),
     };
     let format = match (hdr, usage, compression) {
-        (true, _, _) => TextureFormat::Rgba16F,
+        (true, _, Compression::Uncompressed) => TextureFormat::Rgba16F,
+        (true, _, Compression::Block) => TextureFormat::Bc6h,
         (_, TextureUsage::Color, Compression::Uncompressed) => TextureFormat::Rgba8Srgb,
         (_, TextureUsage::Color, Compression::Block) => TextureFormat::Bc7Srgb,
         (_, TextureUsage::Linear, Compression::Uncompressed) => TextureFormat::Rgba8,
@@ -319,6 +365,22 @@ fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb:
             .flat_map(|p| p.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()))
             .collect(),
         TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
+        TextureFormat::Bc6h => {
+            let (w, h) = (w as usize, h as usize);
+            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32));
+            for by in 0..h.div_ceil(4) {
+                for bx in 0..w.div_ceil(4) {
+                    let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
+                        let x = (bx * 4 + i % 4).min(w - 1);
+                        let y = (by * 4 + i / 4).min(h - 1);
+                        let p = level[y * w + x];
+                        [p[0], p[1], p[2]]
+                    });
+                    out.extend(bc6h_encode_block(&texels));
+                }
+            }
+            out
+        }
         TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 => {
             let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
             let (w, h) = (w as usize, h as usize);
@@ -555,6 +617,230 @@ impl BitReader {
         self.at += n;
         v
     }
+}
+
+// --- BC6H unsigned, mode 11 ---
+//
+// Mode 11 (mode bits `00011`) is one region with 10-bit endpoints and 4-bit indices, no
+// partitions and no endpoint deltas: bits 0-4 the mode, then red, green and blue of the first
+// endpoint and of the second, 10 bits each, then the 16 indices from bit 65 (the first texel's
+// index has 3 bits; its top bit is 0). Interpolation runs on the half-float bit patterns, so
+// the fit happens there too, which is close to log space.
+
+/// The half-float bit pattern a cook stores for `v`: negative and NaN become 0, and anything
+/// past the largest finite half becomes it.
+fn bc6h_half(v: f32) -> u16 {
+    if v.is_nan() || v <= 0.0 {
+        return 0;
+    }
+    f32_to_f16(v).min(0x7bff)
+}
+
+/// A 10-bit endpoint widened to the 16-bit interpolation range.
+fn bc6h_unquantize(q: u32) -> u32 {
+    match q {
+        0 => 0,
+        1023 => 0xffff,
+        _ => ((q << 16) + 0x8000) >> 10,
+    }
+}
+
+/// The nearest 10-bit endpoint to `t` in the interpolation range.
+fn bc6h_quantize(t: f32) -> u32 {
+    let guess = ((t - 32.0) / 64.0).round().clamp(0.0, 1023.0) as u32;
+    (guess.saturating_sub(1)..=(guess + 1).min(1023))
+        .min_by_key(|q| (bc6h_unquantize(*q) as f32 - t).abs().to_bits())
+        .unwrap_or(guess)
+}
+
+/// The half bit patterns of the 16 palette entries between two quantised endpoints.
+fn bc6h_palette(a: [u32; 3], b: [u32; 3]) -> [[u16; 3]; 16] {
+    std::array::from_fn(|k| {
+        let w = BC7_WEIGHTS4[k];
+        std::array::from_fn(|c| {
+            let (a, b) = (bc6h_unquantize(a[c]), bc6h_unquantize(b[c]));
+            let v = ((64 - w) * a + w * b + 32) >> 6;
+            ((v * 31) >> 6) as u16
+        })
+    })
+}
+
+fn bc6h_error(p: &[u16; 3], q: &[u16; 3]) -> u64 {
+    (0..3)
+        .map(|c| {
+            let d = i64::from(p[c]) - i64::from(q[c]);
+            (d * d) as u64
+        })
+        .sum()
+}
+
+/// Indices and total error for quantised endpoints `a` and `b`.
+fn bc6h_indices(halves: &[[u16; 3]; 16], a: [u32; 3], b: [u32; 3]) -> ([u8; 16], u64) {
+    let palette = bc6h_palette(a, b);
+    let mut indices = [0u8; 16];
+    let mut total = 0;
+    for (i, texel) in halves.iter().enumerate() {
+        let (k, e) = palette
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (k, bc6h_error(texel, p)))
+            .min_by_key(|(_, e)| *e)
+            .expect("16 entries");
+        indices[i] = k as u8;
+        total += e;
+    }
+    (indices, total)
+}
+
+/// Encodes one 4x4 block of linear RGB (row-major) as BC6H unsigned, mode 11. The same texels
+/// always give the same bytes.
+pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
+    let halves: [[u16; 3]; 16] = texels.map(|t| t.map(bc6h_half));
+    // The interpolation range is the half pattern scaled by 64/31.
+    let points: [[f32; 3]; 16] = halves.map(|h| h.map(|v| f32::from(v) * 64.0 / 31.0));
+    let mean: [f32; 3] = std::array::from_fn(|c| points.iter().map(|p| p[c]).sum::<f32>() / 16.0);
+    let mut cov = [[0.0f32; 3]; 3];
+    for p in &points {
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i][j] += (p[i] - mean[i]) * (p[j] - mean[j]);
+            }
+        }
+    }
+    // The principal axis by power iteration, from the grey diagonal.
+    let mut axis = [1.0f32; 3];
+    for _ in 0..8 {
+        let next: [f32; 3] = std::array::from_fn(|i| (0..3).map(|j| cov[i][j] * axis[j]).sum());
+        let len = next.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if len < 1e-12 {
+            break;
+        }
+        axis = next.map(|v| v / len);
+    }
+    let along = |p: &[f32; 3]| (0..3).map(|c| (p[c] - mean[c]) * axis[c]).sum::<f32>();
+    let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+        (lo.min(along(p)), hi.max(along(p)))
+    });
+    let at = |s: f32| -> [f32; 3] { std::array::from_fn(|c| mean[c] + axis[c] * s) };
+    let boxed = |f: fn(f32, f32) -> f32, start: f32| -> [f32; 3] {
+        std::array::from_fn(|c| points.iter().map(|p| p[c]).fold(start, f))
+    };
+    // The principal axis, two insets of it, and the four diagonals of the bounding box.
+    let (low, high) = (boxed(f32::min, f32::MAX), boxed(f32::max, f32::MIN));
+    let corner = |mask: usize, flip: bool| -> [f32; 3] {
+        std::array::from_fn(|c| {
+            if (mask >> c & 1 == 1) != flip {
+                high[c]
+            } else {
+                low[c]
+            }
+        })
+    };
+    let mut candidates = vec![
+        (at(lo), at(hi)),
+        (at(lo * 0.94), at(hi * 0.94)),
+        (at(lo * 0.85), at(hi * 0.85)),
+    ];
+    candidates.extend((0..4).map(|mask| (corner(mask, false), corner(mask, true))));
+    let quantize = |e: [f32; 3]| e.map(|v| bc6h_quantize(v.clamp(0.0, 65535.0)));
+    let (mut a, mut b, mut indices, mut best) = ([0; 3], [0; 3], [0u8; 16], u64::MAX);
+    for (e0, e1) in candidates.iter().copied() {
+        let (qa, qb) = (quantize(e0), quantize(e1));
+        let (fit, error) = bc6h_indices(&halves, qa, qb);
+        if error < best {
+            (a, b, indices, best) = (qa, qb, fit, error);
+        }
+    }
+    // Least squares: the endpoints that best fit the chosen indices, then indices again.
+    for _ in 0..2 {
+        let (mut aa, mut ab, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut ax, mut bx) = ([0.0f32; 3], [0.0f32; 3]);
+        for (i, p) in points.iter().enumerate() {
+            let w = BC7_WEIGHTS4[indices[i] as usize] as f32 / 64.0;
+            let (u, v) = (1.0 - w, w);
+            aa += u * u;
+            ab += u * v;
+            bb += v * v;
+            for c in 0..3 {
+                ax[c] += u * p[c];
+                bx[c] += v * p[c];
+            }
+        }
+        let det = aa * bb - ab * ab;
+        if det.abs() < 1e-6 {
+            break;
+        }
+        let e0: [f32; 3] = std::array::from_fn(|c| (ax[c] * bb - bx[c] * ab) / det);
+        let e1: [f32; 3] = std::array::from_fn(|c| (bx[c] * aa - ax[c] * ab) / det);
+        let (qa, qb) = (quantize(e0), quantize(e1));
+        let (fit, error) = bc6h_indices(&halves, qa, qb);
+        if error >= best {
+            break;
+        }
+        (a, b, indices, best) = (qa, qb, fit, error);
+    }
+    // Endpoint quantisation costs up to half a 10-bit step; nudging each endpoint channel a
+    // step or two either way, while that lowers the block's error, wins most of it back.
+    for _ in 0..4 {
+        let mut improved = false;
+        for side in 0..2 {
+            for c in 0..3 {
+                for delta in [-2i32, -1, 1, 2] {
+                    let (mut ta, mut tb) = (a, b);
+                    let slot = if side == 0 { &mut ta[c] } else { &mut tb[c] };
+                    let moved = *slot as i32 + delta;
+                    if !(0..=1023).contains(&moved) {
+                        continue;
+                    }
+                    *slot = moved as u32;
+                    let (fit, error) = bc6h_indices(&halves, ta, tb);
+                    if error < best {
+                        (a, b, indices, best) = (ta, tb, fit, error);
+                        improved = true;
+                    }
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    // The first texel's index has no top bit: swap the endpoints if it would need one.
+    if indices[0] >= 8 {
+        std::mem::swap(&mut a, &mut b);
+        indices = indices.map(|k| 15 - k);
+    }
+    let mut bits = BitWriter::default();
+    bits.put(0b00011, 5);
+    for c in a.iter().chain(&b) {
+        bits.put(*c, 10);
+    }
+    bits.put(u32::from(indices[0]), 3);
+    for k in &indices[1..] {
+        bits.put(u32::from(*k), 4);
+    }
+    bits.value.to_le_bytes()
+}
+
+/// Decodes one BC6H unsigned block written in mode 11 to half-float bit patterns (RGB). The
+/// cook writes no other mode; another is refused.
+pub fn bc6h_decode_block(block: &[u8; 16]) -> Result<[[u16; 3]; 16], AssetError> {
+    let mut bits = BitReader {
+        value: u128::from_le_bytes(*block),
+        at: 0,
+    };
+    let mode = bits.get(5);
+    if mode != 0b00011 {
+        return Err(AssetError::Texture(format!(
+            "BC6H mode bits {mode:05b}: only mode 11 (00011) is decoded here"
+        )));
+    }
+    let a: [u32; 3] = std::array::from_fn(|_| bits.get(10));
+    let b: [u32; 3] = std::array::from_fn(|_| bits.get(10));
+    let palette = bc6h_palette(a, b);
+    Ok(std::array::from_fn(|i| {
+        palette[bits.get(if i == 0 { 3 } else { 4 }) as usize]
+    }))
 }
 
 // --- BC4 (and BC5 = two BC4 blocks) ---
@@ -807,11 +1093,189 @@ mod tests {
             pixels: Pixels::RgbaF32([4.0, 0.5, 0.25, 1.0].repeat(4)),
             srgb: false,
         };
-        let cooked = cook_texture(&hdr, TextureUsage::Color, Compression::Block, true).unwrap();
+        let cooked =
+            cook_texture(&hdr, TextureUsage::Color, Compression::Uncompressed, true).unwrap();
         assert_eq!(cooked.format, TextureFormat::Rgba16F);
         assert_eq!(
             f16_to_f32(u16::from_le_bytes([cooked.mips[0][0], cooked.mips[0][1]])),
             4.0
+        );
+        let cooked = cook_texture(&hdr, TextureUsage::Color, Compression::Block, true).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Bc6h);
+        assert_eq!(CookedTexture::decode(&cooked.encode()).unwrap(), cooked);
+    }
+
+    /// HDR gradients from a hundredth to a few thousand, in three colour directions and with a
+    /// little noise, the way skies, probes and emissive maps vary.
+    fn hdr_gradients(w: u32, h: u32) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut seed = 11u32;
+        for y in 0..h {
+            for x in 0..w {
+                let t = x as f32 / (w - 1) as f32;
+                let band = (y * 3 / h) as usize;
+                let level = 0.01 * 2f32.powf(t * 18.0);
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = 1.0 + ((seed >> 16) % 64) as f32 / 1600.0;
+                let tint = [[1.0, 0.8, 0.6], [0.3, 0.5, 1.0], [1.0, 1.0, 1.0]][band];
+                out.extend(tint.map(|c| c * level * noise));
+                out.push(1.0);
+            }
+        }
+        out
+    }
+
+    /// Log2 error between a source value and its decode, with a floor so near-black values do
+    /// not dominate.
+    fn log_error(source: f32, decoded: f32) -> f32 {
+        let floor = 1.0 / 1024.0;
+        ((decoded.max(0.0) + floor).log2() - (source.max(0.0) + floor).log2()).abs()
+    }
+
+    fn cook_hdr(texels: Vec<f32>, w: u32, h: u32, mips: bool) -> CookedTexture {
+        let texture = TextureIr {
+            name: "hdr".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::RgbaF32(texels),
+            srgb: false,
+        };
+        cook_texture(&texture, TextureUsage::Linear, Compression::Block, mips).unwrap()
+    }
+
+    #[test]
+    fn bc6h_round_trip_error_bound() {
+        let (w, h) = (64, 48);
+        let source = hdr_gradients(w, h);
+        let cooked = cook_hdr(source.clone(), w, h, true);
+        assert_eq!(cooked.format, TextureFormat::Bc6h);
+        assert_eq!(cooked.mips.len(), 7);
+        assert_eq!(
+            cooked.mips[0].len() * 8,
+            (w * h * 8) as usize,
+            "an eighth of RGBA16F"
+        );
+        let back: Vec<f32> = cooked
+            .level_rgba16f(0)
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+            .collect();
+        let errors: Vec<f32> = source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(back.as_chunks::<4>().0)
+            .flat_map(|(s, d)| (0..3).map(move |c| log_error(s[c], d[c])))
+            .collect();
+        let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        let worst = errors.iter().copied().fold(0.0, f32::max);
+        // Measured here: a mean of 0.018 and a worst of 0.09 stops (log2). These gradients climb
+        // 1.1 stops across a block, and 16 palette steps over that are 0.07 stops apart, so
+        // the bound is BC6H's 4-bit index precision, not the fit.
+        assert!(mean < 0.025, "mean log2 error {mean}");
+        assert!(worst < 0.12, "worst log2 error {worst}");
+        // Channels that vary independently in two directions are the worst case for one line a
+        // block; mode 11 is the only mode written yet.
+        let crossed: Vec<f32> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let level = 0.02 * 2f32.powf(x * 0.2);
+                [
+                    level,
+                    level * (0.3 + y * 0.01),
+                    40.0 / (1.0 + y * 0.25),
+                    1.0,
+                ]
+            })
+            .collect();
+        let back: Vec<f32> = cook_hdr(crossed.clone(), w, h, false)
+            .level_rgba16f(0)
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+            .collect();
+        let errors: Vec<f32> = crossed
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(back.as_chunks::<4>().0)
+            .flat_map(|(s, d)| (0..3).map(move |c| log_error(s[c], d[c])))
+            .collect();
+        let crossed_mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        let crossed_worst = errors.iter().copied().fold(0.0, f32::max);
+        // Measured here: a mean of 0.042 and a worst of 0.51 stops. Partitioned modes, which
+        // fit two lines a block, are still to do.
+        assert!(
+            crossed_mean < 0.06,
+            "mean log2 error {crossed_mean} on crossed channels"
+        );
+        assert!(
+            crossed_worst < 0.6,
+            "worst log2 error {crossed_worst} on crossed channels"
+        );
+        // Alpha is dropped: BC6H has none.
+        assert!(back.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
+        // Same texels, same bytes.
+        assert_eq!(cook_hdr(source, w, h, true), cooked);
+    }
+
+    #[test]
+    fn bc6h_blocks_decode_as_written() {
+        // A flat block is exact to the half-float step at mode 11's precision.
+        for value in [0.0f32, 0.02, 1.0, 37.5, 60000.0] {
+            let block = bc6h_encode_block(&[[value; 3]; 16]);
+            assert_eq!(block[0] & 0x1f, 0b00011, "mode 11");
+            for texel in bc6h_decode_block(&block).unwrap() {
+                for half in texel {
+                    let got = f16_to_f32(half);
+                    assert!(log_error(value, got) < 0.01, "{value} decoded as {got}");
+                }
+            }
+        }
+        // Hand-built: endpoints 0 and 1023 decode to 0 and the largest finite half, and the
+        // indices pick between them.
+        let mut bits = BitWriter::default();
+        bits.put(0b00011, 5);
+        for c in [0, 0, 0, 1023, 1023, 1023] {
+            bits.put(c, 10);
+        }
+        bits.put(0, 3);
+        for _ in 1..16 {
+            bits.put(15, 4);
+        }
+        let texels = bc6h_decode_block(&bits.value.to_le_bytes()).unwrap();
+        assert_eq!(texels[0], [0; 3]);
+        assert_eq!(texels[1], [0x7bff; 3]);
+        // Negative, NaN and overflowing inputs encode as 0 and the largest half.
+        let odd = bc6h_decode_block(&bc6h_encode_block(&[[-1.0, f32::NAN, 1e9]; 16])).unwrap();
+        assert_eq!(odd[0], [0, 0, 0x7bff]);
+        // Other modes are refused.
+        let mut other = [0u8; 16];
+        other[0] = 0b00010;
+        assert!(bc6h_decode_block(&other).is_err());
+    }
+
+    /// The cooked bytes of a fixed 8x8 HDR image. A change here changes every HDR cook.
+    #[test]
+    fn bc6h_format_golden() {
+        let cooked = cook_hdr(hdr_gradients(8, 8), 8, 8, true);
+        let bytes = cooked.encode();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/bc6h_gradients.mtex");
+        // `EUC_BLESS=1` writes the golden after a deliberate format change; a person reviews it.
+        if std::env::var_os("EUC_BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        let golden = std::fs::read(&path).expect("tests/golden/bc6h_gradients.mtex");
+        assert_eq!(
+            bytes, golden,
+            "BC6H cook bytes changed; bump TEXTURE_PROCESSOR_VERSION"
         );
     }
 }

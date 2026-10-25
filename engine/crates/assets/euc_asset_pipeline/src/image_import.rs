@@ -26,6 +26,7 @@ const KTX2_FORMATS: &[(u32, TextureFormat)] = &[
     (37, TextureFormat::Rgba8),
     (43, TextureFormat::Rgba8Srgb),
     (97, TextureFormat::Rgba16F),
+    (143, TextureFormat::Bc6h),
     (141, TextureFormat::Bc5),
     (145, TextureFormat::Bc7),
     (146, TextureFormat::Bc7Srgb),

@@ -385,9 +385,10 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - Meshlets in cooked meshes: at most 64 vertices and 124 triangles per submesh cluster, bounding spheres and normal cones, an optional `MSH2` v2 section; v1 files still load (APIPE-07, review).
 - The `asset_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it and lends it the renderer's CPU mesh preview (APIPE-13, review).
 - FBX blend shapes become morph targets cooked as snorm16 offsets in `MSH2` v3, and FBX material textures become assets, embedded or beside the file (APIPE-05, review).
+- HDR sources cook to BC6H unsigned (mode 11) in block cooks, an eighth of RGBA16F; the GPU's decode matches the CPU's, and RGBA16F is the fallback without BC support (APIPE-06, review).
 
 **To do**
-- **P2–P3 (v1 window):** BC6H; partitioned BC7 modes; glTF morph targets; audio encoding; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.
+- **P2–P3 (v1 window):** partitioned BC7 and BC6H modes; glTF morph targets; audio encoding; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.
 - **P4 (v2):** shared DDC (REAPI), cook farm, double-cook determinism sandbox, GPU processors, RDO encoding, streaming glTF import; streaming mips and mesh levels by distance (with IO).
 - **P5:** ASTC for consoles.
 - **P6–P7 (v3):** in-house cache service, predictive pre-cook.

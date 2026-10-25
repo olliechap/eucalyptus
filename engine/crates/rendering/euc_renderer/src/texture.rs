@@ -1,8 +1,8 @@
 //! Cooked textures to the GPU (APIPE-01). [`upload_cooked_texture`] creates the RHI format that
-//! matches the cook's (BC7, BC5, RGBA16F or RGBA8) and copies every mip in as it is, so loading
-//! does no format conversion. Only when the adapter has no BC support (`DeviceCaps::
+//! matches the cook's (BC7, BC5, BC6H, RGBA16F or RGBA8) and copies every mip in as it is, so
+//! loading does no format conversion. Only when the adapter has no BC support (`DeviceCaps::
 //! texture_compression_bc`), or a block texture's size is not whole blocks, are the levels
-//! decoded to RGBA8 on the CPU instead.
+//! decoded on the CPU instead: to RGBA8, or to RGBA16F for BC6H so HDR stays HDR.
 //!
 //! BC5 holds a normal map's X and Y only: sampled as is, blue is 0 and the shader rebuilds Z
 //! (`NormalMapUnpack { two_channel: true }`). The CPU fallback rebuilds Z itself, so
@@ -33,6 +33,7 @@ pub fn gpu_format(format: TextureFormat) -> Format {
         TextureFormat::Bc7Srgb => Format::Bc7RgbaUnormSrgb,
         TextureFormat::Bc5 => Format::Bc5RgUnorm,
         TextureFormat::Rgba16F => Format::Rgba16Float,
+        TextureFormat::Bc6h => Format::Bc6hRgbUfloat,
     }
 }
 
@@ -64,13 +65,16 @@ pub fn upload_cooked_texture(
             two_channel: cooked.format == TextureFormat::Bc5,
         });
     }
-    let format = if cooked.format == TextureFormat::Bc7Srgb {
-        Format::Rgba8UnormSrgb
-    } else {
-        Format::Rgba8Unorm
+    let format = match cooked.format {
+        TextureFormat::Bc7Srgb => Format::Rgba8UnormSrgb,
+        TextureFormat::Bc6h => Format::Rgba16Float,
+        _ => Format::Rgba8Unorm,
     };
     let decoded = (0..cooked.mips.len())
-        .map(|level| cooked.level_rgba8(level))
+        .map(|level| match cooked.format {
+            TextureFormat::Bc6h => cooked.level_rgba16f(level),
+            _ => cooked.level_rgba8(level),
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| bad(e.to_string()))?;
     let levels: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();

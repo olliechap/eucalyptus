@@ -17,7 +17,8 @@
   `content.rs` (`Content` loads from `content/` or `content.mpak`), `hot_reload.rs`, `raster.rs`
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
   (APIPE-02, review), `bin/eucalyptus-cook.rs`.
-- **Missing:** BC6H, partitioned BC7 modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
+- APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
+- **Missing:** partitioned BC7 and BC6H modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
@@ -134,7 +135,7 @@ quantisation tolerance; `fbx_textures_become_assets`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | APIPE-01 | todo |
+| P3a | M | APIPE-01 | review |
 
 **Goal.** HDR sources (sky, probes, emissive) cook to BC6H unsigned instead of RGBA16F, an 8x memory
 saving.
