@@ -1784,9 +1784,9 @@ fn write_release(
     build.field(&euc_io::package::VERSION.to_le_bytes());
     build.field(&euc_io::package::codec_fingerprint().to_le_bytes());
     build.field(&[zstd_level]);
-    // Cooked audio's bytes also depend on the audio codec and the host's maths (APIPE-08).
+    // Cooked audio's bytes also depend on the audio codec (APIPE-08). The host's maths is not
+    // hashed: identical bytes cooked on two hosts keep one build id, and the manifest records it.
     build.field(euc_audio_codec::FINGERPRINT.as_bytes());
-    build.field(host_math_hex().as_bytes());
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
