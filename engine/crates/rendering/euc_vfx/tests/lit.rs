@@ -298,6 +298,12 @@ fn unlit_particles_bind_no_forward_lighting() {
     assert_eq!(rig.counter(VfxFeature::NAME, "lit_runs"), 1);
 }
 
+/// From (0, 1.0, 1.5) at twice [`camera`]'s resolution, so single particles cover 100 pixels.
+fn shadow_camera() -> euc_renderer::View {
+    euc_renderer::View::perspective(euc_renderer::ViewId(0), at(0.0, 1.0, 1.5), 1.0, 128, 128)
+        .looking_at(at(0.0, 0.95, -0.4))
+}
+
 #[test]
 fn lit_particles_take_the_sun_shadow() {
     // The slat over the effect's +X half, along the sun's ray, and a run without it.
@@ -311,6 +317,7 @@ fn lit_particles_take_the_sun_shadow() {
         let lighting = LightingFeature::new();
         let handle = lighting.handle();
         let mut rig = Rig::new(vec![Box::new(lighting)])?;
+        rig.view = shadow_camera();
         handle.set_light(
             1,
             LightDesc::directional(sun, 20.0)
@@ -381,6 +388,8 @@ fn lit_particles_take_the_sun_shadow() {
     assert!(count(true) >= 3, "{} shadowed particles", count(true));
     assert!(count(false) >= 3, "{} lit particles", count(false));
     let (mut shadowed, mut darker, mut lit, mut same) = (0, 0, 0, 0);
+    // Compared pixels per particle: those where it is the first cover.
+    let mut per_particle = vec![0usize; sprites.len()];
     let luminance = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     for i in 0..shown.len() {
         if neighbourhood_edge(&ids, rig.view.width, rig.view.height, i) {
@@ -396,6 +405,7 @@ fn lit_particles_take_the_sun_shadow() {
         if want.is_none() || covers.iter().any(|(k, _)| classes[*k] != want) {
             continue;
         }
+        per_particle[first] += 1;
         if want == Some(true) {
             shadowed += 1;
             if luminance(shown[i]) < 0.9 * luminance(hidden[i]) {
@@ -408,9 +418,16 @@ fn lit_particles_take_the_sun_shadow() {
             }
         }
     }
+    let floor = |want: bool| {
+        (0..sprites.len())
+            .filter(|&k| classes[k] == Some(want) && per_particle[k] >= 100)
+            .count()
+    };
     assert!(
-        shadowed >= 100 && lit >= 100,
-        "{shadowed} shadowed, {lit} lit pixels"
+        floor(true) >= 3 && floor(false) >= 3,
+        "{} shadowed and {} lit particles with 100 compared pixels: {per_particle:?}",
+        floor(true),
+        floor(false)
     );
     assert!(
         darker as f32 >= 0.9 * shadowed as f32,

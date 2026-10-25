@@ -189,8 +189,9 @@ start) picks two frames per particle in the vertex stage and the material blends
 Deviations from the design's tests, all in the test rigs: `lit_particles_take_the_sun_shadow`
 places a (1.2, 0.08, 1.2) slat over the effect's +X half along the sun's ray at (0.6, 2.6, 0.4)
 with 24 particles, because the design's slat at (0, 2.6, −0.4) shadows none of the effect under a
-sun toward −Z, and its 100-pixel floors are per class, not per particle (a 0.5 m sprite covers
-about 80 compared pixels at that distance); the flipbook control counts pixels whose nearest cover
+sun toward −Z, and it renders from (0, 1.0, 1.5) at 128 × 128 so that at least 3 shadowed and
+3 lit particles each have 100 compared pixels (a 0.5 m sprite covers about 80 pixels from the
+golden's camera); the flipbook control counts pixels whose nearest cover
 blends, since a nearer particle can hide a farther one's blend; tests 23 to 25 live in
 `tests/runs.rs`; `spawn_event_starts_same_frame` needs a device now, for the material runtime, and
 returns early without one.
