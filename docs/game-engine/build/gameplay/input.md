@@ -105,7 +105,7 @@ settings already has (`cm_from_degrees_per_count`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | INPUT-01 | todo |
+| P3a | M | INPUT-01 | review |
 
 **Goal.** A controller aim assist pipeline (slowdown, magnetism, target selection through a game
 callback) whose output is the frame's `AimAssistDelta`, with audit hooks for the server.
@@ -115,6 +115,19 @@ callback) whose output is the frame's `AimAssistDelta`, with audit hooks for the
 **Done when.** `cargo test -p euc_input -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Assist never applies to mouse input; bounds match the codec's ±0.05 rad.
+
+**Built.** `euc_input::assist`: the `AimAssist` callback (up to 16 `AimTarget`s, eye-relative,
+used in callback order), `AimAssistSettings::from_settings` over the nine `input.aim_assist.*`
+rows, and the pure `aim_assist` pipeline (pick and hold a target with the switch margin, slowdown
+ramping from the inner to the outer radius, rotation following the target's angular velocity
+while the player moves, rotation clamped to `max_deg_per_s`, each axis clamped to ±0.05 rad).
+Mouse frames get none; gyro only with `input.aim_assist.gyro`. Tier strengths are Off 0, Low 0.5,
+Standard 1, High 1.25, and the tier in force is never above `max_tier`. `AimAssistAudit` records
+the tick's inputs, settings, held and chosen target net ids and the delta; `audit_check`
+recomputes it from the server's own targets with the server's `max_tier`, within one 10-bit codec
+step. These choices came from the decision agent while the owner was away; the tier strengths are
+fairness defaults for a person to review. Not yet: calling the pipeline from a kernel phase, the
+`input_aim_assist_trace` tool and the benchmark.
 
 ### INPUT-06 Gyro and flick stick
 
