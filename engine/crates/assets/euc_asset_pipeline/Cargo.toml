@@ -20,6 +20,8 @@ tools = ["dep:euc_agent_surface"]
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
+# Cooks sounds to EAM1 media: PCM16, IMA ADPCM and Opus with the 48 kHz resampler (APIPE-08).
+euc_audio_codec = { workspace = true, features = ["encode"] }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }

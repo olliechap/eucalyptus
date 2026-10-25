@@ -20,13 +20,15 @@ Install [rustup](https://rustup.rs/); `rust-toolchain.toml` pins Rust 1.99 with 
 On Debian or Ubuntu, the engine also needs:
 
 ```bash
-sudo apt-get install pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev \
+sudo apt-get install pkg-config cmake libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev \
   libxkbcommon-x11-0 mesa-vulkan-drivers
 ```
 
-`libudev-dev` and `libasound2-dev` build the gamepad and audio backends; `mesa-vulkan-drivers`
-gives GPU tests a software Vulkan device on machines without a GPU. Windows and macOS need only the
-usual Rust linker.
+`libudev-dev` and `libasound2-dev` build the gamepad and audio backends; `cmake` (3.16 or later)
+builds libopus, the audio codec; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device on
+machines without a GPU. Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
+CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
+the Xcode command line tools and CMake (`brew install cmake`).
 
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and

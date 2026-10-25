@@ -1,0 +1,232 @@
+//! Audio media codecs and the `EAM1` container, shared by the cook (which writes media) and the
+//! mixer (which reads it): 16-bit PCM, IMA ADPCM and Opus (APIPE-08 decision). Opus is libopus
+//! 1.6.1 through the `opus` crate, a scalar float build pinned in the workspace; this is the
+//! only crate that may depend on it, and no `opus` type crosses its API. The encoder and the
+//! cook's 48 kHz resampler sit behind the `encode` feature.
+//!
+//! Media starts with a 20-byte header: `EAM1`, the codec id, the channel count, two reserved
+//! bytes, the sample rate and the frame count (little-endian), then the codec's data. Codec ids:
+//! 0 PCM16, 1 IMA ADPCM, 2 Opus, 3 reserved (QOA), 4–127 engine codecs, 128–255 platform
+//! codecs. A build that cannot decode an id refuses the media; nothing falls back silently.
+
+mod adpcm;
+#[cfg(feature = "encode")]
+mod encode;
+mod opus_media;
+
+pub use adpcm::{decode_adpcm_block, ADPCM_BLOCK_FRAMES, ADPCM_CHANNEL_BYTES};
+#[cfg(feature = "encode")]
+pub use encode::{
+    encode_opus, host_math_fingerprint, resample_to_48k, setting_keys, OpusEncodeSettings,
+    OpusSignal, MAX_SOURCE_RATE, MIN_SOURCE_RATE,
+};
+pub use opus_media::{
+    OpusInfo, OpusStream, FRAME_SAMPLES, LOOP_ENTRY_PREROLL_PACKETS, MAX_PACKET_BYTES,
+    OPUS_EXTENSION_BYTES, OPUS_RATE, SEEK_INTERVAL, SEEK_PREROLL_PACKETS,
+};
+
+/// Bytes in the `EAM1` header.
+pub const HEADER_BYTES: usize = 20;
+pub const MAGIC: [u8; 4] = *b"EAM1";
+
+/// The libopus this crate is pinned to, as `opus_get_version_string` gives it.
+pub const LIBOPUS_VERSION: &str = "libopus 1.6.1";
+
+/// What decides encoded Opus bytes besides the input and the settings: the library, its build,
+/// the container and encoder parameter versions, and the resampler. Build ids and cache keys
+/// hash it.
+pub const FINGERPRINT: &str =
+    "libopus 1.6.1; float scalar; eam-opus 1; params 1; resample eam-sinc 1 (N256 P1024 BH4 fc0.95)";
+
+/// The libopus this build linked.
+pub fn libopus_version() -> &'static str {
+    opus::version()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CodecError(pub String);
+
+pub(crate) fn bad(why: impl Into<String>) -> CodecError {
+    CodecError(why.into())
+}
+
+/// How media is encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MediaCodec {
+    /// 16-bit PCM.
+    Pcm16,
+    /// IMA ADPCM, 4 bits a sample, in blocks of [`ADPCM_BLOCK_FRAMES`].
+    ImaAdpcm,
+    /// Opus, 20 ms packets at 48 kHz with a seek index (APIPE-08).
+    Opus,
+}
+
+impl MediaCodec {
+    pub fn id(self) -> u8 {
+        match self {
+            MediaCodec::Pcm16 => 0,
+            MediaCodec::ImaAdpcm => 1,
+            MediaCodec::Opus => 2,
+        }
+    }
+
+    pub fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(MediaCodec::Pcm16),
+            1 => Some(MediaCodec::ImaAdpcm),
+            2 => Some(MediaCodec::Opus),
+            _ => None,
+        }
+    }
+}
+
+/// What encoded media holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamFormat {
+    pub codec: MediaCodec,
+    pub channels: usize,
+    pub sample_rate: u32,
+    pub frames: u64,
+}
+
+/// Reads and checks encoded media's header, including that the data is all there. Opus media
+/// is checked whole (its extension, seek index and every packet length) before anything is
+/// allocated by the sizes it declares.
+pub fn media_format(bytes: &[u8]) -> Result<StreamFormat, CodecError> {
+    if bytes.len() < HEADER_BYTES || bytes[..4] != MAGIC {
+        return Err(bad("not encoded media (no EAM1 header)"));
+    }
+    let codec = MediaCodec::from_id(bytes[4]).ok_or_else(|| bad("unknown codec"))?;
+    let channels = usize::from(bytes[5]);
+    let sample_rate = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    let frames = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    if !(1..=2).contains(&channels) || sample_rate == 0 {
+        return Err(bad("media must have 1 or 2 channels and a sample rate"));
+    }
+    let format = StreamFormat {
+        codec,
+        channels,
+        sample_rate,
+        frames,
+    };
+    if codec == MediaCodec::Opus {
+        if bytes[6..8] != [0, 0] {
+            return Err(bad("reserved header bytes are set"));
+        }
+        OpusInfo::parse(bytes)?;
+        return Ok(format);
+    }
+    let need = data_bytes(&format).ok_or_else(|| bad("frame count overflows"))?;
+    if (bytes.len() - HEADER_BYTES) as u64 != need {
+        return Err(bad("data length does not match the frame count"));
+    }
+    Ok(format)
+}
+
+fn data_bytes(format: &StreamFormat) -> Option<u64> {
+    let channels = format.channels as u64;
+    match format.codec {
+        MediaCodec::Pcm16 => format.frames.checked_mul(channels * 2),
+        MediaCodec::ImaAdpcm => format
+            .frames
+            .div_ceil(ADPCM_BLOCK_FRAMES as u64)
+            .checked_mul(channels * ADPCM_CHANNEL_BYTES as u64),
+        MediaCodec::Opus => None,
+    }
+}
+
+pub(crate) fn header(codec: MediaCodec, channels: usize, sample_rate: u32, frames: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_BYTES);
+    out.extend(MAGIC);
+    out.push(codec.id());
+    out.push(channels as u8);
+    out.extend([0, 0]);
+    out.extend(sample_rate.to_le_bytes());
+    out.extend(frames.to_le_bytes());
+    out
+}
+
+/// Encodes interleaved samples (1 or 2 channels) as PCM16 or IMA ADPCM. Opus takes its settings
+/// through `encode_opus` (the `encode` feature).
+pub fn encode_media(
+    codec: MediaCodec,
+    samples: &[f32],
+    channels: usize,
+    sample_rate: u32,
+) -> Result<Vec<u8>, CodecError> {
+    if !(1..=2).contains(&channels) || sample_rate == 0 {
+        return Err(bad("media must have 1 or 2 channels and a sample rate"));
+    }
+    let frames = samples.len() / channels;
+    let samples = &samples[..frames * channels];
+    let mut out = header(codec, channels, sample_rate, frames as u64);
+    out.reserve(samples.len() * 2);
+    match codec {
+        MediaCodec::Pcm16 => {
+            for s in samples {
+                out.extend(to_i16(*s).to_le_bytes());
+            }
+        }
+        MediaCodec::ImaAdpcm => adpcm::encode_adpcm(samples, channels, &mut out),
+        MediaCodec::Opus => return Err(bad("Opus media is encoded with encode_opus")),
+    }
+    Ok(out)
+}
+
+pub(crate) fn to_i16(s: f32) -> i16 {
+    let s = if s.is_finite() { s } else { 0.0 };
+    (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+/// Decodes all of encoded media to interleaved f32, at the media's own rate.
+pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), CodecError> {
+    let format = media_format(bytes)?;
+    let total = usize::try_from(format.frames)
+        .ok()
+        .and_then(|f| f.checked_mul(format.channels))
+        .ok_or_else(|| bad("media too long to decode at once"))?;
+    let data = media_data(bytes);
+    let out = match format.codec {
+        MediaCodec::Pcm16 => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| f32::from(i16::from_le_bytes(*s)) / 32767.0)
+            .collect(),
+        MediaCodec::ImaAdpcm => {
+            let mut out = vec![0.0; total];
+            let mut block = vec![0.0; ADPCM_BLOCK_FRAMES * format.channels];
+            for (index, chunk) in out
+                .chunks_mut(ADPCM_BLOCK_FRAMES * format.channels)
+                .enumerate()
+            {
+                let n = decode_adpcm_block(data, format.channels, format.frames, index, &mut block);
+                chunk.copy_from_slice(&block[..n * format.channels]);
+            }
+            out
+        }
+        MediaCodec::Opus => {
+            let mut stream = OpusStream::open(std::sync::Arc::from(bytes))?;
+            let mut out = vec![0.0; total];
+            let mut at = 0;
+            while at < total {
+                match stream.decode(&mut out[at..])? {
+                    0 => return Err(bad("Opus media ended early")),
+                    n => at += n * format.channels,
+                }
+            }
+            out
+        }
+    };
+    Ok((out, format))
+}
+
+/// The data after the header.
+pub fn media_data(bytes: &[u8]) -> &[u8] {
+    &bytes[HEADER_BYTES.min(bytes.len())..]
+}
+
+#[cfg(test)]
+mod tests;

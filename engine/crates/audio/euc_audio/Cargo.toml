@@ -22,6 +22,8 @@ euc_agent_surface = { workspace = true, optional = true }
 euc_asset_pipeline = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_audio_types = { workspace = true }
+# EAM1 media and its codecs (PCM16, IMA ADPCM, Opus), shared with the cook (APIPE-08).
+euc_audio_codec = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
@@ -33,6 +35,8 @@ thiserror = { workspace = true }
 cpal = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Opus fixtures for the streaming tests.
+euc_audio_codec = { workspace = true, features = ["encode"] }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use euc_asset_pipeline::Content;
-use euc_audio::{AudioConfig, AudioEngine, SoundBank};
+use euc_asset_pipeline::{Content, SoundMedia};
+use euc_audio::{AudioConfig, AudioEngine, MediaCodec, SoundBank};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
 /// mutes on focus loss as the player's settings say; the game posts its events on `engine`.
@@ -57,16 +57,28 @@ impl Audio {
             })
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let pcm = content.sounds(&paths).map_err(|e| e.to_string())?;
-        for (name, wav) in media.iter().zip(pcm) {
-            self.engine
-                .load_media(
+        let sounds_media = content.sounds_media(&paths).map_err(|e| e.to_string())?;
+        for (name, sound) in media.iter().zip(sounds_media) {
+            let loaded = match sound {
+                SoundMedia::Pcm(wav) => self.engine.load_media(
                     name,
                     &wav.samples,
                     usize::from(wav.channels),
                     wav.sample_rate,
-                )
-                .map_err(|e| format!("{name}: {e}"))?;
+                ),
+                // Cooked Opus streams (APIPE-08); other cooked media is resident.
+                SoundMedia::Encoded {
+                    bytes,
+                    codec: MediaCodec::Opus,
+                    loop_start,
+                } => self.engine.load_media_streamed(
+                    name,
+                    bytes,
+                    loop_start.map_or(0, |l| l as usize),
+                ),
+                SoundMedia::Encoded { bytes, .. } => self.engine.load_media_encoded(name, bytes, 0),
+            };
+            loaded.map_err(|e| format!("{name}: {e}"))?;
         }
         self.engine.load_bank(&sounds).map_err(|e| e.to_string())?;
         Ok(sounds)
@@ -159,6 +171,75 @@ mod tests {
         audio.idle(0.2);
         audio.engine.update();
         assert!(!audio.engine.is_playing(beep), "a 0.1 s beep ends");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn content_plays_cooked_opus() {
+        use euc_asset_pipeline::{CookMode, CookTarget, Cooker, PipelineSettings};
+        let dir = std::env::temp_dir().join(format!("euc_client_opus_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content_dir = dir.join("content");
+        std::fs::create_dir_all(content_dir.join("sounds/music")).unwrap();
+        std::fs::write(
+            content_dir.join("sounds/bank.ron"),
+            r#"(version: 1, name: "music", events: [(name: "music.theme", root: Sample(media: "music/theme", looping: true), bus: "music", volume_db: 0.0, spatial: TwoD)])"#,
+        )
+        .unwrap();
+        std::fs::write(content_dir.join("sounds/music/theme.wav"), tone(48_000)).unwrap();
+        // Music cooks to Opus at any length.
+        let mut importer = euc_asset_db::ImporterMeta {
+            name: "wav".into(),
+            version: 2,
+            ..Default::default()
+        };
+        importer.settings.insert(
+            "category".into(),
+            euc_reflect::settings::SettingValue::Text("music".into()),
+        );
+        euc_asset_db::MetaFile::new(
+            euc_asset_db::AssetId::new_v7(),
+            euc_asset_db::types::AUDIO,
+            importer,
+        )
+        .write(&content_dir.join("sounds/music/theme.wav.meta"))
+        .unwrap();
+        let settings = PipelineSettings {
+            local_parallelism: 1,
+            ..PipelineSettings::default()
+        };
+        let cooker = Cooker::with_settings(&dir, &content_dir, settings).unwrap();
+        let mut db =
+            euc_asset_db::AssetDb::open(&content_dir, euc_asset_db::DbSettings::default()).unwrap();
+        let out = dir.join("out");
+        let report = cooker
+            .cook(
+                &mut db,
+                &CookTarget::editor(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        let package = out.join("editor").join(euc_asset_pipeline::PACKAGE_FILE);
+        let content = Content::open(ContentSource::Package(package)).unwrap();
+        match &content.sounds_media(&["sounds/music/theme.wav"]).unwrap()[0] {
+            SoundMedia::Encoded { codec, .. } => assert_eq!(*codec, MediaCodec::Opus),
+            other => panic!("cooked music is not Opus media: {other:?}"),
+        }
+        let mut audio = Audio::open(AudioConfig::default(), true, "test").unwrap();
+        audio.load_bank(&content, "sounds/bank.ron").unwrap();
+        let theme = audio
+            .engine
+            .post(SoundEventId::from_name("music.theme"), None, &[]);
+        audio.engine.update();
+        assert!(audio.engine.is_playing(theme));
+        assert_eq!(
+            audio.engine.stats().streams,
+            1,
+            "cooked Opus plays as a stream"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

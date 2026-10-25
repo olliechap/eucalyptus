@@ -307,7 +307,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | `axum` (MIT) | latest stable | 0 | Health and metrics HTTP | None | Keep |
 | `openskill` (MIT) or a small in-house Weng–Lin port | latest stable | 1 | Skill updates | Crate may lag the paper | Wrap `SkillRating`. Replace with an in-house port if the crate's API churns. Paper: Weng & Lin, "A Bayesian Approximation Method for Online Ranking" |
 | Agones (Apache-2.0) | 1.4x; verify | 1 | Fleet `Ready` / `Allocated` on Kubernetes | Go controller, ops surface | Use it. Do not write a second orchestrator. Replace only if a platform cannot run Kubernetes |
-| `opus` via `audiopus` or `libopus` (BSD-3) | 1.4+ | 0 | Encode and decode voice | BSD-3; flag in `cargo-deny` | Keep. BSD-3 is acceptable |
+| libopus through `euc_audio_codec` (APIPE-08 decision; the `encode` feature for the microphone path) | 1.4+ | 0 | Encode and decode voice | BSD-3; flag in `cargo-deny` | Keep. BSD-3 is acceptable |
 | Platform identity SDKs (Steamworks, platform kits) | current | 0 behind a trait | Session tickets | Proprietary, per platform | `PlatformAuth` trait. Dev impl for CI. No SDK in the dedicated-server sim crate |
 
 ## Everything needed to be fully operational

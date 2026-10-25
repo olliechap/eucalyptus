@@ -2,6 +2,8 @@
 # zstd is decided (IO-05): zstd, zstd-safe and zstd-sys declare BSD-3-Clause, the BSD option of
 # libzstd's BSD-or-GPLv2 licence, so the allow list below already covers them. Never add a GPL
 # licence here. OpenUSD and the DirectStorage SDK are not dependencies and are not chosen here.
+# Opus is decided (APIPE-08): libopus is BSD-3-Clause and MPL-2.0 is allowed, so the list below
+# already covers opus, opusic-sys and symphonia; the bans below limit who may use them.
 
 [graph]
 targets = []
@@ -28,6 +30,13 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
+# One wrapping crate (README §7.2), enforced: only the named crates may depend on these directly.
+deny = [
+    { crate = "opus", wrappers = ["euc_audio_codec"], reason = "APIPE-08: Opus is used only through euc_audio_codec" },
+    { crate = "opusic-sys", wrappers = ["opus", "euc_audio_codec"], reason = "APIPE-08: libopus is used only through euc_audio_codec" },
+    { crate = "symphonia", wrappers = ["euc_asset_pipeline"], reason = "APIPE-08: MPL-2.0 source importer, wrapped by the asset pipeline only" },
+    { crate = "symphonia-codec-aac", reason = "APIPE-08: AAC is not imported" },
+]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
 # without the legacy (pre-v0.8) frame decoders, and compresses on one thread so cooked bytes are
@@ -35,6 +44,14 @@ wildcards = "allow"
 [[bans.features]]
 crate = "zstd-sys"
 deny = ["legacy", "zstdmt", "pkg-config", "bindgen"]
+
+# Opus (APIPE-08 decision): libopus from opusic-sys's bundled sources (cmake), scalar with no
+# runtime CPU dispatch so encoded bytes do not depend on the CPU, without the ML features (DRED,
+# OSCE), float, and with libopus's hardening left on.
+[[bans.features]]
+crate = "opusic-sys"
+allow = ["default", "bundled", "no-simd", "no-runtime-feature-detection"]
+exact = true
 
 [sources]
 unknown-registry = "deny"
