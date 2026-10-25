@@ -25,6 +25,16 @@ pub enum DrawCmd {
         border_width: f32,
         border_color: Color,
     },
+    /// A box's soft shadow (`box-shadow`): the rounded box `rect` with corner `radius`, blurred
+    /// as CSS blurs it, by a Gaussian with a standard deviation of half of `blur`
+    /// ([`box_shadow_coverage`]), drawn in `color`. It covers `rect` grown by one and a half
+    /// times the blur and a pixel on every side ([`box_shadow_area`]).
+    BoxShadow {
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        color: Color,
+    },
     /// An image, sampled over `uv` (0..1 on each axis) and multiplied by `tint`.
     Image {
         rect: Rect,
@@ -250,6 +260,13 @@ impl DrawCmd {
                 *rect = p.rect(*rect);
                 *blur *= s;
             }
+            DrawCmd::BoxShadow {
+                rect, radius, blur, ..
+            } => {
+                *rect = p.rect(*rect);
+                *radius *= s;
+                *blur *= s;
+            }
             DrawCmd::Circle {
                 center,
                 radius,
@@ -357,6 +374,7 @@ impl DrawList {
             match cmd {
                 DrawCmd::Rect { .. }
                 | DrawCmd::RoundedRect { .. }
+                | DrawCmd::BoxShadow { .. }
                 | DrawCmd::Circle { .. }
                 | DrawCmd::Arc { .. }
                 | DrawCmd::Line { .. } => out.0 += 1,
@@ -368,6 +386,81 @@ impl DrawList {
         }
         out
     }
+}
+
+/// The area a [`DrawCmd::BoxShadow`] can touch: `rect` grown by one and a half times the blur
+/// (three standard deviations) and a pixel.
+pub fn box_shadow_area(rect: Rect, blur: f32) -> Rect {
+    let grow = blur.max(0.0) * 1.5 + 1.0;
+    Rect::new(
+        rect.x - grow,
+        rect.y - grow,
+        rect.w + grow * 2.0,
+        rect.h + grow * 2.0,
+    )
+}
+
+/// The Gaussian's standard deviation for a CSS blur radius: half of it, as CSS says, and never
+/// below the half pixel that anti-aliases a sharp box.
+pub fn box_shadow_sigma(blur: f32) -> f32 {
+    (blur * 0.5).max(BOX_SHADOW_MIN_SIGMA)
+}
+
+/// The smallest standard deviation [`box_shadow_sigma`] gives, in pixels.
+pub const BOX_SHADOW_MIN_SIGMA: f32 = 0.5;
+
+/// Samples along y of [`box_shadow_coverage`]'s integral. `ui.wgsl` uses the same.
+const BOX_SHADOW_SAMPLES: u32 = 4;
+
+/// The error function to about 5e-4, as a polynomial (Abramowitz and Stegun 7.1.27). The
+/// shader computes the same thing in the same order.
+fn erf(x: f32) -> f32 {
+    let a = x.abs();
+    let t = 1.0 + (0.278_393 + (0.230_389 + 0.078_108 * (a * a)) * a) * a;
+    let t2 = t * t;
+    let v = 1.0 - 1.0 / (t2 * t2);
+    if x < 0.0 {
+        -v
+    } else {
+        v
+    }
+}
+
+/// The shadow's coverage along x at row `y` from the box's centre: the closed-form integral
+/// of the Gaussian across the rounded box's span on that row.
+fn shadow_row(x: f32, y: f32, sigma: f32, corner: f32, half: (f32, f32)) -> f32 {
+    let delta = (half.1 - corner - y.abs()).min(0.0);
+    let curved = half.0 - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+    let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+    0.5 * (erf((x + curved) * k) - erf((x - curved) * k))
+}
+
+/// A box shadow's coverage at `(x, y)`, as CSS draws one: the rounded box blurred by a
+/// Gaussian with a standard deviation of half the blur ([`box_shadow_sigma`]). It is exact
+/// along x and integrated along y in a few fixed samples over three standard deviations
+/// (Evan Wallace's method). `ui.wgsl` computes the same in the same order.
+pub fn box_shadow_coverage(rect: Rect, radius: f32, blur: f32, x: f32, y: f32) -> f32 {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return 0.0;
+    }
+    let sigma = box_shadow_sigma(blur);
+    let corner = radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
+    let half = (rect.w * 0.5, rect.h * 0.5);
+    let (cx, cy) = rect.center();
+    let (px, py) = (x - cx, y - cy);
+    let low = py - half.1;
+    let high = py + half.1;
+    let start = (-3.0 * sigma).clamp(low, high);
+    let end = (3.0 * sigma).clamp(low, high);
+    let step = (end - start) / BOX_SHADOW_SAMPLES as f32;
+    let norm = 1.0 / ((2.0 * std::f32::consts::PI).sqrt() * sigma);
+    let mut v = 0.0;
+    for i in 0..BOX_SHADOW_SAMPLES {
+        let t = start + step * (i as f32 + 0.5);
+        let g = (-(t * t) / (2.0 * sigma * sigma)).exp() * norm;
+        v += shadow_row(px, py - t, sigma, corner, half) * g * step;
+    }
+    v.clamp(0.0, 1.0)
 }
 
 /// Taps on each side of the centre of a glyph shadow's tent filter, at most.
@@ -576,5 +669,34 @@ impl ImageStore {
     /// The revision at which `id` last changed, or `None` for an unknown id.
     pub fn image_revision(&self, id: ImageId) -> Option<u64> {
         self.revisions.get(id.0 as usize).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_shadow_blurs_like_css() {
+        // A wide box: across its left edge the shadow is a Gaussian step with sigma = blur / 2.
+        let rect = Rect::new(100.0, 0.0, 400.0, 400.0);
+        let blur = 20.0;
+        let at = |dx: f32| box_shadow_coverage(rect, 0.0, blur, rect.x + dx, 200.0);
+        assert!(
+            (at(0.0) - 0.5).abs() < 0.01,
+            "half at the edge: {}",
+            at(0.0)
+        );
+        // One blur outside is two standard deviations: about 2.3 %.
+        assert!((at(-blur) - 0.0228).abs() < 0.005, "{}", at(-blur));
+        assert!((at(blur) - 0.9772).abs() < 0.005, "{}", at(blur));
+        // It is nothing past the area it is drawn in.
+        let area = box_shadow_area(rect, blur);
+        assert!(box_shadow_coverage(rect, 0.0, blur, area.x, 200.0) < 0.002);
+        // A blur larger than the box stays smooth and symmetric: no crease on the diagonal.
+        let small = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let c = |x: f32, y: f32| box_shadow_coverage(small, 4.0, 40.0, x, y);
+        assert!((c(2.0, 7.0) - c(7.0, 2.0)).abs() < 1e-4);
+        assert!(c(5.0, 5.0) > c(2.0, 2.0) && c(2.0, 2.0) > c(-5.0, -5.0));
     }
 }

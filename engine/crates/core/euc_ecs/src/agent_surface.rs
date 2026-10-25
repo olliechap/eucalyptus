@@ -571,6 +571,19 @@ mod tests {
         registry
     }
 
+    #[test]
+    fn the_entity_cap_is_a_constructor_setting() {
+        let world = World::new(WorldDesc::default());
+        let host: Arc<dyn SessionAccess> = Arc::new(Host(Mutex::new(world)));
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(EcsSurface::new(host, Vec::new().into()).max_entities(1))
+            .unwrap();
+        call(&mut registry, "ecs_spawn", json!({ "session": "s1" })).unwrap();
+        let full = call(&mut registry, "ecs_spawn", json!({ "session": "s1" })).unwrap_err();
+        assert!(full.to_string().contains("at most 1 entities"), "{full}");
+    }
+
     fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, ToolError> {
         registry
             .call(tool, &args, &CallContext::new("test"))

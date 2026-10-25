@@ -627,3 +627,69 @@ fn descendant_selectors_restyle_when_an_ancestor_changes() {
     assert_eq!((fg(&ui, near), fg(&ui, deep)), (default_fg, default_fg));
     assert!(ui.find(".hud Text").is_empty());
 }
+
+#[test]
+fn inherited_properties_restyle_only_the_changed_subtree() {
+    let mut ui = tree(300.0, 200.0);
+    let mut cx = ReactiveCx::new();
+    ui.add_style_sheet(".big { font-size: 24; }\n.half { font-size: 0.5em; padding: 1em; }")
+        .unwrap();
+    let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+    let a = ui.insert(screen, Panel).unwrap();
+    let a_child = ui.insert(a, Panel).unwrap();
+    let a_leaf = ui.insert(a_child, Panel).unwrap();
+    let b = ui.insert(screen, Panel).unwrap();
+    let b_child = ui.insert(b, Panel).unwrap();
+    frame(&mut ui, &mut cx);
+    let style = |ui: &UiTree, n: UiNodeId| ui.style(n).unwrap().clone();
+    // The theme sets the text colour on Screen; everything under it inherits it.
+    let fg = Color::parse_hex("#e8eaf0").unwrap();
+    assert_eq!(style(&ui, a_leaf).color, fg);
+    assert_eq!(style(&ui, a_leaf).font_size, 18.0);
+
+    // Colour is inherited: A's subtree takes it, B's does not, and only A's three restyle.
+    let before = ui.stats().nodes_styled;
+    ui.set_style(a, "color", "#ff0000");
+    frame(&mut ui, &mut cx);
+    let red = Color::rgba8(255, 0, 0, 255);
+    assert_eq!(style(&ui, a_child).color, red);
+    assert_eq!(style(&ui, a_leaf).color, red);
+    assert_eq!(style(&ui, b_child).color, fg);
+    assert_eq!(ui.stats().nodes_styled - before, 3);
+
+    // A property that is not inherited restyles the one node.
+    let before = ui.stats().nodes_styled;
+    ui.set_style(a, "background", "#202020");
+    frame(&mut ui, &mut cx);
+    assert_eq!(ui.stats().nodes_styled - before, 1);
+    let panel = Color::parse_hex("#1d2129f0").unwrap();
+    assert_eq!(
+        style(&ui, a_child).background,
+        panel,
+        "the theme's, not A's"
+    );
+
+    // `inherit` takes any property from the parent.
+    ui.set_style(a_child, "background", "inherit");
+    frame(&mut ui, &mut cx);
+    assert_eq!(style(&ui, a_child).background, style(&ui, a).background);
+    ui.set_style(a, "background", "#404040");
+    frame(&mut ui, &mut cx);
+    assert_eq!(
+        style(&ui, a_child).background,
+        Color::rgba8(64, 64, 64, 255),
+        "a child that takes a property with `inherit` follows it"
+    );
+
+    // `em`: in font-size the parent's size, elsewhere the element's own, in any order.
+    ui.add_class(b, "big");
+    ui.add_class(b_child, "half");
+    frame(&mut ui, &mut cx);
+    assert_eq!(style(&ui, b_child).font_size, 12.0);
+    assert_eq!(style(&ui, b_child).padding.left, 12.0);
+    // A change to the parent's size reaches the child's em lengths.
+    ui.set_style(b, "font-size", "40");
+    frame(&mut ui, &mut cx);
+    assert_eq!(style(&ui, b_child).font_size, 20.0);
+    assert_eq!(style(&ui, b_child).padding.top, 20.0);
+}

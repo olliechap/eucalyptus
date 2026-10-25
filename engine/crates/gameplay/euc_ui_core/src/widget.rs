@@ -245,9 +245,28 @@ impl PaintCx<'_> {
         self.text.line_height_in(self.font(), size_px)
     }
 
-    /// The style's background, corner radius and border over the whole box.
+    /// The style's box shadow, then its background, corner radius and border over the whole
+    /// box.
     pub fn background(&mut self) {
         let s = self.style;
+        if let Some(shadow) = s.box_shadow.filter(|b| b.color.a > 0.0 && s.opacity > 0.0) {
+            let k = self.scale;
+            let spread = shadow.spread * k;
+            let rect = Rect::new(
+                self.rect.x + shadow.dx * k - spread,
+                self.rect.y + shadow.dy * k - spread,
+                self.rect.w + spread * 2.0,
+                self.rect.h + spread * 2.0,
+            );
+            if !rect.is_empty() {
+                self.list.push(DrawCmd::BoxShadow {
+                    rect,
+                    radius: (s.radius * k + spread).max(0.0),
+                    blur: shadow.blur * k,
+                    color: shadow.color.with_alpha(shadow.color.a * s.opacity),
+                });
+            }
+        }
         let fill = s.background.with_alpha(s.background.a * s.opacity);
         self.list.rounded(
             self.rect,

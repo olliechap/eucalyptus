@@ -1230,6 +1230,17 @@ impl UiTree {
         }
     }
 
+    /// How many ancestors node `i` has.
+    fn depth(&self, i: u32) -> u32 {
+        let mut depth = 0;
+        let mut cur = self.nodes[i as usize].parent;
+        while let Some(p) = cur {
+            depth += 1;
+            cur = self.nodes[p as usize].parent;
+        }
+        depth
+    }
+
     /// What selectors see of node `i`'s ancestors, nearest first.
     fn ancestor_targets(&self, i: u32) -> Vec<StyleTarget<'_>> {
         let mut out = Vec::new();
@@ -1245,19 +1256,45 @@ impl UiTree {
         let scale = self.desc.scale;
         let combinators = self.sheet.has_combinators();
         let reduced_motion = self.reduced_motion;
-        for i in 0..self.nodes.len() {
-            if !self.nodes[i].alive || !self.nodes[i].style_dirty {
-                continue;
-            }
+        // Parents before children, since slots are reused: by depth, then slot.
+        let mut work: BTreeSet<(u32, u32)> = (0..self.nodes.len() as u32)
+            .filter(|&i| self.nodes[i as usize].alive && self.nodes[i as usize].style_dirty)
+            .map(|i| (self.depth(i), i))
+            .collect();
+        let sheet_inherits = self.sheet.uses_inherit();
+        let default = Style::default();
+        while let Some((depth, i)) = work.pop_first() {
+            let i = i as usize;
             let target = self.target(i as u32);
             let ancestors = if combinators {
                 self.ancestor_targets(i as u32)
             } else {
                 Vec::new()
             };
-            let style = self
-                .sheet
-                .resolve_in(&target, &ancestors, &self.nodes[i].inline);
+            let parent = match self.nodes[i].parent {
+                Some(p) => &self.nodes[p as usize].style,
+                None => &default,
+            };
+            let style =
+                self.sheet
+                    .resolve_under(&target, &ancestors, parent, &self.nodes[i].inline);
+            // Children inherit from the computed style, so they restyle only when an inherited
+            // property changed, or any property when they may take it with `inherit`.
+            let inherited = self.nodes[i].style.inherited_differs(&style) || !self.nodes[i].styled;
+            let changed = self.nodes[i].style != style;
+            if inherited || changed {
+                for k in 0..self.nodes[i].children.len() {
+                    let c = self.nodes[i].children[k];
+                    let child = &self.nodes[c as usize];
+                    let takes = inherited
+                        || sheet_inherits
+                        || child.inline.iter().any(|(_, v)| v.trim() == "inherit");
+                    if child.alive && takes {
+                        self.nodes[c as usize].style_dirty = true;
+                        work.insert((depth + 1, c));
+                    }
+                }
+            }
             let mut ts = to_taffy(&style, scale);
             if i == 0 {
                 ts.size = taffy::Size {
