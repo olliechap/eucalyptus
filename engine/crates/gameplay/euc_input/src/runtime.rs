@@ -18,6 +18,9 @@ use crate::latch::{LatchedView, LookLatch};
 use crate::map::{ActionMap, PlayerSlot};
 use crate::modifier::InputTuning;
 use crate::modifier::LOOK_INVERT_Y_KEY;
+use crate::mouse::{
+    AimZoom, MouseSensitivity, AIM_RATIO_KEY, CM_PER_360_KEY, DPI_KEY, MONITOR_MATCH_KEY,
+};
 use crate::record::{InputRecorder, InputRecording};
 
 /// Everything input keeps between frames.
@@ -31,6 +34,10 @@ pub struct InputRuntime {
     /// The local player's late-latched look when set: samples feed it, each assembled frame
     /// takes its view from it, and the `LateLatch` phase latches the camera's view.
     pub look: Option<LookLatch>,
+    /// The mouse look the settings last applied ([`Self::apply_cvars`]).
+    mouse: MouseSensitivity,
+    /// The zoom the game is aiming through, or `None` at the hip.
+    aim: Option<AimZoom>,
     peeked: Vec<RawInputEvent>,
     events: Vec<RawInputEvent>,
     device_events: Vec<DeviceEvent>,
@@ -46,6 +53,8 @@ impl InputRuntime {
             recorder: InputRecorder::new(),
             frames: None,
             look: None,
+            mouse: MouseSensitivity::default(),
+            aim: None,
             peeked: Vec::new(),
             events: Vec::new(),
             device_events: Vec::new(),
@@ -81,6 +90,31 @@ impl InputRuntime {
             if let Some(invert) = flag(LOOK_INVERT_Y_KEY) {
                 look.invert_y = invert;
             }
+        }
+        // A registry without the look rows leaves the latch's rate as the game set it.
+        let get = |key: &str| cvars.get::<SettingValue>(key).ok();
+        if [CM_PER_360_KEY, DPI_KEY, AIM_RATIO_KEY, MONITOR_MATCH_KEY]
+            .iter()
+            .any(|key| get(key).is_some())
+        {
+            self.mouse = MouseSensitivity::from_settings(get);
+            if let Some(look) = self.look.as_mut() {
+                look.set_aim(&self.mouse, self.aim);
+            }
+        }
+    }
+
+    /// The mouse look the settings last applied.
+    pub fn mouse(&self) -> MouseSensitivity {
+        self.mouse
+    }
+
+    /// Aims through `aim` (the game's hip and zoomed fields of view), or back at the hip for
+    /// `None`: look turns at the player's aim ratio and monitor match from now on.
+    pub fn set_aim(&mut self, aim: Option<AimZoom>) {
+        self.aim = aim;
+        if let Some(look) = self.look.as_mut() {
+            look.set_aim(&self.mouse, aim);
         }
     }
 

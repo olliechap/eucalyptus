@@ -34,6 +34,10 @@ pub struct MachineSettings {
     pub values: Values,
     #[serde(default)]
     pub probe: Option<ProbeCache>,
+    /// The first-launch card is still to be confirmed. A document from before the card reads
+    /// as false, so an existing install never shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_launch_card: bool,
 }
 
 impl Default for MachineSettings {
@@ -42,6 +46,7 @@ impl Default for MachineSettings {
             schema_version: SCHEMA_VERSION,
             values: Values::new(),
             probe: None,
+            first_launch_card: false,
         }
     }
 }

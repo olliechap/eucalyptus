@@ -16,8 +16,11 @@
 - The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
   `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
 - Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, review).
-- **Missing:** an Ultra-band check on a desktop card faster than the reference, the first-launch card and brightness
-  pattern, rebinding and whole-profile tools, the roaming hand-off to online services. The look rows stay hidden until input reads them (INPUT-04). Settings: 6 keys, 3 live.
+- SET-03 (review): the four look rows show and reach input's look latch, and the first-launch card
+  with its brightness pattern shows until the player confirms it.
+- **Missing:** an Ultra-band check on a desktop card faster than the reference, the renderer
+  applying `settings.brightness`, rebinding and whole-profile tools, the roaming hand-off to online
+  services. Settings: 6 keys, 3 live.
 
 ## Work packages
 
@@ -58,7 +61,7 @@ WP's review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | INPUT-04 | todo |
+| P3a | S | INPUT-04 | review |
 
 **Goal.** The cm/360, DPI, aim ratio and monitor-match rows show and apply through input; a
 first-launch card with a brightness pattern sets display brightness once.
@@ -68,6 +71,29 @@ first-launch card with a brightness pattern sets display brightness once.
 **Done when.** `cargo test -p euc_settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Rows hide when input cannot honour them.
+
+**Built.** The Decision Maker agent settled two questions (2026-10-25). The card writes
+`settings.brightness` and post's read of it is a follow-up, since it is a shader change in
+another module. "Cannot honour" is the existing live gate: a row shows once input reads its
+setting, with no hiding on mouse presence or raw input.
+
+- Input's `MouseSensitivity` now holds the aim ratio and monitor match too, with one formula
+  (`aim_scale`, `aim_degrees_per_count`, `radians_per_count_for(Option<AimZoom>)`).
+  `input.mouse.aim_ratio` and `input.mouse.monitor_match` are live. `InputRuntime::apply_cvars`
+  reads the four look rows and sets the look latch's rate. A registry without them leaves the
+  rate the game set. `InputRuntime::set_aim` switches between the hip and aim rates. `LookUnits`
+  delegates to input's formula.
+- `first_launch.rs`: `FirstLaunchCard` (recommended preset, brightness, `BrightnessPattern`, the
+  game's photosensitivity `LocKey`), `apply_brightness` (a power curve, the identity at 0.5), and
+  `PATTERN_VISIBLE` (0.06) and `PATTERN_HIDDEN` (0.02). `SettingsStore::open` marks the card
+  pending in the machine document on a first launch (`first_launch_card`, absent in older
+  documents, so an existing install never shows it). `finish_first_launch(brightness)` writes the
+  row and clears the mark in one save.
+
+Tests (`tests/slice.rs`): `look_rows_round_trip_through_input`, `rows_input_does_not_read_stay_hidden`,
+`first_launch_shows_the_card_once` (it waits if the player quits before confirming) and
+`an_install_from_before_the_card_never_shows_it`; `aim_ratio_and_monitor_match_scale_the_hip_rate`
+in `euc_input`. No game draws the card yet, and the renderer does not apply brightness.
 
 ### SET-04 Frame cap, aim-assist tiers and subtitles
 

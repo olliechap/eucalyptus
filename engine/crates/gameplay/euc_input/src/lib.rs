@@ -90,7 +90,8 @@ pub use modifier::{
     PAD_TRIGGER_THRESHOLD_KEY, POWER_CURVE_EXPONENT,
 };
 pub use mouse::{
-    counts_per_turn, degrees_per_count, MouseSensitivity, CM_PER_360_KEY, CM_PER_INCH, DPI_KEY,
+    aim_scale, counts_per_turn, degrees_per_count, AimZoom, MouseSensitivity, AIM_RATIO_KEY,
+    CM_PER_360_KEY, CM_PER_INCH, DPI_KEY, MONITOR_MATCH_KEY,
 };
 pub use rebind::{
     BindingOverride, BindingProfile, ConflictChoice, RebindOptions, RebindStatus, RebindTicket,
