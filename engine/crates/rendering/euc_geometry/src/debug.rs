@@ -2,7 +2,7 @@
 //! decided. `lod` tints every drawn instance by the LOD it was drawn at (green, yellow, orange,
 //! red from finest); `occlusion` tints drawn instances green and draws the occlusion-culled ones
 //! red through everything in front of them, from the lists [`crate::CullingFeature`] writes to
-//! draw bins 2 and 3. With `geo.freeze_culling` on, both show the frozen lists. The other values
+//! draw bins 4 to 7. With `geo.freeze_culling` on, both show the frozen lists. The other values
 //! (`clusters`, `density`, `overdraw`, `raster`, `residency`) are not built and draw nothing.
 //! Make the feature with [`crate::CullingFeature::debug_feature`] so the two share the setting.
 
@@ -13,6 +13,7 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::mesh::{SKINNED_STRIDE, STATIC_STRIDE};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::{bin_front_face, bin_is_mirrored, bin_is_skinned, BinPipelines, DRAW_BINS};
 use euc_renderer::{
     BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
     RenderGraph, ResourceUse, UseKind, View, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_COUNTS,
@@ -21,8 +22,8 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, ColorTarget, CompareFunction, CullMode, DepthState, Format,
-    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
-    ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 /// The setting that picks the geometry debug view.
@@ -96,10 +97,10 @@ fn fs_geo_culled(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 struct DebugGpu {
-    /// `[static, skinned]` per fragment entry.
-    lod: [PipelineHandle; 2],
-    drawn: [PipelineHandle; 2],
-    culled: [PipelineHandle; 2],
+    /// One pipeline per draw bin for each fragment entry.
+    lod: BinPipelines,
+    drawn: BinPipelines,
+    culled: BinPipelines,
     visible_layout: BindGroupLayout,
 }
 
@@ -177,17 +178,24 @@ impl RenderFeature for GeometryDebugFeature {
         let layouts = vec![ctx.view_layout, ctx.scene.layout(), visible_layout];
         let output = ctx.output_format;
         let make = |fragment: &str, compare: CompareFunction| {
-            let mut out = Vec::with_capacity(2);
-            for skinned in [false, true] {
+            let mut out = Vec::with_capacity(DRAW_BINS as usize);
+            for bin in 0..DRAW_BINS {
+                let skinned = bin_is_skinned(bin);
                 let vertex = if skinned { "vs_skinned" } else { "vs_static" };
+                let mirrored = if bin_is_mirrored(bin) {
+                    ".mirrored"
+                } else {
+                    ""
+                };
                 let mut desc = GraphicsPipelineDesc::new(
-                    format!("geometry.debug.{fragment}.{vertex}"),
+                    format!("geometry.debug.{fragment}.{vertex}{mirrored}"),
                     ctx.shaders.stage(&source, vertex),
                 );
                 desc.fragment = Some(ctx.shaders.stage(&source, fragment));
                 desc.vertex_buffers = vec![vertex_layout(skinned)];
                 desc.raster = RasterState {
                     cull: CullMode::Back,
+                    front_face: bin_front_face(bin),
                     ..RasterState::default()
                 };
                 // Reads the G-buffer depth: drawn surfaces match it exactly.
@@ -206,7 +214,7 @@ impl RenderFeature for GeometryDebugFeature {
                     PipelineDesc::Graphics(desc),
                 )?);
             }
-            Ok::<_, RenderError>([out[0], out[1]])
+            Ok::<_, RenderError>([out[0], out[1], out[2], out[3]])
         };
         self.gpu = Some(DebugGpu {
             lod: make("fs_geo_lod", CompareFunction::GreaterEqual)?,
@@ -228,15 +236,13 @@ impl RenderFeature for GeometryDebugFeature {
             return;
         }
         let Some(gpu) = &self.gpu else { return };
-        // `(bin, pipelines)`: bins 2 and 3 are the occlusion-culled lists.
-        let draws: Vec<(u32, [PipelineHandle; 2])> = match mode {
-            GeometryDebugView::Lod => vec![(0, gpu.lod), (1, gpu.lod)],
-            _ => vec![
-                (0, gpu.drawn),
-                (1, gpu.drawn),
-                (2, gpu.culled),
-                (3, gpu.culled),
-            ],
+        // `(bin, pipelines)`: bins from `DRAW_BINS` on are the occlusion-culled lists.
+        let draws: Vec<(u32, BinPipelines)> = match mode {
+            GeometryDebugView::Lod => (0..DRAW_BINS).map(|bin| (bin, gpu.lod)).collect(),
+            _ => (0..DRAW_BINS)
+                .map(|bin| (bin, gpu.drawn))
+                .chain((DRAW_BINS..2 * DRAW_BINS).map(|bin| (bin, gpu.culled)))
+                .collect(),
         };
         let capacity = ctx.scene.capacity();
         let vertices = [
@@ -277,8 +283,9 @@ impl RenderFeature for GeometryDebugFeature {
                         return;
                     }
                     for (bin, pipelines) in &draws {
-                        let skinned = (*bin % 2) as usize;
-                        ctx.encoder.set_pipeline(pipelines[skinned]);
+                        let skinned = bin_is_skinned(*bin) as usize;
+                        ctx.encoder
+                            .set_pipeline(pipelines[(*bin % DRAW_BINS) as usize]);
                         ctx.encoder.bind_transient(
                             0,
                             &BindGroupDesc::sequential(

@@ -602,6 +602,20 @@ fn resolve_matches_the_raster_gbuffer() {
             assert!(n.dot(to_camera) > 0.0, "sign normal {n:?} at {i}");
         }
     }
+    // Mirrored instances (REND-13): Glow's normals face the camera in both runs. On a convex
+    // cube, a face the camera sees has `n · (camera − centre) > 0`.
+    let glow = slot_of(&rig, shared.instance(SceneRole::Glow));
+    let to_camera = Vec3::new(
+        (camera.x - 0.9) as f32,
+        (camera.y - 0.25) as f32,
+        (camera.z - 0.9) as f32,
+    );
+    for frame in [&a, &b] {
+        for &i in c.q.iter().filter(|&&i| a.slot(i) == Some(glow)) {
+            let n = oct_decode([frame.normal[i][0], frame.normal[i][1]]);
+            assert!(n.dot(to_camera) > 0.0, "glow normal {n:?} at {i}");
+        }
+    }
     // The resolve really ran: every pixel of Q has a visibility id naming its slot.
     let clusters = cluster_slots(&rig);
     for &i in &c.q {
@@ -621,7 +635,8 @@ fn resolve_matches_the_raster_gbuffer() {
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
 
-/// The slot of each cluster record, in the harness's order (one-sided materials first).
+/// The slot of each cluster record, in the harness's order: one-sided, one-sided mirrored, then
+/// two-sided.
 fn cluster_slots(rig: &Rig) -> Vec<u32> {
     let scene = rig.r.scene();
     let rt = rig.runtime.lock().unwrap();
@@ -631,7 +646,7 @@ fn cluster_slots(rig: &Rig) -> Vec<u32> {
         .filter(|d| d.resolve.is_some())
         .map(|d| (d.material.0, d.two_sided))
         .collect();
-    let mut sided: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    let mut sided: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (slot, geometry, flags) in scene.draw_items() {
         if flags & euc_renderer::FLAG_HIDDEN != 0 {
             continue;
@@ -644,7 +659,11 @@ fn cluster_slots(rig: &Rig) -> Vec<u32> {
         };
         let range = scene.meshes().lod_range(geometry, 0).unwrap();
         let n = (range.index_count / 3).div_ceil(euc_renderer::vis::VIS_CLUSTER_TRIANGLES);
-        sided[usize::from(two)].extend(std::iter::repeat_n(slot, n as usize));
+        let group = match (two, flags & euc_renderer::FLAG_MIRRORED != 0) {
+            (true, _) => 2,
+            (false, mirrored) => usize::from(mirrored),
+        };
+        sided[group].extend(std::iter::repeat_n(slot, n as usize));
     }
     sided.concat()
 }
@@ -1175,9 +1194,8 @@ fn debug_bins_colour_resolved_pixels_as_raster_does() {
 
 /// Addendum 7: decals draw after `materials.gbuffer`, so they land on resolved pixels exactly
 /// as on raster ones. The decal is centred on Bender, at (0.3, 0, 1.0) and 2 × 2 × 1.4 m: the
-/// design's (0.2, 0, 1.6) and 1.6 × 1.6 × 1 m changed only 14 Bender pixels. Glow takes no
-/// decal either way: its G-buffer normals face away from the camera (it is mirrored), so the
-/// angle fade removes it.
+/// design's (0.2, 0, 1.6) and 1.6 × 1.6 × 1 m changed only 14 Bender pixels. Glow is mirrored:
+/// since REND-13 its normals face out, so it takes the decal too.
 #[test]
 fn decals_apply_after_the_resolve() {
     let Some(mut rig) = Rig::new(settings()) else {
@@ -1226,5 +1244,6 @@ fn decals_apply_after_the_resolve() {
     println!("decal albedo: floor {floor}, bender {bender}, glow {glow} pixels");
     assert!(floor >= 300, "{floor} floor pixels");
     assert!(bender >= 20, "{bender} bender pixels");
+    assert!(glow >= 20, "{glow} glow pixels");
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

@@ -31,15 +31,15 @@ fn the_writer_writes_the_standard_payload() {
     let out = dir.join("pso");
     let run = writer(&["pso-payload", "--out", out.to_str().unwrap()]);
     assert!(run.status.success(), "{run:?}");
-    assert!(String::from_utf8_lossy(&run.stdout).contains("pso: 4 pipelines"));
-    // The standard opaque material, one- and two-sided, on both vertex paths.
+    assert!(String::from_utf8_lossy(&run.stdout).contains("pso: 8 pipelines"));
+    // The standard opaque material, one- and two-sided, in all four draw bins.
     let written = std::fs::read_to_string(out.join(PSO_MANIFEST_FILE)).unwrap();
     let cooked = PsoCook::standard(MaterialSettings::default())
         .unwrap()
         .manifest()
         .unwrap();
     assert_eq!(written, cooked.to_ron().unwrap());
-    assert_eq!(cooked.records.len(), 4);
+    assert_eq!(cooked.records.len(), 8);
     let blobs = std::fs::read_dir(out.join("blobs")).unwrap().count();
     assert_eq!(blobs, cooked.shaders().len());
 
@@ -70,8 +70,9 @@ fn a_game_adds_its_own_materials_from_files() {
     assert!(run.status.success(), "{run:?}");
     let written = manifest(&out);
     let labels: Vec<&str> = written.records.iter().map(|r| r.label.as_str()).collect();
-    // Masked rock: both culls plus its shadow pipelines; the standard opaque: both culls.
-    assert_eq!(written.records.len(), 10, "{labels:?}");
+    // Masked rock: both culls in four draw bins plus its two shadow pipelines; the standard
+    // opaque: both culls in four draw bins.
+    assert_eq!(written.records.len(), 18, "{labels:?}");
     assert!(
         labels.iter().any(|l| l.contains("game.rock.two_sided")),
         "{labels:?}"
@@ -89,7 +90,7 @@ fn a_game_adds_its_own_materials_from_files() {
         file.to_str().unwrap(),
     ]);
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(manifest(&only).records.len(), 6);
+    assert_eq!(manifest(&only).records.len(), 10);
     let bad = materials.join("bad.ron");
     std::fs::write(&bad, "(name: \"bad\")").unwrap();
     let run = writer(&[

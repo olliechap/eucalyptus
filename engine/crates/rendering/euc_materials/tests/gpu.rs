@@ -1074,16 +1074,17 @@ fn reverting_a_graph_hits_the_pso_cache() {
     let rhi_before = r.device().pipeline_cache().stats();
     {
         let mut rt = runtime.lock().unwrap();
-        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (0, 2));
+        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (0, 4));
         rt.update_material(Material::new("flip", colour_graph([0.9, 0.5, 0.5])))
             .unwrap();
         rt.update_material(Material::new("flip", colour_graph([0.5, 0.5, 0.5])))
             .unwrap();
-        // The first edit compiled two pipelines; going back found the first two.
-        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (2, 4));
+        // The first edit compiled four pipelines, one per draw bin; going back found the
+        // first four.
+        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (4, 8));
     }
     let rhi_after = r.device().pipeline_cache().stats();
-    assert_eq!(rhi_after.misses - rhi_before.misses, 2);
+    assert_eq!(rhi_after.misses - rhi_before.misses, 4);
 }
 
 #[test]
@@ -1110,10 +1111,12 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
         rt.add_instance(r.scene_mut(), instance).unwrap();
         rt.cook(&dir).unwrap()
     };
-    // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. Both
-    // vertex paths each. The shadow pipeline is the masked module's, not another permutation.
+    // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. The
+    // G-buffer pipelines come in all four draw bins (both vertex paths, mirrored or not); the
+    // shadow pipeline in both vertex paths, as it culls nothing. It is the masked module's,
+    // not another permutation.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(manifest.records.len(), 8, "{labels:?}");
+    assert_eq!(manifest.records.len(), 14, "{labels:?}");
     assert_eq!(
         labels.iter().filter(|l| l.contains(".shadow.")).count(),
         2,
@@ -1141,7 +1144,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
     let device = Device::headless().unwrap();
     let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
     let (ready, errors) = prewarmer.prewarm_all(&back);
-    assert_eq!((ready, errors), (8, Vec::new()));
+    assert_eq!((ready, errors), (14, Vec::new()));
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
     let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
     runtime
@@ -1156,7 +1159,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
         .unwrap();
     let after = device.pipeline_cache().stats();
     assert_eq!(after.misses, warmed.misses, "no new compile");
-    assert_eq!(after.hits - warmed.hits, 2);
+    assert_eq!(after.hits - warmed.hits, 4);
     assert_eq!(
         runtime.status("one"),
         Some(euc_materials::InstanceStatus::Ready)

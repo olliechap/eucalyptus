@@ -54,9 +54,16 @@ const MATERIAL_RESOLVED: u32 = 2u;
 const MATERIAL_TWO_SIDED: u32 = 4u;
 // `FLAG_NO_DECALS`, in `instance_info.z`.
 const INSTANCE_NO_DECALS: u32 = 4u;
+// `FLAG_MIRRORED`, in `instance_info.z`: the transform reverses the winding (REND-13).
+const INSTANCE_MIRRORED: u32 = 8u;
 // `MATERIAL_FLAG_NO_DECALS` and `MATERIAL_FLAG_NO_DECAL_NORMALS`, in the material flag bits.
 const MATERIAL_NO_DECALS: u32 = 8u;
 const MATERIAL_NO_DECAL_NORMALS: u32 = 16u;
+
+// True when the instance in `slot` is mirrored, so its counter-clockwise triangles face away.
+fn instance_mirrored(slot: u32) -> bool {
+    return (instance_info[slot].z & INSTANCE_MIRRORED) != 0u;
+}
 
 fn material_flags(material: u32) -> u32 {
     return bitcast<u32>(materials[material].params.z);

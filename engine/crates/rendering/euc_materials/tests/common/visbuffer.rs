@@ -1,5 +1,7 @@
 //! `VisHarness`: an id raster pulled from cluster records, with every tile in every bin. It
 //! stands in for REND-06's GPU raster and classification, which MAT-03 does not build.
+//! Mirrored one-sided instances draw with clockwise front faces, as the renderer's own
+//! mirrored draw bins do (REND-13).
 
 use std::collections::BTreeMap;
 
@@ -12,12 +14,12 @@ use euc_renderer::vis::{
 use euc_renderer::{
     BufferRead, BuildContext, GraphTextureDesc, InsertionPoint, PassKind, PrepareContext,
     RenderError, RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, FLAG_HIDDEN,
-    GBUFFER_DEPTH, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
+    FLAG_MIRRORED, GBUFFER_DEPTH, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc, BufferUsage,
-    ColorTarget, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, LoadOp, PipelineDesc,
-    PipelineHandle, PipelineStatus, StoreOp,
+    ColorTarget, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc, LoadOp,
+    PipelineDesc, PipelineHandle, PipelineStatus, StoreOp,
 };
 
 /// Corners drawn per cluster: `VIS_CLUSTER_TRIANGLES` × 3.
@@ -80,14 +82,14 @@ impl Persistent {
 
 pub struct VisHarness {
     runtime: SharedRuntime,
-    pipelines: Option<[PipelineHandle; 2]>,
+    pipelines: Option<[PipelineHandle; 3]>,
     view_layout: Option<BindGroupLayout>,
     fetch_layout: Option<BindGroupLayout>,
     clusters: Persistent,
     bins: Persistent,
     tiles: Persistent,
-    /// Clusters drawn last frame: one-sided, two-sided.
-    pub drawn: [u32; 2],
+    /// Clusters drawn last frame: one-sided, one-sided mirrored, two-sided.
+    pub drawn: [u32; 3],
 }
 
 impl VisHarness {
@@ -103,7 +105,7 @@ impl VisHarness {
             clusters: Persistent::new("test.vis.clusters", usage),
             bins: Persistent::new("test.vis.bins", usage),
             tiles: Persistent::new("test.vis.tiles", usage),
-            drawn: [0; 2],
+            drawn: [0; 3],
         }
     }
 }
@@ -132,13 +134,14 @@ impl RenderFeature for VisHarness {
         let fetch = device.create_bind_group_layout(&vis_fetch_layout_desc())?;
         let source = format!("{VIEW_WGSL}{SCENE_WGSL}{VIS_FETCH_WGSL}{ENTRIES_WGSL}");
         let cache = device.pipeline_cache();
-        let pipeline = |cull: CullMode| {
+        let pipeline = |cull: CullMode, front_face: FrontFace| {
             let mut desc =
                 GraphicsPipelineDesc::new("test.vis_raster", ctx.shaders.stage(&source, "vs_vis"));
             desc.fragment = Some(ctx.shaders.stage(&source, "fs_vis"));
             desc.color_targets = vec![ColorTarget::new(Format::R32Uint)];
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
             desc.raster.cull = cull;
+            desc.raster.front_face = front_face;
             desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), fetch];
             let handle = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), ctx.shaders);
             assert_eq!(
@@ -149,7 +152,11 @@ impl RenderFeature for VisHarness {
             );
             handle
         };
-        self.pipelines = Some([pipeline(CullMode::Back), pipeline(CullMode::None)]);
+        self.pipelines = Some([
+            pipeline(CullMode::Back, FrontFace::Ccw),
+            pipeline(CullMode::Back, FrontFace::Cw),
+            pipeline(CullMode::None, FrontFace::Ccw),
+        ]);
         self.view_layout = Some(ctx.view_layout);
         self.fetch_layout = Some(fetch);
         Ok(())
@@ -182,7 +189,7 @@ impl RenderFeature for VisHarness {
             Err(_) => return,
         };
         let scene = ctx.scene;
-        let mut sided: [Vec<VisCluster>; 2] = [Vec::new(), Vec::new()];
+        let mut sided: [Vec<VisCluster>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for (slot, geometry, flags) in scene.draw_items() {
             if flags & FLAG_HIDDEN != 0 {
                 continue;
@@ -201,13 +208,17 @@ impl RenderFeature for VisHarness {
             } else {
                 VertexSource::Static
             };
-            sided[usize::from(two_sided)].extend(clusters_of(slot, 0, range, source));
+            let group = match (two_sided, flags & FLAG_MIRRORED != 0) {
+                (true, _) => 2,
+                (false, mirrored) => usize::from(mirrored),
+            };
+            sided[group].extend(clusters_of(slot, 0, range, source));
         }
-        self.drawn = [sided[0].len() as u32, sided[1].len() as u32];
+        self.drawn = sided.each_ref().map(|s| s.len() as u32);
         let records: Vec<u8> = sided.iter().flatten().flat_map(|c| c.to_bytes()).collect();
         debug_assert_eq!(
             records.len() as u64,
-            (self.drawn[0] + self.drawn[1]) as u64 * VIS_CLUSTER_STRIDE
+            self.drawn.iter().sum::<u32>() as u64 * VIS_CLUSTER_STRIDE
         );
         let (tx, ty) = tile_count(width, height);
         let tiles: Vec<u8> = (0..ty)
@@ -249,7 +260,7 @@ impl RenderFeature for VisHarness {
             meshes.indices(),
         ];
         let scene_group = ctx.scene_group;
-        let [one_sided, two_sided] = self.drawn;
+        let [one_sided, mirrored, two_sided] = self.drawn;
         graph.add_pass(
             "test.vis_raster",
             InsertionPoint::VisibilityBuffer,
@@ -275,7 +286,8 @@ impl RenderFeature for VisHarness {
                     }
                     for (pipeline, count, first) in [
                         (pipelines[0], one_sided, 0),
-                        (pipelines[1], two_sided, one_sided),
+                        (pipelines[1], mirrored, one_sided),
+                        (pipelines[2], two_sided, one_sided + mirrored),
                     ] {
                         if count == 0 {
                             continue;

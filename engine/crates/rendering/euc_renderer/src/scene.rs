@@ -39,6 +39,11 @@ pub const FLAG_CAST_SHADOW: u32 = 1;
 pub const FLAG_HIDDEN: u32 = 2;
 /// Instance flag: decals do not mark this instance's pixels (`euc_materials` decals, MAT-07).
 pub const FLAG_NO_DECALS: u32 = 4;
+/// Instance flag: the transform's determinant is negative (an odd number of negative scale
+/// axes), so its triangles wind clockwise and draw in the mirrored draw bins (REND-13). The
+/// scene sets it from the transform on spawn and in `set_transform`; [`GpuScene::set_flags`]
+/// cannot set or clear it.
+pub const FLAG_MIRRORED: u32 = 8;
 /// Bytes per material entry.
 pub const MATERIAL_STRIDE: u64 = 48;
 /// Material flag: a render feature (a material graph in `euc_materials`) draws this material's
@@ -496,7 +501,7 @@ impl GpuScene {
             previous: pose,
             geometry: desc.geometry,
             material: desc.material,
-            flags: desc.flags,
+            flags: desc.flags & !FLAG_MIRRORED,
             skin: None,
             overrides: InstanceOverrides::default(),
         });
@@ -610,7 +615,7 @@ impl GpuScene {
 
     pub fn set_flags(&mut self, id: InstanceId, flags: u32) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
-        self.instances[slot as usize].flags = flags;
+        self.instances[slot as usize].flags = flags & !FLAG_MIRRORED;
         self.mark(slot);
         Ok(())
     }
@@ -706,12 +711,18 @@ impl GpuScene {
         self.stats
     }
 
-    /// `(slot, geometry, flags)` for every instance.
+    /// `(slot, geometry, flags)` for every instance, with [`FLAG_MIRRORED`] as uploaded.
     pub fn draw_items(&self) -> impl Iterator<Item = (u32, GeometryId, u32)> + '_ {
         self.instances
             .iter()
             .enumerate()
-            .map(|(slot, i)| (slot as u32, i.geometry, i.flags))
+            .map(|(slot, i)| (slot as u32, i.geometry, i.flags | mirrored_flag(&i.current)))
+    }
+
+    /// True when the instance's transform mirrors it ([`FLAG_MIRRORED`]).
+    pub fn is_mirrored(&self, id: InstanceId) -> Option<bool> {
+        let instance = &self.instances[self.slot(id)? as usize];
+        Some(mirrored_flag(&instance.current) != 0)
     }
 
     /// Material of the instance in `slot`, as [`Self::draw_items`] numbers them.
@@ -947,7 +958,7 @@ impl GpuScene {
             let words = [
                 instance.geometry.0,
                 instance.material.0,
-                instance.flags,
+                instance.flags | mirrored_flag(&instance.current),
                 skin,
             ];
             info.extend(words.iter().flat_map(|v| v.to_le_bytes()));
@@ -967,6 +978,16 @@ impl GpuScene {
 
 const IDENTITY_ROWS: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+/// [`FLAG_MIRRORED`] when the pose's determinant is negative. Rotations keep the sign, so it is
+/// the sign of the scale's product.
+fn mirrored_flag(pose: &Pose) -> u32 {
+    let s = pose.scale;
+    if s.x * s.y * s.z < 0.0 {
+        FLAG_MIRRORED
+    } else {
+        0
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1006,6 +1027,48 @@ mod tests {
             MATERIAL_FLAG_NO_DECAL_NORMALS
         );
         assert_eq!(constant("INSTANCE_NO_DECALS"), FLAG_NO_DECALS);
+        assert_eq!(constant("INSTANCE_MIRRORED"), FLAG_MIRRORED);
+    }
+
+    #[test]
+    fn mirrored_flag_follows_the_determinant() {
+        let Some((_device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        assert_eq!(
+            FLAG_MIRRORED & (FLAG_CAST_SHADOW | FLAG_HIDDEN | FLAG_NO_DECALS),
+            0
+        );
+        let mut desc = InstanceDesc::new(geometry, at(0.0));
+        desc.scale = Vec3::new(-1.0, 1.0, 1.0);
+        let a = scene.spawn(desc).unwrap();
+        assert_eq!(scene.is_mirrored(a), Some(true));
+        // Users cannot set or clear the bit; it comes from the transform.
+        assert_eq!(scene.flags(a), Some(FLAG_CAST_SHADOW));
+        scene.set_flags(a, FLAG_MIRRORED).unwrap();
+        assert_eq!(
+            (scene.flags(a), scene.is_mirrored(a)),
+            (Some(0), Some(true))
+        );
+        let items: Vec<u32> = scene.draw_items().map(|(_, _, flags)| flags).collect();
+        assert_eq!(items, [FLAG_MIRRORED]);
+        // Two negative axes cancel; a rotation never mirrors.
+        for (scale, mirrored) in [
+            (Vec3::new(-1.0, -1.0, 1.0), false),
+            (Vec3::new(-1.0, -2.0, -0.5), true),
+            (Vec3::new(1.0, 1.0, 1.0), false),
+        ] {
+            let rotation = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 2.0);
+            scene.set_transform(a, at(1.0), rotation, scale).unwrap();
+            assert_eq!(scene.is_mirrored(a), Some(mirrored), "{scale:?}");
+        }
+        let mut desc = InstanceDesc::new(geometry, at(0.0));
+        desc.flags = FLAG_MIRRORED;
+        let b = scene.spawn(desc).unwrap();
+        assert_eq!(
+            (scene.flags(b), scene.is_mirrored(b)),
+            (Some(0), Some(false))
+        );
     }
 
     fn scene() -> Option<(Device, GpuScene, GeometryId)> {

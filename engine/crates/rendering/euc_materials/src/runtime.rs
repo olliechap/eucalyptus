@@ -32,9 +32,9 @@ use std::time::{Duration, SystemTime};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    GpuScene, MaskedShadowDraw, MaterialId, MaterialParams, MATERIAL_FLAG_FEATURE_DRAWN,
-    MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
-    MATERIAL_FLAG_TWO_SIDED,
+    bin_is_mirrored, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId, MaterialParams,
+    DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
+    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -141,12 +141,12 @@ pub struct DecalBuffers {
     pub order: Buffer,
 }
 
-/// One instance's draw this frame: its group 3 and `[static, skinned]` pipelines.
+/// One instance's draw this frame: its group 3 and its pipelines, one per renderer draw bin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDraw {
     pub material: MaterialId,
     pub bind_group: BindGroup,
-    pub pipelines: [PipelineHandle; 2],
+    pub pipelines: BinPipelines,
     /// Drawn without back-face culling.
     pub two_sided: bool,
     /// The resolve pipeline, when `MATERIAL_FLAG_RESOLVED` was on the GPU this frame.
@@ -242,7 +242,7 @@ struct Module {
     compiled: Arc<CompiledGraph>,
     layout: BindGroupLayout,
     bin: u32,
-    pipes: BTreeMap<bool, [PipelineHandle; 2]>,
+    pipes: BTreeMap<bool, BinPipelines>,
     /// Alpha-tested shadow depth pipelines, for masked materials. Both faces, whatever the cull.
     shadow: Option<[PipelineHandle; 2]>,
     /// The resolve variant, once resolve is on (Surface only).
@@ -257,8 +257,8 @@ impl Module {
     fn all_pipes(&self) -> impl Iterator<Item = PipelineHandle> + '_ {
         self.pipes
             .values()
-            .chain(self.shadow.iter())
             .flatten()
+            .chain(self.shadow.iter().flatten())
             .copied()
             .chain(self.decal)
             .chain(self.particle.values().map(|p| p.pipeline))
@@ -304,9 +304,9 @@ struct Bound {
     serial: u64,
     block: Block,
     bind_group: BindGroup,
-    /// The `[static, skinned]` G-buffer pipelines of a surface-domain instance; the decal
-    /// pipeline twice for a decal one; none for a particle one.
-    pipes: Option<[PipelineHandle; 2]>,
+    /// The G-buffer pipelines of a surface-domain instance, one per draw bin; the decal
+    /// pipeline in every bin for a decal one; none for a particle one.
+    pipes: Option<BinPipelines>,
     shadow: Option<[PipelineHandle; 2]>,
 }
 
@@ -799,17 +799,17 @@ impl MaterialRuntime {
         material: &str,
         module: &mut Module,
         two_sided: bool,
-    ) -> Result<[PipelineHandle; 2], MaterialError> {
+    ) -> Result<BinPipelines, MaterialError> {
         if let Some(pipes) = module.pipes.get(&two_sided) {
             return Ok(*pipes);
         }
         let blocking = !self.settings.uber_fallback;
-        let mut pipes = Vec::with_capacity(2);
-        for path in VertexPath::BOTH {
-            let record = self.record(material, &module.compiled, path, two_sided);
+        let mut pipes = Vec::with_capacity(DRAW_BINS as usize);
+        for bin in 0..DRAW_BINS {
+            let record = self.record(material, &module.compiled, bin, two_sided);
             pipes.push(self.pso.get(&self.device, &self.store, &record, blocking)?);
         }
-        let pipes = [pipes[0], pipes[1]];
+        let pipes = [pipes[0], pipes[1], pipes[2], pipes[3]];
         module.pipes.insert(two_sided, pipes);
         Ok(pipes)
     }
@@ -1038,10 +1038,10 @@ impl MaterialRuntime {
         &self,
         material: &str,
         compiled: &CompiledGraph,
-        path: VertexPath,
+        bin: u32,
         two_sided: bool,
     ) -> PsoRecord {
-        record(material, compiled, path, two_sided, &self.layouts)
+        record(material, compiled, bin, two_sided, &self.layouts)
     }
 
     // ---------- Instances ----------
@@ -2094,7 +2094,7 @@ impl MaterialRuntime {
             .and_then(|s| s.active.as_ref())
             .and_then(|m| {
                 let pipes = match m.compiled.domain {
-                    MaterialDomain::Decal => Some(m.decal.map(|p| [p, p])),
+                    MaterialDomain::Decal => Some(m.decal.map(|p| [p; DRAW_BINS as usize])),
                     MaterialDomain::Particle => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
@@ -2263,7 +2263,7 @@ impl MaterialRuntime {
         layout: BindGroupLayout,
         bin: u32,
         compiled: &CompiledGraph,
-        pipes: Option<[PipelineHandle; 2]>,
+        pipes: Option<BinPipelines>,
     ) -> Result<(), MaterialError> {
         let values = self.instances[name].values.clone();
         let flags = self.header_flags(&self.instances[name].material);
@@ -2665,10 +2665,11 @@ fn resolve_options(
 
 /// A material's G-buffer pipeline for one vertex path and cull state. A two-sided one is
 /// labelled `<material>.two_sided`.
+/// The G-buffer pipeline of renderer draw bin `bin`.
 fn record(
     material: &str,
     compiled: &CompiledGraph,
-    path: VertexPath,
+    bin: u32,
     two_sided: bool,
     layouts: &SceneLayouts,
 ) -> PsoRecord {
@@ -2681,8 +2682,9 @@ fn record(
         &label,
         compiled,
         MaterialPass::GBuffer,
-        path,
+        VertexPath::of_bin(bin),
         two_sided,
+        bin_is_mirrored(bin),
         layouts,
     )
 }
@@ -2700,14 +2702,15 @@ fn shadow_record(
         MaterialPass::Shadow,
         path,
         true,
+        false,
         layouts,
     )
 }
 
 /// Every pipeline `materials` can request, each with the cull states it is drawn with:
-/// each static-switch permutation and both vertex paths, plus the shadow pipelines of masked
-/// materials, and with `resolve` the resolve pipeline of each Surface permutation (not counted
-/// against the permutation budgets). Decal materials give one decal pipeline per module and
+/// each static-switch permutation in every draw bin (both vertex paths, upright and mirrored),
+/// plus the shadow pipelines of masked materials, and with `resolve` the resolve pipeline of
+/// each Surface permutation (not counted against the permutation budgets). Decal materials give one decal pipeline per module and
 /// particle materials one per module and stage, and each stage has its fallback. Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
@@ -2767,8 +2770,8 @@ fn manifest_for<'a>(
                 _ => {}
             }
             for two_sided in &culls {
-                for path in VertexPath::BOTH {
-                    manifest.add(record(&material.name, &compiled, path, *two_sided, layouts));
+                for bin in 0..DRAW_BINS {
+                    manifest.add(record(&material.name, &compiled, bin, *two_sided, layouts));
                 }
             }
             if compiled.domain == MaterialDomain::Masked {

@@ -435,7 +435,7 @@ pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
     switch_permutations(graph).len() as u32 * paths
 }
 
-/// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>`,
+/// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>[.mirrored]`,
 /// `materials.<material>.decal` or `materials.<material>.particle.<stage>`) names one of
 /// `material`'s pipelines.
 fn is_pipeline_of(label: &str, material: &str) -> bool {
@@ -447,6 +447,7 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
         return false;
     };
     let rest = rest.strip_prefix("two_sided.").unwrap_or(rest);
+    let rest = rest.strip_suffix(".mirrored").unwrap_or(rest);
     matches!(
         rest.split('.').collect::<Vec<_>>().as_slice(),
         ["gbuffer" | "forward" | "shadow", "static" | "skinned"] | ["decal"] | ["particle", _]
@@ -578,12 +579,13 @@ mod tests {
         let weather = row("weather");
         assert_eq!(weather.count, 8);
         assert_eq!(weather.switches, ["rain", "snow"]);
-        // Its switches change no code, so its four permutations share one module.
-        assert_eq!(weather.pipelines, Some(2));
+        // Its switches change no code, so its four permutations share one module, drawn in
+        // each of the four draw bins.
+        assert_eq!(weather.pipelines, Some(4));
         // The standard opaque material is drawn in both cull states.
-        assert_eq!(row(STANDARD_OPAQUE).pipelines, Some(4));
+        assert_eq!(row(STANDARD_OPAQUE).pipelines, Some(8));
         // Masked adds its shadow pipelines; translucent has no pass yet.
-        assert_eq!(row(STANDARD_MASKED).pipelines, Some(4));
+        assert_eq!(row(STANDARD_MASKED).pipelines, Some(6));
         assert_eq!(row("standard.translucent").pipelines, Some(0));
         assert_eq!(report.surface, 8 + 2 + 2);
         assert_eq!(report.error, None);

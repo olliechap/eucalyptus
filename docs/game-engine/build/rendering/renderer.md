@@ -22,11 +22,13 @@
 - `texture.rs` (`upload_cooked_texture`, APIPE-01): cooked BC7, BC5, RGBA16F and RGBA8 mips go to
   the GPU as they are, decoded on the CPU only without BC support.
 - The visibility-buffer contract and the shared test scene (MAT-03).
+- Mirrored instances (REND-13): `FLAG_MIRRORED` from the transform's determinant, four draw bins
+  (static and skinned, each upright and mirrored) with clockwise-front pipeline variants, and the
+  resolve's front-facing corrected for mirrored instances.
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
   `forward3d` and translucency, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
-  client handing the renderer the kernel's job pool, mirrored instances drawing their outer faces
-  (REND-13). Settings: 12 keys, 5 live.
+  client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
 ## Work packages
 
@@ -227,7 +229,7 @@ that predicts feature cost.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | M | — | review |
 
 **Goal.** Instances with a negative-determinant transform (mirrored prefabs, glTF nodes with
 negative scale) show their outer faces. Today a mirror flips the winding while every pipeline culls
