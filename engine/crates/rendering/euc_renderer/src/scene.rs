@@ -29,8 +29,10 @@ use euc_rhi::{
     ShaderStages,
 };
 
+use crate::deferred::BinPipelines;
 use crate::math::{Mat4, Mat4Ext};
 use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
+use crate::translucency::ForwardLight;
 use crate::RenderError;
 
 /// Instance flag: drawn into shadow views.
@@ -60,6 +62,12 @@ pub const MATERIAL_FLAG_TWO_SIDED: u32 = 4;
 pub const MATERIAL_FLAG_NO_DECALS: u32 = 8;
 /// Material flag: decals may mark these surfaces but never write their normal (MAT-07).
 pub const MATERIAL_FLAG_NO_DECAL_NORMALS: u32 = 16;
+/// Material flag: the material's surfaces are translucent (REND-07). The renderer's G-buffer,
+/// depth-only and shadow pipelines skip its instances, so they never write the G-buffer or depth
+/// and cast no shadows; visibility-buffer id rasters (REND-06) must skip them too. The
+/// translucency feature draws them with the material's [`TranslucentDraw`], or with the default
+/// translucent pipeline from this entry's parameters (base colour alpha is the opacity).
+pub const MATERIAL_FLAG_TRANSLUCENT: u32 = 32;
 /// An alpha-tested shadow caster pipeline a render feature registers for one material, so
 /// shadow maps cut its surfaces out instead of drawing them solid (MAT-01). The pipelines take
 /// the renderer's groups 0 to 2 (view, scene, visible list) and `bind_group` at group 3, and draw
@@ -71,6 +79,23 @@ pub struct MaskedShadowDraw {
     pub pipelines: [PipelineHandle; 2],
 }
 
+/// Pipelines and group 3 a material feature registers for one translucent material this frame
+/// (REND-07). Each pipeline takes groups 0 (view), 1 (scene), 2
+/// ([`crate::translucency::translucent_layout_desc`]) and 3 (`bind_group`), the renderer's
+/// vertex layout for its draw bin, one `Rgba16Float` target with premultiplied blending, and
+/// `Depth32Float` tested `GreaterEqual` without writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranslucentDraw {
+    pub material: MaterialId,
+    pub bind_group: BindGroup,
+    /// Per draw bin: a one-sided material's only pass, or a two-sided one's front faces
+    /// (`CullMode::Back`, front face from [`crate::bin_front_face`]).
+    pub pipelines: BinPipelines,
+    /// Two-sided materials: the back faces (`CullMode::Front`), drawn before `pipelines` for
+    /// each instance.
+    pub back_faces: Option<BinPipelines>,
+}
+
 /// Palette offset meaning "not skinned".
 pub const NO_SKIN: u32 = u32::MAX;
 
@@ -80,15 +105,15 @@ const INITIAL_JOINTS: u32 = 1024;
 /// Dirty slots closer than this are uploaded as one range.
 const COALESCE_GAP: u32 = 8;
 
-/// An instance in the GPU scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// An instance in the GPU scene. Ids order by index, then generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InstanceId {
     index: u32,
     generation: u32,
 }
 
 /// A material slot. [`MaterialId::DEFAULT`] always exists.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialId(pub u32);
 
 impl MaterialId {
@@ -147,8 +172,8 @@ impl MaterialParams {
 }
 
 /// Parameters one instance overrides without a material of its own: a tint that multiplies the
-/// material's base colour, and emission added to the material's. The tint's alpha is kept for
-/// translucent surfaces, which no pass draws yet. The default changes nothing.
+/// material's base colour, and emission added to the material's. The tint's alpha multiplies a
+/// translucent surface's opacity (REND-07). The default changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceOverrides {
     pub tint: [f32; 4],
@@ -248,6 +273,8 @@ pub struct GpuScene {
     materials: Vec<MaterialParams>,
     /// `MATERIAL_FLAG_*` bits per material.
     material_flags: Vec<u32>,
+    /// `material_flags` as of the last upload: what this frame's shaders see.
+    uploaded_flags: Vec<u32>,
     material_capacity: u32,
     materials_dirty: bool,
     /// Removed material entries, reused by the next `add_material`.
@@ -279,6 +306,10 @@ pub struct GpuScene {
     bind_group: Option<BindGroup>,
     bound: Option<(u64, u64)>,
     masked_shadow: Vec<MaskedShadowDraw>,
+    /// Sorted by material.
+    translucent: Vec<TranslucentDraw>,
+    forward_light: ForwardLight,
+    forward_light_buffer: Buffer,
     epoch: u64,
     stats: SceneStats,
 }
@@ -308,6 +339,7 @@ impl GpuScene {
             meshes: MeshPool::new(device)?,
             materials: vec![MaterialParams::default()],
             material_flags: vec![0],
+            uploaded_flags: Vec::new(),
             material_capacity: INITIAL_MATERIALS,
             materials_dirty: true,
             free_materials: Vec::new(),
@@ -345,6 +377,13 @@ impl GpuScene {
             bind_group: None,
             bound: None,
             masked_shadow: Vec::new(),
+            translucent: Vec::new(),
+            forward_light: ForwardLight::default(),
+            forward_light_buffer: device.create_buffer(&BufferDesc::new(
+                "renderer.forward_light",
+                ForwardLight::BYTES,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
             epoch: 0,
             stats: SceneStats::default(),
         };
@@ -442,6 +481,12 @@ impl GpuScene {
     /// A material's `MATERIAL_FLAG_*` bits, or 0 for an unknown material.
     pub fn material_flags(&self, id: MaterialId) -> u32 {
         self.material_flags.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// A material's `MATERIAL_FLAG_*` bits as of the last [`Self::upload`], which is what this
+    /// frame's shaders see; 0 for a material not uploaded yet.
+    pub fn uploaded_material_flags(&self, id: MaterialId) -> u32 {
+        self.uploaded_flags.get(id.0 as usize).copied().unwrap_or(0)
     }
 
     pub fn set_material_params(
@@ -730,6 +775,57 @@ impl GpuScene {
         self.instances.get(slot as usize).map(|i| i.material)
     }
 
+    /// The instance in `slot`, as [`Self::draw_items`] numbers them.
+    pub fn slot_instance(&self, slot: u32) -> Option<InstanceId> {
+        let index = self.instances.get(slot as usize)?.id;
+        let (_, generation) = *self.ids.get(index as usize)?;
+        Some(InstanceId { index, generation })
+    }
+
+    /// Replaces this frame's translucent draws. They are kept sorted by material; of two for
+    /// one material, the first given is kept.
+    pub fn set_translucent_draws(&mut self, mut draws: Vec<TranslucentDraw>) {
+        draws.sort_by_key(|d| d.material);
+        draws.dedup_by_key(|d| d.material);
+        self.translucent = draws;
+    }
+
+    /// The translucent draws [`Self::set_translucent_draws`] gave, sorted by material.
+    pub fn translucent_draws(&self) -> &[TranslucentDraw] {
+        &self.translucent
+    }
+
+    /// The registered translucent draw for `material`.
+    pub fn translucent_draw(&self, material: MaterialId) -> Option<&TranslucentDraw> {
+        self.translucent
+            .binary_search_by_key(&material, |d| d.material)
+            .ok()
+            .map(|i| &self.translucent[i])
+    }
+
+    /// Sets what forward passes are lit by this frame. Features set it in `prepare`; a later
+    /// feature replaces an earlier one's value.
+    pub fn set_forward_light(&mut self, light: ForwardLight) {
+        self.forward_light = light;
+    }
+
+    pub fn forward_light(&self) -> &ForwardLight {
+        &self.forward_light
+    }
+
+    /// [`ForwardLight::BYTES`], `UNIFORM | COPY_DST`; holds [`Self::forward_light`] from this
+    /// frame's prepare on.
+    pub fn forward_light_buffer(&self) -> Buffer {
+        self.forward_light_buffer
+    }
+
+    /// Writes [`Self::forward_light`] to its buffer. The renderer calls it once per frame, after
+    /// every feature's `prepare` and before any view is built.
+    pub fn upload_forward_light(&self, device: &Device) -> Result<(), RenderError> {
+        device.write_buffer(self.forward_light_buffer, 0, &self.forward_light.to_bytes())?;
+        Ok(())
+    }
+
     /// Replaces this frame's alpha-tested shadow casters. A material feature sets them in
     /// `prepare`; shadow maps draw those materials' casters with them, at most one per material.
     pub fn set_masked_shadow_draws(&mut self, draws: Vec<MaskedShadowDraw>) {
@@ -810,6 +906,7 @@ impl GpuScene {
                 .collect();
             device.write_buffer(self.material_buffer, 0, &bytes)?;
             stats.uploaded_bytes += bytes.len() as u64;
+            self.uploaded_flags.clone_from(&self.material_flags);
             self.materials_dirty = false;
         }
         if self.palette_dirty {
@@ -1028,6 +1125,100 @@ mod tests {
         );
         assert_eq!(constant("INSTANCE_NO_DECALS"), FLAG_NO_DECALS);
         assert_eq!(constant("INSTANCE_MIRRORED"), FLAG_MIRRORED);
+        assert_eq!(constant("MATERIAL_TRANSLUCENT"), MATERIAL_FLAG_TRANSLUCENT);
+    }
+
+    #[test]
+    fn the_translucent_flag_is_its_own_bit() {
+        let others = [
+            MATERIAL_FLAG_FEATURE_DRAWN,
+            MATERIAL_FLAG_RESOLVED,
+            MATERIAL_FLAG_TWO_SIDED,
+            MATERIAL_FLAG_NO_DECALS,
+            MATERIAL_FLAG_NO_DECAL_NORMALS,
+        ];
+        assert!(MATERIAL_FLAG_TRANSLUCENT.is_power_of_two());
+        assert!(others.iter().all(|f| f & MATERIAL_FLAG_TRANSLUCENT == 0));
+    }
+
+    #[test]
+    fn uploaded_material_flags_change_only_at_upload() {
+        let Some((device, mut scene, _)) = scene() else {
+            return;
+        };
+        let m = scene.add_material(MaterialParams::default());
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.uploaded_material_flags(m), 0);
+        scene
+            .set_material_flags(m, MATERIAL_FLAG_TRANSLUCENT)
+            .unwrap();
+        assert_eq!(scene.material_flags(m), MATERIAL_FLAG_TRANSLUCENT);
+        assert_eq!(scene.uploaded_material_flags(m), 0);
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.uploaded_material_flags(m), MATERIAL_FLAG_TRANSLUCENT);
+        assert_eq!(scene.uploaded_material_flags(MaterialId(99)), 0);
+    }
+
+    #[test]
+    fn translucent_draws_are_found_by_material_and_keep_the_first() {
+        let Some((device, mut scene, _)) = scene() else {
+            return;
+        };
+        let shaders = euc_rhi::ShaderLibrary::new();
+        let view = device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(
+                "test.view",
+                vec![BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::ALL,
+                    BindingType::UniformBuffer,
+                )],
+            ))
+            .unwrap();
+        let pipelines =
+            crate::ScenePipelines::new(&device, &shaders, view, scene.layout()).unwrap();
+        let group = scene.bind_group(&device).unwrap();
+        let draw = |material: u32, pipelines: BinPipelines| TranslucentDraw {
+            material: MaterialId(material),
+            bind_group: group,
+            pipelines,
+            back_faces: None,
+        };
+        scene.set_translucent_draws(vec![
+            draw(7, pipelines.gbuffer),
+            draw(2, pipelines.depth),
+            draw(7, pipelines.overdraw),
+            draw(4, pipelines.shadow),
+        ]);
+        let materials: Vec<u32> = scene
+            .translucent_draws()
+            .iter()
+            .map(|d| d.material.0)
+            .collect();
+        assert_eq!(materials, [2, 4, 7]);
+        assert_eq!(
+            scene.translucent_draw(MaterialId(7)).map(|d| d.pipelines),
+            Some(pipelines.gbuffer)
+        );
+        assert_eq!(
+            scene.translucent_draw(MaterialId(2)).map(|d| d.pipelines),
+            Some(pipelines.depth)
+        );
+        assert!(scene.translucent_draw(MaterialId(3)).is_none());
+    }
+
+    #[test]
+    fn slot_instance_names_the_instance_in_each_slot() {
+        let Some((_device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let a = scene.spawn(InstanceDesc::new(geometry, at(0.0))).unwrap();
+        let b = scene.spawn(InstanceDesc::new(geometry, at(1.0))).unwrap();
+        assert!(a < b);
+        scene.despawn(a);
+        // b moved into slot 0.
+        assert_eq!(scene.slot_instance(0), Some(b));
+        assert_eq!(scene.slot_instance(1), None);
     }
 
     #[test]

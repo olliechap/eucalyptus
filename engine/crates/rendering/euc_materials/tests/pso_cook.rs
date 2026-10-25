@@ -7,7 +7,7 @@ use euc_materials::{
     standard_decal_material, standard_material, standard_particle_material, BlobLibrary, Material,
     MaterialDomain, MaterialError, MaterialGraph, MaterialInstance, MaterialRuntime,
     MaterialSettings, NodeOp, PsoCook, PsoManifest, StaticSwitchDecl, PSO_MANIFEST_FILE,
-    STANDARD_OPAQUE,
+    STANDARD_OPAQUE, STANDARD_TRANSLUCENT,
 };
 use euc_renderer::{Renderer, RendererDesc};
 use euc_rhi::Device;
@@ -24,7 +24,7 @@ fn cook() -> PsoCook {
     for domain in [
         MaterialDomain::Surface,
         MaterialDomain::Masked,
-        // Translucent compiles but has no pipelines in v1.
+        // Translucent draws in the renderer's translucency pass.
         MaterialDomain::Translucent,
     ] {
         cook.add_material(standard_material(domain)).unwrap();
@@ -39,9 +39,10 @@ fn the_device_free_cook_writes_a_payload() {
     let _ = std::fs::remove_dir_all(&dir);
     let manifest = cook().cook(&dir).unwrap();
     // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. The
-    // G-buffer pipelines in all four draw bins, the shadow pipeline on both vertex paths.
+    // G-buffer pipelines in all four draw bins, the shadow pipeline on both vertex paths;
+    // translucent: its forward pipelines in all four draw bins.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(manifest.records.len(), 14, "{labels:?}");
+    assert_eq!(manifest.records.len(), 18, "{labels:?}");
     for label in [
         "materials.standard.opaque.two_sided.gbuffer.static",
         "materials.standard.masked.shadow.static",
@@ -96,6 +97,55 @@ fn the_device_free_cook_matches_the_runtime() {
     let from_runtime = runtime.pso_manifest().unwrap().to_ron().unwrap();
     let from_cook = cook().manifest().unwrap().to_ron().unwrap();
     assert_eq!(from_cook, from_runtime);
+}
+
+#[test]
+fn the_cook_matches_the_runtime_with_translucent_materials() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
+    let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
+    runtime
+        .add_material(standard_material(MaterialDomain::Translucent))
+        .unwrap();
+    for (name, two_sided) in [("glass", false), ("bottle", true)] {
+        let instance = MaterialInstance {
+            two_sided: Some(two_sided),
+            ..MaterialInstance::new(name, STANDARD_TRANSLUCENT)
+        };
+        runtime
+            .add_instance(renderer.scene_mut(), instance)
+            .unwrap();
+    }
+    let from_runtime = runtime.pso_manifest().unwrap();
+    let mut cook = PsoCook::new(settings());
+    cook.add_material(standard_material(MaterialDomain::Translucent))
+        .unwrap();
+    cook.add_cull(STANDARD_TRANSLUCENT, true).unwrap();
+    let from_cook = cook.manifest().unwrap();
+    assert_eq!(from_cook.records.len(), from_runtime.records.len());
+    for (a, b) in from_cook.records.iter().zip(&from_runtime.records) {
+        assert_eq!(a, b);
+    }
+    let labels: Vec<&str> = from_cook.records.iter().map(|r| r.label.as_str()).collect();
+    let count = |prefix: &str| labels.iter().filter(|l| l.starts_with(prefix)).count();
+    assert_eq!(
+        count("materials.standard.translucent.forward."),
+        4,
+        "{labels:?}"
+    );
+    assert_eq!(
+        count("materials.standard.translucent.two_sided.forward."),
+        4,
+        "{labels:?}"
+    );
+    assert_eq!(
+        count("materials.standard.translucent.two_sided.forward_back."),
+        4,
+        "{labels:?}"
+    );
+    assert_eq!(labels.len(), 12, "{labels:?}");
 }
 
 #[test]

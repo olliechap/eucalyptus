@@ -33,8 +33,9 @@ use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     bin_is_mirrored, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId, MaterialParams,
-    DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
-    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
+    TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
+    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -85,8 +86,8 @@ pub enum InstanceStatus {
     Ready,
     /// Its material never compiled. The default material draws it.
     Failed(Vec<ShaderDiagnostic>),
-    /// Its domain has no pass yet (translucent until REND-07), or a particle material with no
-    /// registered stage. The default material draws it on meshes.
+    /// Its domain has no pass, or it is a particle material with no registered stage. The
+    /// default material draws it on meshes.
     NoPass,
 }
 
@@ -95,9 +96,11 @@ pub enum InstanceStatus {
 pub struct MaterialCounters {
     pub materials: u32,
     pub instances: u32,
-    /// Instances drawn by their own pipelines last frame.
+    /// Instances drawn by their own pipelines last frame, translucent ones included (those
+    /// registered with the renderer's translucency pass).
     pub drawn: u32,
-    /// Instances the default material drew last frame while their pipelines compiled.
+    /// Instances the default material drew last frame while their pipelines compiled,
+    /// translucent ones included (drawn by the translucency pass's fallback).
     pub fallback: u32,
     pub modules: u32,
     pub pso_hits: u64,
@@ -243,6 +246,8 @@ struct Module {
     layout: BindGroupLayout,
     bin: u32,
     pipes: BTreeMap<bool, BinPipelines>,
+    /// Translucent domain, two-sided: the back-face forward pipelines, one per draw bin.
+    back: Option<BinPipelines>,
     /// Alpha-tested shadow depth pipelines, for masked materials. Both faces, whatever the cull.
     shadow: Option<[PipelineHandle; 2]>,
     /// The resolve variant, once resolve is on (Surface only).
@@ -258,6 +263,7 @@ impl Module {
         self.pipes
             .values()
             .flatten()
+            .chain(self.back.iter().flatten())
             .chain(self.shadow.iter().flatten())
             .copied()
             .chain(self.decal)
@@ -307,6 +313,8 @@ struct Bound {
     /// The G-buffer pipelines of a surface-domain instance, one per draw bin; the decal
     /// pipeline in every bin for a decal one; none for a particle one.
     pipes: Option<BinPipelines>,
+    /// A two-sided translucent instance's back-face pipelines.
+    back: Option<BinPipelines>,
     shadow: Option<[PipelineHandle; 2]>,
 }
 
@@ -431,6 +439,7 @@ pub struct MaterialRuntime {
     file_errors: Vec<(PathBuf, MaterialError)>,
     frame_draws: Vec<MaterialDraw>,
     frame_shadow: Vec<MaskedShadowDraw>,
+    frame_translucent: Vec<TranslucentDraw>,
     next_serial: u64,
     next_bin: u32,
     swaps: u64,
@@ -478,6 +487,7 @@ impl MaterialRuntime {
             file_errors: Vec::new(),
             frame_draws: Vec::new(),
             frame_shadow: Vec::new(),
+            frame_translucent: Vec::new(),
             next_serial: 1,
             next_bin: 0,
             swaps: 0,
@@ -759,6 +769,7 @@ impl MaterialRuntime {
             layout,
             bin,
             pipes: BTreeMap::new(),
+            back: None,
             shadow: None,
             resolve: None,
             decal: None,
@@ -811,6 +822,17 @@ impl MaterialRuntime {
         }
         let pipes = [pipes[0], pipes[1], pipes[2], pipes[3]];
         module.pipes.insert(two_sided, pipes);
+        if two_sided
+            && module.back.is_none()
+            && module.compiled.domain == MaterialDomain::Translucent
+        {
+            let mut back = Vec::with_capacity(DRAW_BINS as usize);
+            for bin in 0..DRAW_BINS {
+                let record = forward_back_record(material, &module.compiled, bin, &self.layouts);
+                back.push(self.pso.get(&self.device, &self.store, &record, blocking)?);
+            }
+            module.back = Some([back[0], back[1], back[2], back[3]]);
+        }
         Ok(pipes)
     }
 
@@ -1061,6 +1083,14 @@ impl MaterialRuntime {
     ) -> Result<MaterialId, MaterialError> {
         let resolved = self.resolve(&instance, true)?;
         let id = scene.add_material(fallback_params(&resolved.values));
+        let translucent = self
+            .materials
+            .get(&resolved.material)
+            .is_some_and(|m| m.material.graph.domain == MaterialDomain::Translucent);
+        if translucent {
+            // On the very next upload, so the G-buffer and shadow passes never draw it.
+            scene.set_material_flags(id, MATERIAL_FLAG_TRANSLUCENT)?;
+        }
         self.insert_instance(instance, Some(id))?;
         self.update_instances(scene, false)?;
         Ok(id)
@@ -1108,6 +1138,15 @@ impl MaterialRuntime {
                 .retain(|draw| draw.bind_group != bound.bind_group);
             self.frame_shadow
                 .retain(|draw| draw.bind_group != bound.bind_group);
+            if self
+                .frame_translucent
+                .iter()
+                .any(|draw| draw.bind_group == bound.bind_group)
+            {
+                self.frame_translucent
+                    .retain(|draw| draw.bind_group != bound.bind_group);
+                scene.set_translucent_draws(self.frame_translucent.clone());
+            }
             self.frame_decals
                 .retain(|run| run.bind_group != bound.bind_group);
             if particle {
@@ -1925,6 +1964,7 @@ impl MaterialRuntime {
         if record {
             self.frame_draws.clear();
             self.frame_shadow.clear();
+            self.frame_translucent.clear();
             self.drawn = 0;
             self.fallback = 0;
             self.resolvable = 0;
@@ -1935,6 +1975,7 @@ impl MaterialRuntime {
         }
         if record {
             scene.set_masked_shadow_draws(self.frame_shadow.clone());
+            scene.set_translucent_draws(self.frame_translucent.clone());
         }
         Ok(())
     }
@@ -2098,25 +2139,33 @@ impl MaterialRuntime {
                     MaterialDomain::Particle => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
+                let back = m.back.filter(|_| entry.two_sided);
+                if m.compiled.domain == MaterialDomain::Translucent
+                    && entry.two_sided
+                    && back.is_none()
+                {
+                    return None;
+                }
                 Some((
                     m.serial,
                     m.layout,
                     m.bin,
                     m.compiled.clone(),
                     pipes,
-                    m.shadow,
+                    (m.shadow, back),
                 ))
             });
         let target = match target {
             Some(t)
                 if t.4.is_none_or(|p| self.pipes_state(&p) == Ok(true))
-                    && t.5.is_none_or(|s| self.pipes_state(&s) == Ok(true)) =>
+                    && t.5 .0.is_none_or(|s| self.pipes_state(&s) == Ok(true))
+                    && t.5 .1.is_none_or(|b| self.pipes_state(&b) == Ok(true)) =>
             {
                 Some(t)
             }
             _ => None,
         };
-        if let Some((serial, layout, bin, compiled, pipes, shadow)) = target {
+        if let Some((serial, layout, bin, compiled, pipes, (shadow, back))) = target {
             let entry = &self.instances[name];
             let stale = entry.bound.as_ref().is_none_or(|b| b.serial != serial);
             if stale || entry.rebind {
@@ -2126,6 +2175,7 @@ impl MaterialRuntime {
             }
             if let Some(bound) = self.instances.get_mut(name).and_then(|e| e.bound.as_mut()) {
                 bound.shadow = shadow;
+                bound.back = back;
             }
         }
         // The fallback colours stay current for frames the default material draws.
@@ -2137,7 +2187,28 @@ impl MaterialRuntime {
         let two_sided = entry.two_sided;
         let resolve = self.ready_resolve(entry);
         let deferred = domain.is_some_and(MaterialDomain::is_deferred);
-        if record {
+        let translucent = domain == Some(MaterialDomain::Translucent);
+        if record && translucent {
+            // Bound means every forward pipeline of its cull state was ready when bound.
+            match &entry.bound {
+                Some(Bound {
+                    pipes: Some(pipes),
+                    back,
+                    bind_group,
+                    ..
+                }) if !two_sided || back.is_some() => {
+                    self.frame_translucent.push(TranslucentDraw {
+                        material: id,
+                        bind_group: *bind_group,
+                        pipelines: *pipes,
+                        back_faces: *back,
+                    });
+                    self.drawn += 1;
+                }
+                _ => self.fallback += 1,
+            }
+        }
+        if record && !translucent {
             match (&entry.bound, on_gpu) {
                 (
                     Some(
@@ -2192,6 +2263,7 @@ impl MaterialRuntime {
             ready && deferred && two_sided,
         );
         wanted = set(wanted, MATERIAL_FLAG_RESOLVED, ready && resolve.is_some());
+        wanted = set(wanted, MATERIAL_FLAG_TRANSLUCENT, translucent);
         wanted = (wanted & !(MATERIAL_FLAG_NO_DECALS | MATERIAL_FLAG_NO_DECAL_NORMALS)) | receiver;
         if wanted != flags {
             scene.set_material_flags(id, wanted)?;
@@ -2202,7 +2274,8 @@ impl MaterialRuntime {
         Ok(())
     }
 
-    /// The header flags of a material's blocks: debug bins, and a particle material's options.
+    /// The header flags of a material's blocks: debug bins, and a particle or translucent
+    /// material's options.
     fn header_flags(&self, material: &str) -> u32 {
         let debug = if self.settings.debug_bins {
             DEBUG_BINS_FLAG
@@ -2212,6 +2285,9 @@ impl MaterialRuntime {
         let options = match self.materials.get(material) {
             Some(m) if m.material.graph.domain == MaterialDomain::Particle => {
                 option_bits(m.material.particle)
+            }
+            Some(m) if m.material.graph.domain == MaterialDomain::Translucent => {
+                m.material.translucent.bits()
             }
             _ => 0,
         };
@@ -2308,6 +2384,7 @@ impl MaterialRuntime {
                 block,
                 bind_group,
                 pipes,
+                back: None,
                 shadow: None,
             });
             entry.rebind = false;
@@ -2663,9 +2740,8 @@ fn resolve_options(
     }
 }
 
-/// A material's G-buffer pipeline for one vertex path and cull state. A two-sided one is
-/// labelled `<material>.two_sided`.
-/// The G-buffer pipeline of renderer draw bin `bin`.
+/// A material's G-buffer pipeline (forward, for a translucent one) of renderer draw bin `bin`
+/// and one cull state. A two-sided one is labelled `<material>.two_sided`.
 fn record(
     material: &str,
     compiled: &CompiledGraph,
@@ -2678,12 +2754,37 @@ fn record(
     } else {
         material.to_string()
     };
+    // Translucent materials draw in the renderer's translucency pass, not the G-buffer.
+    let pass = if compiled.domain == MaterialDomain::Translucent {
+        MaterialPass::Forward
+    } else {
+        MaterialPass::GBuffer
+    };
     material_pipeline(
         &label,
         compiled,
-        MaterialPass::GBuffer,
+        pass,
         VertexPath::of_bin(bin),
         two_sided,
+        bin_is_mirrored(bin),
+        layouts,
+    )
+}
+
+/// A two-sided translucent material's back-face forward pipeline of draw bin `bin`, labelled
+/// `<material>.two_sided.forward_back`.
+fn forward_back_record(
+    material: &str,
+    compiled: &CompiledGraph,
+    bin: u32,
+    layouts: &SceneLayouts,
+) -> PsoRecord {
+    material_pipeline(
+        &format!("{material}.two_sided"),
+        compiled,
+        MaterialPass::ForwardBack,
+        VertexPath::of_bin(bin),
+        true,
         bin_is_mirrored(bin),
         layouts,
     )
@@ -2772,6 +2873,11 @@ fn manifest_for<'a>(
             for two_sided in &culls {
                 for bin in 0..DRAW_BINS {
                     manifest.add(record(&material.name, &compiled, bin, *two_sided, layouts));
+                }
+                if *two_sided && compiled.domain == MaterialDomain::Translucent {
+                    for bin in 0..DRAW_BINS {
+                        manifest.add(forward_back_record(&material.name, &compiled, bin, layouts));
+                    }
                 }
             }
             if compiled.domain == MaterialDomain::Masked {
@@ -2917,6 +3023,25 @@ mod tests {
             }) => (module, count, budget),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn translucent_counts_against_the_surface_budget() {
+        let settings = MaterialSettings {
+            max_permutations: 64,
+            surface_permutation_budget: 64,
+            ..MaterialSettings::default()
+        };
+        let mut cook = PsoCook::new(settings);
+        for i in 0..2 {
+            cook.add_material(switched(&format!("s{i}"), MaterialDomain::Surface, 4))
+                .unwrap();
+        }
+        assert!(cook.manifest().is_ok());
+        cook.add_material(switched("t", MaterialDomain::Translucent, 4))
+            .unwrap();
+        // 2^4 switch combinations on two vertex paths each.
+        assert_eq!(budget_error(&cook), ("the Surface domain".into(), 96, 64));
     }
 
     #[test]

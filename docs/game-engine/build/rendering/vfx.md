@@ -124,7 +124,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-07 | todo |
+| P3a | M | MAT-07, REND-07, LGT-14 | todo |
 
 **Goal.** Particles lit by the clustered lights and sky, and flipbook animation with frame blending.
 
@@ -210,7 +210,7 @@ for off-screen particles.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-09 | todo |
+| P4 | L | REND-09, REND-14 | todo |
 
 **Scope.** Half-resolution translucency with upsample, order-independent transparency, simulation on
 the async queue.

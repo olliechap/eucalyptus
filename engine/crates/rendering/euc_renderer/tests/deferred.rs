@@ -469,6 +469,7 @@ fn features_build_in_the_order_their_uses_need() {
         [
             "renderer.direct_draws",
             "renderer.deferred",
+            "renderer.translucency",
             "test.lighting",
             "test.sky"
         ]
@@ -494,5 +495,5 @@ fn features_build_in_the_order_their_uses_need() {
         text.contains("test.bad before renderer.deferred (gbuffer.albedo at visibility_buffer)"),
         "{text}"
     );
-    assert!(names(&r).len() == 4 && !names(&r).contains(&"test.bad"));
+    assert!(names(&r).len() == 5 && !names(&r).contains(&"test.bad"));
 }

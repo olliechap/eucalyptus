@@ -77,8 +77,9 @@ pub use library::{
 pub use material::{
     standard_decal_material, standard_material, standard_particle_material, DecalChannels,
     DecalOptions, DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting,
-    ParticleOptions, PbrAlphaMode, PbrMaterialData, MAX_INSTANCE_DEPTH, STANDARD_DECAL,
-    STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE, STANDARD_TRANSLUCENT,
+    ParticleOptions, PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting,
+    TranslucentOptions, MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE,
+    STANDARD_PARTICLE, STANDARD_TRANSLUCENT,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,

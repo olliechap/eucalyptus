@@ -21,7 +21,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL};
+use euc_renderer::shaders::{
+    FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
+};
 use euc_rhi::ContentHash;
 
 use crate::graph::{
@@ -30,8 +32,8 @@ use crate::graph::{
 };
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
-    DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL,
-    MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
+    DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
+    MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
 };
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
@@ -1691,6 +1693,13 @@ pub fn compile(
                 },
                 LineOrigin::Generated,
             );
+            // Translucent modules shade over the renderer's forward light (REND-07). They do not
+            // include FORWARD_WGSL: binding 1 stays reserved for the scene depth.
+            if graph.domain == MaterialDomain::Translucent {
+                module.push_text(FORWARD_LIGHT_WGSL, LineOrigin::Generated);
+                module.push_text(TRANSLUCENT_WGSL, LineOrigin::Generated);
+                module.push_text(MATERIAL_FORWARD_WGSL, LineOrigin::Generated);
+            }
         }
     }
     let mut decls = String::new();
@@ -1816,9 +1825,16 @@ fn fragment_entry(domain: MaterialDomain, uses_normal: bool, variant: ShaderVari
     match domain {
         // Their templates hold the entries.
         MaterialDomain::Decal | MaterialDomain::Particle => String::new(),
-        MaterialDomain::Translucent => format!(
-            "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let m = evaluate_material(s);\n    let a = clamp(m.opacity, 0.0, 1.0);\n    return vec4<f32>(m.base_color * a + m.emissive, a);\n}}\n"
-        ),
+        MaterialDomain::Translucent => {
+            let normal = if uses_normal {
+                "mat_perturb_normal(s, px.tangent, px.front, m.normal)"
+            } else {
+                "s.normal"
+            };
+            format!(
+                "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n    return mat_forward(px, s, m, n);\n}}\n"
+            )
+        }
         _ => {
             let mut entry = format!(
                 "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n{body}}}\n"

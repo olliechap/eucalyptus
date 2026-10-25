@@ -27,7 +27,7 @@
   materials drawn by their caller over registered vertex stages, with a fallback while compiling;
   two permutation budgets.
 - **Missing:** Slang and the compiler service, bindless parameters, masked materials in the
-  visibility buffer, a forward translucent pass (REND-07 draws it), terrain, volume, post and UI
+  visibility buffer, terrain, volume, post and UI
   domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
   commands of the agent surface.
 

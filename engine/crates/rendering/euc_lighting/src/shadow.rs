@@ -5,6 +5,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::math::look_rotation;
 use euc_renderer::{
     GpuScene, Mat4, MaterialId, Projection, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
+    MATERIAL_FLAG_TRANSLUCENT,
 };
 
 /// Cascade split distances: `count` far planes spaced logarithmically from `near` to `far`.
@@ -249,6 +250,12 @@ pub fn collect_casters(scene: &GpuScene) -> Vec<Caster> {
     let mut casters: Vec<Caster> = scene
         .draw_items()
         .filter(|(_, _, flags)| flags & FLAG_CAST_SHADOW != 0 && flags & FLAG_HIDDEN == 0)
+        // Translucent instances cast no shadow (REND-07); the shadow pipelines drop them too.
+        .filter(|(slot, _, _)| {
+            scene
+                .slot_material(*slot)
+                .is_none_or(|m| scene.uploaded_material_flags(m) & MATERIAL_FLAG_TRANSLUCENT == 0)
+        })
         .filter_map(|(slot, geometry, _)| {
             let range = scene.meshes().lod_range(geometry, 0)?;
             let (center, radius) = scene.slot_bounds(slot)?;

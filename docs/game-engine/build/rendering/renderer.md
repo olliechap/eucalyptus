@@ -25,8 +25,11 @@
 - Mirrored instances (REND-13): `FLAG_MIRRORED` from the transform's determinant, four draw bins
   (static and skinned, each upright and mirrored) with clockwise-front pipeline variants, and the
   resolve's front-facing corrected for mirrored instances.
+- Translucency (REND-07): `translucency.rs` with `TranslucencyFeature` at `Translucency`, a CPU
+  cull and back-to-front sort per view, `MATERIAL_FLAG_TRANSLUCENT`, `TranslucentDraw` and the
+  default translucent pipelines, and `ForwardLight`, the sun and sky forward passes are lit by.
 - **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
-  `forward3d` and translucency, async compute, compact static instances, virtual texturing,
+  `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
@@ -146,16 +149,34 @@ binning test.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | todo |
+| P3a | L | REND-13 | review |
 
 **Goal.** A forward pass at the translucent insertion point draws translucent materials sorted back to
-front after lighting, so glass and the translucent domain draw.
+front after lighting, so glass and the translucent domain draw, plus a small euc_lighting change:
+lighting writes its sun and sky into `ForwardLight` and skips translucent shadow casters.
 
 **Tests.** `translucent_sorted_back_to_front`; a golden with glass over a lit scene.
 
-**Done when.** `cargo test -p euc_renderer -p euc_materials`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_renderer -p euc_materials -p euc_lighting`; `cargo run -p xtask -- ci`.
 
-**Review.** Opaque passes unchanged.
+**Review.** Opaque passes unchanged. Design in `reviews/rend07-translucency-forward.md`, scope in
+`reviews/rend07-scope-decisions.md`.
+
+**Built.** `TranslucencyFeature` (`renderer.translucency`, `src/translucency.rs`) modifies
+`scene.hdr` at `Translucency` after the deferred path: per view it culls and sorts the translucent
+instances on the CPU by distance, then `InstanceId` (`order`), merges adjacent one-sided draws of
+one mesh and pipeline (`runs`), draws two-sided ones back faces first, and blends premultiplied
+with a read-only depth test against `gbuffer.depth`. `MATERIAL_FLAG_TRANSLUCENT` (32) drops an
+instance from the G-buffer, depth and shadow pipelines (`vs_*_opaque`, `drop_feature_drawn`).
+Materials register `TranslucentDraw`s on the `GpuScene`; an instance without one draws with the
+default translucent pipelines from its `MaterialParams`. `ForwardLight` (directional lights and the
+sky's two radiances, `FORWARD_LIGHT_WGSL`, group 2 binding 2 of `translucent_layout_desc`, bindings
+3 and up reserved) is written by the deferred feature and then by lighting; `TRANSLUCENT_WGSL` and
+its CPU twin `translucency::twin` shade it. Glass draws before particles, by feature order. Limits:
+sun and sky only, unshadowed; no fog, motion or reactive mask; translucent instances cast no
+shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials'
+`tests/translucent.rs`, and lighting's `forward_light_follows_the_lighting_sun_and_sky`,
+`forward_brdf_matches_brdf_cos` and `translucent_casters_leave_shadow_maps_unchanged`.
 
 ### REND-08 Debug views, graph dump and agent surface
 
@@ -229,7 +250,7 @@ that predicts feature cost.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Instances with a negative-determinant transform (mirrored prefabs, glTF nodes with
 negative scale) show their outer faces. Today a mirror flips the winding while every pipeline culls
@@ -253,6 +274,20 @@ of the determinant.
 
 **Review.** Renderer spec Implementation status and the renderer row in `progress.md`. Decided in
 `reviews/mat03-mat07-mirrored-decisions.md` item 3.
+
+### REND-14 Translucency queue
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-07 | todo |
+
+**Scope.** `renderer.translucency` becomes a queue that orders translucent work across features per
+object: modules submit sortable items with sort keys (VFX per emitter, water, hair), with fixed
+layers around it (water and refraction before, the low-resolution composite after). OIT and
+low-resolution translucency (VFX-13) plug into the queue. Fixes glass always drawing before
+particles. Decided in `reviews/rend07-scope-decisions.md` item 4.
+
+**Spec.** Renderer spec, translucency; `reviews/rend07-translucency-forward.md` planning note 4.
 
 ## Module rules for implementers
 

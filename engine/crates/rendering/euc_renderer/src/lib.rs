@@ -22,6 +22,7 @@ pub mod shaders;
 #[cfg(feature = "test-scene")]
 pub mod test_scene;
 pub mod texture;
+pub mod translucency;
 pub mod view;
 pub mod vis;
 
@@ -56,12 +57,17 @@ pub use render_world::RenderWorld;
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
-    MaterialParams, SceneStats, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
-    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
-    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TWO_SIDED,
+    MaterialParams, SceneStats, TranslucentDraw, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED,
+    FLAG_NO_DECALS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
+    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED,
 };
 pub use settings::RendererSettings;
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
+pub use translucency::{
+    translucent_layout_desc, ForwardDirectional, ForwardLight, TranslucencyFeature,
+    MAX_FORWARD_DIRECTIONAL,
+};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 pub use vis::{
     MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,

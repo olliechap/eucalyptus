@@ -510,12 +510,13 @@ fn every_node_kind_compiles_to_wgsl_that_naga_accepts_in_every_permutation() {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 
     // MAT-07: a Decal graph and a Particle graph with every node kind their domain allows, in
-    // both permutations, the Particle one with a vertex stage.
+    // both permutations, the Particle one with a vertex stage. REND-07: a Translucent one.
     let mut rt = runtime.lock().unwrap();
     rt.add_particle_stage(test_quads()).unwrap();
     for (material, domain) in [
         ("every_node_decal", MaterialDomain::Decal),
         ("every_node_particle", MaterialDomain::Particle),
+        ("every_node_translucent", MaterialDomain::Translucent),
     ] {
         let graph = every_node_in(domain);
         assert_eq!(graph.validate(&BTreeMap::new()), Vec::new(), "{material}");
@@ -530,7 +531,11 @@ fn every_node_kind_compiles_to_wgsl_that_naga_accepts_in_every_permutation() {
         }
     }
     rt.wait_idle(WAIT);
-    for material in ["every_node_decal", "every_node_particle"] {
+    for material in [
+        "every_node_decal",
+        "every_node_particle",
+        "every_node_translucent",
+    ] {
         for suffix in ["plain", "detailed"] {
             assert_eq!(
                 rt.status(&format!("{material}.{suffix}")),
@@ -1100,7 +1105,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
             .unwrap();
         rt.add_material(standard_material(MaterialDomain::Masked))
             .unwrap();
-        // Translucent compiles but has no pipelines in v1.
+        // Translucent has its forward pipelines in all four draw bins.
         rt.add_material(standard_material(MaterialDomain::Translucent))
             .unwrap();
         let instance = MaterialInstance::new("two", STANDARD_OPAQUE);
@@ -1114,9 +1119,9 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
     // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. The
     // G-buffer pipelines come in all four draw bins (both vertex paths, mirrored or not); the
     // shadow pipeline in both vertex paths, as it culls nothing. It is the masked module's,
-    // not another permutation.
+    // not another permutation. Translucent adds its four forward pipelines.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(manifest.records.len(), 14, "{labels:?}");
+    assert_eq!(manifest.records.len(), 18, "{labels:?}");
     assert_eq!(
         labels.iter().filter(|l| l.contains(".shadow.")).count(),
         2,
@@ -1144,7 +1149,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
     let device = Device::headless().unwrap();
     let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
     let (ready, errors) = prewarmer.prewarm_all(&back);
-    assert_eq!((ready, errors), (14, Vec::new()));
+    assert_eq!((ready, errors), (18, Vec::new()));
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
     let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
     runtime

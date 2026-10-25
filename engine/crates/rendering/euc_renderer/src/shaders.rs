@@ -59,6 +59,9 @@ const INSTANCE_MIRRORED: u32 = 8u;
 // `MATERIAL_FLAG_NO_DECALS` and `MATERIAL_FLAG_NO_DECAL_NORMALS`, in the material flag bits.
 const MATERIAL_NO_DECALS: u32 = 8u;
 const MATERIAL_NO_DECAL_NORMALS: u32 = 16u;
+// `MATERIAL_FLAG_TRANSLUCENT`: the translucency feature draws these instances; G-buffer,
+// depth-only and shadow pipelines drop them (REND-07).
+const MATERIAL_TRANSLUCENT: u32 = 32u;
 
 // True when the instance in `slot` is mirrored, so its counter-clockwise triangles face away.
 fn instance_mirrored(slot: u32) -> bool {
@@ -430,13 +433,19 @@ fn static_vertex(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2
     return finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
 }
 
-// A clip position outside every view, so the instance's triangles are dropped before raster.
-fn drop_feature_drawn(out: VsOut) -> VsOut {
+// A clip position outside every view when the instance's material has any of `flags`, so its
+// triangles are dropped before raster.
+fn drop_material(out: VsOut, flags: u32) -> VsOut {
     var result = out;
-    if ((material_flags(instance_info[out.ids.x].y) & MATERIAL_FEATURE_DRAWN) != 0u) {
+    if ((material_flags(instance_info[out.ids.x].y) & flags) != 0u) {
         result.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     return result;
+}
+
+// G-buffer pipelines: features draw some materials, and translucent ones are not opaque.
+fn drop_feature_drawn(out: VsOut) -> VsOut {
+    return drop_material(out, MATERIAL_FEATURE_DRAWN | MATERIAL_TRANSLUCENT);
 }
 
 @vertex
@@ -457,6 +466,17 @@ fn vs_static_default(
     @location(2) uv: vec2<f32>,
 ) -> VsOut {
     return drop_feature_drawn(static_vertex(instance, position, normal, uv));
+}
+
+// Depth-only and shadow pipelines: everything opaque.
+@vertex
+fn vs_static_opaque(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VsOut {
+    return drop_material(static_vertex(instance, position, normal, uv), MATERIAL_TRANSLUCENT);
 }
 
 @vertex
@@ -481,6 +501,18 @@ fn vs_skinned_default(
     @location(4) weights: vec4<f32>,
 ) -> VsOut {
     return drop_feature_drawn(skinned_vertex(instance, position, normal, uv, joints, weights));
+}
+
+@vertex
+fn vs_skinned_opaque(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+) -> VsOut {
+    return drop_material(skinned_vertex(instance, position, normal, uv, joints, weights), MATERIAL_TRANSLUCENT);
 }
 
 fn skinned_vertex(
@@ -722,5 +754,176 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         default: { c = vec3<f32>(1.0, 0.0, 1.0); }
     }
     return vec4<f32>(c, 1.0);
+}
+"#;
+
+/// The frame's [`crate::ForwardLight`] at group 2 binding 2, and the sky's radiance and
+/// irradiance from it (REND-07). Forward passes (translucent surfaces; later particles and
+/// water) prepend it to their shading.
+pub const FORWARD_LIGHT_WGSL: &str = r#"
+struct ForwardDirectional {
+    // The direction the light travels (unit), 0.
+    dir: vec4<f32>,
+    // Linear colour times illuminance, 0.
+    color: vec4<f32>,
+};
+struct ForwardLight {
+    // x: directional lights in use, 0 to 4.
+    counts: vec4<u32>,
+    sky_up: vec4<f32>,
+    sky_down: vec4<f32>,
+    dirs: array<ForwardDirectional, 4>,
+};
+@group(2) @binding(2) var<uniform> fwd_light: ForwardLight;
+
+fn fwd_sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    return select(fwd_light.sky_down.rgb, fwd_light.sky_up.rgb, d.y >= 0.0);
+}
+
+fn fwd_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let t = 0.5 + 0.5 * clamp(n.y, -1.0, 1.0);
+    return 3.14159265 * (fwd_light.sky_up.rgb * t + fwd_light.sky_down.rgb * (1.0 - t));
+}
+
+"#;
+
+/// Forward shading of translucent surfaces (REND-07), after [`FORWARD_LIGHT_WGSL`]:
+/// `translucent_shade`, which the default translucent pipelines and materials' translucent
+/// modules share. [`crate::translucency::twin`] is its CPU copy.
+pub const TRANSLUCENT_WGSL: &str = r#"
+const TRANSLUCENT_PI: f32 = 3.14159265;
+const TRANSLUCENT_LIT: u32 = 2u;
+const TRANSLUCENT_BLEND_SHIFT: u32 = 2u;
+const TRANSLUCENT_PRESERVE_SPECULAR: u32 = 16u;
+const TRANSLUCENT_DEFAULT_OPTIONS: u32 = 18u;
+
+struct TranslucentSurface {
+    base_color: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    emissive: vec3<f32>,
+    opacity: f32,
+    // Unit; facing the viewer on two-sided back faces.
+    normal: vec3<f32>,
+    // Unit, from the surface to the camera.
+    view_dir: vec3<f32>,
+};
+
+// Unit vector from `world` to the camera; the view's forward axis for orthographic views.
+fn tl_view_dir(world: vec3<f32>) -> vec3<f32> {
+    if (u_view.camera_pos.w == 0.0) {
+        return normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
+    }
+    return normalize(u_view.camera_pos.xyz - world);
+}
+
+// euc_lighting's brdf_cos split into [diffuse, specular], each times n.l. Their sum is brdf_cos.
+fn tl_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness_in: f32, metallic: f32) -> array<vec3<f32>, 2> {
+    var out: array<vec3<f32>, 2>;
+    let nl = max(dot(n, l), 0.0);
+    if (nl <= 0.0) {
+        return out;
+    }
+    let nv = max(abs(dot(n, v)), 1e-4);
+    let h = normalize(v + l);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let vh = clamp(dot(v, h), 0.0, 1.0);
+    let roughness = clamp(roughness_in, 0.045, 1.0);
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let f = (nh * a2 - nh) * nh + 1.0;
+    let d = a2 / (TRANSLUCENT_PI * f * f);
+    let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    let vis = 0.5 / max(gv + gl, 1e-5);
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+    out[0] = base * (1.0 - metallic) / TRANSLUCENT_PI * nl;
+    out[1] = d * vis * fresnel * nl;
+    return out;
+}
+
+// euc_lighting's env_brdf (Karis' analytic fit).
+fn tl_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// Premultiplied colour for the pass's blend (src + dst * (1 - src.a)).
+// Lit: D = sum of directional diffuse + sky irradiance * base * (1 - metallic) / pi,
+//      S = sum of directional specular + sky radiance(reflect) * env_brdf,
+//      F = mean of env_brdf, the share of light the surface reflects.
+// Unlit: D = base, S = 0, F = 0.
+// Alpha with preserve specular: (a D + S + E, a + (1 - a) F): reflection and emission do not
+// fade with opacity, and the reflected share no longer passes through.
+// Alpha without it: ((D + S + E) a, a). Additive: ((D + S + E) a, 0).
+fn translucent_shade(s: TranslucentSurface, options: u32) -> vec4<f32> {
+    let a = clamp(s.opacity, 0.0, 1.0);
+    let base = clamp(s.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let emissive = max(s.emissive, vec3<f32>(0.0));
+    var diffuse = base;
+    var specular = vec3<f32>(0.0);
+    var reflectance = 0.0;
+    if ((options & TRANSLUCENT_LIT) != 0u) {
+        let n = s.normal;
+        let v = s.view_dir;
+        let roughness = clamp(s.roughness, 0.0, 1.0);
+        let metallic = clamp(s.metallic, 0.0, 1.0);
+        diffuse = vec3<f32>(0.0);
+        let count = min(fwd_light.counts.x, 4u);
+        for (var i = 0u; i < count; i = i + 1u) {
+            let light = fwd_light.dirs[i];
+            let b = tl_brdf(n, v, -light.dir.xyz, base, roughness, metallic);
+            diffuse = diffuse + b[0] * light.color.rgb;
+            specular = specular + b[1] * light.color.rgb;
+        }
+        let nv = max(dot(n, v), 1e-4);
+        let f0 = mix(vec3<f32>(0.04), base, metallic);
+        let env = tl_env_brdf(f0, roughness, nv);
+        diffuse = diffuse + fwd_sky_irradiance(n) * base * (1.0 - metallic) / TRANSLUCENT_PI;
+        specular = specular + fwd_sky_radiance(reflect(-v, n)) * env;
+        reflectance = clamp((env.x + env.y + env.z) / 3.0, 0.0, 1.0);
+    }
+    let blend = (options >> TRANSLUCENT_BLEND_SHIFT) & 3u;
+    if (blend == 1u) {
+        return vec4<f32>((diffuse + specular + emissive) * a, 0.0);
+    }
+    if ((options & TRANSLUCENT_PRESERVE_SPECULAR) != 0u) {
+        return vec4<f32>(diffuse * a + specular + emissive, a + (1.0 - a) * reflectance);
+    }
+    return vec4<f32>((diffuse + specular + emissive) * a, a);
+}
+"#;
+
+/// The renderer's default translucent material (REND-07), after [`GBUFFER_WGSL`] and
+/// [`TRANSLUCENT_WGSL`].
+pub const TRANSLUCENT_DEFAULT_WGSL: &str = r#"
+// The renderer's default translucent material: the GPU scene's entry (base colour alpha is the
+// opacity) and the instance's overrides, with the default options.
+@fragment
+fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let slot = in.ids.x;
+    let material = materials[instance_info[slot].y];
+    let tint = instance_overrides[slot * 2u];
+    var s: TranslucentSurface;
+    s.base_color = material.base_color.rgb * tint.rgb;
+    s.opacity = material.base_color.a * tint.a;
+    s.emissive = material.emissive.rgb + instance_overrides[slot * 2u + 1u].rgb;
+    s.roughness = material.params.x;
+    s.metallic = material.params.y;
+    var n = normalize(in.normal);
+    if (!front) {
+        n = -n;
+    }
+    s.normal = n;
+    // The world position from the fragment's own depth, as the deferred lighting rebuilds it.
+    let ndc = vec2<f32>(in.clip.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - in.clip.y * u_view.viewport.w * 2.0);
+    let h = u_view.inv_view_proj * vec4<f32>(ndc, in.clip.z, 1.0);
+    s.view_dir = tl_view_dir(h.xyz / h.w);
+    return translucent_shade(s, TRANSLUCENT_DEFAULT_OPTIONS);
 }
 "#;

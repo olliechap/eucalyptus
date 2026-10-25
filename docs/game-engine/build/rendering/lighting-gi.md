@@ -23,6 +23,8 @@
   (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
   `bench_city_night_signs` (LGT-05, review).
+- The forward light for translucent passes (REND-07, review): the directional lights and sky
+  published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows.
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
@@ -200,6 +202,20 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### LGT-14 Forward lighting v2
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | REND-07 | todo |
+
+**Scope.** Lighting publishes its froxel light lists and packed lights, the sun's cascades and the
+probe volume, per view, through the renderer's forward-light contract (group 2 bindings 3 and up of
+`translucent_layout_desc`), so translucent surfaces and lit particles take local lights, received
+shadows and probes. Decided in `reviews/rend07-scope-decisions.md` item 3.
+
+**Spec.** This module's spec; renderer spec, translucency; `reviews/rend07-translucency-forward.md`
+planning note 5.
 
 ## Module rules for implementers
 

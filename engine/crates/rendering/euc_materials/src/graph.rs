@@ -60,13 +60,13 @@ impl MaterialDomain {
         matches!(self, MaterialDomain::Surface | MaterialDomain::Masked)
     }
 
-    /// Has a pass in this version: Surface, Masked, Decal, Particle. Translucent joins with
-    /// REND-07.
+    /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle.
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
             MaterialDomain::Surface
                 | MaterialDomain::Masked
+                | MaterialDomain::Translucent
                 | MaterialDomain::Decal
                 | MaterialDomain::Particle
         )
