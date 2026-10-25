@@ -376,7 +376,9 @@ Conventions:
    `euc_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
 
 `xtask check-deps` checks rules 1, 2 and 4 in CI. It reads each crate's `[dependencies]` (not
-dev-dependencies) against the layer map in `engine/layers.ron`. Rule 5 is build-system's
+dev-dependencies) against the layer map in `engine/layers.ron`. It also checks that shipping and
+server builds carry no agent code: a crate below L6 may depend on `euc_agent_surface` only as an
+optional dependency that its `tools` feature alone turns on (MCP-16). Rule 5 is build-system's
 `server-ship` profile check.
 
 ### 7.2 Third-party dependency rules
