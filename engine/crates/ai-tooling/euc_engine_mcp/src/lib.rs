@@ -70,6 +70,7 @@ pub use euc_nav_build::NavSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
 pub use euc_post::PostSurface;
+pub use euc_renderer::RenderSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
@@ -136,6 +137,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(InputSurface::new(sessions.clone()))?;
     registry.register(AnimSurface::new(sessions.clone()))?;
     registry.register(LightSurface::new(sessions.clone()))?;
+    registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;

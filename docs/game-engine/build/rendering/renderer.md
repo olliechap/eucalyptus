@@ -187,7 +187,7 @@ shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-05 | todo |
+| P3a | M | DIAG-05 | review |
 
 **Goal.** Remaining debug views (wireframe, mip level, GPU timings overlay), a graph dump, and
 `render.*` tools (capture a view, list passes and timings, set a debug view) with contract tests.
@@ -195,6 +195,8 @@ shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials
 **Done when.** `cargo test -p euc_renderer -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Tools are read-only except debug view selection.
+
+**Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped.
 
 ### REND-04 Virtual texturing
 

@@ -1695,6 +1695,15 @@ impl Device {
             .collect())
     }
 
+    /// Starts copying a whole pool's resolved ticks to the CPU without blocking: raw ticks,
+    /// 8 bytes each; multiply by `caps().timestamp_period_ns` for nanoseconds. Resolve the
+    /// slots with `CommandEncoder::resolve_timestamps` and submit first; take the bytes with
+    /// [`Readback::try_take`] after [`Device::poll`].
+    pub fn read_timestamps_async(&self, pool: TimestampPool) -> Result<Readback, RhiError> {
+        self.alive()?;
+        self.read_timestamp_pool_async(pool)
+    }
+
     /// Starts copying a whole pool's resolved ticks to the CPU.
     pub(crate) fn read_timestamp_pool_async(
         &self,

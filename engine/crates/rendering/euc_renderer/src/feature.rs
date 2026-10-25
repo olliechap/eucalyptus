@@ -98,6 +98,9 @@ pub struct BuildContext<'a> {
     /// As in [`PrepareContext::paper_white_nits`].
     pub paper_white_nits: Option<f32>,
     pub debug_view: DebugView,
+    /// The newest pass GPU timings that came back, in milliseconds
+    /// ([`crate::Renderer::pass_timings`]); empty when passes are not timed.
+    pub pass_timings: &'a [(String, f64)],
     pub frame: u64,
     /// Names of the enabled features, in order.
     pub features: &'a [&'static str],

@@ -7,6 +7,8 @@
 //! transient aliasing, barriers) and records it into one command encoder.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 pub mod canvas;
 pub mod deferred;
 pub mod feature;
@@ -27,6 +29,10 @@ pub mod translucency;
 pub mod view;
 pub mod vis;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{
+    RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
+};
 pub use canvas::{
     canvas_viewport, BitmapFont, Canvas2d, Canvas2dFeature, CanvasFrame, CanvasQuad, CanvasScale,
     CanvasTexture,
@@ -34,10 +40,11 @@ pub use canvas::{
 pub use deferred::{
     any_winding, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, gbuffer_uses,
     BinPipelines, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
-    SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
-    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_CONSTANT_BIAS,
-    SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DEBUG_SCENE, DRAW_ARGS,
+    DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MAX_TIMING_BARS,
+    MIP_REFERENCE_SIZE, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH,
+    SHADOW_SLOPE_BIAS,
 };
 pub use feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
@@ -54,8 +61,8 @@ pub use forward_light::{
 pub use graph::{
     AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
     GraphBarrier, GraphBuffer, GraphBufferDesc, GraphTexture, GraphTextureDesc, HistoryTexture,
-    InsertionPoint, PassBuilder, PassContext, PassExecutor, PassKind, RenderGraph, ResourcePool,
-    TextureRead, TextureWrite,
+    InsertionPoint, PassBuilder, PassContext, PassExecutor, PassKind, PassTimer,
+    PendingPassTimings, RenderGraph, ResourcePool, TextureRead, TextureWrite,
 };
 pub use math::{Mat4, Mat4Ext};
 pub use mesh::{GeometryId, MeshData, MeshHandle, MeshPool, MeshRange, MAX_LODS};

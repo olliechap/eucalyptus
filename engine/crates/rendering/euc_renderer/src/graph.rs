@@ -2361,6 +2361,22 @@ impl PassTimer {
         encoder.resolve_timestamps(self.pool, 0, self.next);
     }
 
+    /// Starts reading the timings back without blocking; call after the frame's submit.
+    /// `None` when nothing was timed or the read could not start (the pool is freed).
+    pub fn start_read(self, device: &Device) -> Option<PendingPassTimings> {
+        if self.next > 0
+            && let Ok(readback) = device.read_timestamps_async(self.pool)
+        {
+            return Some(PendingPassTimings {
+                pool: self.pool,
+                spans: self.spans,
+                readback,
+            });
+        }
+        device.destroy_timestamp_pool(self.pool);
+        None
+    }
+
     /// Per-pass GPU milliseconds. Blocks until the frame is done.
     pub fn read(self, device: &Device) -> Vec<(String, f64)> {
         if self.next == 0 {
@@ -2379,6 +2395,45 @@ impl PassTimer {
                 Some((name, ((end - start).max(0.0)) / 1.0e6))
             })
             .collect()
+    }
+}
+
+/// A frame's pass timings on their way back from the GPU ([`PassTimer::start_read`]).
+pub struct PendingPassTimings {
+    pool: euc_rhi::TimestampPool,
+    spans: Vec<(String, u32, u32)>,
+    readback: euc_rhi::Readback,
+}
+
+impl PendingPassTimings {
+    /// Per-pass GPU milliseconds once the frame has finished, `None` before. Never blocks;
+    /// call [`Device::poll`] between tries. The first `Some` frees the pool; a failed read
+    /// gives an empty list.
+    pub fn try_take(&mut self, device: &Device) -> Option<Vec<(String, f64)>> {
+        let bytes = self.readback.try_take()?;
+        device.destroy_timestamp_pool(self.pool);
+        let Ok(bytes) = bytes else {
+            return Some(Vec::new());
+        };
+        let period = f64::from(device.caps().timestamp_period_ns);
+        let ns = |slot: u32| {
+            let at = slot as usize * 8;
+            bytes
+                .get(at..at + 8)
+                .and_then(|b| b.try_into().ok())
+                .map(|b: [u8; 8]| u64::from_le_bytes(b) as f64 * period)
+        };
+        Some(
+            self.spans
+                .drain(..)
+                .filter_map(|(name, a, b)| Some((name, (ns(b)? - ns(a)?).max(0.0) / 1.0e6)))
+                .collect(),
+        )
+    }
+
+    /// Drops the read and frees the pool, for a frame whose timings are no longer wanted.
+    pub fn discard(self, device: &Device) {
+        device.destroy_timestamp_pool(self.pool);
     }
 }
 
