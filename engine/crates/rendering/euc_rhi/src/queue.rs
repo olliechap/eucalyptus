@@ -6,11 +6,12 @@
 //! values to those serials, which is how the spec's timeline fences work on this backend.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::command::{CommandList, PassMark};
+use crate::lost::LossState;
 use crate::staging::{self, StagingRing};
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
 use crate::RhiError;
@@ -36,7 +37,7 @@ pub(crate) struct Timeline {
     indices: Mutex<VecDeque<(u64, wgpu::SubmissionIndex)>>,
     /// Set once the device is lost; from then on nothing is submitted and `completed` stays
     /// where it was.
-    lost: Arc<AtomicBool>,
+    pub(crate) loss: Arc<LossState>,
     /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
     breadcrumbs: Mutex<VecDeque<(u64, Vec<PassMark>)>>,
     lost_at: Mutex<Option<LostSnapshot>>,
@@ -62,6 +63,7 @@ impl Timeline {
         errors: Arc<ErrorLog>,
         staging: Arc<StagingRing>,
         completed: Arc<AtomicU64>,
+        loss: Arc<LossState>,
     ) -> Self {
         Self {
             device,
@@ -71,49 +73,67 @@ impl Timeline {
             submitted: Mutex::new(0),
             completed,
             indices: Mutex::new(VecDeque::new()),
-            lost: Arc::new(AtomicBool::new(false)),
+            loss,
             breadcrumbs: Mutex::new(VecDeque::new()),
             lost_at: Mutex::new(None),
         }
     }
 
     pub(crate) fn is_lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
+        self.loss.is_lost()
     }
 
-    /// Marks the device lost, once: snapshots the serials and breadcrumbs first, so work the
-    /// dying device reports done afterwards does not move them. Returns false when it was
-    /// already lost.
+    /// Marks the device lost and snapshots the serials and breadcrumbs, so work the dying
+    /// device reports done afterwards does not move them. Returns false when it was already
+    /// lost.
     pub(crate) fn mark_lost(&self, reason: &str) -> bool {
-        if self.lost.swap(true, Ordering::AcqRel) {
+        if !self.loss.mark(reason) {
             return false;
         }
-        // The driver may report the loss from inside a submit or a poll on this thread, so
-        // the locks are only tried: a submit in progress lands no breadcrumbs.
-        let breadcrumbs: Vec<(u64, Vec<PassMark>)> = self
-            .breadcrumbs
-            .try_lock()
-            .map(|b| b.iter().cloned().collect())
-            .unwrap_or_default();
-        let submitted = self
-            .submitted
-            .try_lock()
-            .map(|s| *s)
-            .unwrap_or_else(|_| breadcrumbs.last().map_or(0, |(serial, _)| *serial));
-        let snapshot = LostSnapshot {
-            reason: reason.to_string(),
-            completed: self.completed(),
-            submitted,
-            breadcrumbs,
-        };
-        if let Ok(mut lost_at) = self.lost_at.lock() {
-            *lost_at = Some(snapshot);
-        }
+        self.take_snapshot();
         true
     }
 
+    /// Records the snapshot if none is. The driver may report the loss from inside a submit or
+    /// a poll on this thread, so the locks are only tried: a submit in progress lands no
+    /// breadcrumbs.
+    fn take_snapshot(&self) -> Option<LostSnapshot> {
+        let mut lost_at = self.lost_at.try_lock().ok()?;
+        if lost_at.is_none() {
+            let breadcrumbs: Vec<(u64, Vec<PassMark>)> = self
+                .breadcrumbs
+                .try_lock()
+                .map(|b| b.iter().cloned().collect())
+                .unwrap_or_default();
+            let submitted = self
+                .submitted
+                .try_lock()
+                .map(|s| *s)
+                .unwrap_or_else(|_| breadcrumbs.last().map_or(0, |(serial, _)| *serial));
+            *lost_at = Some(LostSnapshot {
+                reason: self.loss.reason(),
+                completed: self.completed(),
+                submitted,
+                breadcrumbs,
+            });
+        }
+        lost_at.clone()
+    }
+
+    /// The snapshot, taken now if a loss came in (the driver's callback, a caught poll panic)
+    /// without one. `Some` whenever the device is lost.
     pub(crate) fn lost_snapshot(&self) -> Option<LostSnapshot> {
-        self.lost_at.lock().ok().and_then(|l| l.clone())
+        if !self.is_lost() {
+            return None;
+        }
+        self.take_snapshot().or_else(|| {
+            Some(LostSnapshot {
+                reason: self.loss.reason(),
+                completed: self.completed(),
+                submitted: self.submitted(),
+                breadcrumbs: Vec::new(),
+            })
+        })
     }
 
     pub(crate) fn submitted(&self) -> u64 {
@@ -160,10 +180,10 @@ impl Timeline {
         let serial = *submitted;
         self.staging.after_submit(serial);
         let completed = Arc::clone(&self.completed);
-        let lost = Arc::clone(&self.lost);
+        let loss = Arc::clone(&self.loss);
         self.queue.on_submitted_work_done(move || {
             // A dying device runs its pending callbacks; they do not mean the work finished.
-            if !lost.load(Ordering::Acquire) {
+            if !loss.is_lost() {
                 completed.fetch_max(serial, Ordering::AcqRel);
             }
         });
@@ -193,10 +213,7 @@ impl Timeline {
 
     /// Checks for finished work without blocking.
     pub(crate) fn poll(&self) {
-        if self.is_lost() {
-            return;
-        }
-        if let Err(err) = self.device.poll(wgpu::PollType::Poll) {
+        if let Some(Err(err)) = self.loss.poll(&self.device, wgpu::PollType::Poll) {
             self.errors
                 .report(ValidationKind::Backend, format!("poll: {err}"));
         }
@@ -226,10 +243,12 @@ impl Timeline {
             submission_index: index,
             timeout,
         };
-        let result = self.device.poll(poll);
-        if let Some(lost) = self.lost_error() {
-            return Err(lost);
-        }
+        let result = self.loss.poll(&self.device, poll);
+        let Some(result) = result else {
+            return Err(self
+                .lost_error()
+                .unwrap_or(RhiError::DeviceLost(String::new())));
+        };
         match result {
             Ok(_) => {
                 self.completed.fetch_max(serial, Ordering::AcqRel);
@@ -245,10 +264,14 @@ impl Timeline {
             return Err(lost);
         }
         let serial = self.submitted();
-        let result = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if let Some(lost) = self.lost_error() {
-            return Err(lost);
-        }
+        let result = self
+            .loss
+            .poll(&self.device, wgpu::PollType::wait_indefinitely());
+        let Some(result) = result else {
+            return Err(self
+                .lost_error()
+                .unwrap_or(RhiError::DeviceLost(String::new())));
+        };
         match result {
             Ok(_) => {
                 self.completed.fetch_max(serial, Ordering::AcqRel);
@@ -263,8 +286,7 @@ impl Timeline {
         if !self.is_lost() {
             return None;
         }
-        let reason = self.lost_snapshot().map(|l| l.reason).unwrap_or_default();
-        Some(RhiError::DeviceLost(reason))
+        Some(RhiError::DeviceLost(self.loss.reason()))
     }
 }
 

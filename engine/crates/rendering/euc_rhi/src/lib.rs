@@ -91,7 +91,7 @@ pub use latency::{
     FallbackLatency, GpuProgress, LatencyProvider, LatencyReport, PacingClock, SystemClock,
     MAX_SLEEP_NS, PACING_MARGIN_NS, POLL_NS,
 };
-pub use lost::{DeviceLostInfo, GPU_CRASH_ATTACHMENT};
+pub use lost::{DeviceLostInfo, LostPass, GPU_CRASH_ATTACHMENT};
 pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use pipeline::{
     BlendMode, BytecodeSource, BytecodeTarget, ColorTarget, ComputePipelineDesc, ContentHash,

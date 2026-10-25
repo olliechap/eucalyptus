@@ -14,7 +14,7 @@ use crate::binding::{
 use crate::caps::{AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType};
 use crate::command::{CommandEncoder, TextureRegion};
 use crate::handle::{handle_type, Pool, RawHandle};
-use crate::lost::DeviceLostInfo;
+use crate::lost::{DeviceLostInfo, LossState};
 use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
 use crate::queue::{Fence, Queue, QueueKind, Timeline};
@@ -543,7 +543,7 @@ pub(crate) struct Shared {
     resources: RwLock<Resources>,
     layouts: Arc<LayoutStore>,
     pipelines: PipelineCache,
-    timeline: Arc<Timeline>,
+    pub(crate) timeline: Arc<Timeline>,
     errors: Arc<ErrorLog>,
     retired: Mutex<Vec<(u64, Retired)>>,
     frame_serials: Mutex<VecDeque<u64>>,
@@ -602,18 +602,15 @@ impl Device {
             };
             sink.report(kind, error.to_string());
         }));
-        // The callback reaches the timeline weakly: the `wgpu` device it is registered on lives
-        // inside the timeline.
-        let lost_timeline: Arc<std::sync::OnceLock<std::sync::Weak<Timeline>>> = Arc::default();
-        let lost_target = Arc::clone(&lost_timeline);
+        // The loss state exists before the callback that sets it, so no loss is dropped.
+        let loss = Arc::new(LossState::default());
+        let lost_flag = Arc::clone(&loss);
         let lost_sink = Arc::clone(&errors);
         device.set_device_lost_callback(move |reason, message| {
             // `Destroyed` is a device dropped on purpose, or `Device::simulate_loss`, which
-            // marks the timeline itself.
+            // marks the loss itself.
             if reason != wgpu::DeviceLostReason::Destroyed {
-                if let Some(timeline) = lost_target.get().and_then(std::sync::Weak::upgrade) {
-                    timeline.mark_lost(&message);
-                }
+                lost_flag.mark(&message);
                 lost_sink.report(ValidationKind::Backend, format!("device lost: {message}"));
             }
         });
@@ -640,6 +637,7 @@ impl Device {
             info.backend,
             desc.staging,
             Arc::clone(&completed),
+            Arc::clone(&loss),
         ));
         let timeline = Arc::new(Timeline::new(
             device.clone(),
@@ -647,8 +645,8 @@ impl Device {
             Arc::clone(&errors),
             staging,
             completed,
+            loss,
         ));
-        let _ = lost_timeline.set(Arc::downgrade(&timeline));
         Ok(Device {
             shared: Arc::new(Shared {
                 label: desc.label.clone(),
@@ -716,10 +714,12 @@ impl Device {
     /// What the device was doing when it was lost; `None` while it is not.
     pub fn lost_info(&self) -> Option<DeviceLostInfo> {
         let snapshot = self.shared.timeline.lost_snapshot()?;
+        let pipelines = self.pipeline_cache();
         Some(DeviceLostInfo::new(
             snapshot,
             self.shared.last_frame.load(Ordering::Acquire),
             self.shared.errors.recent(),
+            |handle| pipelines.label(handle),
         ))
     }
 

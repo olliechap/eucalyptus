@@ -382,9 +382,15 @@ if it can simulate loss, otherwise on the fake path.
 
 **Built.** The breadcrumbs are kept on the CPU, per submit. `wgpu` cannot write a buffer between
 passes from the command stream, and nothing can be mapped after a loss. Every render and compute
-pass records a `PassMark` (its label and the labels of the pipelines it binds), and
+pass records a `PassMark` (its label and the handles of the pipelines it binds; the labels are
+looked up only on a loss), and
 `CommandEncoder::breadcrumb(name)` names a copy-only list. The timeline keeps the marks of the last
-64 submits by serial. A loss, reported by the driver or made by `Device::simulate_loss(reason)`
+64 submits by serial. The loss state is made before the `wgpu` lost callback is registered, so an early loss is not
+dropped, and the snapshot is taken on first read when the callback could not take it, so
+`lost_info` is `Some` whenever `is_lost` is true. `wgpu` 30 panics inside `Device::poll` on a
+driver loss (`handle_error_fatal`), so every poll (timeline poll, wait, wait idle and the staging
+ring's) goes through a guard that catches it and marks the loss. A loss, reported by the driver,
+caught in a poll, or made by `Device::simulate_loss(reason)`
 (which marks the timeline, then calls `wgpu`'s `destroy` so the real driver path runs), snapshots
 the completed and submitted serials and the marks. Pending work-done callbacks no longer move the
 completed serial. `Device::lost_info` gives a `DeviceLostInfo`:
@@ -411,7 +417,14 @@ uploaded. `render` returns an error only if no new device can be made. Tests:
 `lost.rs`; diagnostics' `attachments_round_trip_and_old_reports_still_read`; and the client's
 `recreate_after_loss`. Not built: vendor crash dumps (a licence decision with the native backends,
 P4), the `rhi.simulate_device_lost` agent command (engine-mcp), and reading `rhi.breadcrumbs`
-(phase 4; the marks are always kept). The windowed recovery path is not tested on a real window.
+(phase 4; the marks are always kept). The windowed recovery path is not tested on a real window. Decided in review (under Ollie's
+delegation): the client rebuilds and the RHI never recovers in place; a device stays lost for its
+whole life, every call after the loss returns `DeviceLost` or does nothing and never panics, and
+waits return at once. Not built: a device epoch in handles, so an old handle is refused by a new
+device; async recovery for the web; the studio's and headless sessions' reuse of
+`recover_device`; capped blocking waits; retrying recovery with backoff. Tests added in review:
+`a_panicking_poll_becomes_the_loss` and
+`a_driver_loss_and_a_caught_poll_panic_report_on_a_real_device`.
 
 ### RHI-09 Conformance suite to 300 tests
 

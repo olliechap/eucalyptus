@@ -341,11 +341,13 @@ pub struct EncoderStats {
 
 /// A breadcrumb: one pass a command list recorded, with the pipelines it bound, kept by the
 /// device per submit so a device loss can say which passes were on the GPU (RHI-08).
+/// Recording one costs the pass's label and a handle per pipeline; labels are looked up only
+/// when the device is lost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassMark {
     pub name: String,
-    /// Labels of the pipelines bound in the pass, in first-bound order.
-    pub pipelines: Vec<String>,
+    /// The pipelines bound in the pass, in first-bound order.
+    pub pipelines: Vec<PipelineHandle>,
 }
 
 /// A pass's query set with its begin and end slots.
@@ -901,10 +903,10 @@ impl CommandEncoder {
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
         if let Some(mark) = self.passes.last_mut()
-            && let Some(label) = self.device.pipeline_cache().label(pipeline)
-            && !mark.pipelines.contains(&label)
+            && mark.pipelines.last() != Some(&pipeline)
+            && !mark.pipelines.contains(&pipeline)
         {
-            mark.pipelines.push(label);
+            mark.pipelines.push(pipeline);
         }
         let result = self.device.pipeline_cache().compiled(pipeline);
         match (&mut self.pass, result) {
