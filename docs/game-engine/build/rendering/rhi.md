@@ -210,7 +210,7 @@ completes rather than at present, which would also catch a GPU hang on frame 1.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | RHI-05 | todo |
+| P3a | S | RHI-05 | review |
 
 **Goal.** A `cargo fuzz` target on `pso_disk::decode`, as the module spec's fuzz row asks (1
 CPU-hour nightly, zero crashes), seeded with files the tests write.
@@ -218,6 +218,27 @@ CPU-hour nightly, zero crashes), seeded with files the tests write.
 **Read first.** `src/pso_disk.rs`; the module spec's "Testing and acceptance criteria".
 
 **Done when.** The target builds and a 10-minute local run finds nothing; `cargo run -p xtask -- ci`.
+
+**Built.** `engine/fuzz` is a `cargo fuzz` crate (`euc_fuzz`) outside the engine workspace
+(`exclude = ["fuzz"]`, its own `[workspace]`), on its own pinned nightly
+(`fuzz/rust-toolchain.toml`); the engine stays on 1.99. Its target `pso_decode` calls
+`euc_rhi::fuzzing::decode_pso_cache`, a `#[doc(hidden)]` entry behind the `fuzzing` feature (off by
+default, on only from `engine/fuzz`; also compiled under `cfg(test)`, so the stable ci builds and
+tests it). The entry decodes the bytes as given, then again with the checksum resealed, since a
+mutated file almost never passes the checksum and the parsing behind it would go unfuzzed; what
+decodes must also re-encode and decode. `decode` and `Fingerprint` stay `pub(crate)`. Seeds:
+`fuzz/seeds/pso_decode/` holds five files from `encode` (keys and a blob, keys only, empty, another
+driver, unsorted keys); `fuzz_seeds_are_current` checks them byte for byte and
+`EUC_FUZZ_BLESS=1` rewrites them, and `the_fuzz_entry_survives_its_seeds_mutated` runs 20,000
+mutated seeds on stable. Licence: `libfuzzer-sys` bundles LLVM's libFuzzer under NCSA, which the
+engine's allow list lacks; `fuzz/deny.toml` adds it for this dev-only tool and `engine/deny.toml` is
+unchanged, signed off by a person on 2026-10-25. Run: from `engine/fuzz`, `cargo fuzz run pso_decode corpus/pso_decode seeds/pso_decode -s
+none --debug-assertions -- -max_total_time=600` (3600 for the nightly hour, by a person or a
+scheduled job, since GitHub Actions is off); `-s none` because the decode path is safe Rust.
+The 10-minute local run (nightly-2026-10-01, 2026-10-25): 132,423,331 runs in 601 s, coverage
+80 to 152 edges, corpus 5 to 169 inputs, no crash and no artifact. The module spec's fuzz row also
+names the `pso_manifest.ron` parser, which lives in materials and
+packaging, not here; this WP does not cover it.
 
 ### RHI-06 Staging ring
 

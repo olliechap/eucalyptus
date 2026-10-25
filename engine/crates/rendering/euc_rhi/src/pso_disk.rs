@@ -201,6 +201,69 @@ pub(crate) fn decode(bytes: &[u8], expected: Fingerprint) -> Result<Loaded, PsoC
     })
 }
 
+/// Rewrites the checksum in a file's last 8 bytes to match the rest, so a fuzzer's mutations
+/// reach the parsing behind the checksum. Short files are left as they are.
+#[cfg(any(test, feature = "fuzzing"))]
+fn reseal(bytes: &mut [u8]) {
+    if let Some(at) = bytes.len().checked_sub(CHECKSUM_BYTES) {
+        let sum = checksum(&bytes[..at]);
+        bytes[at..].copy_from_slice(&sum.to_le_bytes());
+    }
+}
+
+/// The fingerprint the fuzz seeds and the tests' files carry.
+#[cfg(any(test, feature = "fuzzing"))]
+const FUZZ_PRINT: Fingerprint = Fingerprint {
+    backend: 1,
+    vendor: 0x10de,
+    device: 0x2684,
+    driver: 0xfeed,
+};
+
+/// The fuzz target's entry (RHI-20, `engine/fuzz`): decodes `bytes` as given, then again with
+/// the checksum resealed, against the seeds' fingerprint. Neither may panic.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz_decode(bytes: &[u8]) {
+    let _ = decode(bytes, FUZZ_PRINT);
+    let mut sealed = bytes.to_vec();
+    reseal(&mut sealed);
+    if let Ok(loaded) = decode(&sealed, FUZZ_PRINT) {
+        // What decode accepts must survive its own encoder.
+        let blob = loaded.blob.as_ref().map_or(&[][..], |b| b.0.as_slice());
+        assert!(decode(&encode(FUZZ_PRINT, &loaded.keys, blob), FUZZ_PRINT).is_ok());
+    }
+}
+
+/// The seed files under `engine/fuzz/seeds/pso_decode/`, by name.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let keys: Vec<PipelineKey> = (1..=6).map(|k| PipelineKey(k * 0x9e37_79b9)).collect();
+    let other = Fingerprint {
+        driver: 0xbeef,
+        ..FUZZ_PRINT
+    };
+    // decode does not need sorted keys, though encode writes them sorted: swap two and reseal.
+    let mut unsorted = encode(FUZZ_PRINT, &keys[..3], &[]);
+    let (a, b) = (HEADER_BYTES, HEADER_BYTES + 8);
+    for i in 0..8 {
+        unsorted.swap(a + i, b + i);
+    }
+    reseal(&mut unsorted);
+    vec![
+        (
+            "keys_and_blob.mpso",
+            encode(FUZZ_PRINT, &keys, b"driver pipeline cache blob"),
+        ),
+        ("keys_only.mpso", encode(FUZZ_PRINT, &keys, &[])),
+        ("empty.mpso", encode(FUZZ_PRINT, &[], &[])),
+        (
+            "other_driver.mpso",
+            encode(other, &keys, b"blob from another driver"),
+        ),
+        ("unsorted_keys.mpso", unsorted),
+    ]
+}
+
 fn checksum(bytes: &[u8]) -> u64 {
     let mut hasher = StableHasher::default();
     hasher.write(bytes);
@@ -266,12 +329,50 @@ pub(crate) fn driver_cache(
 mod tests {
     use super::*;
 
-    const PRINT: Fingerprint = Fingerprint {
-        backend: 1,
-        vendor: 0x10de,
-        device: 0x2684,
-        driver: 0xfeed,
-    };
+    const PRINT: Fingerprint = FUZZ_PRINT;
+
+    /// The checked-in fuzz seeds match what `encode` writes today. `EUC_FUZZ_BLESS=1` rewrites
+    /// them; a plain run never writes into the repository.
+    #[test]
+    fn fuzz_seeds_are_current() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fuzz/seeds/pso_decode");
+        let bless = std::env::var_os("EUC_FUZZ_BLESS").is_some();
+        for (name, bytes) in fuzz_seeds() {
+            fuzz_decode(&bytes);
+            let path = dir.join(name);
+            if bless {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let on_disk = std::fs::read(&path).unwrap_or_else(|err| {
+                panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display())
+            });
+            assert!(
+                on_disk == bytes,
+                "{name} is stale; run with EUC_FUZZ_BLESS=1"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fuzz_entry_survives_its_seeds_mutated() {
+        let mut rng = 0x2545_f491_4f6c_dd1d_u64;
+        for (_, seed) in fuzz_seeds() {
+            for _ in 0..2_000 {
+                let mut bytes = seed.clone();
+                for _ in 0..1 + (rng % 4) {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    let at = (rng as usize) % bytes.len();
+                    bytes[at] = (rng >> 32) as u8;
+                }
+                fuzz_decode(&bytes);
+                fuzz_decode(&bytes[..(rng as usize) % bytes.len()]);
+            }
+        }
+    }
 
     fn keys() -> Vec<PipelineKey> {
         vec![

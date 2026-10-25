@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# The fuzz targets build on their own nightly with `cargo fuzz` (RHI-20).
+exclude = ["fuzz"]
 members = [
     "xtask",
     "crates/core/euc_math",
