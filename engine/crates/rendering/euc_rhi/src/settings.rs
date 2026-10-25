@@ -1,5 +1,7 @@
 //! The `rhi.*` settings this crate reads, from `rhi.settings.ron`.
 
+use std::path::PathBuf;
+
 use euc_reflect::settings::{Resolved, SettingValue};
 
 use crate::swapchain::PresentMode;
@@ -12,6 +14,32 @@ pub const MAX_FRAMES_IN_FLIGHT: &str = "rhi.max_frames_in_flight";
 pub const VALIDATE: &str = "rhi.validate";
 /// `rhi.api_validation`: the native API's validation layer, at instance creation.
 pub const API_VALIDATION: &str = "rhi.api_validation";
+/// `rhi.pso_cache_path`: the folder compiled pipelines persist in; empty is the platform's cache
+/// folder.
+pub const PSO_CACHE_PATH: &str = "rhi.pso_cache_path";
+/// The cache file's name inside that folder.
+pub const PSO_CACHE_FILE: &str = "pipelines.mpso";
+
+/// The `.mpso` file `rhi.pso_cache_path` names for application `app`, for
+/// [`crate::DeviceDesc::pso_cache`]: by default the user's cache folder for that application,
+/// never the install folder or a package. `None` when the setting is empty and the platform has no
+/// cache folder, and always on the web, which has no file system to keep a driver blob in.
+pub fn pso_cache_file(lookup: &dyn Fn(&str) -> Option<SettingValue>, app: &str) -> Option<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let folder = lookup(PSO_CACHE_PATH)
+        .as_ref()
+        .and_then(SettingValue::as_str)
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from);
+    let folder = match folder {
+        Some(folder) => folder,
+        None => euc_platform::known_dir(app, euc_platform::KnownDir::Cache).ok()?,
+    };
+    Some(folder.join(PSO_CACHE_FILE))
+}
 
 /// RHI settings with their defaults from `rhi.settings.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,5 +112,23 @@ mod tests {
         assert_eq!(settings.max_frames_in_flight, 3);
         assert_eq!(settings.validate, RhiSettings::default().validate);
         assert!(!settings.api_validation);
+    }
+
+    #[test]
+    fn the_cache_file_follows_the_setting() {
+        let set =
+            |key: &str| (key == PSO_CACHE_PATH).then(|| SettingValue::Text("/games/cache".into()));
+        assert_eq!(
+            pso_cache_file(&set, "game"),
+            Some(PathBuf::from("/games/cache").join(PSO_CACHE_FILE))
+        );
+        // Empty is the platform's cache folder for the application, when it has one.
+        let empty = |_: &str| Some(SettingValue::Text(String::new()));
+        if let Ok(folder) = euc_platform::known_dir("game", euc_platform::KnownDir::Cache) {
+            assert_eq!(
+                pso_cache_file(&empty, "game"),
+                Some(folder.join(PSO_CACHE_FILE))
+            );
+        }
     }
 }

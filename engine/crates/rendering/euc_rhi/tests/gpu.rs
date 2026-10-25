@@ -954,3 +954,133 @@ fn unsupported_bc_reports_unsupported() {
         result.err()
     );
 }
+
+/// A device whose pipelines persist in `path` (RHI-05).
+fn cached_device(path: &std::path::Path) -> Option<Device> {
+    let desc = DeviceDesc {
+        pso_cache: Some(path.to_path_buf()),
+        ..DeviceDesc::default()
+    };
+    match Device::headless_with(&desc) {
+        Ok(device) => Some(device),
+        Err(RhiError::NoAdapter) => None,
+        Err(err) => panic!("device: {err}"),
+    }
+}
+
+fn cache_file(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("euc_rhi_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("pipelines.mpso")
+}
+
+/// Two pipelines, so a second run has more than one key to find.
+fn cached_pipelines(library: &ShaderLibrary) -> Vec<PipelineDesc> {
+    (1..=2)
+        .map(|n| {
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: format!("cached {n}"),
+                shader: library.stage(
+                    &format!("@compute @workgroup_size({n}) fn main() {{}}"),
+                    "main",
+                ),
+                layouts: Vec::new(),
+                push_constant_bytes: 0,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn second_run_hits_cache() {
+    let path = cache_file("second_run");
+    let library = ShaderLibrary::new();
+    let descs = cached_pipelines(&library);
+    {
+        let Some(first) = cached_device(&path) else {
+            return;
+        };
+        let report = first.pipeline_cache().disk_report().unwrap();
+        assert_eq!((report.loaded_keys, report.dropped), (0, None));
+        assert_eq!(first.pipeline_cache().prewarm(&descs, &library), 2);
+        let stats = first.pipeline_cache().stats();
+        assert_eq!((stats.disk_hits, stats.disk_misses), (0, 2));
+        // Dropping the device writes the file.
+    }
+    assert!(path.exists(), "the first run saved its pipelines");
+    let second = cached_device(&path).unwrap();
+    let report = second.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.loaded_keys, 2);
+    assert_eq!(report.dropped, None);
+    // Only Vulkan keeps a driver blob; every backend keeps the keys.
+    if report.driver_cache {
+        assert_eq!(second.info().backend, BackendKind::Vulkan);
+        assert!(report.blob_bytes > 0, "the driver blob was handed back");
+    }
+    for desc in &descs {
+        let handle = second.pipeline_cache().get_or_create(desc, &library);
+        assert_eq!(
+            second
+                .pipeline_cache()
+                .wait(handle, Duration::from_secs(30)),
+            PipelineStatus::Ready
+        );
+    }
+    let stats = second.pipeline_cache().stats();
+    assert_eq!((stats.disk_hits, stats.disk_misses), (2, 0));
+    assert_eq!(stats.blocking_compiles, 0, "nothing compiled on the caller");
+    // Nothing new compiled, so saving again keeps the same keys.
+    assert!(second.pipeline_cache().save_to_disk().unwrap() > 0);
+    drop(second);
+    let third = cached_device(&path).unwrap();
+    assert_eq!(third.pipeline_cache().disk_report().unwrap().loaded_keys, 2);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn corrupt_cache_is_dropped() {
+    let path = cache_file("corrupt");
+    let library = ShaderLibrary::new();
+    let descs = cached_pipelines(&library);
+    {
+        let Some(first) = cached_device(&path) else {
+            return;
+        };
+        first.pipeline_cache().prewarm(&descs, &library);
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x5a;
+    std::fs::write(&path, &bytes).unwrap();
+    let device = cached_device(&path).unwrap();
+    let report = device.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.dropped, Some(PsoCacheDrop::Checksum));
+    assert_eq!((report.loaded_keys, report.blob_bytes), (0, 0));
+    assert!(
+        device
+            .take_validation_errors()
+            .iter()
+            .any(|e| e.message.contains("pipeline cache")),
+        "the drop is reported"
+    );
+    // The device still works and the next save replaces the damaged file.
+    assert_eq!(device.pipeline_cache().prewarm(&descs, &library), 2);
+    drop(device);
+    let again = cached_device(&path).unwrap();
+    let report = again.pipeline_cache().disk_report().unwrap();
+    assert_eq!((report.loaded_keys, report.dropped), (2, None));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_device_without_a_cache_path_writes_nothing() {
+    let Some(device) = device() else { return };
+    assert!(device.pipeline_cache().disk_report().is_none());
+    assert!(device.pipeline_cache().save_to_disk().is_err());
+    let library = ShaderLibrary::new();
+    device
+        .pipeline_cache()
+        .prewarm(&cached_pipelines(&library), &library);
+    let stats = device.pipeline_cache().stats();
+    assert_eq!((stats.disk_hits, stats.disk_misses), (0, 0));
+}
