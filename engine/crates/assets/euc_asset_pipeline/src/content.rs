@@ -419,7 +419,18 @@ impl Content {
         self.sounds_media(paths)?
             .into_iter()
             .zip(paths)
-            .map(|(media, path)| media.into_pcm().map_err(|e| context(path, e)))
+            .map(|(media, path)| match media.into_pcm() {
+                Ok(wav) => Ok(wav),
+                // Packets that fail to decode fall back like a header that fails to parse.
+                Err(err) => self.fall_back(
+                    path,
+                    types::AUDIO,
+                    "sound",
+                    PlaceholderKind::Sound,
+                    Err(context(path, err)),
+                    placeholder_sound,
+                ),
+            })
             .collect()
     }
 
