@@ -1784,7 +1784,11 @@ impl AudioEngine {
             let mut cast = Vec::with_capacity(emitters.len());
             for e in &emitters {
                 if let Some(pose) = self.emitters.get(e) {
-                    rays.extend(occlusion_rays(listener, pose.position));
+                    rays.extend(occlusion_rays(
+                        listener,
+                        pose.position,
+                        Entity::from_bits(*e),
+                    ));
                     cast.push(*e);
                 }
             }

@@ -8,6 +8,7 @@
 //! audio thread from a fixed delay line, for the most audible voices up to `snd.hrtf_voices`
 //! (threat cues first). Measured SOFA sets with partitioned convolution are a later step.
 
+use euc_ecs::Entity;
 use euc_math::{Vec3, WorldPos};
 
 use crate::event::SwitchId;
@@ -148,6 +149,8 @@ pub fn capped_duck_db(total_db: f32, competitive: bool) -> f32 {
 pub struct AcousticRay {
     pub from: WorldPos,
     pub to: WorldPos,
+    /// The emitter the ray is cast for, so the query can ignore the emitter's own body.
+    pub emitter: Option<Entity>,
 }
 
 /// What a ray met: the share of sound that gets through (1 for a clear path), the low-pass the
@@ -184,7 +187,11 @@ impl<F: FnMut(&AcousticRay) -> OcclusionResult> AcousticQuery for F {
 
 /// The rays for one emitter: the direct path and four around the emitter, half a metre to each
 /// side and up and down across the line of sight.
-pub fn occlusion_rays(listener: WorldPos, emitter: WorldPos) -> [AcousticRay; 5] {
+pub fn occlusion_rays(
+    listener: WorldPos,
+    emitter: WorldPos,
+    source: Option<Entity>,
+) -> [AcousticRay; 5] {
     let dir = emitter.relative_to(listener).normalize_or_zero();
     let mut side = dir.cross(Vec3::UP).normalize_or_zero();
     if side == Vec3::ZERO {
@@ -194,6 +201,7 @@ pub fn occlusion_rays(listener: WorldPos, emitter: WorldPos) -> [AcousticRay; 5]
     let at = |offset: Vec3| AcousticRay {
         from: listener,
         to: emitter.offset(offset),
+        emitter: source,
     };
     [
         at(Vec3::ZERO),
@@ -300,6 +308,7 @@ mod tests {
         let rays = occlusion_rays(
             WorldPos::ORIGIN,
             WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, 10.0)),
+            None,
         );
         assert_eq!(
             rays[0].to,

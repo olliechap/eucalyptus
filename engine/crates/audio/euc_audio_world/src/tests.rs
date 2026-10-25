@@ -19,9 +19,9 @@ struct Wall {
 struct FakeWalls(Vec<Wall>);
 
 impl SurfaceHits for FakeWalls {
-    fn surfaces(&self, from: WorldPos, to: WorldPos, out: &mut Vec<SurfaceType>) {
+    fn surfaces(&self, ray: &AcousticRay, out: &mut Vec<SurfaceType>) {
         out.clear();
-        let (a, b) = (from.0, to.0);
+        let (a, b) = (ray.from.0, ray.to.0);
         let mut crossed: Vec<(f64, SurfaceType)> = self
             .0
             .iter()
@@ -119,16 +119,19 @@ fn rays_through_a_fake_world() {
         AcousticRay {
             from: wp(0.0, 0.0, 0.0),
             to: wp(5.0, 0.0, 0.0),
+            emitter: None,
         },
         // Through the brick beside the doorway, then the glass.
         AcousticRay {
             from: wp(0.0, 0.0, 3.0),
             to: wp(5.0, 0.0, 3.0),
+            emitter: None,
         },
         // Short of every wall.
         AcousticRay {
             from: wp(0.0, 0.0, 0.0),
             to: wp(1.0, 0.0, 0.0),
+            emitter: None,
         },
     ];
     let mut out = [OcclusionResult::CLEAR; 3];
@@ -153,6 +156,7 @@ fn batches_on_jobs_match_inline() {
         .map(|i| AcousticRay {
             from: wp(0.0, 0.0, 0.0),
             to: wp(5.0, 0.0, f64::from(i) * 0.01 - 1.0),
+            emitter: None,
         })
         .collect();
     let mut inline = vec![OcclusionResult::CLEAR; rays.len()];

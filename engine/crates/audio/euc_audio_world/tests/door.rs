@@ -9,7 +9,7 @@ use euc_audio::{
     SoundEvent, SoundEventId, SpatialMode, BANK_VERSION,
 };
 use euc_audio_world::{
-    AudioEmitter, AudioListener, AudioWorld, SurfaceTransmission, TransmissionTable,
+    AudioEmitter, AudioListener, AudioWorld, SurfaceTransmission, TransmissionTable, RAYS_PER_JOB,
 };
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_kernel::JobSystem;
@@ -39,12 +39,20 @@ struct Fixture {
     audio: AudioEngine,
     sync: AudioWorld,
     door: Entity,
+    me: Entity,
     shot: Entity,
+}
+
+/// A body for a person: a capsule 1.7 m tall around `at`.
+fn body(world: &mut World, e: Entity) {
+    world
+        .insert(e, Collider::new(ShapeRef::capsule(0.6, 0.25)))
+        .unwrap();
 }
 
 /// The wall is the plane z = -3, 0.2 m thick, with a doorway 1.2 m wide and 2.2 m tall
 /// centred on x = 0. The listener stands 3 m in front of it at head height, the emitter 1 m
-/// behind it.
+/// behind it. Both have bodies, which their own rays must not count.
 fn fixture(jobs: Option<Arc<JobSystem>>) -> Fixture {
     let mut materials = MaterialTable::new();
     let wood = materials
@@ -93,11 +101,13 @@ fn fixture(jobs: Option<Arc<JobSystem>>) -> Fixture {
     world
         .insert(me, WorldTransform::at(wp(0.0, 1.6, 0.0)))
         .unwrap();
+    body(&mut world, me);
     let shot = world.spawn();
     world.insert(shot, AudioEmitter::default()).unwrap();
     world
         .insert(shot, WorldTransform::at(wp(0.0, 1.0, -4.0)))
         .unwrap();
+    body(&mut world, shot);
 
     let mut audio = AudioEngine::new(AudioConfig::default()).unwrap();
     audio.load_media("tone", &[0.5; 96_000], 1, 48_000).unwrap();
@@ -138,6 +148,7 @@ fn fixture(jobs: Option<Arc<JobSystem>>) -> Fixture {
         audio,
         sync,
         door,
+        me,
         shot,
     }
 }
@@ -184,14 +195,69 @@ fn door_fixture_shut_then_open() {
     assert!(wall.lowpass_hz < 1_600.0, "{wall:?}");
 }
 
+/// Standing 0.3 m from the shut door or a wall, on either side, still hears through it.
+#[test]
+fn hugging_the_door_or_wall_stays_occluded() {
+    let mut f = fixture(None);
+    let place = |f: &mut Fixture, me: WorldPos, shot: WorldPos| {
+        f.world.get_mut::<WorldTransform>(f.me).unwrap().position = me;
+        f.world.get_mut::<WorldTransform>(f.shot).unwrap().position = shot;
+    };
+    // The door's faces are at z = -2.95 and -3.05, the wall's at -2.9 and -3.1.
+    place(&mut f, wp(0.0, 1.6, -2.65), wp(0.0, 1.0, -3.35));
+    f.audio
+        .post(SoundEventId::from_name("src"), Some(f.shot), &[]);
+    f.settle();
+    let door = f.audio.occlusion(f.shot).unwrap();
+    assert!((door.transmission - 0.5).abs() < 0.02, "{door:?}");
+    assert_eq!(door.hits, 1);
+    place(&mut f, wp(3.0, 1.6, -2.6), wp(3.0, 1.0, -3.4));
+    f.settle();
+    let wall = f.audio.occlusion(f.shot).unwrap();
+    assert!((wall.transmission - 0.25).abs() < 0.02, "{wall:?}");
+    assert_eq!(wall.hits, 1);
+}
+
+/// Nine emitters cast 45 rays a batch, more than [`RAYS_PER_JOB`], so the batch runs on jobs:
+/// each emitter's occlusion matches the inline run.
 #[test]
 fn door_fixture_on_jobs_matches() {
     let run = |jobs: Option<Arc<JobSystem>>| {
         let mut f = fixture(jobs);
-        f.audio
-            .post(SoundEventId::from_name("src"), Some(f.shot), &[]);
+        let mut emitters = vec![f.shot];
+        for i in 0..8 {
+            let e = f.world.spawn();
+            f.world.insert(e, AudioEmitter::default()).unwrap();
+            let x = -4.0 + f64::from(i);
+            f.world
+                .insert(e, WorldTransform::at(wp(x, 1.0, -4.5)))
+                .unwrap();
+            emitters.push(e);
+        }
+        f.frame();
+        for e in &emitters {
+            f.audio.post(SoundEventId::from_name("src"), Some(*e), &[]);
+        }
+        let before = f.audio.stats().occlusion_rays;
         f.settle();
-        f.audio.occlusion(f.shot).unwrap()
+        let cast = f.audio.stats().occlusion_rays - before;
+        assert!(cast >= 45 && cast.is_multiple_of(45), "{cast} rays");
+        const { assert!(45 > RAYS_PER_JOB) };
+        emitters
+            .iter()
+            .map(|e| f.audio.occlusion(*e).unwrap())
+            .collect::<Vec<_>>()
     };
-    assert_eq!(run(None), run(Some(Arc::new(JobSystem::new(2)))));
+    let inline = run(None);
+    assert_eq!(inline, run(Some(Arc::new(JobSystem::new(2)))));
+    // Behind the door and behind the wall both occlude, by different amounts.
+    let door = inline
+        .iter()
+        .filter(|o| (o.transmission - 0.5).abs() < 0.02)
+        .count();
+    let wall = inline
+        .iter()
+        .filter(|o| (o.transmission - 0.25).abs() < 0.02)
+        .count();
+    assert!(door >= 1 && wall >= 1, "{inline:?}");
 }

@@ -10,11 +10,15 @@
 //!
 //! A ray's result comes from the surfaces it crosses: each hit's physics material names a
 //! [`SurfaceType`], and the audio-owned [`TransmissionTable`] gives that surface's share of sound
-//! let through and its low-pass. Shares multiply; the lowest low-pass wins.
+//! let through and its low-pass. Shares multiply; the lowest low-pass wins. The listener's own
+//! body and the ray's emitter's are ignored by entity, so a wall right beside either still
+//! blocks. Physics reports one hit per collider, so a triangle mesh counts as one surface
+//! however many of its walls a ray crosses.
 //!
 //! Portal paths, reverb zones and the `Underwater` listener need world-partition interiors and
 //! the environment module, and come with AUD-07 and AUD-08.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -112,9 +116,9 @@ impl TransmissionTable {
 /// The geometry acoustic rays are cast against. [`PhysicsScene`] is the real one; tests use a
 /// fake.
 pub trait SurfaceHits: Send + Sync + 'static {
-    /// The surfaces the segment from `from` to `to` crosses, nearest first, into `out` (cleared
+    /// The surfaces `ray` crosses from its start to its end, nearest first, into `out` (cleared
     /// first).
-    fn surfaces(&self, from: WorldPos, to: WorldPos, out: &mut Vec<SurfaceType>);
+    fn surfaces(&self, ray: &AcousticRay, out: &mut Vec<SurfaceType>);
 }
 
 /// Physics' snapshot of one tick, as acoustic geometry.
@@ -123,23 +127,31 @@ pub struct PhysicsScene {
     query: Arc<SceneQuery>,
     surfaces: Arc<[SurfaceType]>,
     filter: QueryFilter,
-    end_skin_m: f32,
+    listener: Option<Entity>,
+}
+
+/// Hits this close to either end of a ray are contacts, not walls between.
+pub const CONTACT_SKIN_M: f32 = 0.02;
+
+thread_local! {
+    /// Each thread's scratch hits, so a ray allocates nothing once it has grown.
+    static HITS: RefCell<Vec<RayHit>> = const { RefCell::new(Vec::new()) };
 }
 
 impl PhysicsScene {
-    /// Hits closer than `end_skin_m` to either end of a ray are ignored: they are the listener's
-    /// own body and the emitter's.
+    /// Rays ignore the colliders of `listener` and of each ray's emitter, and hits within
+    /// [`CONTACT_SKIN_M`] of either end.
     pub fn new(
         query: Arc<SceneQuery>,
         materials: &MaterialTable,
         filter: QueryFilter,
-        end_skin_m: f32,
+        listener: Option<Entity>,
     ) -> Self {
         Self {
             query,
             surfaces: surface_types(materials),
             filter,
-            end_skin_m: end_skin_m.max(0.0),
+            listener,
         }
     }
 
@@ -164,21 +176,27 @@ fn surface_types(materials: &MaterialTable) -> Arc<[SurfaceType]> {
 }
 
 impl SurfaceHits for PhysicsScene {
-    fn surfaces(&self, from: WorldPos, to: WorldPos, out: &mut Vec<SurfaceType>) {
+    fn surfaces(&self, ray: &AcousticRay, out: &mut Vec<SurfaceType>) {
         out.clear();
-        let dir = to.relative_to(from);
+        let dir = ray.to.relative_to(ray.from);
         let length = dir.length();
-        if !length.is_finite() || length <= 2.0 * self.end_skin_m {
+        if !length.is_finite() || length <= 2.0 * CONTACT_SKIN_M {
             return;
         }
-        let ray = Ray::new(from, dir, length);
-        let mut hits = Vec::new();
-        self.query.raycast_all(&ray, &self.filter, &mut hits);
-        out.extend(
-            hits.iter()
-                .filter(|h| h.distance >= self.end_skin_m && h.distance <= length - self.end_skin_m)
-                .map(|h| self.surface(h)),
-        );
+        let own = |e: Option<Entity>| e.is_some() && (e == self.listener || e == ray.emitter);
+        HITS.with(|hits| {
+            let mut hits = hits.borrow_mut();
+            self.query
+                .raycast_all(&Ray::new(ray.from, dir, length), &self.filter, &mut hits);
+            out.extend(
+                hits.iter()
+                    .filter(|h| !own(h.entity))
+                    .filter(|h| {
+                        h.distance >= CONTACT_SKIN_M && h.distance <= length - CONTACT_SKIN_M
+                    })
+                    .map(|h| self.surface(h)),
+            );
+        });
     }
 }
 
@@ -221,7 +239,7 @@ impl<S: SurfaceHits> AcousticQuery for PhysicsAcoustics<S> {
                         chunk
                             .iter()
                             .map(|ray| {
-                                scene.surfaces(ray.from, ray.to, &mut surfaces);
+                                scene.surfaces(ray, &mut surfaces);
                                 table.combine(&surfaces)
                             })
                             .collect::<Vec<_>>()
@@ -233,7 +251,7 @@ impl<S: SurfaceHits> AcousticQuery for PhysicsAcoustics<S> {
             }
             _ => {
                 for (ray, slot) in rays.iter().zip(out.iter_mut()) {
-                    self.scene.surfaces(ray.from, ray.to, &mut self.surfaces);
+                    self.scene.surfaces(ray, &mut self.surfaces);
                     *slot = self.table.combine(&self.surfaces);
                 }
             }
@@ -246,14 +264,12 @@ pub struct AudioWorld {
     pub table: Arc<TransmissionTable>,
     /// Which colliders block sound. Every layer's solids by default.
     pub filter: QueryFilter,
-    /// See [`PhysicsScene::new`].
-    pub end_skin_m: f32,
     jobs: Option<Arc<JobSystem>>,
     /// Each synced emitter's last position, for its velocity when it has no [`Velocity`].
     emitters: BTreeMap<u64, WorldPos>,
     listener: Option<(Entity, WorldPos)>,
-    /// The physics snapshot the engine's acoustics were last built on.
-    tick: Option<u64>,
+    /// The physics snapshot and listener the engine's acoustics were last built on.
+    attached: Option<(Arc<SceneQuery>, Option<Entity>)>,
 }
 
 impl Default for AudioWorld {
@@ -263,18 +279,14 @@ impl Default for AudioWorld {
 }
 
 impl AudioWorld {
-    /// Default end skin, in metres.
-    pub const END_SKIN_M: f32 = 0.5;
-
     pub fn new(jobs: Option<Arc<JobSystem>>) -> Self {
         Self {
             table: Arc::new(TransmissionTable::default()),
             filter: QueryFilter::default(),
-            end_skin_m: Self::END_SKIN_M,
             jobs,
             emitters: BTreeMap::new(),
             listener: None,
-            tick: None,
+            attached: None,
         }
     }
 
@@ -285,11 +297,12 @@ impl AudioWorld {
 
     /// Syncs the listener and emitters from `world`, `dt_s` seconds after the last update, and
     /// points the engine's acoustics at the world's newest physics snapshot. Without a
-    /// [`PhysicsWorld`] resource, occlusion is left as it is.
+    /// [`PhysicsWorld`] resource, acoustics this adapter attached are taken off again.
     pub fn update(&mut self, world: &World, audio: &mut AudioEngine, dt_s: f32) {
         self.sync(world, audio, dt_s);
-        if let Some(physics) = world.resource::<PhysicsWorld>() {
-            self.attach(physics, audio);
+        match world.resource::<PhysicsWorld>() {
+            Some(physics) => self.attach(physics, audio),
+            None => self.detach(audio),
         }
     }
 
@@ -345,24 +358,30 @@ impl AudioWorld {
         self.emitters = seen;
     }
 
-    /// Points the engine's acoustics at `physics`' newest snapshot, when it is newer than the
-    /// last one attached.
+    /// Points the engine's acoustics at `physics`' newest snapshot, unless they already use it
+    /// with the same listener.
     pub fn attach(&mut self, physics: &PhysicsWorld, audio: &mut AudioEngine) {
         let query = physics.query();
-        if self.tick == Some(query.tick()) {
+        let listener = self.listener();
+        if let Some((last, who)) = &self.attached
+            && Arc::ptr_eq(last, &query)
+            && *who == listener
+        {
             return;
         }
-        self.tick = Some(query.tick());
-        let scene = PhysicsScene::new(
-            query,
-            &physics.desc().materials,
-            self.filter,
-            self.end_skin_m,
-        );
+        self.attached = Some((Arc::clone(&query), listener));
+        let scene = PhysicsScene::new(query, &physics.desc().materials, self.filter, listener);
         audio.set_acoustics(Some(Box::new(PhysicsAcoustics::new(
             scene,
             Arc::clone(&self.table),
             self.jobs.clone(),
         ))));
+    }
+
+    /// Takes off the acoustics this adapter attached, if any.
+    pub fn detach(&mut self, audio: &mut AudioEngine) {
+        if self.attached.take().is_some() {
+            audio.set_acoustics(None);
+        }
     }
 }
