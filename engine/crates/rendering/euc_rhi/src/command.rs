@@ -1265,8 +1265,8 @@ impl CommandEncoder {
     }
 
     /// Copies `size` bytes between buffers. Offsets and size must be multiples of 4, the
-    /// ranges inside `src` (`COPY_SRC`) and `dst` (`COPY_DST`), and not overlapping; a bad copy
-    /// is logged as `EncoderState` and skipped.
+    /// ranges inside `src` (`COPY_SRC`) and `dst` (`COPY_DST`), and the buffers different; a bad
+    /// copy is logged as `EncoderState` and skipped.
     pub fn copy_buffer(
         &mut self,
         src: Buffer,
@@ -1302,10 +1302,10 @@ impl CommandEncoder {
         ) {
             return;
         }
-        if src == dst && src_offset < dst_offset + size && dst_offset < src_offset + size {
+        if src == dst {
             self.report(
                 ValidationKind::EncoderState,
-                "copy_buffer source and destination overlap",
+                "copy_buffer source and destination must be different buffers",
             );
             return;
         }

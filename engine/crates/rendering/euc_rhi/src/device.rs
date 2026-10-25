@@ -464,13 +464,16 @@ impl TextureData {
     }
 }
 
-/// A buffer copy the GPU fills later; take it with [`Readback::try_take`].
+/// A buffer copy the GPU fills later; take it with [`Readback::try_take`]. Dropping it untaken
+/// cancels the read.
 pub struct Readback {
     staging: wgpu::Buffer,
-    /// Where the bytes start in `staging`: 0 for a copy, the range's start for a readback
-    /// buffer mapped in place.
+    /// The mapped range of `staging`: from 0 for a copy; for a readback buffer mapped in place,
+    /// the read rounded out to `wgpu`'s 8-byte map alignment.
     offset: u64,
     size: u64,
+    /// Bytes at the front of the mapped range that are not the caller's.
+    skip: usize,
     serial: u64,
     state: Arc<Mutex<Option<Result<(), String>>>>,
     done: bool,
@@ -489,7 +492,7 @@ impl Readback {
             Ok(()) => {
                 let range = self.offset..self.offset + self.size;
                 let bytes = match self.staging.slice(range).get_mapped_range() {
-                    Ok(view) => Ok(view.to_vec()),
+                    Ok(view) => Ok(view[self.skip..].to_vec()),
                     Err(err) => Err(RhiError::Readback(err.to_string())),
                 };
                 self.staging.unmap();
@@ -515,6 +518,16 @@ impl Readback {
             std::thread::yield_now();
         }
         Err(RhiError::Timeout)
+    }
+}
+
+impl Drop for Readback {
+    /// An untaken read unmaps (or cancels its pending map), so a readback buffer read in place
+    /// can be written again.
+    fn drop(&mut self) {
+        if !self.done {
+            self.staging.unmap();
+        }
     }
 }
 
@@ -1654,6 +1667,8 @@ impl Device {
 
     /// Starts copying a buffer range to the CPU without waiting. Take the bytes later with
     /// [`Readback::try_take`]; the GPU writes them after all work submitted before this call.
+    /// A `MemoryLocation::Readback` buffer is read in place: do not write it until the read is
+    /// taken or dropped.
     pub fn read_buffer_async(
         &self,
         buffer: Buffer,
@@ -1710,6 +1725,8 @@ impl Device {
     }
 
     fn map_staging(&self, staging: wgpu::Buffer, offset: u64, size: u64, serial: u64) -> Readback {
+        let start = offset - offset % wgpu::MAP_ALIGNMENT;
+        let (skip, offset, size) = ((offset - start) as usize, start, size + (offset - start));
         let state = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&state);
         staging
@@ -1723,6 +1740,7 @@ impl Device {
             staging,
             offset,
             size,
+            skip,
             serial,
             state,
             done: false,

@@ -240,3 +240,44 @@ fn r16_uint_reads_back_as_u32() {
     let data = device.read_texture(texture, 0, 0).unwrap();
     assert_eq!(data.to_u32().unwrap(), [513, 65535]);
 }
+
+#[test]
+fn readback_memory_reads_at_any_four_byte_offset() {
+    let Some(device) = device() else {
+        return;
+    };
+    let source = init(&device, RW, &u32_bytes(&[1, 2, 3, 4, 5, 6, 7, 8]));
+    let mut desc = BufferDesc::new("cts.readback", 32, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, 32)
+    });
+    assert_eq!(words(&device.read_buffer(readback, 4, 8).unwrap()), [2, 3]);
+    assert_eq!(words(&device.read_buffer(readback, 12, 4).unwrap()), [4]);
+    let mut pending = device.read_buffer_async(readback, 20, 12).unwrap();
+    assert_eq!(words(&take(&device, &mut pending)), [6, 7, 8]);
+    no_errors(&device);
+}
+
+#[test]
+fn a_dropped_readback_leaves_the_buffer_usable() {
+    let Some(device) = device() else {
+        return;
+    };
+    let source = init(&device, RW, &u32_bytes(&[1, 2, 3, 4]));
+    let mut desc = BufferDesc::new("cts.readback", 16, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(&device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, 16)
+    });
+    drop(device.read_buffer_async(readback, 0, 16).unwrap());
+    device.wait_idle().unwrap();
+    let other = init(&device, RW, &u32_bytes(&[9, 8, 7, 6]));
+    submit(&device, |encoder| {
+        encoder.copy_buffer(other, 0, readback, 0, 16)
+    });
+    assert_eq!(read_words(&device, readback, 4), [9, 8, 7, 6]);
+    no_errors(&device);
+}

@@ -775,7 +775,7 @@ fn bad_buffer_copies_are_skipped_and_the_rest_of_the_submit_runs() {
             encoder.copy_buffer(a, 60, b, 0, 8); // source past the end
             encoder.copy_buffer(a, 0, b, 60, 8); // destination past the end
             encoder.copy_buffer(a, 1, b, 0, 4); // unaligned
-            encoder.copy_buffer(a, 0, a, 4, 8); // overlapping
+            encoder.copy_buffer(a, 0, a, 32, 8); // within one buffer
             encoder.copy_buffer(no_copy, 0, b, 0, 4); // no COPY_SRC
             encoder.copy_buffer(a, 0, b, 0, 8); // fine
             encoder.clear_buffer(a, 60, None); // fine
@@ -791,4 +791,27 @@ fn bad_buffer_copies_are_skipped_and_the_rest_of_the_submit_runs() {
     assert_eq!(&a[60..], &[0; 4]);
     assert_eq!(&b[..8], &[7; 8]);
     assert_eq!(&b[8..], &[9; 56]);
+}
+
+#[test]
+fn copies_within_one_buffer_are_refused() {
+    let Some(device) = device() else {
+        return;
+    };
+    let a = init(
+        &device,
+        RW,
+        &u32_bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+    );
+    let marker = init(&device, RW, &[5; 16]);
+    let errors = errors_during(&device, || {
+        submit(&device, |encoder| encoder.copy_buffer(a, 0, a, 32, 16));
+    });
+    assert_eq!(errors, 1);
+    assert_eq!(error_kinds(&device), [ValidationKind::EncoderState]);
+    assert_eq!(
+        read_words(&device, a, 12),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    );
+    assert_eq!(device.read_buffer(marker, 0, 16).unwrap(), [5; 16]);
 }
