@@ -36,11 +36,13 @@
 
 **Done (aim ratio and monitor match, SET-03).** `MouseSensitivity` also holds the aim ratio (`input.mouse.aim_ratio`, 0.1 to 4) and monitor match (`input.mouse.monitor_match`, 0 to 100%), both live. While aiming, look turns at the hip rate times `aim_scale`: the aim ratio, blended towards the ratio of the zoomed and hip fields of view (`AimZoom`) by the monitor-match share. `InputRuntime::apply_cvars` reads the four look rows and sets the look latch's rate; a registry without them leaves the rate the game set. `InputRuntime::set_aim` switches the latch between the hip and aim rates. Test: `aim_ratio_and_monitor_match_scale_the_hip_rate`.
 
+**Done (aim assist framework, INPUT-05).** `AimAssist` is the game's target callback: up to 16 `AimTarget`s per tick (aim point and velocity relative to the eye in world axes, net id, visibility, priority), used in callback order. `AimAssistSettings::from_settings` reads the nine `input.aim_assist.*` rows (all live); `AssistTier` strengths are Off 0, Low 0.5, Standard 1 and High 1.25, and the tier in force is the lower of `tier` and `max_tier`. `aim_assist` is a pure function of the tick's `AssistInput` (view, the player's own look, whether they move, `LookSource`, tick length), the settings, the held target (`AimAssistState`) and the candidates: it keeps the held target unless another scores better by the switch margin, scales the player's look by a slowdown that ramps from `slowdown` at the inner radius to 1 at the outer, adds rotation following the target's angular velocity while the player moves (clamped to `max_deg_per_s`), and clamps each axis to the codec's ±0.05 rad. The result is only the assist's change, as `AimAssistDelta`. Mouse look never gets assist and gyro only with `input.aim_assist.gyro`. `AimAssistAudit` records one tick (inputs, settings, previous and chosen target net ids, delta) and `audit_check` recomputes it from the server's own rewound targets with the server's `max_tier`, agreeing within one 10-bit codec step, and flags assist on a mouse frame or past the limit. Tests: `assist_off_gives_zero_delta`, `assist_bounded_by_limits`, `mouse_look_never_gets_assist`, `the_audit_record_matches_the_delta`, the radius ramp, switching and strafing. Calling it from a kernel phase with the frame's look is still to do.
+
 **Done (input glyphs, INPUT-08).** `InputGlyphs` follows each local player's last device family from `DeviceManager`'s `DeviceKindChanged` (`observe` returns the players whose family changed, so a HUD redraws only their prompts; keyboard and mouse until they use something else) and answers `glyphs(map, player, action)`: a `Glyph` per control bound to the action in the player's resolved contexts and current family, with a text label (`glyph_label`: `E`, `Mouse Left`, `South`, `Left Stick`, `W/A/S/D`) and an image path when a `GlyphSet` names one. A `GlyphSet` is data (RON): a family, control text forms to image asset paths, and a required licence, so the art is a game's or a content pack's with its licence recorded; the engine ships none. `euc_ui::control_label` uses the same labels. Tests: `glyph_follows_last_device` (a resting stick does not flip the glyphs, a pad press does, a key press flips back) and sets without a licence or with another family's controls are refused.
 
 **Done (haptic assets and adaptive triggers, INPUT-07).** `HapticAsset` is a haptic effect as data (RON, `from_ron` and `to_ron`): a duration and up to four motors, the two in the pad's body (`low`, `high`) and one in each trigger, each a `MotorTrack` with its own strength and envelope, plus an adaptive `TriggerEffect` per trigger (`Feedback`, `Weapon` or `Vibration`) and an optional hand-tuned `TwoMotorFallback`. `HapticsPlayer::play_asset` plays it with the same priorities and mix as before (a `HapticEffect` is a two-motor asset). Each pad gets what its `HapticCaps` say it can play (`set_caps`; a pad without caps has two motors): trigger motors go out as platform `TriggerRumble` and trigger effects as `TriggerEffect`, scaled by intensity and vibration; on a pad without trigger motors the asset's fallback plays, or else each trigger motor folds into the high motor, and without adaptive triggers a trigger vibration does too (resistance has no stand-in). Each part is sent only when it changes. The vibration scale reaches every motor and trigger, and at 0 one `Stop` releases them all and nothing more is sent. The desktop gamepad backend drives only the body motors, so no pad reports trigger caps yet. Registering `HapticAsset` with the asset database (`AssetRef<HapticAsset>`) is still to do. Tests: `haptic_asset_round_trips`, `four_motors_fall_back_to_two` and `vibration_scale_reaches_triggers_and_stops_everything_at_zero`.
 
-**Still to do.** The `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, and drawing the overlay over a viewport. Writing frames into an `Events<InputFrame>` and onto entities from a kernel phase, look feeding the frame's view angles, aim assist, gyro and flick stick, `HapticAsset` through the asset database, adaptive triggers and trigger motors in a platform backend, and accessibility options. Late latch for gamepad and gyro look, and per-event latency stats (`input_latency_stats`, `input.latency_markers`).
+**Still to do.** The `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, and drawing the overlay over a viewport. Writing frames into an `Events<InputFrame>` and onto entities from a kernel phase, look feeding the frame's view angles, running aim assist each tick and its `input_aim_assist_trace` tool and benchmark, gyro and flick stick, `HapticAsset` through the asset database, adaptive triggers and trigger motors in a platform backend, and accessibility options. Late latch for gamepad and gyro look, and per-event latency stats (`input_latency_stats`, `input.latency_markers`).
 
 ## Purpose and scope
 
@@ -399,25 +401,32 @@ pub trait InputSource: Send + Sync + 'static {
 
 // ---------- Aim assist ----------
 #[derive(Clone, Copy, Debug, Reflect)]
-pub struct AimTarget { pub aim_point_cam: Vec3, pub velocity_cam: Vec3, pub net_id: u32, pub visible: bool, pub priority: f32 }
+/// Aim point minus the eye and velocity relative to the player, in world axes.
+pub struct AimTarget { pub offset: Vec3, pub velocity: Vec3, pub net_id: u32, pub visible: bool, pub priority: f32 }
 
 /// Implemented by gameplay (L4) and registered at startup; input stays ignorant of ECS gameplay types.
-pub trait AimAssist: Send + Sync + 'static {
-    /// Up to `out.capacity()` candidates in camera-relative space for this tick.
-    fn targets(&self, player: PlayerSlot, view: &ViewAngles, out: &mut SmallVec<[AimTarget; 16]>);
-    fn settings(&self, player: PlayerSlot) -> &AimAssistSettings;
+/// The first 16 candidates are used, in callback order. Settings come from the cvars.
+pub trait AimAssist: Send + Sync {
+    fn targets(&self, player: PlayerSlot, view: ViewAngles, out: &mut Vec<AimTarget>);
 }
 
-#[derive(Clone, Debug, Reflect)]
+pub enum AssistTier { Off, Low, Standard, High }   // strengths 0, 0.5, 1, 1.25
+
 pub struct AimAssistSettings {
-    pub enabled: bool,
+    pub tier: AssistTier,
+    pub max_tier: AssistTier,          // the tier in force is min(tier, max_tier)
+    pub gyro: bool,                    // mouse never gets assist
     pub inner_radius_deg: f32,
     pub outer_radius_deg: f32,
     pub slowdown: f32,                 // 0.0..=1.0 sensitivity multiplier at inner radius
-    pub rotation_strength: f32,        // fraction of target angular velocity tracked
-    pub max_assist_deg_per_s: f32,
-    pub allowed_devices: DeviceKindSet,
+    pub rotation_strength: f32,        // fraction of target angular velocity tracked, ≤ 0.4
+    pub max_deg_per_s: f32,
+    pub switch_margin: f32,
 }
+
+pub fn aim_assist(s: &AimAssistSettings, state: &mut AimAssistState, input: &AssistInput, targets: &[AimTarget]) -> AimAssistDelta;
+/// The server recomputes from its own rewound targets and its own max tier.
+pub fn audit_check(record: &AimAssistAudit, targets: &[AimTarget], max_tier: AssistTier) -> AuditVerdict;
 
 // ---------- Recording ----------
 pub struct InputRecorder { /* per-player frame streams */ }

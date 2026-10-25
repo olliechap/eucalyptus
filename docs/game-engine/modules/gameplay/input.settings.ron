@@ -296,6 +296,7 @@
             player: Profile,
             phase: 3,
             spec: "What to build",
+            live: true,
         ),
         (
             key: "input.aim_assist.max_tier",
@@ -312,6 +313,7 @@
             scope: Game,
             phase: 3,
             spec: "Risks and open questions",
+            live: true,
         ),
         (
             key: "input.aim_assist.gyro",
@@ -323,6 +325,7 @@
             scope: Game,
             phase: 3,
             spec: "Pipeline",
+            live: true,
         ),
         (
             // The spec gives no value; 2° is the chosen default. A change needs human review
@@ -337,6 +340,7 @@
             scope: Game,
             phase: 3,
             spec: "Public API sketch",
+            live: true,
         ),
         (
             // The spec gives no value; 6° is the chosen default. A change needs human review
@@ -351,6 +355,7 @@
             scope: Game,
             phase: 3,
             spec: "Public API sketch",
+            live: true,
         ),
         (
             key: "input.aim_assist.slowdown",
@@ -362,6 +367,7 @@
             scope: Game,
             phase: 3,
             spec: "Aim assist pipeline",
+            live: true,
         ),
         (
             // The spec caps rotation at 40% of the target's angular velocity and gives no
@@ -376,6 +382,7 @@
             scope: Game,
             phase: 3,
             spec: "Aim assist pipeline",
+            live: true,
         ),
         (
             // The spec names this limit with no value; 20 °/s is the chosen default. A change
@@ -390,6 +397,7 @@
             scope: Game,
             phase: 3,
             spec: "Aim assist pipeline",
+            live: true,
         ),
         (
             key: "input.aim_assist.switch_margin",
@@ -402,6 +410,7 @@
             scope: Game,
             phase: 3,
             spec: "Aim assist pipeline",
+            live: true,
         ),
         (
             // From player-settings.md "Practice" (Gyro): on for a handheld, off for a desk pad.
