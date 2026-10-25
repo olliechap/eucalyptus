@@ -328,6 +328,8 @@ pub struct SkinnedVertex {
 pub struct SkinningStats {
     pub instances: u32,
     pub vertices: u32,
+    /// Instances left out because their owner said no view sees them ([`Skinning::set_skipped`]).
+    pub skipped: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -342,6 +344,10 @@ struct Entry {
     sphere: (Vec3, f32),
     /// This instance's method; `None` follows the pass's.
     method: Option<SkinningMethod>,
+    /// Left out of the pass until cleared ([`Skinning::set_skipped`]).
+    skip: bool,
+    /// In the last prepared frame's jobs.
+    skinned: bool,
 }
 
 struct Gpu {
@@ -420,6 +426,8 @@ impl Skinning {
             joints: source.joints,
             sphere: source.sphere,
             method: None,
+            skip: false,
+            skinned: false,
         });
         state.index.insert(instance, at);
         out_first
@@ -484,6 +492,26 @@ impl Skinning {
             .index
             .get(&instance)
             .map(|at| state.entries[*at].out_first)
+    }
+
+    /// Leaves `instance` out of the pass from the next prepared frame while `skip` holds, such as
+    /// for a character no view sees. Its vertices in [`SKINNED`] keep their last skinned values,
+    /// and its palettes stay current, so the frame it comes back has right motion vectors.
+    pub fn set_skipped(&self, instance: InstanceId, skip: bool) {
+        let mut state = self.lock();
+        if let Some(at) = state.index.get(&instance).copied() {
+            state.entries[at].skip = skip;
+        }
+    }
+
+    /// Whether the last prepared frame skinned `instance`: false for one skipped or not added.
+    /// Draw only these, since the others' vertices are stale or never written.
+    pub fn skinned(&self, instance: InstanceId) -> bool {
+        let state = self.lock();
+        state
+            .index
+            .get(&instance)
+            .is_some_and(|at| state.entries[*at].skinned)
     }
 
     /// Model-space bounding sphere of `instance`'s current pose.
@@ -665,10 +693,17 @@ impl Skinning {
         let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
         let mut start = 0u32;
         let mut count = 0u32;
-        for e in &state.entries {
+        let mut skipped = 0u32;
+        for e in &mut state.entries {
+            e.skinned = false;
             let Some(slot) = scene.slot(e.instance) else {
                 continue;
             };
+            if e.skip {
+                skipped += 1;
+                continue;
+            }
+            e.skinned = true;
             for word in [
                 slot,
                 e.source.first_vertex,
@@ -688,6 +723,7 @@ impl Skinning {
         state.stats = SkinningStats {
             instances: count,
             vertices: start,
+            skipped,
         };
         let Some(gpu) = &mut state.gpu else {
             return Ok(());

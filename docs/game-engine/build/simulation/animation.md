@@ -80,7 +80,7 @@ in and out, sections and notifies, started by gameplay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ANIM-05 | todo |
+| P3a | M | ANIM-05 | review |
 
 **Goal.** Aim offsets (2D additive blend by pitch and yaw), look-at for heads and hand IK that keeps
 the off hand on a weapon socket.
@@ -90,6 +90,8 @@ the off hand on a weapon socket.
 **Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** IK raycasts stay outside the job.
+
+**Implementer notes.** None of the three raycasts: they read the pose, the skeleton and a model-space target, so they can run inside the job. `AimOffset` takes poses directly (one per point), measured from its (0, 0) pose rather than from rest; a graph node and a clip-sampling constructor are left for when a game authors aim clips. `LookAt` limits a cone around the animated facing, not separate yaw and pitch limits. Nothing drives them from ECS yet.
 
 ### ANIM-05 Sockets and the retarget map
 

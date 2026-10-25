@@ -39,6 +39,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod aim;
 mod clip;
 mod debug;
 mod ecs;
@@ -57,6 +58,7 @@ mod skeleton;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::AnimSurface;
+pub use aim::{AimOffset, HandIk, LookAt, LookAtReport, MAX_AIM_POINTS};
 pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
     MAX_LOOPS_PER_TICK,

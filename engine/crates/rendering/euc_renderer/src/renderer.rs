@@ -282,6 +282,7 @@ impl Renderer {
             view_layout: self.view_layout,
             output_format: self.output_format,
             paper_white_nits,
+            views: &[],
             frame: self.frame,
         };
         feature.register(&mut ctx)?;
@@ -511,6 +512,7 @@ impl Renderer {
                     view_layout: self.view_layout,
                     output_format: self.output_format,
                     paper_white_nits,
+                    views: input.views,
                     frame: self.frame,
                 };
                 slot.feature.prepare(&mut ctx)?;

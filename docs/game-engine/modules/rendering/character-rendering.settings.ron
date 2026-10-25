@@ -18,6 +18,7 @@
             default: "8, 25, 80",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -31,6 +32,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
