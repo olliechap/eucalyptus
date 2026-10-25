@@ -187,6 +187,19 @@ impl ProbeVolume {
         }
     }
 
+    /// The GPU buffer's entries: nine per probe in index order, rgb, with `w` 1 on coefficient
+    /// 0 of a valid probe and 0 everywhere else.
+    pub fn gpu_coefficients(&self) -> Vec<[f32; 4]> {
+        let mut out = Vec::with_capacity(self.probes.len() * SH_COEFFS);
+        for (probe, valid) in self.probes.iter().zip(&self.valid) {
+            for (k, c) in probe.coeffs.iter().enumerate() {
+                let w = if k == 0 && *valid { 1.0 } else { 0.0 };
+                out.push([c[0], c[1], c[2], w]);
+            }
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.probes.len()
     }

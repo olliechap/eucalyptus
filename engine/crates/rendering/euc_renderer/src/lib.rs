@@ -10,6 +10,7 @@
 pub mod canvas;
 pub mod deferred;
 pub mod feature;
+pub mod forward_light;
 pub mod graph;
 pub mod math;
 pub mod mesh;
@@ -41,6 +42,15 @@ pub use deferred::{
 pub use feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
 };
+pub use forward_light::{
+    forward_light_layout_entries, ForwardBindings, ForwardCascade, ForwardDirectional,
+    ForwardFroxels, ForwardLight, ForwardLightReads, ForwardLocalLight, ForwardProbeGrid,
+    ForwardShadowFilter, ForwardViewLight, FORWARD_AREA_TWO_SIDED, FORWARD_CASCADES,
+    FORWARD_FLAG_LOCAL_LIGHTS, FORWARD_FLAG_PROBES, FORWARD_FLAG_SUN_SHADOW, FORWARD_FROXEL_GRID,
+    FORWARD_FROXEL_LIGHTS, FORWARD_KIND_DISC, FORWARD_KIND_POINT, FORWARD_KIND_QUAD,
+    FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, FORWARD_LIGHTS, FORWARD_PROBES, FORWARD_VIEW_LIGHT,
+    MAX_FORWARD_CASCADES, MAX_FORWARD_DIRECTIONAL,
+};
 pub use graph::{
     AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
     GraphBarrier, GraphBuffer, GraphBufferDesc, GraphTexture, GraphTextureDesc, HistoryTexture,
@@ -64,10 +74,7 @@ pub use scene::{
 };
 pub use settings::RendererSettings;
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
-pub use translucency::{
-    translucent_layout_desc, ForwardDirectional, ForwardLight, TranslucencyFeature,
-    MAX_FORWARD_DIRECTIONAL,
-};
+pub use translucency::{translucent_layout_desc, TranslucencyFeature};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 pub use vis::{
     MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,

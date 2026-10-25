@@ -35,11 +35,13 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, ForwardDirectional, ForwardLight, GraphTexture,
+    BufferRead, BufferWrite, BuildContext, ForwardCascade, ForwardDirectional, ForwardFroxels,
+    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardViewLight, GraphTexture,
     GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext,
     Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
-    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, GBUFFER_ALBEDO,
-    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_PROBES,
+    FORWARD_VIEW_LIGHT, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION,
+    GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -245,6 +247,8 @@ struct Shared {
     captures: Vec<String>,
     captured: HashMap<(ViewId, String), (Texture, GraphTextureDesc)>,
     froxels: HashMap<ViewId, FroxelReadback>,
+    /// What each view published to `forward.view_light` in its last build.
+    forward_views: BTreeMap<ViewId, ForwardViewLight>,
     packed: Vec<GpuLight>,
     sun: Option<SunState>,
     stats: LightingStats,
@@ -271,6 +275,7 @@ impl Default for Shared {
             captures: Vec::new(),
             captured: HashMap::new(),
             froxels: HashMap::new(),
+            forward_views: BTreeMap::new(),
             packed: Vec::new(),
             sun: None,
             stats: LightingStats::default(),
@@ -372,6 +377,11 @@ impl LightingHandle {
 
     pub fn cluster_config(&self) -> ClusterConfig {
         self.lock().cluster
+    }
+
+    /// What lighting published to `forward.view_light` for `view` in its last build (LGT-14).
+    pub fn forward_view_light(&self, view: ViewId) -> Option<ForwardViewLight> {
+        self.lock().forward_views.get(&view).cloned()
     }
 
     pub fn set_cluster_config(&self, config: ClusterConfig) {
@@ -540,6 +550,8 @@ struct ViewState {
     last_frame: u64,
     uniform: Buffer,
     sun: Buffer,
+    /// The view's `forward.view_light` (LGT-14).
+    forward: Buffer,
     pass_params: Buffer,
     counter: Buffer,
     froxels: Option<Grown>,
@@ -565,6 +577,7 @@ impl ViewState {
             last_frame: frame,
             uniform: uniform("lighting.uniform", UNIFORM_SIZE)?,
             sun: uniform("lighting.sun", 32)?,
+            forward: uniform("lighting.forward_view_light", ForwardViewLight::BYTES)?,
             // SSGI's slot at 0, SSR's at 256.
             pass_params: uniform("lighting.pass_params", 512)?,
             counter: device.create_buffer(&BufferDesc::new(
@@ -584,7 +597,13 @@ impl ViewState {
     }
 
     fn destroy(self, device: &Device) {
-        for b in [self.uniform, self.sun, self.pass_params, self.counter] {
+        for b in [
+            self.uniform,
+            self.sun,
+            self.forward,
+            self.pass_params,
+            self.counter,
+        ] {
             device.destroy_buffer(b);
         }
         for g in [
@@ -1217,11 +1236,8 @@ impl RenderFeature for LightingFeature {
         if let Some(volume) = probes {
             let mut bytes = Vec::new();
             if let Some(volume) = &volume {
-                for (probe, valid) in volume.probes.iter().zip(&volume.valid) {
-                    for (k, c) in probe.coeffs.iter().enumerate() {
-                        let w = if k == 0 && *valid { 1.0 } else { 0.0 };
-                        bytes.extend(f32_bytes(&[c[0], c[1], c[2], w]));
-                    }
+                for c in volume.gpu_coefficients() {
+                    bytes.extend(f32_bytes(&c));
                 }
             }
             if bytes.is_empty() {
@@ -1261,6 +1277,7 @@ impl RenderFeature for LightingFeature {
                 state.destroy(device);
             }
             s.froxels.remove(&id);
+            s.forward_views.remove(&id);
         }
         self.denoiser.retain_since(ctx, keep_after);
         s.sun = self.directional.first().map(SunState::from_light);
@@ -1578,7 +1595,8 @@ impl LightingFeature {
                     &mut state.cascades,
                     "lighting.shadow_cascades",
                     cascade_res,
-                    cascades.len() as u32,
+                    // Two at least, so its default view is a 2D array for forward passes.
+                    cascades.len().max(2) as u32,
                 )?;
                 let layers = (0..cascades.len())
                     .map(|i| (i as u32, i as u32, draws[i].clone()))
@@ -1779,9 +1797,43 @@ impl LightingFeature {
             .map(|d| SunState::from_light(d).to_bytes())
             .unwrap_or_else(|| vec![0; 32]);
         device.write_buffer(state.sun, 0, &sun_bytes)?;
+        let forward = ForwardViewLight {
+            froxels: Some(ForwardFroxels {
+                dims: [grid.x, grid.y, grid.z],
+                max_per_froxel: max_per,
+                near_m: near,
+                far_m: far,
+                slice_scale,
+                tile_px: config.tile_px.max(1),
+            }),
+            cascades: cascades
+                .iter()
+                .zip(&splits)
+                .map(|(map, split)| ForwardCascade {
+                    view_proj: map.view_proj,
+                    texel_m: map.texel_m,
+                    depth_m: map.depth_m,
+                    far_m: *split,
+                })
+                .collect(),
+            shadow: ForwardShadowFilter {
+                resolution: cascade_res,
+                normal_bias_texels: sun_bias.normal,
+                constant_bias_texels: sun_bias.constant,
+                radius_texels: FILTER_RADIUS_TEXELS,
+                samples: settings.pcf_samples.max(1),
+            },
+            probes: probes.map(|(p_origin, spacing, dims, _)| ForwardProbeGrid {
+                origin: p_origin.relative_to(origin),
+                spacing_m: spacing,
+                dims,
+            }),
+        };
+        device.write_buffer(state.forward, 0, &forward.to_bytes())?;
 
         {
             let mut s = self.shared.lock();
+            s.forward_views.insert(view.id, forward);
             s.froxels.insert(
                 view.id,
                 FroxelReadback {
@@ -1807,6 +1859,8 @@ impl LightingFeature {
             return Ok(());
         };
         graph.import_buffer(SUN, state.sun, AccessScope::UNIFORM);
+        graph.import_buffer(FORWARD_VIEW_LIGHT, state.forward, AccessScope::UNIFORM);
+        graph.import_buffer(FORWARD_PROBES, probes_buffer, AccessScope::SHADER_READ);
         graph.import_buffer(LIGHT_BUFFER, lights_buffer, AccessScope::SHADER_READ);
         graph.import_buffer(FROXEL_GRID, froxels, AccessScope::SHADER_READ);
         graph.import_buffer(FROXEL_LIGHTS, indices, AccessScope::SHADER_READ);
@@ -1880,11 +1934,14 @@ impl LightingFeature {
         );
 
         // 2. Shadow maps.
-        for (name, job) in [(CASCADE_SHADOWS, cascade_job), (LOCAL_SHADOWS, local_job)] {
+        for (name, pass_name, job) in [
+            (CASCADE_SHADOWS, "lighting.shadow_cascades", cascade_job),
+            (LOCAL_SHADOWS, "lighting.shadow_local", local_job),
+        ] {
             let Some((array, job)) = job else { continue };
             graph.import_texture(name, array.texture, TextureState::Undefined);
             graph.add_pass(
-                name,
+                pass_name,
                 InsertionPoint::VisibilityBuffer,
                 PassKind::Raster,
                 move |pass| {

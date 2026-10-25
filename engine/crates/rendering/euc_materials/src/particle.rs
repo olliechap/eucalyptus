@@ -133,7 +133,8 @@ pub struct ParticleDraw {
 }
 
 /// Group 2 of a particle (or forward) pipeline: binding 1 is the opaque scene depth. Binding 0
-/// is left free for REND-07's visible list.
+/// is left free for REND-07's visible list, and bindings 2..=9 for the renderer's forward
+/// lighting (`euc_renderer::forward_light_layout_entries`, LGT-14).
 pub fn particle_inputs_layout_desc() -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new(
         "materials.forward",

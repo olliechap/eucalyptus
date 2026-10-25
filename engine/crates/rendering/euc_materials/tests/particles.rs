@@ -668,3 +668,70 @@ fn particle_options_add_no_permutations() {
         assert_eq!(row.count, 1, "{}", row.material);
     }
 }
+
+/// Lit particles' path (VFX-07): the renderer's forward lighting composes with the particle
+/// forward template in one fragment pipeline, at group 2 beside the scene depth.
+#[test]
+fn forward_light_composes_with_the_particle_forward_template() {
+    use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
+    use euc_rhi::{
+        BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, ColorTarget, Device, Format,
+        GraphicsPipelineDesc, PipelineDesc, PipelineStatus, ShaderLibrary, ShaderStages,
+    };
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())
+        .expect("renderer");
+    let entry = r#"
+@vertex
+fn vs_test(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u), f32(i >> 1u), 0.5, 1.0);
+}
+
+@fragment
+fn fs_test(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec3<f32>(0.0, 1.0, -2.0);
+    let n = vec3<f32>(0.0, 0.0, 1.0);
+    let lit = fwd_direct(p, n, n, clip.xy, vec3<f32>(0.5), 0.5, 0.0);
+    let pixel = fwd_pixel_of(p);
+    let fade = fwd_soft_fade(vec2<i32>(clip.xy), 2.0, 0.1);
+    let sum = lit.diffuse + lit.specular + fwd_ambient_irradiance(p, n) + vec3<f32>(pixel, fade);
+    return vec4<f32>(sum, 1.0);
+}
+"#;
+    let source = format!(
+        "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{}{entry}",
+        euc_materials::shader::FORWARD_WGSL
+    );
+    let layout = |label: &str, entries| {
+        device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))
+            .unwrap()
+    };
+    let empty = layout("test.empty", Vec::new());
+    let mut group2 = vec![BindGroupLayoutEntry::new(
+        1,
+        ShaderStages::VERTEX_FRAGMENT,
+        BindingType::DEPTH_2D,
+    )];
+    group2.extend(euc_renderer::forward_light_layout_entries(
+        ShaderStages::VERTEX_FRAGMENT,
+    ));
+    let group2 = layout("test.particle_forward", group2);
+    let library = ShaderLibrary::new();
+    let mut desc =
+        GraphicsPipelineDesc::new("test.particle_forward", library.stage(&source, "vs_test"));
+    desc.fragment = Some(library.stage(&source, "fs_test"));
+    desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+    desc.layouts = vec![r.view_layout(), empty, group2];
+    let cache = device.pipeline_cache();
+    let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
+    assert_eq!(
+        cache.status(pipeline),
+        PipelineStatus::Ready,
+        "{:?}",
+        cache.error(pipeline)
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

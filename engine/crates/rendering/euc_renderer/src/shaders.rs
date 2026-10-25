@@ -757,9 +757,13 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The frame's [`crate::ForwardLight`] at group 2 binding 2, and the sky's radiance and
-/// irradiance from it (REND-07). Forward passes (translucent surfaces; later particles and
-/// water) prepend it to their shading.
+/// Forward lighting (REND-07 v1, LGT-14 v2), after [`VIEW_WGSL`]: the frame's
+/// [`crate::ForwardLight`] at group 2 binding 2 and the view's [`crate::ForwardViewLight`] and
+/// published inputs at bindings 3..=9 ([`crate::forward_light_layout_entries`]). `fwd_direct`
+/// lights a point by the directional lights (the first through the sun's cascades) and the
+/// local lights in its froxel; `fwd_ambient_irradiance` and `fwd_ambient_radiance` by the
+/// probes or the sky. Forward passes (translucent surfaces; later particles and water) prepend
+/// it to their shading. [`crate::forward_light::twin`] is its CPU copy.
 pub const FORWARD_LIGHT_WGSL: &str = r#"
 struct ForwardDirectional {
     // The direction the light travels (unit), 0.
@@ -785,6 +789,405 @@ fn fwd_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
     return 3.14159265 * (fwd_light.sky_up.rgb * t + fwd_light.sky_down.rgb * (1.0 - t));
 }
 
+struct ForwardLocalLight {
+    pos_range: vec4<f32>,
+    color: vec4<f32>,
+    dir_kind: vec4<f32>,
+    cone: vec4<f32>,
+};
+struct ForwardCascade {
+    view_proj: mat4x4<f32>,
+    params: vec4<f32>,
+};
+struct ForwardViewLight {
+    // Cascades, flags, PCF samples, 0.
+    counts: vec4<u32>,
+    // Froxels x, y, z, most lights per froxel.
+    grid: vec4<u32>,
+    // Near, far, slice scale, tile size in pixels.
+    cluster: vec4<f32>,
+    // Cascade resolution, normal bias and constant bias in texels, filter radius in texels.
+    shadow: vec4<f32>,
+    splits: vec4<f32>,
+    probe_origin: vec4<f32>,
+    probe_dims: vec4<u32>,
+    cascades: array<ForwardCascade, 4>,
+};
+@group(2) @binding(3) var<uniform> fwd_view_light: ForwardViewLight;
+@group(2) @binding(4) var<storage, read> fwd_lights: array<ForwardLocalLight>;
+@group(2) @binding(5) var<storage, read> fwd_froxels: array<vec2<u32>>;
+@group(2) @binding(6) var<storage, read> fwd_froxel_lights: array<u32>;
+@group(2) @binding(7) var<storage, read> fwd_probes: array<vec4<f32>>;
+@group(2) @binding(8) var fwd_cascades: texture_depth_2d_array;
+@group(2) @binding(9) var fwd_shadow_sampler: sampler_comparison;
+
+const FWD_PI: f32 = 3.14159265;
+const FWD_LOCAL_LIGHTS: u32 = 1u;
+const FWD_SUN_SHADOW: u32 = 2u;
+const FWD_PROBES: u32 = 4u;
+const FWD_KIND_SPOT: u32 = 1u;
+const FWD_KIND_QUAD: u32 = 2u;
+const FWD_KIND_DISC: u32 = 3u;
+const FWD_KIND_TRIANGLE: u32 = 4u;
+const FWD_AREA_TWO_SIDED: u32 = 1u;
+
+// euc_lighting's brdf_cos split into [diffuse, specular], each times n.l. Their sum is brdf_cos.
+fn fwd_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness_in: f32, metallic: f32) -> array<vec3<f32>, 2> {
+    var out: array<vec3<f32>, 2>;
+    let nl = max(dot(n, l), 0.0);
+    if (nl <= 0.0) {
+        return out;
+    }
+    let nv = max(abs(dot(n, v)), 1e-4);
+    let h = normalize(v + l);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let vh = clamp(dot(v, h), 0.0, 1.0);
+    let roughness = clamp(roughness_in, 0.045, 1.0);
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let f = (nh * a2 - nh) * nh + 1.0;
+    let d = a2 / (FWD_PI * f * f);
+    let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    let vis = 0.5 / max(gv + gl, 1e-5);
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+    out[0] = base * (1.0 - metallic) / FWD_PI * nl;
+    out[1] = d * vis * fresnel * nl;
+    return out;
+}
+
+// euc_lighting's env_brdf (Karis' analytic fit).
+fn fwd_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// View distance of world point p (relative to the scene origin): -z in view space, the
+// resolve's linear depth.
+fn fwd_view_distance(p: vec3<f32>) -> f32 {
+    return -(u_view.view_m * vec4<f32>(p, 1.0)).z;
+}
+
+// The render pixel world point p projects to, for vertex-stage callers (VFX-07). Fragment
+// callers pass @builtin(position).xy instead.
+fn fwd_pixel_of(p: vec3<f32>) -> vec2<f32> {
+    let clip = u_view.view_proj * vec4<f32>(p, 1.0);
+    let ndc = clip.xy / max(clip.w, 1e-6);
+    return vec2<f32>((ndc.x * 0.5 + 0.5) * u_view.viewport.x, (0.5 - ndc.y * 0.5) * u_view.viewport.y);
+}
+
+// Lighting's ign and vogel, renamed.
+fn fwd_ign(px: vec2<f32>, salt: f32) -> f32 {
+    let p = px + vec2<f32>(5.588238 * (u_view.params.w + salt));
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+fn fwd_vogel(i: u32, count: u32, phi: f32) -> vec2<f32> {
+    let r = sqrt((f32(i) + 0.5) / f32(count));
+    let t = f32(i) * 2.39996323 + phi;
+    return r * vec2<f32>(cos(t), sin(t));
+}
+
+fn fwd_cascade_index(view_depth: f32) -> u32 {
+    let count = min(fwd_view_light.counts.x, 4u);
+    for (var i = 0u; i < count; i = i + 1u) {
+        if (view_depth < fwd_view_light.splits[i]) {
+            return i;
+        }
+    }
+    return count;
+}
+
+// Lighting's sun_shadow and filter_cascade over forward.cascades: 1 lit, 0 shadowed.
+fn fwd_sun_shadow(p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, view_depth: f32, phi: f32) -> f32 {
+    if ((fwd_view_light.counts.y & FWD_SUN_SHADOW) == 0u) {
+        return 1.0;
+    }
+    let count = min(fwd_view_light.counts.x, 4u);
+    let index = fwd_cascade_index(view_depth);
+    if (index >= count) {
+        return 1.0;
+    }
+    let cascade = fwd_view_light.cascades[index];
+    let texel = cascade.params.x;
+    let biased = p + n * (fwd_view_light.shadow.y * texel) + l * (fwd_view_light.shadow.z * texel);
+    let clip = cascade.view_proj * vec4<f32>(biased, 1.0);
+    let uv = clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
+        return 1.0;
+    }
+    let samples = max(fwd_view_light.counts.z, 1u);
+    let radius = fwd_view_light.shadow.w / max(fwd_view_light.shadow.x, 1.0);
+    var sum = 0.0;
+    for (var i = 0u; i < samples; i = i + 1u) {
+        let o = select(fwd_vogel(i, samples, phi) * radius, vec2<f32>(0.0), samples == 1u);
+        sum = sum + textureSampleCompareLevel(fwd_cascades, fwd_shadow_sampler, uv + o, i32(index), clip.z);
+    }
+    let s = sum / f32(samples);
+    let last = fwd_view_light.splits[count - 1u];
+    let fade = clamp((view_depth - last * 0.9) / (last * 0.1), 0.0, 1.0);
+    return mix(s, 1.0, fade);
+}
+
+// Lighting's froxel_of, with guards that change nothing for lighting's data.
+fn fwd_froxel(px: vec2<f32>, view_depth: f32) -> u32 {
+    let g = max(fwd_view_light.grid.xyz, vec3<u32>(1u));
+    let tile = vec2<u32>(max(px, vec2<f32>(0.0)) / max(fwd_view_light.cluster.w, 1.0));
+    let near = max(fwd_view_light.cluster.x, 1e-6);
+    var k = 0.0;
+    if (u_view.camera_pos.w > 0.5) {
+        k = log(max(view_depth, 1e-6) / near) * fwd_view_light.cluster.z;
+    } else {
+        k = (view_depth - near) * fwd_view_light.cluster.z;
+    }
+    let slice = min(u32(max(floor(k), 0.0)), g.z - 1u);
+    return (slice * g.y + min(tile.y, g.y - 1u)) * g.x + min(tile.x, g.x - 1u);
+}
+
+// Lighting's area_normal, area_center_extent and area_size over ForwardLocalLight.
+fn fwd_area_normal(light: ForwardLocalLight, kind: u32) -> vec3<f32> {
+    if (kind == FWD_KIND_QUAD) {
+        return normalize(cross(light.cone.xyz, light.dir_kind.xyz));
+    }
+    if (kind == FWD_KIND_TRIANGLE) {
+        return normalize(cross(light.dir_kind.xyz, light.cone.xyz));
+    }
+    return normalize(light.dir_kind.xyz);
+}
+fn fwd_area_center_extent(light: ForwardLocalLight, kind: u32) -> vec4<f32> {
+    let p = light.pos_range.xyz;
+    if (kind == FWD_KIND_QUAD) {
+        let u = light.cone.xyz;
+        let v = light.dir_kind.xyz;
+        return vec4<f32>(p, max(length(u + v), length(u - v)));
+    }
+    if (kind == FWD_KIND_TRIANGLE) {
+        let e1 = light.dir_kind.xyz;
+        let e2 = light.cone.xyz;
+        let g = p + (e1 + e2) * (1.0 / 3.0);
+        return vec4<f32>(g, max(max(length(p - g), length(p + e1 - g)), length(p + e2 - g)));
+    }
+    return vec4<f32>(p, max(light.cone.x, 0.0));
+}
+fn fwd_area_size(light: ForwardLocalLight, kind: u32) -> f32 {
+    if (kind == FWD_KIND_QUAD) {
+        return 4.0 * length(cross(light.cone.xyz, light.dir_kind.xyz));
+    }
+    if (kind == FWD_KIND_TRIANGLE) {
+        return 0.5 * length(cross(light.dir_kind.xyz, light.cone.xyz));
+    }
+    return FWD_PI * light.cone.x * light.cone.x;
+}
+
+// One local light at p, as the resolve shades it with no shadow map and no contact shadow:
+// point and spot lights by the BRDF and the windowed inverse square (and the cone), area
+// lights as the resolve's area_point times area_window. [diffuse, specular].
+fn fwd_local(light: ForwardLocalLight, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> array<vec3<f32>, 2> {
+    var out: array<vec3<f32>, 2>;
+    let kind = u32(light.dir_kind.w + 0.5);
+    let range = light.pos_range.w;
+    if (kind >= FWD_KIND_QUAD) {
+        let two_sided = (u32(light.color.w + 0.5) & FWD_AREA_TWO_SIDED) != 0u;
+        let normal = fwd_area_normal(light, kind);
+        if (!two_sided && dot(normal, p - light.pos_range.xyz) <= 0.0) {
+            return out;
+        }
+        let ce = fwd_area_center_extent(light, kind);
+        let d = max(length(p - ce.xyz) - ce.w, 0.0);
+        let ratio = d * d / max(range * range, 1e-8);
+        let w = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+        let window = w * w;
+        if (window <= 0.0) {
+            return out;
+        }
+        let to = ce.xyz - p;
+        let d2 = max(dot(to, to), 1e-8);
+        let l = to / sqrt(d2);
+        var cos_l = -dot(normal, l);
+        if (two_sided) {
+            cos_l = abs(cos_l);
+        } else {
+            cos_l = max(cos_l, 0.0);
+        }
+        let b = fwd_brdf(n, v, l, base, roughness, metallic);
+        let scale = light.color.rgb * (fwd_area_size(light, kind) * cos_l / d2) * window;
+        out[0] = b[0] * scale;
+        out[1] = b[1] * scale;
+        return out;
+    }
+    let to_light = light.pos_range.xyz - p;
+    let dist2 = dot(to_light, to_light);
+    if (dist2 >= range * range) {
+        return out;
+    }
+    let dist = sqrt(dist2);
+    let l = to_light / max(dist, 1e-5);
+    let ratio = dist2 / (range * range);
+    let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+    var attenuation = window * window / max(dist2, 1e-4);
+    if (kind == FWD_KIND_SPOT) {
+        let a = clamp(dot(-l, light.dir_kind.xyz) * light.cone.y + light.cone.z, 0.0, 1.0);
+        attenuation = attenuation * a * a;
+    }
+    if (attenuation <= 0.0) {
+        return out;
+    }
+    let b = fwd_brdf(n, v, l, base, roughness, metallic);
+    out[0] = b[0] * light.color.rgb * attenuation;
+    out[1] = b[1] * light.color.rgb * attenuation;
+    return out;
+}
+
+struct ForwardDirect {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+};
+
+// Direct light at world point p seen along v with normal n, for a fragment at `pixel`
+// (render pixels, @builtin(position).xy): ForwardLight's directional lights, light 0 through
+// the view's cascades, then the local lights in the pixel's froxel. Each times n.l.
+fn fwd_direct(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> ForwardDirect {
+    var out: ForwardDirect;
+    let view_depth = fwd_view_distance(p);
+    let phi = fwd_ign(pixel, 3.0) * 2.0 * FWD_PI;
+    let dirs = min(fwd_light.counts.x, 4u);
+    for (var i = 0u; i < dirs; i = i + 1u) {
+        let light = fwd_light.dirs[i];
+        let l = -light.dir.xyz;
+        let b = fwd_brdf(n, v, l, base, roughness, metallic);
+        var shadow = 1.0;
+        if (i == 0u) {
+            shadow = fwd_sun_shadow(p, n, l, view_depth, phi);
+        }
+        out.diffuse = out.diffuse + b[0] * light.color.rgb * shadow;
+        out.specular = out.specular + b[1] * light.color.rgb * shadow;
+    }
+    if ((fwd_view_light.counts.y & FWD_LOCAL_LIGHTS) == 0u) {
+        return out;
+    }
+    let cells = arrayLength(&fwd_froxels);
+    let froxel = fwd_froxels[min(fwd_froxel(pixel, view_depth), cells - 1u)];
+    let total = arrayLength(&fwd_froxel_lights);
+    let slots = arrayLength(&fwd_lights);
+    let count = min(froxel.y, fwd_view_light.grid.w);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let at = froxel.x + i;
+        if (at >= total) {
+            break;
+        }
+        let slot = fwd_froxel_lights[at];
+        if (slot >= slots) {
+            continue;
+        }
+        let b = fwd_local(fwd_lights[slot], p, n, v, base, roughness, metallic);
+        out.diffuse = out.diffuse + b[0];
+        out.specular = out.specular + b[1];
+    }
+    return out;
+}
+
+// Lighting's sh_basis, probe_sh, sh_radiance and sh_irradiance over forward.probes: the probe
+// blend is gated by FWD_PROBES and skips probes past the buffer's end.
+fn fwd_sh_basis(d: vec3<f32>) -> array<f32, 9> {
+    return array<f32, 9>(
+        0.282095,
+        0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x,
+        1.092548 * d.x * d.y, 1.092548 * d.y * d.z, 0.315392 * (3.0 * d.z * d.z - 1.0),
+        1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y));
+}
+fn fwd_probe_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
+    var out: array<vec4<f32>, 9>;
+    if ((fwd_view_light.counts.y & FWD_PROBES) == 0u) {
+        return out;
+    }
+    let dims = fwd_view_light.probe_dims.xyz;
+    if (fwd_view_light.probe_dims.w == 0u) {
+        return out;
+    }
+    let g = (p - fwd_view_light.probe_origin.xyz) / fwd_view_light.probe_origin.w;
+    let hi = vec3<f32>(dims) - vec3<f32>(1.0);
+    if (any(g < vec3<f32>(0.0)) || any(g > hi)) {
+        return out;
+    }
+    let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
+    let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    var weight = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+        let c = min(base + o, dims - vec3<u32>(1u));
+        let index = (c.z * dims.y + c.y) * dims.x + c.x;
+        if ((index + 1u) * 9u > arrayLength(&fwd_probes)) {
+            continue;
+        }
+        let first = fwd_probes[index * 9u];
+        if (first.w < 0.5) {
+            continue;
+        }
+        let w3 = select(vec3<f32>(1.0) - t, t, o == vec3<u32>(1u));
+        let w = w3.x * w3.y * w3.z;
+        if (w <= 0.0) {
+            continue;
+        }
+        for (var k = 0u; k < 9u; k = k + 1u) {
+            out[k] = out[k] + vec4<f32>(fwd_probes[index * 9u + k].rgb * w, 0.0);
+        }
+        weight = weight + w;
+    }
+    if (weight > 1e-6) {
+        for (var k = 0u; k < 9u; k = k + 1u) {
+            out[k] = out[k] / weight;
+        }
+        out[0].w = weight;
+    }
+    return out;
+}
+fn fwd_sh_radiance(sh: array<vec4<f32>, 9>, d: vec3<f32>) -> vec3<f32> {
+    let b = fwd_sh_basis(d);
+    var out = vec3<f32>(0.0);
+    for (var k = 0u; k < 9u; k = k + 1u) {
+        out = out + sh[k].rgb * b[k];
+    }
+    return max(out, vec3<f32>(0.0));
+}
+fn fwd_sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
+    let b = fwd_sh_basis(n);
+    var out = vec3<f32>(0.0);
+    for (var k = 0u; k < 9u; k = k + 1u) {
+        var a = FWD_PI / 4.0;
+        if (k == 0u) {
+            a = FWD_PI;
+        } else if (k < 4u) {
+            a = 2.0 * FWD_PI / 3.0;
+        }
+        out = out + sh[k].rgb * b[k] * a;
+    }
+    return max(out, vec3<f32>(0.0));
+}
+
+// The probes where they cover the point (sh[0].w > 0), else the sky: lighting's
+// ambient_irradiance and ambient_radiance, given the blend once.
+fn fwd_irradiance_from(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
+    if (sh[0].w > 0.0) {
+        return fwd_sh_irradiance(sh, n);
+    }
+    return fwd_sky_irradiance(n);
+}
+fn fwd_radiance_from(sh: array<vec4<f32>, 9>, d: vec3<f32>) -> vec3<f32> {
+    if (sh[0].w > 0.0) {
+        return fwd_sh_radiance(sh, d);
+    }
+    return fwd_sky_radiance(d);
+}
+fn fwd_ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return fwd_irradiance_from(fwd_probe_sh(p), n);
+}
+fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    return fwd_radiance_from(fwd_probe_sh(p), d);
+}
 "#;
 
 /// Forward shading of translucent surfaces (REND-07), after [`FORWARD_LIGHT_WGSL`]:
@@ -807,6 +1210,10 @@ struct TranslucentSurface {
     normal: vec3<f32>,
     // Unit, from the surface to the camera.
     view_dir: vec3<f32>,
+    // World position relative to the scene origin (LGT-14).
+    position: vec3<f32>,
+    // The fragment's @builtin(position).xy: its froxel and the shadow filter's rotation.
+    pixel: vec2<f32>,
 };
 
 // Unit vector from `world` to the camera; the view's forward axis for orthographic views.
@@ -817,45 +1224,10 @@ fn tl_view_dir(world: vec3<f32>) -> vec3<f32> {
     return normalize(u_view.camera_pos.xyz - world);
 }
 
-// euc_lighting's brdf_cos split into [diffuse, specular], each times n.l. Their sum is brdf_cos.
-fn tl_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness_in: f32, metallic: f32) -> array<vec3<f32>, 2> {
-    var out: array<vec3<f32>, 2>;
-    let nl = max(dot(n, l), 0.0);
-    if (nl <= 0.0) {
-        return out;
-    }
-    let nv = max(abs(dot(n, v)), 1e-4);
-    let h = normalize(v + l);
-    let nh = clamp(dot(n, h), 0.0, 1.0);
-    let vh = clamp(dot(v, h), 0.0, 1.0);
-    let roughness = clamp(roughness_in, 0.045, 1.0);
-    let a = roughness * roughness;
-    let a2 = a * a;
-    let f = (nh * a2 - nh) * nh + 1.0;
-    let d = a2 / (TRANSLUCENT_PI * f * f);
-    let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
-    let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
-    let vis = 0.5 / max(gv + gl, 1e-5);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-    out[0] = base * (1.0 - metallic) / TRANSLUCENT_PI * nl;
-    out[1] = d * vis * fresnel * nl;
-    return out;
-}
-
-// euc_lighting's env_brdf (Karis' analytic fit).
-fn tl_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
-    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
-    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
-    let r = roughness * c0 + c1;
-    let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
-    return f0 * ab.x + ab.y;
-}
-
 // Premultiplied colour for the pass's blend (src + dst * (1 - src.a)).
-// Lit: D = sum of directional diffuse + sky irradiance * base * (1 - metallic) / pi,
-//      S = sum of directional specular + sky radiance(reflect) * env_brdf,
+// Lit: D = direct diffuse (directional lights, light 0 shadowed; local lights)
+//          + ambient irradiance (probes or sky) * base * (1 - metallic) / pi,
+//      S = direct specular + ambient radiance(reflect) * env_brdf,
 //      F = mean of env_brdf, the share of light the surface reflects.
 // Unlit: D = base, S = 0, F = 0.
 // Alpha with preserve specular: (a D + S + E, a + (1 - a) F): reflection and emission do not
@@ -873,19 +1245,15 @@ fn translucent_shade(s: TranslucentSurface, options: u32) -> vec4<f32> {
         let v = s.view_dir;
         let roughness = clamp(s.roughness, 0.0, 1.0);
         let metallic = clamp(s.metallic, 0.0, 1.0);
-        diffuse = vec3<f32>(0.0);
-        let count = min(fwd_light.counts.x, 4u);
-        for (var i = 0u; i < count; i = i + 1u) {
-            let light = fwd_light.dirs[i];
-            let b = tl_brdf(n, v, -light.dir.xyz, base, roughness, metallic);
-            diffuse = diffuse + b[0] * light.color.rgb;
-            specular = specular + b[1] * light.color.rgb;
-        }
+        let direct = fwd_direct(s.position, n, v, s.pixel, base, roughness, metallic);
+        diffuse = direct.diffuse;
+        specular = direct.specular;
         let nv = max(dot(n, v), 1e-4);
         let f0 = mix(vec3<f32>(0.04), base, metallic);
-        let env = tl_env_brdf(f0, roughness, nv);
-        diffuse = diffuse + fwd_sky_irradiance(n) * base * (1.0 - metallic) / TRANSLUCENT_PI;
-        specular = specular + fwd_sky_radiance(reflect(-v, n)) * env;
+        let env = fwd_env_brdf(f0, roughness, nv);
+        let sh = fwd_probe_sh(s.position);
+        diffuse = diffuse + fwd_irradiance_from(sh, n) * base * (1.0 - metallic) / TRANSLUCENT_PI;
+        specular = specular + fwd_radiance_from(sh, reflect(-v, n)) * env;
         reflectance = clamp((env.x + env.y + env.z) / 3.0, 0.0, 1.0);
     }
     let blend = (options >> TRANSLUCENT_BLEND_SHIFT) & 3u;
@@ -923,7 +1291,10 @@ fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @loc
     // The world position from the fragment's own depth, as the deferred lighting rebuilds it.
     let ndc = vec2<f32>(in.clip.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - in.clip.y * u_view.viewport.w * 2.0);
     let h = u_view.inv_view_proj * vec4<f32>(ndc, in.clip.z, 1.0);
-    s.view_dir = tl_view_dir(h.xyz / h.w);
+    let world = h.xyz / h.w;
+    s.view_dir = tl_view_dir(world);
+    s.position = world;
+    s.pixel = in.clip.xy;
     return translucent_shade(s, TRANSLUCENT_DEFAULT_OPTIONS);
 }
 "#;

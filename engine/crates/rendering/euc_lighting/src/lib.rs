@@ -73,17 +73,19 @@ pub const HDR_HISTORY: &str = "lighting.hdr_history";
 /// so their light is not counted twice (Rgba16Float, render size).
 pub const GI_SOURCE: &str = "lighting.gi_source";
 /// Packed point and spot lights and area lights, including emissive-mesh parts (64 bytes each,
-/// [`GpuLight`]).
-pub const LIGHT_BUFFER: &str = "lighting.lights";
-/// Per froxel: `(first index, count)` into [`FROXEL_LIGHTS`].
-pub const FROXEL_GRID: &str = "lighting.froxel_grid";
-/// Light slots per froxel, packed.
-pub const FROXEL_LIGHTS: &str = "lighting.froxel_lights";
+/// [`GpuLight`]). The renderer's forward-lighting name, so forward passes read it (LGT-14).
+pub const LIGHT_BUFFER: &str = euc_renderer::FORWARD_LIGHTS;
+/// Per froxel: `(first index, count)` into [`FROXEL_LIGHTS`]. The renderer's forward-lighting
+/// name.
+pub const FROXEL_GRID: &str = euc_renderer::FORWARD_FROXEL_GRID;
+/// Light slots per froxel, packed. The renderer's forward-lighting name.
+pub const FROXEL_LIGHTS: &str = euc_renderer::FORWARD_FROXEL_LIGHTS;
 /// The sun for this frame (uniform, 32 bytes): direction to the sun and its angular radius,
 /// then linear colour and illuminance in lux. Zero when there is no sun.
 pub const SUN: &str = "lighting.sun";
-/// The sun's cascades (Depth32Float array, reverse-Z).
-pub const CASCADE_SHADOWS: &str = "lighting.shadow_cascades";
+/// The sun's cascades (Depth32Float array, reverse-Z, at least two layers). The renderer's
+/// forward-lighting name; the pass that draws them stays `lighting.shadow_cascades`.
+pub const CASCADE_SHADOWS: &str = euc_renderer::FORWARD_CASCADES;
 /// Local light shadow maps (Depth32Float array, reverse-Z; six layers per point light).
 pub const LOCAL_SHADOWS: &str = "lighting.shadow_local";
 
