@@ -8,10 +8,15 @@
 //! collision, free dead slots), reserve free slots, and spawn. Every particle takes its random
 //! values from the effect seed and its spawn number, not from its slot.
 //!
-//! Each view then runs `vfx.draw` at [`InsertionPoint::Translucency`]: it gathers live
-//! particles, sorts them back to front with a bitonic sort, and draws camera-facing quads into
-//! `scene.hdr` with premultiplied blending. Sprites fade near opaque depth (soft particles) and
-//! hide behind it. Particles are unlit for now.
+//! Each view then runs `vfx.draw` at [`InsertionPoint::Translucency`]. Every sprite draws
+//! through the material system's particle domain: VFX registers its sprite stage
+//! ([`crate::sprite`]) and each emitter draws its `Sprite` material, or VFX's soft dot in its
+//! blend. The view orders its visible emitters back to front by their bounds' centres and
+//! merges neighbours with the same draw into runs ([`crate::draw`]). It gathers live particles
+//! keyed by run and distance, sorts them with a bitonic sort, and draws each run with one
+//! indirect draw into `scene.hdr` with premultiplied blending. Lit materials light each sprite
+//! corner from the renderer's forward lighting; a view with no lit run reads none of it.
+//! Sprites fade near opaque depth (soft particles) and hide behind it.
 //!
 //! Between steps a sprite draws where its particle will be by the next step, `since` seconds
 //! along ([`interpolated_position`]), so motion is smooth at any frame rate while the steps
@@ -26,21 +31,27 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_materials::{
+    particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
+    particle_lit_inputs_layout_desc, MaterialDomain, MaterialInstance, MaterialRuntime,
+    ParticleInputs, ParticleStageId, SharedRuntime, FORWARD_WGSL, MAX_INSTANCE_DEPTH,
+    PARTICLE_VARYING_WGSL,
+};
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::VIEW_WGSL;
+use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, QualityTier, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
-    GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
+    BuildContext, ForwardLightReads, InsertionPoint, Mat4Ext, PassKind, PrepareContext,
+    QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View,
+    ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, CommandEncoder,
-    ComputePassDesc, ComputePipelineDesc, CullMode, Device, Format, GraphicsPipelineDesc, LoadOp,
-    PipelineDesc, PipelineHandle, PrimitiveTopology, RasterState, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureUsage,
+    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
+    CommandEncoder, ComputePassDesc, ComputePipelineDesc, CullMode, Device, Format,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PrimitiveTopology, RasterState,
+    RhiError, ShaderStages, StoreOp, Texture, TextureDesc, TextureUsage,
 };
 
 use crate::attach::{AttachReport, SpawnVfx};
@@ -48,14 +59,19 @@ use crate::debug::{
     bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
     VERTEX_FLOATS,
 };
+use crate::draw::{plan_runs, DrawKey, RunInput, MAX_DRAW_RUNS, NO_SLOT};
 use crate::settings::VfxTier;
+use crate::sprite::{
+    default_sprite_instance_name, default_sprite_materials, sprite_stage, SPRITE_STAGE,
+    SPRITE_STAGE_WGSL,
+};
 use crate::timing::PassTimings;
 use crate::world::{
     EmitterBounds, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo, VfxStats,
     VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
-use euc_vfx_graph::{VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
+use euc_vfx_graph::{SpriteBlend, VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
 
 /// Most fixed steps one frame simulates. A frame further behind skips the rest of the time.
 pub const MAX_STEPS_PER_FRAME: u64 = 8;
@@ -81,6 +97,10 @@ const UNIFORM_REGION: u64 = 256;
 /// The bitonic sort orders up to 2^`MAX_SORT_LOG2` particles per view.
 const MAX_SORT_LOG2: u64 = 24;
 const MAX_SORT_STAGES: u64 = MAX_SORT_LOG2 * (MAX_SORT_LOG2 + 1) / 2;
+/// Where in a view's uniform buffer the sprite stage's `VfxDraw` is: after the sort stages.
+const DRAW_REGION: u64 = (MAX_SORT_STAGES + 1) * UNIFORM_REGION;
+/// `vfx.run_args`: a header (the gathered total), then one indirect draw per run.
+const RUN_ARGS_BYTES: u64 = (1 + MAX_DRAW_RUNS as u64) * 16;
 const WORKGROUP: u32 = 64;
 const MAX_GROUPS: u32 = 65_535;
 
@@ -110,8 +130,8 @@ struct Emitter {
     sizes: vec4<f32>,
     size_t: vec4<f32>,
     render: vec4<f32>,
-    pad0: vec4<f32>,
-    pad1: vec4<f32>,
+    flipbook: vec4<f32>,
+    sprite: vec4<f32>,
 };
 fn linear_id(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
@@ -311,16 +331,25 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
 }
 "#;
 
-const GATHER_WGSL: &str = r#"
+/// The per-view gather and sort: `clear`, `gather` (keyed by run and distance, counting each
+/// run), the bitonic `sort`, and `runs`, which turns the counts into one indirect draw per run.
+pub(crate) const GATHER_WGSL: &str = r#"
 struct Gather {
+    // x: drawn jobs, y: their capacity, z: entries (a power of two), w: runs.
     counts: vec4<u32>,
     stage: vec4<u32>,
 };
 @group(1) @binding(0) var<storage, read> jobs: array<Job>;
 @group(1) @binding(1) var<storage, read> particles: array<Particle>;
 @group(1) @binding(2) var<storage, read_write> entries: array<vec2<u32>>;
-@group(1) @binding(3) var<storage, read_write> args: array<atomic<u32>>;
+// [0] the gathered total; then per run (vertex count, instance count, first vertex, 0), the
+// instance count holding the run's particle count until `runs`.
+@group(1) @binding(3) var<storage, read_write> run_args: array<atomic<u32>>;
 @group(1) @binding(4) var<uniform> gather_u: Gather;
+// Each drawn job's run, or NO_SLOT.
+@group(1) @binding(5) var<storage, read> job_slots: array<u32>;
+
+const NO_SLOT: u32 = 0xffffffffu;
 
 fn find_job(i: u32) -> u32 {
     var lo = 0u;
@@ -336,11 +365,11 @@ fn find_job(i: u32) -> u32 {
 @compute @workgroup_size(64)
 fn clear(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let g = linear_id(id, groups);
-    if (g == 0u) {
-        atomicStore(&args[0], 6u);
-        atomicStore(&args[1], 0u);
-        atomicStore(&args[2], 0u);
-        atomicStore(&args[3], 0u);
+    if (g < 4u) {
+        atomicStore(&run_args[g], 0u);
+    }
+    if (g < gather_u.counts.w * 4u) {
+        atomicStore(&run_args[4u + g], 0u);
     }
     if (g < gather_u.counts.z) {
         entries[g] = vec2<u32>(0u, 0xffffffffu);
@@ -351,17 +380,23 @@ fn clear(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
 fn gather(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let g = linear_id(id, groups);
     if (g >= gather_u.counts.y) { return; }
-    let job = jobs[find_job(g)];
+    let j = find_job(g);
+    let slot = job_slots[j];
+    if (slot == NO_SLOT) { return; }
+    let job = jobs[j];
     let i = job.a.y + (g - job.b.x);
     let p = particles[i];
     if (p.p1.w <= 0.0) { return; }
     let d = distance(p.p0.xyz, u_view.camera_pos.xyz);
-    let slot = atomicAdd(&args[1], 1u);
-    entries[slot] = vec2<u32>(bitcast<u32>(max(d, 1e-6)), i);
+    // draw::sort_key: the run, then the distance's top bits.
+    let key = ((1023u - slot) << 22u) | ((bitcast<u32>(max(d, 1e-6)) >> 9u) & 0x3fffffu);
+    let at = atomicAdd(&run_args[0], 1u);
+    entries[at] = vec2<u32>(key, i);
+    atomicAdd(&run_args[4u + 4u * slot + 1u], 1u);
 }
 
-// One bitonic stage. Sorts by descending key, so the farthest particle draws first and the
-// padding (key 0) ends up last.
+// One bitonic stage. Sorts by descending key, so the first run's farthest particle draws first
+// and the padding (key 0) ends up last.
 @compute @workgroup_size(64)
 fn sort(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = linear_id(id, groups);
@@ -378,115 +413,20 @@ fn sort(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
         entries[l] = a;
     }
 }
-"#;
 
-const DRAW_WGSL: &str = r#"
-@group(1) @binding(0) var<storage, read> params: array<Emitter>;
-@group(1) @binding(1) var<storage, read> particles: array<Particle>;
-@group(1) @binding(2) var<storage, read> entries: array<vec2<u32>>;
-@group(1) @binding(3) var<storage, read> page_params: array<u32>;
-@group(1) @binding(4) var depth_tex: texture_depth_2d;
-struct DrawU {
-    counts: vec4<u32>,
-    stage: vec4<u32>,
-    // Seconds since the last step, and the step length.
-    lerp: vec4<f32>,
-};
-@group(1) @binding(5) var<uniform> draw_u: DrawU;
-
-struct SpriteOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) @interpolate(flat) misc: vec4<f32>,
-};
-
-fn curve4(values: vec4<f32>, times: vec4<f32>, count: f32, t: f32) -> f32 {
-    var out = values.x;
-    let n = u32(count);
-    for (var k = 1u; k < n; k = k + 1u) {
-        if (t >= times[k - 1u]) {
-            let span = max(times[k] - times[k - 1u], 1e-6);
-            out = mix(values[k - 1u], values[k], clamp((t - times[k - 1u]) / span, 0.0, 1.0));
-        }
+// The runs' indirect draws: six vertices per particle from the run's first sorted entry.
+@compute @workgroup_size(1)
+fn runs() {
+    var start = 0u;
+    for (var i = 0u; i < gather_u.counts.w; i = i + 1u) {
+        let base = 4u + 4u * i;
+        let count = atomicLoad(&run_args[base + 1u]);
+        atomicStore(&run_args[base], 6u * count);
+        atomicStore(&run_args[base + 1u], 1u);
+        atomicStore(&run_args[base + 2u], 6u * start);
+        atomicStore(&run_args[base + 3u], 0u);
+        start = start + count;
     }
-    return out;
-}
-
-fn color_at(index: u32, t: f32) -> vec4<f32> {
-    var out = params[index].colors[0];
-    let times = params[index].color_t;
-    let n = u32(params[index].render.z);
-    for (var k = 1u; k < n; k = k + 1u) {
-        if (t >= times[k - 1u]) {
-            let span = max(times[k] - times[k - 1u], 1e-6);
-            let f = clamp((t - times[k - 1u]) / span, 0.0, 1.0);
-            out = mix(params[index].colors[k - 1u], params[index].colors[k], f);
-        }
-    }
-    return out;
-}
-
-@vertex
-fn vs_sprite(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> SpriteOut {
-    var out: SpriteOut;
-    let entry = entries[inst];
-    if (entry.y == 0xffffffffu) {
-        out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-        return out;
-    }
-    let p = particles[entry.y];
-    let index = page_params[entry.y / PAGE];
-    let e = params[index];
-    // Where the next step puts the particle (`interpolated_position`), `since` seconds along.
-    let since = draw_u.lerp.x;
-    let dt = draw_u.lerp.y;
-    let v_next = (p.p1.xyz + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
-    let at = p.p0.xyz + v_next * since;
-    let t = clamp((p.p0.w + since) / max(p.p1.w, 1e-6), 0.0, 1.0);
-    let size = p.p2.x * curve4(e.sizes, e.size_t, e.render.w, t);
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
-    );
-    let c = corners[v % 6u];
-    let right = vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
-    let up = vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
-    let world = at + (right * c.x + up * c.y) * (size * 0.5);
-    out.pos = u_view.view_proj * vec4<f32>(world, 1.0);
-    out.color = color_at(index, t);
-    out.uv = c;
-    out.misc = vec4<f32>(distance(at, u_view.camera_pos.xyz), e.render.y, e.render.x, 0.0);
-    return out;
-}
-
-@fragment
-fn fs_sprite(sprite: SpriteOut) -> @location(0) vec4<f32> {
-    let r = length(sprite.uv);
-    if (r > 1.0) { discard; }
-    var fade = 1.0 - smoothstep(0.5, 1.0, r);
-    let size = vec2<f32>(textureDimensions(depth_tex));
-    let px = vec2<i32>(clamp(sprite.pos.xy, vec2<f32>(0.0), size - 1.0));
-    let d = textureLoad(depth_tex, px, 0);
-    if (d > 0.0) {
-        let ndc = vec2<f32>(sprite.pos.x / size.x * 2.0 - 1.0, 1.0 - sprite.pos.y / size.y * 2.0);
-        let s = u_view.inv_view_proj * vec4<f32>(ndc, d, 1.0);
-        let gap = distance(s.xyz / s.w, u_view.camera_pos.xyz) - sprite.misc.x;
-        if (sprite.misc.y > 0.0) {
-            fade = fade * clamp(gap / sprite.misc.y, 0.0, 1.0);
-        } else if (gap < 0.0) {
-            fade = 0.0;
-        }
-    }
-    if (fade <= 0.0) { discard; }
-    let a = sprite.color.a * fade;
-    if (sprite.misc.z < 0.5) {
-        return vec4<f32>(sprite.color.rgb * a, a);
-    }
-    if (sprite.misc.z < 1.5) {
-        return vec4<f32>(sprite.color.rgb * a, 0.0);
-    }
-    return vec4<f32>(sprite.color.rgb * fade, a);
 }
 "#;
 
@@ -499,6 +439,8 @@ pub struct ParticleSample {
     pub age: f32,
     pub lifetime: f32,
     pub size: f32,
+    /// The particle's seeded random value in [0, 1), which picks a flipbook's start frame.
+    pub random: f32,
 }
 
 /// Where a sprite draws `since` seconds after the step that left its particle at `position`
@@ -528,8 +470,22 @@ struct Heap {
 struct ViewBuffers {
     entries: Buffer,
     entry_capacity: u32,
+    /// `vfx.run_args`: the gathered total, then one indirect draw per run.
     args: Buffer,
     uniforms: Buffer,
+    /// Each drawn job's run slot.
+    job_slots: Buffer,
+    /// This frame's group 2s, freed when the view next draws.
+    groups: Vec<BindGroup>,
+}
+
+/// Draw counters, summed over the frame's views.
+#[derive(Clone, Copy, Debug, Default)]
+struct DrawCounters {
+    runs: u64,
+    lit_runs: u64,
+    dropped: u64,
+    collapsed: u64,
 }
 
 struct Shared {
@@ -547,6 +503,16 @@ struct Shared {
     debug: VfxDebugView,
     /// Debug vertices and how many fit.
     debug_vertices: Option<(Buffer, u64)>,
+    /// The jobs `vfx.draw_jobs` holds, in its order.
+    drawn: Vec<StepJob>,
+    /// Each parameter block's draw this frame; `None` is not drawn.
+    emitter_draws: Vec<Option<DrawKey>>,
+    /// Each parameter block's bounds around its effect, `(min, max)`.
+    emitter_local_bounds: Vec<([f32; 3], [f32; 3])>,
+    /// Whether any drawn emitter is lit this frame, so the views read the forward lighting.
+    lit_live: bool,
+    material_missing: u32,
+    counters: DrawCounters,
 }
 
 /// The handle game code keeps: load effects, spawn and stop them, read stats. Cheap to clone.
@@ -583,7 +549,11 @@ impl Vfx {
     }
 
     pub fn stats(&self) -> VfxStats {
-        self.lock().world.stats()
+        let state = self.lock();
+        VfxStats {
+            material_missing: state.material_missing,
+            ..state.world.stats()
+        }
     }
 
     pub fn budgets(&self) -> VfxBudgets {
@@ -689,6 +659,7 @@ impl Vfx {
                         age: f[3],
                         lifetime: f[7],
                         size: f[8],
+                        random: f[9],
                     });
                 }
             }
@@ -701,7 +672,11 @@ struct Gpu {
     view_layout: BindGroupLayout,
     sim_layout: BindGroupLayout,
     gather_layout: BindGroupLayout,
-    draw_layout: BindGroupLayout,
+    /// The sprite stage's group 1.
+    sprite_layout: BindGroupLayout,
+    /// The two group 2 layouts: `materials.forward` and `materials.forward_lit`.
+    inputs_layout: BindGroupLayout,
+    lit_inputs_layout: BindGroupLayout,
     reset: PipelineHandle,
     update: PipelineHandle,
     reserve: PipelineHandle,
@@ -709,7 +684,7 @@ struct Gpu {
     clear: PipelineHandle,
     gather: PipelineHandle,
     sort: PipelineHandle,
-    draw: PipelineHandle,
+    runs: PipelineHandle,
     overdraw: PipelineHandle,
     debug_layout: BindGroupLayout,
     debug_lines: PipelineHandle,
@@ -726,6 +701,9 @@ struct Gpu {
 /// the lit HDR it draws into, in any add order.
 pub struct VfxFeature {
     shared: Arc<Mutex<Shared>>,
+    runtime: SharedRuntime,
+    /// The sprite stage, once registered.
+    stage: Option<ParticleStageId>,
     timings: PassTimings,
     gpu: Option<Gpu>,
     simulated_frame: Option<u64>,
@@ -734,20 +712,15 @@ pub struct VfxFeature {
     culled_frame: Option<u64>,
 }
 
-impl Default for VfxFeature {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl VfxFeature {
     pub const NAME: &'static str = "vfx.particles";
 
-    pub fn new() -> Self {
-        Self::with_settings(VfxSettings::default())
+    /// A feature drawing its sprites through `runtime`'s particle domain.
+    pub fn new(runtime: SharedRuntime) -> Self {
+        Self::with_settings(runtime, VfxSettings::default())
     }
 
-    pub fn with_settings(settings: VfxSettings) -> Self {
+    pub fn with_settings(runtime: SharedRuntime, settings: VfxSettings) -> Self {
         Self {
             shared: Arc::new(Mutex::new(Shared {
                 world: VfxWorld::new(settings),
@@ -761,7 +734,15 @@ impl VfxFeature {
                 views: HashMap::new(),
                 debug: VfxDebugView::Off,
                 debug_vertices: None,
+                drawn: Vec::new(),
+                emitter_draws: Vec::new(),
+                emitter_local_bounds: Vec::new(),
+                lit_live: false,
+                material_missing: 0,
+                counters: DrawCounters::default(),
             })),
+            runtime,
+            stage: None,
             timings: PassTimings::default(),
             gpu: None,
             simulated_frame: None,
@@ -785,6 +766,108 @@ impl VfxFeature {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn runtime(&self) -> MutexGuard<'_, MaterialRuntime> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Registers the sprite stage and the default sprite materials, unless they are there.
+    fn register_materials(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let error = |e: euc_materials::MaterialError| {
+            RenderError::Rhi(RhiError::Device(format!("vfx: {e}")))
+        };
+        let mut runtime = self.runtime();
+        let stage = match runtime.particle_stage(SPRITE_STAGE) {
+            Some(stage) => stage,
+            None => runtime.add_particle_stage(sprite_stage()).map_err(error)?,
+        };
+        for material in default_sprite_materials() {
+            let name = material.name.clone();
+            if runtime.material(&name).is_none() {
+                runtime.add_material(material).map_err(error)?;
+            }
+            let instance = format!("{name}.default");
+            if runtime.instance(&instance).is_none() {
+                runtime
+                    .add_instance(ctx.scene, MaterialInstance::new(instance, name))
+                    .map_err(error)?;
+            }
+        }
+        drop(runtime);
+        self.stage = Some(stage);
+        Ok(())
+    }
+
+    /// Each live emitter's draw for this frame, from the material runtime. Takes the `Shared`
+    /// lock and the runtime lock in turn, never both.
+    fn resolve_draws(&mut self) {
+        let Some(stage) = self.stage else { return };
+        let emitters: Vec<(u32, Option<String>, SpriteBlend)> = {
+            let mut state = self.lock();
+            let live: Vec<_> = state
+                .world
+                .live_emitters()
+                .into_iter()
+                .map(|(i, e)| (i, e.material.clone(), e.blend, e.local_bounds()))
+                .collect();
+            let len = live.last().map_or(0, |(i, ..)| *i as usize + 1);
+            state.emitter_local_bounds = vec![([0.0; 3], [0.0; 3]); len];
+            for (i, _, _, bounds) in &live {
+                state.emitter_local_bounds[*i as usize] = *bounds;
+            }
+            live.into_iter().map(|(i, m, b, _)| (i, m, b)).collect()
+        };
+        let mut draws = vec![None; emitters.last().map_or(0, |(i, ..)| *i as usize + 1)];
+        let mut missing = 0;
+        {
+            let mut runtime = self.runtime();
+            for (index, material, blend) in &emitters {
+                let named = material
+                    .as_deref()
+                    .filter(|name| is_particle_instance(&runtime, name))
+                    .and_then(|name| runtime.material_id(name));
+                if material.is_some() && named.is_none() {
+                    missing += 1;
+                }
+                let id =
+                    named.or_else(|| runtime.material_id(&default_sprite_instance_name(*blend)));
+                draws[*index as usize] =
+                    id.and_then(|id| runtime.particle_draw(id, stage))
+                        .map(|d| DrawKey {
+                            pipeline: d.pipeline,
+                            group: d.bind_group,
+                            inputs: d.inputs,
+                        });
+            }
+        }
+        let mut state = self.lock();
+        state.lit_live = draws
+            .iter()
+            .flatten()
+            .any(|k| k.inputs == ParticleInputs::ForwardLit);
+        state.emitter_draws = draws;
+        state.material_missing = missing;
+        state.counters = DrawCounters::default();
+    }
+}
+
+/// Whether `name` is an instance whose chain ends in a Particle-domain material.
+fn is_particle_instance(runtime: &MaterialRuntime, name: &str) -> bool {
+    let Some(mut parent) = runtime.instance(name).map(|i| i.parent.as_str()) else {
+        return false;
+    };
+    for _ in 0..=MAX_INSTANCE_DEPTH {
+        if let Some(material) = runtime.material(parent) {
+            return material.domain() == MaterialDomain::Particle;
+        }
+        match runtime.instance(parent) {
+            Some(i) => parent = i.parent.as_str(),
+            None => return false,
+        }
+    }
+    false
 }
 
 fn bytes_of(words: &[u32]) -> Vec<u8> {
@@ -917,24 +1000,22 @@ impl RenderFeature for VfxFeature {
                 entry(2, compute, BindingType::STORAGE_RW),
                 entry(3, compute, BindingType::STORAGE_RW),
                 entry(4, compute, BindingType::UniformBuffer),
+                entry(5, compute, BindingType::STORAGE_READ),
             ],
         ))?;
         let vertex = ShaderStages::VERTEX;
-        let draw_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "vfx.draw",
-            vec![
-                entry(0, vertex, BindingType::STORAGE_READ),
-                entry(1, vertex, BindingType::STORAGE_READ),
-                entry(2, vertex, BindingType::STORAGE_READ),
-                entry(3, vertex, BindingType::STORAGE_READ),
-                entry(4, ShaderStages::FRAGMENT, BindingType::DEPTH_2D),
-                entry(5, vertex, BindingType::UniformBuffer),
-            ],
-        ))?;
+        // Equal descs give compatible layouts, so these bind with the runtime's pipelines.
+        let sprite_layout = device.create_bind_group_layout(&sprite_stage().layout)?;
+        let inputs_layout = device.create_bind_group_layout(&particle_inputs_layout_desc())?;
+        let lit_inputs_layout =
+            device.create_bind_group_layout(&particle_lit_inputs_layout_desc())?;
         let view_layout = ctx.view_layout;
         let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}");
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
-        let draw_source = format!("{VIEW_WGSL}{COMMON_WGSL}{DRAW_WGSL}{OVERDRAW_WGSL}");
+        let draw_source = format!(
+            "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_WGSL}{PARTICLE_VARYING_WGSL}\
+             {SPRITE_STAGE_WGSL}{OVERDRAW_WGSL}"
+        );
         let debug_source = format!("{VIEW_WGSL}{DEBUG_WGSL}");
         let compute_pipeline = |source: &str, entry: &str, layout: BindGroupLayout| {
             ready_pipeline(
@@ -955,10 +1036,13 @@ impl RenderFeature for VfxFeature {
         let clear = compute_pipeline(&gather_source, "clear", gather_layout)?;
         let gather = compute_pipeline(&gather_source, "gather", gather_layout)?;
         let sort = compute_pipeline(&gather_source, "sort", gather_layout)?;
-        let mut desc =
-            GraphicsPipelineDesc::new("vfx.sprites", ctx.shaders.stage(&draw_source, "vs_sprite"));
-        desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_sprite"));
-        desc.layouts = vec![view_layout, draw_layout];
+        let runs = compute_pipeline(&gather_source, "runs", gather_layout)?;
+        let mut desc = GraphicsPipelineDesc::new(
+            "vfx.overdraw",
+            ctx.shaders.stage(&draw_source, "vs_vfx_sprite"),
+        );
+        desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_overdraw"));
+        desc.layouts = vec![view_layout, sprite_layout, inputs_layout];
         let mut target = ColorTarget::new(Format::Rgba16Float);
         target.blend = Some(BlendMode::Premultiplied);
         desc.color_targets = vec![target];
@@ -966,9 +1050,6 @@ impl RenderFeature for VfxFeature {
             cull: CullMode::None,
             ..RasterState::default()
         };
-        let draw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc.clone()))?;
-        desc.label = "vfx.overdraw".into();
-        desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_overdraw"));
         let overdraw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         let debug_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "vfx.debug",
@@ -1020,11 +1101,14 @@ impl RenderFeature for VfxFeature {
         let caps = device.caps();
         let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
         self.lock().world.set_page_limit(limit);
+        self.register_materials(ctx)?;
         self.gpu = Some(Gpu {
             view_layout,
             sim_layout,
             gather_layout,
-            draw_layout,
+            sprite_layout,
+            inputs_layout,
+            lit_inputs_layout,
             reset,
             update,
             reserve,
@@ -1032,7 +1116,7 @@ impl RenderFeature for VfxFeature {
             clear,
             gather,
             sort,
-            draw,
+            runs,
             overdraw,
             debug_layout,
             debug_lines,
@@ -1118,16 +1202,19 @@ impl RenderFeature for VfxFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        let Some(gpu) = &self.gpu else { return };
         if view.kind == ViewKind::Shadow {
             return;
         }
-        let Some((params, _)) = gpu.params else {
+        let Some((params, _)) = self.gpu.as_ref().and_then(|g| g.params) else {
             return;
         };
         let new_frame = self.culled_frame != Some(ctx.frame);
         self.culled_frame = Some(ctx.frame);
-        let heap = {
+        if new_frame {
+            self.resolve_draws();
+        }
+        let Some(gpu) = &self.gpu else { return };
+        let (heap, origin, lit_live) = {
             let mut state = self.lock();
             if self.simulated_frame != Some(ctx.frame) {
                 state.world.set_camera(view.position);
@@ -1140,10 +1227,11 @@ impl RenderFeature for VfxFeature {
                 origin,
                 planes: view.view_proj(origin).frustum_planes(),
             });
-            state
+            let heap = state
                 .heap
                 .as_ref()
-                .map(|h| (h.particles, h.dead, h.page_params, h.counters))
+                .map(|h| (h.particles, h.dead, h.page_params, h.counters));
+            (heap, origin, state.lit_live)
         };
         let Some((particles, dead, page_params, counters)) = heap else {
             return;
@@ -1240,6 +1328,7 @@ impl RenderFeature for VfxFeature {
                         }
                         state.draw_count = drawn.len() as u32;
                         state.draw_total = total;
+                        state.drawn = drawn;
                         drop(guard);
 
                         let mut desc = ComputePassDesc::new(SIM_PASS);
@@ -1288,9 +1377,10 @@ impl RenderFeature for VfxFeature {
             return;
         }
         let shared = self.shared.clone();
-        let (gather_layout, draw_layout, draw_jobs) =
-            (gpu.gather_layout, gpu.draw_layout, gpu.draw_jobs);
-        let (clear, gather, sort, draw) = (gpu.clear, gpu.gather, gpu.sort, gpu.draw);
+        let (gather_layout, sprite_layout, draw_jobs) =
+            (gpu.gather_layout, gpu.sprite_layout, gpu.draw_jobs);
+        let (inputs_layout, lit_inputs_layout) = (gpu.inputs_layout, gpu.lit_inputs_layout);
+        let (clear, gather, sort, runs) = (gpu.clear, gpu.gather, gpu.sort, gpu.runs);
         let (overdraw, debug_layout) = (gpu.overdraw, gpu.debug_layout);
         let (debug_lines, debug_quads) = (gpu.debug_lines, gpu.debug_quads);
         let dummy_depth = gpu.dummy_depth;
@@ -1299,6 +1389,12 @@ impl RenderFeature for VfxFeature {
             self.timed_frame = Some(ctx.frame);
         }
         let view_id = view.id;
+        let bindings = ctx.scene.forward_bindings();
+        let camera = view.position.relative_to(origin);
+        let frustum = ViewFrustum {
+            origin,
+            planes: view.view_proj(origin).frustum_planes(),
+        };
         graph.add_pass(
             DRAW_PASS,
             InsertionPoint::Translucency,
@@ -1311,45 +1407,109 @@ impl RenderFeature for VfxFeature {
                 if let Some(t) = depth {
                     pass.read_texture(t, TextureRead::Sampled);
                 }
+                // A view without a lit run reads none of the forward lighting.
+                let reads = if lit_live {
+                    ForwardLightReads::declare(pass)
+                } else {
+                    ForwardLightReads::default()
+                };
                 Box::new(move |ctx| {
                     let Some(view_buffer) = ctx.view_uniforms() else {
                         return;
                     };
                     let device = ctx.device;
+                    let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
                     let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
                     let state = &mut *guard;
-                    let (count, total) = (state.draw_count, state.draw_total);
+                    let total = state.draw_total;
                     let since = state.since_step;
                     let debug = state.debug;
                     let overlay = debug_overlay(device, state, debug);
-                    if (count == 0 || total == 0) && overlay.is_none() {
+                    let plan = (total > 0).then(|| plan_view(state, frustum, camera));
+                    let plan = plan.filter(|p| !p.runs.is_empty());
+                    if let Some(plan) = &plan {
+                        let c = &mut state.counters;
+                        c.runs += plan.runs.len() as u64;
+                        c.lit_runs += plan
+                            .runs
+                            .iter()
+                            .filter(|k| k.inputs == ParticleInputs::ForwardLit)
+                            .count() as u64;
+                        c.dropped += plan.dropped as u64;
+                        c.collapsed += plan.collapsed as u64;
+                    }
+                    if plan.is_none() && overlay.is_none() {
                         return;
                     }
-                    let sprites = if count == 0 || total == 0 {
-                        None
-                    } else {
-                        let n = total.next_power_of_two().max(2);
-                        let Some(bufs) = view_buffers(device, &mut state.views, view_id, n) else {
-                            return;
-                        };
-                        let stages = sort_stages(n);
-                        let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
-                        for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
-                            let mut region = bytes_of(&[count, total, n, 0, j, k, 0, 0]);
-                            region.extend(float_bytes(&[since, 1.0 / STEP_HZ as f32, 0.0, 0.0]));
-                            region.resize(UNIFORM_REGION as usize, 0);
-                            uniform.extend(region);
+                    let sprites = match &plan {
+                        None => None,
+                        Some(plan) => {
+                            let n = total.next_power_of_two().max(2);
+                            let Some(bufs) = view_buffers(device, &mut state.views, view_id, n)
+                            else {
+                                return;
+                            };
+                            let r = plan.runs.len() as u32;
+                            let _ =
+                                device.write_buffer(bufs.job_slots, 0, &bytes_of(&plan.job_slots));
+                            let stages = sort_stages(n);
+                            let count = plan.job_slots.len() as u32;
+                            let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
+                            for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
+                                let mut region = bytes_of(&[count, total, n, r, j, k, 0, 0]);
+                                region.resize(UNIFORM_REGION as usize, 0);
+                                uniform.extend(region);
+                            }
+                            let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
+                            let lerp = float_bytes(&[since, 1.0 / STEP_HZ as f32, 0.0, 0.0]);
+                            let _ = device.write_buffer(bufs.uniforms, DRAW_REGION, &lerp);
+                            // Last frame's group 2s are done with; at most one of each now.
+                            for group in bufs.groups.drain(..) {
+                                device.destroy_bind_group(group);
+                            }
+                            let lit = plan
+                                .runs
+                                .iter()
+                                .any(|k| k.inputs == ParticleInputs::ForwardLit);
+                            let Ok(depth_group) = device.create_bind_group(&particle_inputs_group(
+                                inputs_layout,
+                                depth_tex,
+                            )) else {
+                                return;
+                            };
+                            bufs.groups.push(depth_group);
+                            let lit_group = if lit {
+                                let desc = particle_lit_inputs_group(
+                                    lit_inputs_layout,
+                                    depth_tex,
+                                    reads.entries(ctx, &bindings),
+                                );
+                                let Ok(group) = device.create_bind_group(&desc) else {
+                                    return;
+                                };
+                                bufs.groups.push(group);
+                                Some(group)
+                            } else {
+                                None
+                            };
+                            Some(ViewDraw {
+                                entries: bufs.entries,
+                                args: bufs.args,
+                                uniforms: bufs.uniforms,
+                                job_slots: bufs.job_slots,
+                                n,
+                                stages,
+                                depth_group,
+                                lit_group,
+                            })
                         }
-                        let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
-                        Some((bufs.entries, bufs.args, bufs.uniforms, n, stages))
                     };
                     drop(guard);
-                    let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
                     if timed {
                         timings.begin(ctx.encoder, DRAW_PASS);
                     }
-                    if let Some((entries, args, uniforms, n, stages)) = &sprites {
-                        let (entries, args, uniforms, n) = (*entries, *args, *uniforms, *n);
+                    if let Some(d) = &sprites {
+                        let r = plan.as_ref().map_or(0, |p| p.runs.len() as u32);
                         let encoder = &mut *ctx.encoder;
                         encoder.begin_compute_pass(&ComputePassDesc::new("vfx.sort"));
                         encoder.bind_transient(0, &view_group(view_layout, view_buffer));
@@ -1360,49 +1520,72 @@ impl RenderFeature for VfxFeature {
                                 vec![
                                     BindingResource::buffer(draw_jobs),
                                     BindingResource::buffer(particles),
-                                    BindingResource::buffer(entries),
-                                    BindingResource::buffer(args),
-                                    range(uniforms, offset, UNIFORM_REGION),
+                                    BindingResource::buffer(d.entries),
+                                    BindingResource::buffer(d.args),
+                                    range(d.uniforms, offset, UNIFORM_REGION),
+                                    BindingResource::buffer(d.job_slots),
                                 ],
                             )
                         };
                         encoder.bind_transient(1, &group(0));
-                        dispatch(encoder, clear, n);
+                        dispatch(encoder, clear, d.n.max(4 * r).max(4));
                         dispatch(encoder, gather, total);
-                        for s in 0..stages.len() as u64 {
+                        for s in 0..d.stages.len() as u64 {
                             encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
-                            dispatch(encoder, sort, n);
+                            dispatch(encoder, sort, d.n);
                         }
+                        encoder.set_pipeline(runs);
+                        encoder.dispatch(1, 1, 1);
                         encoder.end_compute_pass();
                     }
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    if let Some((entries, args, uniforms, _, _)) = sprites {
-                        let pipeline = if debug == VfxDebugView::Overdraw {
-                            overdraw
-                        } else {
-                            draw
-                        };
-                        ctx.encoder.set_pipeline(pipeline);
+                    if let (Some(d), Some(plan)) = (&sprites, &plan) {
                         ctx.encoder
                             .bind_transient(0, &view_group(view_layout, view_buffer));
                         ctx.encoder.bind_transient(
                             1,
                             &BindGroupDesc::sequential(
-                                "vfx.draw",
-                                draw_layout,
+                                "vfx.sprite",
+                                sprite_layout,
                                 vec![
                                     BindingResource::buffer(params),
                                     BindingResource::buffer(particles),
-                                    BindingResource::buffer(entries),
+                                    BindingResource::buffer(d.entries),
                                     BindingResource::buffer(page_params),
-                                    BindingResource::Texture(depth_tex),
-                                    range(uniforms, 0, UNIFORM_REGION),
+                                    range(d.uniforms, DRAW_REGION, UNIFORM_REGION),
                                 ],
                             ),
                         );
-                        ctx.encoder.draw_indirect(args, 0);
+                        let over = debug == VfxDebugView::Overdraw;
+                        let (mut pipeline, mut group2, mut group3) = (None, None, None);
+                        for (i, key) in plan.runs.iter().enumerate() {
+                            let (p, g2) = if over {
+                                (overdraw, d.depth_group)
+                            } else {
+                                let g2 = match key.inputs {
+                                    ParticleInputs::ForwardLit => {
+                                        d.lit_group.unwrap_or(d.depth_group)
+                                    }
+                                    ParticleInputs::Depth => d.depth_group,
+                                };
+                                (key.pipeline, g2)
+                            };
+                            if pipeline != Some(p) {
+                                ctx.encoder.set_pipeline(p);
+                                pipeline = Some(p);
+                            }
+                            if group2 != Some(g2) {
+                                ctx.encoder.set_bind_group(2, g2);
+                                group2 = Some(g2);
+                            }
+                            if !over && group3 != Some(key.group) {
+                                ctx.encoder.set_bind_group(3, key.group);
+                                group3 = Some(key.group);
+                            }
+                            ctx.encoder.draw_indirect(d.args, 16 + 16 * i as u64);
+                        }
                     }
                     if let Some((buffer, vertices)) = overlay {
                         let pipeline = if debug == VfxDebugView::Budgets {
@@ -1481,6 +1664,10 @@ impl RenderFeature for VfxFeature {
             ("pages_used", stats.pages_used as u64),
             ("steps", stats.steps),
             ("drawn_capacity", state.draw_total as u64),
+            ("draw_runs", state.counters.runs),
+            ("lit_runs", state.counters.lit_runs),
+            ("draw_runs_dropped", state.counters.dropped),
+            ("draw_runs_collapsed", state.counters.collapsed),
         ]
     }
 }
@@ -1521,6 +1708,53 @@ fn debug_overlay(
     Some((buffer, vertices as u32))
 }
 
+/// What one view's sort and draw bind this frame.
+struct ViewDraw {
+    entries: Buffer,
+    args: Buffer,
+    uniforms: Buffer,
+    job_slots: Buffer,
+    n: u32,
+    stages: Vec<(u32, u32)>,
+    depth_group: BindGroup,
+    lit_group: Option<BindGroup>,
+}
+
+/// The view's runs over this frame's drawn jobs: each job is drawn when its emitter has a draw
+/// and its bounds meet the view's frustum.
+fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw::RunPlan {
+    let mut keyed = Vec::new();
+    let mut inputs = Vec::new();
+    for (j, job) in state.drawn.iter().enumerate() {
+        let index = job.params as usize;
+        let Some(key) = state.emitter_draws.get(index).copied().flatten() else {
+            continue;
+        };
+        let (min, max) = state
+            .emitter_local_bounds
+            .get(index)
+            .copied()
+            .unwrap_or(([0.0; 3], [0.0; 3]));
+        let offset = |v: [f32; 3]| job.position.offset(Vec3::new(v[0], v[1], v[2]));
+        let (lo, hi) = (offset(min), offset(max));
+        let mid = |i: usize| (min[i] + max[i]) * 0.5;
+        let centre = job.position.offset(Vec3::new(mid(0), mid(1), mid(2)));
+        keyed.push(j);
+        inputs.push(RunInput {
+            record: job.record,
+            centre: centre.relative_to(frustum.origin),
+            key,
+            visible: frustum.sees_box(lo, hi),
+        });
+    }
+    let plan = plan_runs(&inputs, camera, MAX_DRAW_RUNS);
+    let mut job_slots = vec![NO_SLOT; state.drawn.len()];
+    for (k, j) in keyed.into_iter().enumerate() {
+        job_slots[j] = plan.job_slots[k];
+    }
+    crate::draw::RunPlan { job_slots, ..plan }
+}
+
 /// The view's gather and sort buffers, grown to hold `n` entries.
 fn view_buffers<'a>(
     device: &Device,
@@ -1534,15 +1768,22 @@ fn view_buffers<'a>(
         Entry::Vacant(slot) => {
             let args = device
                 .create_buffer(&BufferDesc::new(
-                    "vfx.args",
-                    16,
+                    "vfx.run_args",
+                    RUN_ARGS_BYTES,
                     storage | BufferUsage::INDIRECT,
+                ))
+                .ok()?;
+            let job_slots = device
+                .create_buffer(&BufferDesc::new(
+                    "vfx.job_slots",
+                    MAX_RECORDS as u64 * 4,
+                    storage,
                 ))
                 .ok()?;
             let uniforms = device
                 .create_buffer(&BufferDesc::new(
                     "vfx.sort_stages",
-                    (MAX_SORT_STAGES + 1) * UNIFORM_REGION,
+                    DRAW_REGION + UNIFORM_REGION,
                     BufferUsage::UNIFORM | BufferUsage::COPY_DST,
                 ))
                 .ok()?;
@@ -1554,6 +1795,8 @@ fn view_buffers<'a>(
                 entry_capacity: n,
                 args,
                 uniforms,
+                job_slots,
+                groups: Vec::new(),
             })
         }
     };
@@ -1576,7 +1819,13 @@ mod tests {
     fn the_feature_applies_every_settings_key_and_the_debug_view() {
         assert_eq!(&FEATURE_SETTINGS[..SETTING_KEYS.len()], SETTING_KEYS);
         assert_eq!(FEATURE_SETTINGS.last(), Some(&DEBUG_VIEW));
-        let mut feature = VfxFeature::new();
+        let Ok(device) = euc_rhi::Device::headless() else {
+            return;
+        };
+        let runtime = MaterialRuntime::new(&device, euc_materials::MaterialSettings::default())
+            .unwrap()
+            .shared();
+        let mut feature = VfxFeature::new(runtime);
         let vfx = feature.vfx();
         assert!(feature.apply_setting(DEBUG_VIEW, &SettingValue::Text("overdraw".into())));
         assert_eq!(vfx.debug_view(), VfxDebugView::Overdraw);

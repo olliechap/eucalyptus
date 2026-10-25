@@ -8,7 +8,8 @@
 //! the renderer's indirect scene draws. The resolve variant (MAT-03) adds the renderer's
 //! visibility-buffer preludes and [`MATERIAL_RESOLVE_WGSL`]: group 2 is the visibility buffer and
 //! its pipeline draws a material bin's tiles. Decal modules (MAT-07) add [`DECAL_TEMPLATE_WGSL`]
-//! and particle modules [`FORWARD_WGSL`] and [`PARTICLE_TEMPLATE_WGSL`]. Group 3 is the material
+//! and particle modules the renderer's forward lighting, [`FORWARD_WGSL`],
+//! [`PARTICLE_VARYING_WGSL`] and [`PARTICLE_TEMPLATE_WGSL`]. Group 3 is the material
 //! //! instance in both: its parameter block, the default sampler, then its textures and samplers.
 //!
 //! Permutations: the vertex path (static or skinned) picks the vertex entry, the domain picks
@@ -31,9 +32,9 @@ use crate::compile::{
 };
 use crate::decal::decal_layout_desc;
 use crate::graph::MaterialDomain;
-use crate::material::DecalChannels;
+use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
-use crate::particle::{particle_inputs_layout_desc, particle_module, ParticleVertexStage};
+use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
 use crate::pso::{PipelineSpec, PsoRecord};
 
 /// The surface helpers every material module shares: the surface and output structs, normal
@@ -63,6 +64,8 @@ struct SurfaceContext {
     color: vec4<f32>,
     // The particle's data (age, random, and two free lanes): zero outside particles.
     particle: vec4<f32>,
+    // One flipbook frame's size in atlas UV: (1, 1) outside particles and without a flipbook.
+    frame_size: vec2<f32>,
 };
 
 struct MaterialOutput {
@@ -290,6 +293,7 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
     s.view_dir = mat_view_dir(in.world);
     s.color = vec4<f32>(1.0);
     s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
     s.time = u_view.params.z;
     s.uv_dx = dpdx(in.uv);
     s.uv_dy = dpdy(in.uv);
@@ -386,6 +390,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     s.view_dir = mat_view_dir(s.world_position);
     s.color = vec4<f32>(1.0);
     s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
     s.time = u_view.params.z;
     r.s = s;
     r.ok = true;
@@ -485,6 +490,7 @@ fn fs_material_decal(in: DecalVsOut) -> DecalOut {
     s.world_dy = dpdy(world);
     s.color = vec4<f32>(1.0);
     s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
     // Evaluate before any discard, so texture sampling stays in uniform control flow.
     let m = evaluate_material(s);
 
@@ -632,10 +638,9 @@ fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>,
 }
 "#;
 
-/// The particle domain (MAT-07): what a caller's vertex stage returns (`ParticleVarying`) and
-/// `fs_material_particle`, which shades it and returns premultiplied colour. Lighting and blend
-/// are bits of the parameter block's header, not permutations.
-pub const PARTICLE_TEMPLATE_WGSL: &str = r#"
+/// What a caller's particle vertex stage returns (`ParticleVarying`, MAT-07). A stage's own
+/// tools (VFX's overdraw view) include it without a material.
+pub const PARTICLE_VARYING_WGSL: &str = r#"
 // What a particle vertex stage returns. world is in the view's (origin-relative) space.
 struct ParticleVarying {
     @builtin(position) clip: vec4<f32>,
@@ -649,8 +654,16 @@ struct ParticleVarying {
     @location(5) normal: vec3<f32>,
     // The next flipbook frame's UV; equal to uv without a flipbook.
     @location(6) uv1: vec2<f32>,
+    // One frame's size in atlas UV: (1/columns, 1/rows); (1, 1) without a flipbook.
+    @location(7) @interpolate(flat) frame_size: vec2<f32>,
 };
+"#;
 
+/// The particle domain (MAT-07): `fs_material_particle`, which shades a stage's
+/// [`PARTICLE_VARYING_WGSL`] and returns premultiplied colour. Lighting and blend are bits of
+/// the parameter block's header, not permutations. It never calls the forward lighting: a lit
+/// stage entry lights each vertex (VFX-07), so an unlit pipeline binds the depth-only group 2.
+pub const PARTICLE_TEMPLATE_WGSL: &str = r#"
 // u_mat.header.y bit 1.
 const PARTICLE_LIT: u32 = 2u;
 // Bits 2..3: 0 alpha, 1 additive, 2 premultiplied.
@@ -673,6 +686,7 @@ fn fs_material_particle(in: ParticleVarying) -> @location(0) vec4<f32> {
     s.world_dy = dpdy(in.world);
     s.color = in.color;
     s.particle = vec4<f32>(in.misc.y, in.misc.z, in.misc.w, 0.0);
+    s.frame_size = in.frame_size;
     let m = evaluate_material(s);
     let fade = fwd_soft_fade(vec2<i32>(in.clip.xy), fwd_view_depth(in.world), in.misc.x);
     var base = max(m.base_color, vec3<f32>(0.0));
@@ -988,13 +1002,21 @@ pub fn decal_pipeline(
 
 /// The pipeline of one Particle module drawn with one stage, labelled
 /// `materials.<label>.particle.<stage>`: the stage's vertex entry and buffers, no culling, no
-/// depth attachment, and one premultiplied `Rgba16Float` target (`scene.hdr`).
+/// depth attachment, and one premultiplied `Rgba16Float` target (`scene.hdr`). A `Lit`
+/// material on a stage with a `lit_entry` draws with that entry and the lit group 2
+/// ([`ParticleInputs::of`]); otherwise the stage's `entry` and the depth-only group 2.
 pub fn particle_pipeline(
     label: &str,
     compiled: &CompiledGraph,
     stage: &ParticleVertexStage,
+    lighting: ParticleLighting,
     scene: &SceneLayouts,
 ) -> PsoRecord {
+    let inputs = ParticleInputs::of(lighting, stage);
+    let vertex = match (inputs, &stage.lit_entry) {
+        (ParticleInputs::ForwardLit, Some(lit)) => lit.as_str(),
+        _ => stage.entry.as_str(),
+    };
     let (_, hash) = particle_module(compiled, stage);
     let shader = |entry: &str| ShaderStageRef {
         bytecode: hash,
@@ -1003,7 +1025,7 @@ pub fn particle_pipeline(
     PsoRecord::new(
         format!("materials.{label}.particle.{}", stage.name),
         PipelineSpec::Graphics {
-            vertex: shader(&stage.entry),
+            vertex: shader(vertex),
             fragment: Some(shader(FS_PARTICLE)),
             vertex_buffers: stage.vertex_buffers.clone(),
             raster: RasterState {
@@ -1020,7 +1042,7 @@ pub fn particle_pipeline(
             layouts: vec![
                 scene.view.clone(),
                 stage.layout.clone(),
-                particle_inputs_layout_desc(),
+                inputs.layout_desc(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,
@@ -1137,5 +1159,73 @@ pub fn domain_passes(domain: MaterialDomain) -> &'static [MaterialPass] {
         MaterialDomain::Masked => &[MaterialPass::GBuffer, MaterialPass::Shadow],
         MaterialDomain::Translucent => &[MaterialPass::Forward],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::CompileOptions;
+    use crate::material::{standard_particle_material, ParticleOptions};
+    use crate::particle::{particle_inputs_layout_desc, particle_lit_inputs_layout_desc};
+
+    fn stage(lit_entry: Option<&str>) -> ParticleVertexStage {
+        ParticleVertexStage {
+            name: "unit".into(),
+            wgsl: "// a stage\n".into(),
+            entry: "vs_unit".into(),
+            lit_entry: lit_entry.map(Into::into),
+            layout: BindGroupLayoutDesc::new("unit", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        }
+    }
+
+    fn parts(record: &PsoRecord) -> (&str, &BindGroupLayoutDesc) {
+        match &record.spec {
+            PipelineSpec::Graphics {
+                vertex, layouts, ..
+            } => (vertex.entry.as_str(), &layouts[2]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn lit_stage_pipelines_pick_entry_and_group_2() {
+        let compiled = standard_particle_material()
+            .graph
+            .compile(&CompileOptions::default())
+            .unwrap();
+        let scene = SceneLayouts::default();
+        let lit = stage(Some("vs_lit"));
+        let unlit_record = particle_pipeline("m", &compiled, &lit, ParticleLighting::Unlit, &scene);
+        let (entry, group) = parts(&unlit_record);
+        assert_eq!(entry, "vs_unit");
+        assert_eq!(*group, particle_inputs_layout_desc());
+        assert_eq!(group.entries.len(), 1);
+
+        let lit_record = particle_pipeline("m", &compiled, &lit, ParticleLighting::Lit, &scene);
+        let (entry, group) = parts(&lit_record);
+        assert_eq!(entry, "vs_lit");
+        assert_eq!(*group, particle_lit_inputs_layout_desc());
+        let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
+        assert_eq!(bindings, (1..=9).collect::<Vec<_>>());
+        assert!(group
+            .entries
+            .iter()
+            .all(|e| e.visibility == ShaderStages::VERTEX_FRAGMENT));
+        assert_eq!(unlit_record.label, lit_record.label);
+
+        // Without a lit entry, a Lit material draws as an Unlit one.
+        let plain = stage(None);
+        let lit_plain = particle_pipeline("lit", &compiled, &plain, ParticleLighting::Lit, &scene);
+        let unlit_plain =
+            particle_pipeline("unlit", &compiled, &plain, ParticleLighting::Unlit, &scene);
+        assert_ne!(lit_plain.label, unlit_plain.label);
+        assert_eq!(lit_plain.spec, unlit_plain.spec);
+        assert_eq!(
+            ParticleInputs::of(ParticleOptions::default().lighting, &lit),
+            ParticleInputs::Depth
+        );
     }
 }

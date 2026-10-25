@@ -20,6 +20,8 @@ serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 # Attachment (VFX-05): effects follow entities' `euc_physics::WorldTransform`.
 euc_ecs = { workspace = true }
+# Sprites draw through the particle material domain (VFX-07).
+euc_materials = { workspace = true }
 euc_physics = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -28,6 +30,10 @@ euc_rhi = { workspace = true }
 euc_vfx_graph = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The sun's cascades for the lit particle tests (VFX-07).
+euc_lighting = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

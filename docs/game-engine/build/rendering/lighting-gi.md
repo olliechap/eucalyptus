@@ -269,6 +269,19 @@ the 20-lux sun is a few percent of the light and the slat's shadow cannot show a
 golden's equality runs on the design's scene unchanged: every compared pixel is within the tight
 bound.
 
+### LGT-16 Froxel lighting volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | LGT-14 | todo |
+
+**Scope.** Per view, lighting writes a low-resolution froxel irradiance volume (ambient plus a
+dominant direction), published as `forward.lighting_volume` at group 2 binding 10. Lit particles
+and fog read it in O(1), for weather-scale counts of lit particles, where VFX-07's per-vertex
+`fwd_direct` stops scaling. Size M/L in the design; recorded as L until a person sizes it.
+
+**Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+
 ## Module rules for implementers
 
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.

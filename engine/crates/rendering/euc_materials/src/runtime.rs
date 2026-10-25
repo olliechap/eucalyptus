@@ -51,14 +51,15 @@ use crate::decal::{Decals, DECAL_RECORD_BYTES};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
-    standard_particle_material, DecalReceiver, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_particle_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
+    MAX_INSTANCE_DEPTH,
 };
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
     TextureRef,
 };
 use crate::particle::{
-    option_bits, particle_module, stage_compiled, ParticleDraw, ParticleStageId,
+    option_bits, particle_module, stage_compiled, ParticleDraw, ParticleInputs, ParticleStageId,
     ParticleVertexStage,
 };
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
@@ -318,10 +319,35 @@ struct Bound {
     shadow: Option<[PipelineHandle; 2]>,
 }
 
-/// A registered particle stage and the `standard.particle` fallback compiled for it.
+/// A registered particle stage and the `standard.particle` fallback compiled for it: unlit,
+/// and lit when the stage has a `lit_entry`.
 struct StageEntry {
     stage: ParticleVertexStage,
     fallback: StagePipe,
+    lit_fallback: Option<PipelineHandle>,
+}
+
+/// The `standard.particle` fallback records for `stage`: `materials.fallback.particle.<stage>`,
+/// then, when the stage has a `lit_entry`, the lit one labelled `...<stage>.lit`.
+pub(crate) fn fallback_records(
+    fallback: &CompiledGraph,
+    stage: &ParticleVertexStage,
+    layouts: &SceneLayouts,
+) -> Vec<PsoRecord> {
+    let mut records = vec![particle_pipeline(
+        "fallback",
+        fallback,
+        stage,
+        ParticleLighting::Unlit,
+        layouts,
+    )];
+    if stage.lit_entry.is_some() {
+        let mut lit =
+            particle_pipeline("fallback", fallback, stage, ParticleLighting::Lit, layouts);
+        lit.label.push_str(".lit");
+        records.push(lit);
+    }
+    records
 }
 
 /// The `standard.particle` module the stage fallbacks share, and its group 3s with default
@@ -849,9 +875,19 @@ impl MaterialRuntime {
         let Some(entry) = self.stages.get(id.0 as usize) else {
             return Ok(());
         };
+        let lighting = self
+            .materials
+            .get(material)
+            .map_or(ParticleLighting::Unlit, |m| m.material.particle.lighting);
         let compiled = Arc::new(stage_compiled(&module.compiled, &entry.stage));
         self.store.add(&compiled);
-        let record = particle_pipeline(material, &module.compiled, &entry.stage, &self.layouts);
+        let record = particle_pipeline(
+            material,
+            &module.compiled,
+            &entry.stage,
+            lighting,
+            &self.layouts,
+        );
         let blocking = !self.settings.uber_fallback;
         let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
         module.particle.insert(id, StagePipe { compiled, pipeline });
@@ -1713,23 +1749,31 @@ impl MaterialRuntime {
         };
         let compiled = Arc::new(stage_compiled(&base, &stage));
         self.store.add(&compiled);
-        let record = particle_pipeline("fallback", &base, &stage, &self.layouts);
-        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
-        let cache = self.device.pipeline_cache();
-        if cache.status(pipeline) == PipelineStatus::Failed {
-            let message = cache
-                .error(pipeline)
-                .unwrap_or_else(|| "pipeline failed".into());
-            let mut diagnostic = compiled.source_map.locate(&message);
-            if diagnostic.line.is_none() {
-                diagnostic.message = message;
+        // The unlit fallback, then the lit one for a stage with a lit entry; both blocking.
+        let mut pipelines = Vec::with_capacity(2);
+        for record in fallback_records(&base, &stage, &self.layouts) {
+            let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+            let cache = self.device.pipeline_cache();
+            if cache.status(pipeline) == PipelineStatus::Failed {
+                let message = cache
+                    .error(pipeline)
+                    .unwrap_or_else(|| "pipeline failed".into());
+                let mut diagnostic = compiled.source_map.locate(&message);
+                if diagnostic.line.is_none() {
+                    diagnostic.message = message;
+                }
+                return Err(MaterialError::from_diagnostics(vec![diagnostic]));
             }
-            return Err(MaterialError::from_diagnostics(vec![diagnostic]));
+            pipelines.push(pipeline);
         }
         let id = ParticleStageId(self.stages.len() as u32);
         self.stages.push(StageEntry {
             stage,
-            fallback: StagePipe { compiled, pipeline },
+            fallback: StagePipe {
+                compiled,
+                pipeline: pipelines[0],
+            },
+            lit_fallback: pipelines.get(1).copied(),
         });
         // Every particle module gets the stage's pipeline.
         let slots: Vec<(String, BTreeMap<String, bool>)> = self
@@ -1782,18 +1826,25 @@ impl MaterialRuntime {
     /// The pipeline and group 3 for `material` (a Particle-domain instance's `MaterialId`)
     /// drawn with `stage`, valid until the next `begin_frame`. Call it every frame. While the
     /// instance's own pipeline compiles, or when it failed, it is the `standard.particle`
-    /// fallback with the instance's lighting and blend options (`mat.uber_fallback`), or `None`.
+    /// fallback with the instance's lighting and blend options (`mat.uber_fallback`), or `None`:
+    /// for a Lit instance the stage's lit fallback when it has a lit entry. `inputs` names the
+    /// group 2 the pipeline binds.
     pub fn particle_draw(
         &mut self,
         material: MaterialId,
         stage: ParticleStageId,
     ) -> Option<ParticleDraw> {
-        let fallback_pipeline = self.stages.get(stage.0 as usize)?.fallback.pipeline;
+        let stage_entry = self.stages.get(stage.0 as usize)?;
         let entry = self.instances.values().find(|i| i.id == Some(material))?;
         let m = self.materials.get(&entry.material)?;
         if m.material.graph.domain != MaterialDomain::Particle {
             return None;
         }
+        let inputs = ParticleInputs::of(m.material.particle.lighting, &stage_entry.stage);
+        let fallback_pipeline = match inputs {
+            ParticleInputs::ForwardLit => stage_entry.lit_fallback?,
+            ParticleInputs::Depth => stage_entry.fallback.pipeline,
+        };
         let options = option_bits(m.material.particle);
         if let Some(bound) = &entry.bound
             && let Some(module) = self.instance_module(entry)
@@ -1805,6 +1856,7 @@ impl MaterialRuntime {
                 pipeline: pipe.pipeline,
                 bind_group: bound.bind_group,
                 fallback: false,
+                inputs,
             });
         }
         if !self.settings.uber_fallback {
@@ -1816,6 +1868,7 @@ impl MaterialRuntime {
             pipeline: fallback_pipeline,
             bind_group,
             fallback: true,
+            inputs,
         })
     }
 
@@ -1879,6 +1932,9 @@ impl MaterialRuntime {
         }
         for stage in &self.stages {
             cache.wait(stage.fallback.pipeline, timeout);
+            if let Some(lit) = stage.lit_fallback {
+                cache.wait(lit, timeout);
+            }
         }
         self.settle_pending();
         self.settle_resolve();
@@ -2864,7 +2920,13 @@ fn manifest_for<'a>(
                     for stage in stages {
                         let (text, hash) = particle_module(&compiled, stage);
                         store.add_text(hash, &text);
-                        manifest.add(particle_pipeline(&material.name, &compiled, stage, layouts));
+                        manifest.add(particle_pipeline(
+                            &material.name,
+                            &compiled,
+                            stage,
+                            material.particle.lighting,
+                            layouts,
+                        ));
                     }
                     continue;
                 }
@@ -2902,7 +2964,9 @@ fn manifest_for<'a>(
         for stage in stages {
             let (text, hash) = particle_module(&fallback, stage);
             store.add_text(hash, &text);
-            manifest.add(particle_pipeline("fallback", &fallback, stage, layouts));
+            for record in fallback_records(&fallback, stage, layouts) {
+                manifest.add(record);
+            }
         }
     }
     for (module, count, budget) in [
@@ -3008,10 +3072,34 @@ mod tests {
             name: "unit".into(),
             wgsl: String::new(),
             entry: "vs_unit".into(),
+            lit_entry: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn lit_entry_is_checked() {
+        for lit in [String::new(), stage().entry] {
+            let mut cook = PsoCook::new(MaterialSettings::default());
+            let bad = ParticleVertexStage {
+                lit_entry: Some(lit.clone()),
+                ..stage()
+            };
+            match cook.add_particle_stage(bad) {
+                Err(MaterialError::Format(message)) => {
+                    assert!(message.contains("particle stage unit"), "{message}")
+                }
+                other => panic!("{lit:?}: {other:?}"),
+            }
+        }
+        let mut cook = PsoCook::new(MaterialSettings::default());
+        cook.add_particle_stage(ParticleVertexStage {
+            lit_entry: Some("vs_unit_lit".into()),
+            ..stage()
+        })
+        .unwrap();
     }
 
     fn budget_error(cook: &PsoCook) -> (String, u32, u32) {

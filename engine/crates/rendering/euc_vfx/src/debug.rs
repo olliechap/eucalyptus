@@ -127,8 +127,8 @@ fn fs_debug(d: DebugOut) -> @location(0) vec4<f32> {
 /// Additive heat per sprite fragment in the overdraw view.
 pub(crate) const OVERDRAW_WGSL: &str = r#"
 @fragment
-fn fs_overdraw(sprite: SpriteOut) -> @location(0) vec4<f32> {
-    if (length(sprite.uv) > 1.0) { discard; }
+fn fs_overdraw(in: ParticleVarying) -> @location(0) vec4<f32> {
+    if (length(in.uv * 2.0 - 1.0) > 1.0) { discard; }
     return vec4<f32>(0.08, 0.03, 0.008, 0.0);
 }
 "#;

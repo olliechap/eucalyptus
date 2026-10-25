@@ -4,7 +4,9 @@
 //! it into the [`Vfx`] handle of a [`VfxFeature`], then spawn it with [`SpawnVfx`] and a
 //! [`VfxSeed`]. The CPU [`VfxWorld`] keeps the page heap, budgets and the fixed 60 Hz spawn
 //! schedule. The feature simulates particles in compute (spawn, update, free list, depth
-//! collision) and draws them as sorted soft sprites in the translucent slot.
+//! collision) and draws them as sorted soft sprites in the translucent slot, each emitter
+//! through its Particle-domain material ([`sprite`]): lit materials light each sprite corner
+//! from the renderer's forward lighting, and flipbooks play frames of an atlas.
 //!
 //! The CPU 2D [`Particles`] stay for simple tools. This crate does not author glints.
 
@@ -14,8 +16,10 @@
 mod agent_surface;
 mod attach;
 mod debug;
+pub mod draw;
 mod feature;
 mod settings;
+pub mod sprite;
 mod timing;
 mod world;
 
@@ -23,16 +27,22 @@ mod world;
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
+pub use draw::{plan_runs, sort_key, DrawKey, RunInput, RunPlan, MAX_DRAW_RUNS, NO_SLOT};
 pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
 pub use euc_vfx_graph::{
-    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
-    VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
-    MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
+    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, Flipbook, FlipbookEnd,
+    FlipbookFrame, FlipbookMode, SpriteBlend, VfxAssetError, VfxCategory, VfxDeterminism,
+    VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT, MAX_EMITTER_PARTICLES,
+    MAX_KEYS, STEP_HZ,
 };
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME,
 };
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
+pub use sprite::{
+    default_sprite_instance_name, default_sprite_material_name, default_sprite_materials,
+    sprite_stage, SPRITE_STAGE,
+};
 pub use timing::PassTimings;
 pub use world::{
     EmitterBounds, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,

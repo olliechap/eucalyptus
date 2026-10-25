@@ -75,18 +75,20 @@ pub use library::{
     ResolvedInstance,
 };
 pub use material::{
-    standard_decal_material, standard_material, standard_particle_material, DecalChannels,
-    DecalOptions, DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting,
-    ParticleOptions, PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting,
-    TranslucentOptions, MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE,
-    STANDARD_PARTICLE, STANDARD_TRANSLUCENT,
+    standard_decal_material, standard_material, standard_particle_flipbook_material,
+    standard_particle_material, DecalChannels, DecalOptions, DecalReceiver, Material,
+    MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions, PbrAlphaMode,
+    PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions, MAX_INSTANCE_DEPTH,
+    STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
+    STANDARD_PARTICLE_FLIPBOOK, STANDARD_TRANSLUCENT,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
     SamplerAddress, SamplerFilter, SamplerValue, TextureRef,
 };
 pub use particle::{
-    particle_inputs_group, particle_inputs_layout_desc, particle_module, ParticleDraw,
+    particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
+    particle_lit_inputs_layout_desc, particle_module, ParticleDraw, ParticleInputs,
     ParticleStageId, ParticleVertexStage,
 };
 pub use pso::{
@@ -102,7 +104,7 @@ pub use shader::{
     decal_pipeline, particle_pipeline, resolve_pipeline, MaterialPass, SceneLayouts, VertexPath,
     DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL,
     MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
-    PARTICLE_TEMPLATE_WGSL,
+    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL,
 };
 
 use euc_renderer::RenderError;

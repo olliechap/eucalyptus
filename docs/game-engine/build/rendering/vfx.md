@@ -18,8 +18,11 @@
   setting and the settings check refuses a live session setting. 8 of 15 settings live.
   Sprites draw interpolated toward the next step, and effects outside every view are not drawn
   and sleep after a one-second grace time (VFX-01, review).
+- Sprites draw through the particle material domain in per-view runs back to front by emitter,
+  lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
+  that blend frames (VFX-07, review).
 - **Missing:** the graph and compiler, CPU target, user parameters, entity attachment and owner
-  auto-stop, ECS events, lit particles, flipbooks, ribbon, mesh and volume renderers, low-res
+  auto-stop, ECS events, ribbon, mesh and volume renderers, low-res
   translucency, HZB culling, LOD for running effects, decals,
   VFX lights, `ImpactTable`, physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
@@ -118,21 +121,80 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 **Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
 
-**Review.** Each renderer within its category budget.
+**Review.** Each renderer within its category budget. A lit renderer's group 1 keeps 4
+vertex-visible storage buffers or fewer, so the lit pipeline stays inside WebGPU's default limit of
+8 (VFX-07's stage budget); otherwise it relies on raised adapter limits.
 
 ### VFX-07 Lit particles and flipbooks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-07, REND-07, LGT-14 | todo |
+| P3a | M | MAT-07, REND-07, LGT-14 | review |
 
 **Goal.** Particles lit by the clustered lights and sky, and flipbook animation with frame blending.
+Every sprite draws through the material system's particle domain, so an effect names a
+Particle-domain material and unlit stays the cheap default.
 
-**Tests.** Goldens; `flipbook_frame_at_time`.
+**Scope.** Particles bind forward lighting at group 2 through `forward_light_layout_entries` and
+`ForwardLightReads` (vertex stage for per-particle lighting, using `fwd_pixel_of`).
 
-**Done when.** `cargo test -p euc_vfx -p euc_lighting`; `cargo run -p xtask -- ci`.
+**Read first.** `reviews/vfx07-lit-particles-flipbooks.md` (the binding design),
+`reviews/lgt14-forward-lighting-v2.md`, `reviews/mat07-decal-particle-domains.md` and its
+addendum, `euc_renderer/src/forward_light.rs`, `euc_materials/src/particle.rs` and `shader.rs`,
+`euc_vfx/src/feature.rs`.
 
-**Review.** Unlit stays the cheap default.
+**Tests.**
+- `euc_vfx_graph`: `flipbook_frame_at_time`, `sprite_material_and_flipbook_round_trip`,
+  `flipbook_and_sprite_values_are_checked`, `emitter_params_pack_the_flipbook_like_the_wgsl`.
+- `euc_materials`: `particle_modules_include_forward_lighting`, `particle_data_frame_size`,
+  `lit_stage_pipelines_pick_entry_and_group_2`, `lit_entry_is_checked`,
+  `lit_fallback_draws_while_compiling`, `standard_flipbook_blends_frames_and_follows_motion`,
+  `the_cook_matches_the_runtime_with_lit_particle_stages`.
+- `euc_vfx` unit: `run_order_is_far_to_near_and_merges_equal_draws`,
+  `runs_collapse_by_draw_past_the_limit`, `sort_key_orders_runs_then_distance`,
+  `twin_interpolates_like_the_rasteriser`, `sprite_stage_identifiers_are_prefixed`,
+  `the_default_sprite_materials_compile_in_their_blends`.
+- `euc_vfx` GPU: `lit_sprites_match_the_cpu_twin`, `lit_particles_fall_back_without_a_publisher`,
+  `unlit_particles_bind_no_forward_lighting`, `lit_particles_take_the_sun_shadow` (`tests/lit.rs`);
+  `flipbook_golden_matches_the_cpu_twin` (`tests/flipbook.rs`);
+  `emitters_draw_back_to_front_by_material_run`, `missing_material_draws_the_default_sprite`,
+  `the_cook_matches_the_runtime_for_the_sprite_stage` (`tests/runs.rs`). Every existing test passes
+  with only its setup changed.
+
+**Done when.** `cargo test -p euc_vfx -p euc_vfx_graph`; `cargo test -p euc_vfx --features tools`;
+`cargo test -p euc_materials` (and `--features tools`); `cargo test -p euc_lighting -p euc_renderer`;
+`cargo test -p euc_client -p euc_engine_mcp`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Unlit stays the cheap default: unlit pipelines have the one-entry group 2, and a view
+with no lit run declares no `forward.*` read and builds no lit group. VFX creates no group 2 layout
+desc of its own. `vfx_flipbook_frame` equals `Flipbook::frame_at` and the lit entry equals
+`twin::corner_lighting` term for term. No `euc_renderer` or `euc_lighting` change; `layers.ron`
+gains only the `("euc_vfx", "euc_materials")` edge. `plan_runs` never reads hash-map order, and
+the runtime lock is never held across a GPU wait or with VFX's own lock.
+
+**Built.** Design review `vfx07-lit-particles-flipbooks`. VFX registers its sprite stage
+(`euc_vfx::sprite`, `vs_vfx_sprite` and lit `vs_vfx_sprite_lit`) and three default soft-dot
+materials (`vfx.sprite.alpha`, `.additive`, `.premultiplied`) with the material runtime; each
+emitter draws its `Sprite` material, or the default in its blend (an unknown or non-Particle name
+counts in `VfxStats::material_missing`). Each view orders its visible emitters far to near by their
+bounds' centres and merges neighbours with the same pipeline, group 2 and group 3 into runs
+(`euc_vfx::draw`, at most 1,024, collapsing to one per draw past that); the gather keys particles by
+run then distance, a one-thread `runs` scan writes one indirect draw per run, and the counters
+`draw_runs`, `lit_runs`, `draw_runs_dropped` and `draw_runs_collapsed` report them. Lit materials
+light each corner per vertex from the renderer's forward lighting along a normal bent by
+`normal_bend`; the `Flipbook` module (over life or a fixed rate, hold or loop, optional random
+start) picks two frames per particle in the vertex stage and the material blends them with
+`ParticleData.frame_blend`. `VfxFeature::new` and `with_settings` take the material runtime.
+Deviations from the design's tests, all in the test rigs: `lit_particles_take_the_sun_shadow`
+places a (1.2, 0.08, 1.2) slat over the effect's +X half along the sun's ray at (0.6, 2.6, 0.4)
+with 24 particles, because the design's slat at (0, 2.6, −0.4) shadows none of the effect under a
+sun toward −Z, and it renders from (0, 1.0, 1.5) at 128 × 128 so that at least 3 shadowed and
+3 lit particles each have 100 compared pixels (a 0.5 m sprite covers about 80 pixels from the
+golden's camera); the flipbook control counts pixels whose nearest cover
+blends, since a nearer particle can hide a farther one's blend; tests 23 to 25 live in
+`tests/runs.rs`; `spawn_event_starts_same_frame` needs a device now, for the material runtime, and
+returns early without one.
 
 ### VFX-08 Decals and the decal pool
 
@@ -215,6 +277,11 @@ for off-screen particles.
 **Scope.** Half-resolution translucency with upsample, order-independent transparency, simulation on
 the async queue.
 
+**Review.** From VFX-07: group 0 stays the full-resolution view, so `fwd_pixel_of` and the froxel
+grid stay right; the low-res pass binds a max-reduced scene depth of the target's size at group 2
+binding 1, which `fwd_scene_view_depth` already scales by its own size; per-vertex lighting costs
+the same at any resolution.
+
 **Spec.** Task slicing step 12.
 
 ### VFX-14 Hero smoke and volumes
@@ -251,6 +318,20 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### VFX-17 Per-pixel lit particles and normal-mapped flipbooks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VFX-07 | todo |
+
+**Scope.** `ParticleLighting::LitPerPixel`, a fragment entry `fs_material_particle_lit` on
+`particle_lit_inputs_layout_desc` (no layout change), and the particle domain reading the `normal`
+pin in the billboard's tangent frame (a tangent varying). Froxel lookup scaled to full-resolution
+pixels under VFX-13. Low tier falls back to per-vertex. A per-material opt-in for few, large
+particles: fireballs and hero smoke.
+
+**Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
 
 ## Module rules for implementers
 

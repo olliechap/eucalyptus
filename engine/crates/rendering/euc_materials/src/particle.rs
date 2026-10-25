@@ -1,5 +1,6 @@
 //! The particle domain (MAT-07): vertex stages a caller (VFX) registers, the draw a caller
-//! binds per material instance and stage, the group 2 forward inputs, and the CPU twin of the
+//! binds per material instance and stage, the two group 2 layouts (the scene depth, and with
+//! it the renderer's forward lighting for a stage's lit entry, VFX-07), and the CPU twin of the
 //! particle fragment.
 
 use euc_rhi::{
@@ -7,6 +8,8 @@ use euc_rhi::{
     BindGroupLayoutEntry, BindingResource, BindingType, ContentHash, PipelineHandle,
     PrimitiveTopology, ShaderStages, Texture, VertexBufferLayout,
 };
+
+use euc_renderer::forward_light_layout_entries;
 
 use crate::compile::{CompiledGraph, LineOrigin, ShaderVariant};
 use crate::material::{ParticleBlend, ParticleLighting, ParticleOptions};
@@ -80,6 +83,12 @@ pub struct ParticleVertexStage {
     /// declare group 0, 2 or 3 bindings.
     pub wgsl: String,
     pub entry: String,
+    /// The vertex entry Lit materials draw with, which lights each vertex from the renderer's
+    /// forward lighting (it may call FORWARD_LIGHT_WGSL's functions). Its pipelines bind
+    /// [`particle_lit_inputs_layout_desc`] at group 2. None: Lit materials draw with `entry`
+    /// and the depth-only group 2, and the stage supplies `lighting` itself (MAT-07's
+    /// behaviour).
+    pub lit_entry: Option<String>,
     /// Group 1.
     pub layout: BindGroupLayoutDesc,
     pub topology: PrimitiveTopology,
@@ -107,6 +116,14 @@ impl ParticleVertexStage {
                 self.name
             )));
         }
+        if let Some(lit) = &self.lit_entry
+            && (lit.is_empty() || *lit == self.entry)
+        {
+            return Err(MaterialError::Format(format!(
+                "particle stage {}'s lit_entry must be a vertex entry other than {}",
+                self.name, self.entry
+            )));
+        }
         for group in [0, 2, 3] {
             if self.wgsl.contains(&format!("@group({group})")) {
                 return Err(MaterialError::Format(format!(
@@ -130,6 +147,36 @@ pub struct ParticleDraw {
     pub bind_group: BindGroup,
     /// The `standard.particle` fallback while the instance's own pipeline compiles.
     pub fallback: bool,
+    /// The group 2 this pipeline expects.
+    pub inputs: ParticleInputs,
+}
+
+/// Which group 2 a particle pipeline binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ParticleInputs {
+    /// [`particle_inputs_layout_desc`]: binding 1, the scene depth.
+    Depth,
+    /// [`particle_lit_inputs_layout_desc`]: binding 1 and the forward lighting at 2..=9.
+    ForwardLit,
+}
+
+impl ParticleInputs {
+    /// Which group 2 a pipeline drawn with `lighting` and `stage` binds: the lit one only for
+    /// a Lit material on a stage with a `lit_entry`.
+    pub fn of(lighting: ParticleLighting, stage: &ParticleVertexStage) -> Self {
+        if lighting == ParticleLighting::Lit && stage.lit_entry.is_some() {
+            ParticleInputs::ForwardLit
+        } else {
+            ParticleInputs::Depth
+        }
+    }
+
+    pub fn layout_desc(self) -> BindGroupLayoutDesc {
+        match self {
+            ParticleInputs::Depth => particle_inputs_layout_desc(),
+            ParticleInputs::ForwardLit => particle_lit_inputs_layout_desc(),
+        }
+    }
 }
 
 /// Group 2 of a particle (or forward) pipeline: binding 1 is the opaque scene depth. Binding 0
@@ -144,6 +191,38 @@ pub fn particle_inputs_layout_desc() -> BindGroupLayoutDesc {
             BindingType::DEPTH_2D,
         )],
     )
+}
+
+/// `materials.forward_lit`, group 2 of a lit entry's pipelines: binding 1 the opaque scene
+/// depth, then the renderer's forward lighting at bindings 2..=9. Every binding is visible to
+/// both stages, so a per-pixel lit entry (VFX-17) binds the same layout.
+pub fn particle_lit_inputs_layout_desc() -> BindGroupLayoutDesc {
+    let mut entries = vec![BindGroupLayoutEntry::new(
+        1,
+        ShaderStages::VERTEX_FRAGMENT,
+        BindingType::DEPTH_2D,
+    )];
+    entries.extend(forward_light_layout_entries(ShaderStages::VERTEX_FRAGMENT));
+    BindGroupLayoutDesc::new("materials.forward_lit", entries)
+}
+
+/// Group 2 for a lit entry's pipeline: binding 1 = the opaque scene depth, then `forward`
+/// (bindings 2..=9, from `euc_renderer::ForwardLightReads::entries`).
+pub fn particle_lit_inputs_group(
+    layout: BindGroupLayout,
+    scene_depth: Texture,
+    forward: Vec<BindGroupEntry>,
+) -> BindGroupDesc {
+    let mut entries = vec![BindGroupEntry {
+        binding: 1,
+        resource: BindingResource::Texture(scene_depth),
+    }];
+    entries.extend(forward);
+    BindGroupDesc {
+        label: "materials.forward_lit".into(),
+        layout,
+        entries,
+    }
 }
 
 /// Group 2 for a particle (or forward) pipeline: binding 1 = the opaque scene depth.

@@ -1,0 +1,488 @@
+//! The sprite stage (VFX-07): every sprite draws through the material system's particle
+//! domain. VFX registers one vertex stage, [`sprite_stage`], whose entries pull camera-facing
+//! quads from the sorted particle entries; a material's fragment shades them. The unlit entry
+//! `vs_vfx_sprite` runs no lighting code. The lit entry `vs_vfx_sprite_lit` lights each corner
+//! from the renderer's forward lighting (the sun through its cascades, the froxel's local
+//! lights, the probes or sky) along a normal bent toward the corner by `normal_bend`.
+//!
+//! An effect without a material draws one of [`default_sprite_materials`], VFX's soft dot in
+//! the emitter's blend. [`twin`] is the CPU copy the goldens compare against.
+
+use euc_materials::{
+    Material, MaterialDomain, MaterialGraph, NodeId, NodeOp, ParticleBlend, ParticleLighting,
+    ParticleOptions, ParticleVertexStage,
+};
+use euc_rhi::{
+    BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, PrimitiveTopology, ShaderStages,
+};
+use euc_vfx_graph::SpriteBlend;
+
+/// The sprite stage's name, part of its pipelines' labels.
+pub const SPRITE_STAGE: &str = "vfx_sprite";
+
+/// The sprite stage's text, appended to each particle material's module. Every top-level name
+/// starts with `vfx_`, `Vfx`, `VFX_` or `vs_vfx_`, so it never meets a material's names.
+pub const SPRITE_STAGE_WGSL: &str = r#"
+const VFX_PAGE: u32 = 4096u;
+const VFX_FLIP_RATE: u32 = 1u;
+const VFX_FLIP_LOOP: u32 = 2u;
+const VFX_FLIP_RANDOM: u32 = 4u;
+const VFX_FLIP_BLEND: u32 = 8u;
+struct VfxParticle { p0: vec4<f32>, p1: vec4<f32>, p2: vec4<f32> };
+struct VfxEmitter {
+    shape: vec4<f32>, velocity: vec4<f32>, dir: vec4<f32>, life: vec4<f32>, forces: vec4<f32>,
+    collide: vec4<f32>, colors: array<vec4<f32>, 4>, color_t: vec4<f32>, sizes: vec4<f32>,
+    size_t: vec4<f32>, render: vec4<f32>, flipbook: vec4<f32>, sprite: vec4<f32>,
+};
+// x: seconds since the last step; y: the step length.
+struct VfxDraw { lerp: vec4<f32> };
+@group(1) @binding(0) var<storage, read> vfx_params: array<VfxEmitter>;
+@group(1) @binding(1) var<storage, read> vfx_particles: array<VfxParticle>;
+@group(1) @binding(2) var<storage, read> vfx_entries: array<vec2<u32>>;
+@group(1) @binding(3) var<storage, read> vfx_page_params: array<u32>;
+@group(1) @binding(4) var<uniform> vfx_draw: VfxDraw;
+
+fn vfx_curve4(values: vec4<f32>, times: vec4<f32>, count: f32, t: f32) -> f32 {
+    var out = values.x;
+    let n = u32(count);
+    for (var k = 1u; k < n; k = k + 1u) {
+        if (t >= times[k - 1u]) {
+            let span = max(times[k] - times[k - 1u], 1e-6);
+            out = mix(values[k - 1u], values[k], clamp((t - times[k - 1u]) / span, 0.0, 1.0));
+        }
+    }
+    return out;
+}
+
+fn vfx_color_at(index: u32, t: f32) -> vec4<f32> {
+    var out = vfx_params[index].colors[0];
+    let times = vfx_params[index].color_t;
+    let n = u32(vfx_params[index].render.z);
+    for (var k = 1u; k < n; k = k + 1u) {
+        if (t >= times[k - 1u]) {
+            let span = max(times[k] - times[k - 1u], 1e-6);
+            let f = clamp((t - times[k - 1u]) / span, 0.0, 1.0);
+            out = mix(vfx_params[index].colors[k - 1u], vfx_params[index].colors[k], f);
+        }
+    }
+    return out;
+}
+
+// (a, b, blend): euc_vfx_graph's Flipbook::frame_at, term for term.
+fn vfx_flipbook_frame(f: vec4<f32>, rate: f32, age: f32, life: f32, random: f32) -> vec3<f32> {
+    let flags = u32(f.w + 0.5);
+    let n = max(f.z, 1.0);
+    var start = 0.0;
+    if ((flags & VFX_FLIP_RANDOM) != 0u) { start = floor(random * n); }
+    var p = 0.0;
+    if ((flags & VFX_FLIP_RATE) != 0u) {
+        p = max(age, 0.0) * rate;
+    } else {
+        p = clamp(age / max(life, 1e-6), 0.0, 1.0) * rate * n;
+    }
+    p = p + start;
+    var a = 0.0;
+    var b = 0.0;
+    if ((flags & VFX_FLIP_LOOP) != 0u) {
+        p = p - n * floor(p / n);
+        if (p >= n) { p = 0.0; }
+        a = min(floor(p), n - 1.0);
+        b = select(a + 1.0, 0.0, a + 1.0 >= n);
+    } else {
+        p = min(p, n - 1.0);
+        a = floor(p);
+        b = min(a + 1.0, n - 1.0);
+    }
+    let t = select(0.0, p - floor(p), (flags & VFX_FLIP_BLEND) != 0u);
+    return vec3<f32>(a, b, t);
+}
+
+fn vfx_frame_uv(f: vec4<f32>, frame: f32, uv: vec2<f32>) -> vec2<f32> {
+    let cols = max(f.x, 1.0);
+    let row = floor(frame / cols);
+    let col = frame - row * cols;
+    return (vec2<f32>(col, row) + uv) / vec2<f32>(cols, max(f.y, 1.0));
+}
+
+fn vfx_bent_normal(to_cam: vec3<f32>, right: vec3<f32>, up: vec3<f32>, c: vec2<f32>, bend: f32) -> vec3<f32> {
+    let side = normalize(right * c.x + up * c.y);
+    return normalize(mix(to_cam, side, clamp(bend, 0.0, 1.0)));
+}
+
+struct VfxCorner {
+    out: ParticleVarying,
+    centre: vec3<f32>,
+    c: vec2<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    bend: f32,
+    live: bool,
+};
+
+// One sprite corner: vertex v of entry v / 6, six vertices per particle.
+fn vfx_corner(v: u32) -> VfxCorner {
+    var k: VfxCorner;
+    k.out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    let entry = vfx_entries[v / 6u];
+    if (entry.y == 0xffffffffu) { return k; }
+    let p = vfx_particles[entry.y];
+    let index = vfx_page_params[entry.y / VFX_PAGE];
+    let e = vfx_params[index];
+    // Where the next step puts the particle (`interpolated_position`), `since` seconds along.
+    let since = vfx_draw.lerp.x;
+    let dt = vfx_draw.lerp.y;
+    let v_next = (p.p1.xyz + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
+    let at = p.p0.xyz + v_next * since;
+    let t = clamp((p.p0.w + since) / max(p.p1.w, 1e-6), 0.0, 1.0);
+    let size = p.p2.x * vfx_curve4(e.sizes, e.size_t, e.render.w, t);
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let c = corners[v % 6u];
+    let right = vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
+    let up = vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
+    let world = at + (right * c.x + up * c.y) * (size * 0.5);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    let age = p.p0.w + vfx_draw.lerp.x;
+    var uv0 = uv;
+    var uv1 = uv;
+    var blend = 0.0;
+    var frame_size = vec2<f32>(1.0);
+    if (e.flipbook.x >= 0.5) {
+        let fr = vfx_flipbook_frame(e.flipbook, e.sprite.x, age, p.p1.w, p.p2.y);
+        uv0 = vfx_frame_uv(e.flipbook, fr.x, uv);
+        uv1 = vfx_frame_uv(e.flipbook, fr.y, uv);
+        blend = fr.z;
+        frame_size = vec2<f32>(1.0 / e.flipbook.x, 1.0 / max(e.flipbook.y, 1.0));
+    }
+    k.out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    k.out.uv = uv0;
+    k.out.uv1 = uv1;
+    k.out.frame_size = frame_size;
+    k.out.color = vfx_color_at(index, t);
+    k.out.world = world;
+    k.out.lighting = vec3<f32>(1.0);
+    k.out.normal = normalize(u_view.camera_pos.xyz - at);
+    k.out.misc = vec4<f32>(e.render.y, age, p.p2.y, blend);
+    k.centre = at;
+    k.c = c;
+    k.right = right;
+    k.up = up;
+    k.bend = e.sprite.y;
+    k.live = true;
+    return k;
+}
+
+@vertex
+fn vs_vfx_sprite(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    return vfx_corner(v).out;
+}
+
+@vertex
+fn vs_vfx_sprite_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_corner(v);
+    var out = k.out;
+    if (!k.live) { return out; }
+    let n = vfx_bent_normal(normalize(u_view.camera_pos.xyz - k.centre), k.right, k.up, k.c, k.bend);
+    let view_dir = normalize(u_view.camera_pos.xyz - out.world);
+    let direct = fwd_direct(out.world, n, view_dir, fwd_pixel_of(out.world), vec3<f32>(1.0), 1.0, 0.0);
+    out.lighting = direct.diffuse + fwd_ambient_irradiance(out.world, n) / FWD_PI;
+    out.normal = n;
+    return out;
+}
+"#;
+
+/// The sprite stage: group 1 = 0 emitter params, 1 particles, 2 sorted entries, 3 page params
+/// (storage, read, VERTEX), 4 draw uniform (VERTEX). Entries `vs_vfx_sprite` and lit
+/// `vs_vfx_sprite_lit`; TriangleList; no vertex buffers. Six vertices per particle,
+/// vertex-pulled (entry = vertex_index / 6).
+pub fn sprite_stage() -> ParticleVertexStage {
+    let vertex = ShaderStages::VERTEX;
+    let entry = BindGroupLayoutEntry::new;
+    ParticleVertexStage {
+        name: SPRITE_STAGE.into(),
+        wgsl: SPRITE_STAGE_WGSL.into(),
+        entry: "vs_vfx_sprite".into(),
+        lit_entry: Some("vs_vfx_sprite_lit".into()),
+        layout: BindGroupLayoutDesc::new(
+            "vfx.sprite",
+            vec![
+                entry(0, vertex, BindingType::STORAGE_READ),
+                entry(1, vertex, BindingType::STORAGE_READ),
+                entry(2, vertex, BindingType::STORAGE_READ),
+                entry(3, vertex, BindingType::STORAGE_READ),
+                entry(4, vertex, BindingType::UniformBuffer),
+            ],
+        ),
+        topology: PrimitiveTopology::TriangleList,
+        vertex_buffers: Vec::new(),
+    }
+}
+
+/// The default sprite material for a blend: `vfx.sprite.alpha`, `.additive` or
+/// `.premultiplied`.
+pub fn default_sprite_material_name(blend: SpriteBlend) -> &'static str {
+    match blend {
+        SpriteBlend::Alpha => "vfx.sprite.alpha",
+        SpriteBlend::Additive => "vfx.sprite.additive",
+        SpriteBlend::Premultiplied => "vfx.sprite.premultiplied",
+    }
+}
+
+/// The instance VFX places for a default sprite material: `<material>.default`.
+pub fn default_sprite_instance_name(blend: SpriteBlend) -> String {
+    format!("{}.default", default_sprite_material_name(blend))
+}
+
+/// The soft dot: `radial = 1 − SmoothStep(0.5, 1.0, Length(TexCoord · 2 − 1))`. Alpha and
+/// Additive: `base = VertexColor.rgb`, `opacity = VertexColor.a · radial`. Premultiplied:
+/// `base = VertexColor.rgb · radial`, `opacity = VertexColor.a · radial`. Particle domain,
+/// unlit, in the blend.
+fn sprite_material(blend: SpriteBlend) -> Material {
+    let mut g = MaterialGraph::new(MaterialDomain::Particle);
+    let constant = |g: &mut MaterialGraph, v: &[f32]| -> NodeId {
+        g.add(NodeOp::Constant { value: v.to_vec() })
+    };
+    let binary = |g: &mut MaterialGraph, op: NodeOp, a: (NodeId, &str), b: (NodeId, &str)| {
+        let n = g.add(op);
+        g.connect(a.0, a.1, n, "a");
+        g.connect(b.0, b.1, n, "b");
+        n
+    };
+    let uv = g.add(NodeOp::TexCoord);
+    let two = constant(&mut g, &[2.0]);
+    let one = constant(&mut g, &[1.0]);
+    let doubled = binary(&mut g, NodeOp::Multiply, (uv, "out"), (two, "out"));
+    let centred = binary(&mut g, NodeOp::Subtract, (doubled, "out"), (one, "out"));
+    let r = g.add(NodeOp::Length);
+    g.connect(centred, "out", r, "x");
+    let low = constant(&mut g, &[0.5]);
+    let edge = g.add(NodeOp::SmoothStep);
+    g.connect(low, "out", edge, "low");
+    g.connect(one, "out", edge, "high");
+    g.connect(r, "out", edge, "x");
+    let radial = g.add(NodeOp::OneMinus);
+    g.connect(edge, "out", radial, "x");
+    let colour = g.add(NodeOp::VertexColor);
+    let opacity = binary(&mut g, NodeOp::Multiply, (colour, "a"), (radial, "out"));
+    g.connect_output(opacity, "out", "opacity");
+    if blend == SpriteBlend::Premultiplied {
+        let base = binary(&mut g, NodeOp::Multiply, (colour, "rgb"), (radial, "out"));
+        g.connect_output(base, "out", "base_color");
+    } else {
+        g.connect_output(colour, "rgb", "base_color");
+    }
+    let mut material = Material::new(default_sprite_material_name(blend), g);
+    material.particle = ParticleOptions {
+        lighting: ParticleLighting::Unlit,
+        blend: match blend {
+            SpriteBlend::Alpha => ParticleBlend::Alpha,
+            SpriteBlend::Additive => ParticleBlend::Additive,
+            SpriteBlend::Premultiplied => ParticleBlend::Premultiplied,
+        },
+    };
+    material
+}
+
+/// `vfx.sprite.alpha`, `vfx.sprite.additive`, `vfx.sprite.premultiplied` (Particle, Unlit,
+/// their blend): the sprites of an effect without a material, today's soft dot.
+pub fn default_sprite_materials() -> [Material; 3] {
+    [
+        SpriteBlend::Alpha,
+        SpriteBlend::Additive,
+        SpriteBlend::Premultiplied,
+    ]
+    .map(sprite_material)
+}
+
+/// The CPU copy of the lit entry and of how the rasteriser interpolates a sprite: the goldens'
+/// reference. The fragment twin is `euc_materials::particle::twin`.
+pub mod twin {
+    use euc_math::Vec3;
+    use euc_renderer::forward_light::twin::{direct, irradiance_from, ForwardInputs};
+    use euc_renderer::ForwardLight;
+
+    /// The camera axes the stage uses: right and up rows of view_m, position relative to the
+    /// origin.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SpriteCamera {
+        pub position: Vec3,
+        pub right: Vec3,
+        pub up: Vec3,
+    }
+
+    /// The quad's corners, counter-clockwise from the bottom left.
+    pub const CORNERS: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+
+    /// Where corner `c` of a sprite of diameter `size` at `centre` is.
+    pub fn corner(cam: &SpriteCamera, centre: Vec3, size: f32, c: [f32; 2]) -> Vec3 {
+        centre + (cam.right * c[0] + cam.up * c[1]) * (size * 0.5)
+    }
+
+    /// `vfx_bent_normal`: the camera direction bent toward the corner's side by `bend`.
+    pub fn bent_normal(to_cam: Vec3, right: Vec3, up: Vec3, c: [f32; 2], bend: f32) -> Vec3 {
+        let side = (right * c[0] + up * c[1]).normalize_or_zero();
+        to_cam.lerp(side, bend.clamp(0.0, 1.0)).normalize_or_zero()
+    }
+
+    /// vs_vfx_sprite_lit's lighting at one corner:
+    /// `direct(light, inputs, n, v, [1; 3], 1.0, 0.0).0 + irradiance_from(light, inputs.probe, n) / π`.
+    pub fn corner_lighting(
+        light: &ForwardLight,
+        inputs: &ForwardInputs<'_>,
+        n: Vec3,
+        v: Vec3,
+    ) -> [f32; 3] {
+        let (diffuse, _) = direct(light, inputs, n, v, [1.0; 3], 1.0, 0.0);
+        let ambient = irradiance_from(light, inputs.probe.as_ref(), n);
+        std::array::from_fn(|i| diffuse[i] + ambient[i] / std::f32::consts::PI)
+    }
+
+    /// What the rasteriser gives at quad coordinate c ∈ [-1, 1]² from the four corner values:
+    /// the triangle (-1,-1),(1,-1),(1,1) where c.x ≥ c.y, weights ((1−x)/2, (x−y)/2, (1+y)/2);
+    /// else (-1,-1),(1,1),(-1,1), weights ((1−y)/2, (1+x)/2, (y−x)/2). Exact because the four
+    /// corners share one view depth, so perspective-correct interpolation is affine on the quad.
+    pub fn interpolate(values: [[f32; 3]; 4], c: [f32; 2]) -> [f32; 3] {
+        let [x, y] = c;
+        let (corners, weights) = if x >= y {
+            ([0, 1, 2], [(1.0 - x) / 2.0, (x - y) / 2.0, (1.0 + y) / 2.0])
+        } else {
+            ([0, 2, 3], [(1.0 - y) / 2.0, (1.0 + x) / 2.0, (y - x) / 2.0])
+        };
+        std::array::from_fn(|i| {
+            corners
+                .iter()
+                .zip(weights)
+                .map(|(&k, w)| values[k][i] * w)
+                .sum()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::twin::*;
+    use super::*;
+    use euc_math::Vec3;
+
+    #[test]
+    fn twin_interpolates_like_the_rasteriser() {
+        let values = [
+            [1.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 3.0],
+            [4.0, 4.0, 4.0],
+        ];
+        for (k, c) in CORNERS.iter().enumerate() {
+            assert_eq!(interpolate(values, *c), values[k], "corner {k}");
+        }
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5);
+        // Continuous across the diagonal.
+        for i in 0..=20 {
+            let t = i as f32 / 10.0 - 1.0;
+            let a = interpolate(values, [t + 1e-7, t]);
+            let b = interpolate(values, [t, t + 1e-7]);
+            assert!(close(a, b), "{t}: {a:?} {b:?}");
+        }
+        // Linear along each edge.
+        for (from, to) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+            let (p, q) = (CORNERS[from], CORNERS[to]);
+            for i in 0..=8 {
+                let t = i as f32 / 8.0;
+                let c = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+                let want: [f32; 3] = std::array::from_fn(|k| {
+                    values[from][k] + (values[to][k] - values[from][k]) * t
+                });
+                assert!(
+                    close(interpolate(values, c), want),
+                    "edge {from}-{to} at {t}"
+                );
+            }
+        }
+        let (to_cam, right, up) = (
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        assert_eq!(bent_normal(to_cam, right, up, [1.0, 1.0], 0.0), to_cam);
+        let side = bent_normal(to_cam, right, up, [1.0, -1.0], 1.0);
+        let want = Vec3::new(1.0, -1.0, 0.0).normalize_or_zero();
+        assert!((side - want).length() < 1e-6, "{side:?}");
+    }
+
+    /// Top-level names in `wgsl`: the name after `fn`, `struct`, `const` or `var` on lines that
+    /// start in column 0, binding attributes skipped.
+    fn top_level_names(wgsl: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in wgsl.lines() {
+            let mut rest = line;
+            while let Some(after) = rest.strip_prefix('@') {
+                rest = after.split_once(' ').map_or("", |(_, r)| r);
+            }
+            let rest = match rest.strip_prefix("var<") {
+                Some(r) => r.split_once("> ").map_or("", |(_, name)| name),
+                None => ["fn ", "struct ", "const ", "var "]
+                    .iter()
+                    .find_map(|k| rest.strip_prefix(k))
+                    .unwrap_or(""),
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn sprite_stage_identifiers_are_prefixed() {
+        let names = top_level_names(SPRITE_STAGE_WGSL);
+        assert!(names.len() >= 20, "{names:?}");
+        for name in [
+            "vfx_params",
+            "vfx_draw",
+            "VfxCorner",
+            "vs_vfx_sprite_lit",
+            "VFX_PAGE",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        for name in &names {
+            assert!(
+                ["vfx_", "Vfx", "VFX_", "vs_vfx_"]
+                    .iter()
+                    .any(|p| name.starts_with(p)),
+                "{name}"
+            );
+        }
+        // The unlit entry runs no lighting code.
+        let start = SPRITE_STAGE_WGSL.find("fn vs_vfx_sprite(").unwrap();
+        let end = start + SPRITE_STAGE_WGSL[start..].find("\n}\n").unwrap();
+        assert!(!SPRITE_STAGE_WGSL[start..end].contains("fwd_"));
+        let corner_start = SPRITE_STAGE_WGSL.find("fn vfx_corner(").unwrap();
+        let corner_end = corner_start + SPRITE_STAGE_WGSL[corner_start..].find("\n}\n").unwrap();
+        assert!(!SPRITE_STAGE_WGSL[corner_start..corner_end].contains("fwd_"));
+    }
+
+    #[test]
+    fn the_default_sprite_materials_compile_in_their_blends() {
+        let blends = [
+            ParticleBlend::Alpha,
+            ParticleBlend::Additive,
+            ParticleBlend::Premultiplied,
+        ];
+        for (material, blend) in default_sprite_materials().iter().zip(blends) {
+            assert_eq!(material.graph.domain, MaterialDomain::Particle);
+            assert_eq!(material.particle.lighting, ParticleLighting::Unlit);
+            assert_eq!(material.particle.blend, blend);
+            material
+                .graph
+                .compile(&euc_materials::CompileOptions::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", material.name));
+        }
+    }
+}

@@ -115,6 +115,10 @@
         // emits: kernel source, attribute layout and parameter blocks (VFX spec, Crate(s); VFX-03).
         // The graph never depends on euc_vfx or on any GPU crate.
         ("euc_vfx", "euc_vfx_graph"),
+        // Effects draw through the particle material domain: VFX registers its sprite stage and
+        // draws each emitter's material with the pipeline and group 3 the runtime hands back
+        // (VFX spec, Depends on; materials spec, Used by; VFX-07). Materials never depends on euc_vfx.
+        ("euc_vfx", "euc_materials"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

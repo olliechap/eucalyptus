@@ -7,7 +7,9 @@ use euc_renderer::mesh::RangeAllocator;
 use crate::attach::{Attachment, SpawnVfx, VfxAttach};
 use crate::settings::VfxSettings;
 use crate::VfxError;
-use euc_vfx_graph::{CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES};
+use euc_vfx_graph::{
+    CompiledEmitter, CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES,
+};
 
 /// Particles per heap page. Each emitter instance owns whole pages.
 pub const PAGE_PARTICLES: u32 = 4096;
@@ -165,6 +167,9 @@ pub struct VfxStats {
     pub orphaned_stopped: u64,
     /// Effects stopped since start because their target lost its `WorldTransform`.
     pub missing_transform: u64,
+    /// Running emitters whose `Sprite` material names no Particle-domain instance, at the last
+    /// build. They draw the default sprite in their blend.
+    pub material_missing: u32,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -356,6 +361,19 @@ impl VfxWorld {
             .iter()
             .flat_map(|s| s.emitters.iter().map(|e| e.params))
             .collect()
+    }
+
+    /// The parameter-block index and compiled emitter of every emitter of a running or queued
+    /// effect, by index, each once.
+    pub fn live_emitters(&self) -> Vec<(u32, &CompiledEmitter)> {
+        let mut out: std::collections::BTreeMap<u32, &CompiledEmitter> = Default::default();
+        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+            let system = instance.spawn.system.0 as usize;
+            for (k, emitter) in self.systems[system].emitters.iter().enumerate() {
+                out.insert(self.param_base[system] + k as u32, emitter);
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The views effects are drawn in. An effect outside all of them is not drawn, and after
@@ -553,6 +571,7 @@ impl VfxWorld {
             attached,
             orphaned_stopped: self.orphaned_stopped,
             missing_transform: self.missing_transform,
+            material_missing: 0,
         }
     }
 

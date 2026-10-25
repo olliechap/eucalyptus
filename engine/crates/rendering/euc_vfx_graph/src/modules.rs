@@ -146,6 +146,31 @@ impl ModuleRegistry {
                         choices: &["Alpha", "Additive", "Premultiplied"],
                     },
                     float("soft_m", 0.0),
+                    input("material", ParamValue::Material(String::new())),
+                    float("normal_bend", 0.5),
+                ],
+            ),
+            module(
+                "Flipbook",
+                Render,
+                vec![
+                    input("columns", ParamValue::Int(1)),
+                    input("rows", ParamValue::Int(1)),
+                    input("frames", ParamValue::Int(0)),
+                    InputDesc {
+                        name: "mode",
+                        default: ParamValue::Choice("OverLife".into()),
+                        choices: &["OverLife", "Rate"],
+                    },
+                    float("cycles", 1.0),
+                    float("fps", 0.0),
+                    InputDesc {
+                        name: "end",
+                        default: ParamValue::Choice("Hold".into()),
+                        choices: &["Hold", "Loop"],
+                    },
+                    input("random_start", ParamValue::Bool(false)),
+                    input("blend", ParamValue::Bool(true)),
                 ],
             ),
         ] {

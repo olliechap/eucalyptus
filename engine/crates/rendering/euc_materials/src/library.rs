@@ -13,8 +13,8 @@ use crate::compile::{
 use crate::graph::MaterialDomain;
 use crate::graph::MaterialGraph;
 use crate::material::{
-    standard_decal_material, standard_material, standard_particle_material, Material,
-    MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_decal_material, standard_material, standard_particle_flipbook_material,
+    standard_particle_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;
@@ -164,7 +164,8 @@ impl MaterialLibrary {
         }
     }
 
-    /// A library with the standard opaque, masked, translucent, decal and particle materials.
+    /// A library with the standard opaque, masked, translucent, decal, particle and flipbook
+    /// particle materials.
     pub fn standard(settings: MaterialSettings) -> Self {
         let mut library = Self::new(settings);
         let materials = [
@@ -174,7 +175,11 @@ impl MaterialLibrary {
         ]
         .map(standard_material)
         .into_iter()
-        .chain([standard_decal_material(), standard_particle_material()]);
+        .chain([
+            standard_decal_material(),
+            standard_particle_material(),
+            standard_particle_flipbook_material(),
+        ]);
         for material in materials {
             library.materials.insert(material.name.clone(), material);
         }
