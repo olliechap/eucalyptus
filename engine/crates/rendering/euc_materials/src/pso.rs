@@ -1,4 +1,5 @@
-//! PSO records, the PSO manifest, `.mpso` shader blobs and install-time prewarm.
+//! PSO records, the PSO manifest, `.mpso` shader blobs, install-time prewarm and the prewarm
+//! gate.
 //!
 //! A [`PsoRecord`] is a pipeline as plain data: an RHI `PipelineDesc` with bind group layout
 //! descriptions in place of layout handles. [`PsoRecord::desc`] turns it back into a
@@ -38,6 +39,7 @@ use euc_rhi::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::runtime::MaterialCounters;
 use crate::MaterialError;
 
 /// Format of manifest entries this crate writes and reads.
@@ -409,6 +411,63 @@ impl PsoPrewarmer {
             }
         }
         (ready, errors)
+    }
+}
+
+// ---------- The prewarm gate ----------
+
+/// The prewarm gate (MAT-06): after a game's warm-up, every frame of a recording draws each
+/// instance, decal and particle draw with its own pipeline, and nothing compiles. Start it
+/// once the warm-up is done, call [`PrewarmGate::frame`] after each frame (after the frame's
+/// particle draws were asked for), and check [`PrewarmGate::passed`]. A game runs it on a
+/// headless recording of its own level, with the payload its package carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrewarmGate {
+    pub frames: u32,
+    /// Instances and decals drawn by their own pipelines, over every frame.
+    pub drawn: u64,
+    /// Frames with at least one fallback draw.
+    pub fallback_frames: u32,
+    /// Draws by the default material or the particle fallback, and decals left out while
+    /// their pipeline compiled, over every frame.
+    pub fallback_draws: u64,
+    /// Pipelines compiled since the gate started ([`MaterialCounters::pso_compiles`]).
+    pub compiles: u64,
+    /// The first frame, counted from 0, with a fallback draw or a compile.
+    pub first_failure: Option<u32>,
+    compiles_at_start: u64,
+}
+
+impl PrewarmGate {
+    /// Starts counting from the runtime's counters as they are now.
+    pub fn start(counters: &MaterialCounters) -> Self {
+        Self {
+            compiles_at_start: counters.pso_compiles,
+            ..Self::default()
+        }
+    }
+
+    /// Counts one frame from the runtime's counters after it.
+    pub fn frame(&mut self, counters: &MaterialCounters) {
+        let fallback = u64::from(counters.fallback)
+            + u64::from(counters.particle_fallback)
+            + u64::from(counters.decals_pending);
+        let compiles = counters.pso_compiles - self.compiles_at_start;
+        self.drawn += u64::from(counters.drawn) + u64::from(counters.decals_drawn);
+        if fallback > 0 {
+            self.fallback_frames += 1;
+            self.fallback_draws += fallback;
+        }
+        if (fallback > 0 || compiles > self.compiles) && self.first_failure.is_none() {
+            self.first_failure = Some(self.frames);
+        }
+        self.compiles = compiles;
+        self.frames += 1;
+    }
+
+    /// No fallback draw and no compile in any frame counted.
+    pub fn passed(&self) -> bool {
+        self.fallback_draws == 0 && self.compiles == 0
     }
 }
 
