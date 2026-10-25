@@ -180,16 +180,10 @@ pub const TAA_WGSL: &str = r#"
 @group(1) @binding(7) var<storage, read> state: ExposureState;
 @group(1) @binding(8) var<uniform> params: PostParams;
 @group(1) @binding(9) var<uniform> view_flags: ViewFlags;
-// Under render scale only (`fs_taau`): last frame's thin-feature lock and the motion it was set
-// with. Native TAA binds a dummy and never reads it.
+// Last frame's thin-feature lock and the motion it was set with.
 @group(1) @binding(10) var lock_history: texture_2d<f32>;
 
 struct TaaOut {
-    @location(0) color: vec4<f32>,
-    @location(1) depth: f32,
-};
-
-struct TaauOut {
     @location(0) color: vec4<f32>,
     @location(1) depth: f32,
     // Lock (1 when set, falling by LOCK_DECAY a frame) and the motion it was set with.
@@ -313,8 +307,9 @@ struct Resolved {
 };
 
 // Runs at the output size. The colour, depth, motion and reactive inputs are at the render size
-// (`u_view.viewport`), the history at the output size (`u_view.output`). Native TAA (`fs_taa`)
-// passes `scaled = false`, and every step that only TAAU takes is behind it.
+// (`u_view.viewport`), the history at the output size (`u_view.output`). Only the reconstruction
+// filter is behind `scaled` (TAAU): the nearer-surface rule, the thin-feature lock and its
+// release run at native resolution too (POST-14).
 fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     let out_size = u_view.output.xy;
     let out_last = vec2<i32>(out_size) - vec2<i32>(1);
@@ -382,18 +377,22 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     var hist_len = 0.0;
     var lock = 0.0;
     var lock_motion = vec2<f32>(0.0);
+    // Where the reactive mask is set (particles, animated textures) the lock ends: the history
+    // there is not the thin feature it was set for.
+    var reactive = 0.0;
+    if (view_flags.flags.z != 0u) {
+        reactive = clamp(textureLoad(reactive_tex, p, 0).r, 0.0, 1.0);
+    }
     let inside = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     if (view_flags.flags.x != 0u && inside) {
         let prev_p = clamp(vec2<i32>(prev_uv * out_size), vec2<i32>(0), out_last);
         let prev_depth = textureLoad(history_depth, prev_p, 0).r;
-        var lock_live = false;
-        if (scaled) {
-            let prev_lock = textureLoad(lock_history, prev_p, 0);
-            lock_motion = prev_lock.yz;
-            lock_live = prev_lock.x > 0.0
-                && length((motion - prev_lock.yz) * out_size) <= LOCK_MAX_DIVERGENCE;
-            lock = select(0.0, prev_lock.x, lock_live);
-        }
+        let prev_lock = textureLoad(lock_history, prev_p, 0);
+        lock_motion = prev_lock.yz;
+        let lock_live = prev_lock.x > 0.0
+            && reactive <= 0.0
+            && length((motion - prev_lock.yz) * out_size) <= LOCK_MAX_DIVERGENCE;
+        lock = select(0.0, prev_lock.x, lock_live);
         var force_clip = false;
         // Where this surface was last frame, if it did not move: its depth then.
         var visible = (depth <= 0.0) == (prev_depth <= 0.0);
@@ -403,7 +402,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
             let expected = view_distance(prev_clip.z / prev_clip.w);
             let found = view_distance(prev_depth);
             visible = abs(found - expected) <= params.taa.z * expected + 0.01;
-            if (scaled && !visible) {
+            if (!visible) {
                 if (lock_live && found < expected) {
                     // A locked thin feature in front that this frame's samples missed is not a
                     // disocclusion.
@@ -437,9 +436,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
         // A sample far from this output pixel says less about it: lean on the history.
         alpha = alpha * confidence;
     }
-    if (view_flags.flags.z != 0u) {
-        alpha = max(alpha, clamp(textureLoad(reactive_tex, p, 0).r, 0.0, 1.0));
-    }
+    alpha = max(alpha, reactive);
     // Anti-flicker: weight samples brighter than white down by their exposed luminance.
     let wc = alpha / (1.0 + max(dot(current * exposure, LUMA) - 1.0, 0.0));
     let wh = (1.0 - alpha) / (1.0 + max(dot(history * exposure, LUMA) - 1.0, 0.0));
@@ -447,34 +444,24 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     var out: Resolved;
     out.color = vec4<f32>(max(blended, vec3<f32>(0.0)), n);
     out.depth = depth;
-    // Under render scale a sample lands on a feature thinner than a render pixel only now and
-    // then, and the frames between would clip it away. A ridge in this frame's samples locks the
-    // pixel's history against clipping for a while.
-    if (scaled) {
-        var next_lock = max(lock - LOCK_DECAY, 0.0);
-        if (is_ridge(p, last)) {
-            next_lock = 1.0;
-            lock_motion = motion;
-        }
-        out.lock = vec4<f32>(next_lock, lock_motion, 0.0);
+    // A jittered sample lands on a feature thinner than a pixel only now and then, and the
+    // frames between would clip it away. A ridge in this frame's samples locks the pixel's
+    // history against clipping for a while, unless the reactive mask is set there.
+    var next_lock = max(lock - LOCK_DECAY, 0.0);
+    if (reactive <= 0.0 && is_ridge(p, last)) {
+        next_lock = 1.0;
+        lock_motion = motion;
     }
+    out.lock = vec4<f32>(next_lock, lock_motion, 0.0);
     return out;
 }
 
+// TAA and TAAU in one pipeline: the reconstruction filter runs when the view renders below its
+// output size.
 @fragment
 fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
-    let r = resolve(pos, false);
+    let r = resolve(pos, any(u_view.viewport.xy != u_view.output.xy));
     var out: TaaOut;
-    out.color = r.color;
-    out.depth = r.depth;
-    return out;
-}
-
-// TAAU: the same resolve under render scale, with the thin-feature lock.
-@fragment
-fn fs_taau(@builtin(position) pos: vec4<f32>) -> TaauOut {
-    let r = resolve(pos, true);
-    var out: TaauOut;
     out.color = r.color;
     out.depth = r.depth;
     out.lock = r.lock;
