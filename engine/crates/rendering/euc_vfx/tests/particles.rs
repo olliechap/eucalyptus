@@ -1,15 +1,14 @@
 //! GPU tests of particle simulation and drawing on whatever adapter is present (lavapipe here).
 //! Each test returns early when there is no adapter.
 
+mod common;
+
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::{
-    FrameInput, InstanceDesc, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
-};
-use euc_rhi::Device;
+use euc_renderer::{FrameInput, InstanceDesc, MaterialParams, MeshData, Renderer, View, ViewId};
 use euc_vfx::{
-    heap_page_limit, PassTimings, SpawnVfx, Vfx, VfxFeature, VfxSeed, VfxState, VfxSystem,
-    VfxSystemId, EXAMPLE_EFFECT, OFFSCREEN_GRACE_STEPS,
+    heap_page_limit, PassTimings, SpawnVfx, Vfx, VfxSeed, VfxState, VfxSystem, VfxSystemId,
+    EXAMPLE_EFFECT, OFFSCREEN_GRACE_STEPS,
 };
 
 const SIZE: u32 = 64;
@@ -20,12 +19,9 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 
 /// A renderer with the VFX feature and a small 8 MB heap, set through the renderer's settings.
 fn setup() -> Option<(Renderer, Vfx, PassTimings)> {
-    let device = Device::headless().ok()?;
-    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-    let feature = VfxFeature::new();
-    let vfx = feature.vfx();
+    let (mut r, runtime, feature) = common::renderer()?;
     let timings = feature.timings();
-    r.add_feature(Box::new(feature)).expect("feature");
+    let vfx = common::add_vfx(&mut r, &runtime, feature);
     let applied = r.apply_settings(&|key| match key {
         "vfx.heap_mb" => Some(SettingValue::Int(8)),
         _ => None,

@@ -1,12 +1,15 @@
 //! Effects tied to entities (VFX-05): following, owner despawn and spawn latency. CPU only, no
-//! `Device`, except the last test, which returns early when there is no adapter.
+//! `Device`, except `spawn_event_starts_same_frame` (its feature's material runtime needs one)
+//! and the last test, which return early when there is no adapter.
+
+mod common;
 
 use euc_ecs::{ChildOf, ScheduleLabel, World, WorldDesc};
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_vfx::{
-    Emitter, SpawnVfx, StepJob, StopMode, VfxAttach, VfxFeature, VfxPlugin, VfxSeed, VfxSettings,
-    VfxState, VfxSystem, VfxSystemId, VfxWorld,
+    Emitter, SpawnVfx, StepJob, StopMode, VfxAttach, VfxPlugin, VfxSeed, VfxSettings, VfxState,
+    VfxSystem, VfxSystemId, VfxWorld,
 };
 
 fn at(x: f64, y: f64, z: f64) -> WorldPos {
@@ -249,8 +252,11 @@ fn owner_despawn_stops_emitter() {
 
 #[test]
 fn spawn_event_starts_same_frame() {
-    // No device: the feature's handle is all CPU until the renderer registers it.
-    let feature = VfxFeature::new();
+    // The feature's handle is all CPU until the renderer registers it; the material runtime
+    // it draws through needs a device.
+    let Some((_, _, feature)) = common::renderer() else {
+        return;
+    };
     let vfx = feature.vfx();
     let system = vfx.load(&system(STREAM)).unwrap();
     let mut world = World::new(WorldDesc::default());
@@ -337,14 +343,12 @@ fn draining_a_warmed_pool_adds_no_slots() {
 
 #[test]
 fn spawned_particles_stay_in_world_space() {
-    use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
-    let Ok(device) = euc_rhi::Device::headless() else {
+    use euc_renderer::{FrameInput, Renderer, View, ViewId};
+    let Some((mut r, runtime, feature)) = common::renderer() else {
         return;
     };
-    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-    let feature = VfxFeature::new();
-    let vfx = feature.vfx();
-    r.add_feature(Box::new(feature)).expect("feature");
+    let vfx = common::add_vfx(&mut r, &runtime, feature);
+    let device = r.device().clone();
     // One still burst that lives two seconds.
     let system = vfx
         .load(&system(

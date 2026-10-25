@@ -24,6 +24,7 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_asset_pipeline::encode_png;
+use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
 use euc_rhi::{Device, RhiError};
@@ -297,9 +298,19 @@ impl VfxSurface {
         };
         let failed = |err: &dyn std::fmt::Display| ToolError::failed(err.to_string());
         let mut r = Renderer::new(&device, RendererDesc::default()).map_err(|e| failed(&e))?;
-        let feature = VfxFeature::new();
+        // Sprites draw through the material system's particle domain.
+        let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
+            .map_err(|e| failed(&e))?
+            .shared();
+        r.add_feature(Box::new(MaterialFeature::new(runtime.clone())))
+            .map_err(|e| failed(&e))?;
+        let feature = VfxFeature::new(runtime.clone());
         let vfx = feature.vfx();
         r.add_feature(Box::new(feature)).map_err(|e| failed(&e))?;
+        // The previews show each sprite's own material, not the fallback.
+        if let Ok(mut runtime) = runtime.lock() {
+            runtime.wait_idle(std::time::Duration::from_secs(300));
+        }
         vfx.set_debug_view(view);
         let id = vfx.load(&system).map_err(|e| failed(&e))?;
         vfx.spawn(SpawnVfx::new(id, WorldPos::ORIGIN, seed))

@@ -1,13 +1,13 @@
 //! GPU tests of `vfx.debug_view` on whatever adapter is present (lavapipe here). Each test
 //! returns early when there is no adapter.
 
+mod common;
+
 use euc_math::{DVec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
-use euc_rhi::Device;
+use euc_renderer::{FrameInput, Renderer, View, ViewId};
 use euc_vfx::{
-    budget_rows, SpawnVfx, Vfx, VfxDebugView, VfxFeature, VfxSeed, VfxSystem, VfxSystemId,
-    DEBUG_VIEW,
+    budget_rows, SpawnVfx, Vfx, VfxDebugView, VfxSeed, VfxSystem, VfxSystemId, DEBUG_VIEW,
 };
 
 const SIZE: u32 = 64;
@@ -17,11 +17,8 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn setup(settings: &[(&str, SettingValue)]) -> Option<(Renderer, Vfx)> {
-    let device = Device::headless().ok()?;
-    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-    let feature = VfxFeature::new();
-    let vfx = feature.vfx();
-    r.add_feature(Box::new(feature)).expect("feature");
+    let (mut r, runtime, feature) = common::renderer()?;
+    let vfx = common::add_vfx(&mut r, &runtime, feature);
     r.apply_settings(&|key| {
         if key == "vfx.heap_mb" {
             return Some(SettingValue::Int(8));

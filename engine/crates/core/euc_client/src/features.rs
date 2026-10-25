@@ -172,7 +172,7 @@ impl WorldFeatures {
         renderer
             .add_feature(Box::new(environment_feature))
             .map_err(err)?;
-        let vfx_feature = VfxFeature::new();
+        let vfx_feature = VfxFeature::new(runtime.clone());
         let vfx = vfx_feature.vfx();
         renderer.add_feature(Box::new(vfx_feature)).map_err(err)?;
         // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.

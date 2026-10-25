@@ -19,7 +19,9 @@
   (APIPE-02, review), `bin/eucalyptus-cook.rs`.
 - **Missing:** BC6H, partitioned BC7 modes, ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio encoding, streaming by distance, shared DDC, cook farm,
-  the determinism sandbox, coverage-guided fuzzing. Settings: 8 keys, 6 live.
+  the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
+  an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
+  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 8 keys, 6 live.
 - APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
