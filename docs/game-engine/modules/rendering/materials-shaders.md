@@ -79,7 +79,9 @@
   |---|---|
   | 0 | `ShadingModelId::STANDARD`, built in |
   | 1 | skin (`euc_char_render`, CHAR-02) |
-  | 2..=14 | assigned in the WP that builds each model, recorded here, under "Human review required" |
+  | 2 | eye (`euc_char_render`, CHAR-03): param unused (0); slot = iris mask |
+  | 3 | teeth (`euc_char_render`, CHAR-03): param bits 0..3 translucency, 4..6 zero; slot = metallic |
+  | 4..=14 | assigned in the WP that builds each model, recorded here, under "Human review required" |
   | 15 | `ShadingModelId::EXTENDED`, reserved for the extended target (REND-15), refused by the registry |
 
   Tests: `registry_refuses_bad_ids`, `compile_accepts_registered_model_and_refuses_unregistered`, `decal_pipelines_never_write_emissive_alpha`, and in `tests/decals.rs` `standard_pixels_write_word_zero` and `decals_leave_the_metallic_slot_of_other_models`.

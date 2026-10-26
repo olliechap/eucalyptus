@@ -61,12 +61,14 @@ use euc_rhi::{
 };
 
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
+use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::lut::LutJobs;
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
 };
+use crate::teeth::{TeethProfile, TEETH_MODEL_ID};
 use crate::CharacterError;
 use crate::SkinProfile;
 use euc_geometry::PassTimings;
@@ -78,20 +80,23 @@ pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
 
 /// Words per draw in the visible list.
-const DRAW_WORDS: usize = 4;
+const DRAW_WORDS: usize = 6;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
 /// Draws deformed vertices with the renderer's G-buffer output. Each draw has
 /// [`DRAW_WORDS`] words in the visible list: the character's scene slot, as for the renderer's
 /// own draws; its fade as `f32` bits; its model word (0 for the standard model) with
-/// [`PROFILE_DEBUG_BIT`]; and the offset from its vertex index to its mesh's curvature in
-/// `char_curvature`, as `i32` bits.
+/// [`PROFILE_DEBUG_BIT`]; the offset from its vertex index to its mesh's curvature in
+/// `char_curvature`, as `i32` bits (skin); and an eye's two words
+/// ([`EyeProfile::draw_words`]), 0 otherwise.
 const DRAW_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> char_curvature: array<f32>;
 
 const SKIN_CURVATURE_MAX_INV_M: f32 = {SKIN_CURVATURE_MAX_INV_M};
 const PROFILE_DEBUG_BIT: u32 = {PROFILE_DEBUG_BIT}u;
+const EYE_IOR: f32 = {EYE_IOR};
+const EYE_DEPTH_MAX_M: f32 = {EYE_DEPTH_MAX_M};
 
 struct CharOut {
     @builtin(position) clip: vec4<f32>,
@@ -103,6 +108,8 @@ struct CharOut {
     @location(5) @interpolate(flat) fade: f32,
     @location(6) @interpolate(flat) word: u32,
     @location(7) curvature: f32,
+    @location(8) world: vec3<f32>,
+    @location(9) @interpolate(flat) eye: vec2<u32>,
 };
 
 @vertex
@@ -119,13 +126,24 @@ fn vs_deformed(
     let slot = entry & SLOT_MASK;
     let word = visible[base + 2u];
     var curvature = 0.0;
-    if ((word & 15u) != 0u) {
+    if ((word & 15u) == {SKIN_MODEL_ID}u) {
         let k = i32(vertex) + bitcast<i32>(visible[base + 3u]);
         curvature = char_curvature[min(u32(max(k, 0)), arrayLength(&char_curvature) - 1u)];
     }
-    let v = finish(entry, instance_point(slot, position), prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature);
+    let world = instance_point(slot, position);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
+    let eye = vec2<u32>(visible[base + 4u], visible[base + 5u]);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature, world, eye);
 }
+
+// Unit vector from `world` to the camera; the view's forward axis for orthographic views.
+fn eye_v(world: vec3<f32>) -> vec3<f32> {
+    if (u_view.camera_pos.w == 0.0) {
+        return normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
+    }
+    return normalize(u_view.camera_pos.xyz - world);
+}
+
 
 // The profile debug view's colour of a skin family: `PROFILE_PALETTE`.
 fn family_color(family: u32) -> vec3<f32> {
@@ -141,6 +159,11 @@ fn fade_noise(pixel: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
+    // The eye's iris parallax needs the surface's derivatives, taken before any branch.
+    let dp1 = dpdx(in.world);
+    let dp2 = dpdy(in.world);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
         discard;
     }
@@ -148,7 +171,17 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     let id = in.word & 15u;
     if (id != 0u) {
         out.emissive.a = gb_model_word(id, (in.word >> 4u) & 127u);
+    }
+    if (id == {SKIN_MODEL_ID}u) {
         out.normal_material.w = clamp(in.curvature / SKIN_CURVATURE_MAX_INV_M, 0.0, 1.0);
+    } else if (id == {EYE_MODEL_ID}u) {
+        var n = normalize(in.normal);
+        if (!front) {
+            n = -n;
+        }
+        let eye = eye_surface(in.uv, n, eye_v(in.world), dp1, dp2, duv1, duv2, out.albedo.rgb, in.eye.x, in.eye.y);
+        out.albedo = vec4<f32>(eye.albedo, out.albedo.a);
+        out.normal_material.w = eye.mask;
     }
     // r.char.debug_view profile: the family decoded from the word written above.
     if ((in.word & PROFILE_DEBUG_BIT) != 0u) {
@@ -172,6 +205,12 @@ fn draw_wgsl() -> String {
         .replace("{PROFILE_DEBUG_BIT}", &PROFILE_DEBUG_BIT.to_string())
         .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
+        .replace("{EYE_MODEL_ID}", &EYE_MODEL_ID.to_string())
+        .replace("{EYE_IOR}", &format!("{:?}", crate::eye::CORNEA_IOR))
+        .replace(
+            "{EYE_DEPTH_MAX_M}",
+            &format!("{:?}", IRIS_DEPTH_MAX_MM * 1e-3),
+        )
         .replace(
             "{PROFILE_PALETTE}",
             &PROFILE_PALETTE
@@ -282,6 +321,10 @@ struct CharacterEntry {
     seen: bool,
     /// Its skin profile; `None` draws it with the standard model.
     skin: Option<SkinProfile>,
+    /// Its eye profile, when it is an eye (and has no skin).
+    eye: Option<EyeProfile>,
+    /// Its teeth profile, when it is teeth (and has no skin or eye).
+    teeth: Option<TeethProfile>,
 }
 
 /// A skin family whose live characters disagree on the mean free path
@@ -506,6 +549,8 @@ impl Characters {
                 lod: CharacterLod::default(),
                 seen: true,
                 skin: None,
+                eye: None,
+                teeth: None,
             },
         );
         Ok(CharacterId(id))
@@ -582,8 +627,8 @@ impl Characters {
         Ok(())
     }
 
-    /// Draws a character with the skin model and `profile` (one profile per character), or with
-    /// the standard model for `None`. The profile's family picks its layer of the skin table,
+    /// Draws a character with the skin model and `profile` (one shading model per character:
+    /// a profile replaces an eye or teeth profile), or with the standard model for `None`. The profile's family picks its layer of the skin table,
     /// which is made from the mean free path of the last profile set for that family. Its
     /// albedo and roughness are not read here: they come from the character's material, such as
     /// one made with [`SkinProfile::standard_material`].
@@ -598,6 +643,10 @@ impl Characters {
             .get_mut(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
         entry.skin = profile;
+        if profile.is_some() {
+            entry.eye = None;
+            entry.teeth = None;
+        }
         if let Some(profile) = profile {
             state.families[usize::from(profile.family & 15)] = Some(profile.mean_free_path_mm);
             state.lut.request(profile.mean_free_path_mm);
@@ -646,6 +695,59 @@ impl Characters {
     /// The character's skin profile, from [`Self::set_skin`].
     pub fn skin(&self, id: CharacterId) -> Option<SkinProfile> {
         self.lock().characters.get(&id.0).and_then(|e| e.skin)
+    }
+
+    /// Draws a character as an eye with `profile` ([`crate::eye`]), replacing a skin or teeth
+    /// profile, or with the standard model for `None`. Its sclera and wet highlight come from
+    /// its material, such as one made with [`EyeProfile::standard_material`]; the iris comes
+    /// from the profile.
+    pub fn set_eye(
+        &self,
+        id: CharacterId,
+        profile: Option<EyeProfile>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.eye = profile;
+        if profile.is_some() {
+            entry.skin = None;
+            entry.teeth = None;
+        }
+        Ok(())
+    }
+
+    /// The character's eye profile, from [`Self::set_eye`].
+    pub fn eye(&self, id: CharacterId) -> Option<EyeProfile> {
+        self.lock().characters.get(&id.0).and_then(|e| e.eye)
+    }
+
+    /// Draws a character as teeth with `profile` ([`crate::teeth`]), replacing a skin or eye
+    /// profile, or with the standard model for `None`. Albedo and roughness come from its
+    /// material, such as one made with [`TeethProfile::standard_material`].
+    pub fn set_teeth(
+        &self,
+        id: CharacterId,
+        profile: Option<TeethProfile>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.teeth = profile;
+        if profile.is_some() {
+            entry.skin = None;
+            entry.eye = None;
+        }
+        Ok(())
+    }
+
+    /// The character's teeth profile, from [`Self::set_teeth`].
+    pub fn teeth(&self, id: CharacterId) -> Option<TeethProfile> {
+        self.lock().characters.get(&id.0).and_then(|e| e.teeth)
     }
 
     /// The character's fade, from [`Self::set_fade`].
@@ -1189,7 +1291,7 @@ impl RenderFeature for CharacterFeature {
         ))?;
         let scene_layout = ctx.scene.layout();
         let draw_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{}",
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{}{EYE_SURFACE_WGSL}",
             draw_wgsl()
         );
         let make = |label: &str, fragment: bool| {
@@ -1318,18 +1420,26 @@ impl RenderFeature for CharacterFeature {
             ) else {
                 continue;
             };
-            let word = match entry.skin {
-                Some(profile) => {
+            let (word, eye) = match (entry.skin, entry.eye, entry.teeth) {
+                (Some(profile), _, _) => {
                     any_skin = true;
-                    model_word(SKIN_MODEL_ID, skin_param(profile.family))
+                    (
+                        model_word(SKIN_MODEL_ID, skin_param(profile.family)),
+                        [0; 2],
+                    )
                 }
-                None => 0,
-            } | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
+                (None, Some(eye), _) => (model_word(EYE_MODEL_ID, 0), eye.draw_words()),
+                (None, None, Some(teeth)) => (model_word(TEETH_MODEL_ID, teeth.param()), [0; 2]),
+                (None, None, None) => (0, [0; 2]),
+            };
+            let word = word | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
             let delta = offsets[entry.mesh.0 as usize] as i32 - first as i32;
             visible.extend(slot.to_le_bytes());
             visible.extend(entry.fade.to_bits().to_le_bytes());
             visible.extend(word.to_le_bytes());
             visible.extend(delta.to_le_bytes());
+            visible.extend(eye[0].to_le_bytes());
+            visible.extend(eye[1].to_le_bytes());
             self.draws.push(Draw {
                 first_index: mesh.first_index,
                 index_count: mesh.index_count,
