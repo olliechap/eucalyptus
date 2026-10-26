@@ -6,7 +6,7 @@
 | Crates | `euc_geometry` (L3); `euc_geometry_build` is specified, not built |
 | Level now | v1 partial: GPU culling and discrete LODs |
 | Next level | v1 complete with meshlets and compute skinning (P3a), virtualised geometry (P4 to P5) |
-| Checked against | `main` at `7ae8947` |
+| Checked against | `main` at `ca288cd` |
 
 ## Where the code stands
 
@@ -19,6 +19,13 @@
 - `Skinning`, `SkinningFeature`: one compute pass (`geo.skin`) skins every registered skinned
   instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`,
   live), with posed bounding spheres; character rendering draws from it (GEOM-04, review).
+- Meshlets: `Meshlets` registers a geometry's finest-LOD meshlets (`MeshletBounds`, from
+  `build_meshlets` or from cooked triangle groups through `order_by_meshlets`);
+  `CullingFeature::with_meshlets` culls them per main view (frustum, normal cone, previous-frame
+  HZB) and rasterises survivors into `vis.ids` with indirect draws, records in `vis.clusters`;
+  `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, review). Skinned
+  meshes stay on the instance path, and meshlet instances still draw there into the G-buffer
+  until REND-06's resolve takes over.
 - **Missing:** two-pass occlusion, the cluster builder and `ClusterMesh`, mesh shading, software
   raster, streamed pages, impostors, the other `geo.debug_view` values, the
   agent surface. Settings: 15 keys, 2 live, 2 more read.
@@ -46,7 +53,7 @@ what was culled; `geo.debug_view` shows LOD and culled state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | APIPE-07 | todo |
+| P3a | L | APIPE-07 | review |
 
 **Goal.** Meshes with cooked meshlets are culled per meshlet (frustum, normal cone, HZB) and drawn
 with indirect draws that write instance and triangle ids for REND-06.

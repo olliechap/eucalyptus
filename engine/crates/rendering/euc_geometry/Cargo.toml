@@ -16,6 +16,8 @@ euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 
 [dev-dependencies]
+# The shared visibility-buffer test scene, for the meshlet tests (GEOM-02).
+euc_renderer = { workspace = true, features = ["test-scene"] }
 # The crowd skinning benchmark records its samples for the perf gate (GEOM-04).
 euc_verify_harness = { workspace = true }
 

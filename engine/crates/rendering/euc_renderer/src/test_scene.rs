@@ -172,6 +172,11 @@ impl SharedScene {
         self.roles[&role].0
     }
 
+    /// The mesh a role's geometry was uploaded from, such as for building its meshlets.
+    pub fn mesh(role: SceneRole) -> MeshData {
+        mesh_of(role)
+    }
+
     pub fn default_material(&self, role: SceneRole) -> MaterialId {
         self.roles[&role].1
     }
