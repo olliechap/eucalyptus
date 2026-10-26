@@ -639,6 +639,7 @@ impl AgentSurface for MaterialSurface {
                 "A material's parameters with their types and defaults and its static switches, or an instance's chain down to its material, every parameter's resolved value and whether the instance overrides it, its switches and two_sided.",
                 Permission::AssetRead,
             )
+.example("A material's parameters", serde_json::json!({"name": "crate"}))
             .input(json!({
                 "type": "object",
                 "properties": { "name": name },
@@ -651,6 +652,7 @@ impl AgentSurface for MaterialSurface {
                 "Sets one parameter of an instance file in content/materials/ after checking it against the material's declaration, and saves the file. Numbers for float, arrays for vectors and colours (alpha optional), white, black, flat_normal or {\"texture\": name} for textures, {filter, address, anisotropy} for samplers.",
                 Permission::AssetWrite,
             )
+.example("Tint an instance", serde_json::json!({"instance": "crate_red", "name": "base_color", "value": [0.8, 0.1, 0.1, 1.0]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -667,6 +669,7 @@ impl AgentSurface for MaterialSurface {
                 "Writes content/materials/<name>.ron: an instance of a material or another instance, with parameter overrides, static switches and two_sided. Fails if the chain is longer than four, a switch is unknown or a value does not fit.",
                 Permission::AssetWrite,
             )
+.example("A red variant", serde_json::json!({"name": "crate_red", "parent": "crate"}))
             .input(json!({
                 "type": "object",
                 "properties": {

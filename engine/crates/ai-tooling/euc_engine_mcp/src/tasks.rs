@@ -183,6 +183,7 @@ impl AgentSurface for TaskSurface {
                 "Returns one task: title, intent (what done looks like), kind, state, and its history of notes.",
                 Permission::CatalogueRead,
             )
+.example("Task 12", serde_json::json!({"id": 12}))
             .input(json!({
                 "type": "object",
                 "properties": { "id": id },
@@ -195,6 +196,7 @@ impl AgentSurface for TaskSurface {
                 "Adds a task to the board in the todo state, for work you found but should not do now.",
                 Permission::TaskWrite,
             )
+.example("File a bug", serde_json::json!({"title": "Crate falls through the dock"}))
             .input({
                 let mut props = meta_schema();
                 props.insert("title".into(), json!({ "type": "string", "minLength": 1, "maxLength": 200 }));
@@ -213,6 +215,7 @@ impl AgentSurface for TaskSurface {
                 "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it, write_set listing the files you changed, and checks with the gates and tests you ran. Plan fields given are set; an empty string or list clears one. Only a person can mark a task done.",
                 Permission::TaskWrite,
             )
+.example("Move to review with a note", serde_json::json!({"id": 12, "state": "review", "note": "Done; tests pass."}))
             .input({
                 let mut props = meta_schema();
                 props.insert("id".into(), id.clone());

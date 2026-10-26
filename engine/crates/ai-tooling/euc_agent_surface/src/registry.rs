@@ -222,6 +222,38 @@ impl Registry {
             .collect()
     }
 
+    /// The whole catalogue as JSON, for spec search and verification's `DocFreshness` gate:
+    /// `{engine_build, namespaces: [{name, summary, tools: [{name, title, summary, permission,
+    /// version, input, examples}]}]}`, namespaces and tools sorted by name. It holds no time, so
+    /// the same catalogue always exports the same bytes.
+    pub fn export_catalogue(&self, engine_build: &str) -> Value {
+        let mut entries: Vec<&Entry> = self.entries.iter().collect();
+        entries.sort_by_key(|entry| entry.namespace);
+        let namespaces: Vec<Value> = entries
+            .into_iter()
+            .map(|entry| {
+                let mut tools: Vec<&ToolDesc> = entry.tools.iter().collect();
+                tools.sort_by_key(|tool| tool.name);
+                let tools: Vec<Value> = tools
+                    .into_iter()
+                    .map(|tool| {
+                        json!({
+                            "name": tool.name,
+                            "title": tool.title,
+                            "summary": tool.summary,
+                            "permission": tool.permission.as_str(),
+                            "version": tool.version,
+                            "input": tool.input,
+                            "examples": examples_json(tool),
+                        })
+                    })
+                    .collect();
+                json!({ "name": entry.namespace, "summary": entry.summary, "tools": tools })
+            })
+            .collect();
+        json!({ "engine_build": engine_build, "namespaces": namespaces })
+    }
+
     /// Runs one tool call and records it in the audit log.
     pub fn call(
         &mut self,
@@ -380,6 +412,7 @@ impl Registry {
             "permission": tool.permission.as_str(),
             "allowed": self.permits(tool.permission),
             "input": tool.input,
+            "examples": examples_json(tool),
         })
     }
 }
@@ -416,6 +449,14 @@ fn check_tool(
     Ok(())
 }
 
+/// A tool's contract examples ([`crate::contract_examples`]) as `[{title, args}]`.
+fn examples_json(tool: &ToolDesc) -> Vec<Value> {
+    crate::contract_examples(tool)
+        .into_iter()
+        .map(|example| json!({ "title": example.title, "args": example.args }))
+        .collect()
+}
+
 /// Name hits count three, title hits two, summary hits one.
 fn score(tool: &ToolDesc, words: &[&str]) -> u32 {
     let title = tool.title.to_lowercase();
@@ -444,6 +485,7 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "Lists the tools in one namespace with their summaries, permissions and input schemas.",
             Permission::CatalogueRead,
         )
+.example("The asset tools", serde_json::json!({"namespace": "asset"}))
         .input(json!({
             "type": "object",
             "properties": {
@@ -458,6 +500,7 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "Finds tools whose name, title or summary match the query words, best first.",
             Permission::CatalogueRead,
         )
+.example("Tools that preview meshes", serde_json::json!({"query": "mesh preview"}))
         .input(json!({
             "type": "object",
             "properties": {

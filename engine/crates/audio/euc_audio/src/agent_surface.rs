@@ -271,6 +271,7 @@ impl AgentSurface for AudioSurface {
                 "Loads a sound bank (RON) from the project into the headless engine, with the <media>.wav files its events play from the bank's folder.",
                 Permission::WorldWrite,
             )
+.example("A sound bank", serde_json::json!({"bank": "content/sounds/bank.ron"}))
             .input(json!({
                 "type": "object",
                 "properties": { "bank": { "type": "string", "minLength": 1, "description": "Relative to the project root, such as `content/sounds/bank.ron`." } },
@@ -290,6 +291,7 @@ impl AgentSurface for AudioSurface {
                 "Posts a loaded event in 2D, with optional parameter values. Says whether it played, or why its limits refused it.",
                 Permission::WorldWrite,
             )
+.example("Play an event", serde_json::json!({"event": "ui_click"}))
             .input(json!({
                 "type": "object",
                 "properties": {

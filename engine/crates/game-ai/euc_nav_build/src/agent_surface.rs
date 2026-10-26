@@ -332,6 +332,7 @@ impl AgentSurface for NavSurface {
                 "Bakes a navmesh for the default human agent from the session's solid physics colliders inside min..max (metres from `origin`, default the world origin), with the project's nav.* settings. Replaces the session's navmesh and returns the bake's counts.",
                 Permission::WorldWrite,
             )
+.example("A 40 m square", serde_json::json!({"session": "s1", "min": [-20.0, -1.0, -20.0], "max": [20.0, 4.0, 20.0]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -349,6 +350,7 @@ impl AgentSurface for NavSurface {
                 "Queues a path query on the session's navmesh and runs it under the nav.slice_max_nodes and nav.query_budget_ms budgets until it finishes. Returns its status, cost, A* expansions, ticks and the string-pulled waypoints.",
                 Permission::WorldRead,
             )
+.example("Across the square", serde_json::json!({"session": "s1", "from": [-10.0, 0.0, -10.0], "to": [10.0, 0.0, 10.0]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -365,6 +367,7 @@ impl AgentSurface for NavSurface {
                 "Every tile of the session's navmesh in key order: grid position, layer, origin, polygon, vertex, detail triangle and link counts and a content hash. Equal hashes mean identical tiles.",
                 Permission::WorldRead,
             )
+.example("The baked tiles", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
                 "nav_validate",
@@ -372,6 +375,7 @@ impl AgentSurface for NavSurface {
                 "Checks the session's navmesh: every polygon convex, every internal neighbour pointing back, every off-mesh link landing on the mesh. `ok` is true when no problem is found.",
                 Permission::WorldRead,
             )
+.example("Check the navmesh", serde_json::json!({"session": "s1"}))
             .input(session_only()),
         ]
     }

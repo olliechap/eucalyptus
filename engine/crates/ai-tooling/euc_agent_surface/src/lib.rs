@@ -27,6 +27,7 @@
 
 #[cfg(feature = "host")]
 mod audit;
+mod contract;
 mod reflect;
 #[cfg(feature = "host")]
 mod registry;
@@ -222,6 +223,7 @@ pub mod agent_tool_mistakes {}
 pub mod __private {
     pub use euc_reflect::Reflect;
 }
+pub use contract::{check_contract, contract_examples, ContractProblem};
 pub use schema::validate;
 #[cfg(feature = "host")]
 pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenVerifier};
@@ -374,6 +376,16 @@ pub struct ToolDesc {
     pub permission: Permission,
     /// The tool's contract version, raised when its arguments or result change incompatibly.
     pub version: u32,
+    /// Calls that show how the tool is used. Each one must pass the input schema; the contract
+    /// tests check them ([`check_contract`]).
+    pub examples: Vec<ToolExample>,
+}
+
+/// One example call of a tool: what it shows, and its arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolExample {
+    pub title: &'static str,
+    pub args: Value,
 }
 
 impl ToolDesc {
@@ -391,7 +403,25 @@ impl ToolDesc {
             input: serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             permission,
             version: 1,
+            examples: Vec::new(),
         }
+    }
+
+    /// Adds an example call.
+    pub fn example(mut self, title: &'static str, args: Value) -> Self {
+        self.examples.push(ToolExample { title, args });
+        self
+    }
+
+    /// Adds an example call written as JSON text, as `#[agent_tool(example = "...")]` does.
+    ///
+    /// # Panics
+    ///
+    /// When `json` is not JSON, naming the tool.
+    pub fn example_json(self, title: &'static str, json: &str) -> Self {
+        let args = serde_json::from_str(json)
+            .unwrap_or_else(|e| panic!("{}: example {json:?} is not JSON: {e}", self.name));
+        self.example(title, args)
     }
 
     pub fn version(mut self, version: u32) -> Self {
