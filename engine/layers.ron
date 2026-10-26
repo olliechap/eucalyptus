@@ -55,6 +55,10 @@
         "euc_behavior": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
+        // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
+        // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
+        // depends on it.
+        "euc_audio_world": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         "euc_settings": 4,

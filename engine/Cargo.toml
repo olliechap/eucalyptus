@@ -35,6 +35,7 @@ members = [
     "crates/audio/euc_audio_chip",
     "crates/audio/euc_audio_codec",
     "crates/audio/euc_audio_types",
+    "crates/audio/euc_audio_world",
     "crates/gameplay/euc_input",
     "crates/networking/euc_transport",
     "crates/gameplay/euc_ui",
@@ -102,6 +103,7 @@ euc_audio_types = { path = "crates/audio/euc_audio_types" }
 euc_audio = { path = "crates/audio/euc_audio" }
 euc_audio_chip = { path = "crates/audio/euc_audio_chip" }
 euc_audio_codec = { path = "crates/audio/euc_audio_codec" }
+euc_audio_world = { path = "crates/audio/euc_audio_world" }
 euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_ui = { path = "crates/gameplay/euc_ui" }

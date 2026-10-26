@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [audio/audio-engine.md](../../modules/audio/audio-engine.md) |
-| Crates | `euc_audio` (L2); `euc_audio_types` (server-safe) and `euc_audio_world` (L3 adapter) are specified, not built |
+| Crates | `euc_audio` (L2), `euc_audio_chip` (L2), `euc_audio_codec` (L0), `euc_audio_types` (server-safe), `euc_audio_world` (L3 adapter, AUD-05) |
 | Level now | v1.x (P2 3D) with most of the P3 cue bar in `cue.rs` |
 | Next level | server-safe types and the chip synth split (M0, M1), streaming decode and world acoustics for the 3D slice (P3a), vehicles (P4), v2 (P5), voice (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -19,9 +19,9 @@
   of `euc_audio` (AUD-03) so the core mixer has no retro-synth code.
 - Only `euc_client` and games depend on `euc_audio`; servers send sound events through gameplay
   without the mixer, but there is no server-safe types crate yet.
-- **Missing:** `euc_audio_types`, compressed decoding (ADPCM, Opus) and streaming, `euc_audio_world`
-  and a real `AcousticQuery`, vehicle loops, music state, reverb zones and baked acoustics, voice
-  chat. Settings: 24 keys, 20 live.
+- **Missing:** vehicle loops, music state, reverb zones and baked acoustics, voice
+  chat. Settings: 24 keys, 20 live. (Since built: `euc_audio_types`, ADPCM and Opus with
+  streaming (AUD-01, APIPE-08), and `euc_audio_world` with an `AcousticQuery` over physics (AUD-05).)
 - AUD-04 (review): `capture.rs` (`capture`, `encode_wav16`), `AudioEngine::voices`, and engine-mcp's
   `audio_*` tools over a headless engine.
 
@@ -108,7 +108,7 @@ the allocation test still passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-02 | todo |
+| P3a | M | AUD-02 | review |
 
 **Goal.** `euc_audio_world` (L3) syncs listener and emitters from the ECS and implements
 `AcousticQuery` over physics' `SceneQuery`, so occlusion uses real geometry.

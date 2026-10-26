@@ -914,6 +914,11 @@ impl AudioEngine {
         self.emitters.insert(entity.to_bits(), pose);
     }
 
+    /// Where an emitter is, when it has been placed.
+    pub fn emitter(&self, entity: Entity) -> Option<EmitterPose> {
+        self.emitters.get(&entity.to_bits()).copied()
+    }
+
     pub fn remove_emitter(&mut self, entity: Entity) {
         self.emitters.remove(&entity.to_bits());
     }
@@ -1779,7 +1784,11 @@ impl AudioEngine {
             let mut cast = Vec::with_capacity(emitters.len());
             for e in &emitters {
                 if let Some(pose) = self.emitters.get(e) {
-                    rays.extend(occlusion_rays(listener, pose.position));
+                    rays.extend(occlusion_rays(
+                        listener,
+                        pose.position,
+                        Entity::from_bits(*e),
+                    ));
                     cast.push(*e);
                 }
             }
