@@ -1,0 +1,23 @@
+[package]
+name = "euc_verify_bots"
+description = "Playtest bots and detectors: scripted and explorer bots that play through InputFrames, and detectors that file findings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+euc_input = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+euc_verify = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+

@@ -21,7 +21,10 @@
 - VER-02 (review): flake quarantine on the main line with a follow-up task on the board, shown in
   every report (the report schema golden gained `quarantined`), and pruning of run folders past
   `verify.repro_retention_days`.
-- **Missing:** `euc_verify_bots`, the net soak driver, fuzz and mutation workers, hidden variants,
+- VER-03 (review): `euc_verify_bots` with scripted and explorer bots and the stuck,
+  fall-through, out-of-bounds, explosion and hitch detectors, on a text-drawn fixture world. Bots
+  on headless sessions, the soft-lock detector and the bot bench are VER-11.
+- **Missing:** bots on engine-mcp sessions, the net soak driver, fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 12 live.
 
 ## Work packages
@@ -78,7 +81,7 @@ own failing test (invariant 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-06, INPUT-01 | todo |
+| P3a | L | MCP-06, INPUT-01 | review |
 
 **Goal.** Bots drive a game through `InputFrame`s in a headless session: scripted bots follow a
 route, explorer bots maximise coverage, and detectors (stuck, fell out, soft lock, hitch, memory
@@ -99,11 +102,25 @@ detector lands.
 **Review.** Bots never write components directly except oracle kinds named in the scenario
 (invariant 4).
 
+### VER-11 Bots on headless sessions and the soft-lock detector
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | VER-03, MCP-06 | todo |
+
+**Scope.** A `BotWorld` over an engine-mcp headless session, the in-process bot observation API
+(the module spec's interface request), the soft-lock detector with `verify.detect.soft_lock_s`
+live, and a release-profile bot bench that turns `verify.bot_act_budget_us` into a hard-limit
+finding. Align `BotObservation` and `wants_restore` with the spec sketch, run the hitch detector
+once per world, and keep one restoring bot per run.
+
+**Spec.** Module spec Bots and Detectors, task slicing step 8.
+
 ### VER-04 Hit-registration scenarios
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VER-03, GAME-09 | todo |
+| P3a | M | VER-11, GAME-09 | todo |
 
 **Goal.** Scenarios fire scripted shots and swings at moving targets and assert hit, miss and damage
 outcomes exactly, offline first (P3a) and later over the network (P3b reuses them).
@@ -118,7 +135,7 @@ outcomes exactly, offline first (P3a) and later over the network (P3b reuses the
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, VER-03 | todo |
+| P3b | L | MCP-10, VER-11 | todo |
 
 **Scope.** A soak driver that runs a server and 16 bot clients on a networked session with 100 ms RTT
 and 1% loss for the roadmap P3 → P4 gate, recording bandwidth, tick and correction metrics.
@@ -129,7 +146,7 @@ and 1% loss for the roadmap P3 → P4 gate, recording bandwidth, tick and correc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-05, VER-03 | todo |
+| P4 | M | WPART-05, VER-11 | todo |
 
 **Scope.** Fly-through and drive-through scenarios that fail on streaming hitches, missing cells and
 memory growth.

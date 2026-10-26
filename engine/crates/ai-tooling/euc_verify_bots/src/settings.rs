@@ -1,0 +1,117 @@
+//! The bot and detector settings, from `verification.settings.ron` and the project's saved values
+//! in `config/verification.ron`.
+
+use std::path::Path;
+
+use euc_reflect::settings::files::{config_dir, load_catalogue, load_values};
+use euc_reflect::settings::{Scope, SettingValue};
+
+pub const BOT_ACT_BUDGET_US: &str = "verify.bot_act_budget_us";
+pub const EXPLORER_COVERAGE_TARGET: &str = "verify.explorer_coverage_target";
+pub const EXPLORER_COVERAGE_MIN: &str = "verify.explorer_coverage_min";
+pub const STUCK_S: &str = "verify.detect.stuck_s";
+pub const STUCK_VARIANCE_M2: &str = "verify.detect.stuck_variance_m2";
+pub const FALL_BELOW_M: &str = "verify.detect.fall_below_m";
+pub const OUT_OF_BOUNDS_S: &str = "verify.detect.out_of_bounds_s";
+pub const EXPLOSION_SPEED_MPS: &str = "verify.detect.explosion_speed_mps";
+pub const EXPLOSION_ENERGY_RATIO: &str = "verify.detect.explosion_energy_ratio";
+pub const HITCH_RATIO: &str = "verify.detect.hitch_ratio";
+
+/// What bots and detectors read, with the spec's defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BotSettings {
+    /// A bot's time to choose its input each tick, in microseconds.
+    pub bot_act_budget_us: u64,
+    /// Share of a map's navigable cells explorers should visit.
+    pub explorer_coverage_target: f64,
+    /// Coverage below which a map gets a finding.
+    pub explorer_coverage_min: f64,
+    /// Seconds of active input with the pawn in one place before it counts as stuck.
+    pub stuck_s: f64,
+    /// Position variance, in m², under which the pawn counts as in one place.
+    pub stuck_variance_m2: f64,
+    /// Metres below the ground under the pawn at which it has fallen through.
+    pub fall_below_m: f64,
+    /// Seconds outside the authored bounds before it is a finding.
+    pub out_of_bounds_s: f64,
+    /// A non-vehicle body faster than this has exploded.
+    pub explosion_speed_mps: f64,
+    /// A body whose kinetic energy grows by more than this in one tick has exploded.
+    pub explosion_energy_ratio: f64,
+    /// A tick slower than this many times its budget is a hitch.
+    pub hitch_ratio: f64,
+}
+
+impl Default for BotSettings {
+    fn default() -> Self {
+        Self {
+            bot_act_budget_us: 50,
+            explorer_coverage_target: 0.95,
+            explorer_coverage_min: 0.8,
+            stuck_s: 30.0,
+            stuck_variance_m2: 0.25,
+            fall_below_m: 2.0,
+            out_of_bounds_s: 2.0,
+            explosion_speed_mps: 100.0,
+            explosion_energy_ratio: 50.0,
+            hitch_ratio: 2.0,
+        }
+    }
+}
+
+impl BotSettings {
+    /// Settings by key; a key `lookup` does not know keeps its default.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let d = Self::default();
+        let number = |key: &str, default: f64| {
+            lookup(key)
+                .and_then(|value| value.as_f64())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(default)
+        };
+        Self {
+            bot_act_budget_us: number(BOT_ACT_BUDGET_US, d.bot_act_budget_us as f64) as u64,
+            explorer_coverage_target: number(EXPLORER_COVERAGE_TARGET, d.explorer_coverage_target),
+            explorer_coverage_min: number(EXPLORER_COVERAGE_MIN, d.explorer_coverage_min),
+            stuck_s: number(STUCK_S, d.stuck_s),
+            stuck_variance_m2: number(STUCK_VARIANCE_M2, d.stuck_variance_m2),
+            fall_below_m: number(FALL_BELOW_M, d.fall_below_m),
+            out_of_bounds_s: number(OUT_OF_BOUNDS_S, d.out_of_bounds_s),
+            explosion_speed_mps: number(EXPLOSION_SPEED_MPS, d.explosion_speed_mps),
+            explosion_energy_ratio: number(EXPLOSION_ENERGY_RATIO, d.explosion_energy_ratio),
+            hitch_ratio: number(HITCH_RATIO, d.hitch_ratio),
+        }
+    }
+
+    /// The project's effective values: the declared defaults and anything saved in
+    /// `config/verification.ron`. Files that do not read leave the defaults.
+    pub fn load(project_root: &Path) -> Self {
+        let Ok(loaded) = load_catalogue(project_root) else {
+            return Self::default();
+        };
+        let catalogue = loaded.catalogue;
+        let dir = config_dir(Scope::Project, None)
+            .map(|dir| project_root.join(dir))
+            .unwrap_or_else(|| project_root.join("config"));
+        let (saved, _) = load_values(&dir, &catalogue);
+        let resolved = catalogue.resolve(&saved, None);
+        Self::from_lookup(&|key| resolved.get(key).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_project_declares_the_defaults_the_code_assumes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let loaded = load_catalogue(&root).unwrap().catalogue;
+        let resolved = loaded.resolve(&Default::default(), None);
+        let from_files = BotSettings::from_lookup(&|key| resolved.get(key).cloned());
+        assert_eq!(from_files, BotSettings::default());
+        let quick =
+            BotSettings::from_lookup(&|key| (key == STUCK_S).then_some(SettingValue::Int(2)));
+        assert_eq!(quick.stuck_s, 2.0);
+    }
+}
