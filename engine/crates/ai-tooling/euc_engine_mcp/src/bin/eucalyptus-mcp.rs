@@ -29,6 +29,8 @@ Usage:
   eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
   eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
   eucalyptus-mcp audit-verify [--root DIR] [--key HEX]      Check the audit log's hash chain and seals.
+  eucalyptus-mcp catalogue [--root DIR] [--out FILE]        Write the tool catalogue as JSON (stdout
+                                                            without --out), for search and DocFreshness.
 
 TOKEN runs every call under a capability token:
   --task ID [--grant SCOPES]        Make a key for this run and a token for task ID. SCOPES is a
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let root = take_value(&mut args, "--root").unwrap_or_else(|| ".".into());
     let audit_key = take_value(&mut args, "--key");
+    let out = take_value(&mut args, "--out");
     let root = tidy(
         PathBuf::from(&root)
             .canonicalize()
@@ -78,6 +81,7 @@ fn main() -> ExitCode {
         Some("call") => call(&root, grants, &auth, args.get(1), args.get(2)),
         Some("setup") => setup(&root, args.get(1)),
         Some("audit-verify") => audit_verify(&root, auth.key.as_deref()),
+        Some("catalogue") => catalogue(&root, out.as_deref()),
         None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             Ok(())
@@ -89,6 +93,21 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("eucalyptus-mcp: {message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes the catalogue of the tools every project serves (the studio's `editor_*` tools come
+/// and go with a studio, so they are left out).
+fn catalogue(root: &Path, out: Option<&str>) -> Result<(), String> {
+    let catalogue = euc_engine_mcp::export_catalogue(root).map_err(|e| e.to_string())?;
+    let mut text = serde_json::to_string_pretty(&catalogue).map_err(|e| e.to_string())?;
+    text.push('\n');
+    match out {
+        Some(path) => fs::write(path, text).map_err(|e| format!("{path}: {e}")),
+        None => {
+            print!("{text}");
+            Ok(())
         }
     }
 }

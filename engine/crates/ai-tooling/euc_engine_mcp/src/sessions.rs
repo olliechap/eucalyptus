@@ -383,6 +383,7 @@ impl AgentSurface for SessionSurface {
                 "Runs the session's systems for a number of ticks (60 per simulated second). Returns the tick, the live entity count, and a state hash: equal hashes mean equal state.",
                 Permission::SessionManage,
             )
+.example("Step a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -398,6 +399,7 @@ impl AgentSurface for SessionSurface {
                 "Saves the session's state in memory and returns a snapshot id for session_restore.",
                 Permission::SessionManage,
             )
+.example("Snapshot a session", serde_json::json!({"session": "s1"}))
             .input(only_session.clone()),
             ToolDesc::new(
                 "session_restore",
@@ -405,6 +407,7 @@ impl AgentSurface for SessionSurface {
                 "Puts the session back to a snapshot: entities, components and tick.",
                 Permission::SessionManage,
             )
+.example("Go back to a snapshot", serde_json::json!({"session": "s1", "snapshot": "snap1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -420,6 +423,7 @@ impl AgentSurface for SessionSurface {
                 "Closes a session and frees its world and snapshots.",
                 Permission::SessionManage,
             )
+.example("Close a session", serde_json::json!({"session": "s1"}))
             .input(only_session),
         ]
     }

@@ -29,8 +29,10 @@
   --http`, `mcp.http_bind` live (MCP-04, review).
 - `euc_engine_mcp/src/sync_lane.rs`: `SyncLane`, `SyncHandle`, `SyncTicket`, drained at the
   kernel's new `FramePhase::AgentSync` within `mcp.sync_budget_us` (MCP-05, review).
+- `euc_agent_surface/src/contract.rs`: tool examples checked against their schemas for every
+  served tool, and the catalogue export (`eucalyptus-mcp catalogue`) (MCP-09, review).
 - **Missing:** audit export to the provenance index, a live-world surface on the sync lane, `Process`/`ProcessGpu`/`Networked` sessions, `run_until` and input injection,
-  `euc://` resources, the other surfaces on `#[agent_tool]`, versioned schemas sent to clients, contract tests, the typed client,
+  `euc://` resources, the other surfaces on `#[agent_tool]`, versioned schemas sent to clients, the typed client,
   server-sent events over HTTP, search tools. Settings: 21 keys, 12 live.
 
 ## Work packages
@@ -213,7 +215,7 @@ tests) calls tools with typed arguments over stdio, HTTP or in process.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MCP-01 | todo |
+| P3a | M | MCP-01 | review |
 
 **Goal.** Every tool's examples become contract tests automatically, and the catalogue exports for
 verification's `DocFreshness` check.
@@ -223,6 +225,11 @@ verification's `DocFreshness` check.
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Generated tests cannot be skipped per tool without a recorded reason.
+
+**Built (review).** `euc_agent_surface/src/contract.rs` (`check_contract`, `contract_examples`),
+`ToolDesc::examples` and `#[agent_tool(example = ...)]`, examples on every tool with a required
+argument, `Registry::export_catalogue` and `eucalyptus-mcp catalogue`; `tests/contract.rs` with its
+`WAIVED` list (empty).
 
 ### MCP-10 Networked sessions
 

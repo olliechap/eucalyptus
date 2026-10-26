@@ -158,6 +158,13 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
 /// What `eucalyptus-mcp` serves: every engine surface, and the `editor` and `collab` namespaces
 /// that reach a person's running studio. The studio's own playground uses [`engine_registry`], so the studio
 /// never calls itself through its mailbox.
+/// The catalogue of [`engine_registry`]'s tools as JSON ([`Registry::export_catalogue`]), with
+/// the engine's version as its build.
+pub fn export_catalogue(root: &Path) -> Result<serde_json::Value, RegistryError> {
+    let registry = engine_registry(root, Grants::all())?;
+    Ok(registry.export_catalogue(env!("CARGO_PKG_VERSION")))
+}
+
 pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
     let mut registry = engine_registry(root, grants.clone())?;
     registry.register(StudioSurface::new(root, grants.clone()))?;

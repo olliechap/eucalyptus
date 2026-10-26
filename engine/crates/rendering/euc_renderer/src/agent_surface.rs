@@ -177,6 +177,7 @@ impl AgentSurface for RenderSurface {
                 "Sets the debug view a session's captures, graph dumps and timings draw with (`r.debug_view`): `none` for the lit frame, a G-buffer channel, IDs, overdraw, mip level, wireframe or the GPU timings overlay. Nothing else changes.",
                 Permission::WorldWrite,
             )
+.example("Show normals", serde_json::json!({"session": "s1", "view": "normals"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -192,6 +193,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view at a size (default 124 by 92) and returns it as a PNG, with a sidecar: the view, frame, jitter, exposure, build and adapter. Writes nothing to disk.",
                 Permission::Capture,
             )
+.example("Capture a frame", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -208,6 +210,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view and returns that frame's render graph: passes with their insertion point, inputs, outputs, barriers and GPU microseconds (measured where the adapter has timestamps), resources with lifetimes and aliasing, and culled passes.",
                 Permission::WorldRead,
             )
+.example("The render graph", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
                 "render_pass_timings",
@@ -215,6 +218,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view for a number of frames (default 8) on this machine's GPU and returns each pass's mean and 99th percentile GPU milliseconds, in recording order. Software adapters time a CPU rasteriser, not a frame budget. Passes are empty without timestamp support.",
                 Permission::WorldRead,
             )
+.example("Pass timings", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {

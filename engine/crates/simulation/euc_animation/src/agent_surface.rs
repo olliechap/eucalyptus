@@ -230,6 +230,7 @@ impl AgentSurface for AnimSurface {
                 "Installs the animation systems in a session if it has none, and spawns the neutral fixture biped playing the walker graph (a `speed` float and a `still` toggle) with foot IK, at a position (default the origin). Returns the entity. Step the session to evaluate it.",
                 Permission::WorldWrite,
             )
+.example("The locomotion demo", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -245,6 +246,7 @@ impl AgentSurface for AnimSurface {
                 "The entities with an animation graph in entity order, with the graph's name and each state machine's current state.",
                 Permission::WorldRead,
             )
+.example("Animated entities", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg() },
@@ -257,6 +259,7 @@ impl AgentSurface for AnimSurface {
                 "One entity's graph state as reflected data: each parameter with its value as set (and what the graph reads, for an eased float), and each state machine's state, seconds in it and crossfade weight.",
                 Permission::WorldRead,
             )
+.example("A character's state machine", serde_json::json!({"session": "s1", "entity": "3v1"}))
             .input(session_entity_schema()),
             ToolDesc::new(
                 "anim_set_param",
@@ -264,6 +267,7 @@ impl AgentSurface for AnimSurface {
                 "Sets one parameter of an entity's graph: a number for a float, true or false for a toggle, a whole number for an int, and true to fire an event for the next tick. Returns the graph state; the pose changes on the next step.",
                 Permission::WorldWrite,
             )
+.example("Set the run speed", serde_json::json!({"session": "s1", "entity": "3v1", "name": "speed", "value": 2.5}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -281,6 +285,7 @@ impl AgentSurface for AnimSurface {
                 "An entity's last evaluated pose: each joint's name, parent, local translation, rotation and scale, and model-space position, with the pose's hash and the skinning palette's hash relative to the world origin.",
                 Permission::WorldRead,
             )
+.example("A character's pose", serde_json::json!({"session": "s1", "entity": "3v1"}))
             .input(session_entity_schema()),
             ToolDesc::new(
                 "anim_debug_lines",
@@ -288,6 +293,7 @@ impl AgentSurface for AnimSurface {
                 "The debug draw lines for an entity, in world metres: one line per bone from parent to child, and a three-line cross at each foot IK goal from the last solve (none without ground to plant on).",
                 Permission::WorldRead,
             )
+.example("Bones of a character", serde_json::json!({"session": "s1", "entity": "3v1"}))
             .input(session_entity_schema()),
         ]
     }

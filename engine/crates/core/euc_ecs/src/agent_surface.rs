@@ -278,6 +278,7 @@ impl AgentSurface for EcsSurface {
                 "Spawns an entity in a session, with optional components given by name. Returns its id.",
                 Permission::WorldWrite,
             )
+.example("An empty entity", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -298,6 +299,7 @@ impl AgentSurface for EcsSurface {
                 "Adds a component to an entity or replaces its value.",
                 Permission::WorldWrite,
             )
+.example("Rename an entity", serde_json::json!({"session": "s1", "entity": "0v1", "component": "Name", "value": "crate"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -315,6 +317,7 @@ impl AgentSurface for EcsSurface {
                 "Removes an entity and its components (and its children) from a session.",
                 Permission::WorldWrite,
             )
+.example("Remove an entity", serde_json::json!({"session": "s1", "entity": "0v1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg(), "entity": entity },
@@ -327,6 +330,7 @@ impl AgentSurface for EcsSurface {
                 "Lists live entities with their component values, optionally only those that have every listed component.",
                 Permission::WorldRead,
             )
+.example("Every entity", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -343,6 +347,7 @@ impl AgentSurface for EcsSurface {
                 "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
                 Permission::WorldRead,
             )
+.example("The system schedule", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg() },

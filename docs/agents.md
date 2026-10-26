@@ -306,6 +306,10 @@ added or removed line, a missing segment, or a rewritten closed segment is repor
 the newest lines of the live segment is only found once it is sealed. Files from before
 chaining read as legacy segments.
 
+`eucalyptus-mcp catalogue [--out FILE]` writes every tool's name, schema, permission, version and
+examples as JSON. Every tool with a required argument ships at least one example, and
+`cargo test -p euc_engine_mcp --test contract` checks each example against its schema.
+
 ## Without an agent
 
 The same tools work from a shell, which is handy for checking a result by hand:
