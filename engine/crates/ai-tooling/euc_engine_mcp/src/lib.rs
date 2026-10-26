@@ -24,6 +24,7 @@
 //! | `audio` | a headless audio engine: load banks, post events, buses and voices, stats, record the mix to WAV | `world.read`, `world.write`, `capture` |
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
+//! | `resource` | list results too large to return inline and read them in pages by their `euc://` URIs | `catalogue.read` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
@@ -45,6 +46,7 @@ mod games;
 mod http;
 mod mcp;
 mod process;
+mod resources;
 mod sessions;
 pub mod studio;
 mod sync_lane;
@@ -82,6 +84,7 @@ pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
+pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
     ComponentType, EcsSurface, Name, RecordedCall, SessionSurface, SessionSystem, Sessions,
     SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
@@ -126,7 +129,10 @@ fn mesh_preview(
 pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
     let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
     let registry = Registry::new(grants).with_audit(audit);
-    with_surfaces(registry, root, Sessions::sandbox(), None)
+    with_resources(
+        with_surfaces(registry, root, Sessions::sandbox(), None)?,
+        root,
+    )
 }
 
 /// [`engine_registry`] with process sessions: `session_open` with `mode: "process"` runs a
@@ -138,7 +144,19 @@ pub fn process_registry(
 ) -> Result<Registry, RegistryError> {
     let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
     let registry = Registry::new(grants).with_audit(audit);
-    with_surfaces(registry, root, Sessions::sandbox(), Some(processes))
+    with_resources(
+        with_surfaces(registry, root, Sessions::sandbox(), Some(processes))?,
+        root,
+    )
+}
+
+/// Gives `registry` a store of its own under `root` for results too large to return inline,
+/// and the `resource_*` tools over it.
+fn with_resources(registry: Registry, root: &Path) -> Result<Registry, RegistryError> {
+    let resources = project_resources(root);
+    let mut registry = registry.with_resources(resources.clone());
+    registry.register(ResourceSurface::new(resources))?;
+    Ok(registry)
 }
 
 /// What a process session's child (`eucalyptus-session`) serves its host: every engine surface over

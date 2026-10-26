@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use crate::resources::Resources;
 use crate::token::Authority;
 use crate::{
     validate, AgentSurface, Args, AuditEntry, AuditLog, CallContext, Grants, Outcome, Permission,
@@ -56,6 +57,7 @@ pub struct Registry {
     /// Unix milliseconds, for token expiry and quotas.
     clock: fn() -> u64,
     router: Option<Box<dyn CallRouter>>,
+    resources: Option<Resources>,
 }
 
 /// Sees every admitted call, before and after it runs, and may run it somewhere else: a host
@@ -96,6 +98,7 @@ impl Registry {
             authority: None,
             clock: crate::audit::unix_ms,
             router: None,
+            resources: None,
         }
     }
 
@@ -153,6 +156,16 @@ impl Registry {
     pub fn with_audit(mut self, audit: AuditLog) -> Self {
         self.audit = Some(audit);
         self
+    }
+
+    /// Where a protocol adapter puts results too large to return inline, and the inline limit.
+    pub fn with_resources(mut self, resources: Resources) -> Self {
+        self.resources = Some(resources);
+        self
+    }
+
+    pub fn resources(&self) -> Option<&Resources> {
+        self.resources.as_ref()
     }
 
     pub fn grants(&self) -> &Grants {

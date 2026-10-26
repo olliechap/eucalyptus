@@ -4093,6 +4093,81 @@
       ]
     },
     {
+      "name": "resource",
+      "summary": "Results too large to return inline, such as captures and dumps: list them and read them in pages by their euc:// URIs.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "description": "At most this many. Default 50.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Resources to skip, most recent first. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "resource_list",
+          "permission": "catalogue.read",
+          "summary": "Lists the stored results too large to return inline, most recent first: URI, what made it, type and size, with the store's use against its cap.",
+          "title": "List stored results",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "limit": 8192,
+                "offset": 0,
+                "uri": "euc://result/0123456789abcdef0123456789abcdef"
+              },
+              "title": "Example"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "description": "At most this many bytes; at most half of `mcp.inline_result_max_bytes`, the default.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The byte to start at. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "uri": {
+                "description": "The resource's `euc://` URI from the result that stored it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ],
+            "type": "object"
+          },
+          "name": "resource_read",
+          "permission": "catalogue.read",
+          "summary": "Reads a page of a stored result by its euc:// URI: text for JSON and text, base64 otherwise. Call again from `next_offset` until it is null.",
+          "title": "Read a stored result",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "script",
       "summary": "Compile the project's visual-script graphs (.mgraph), list their errors by node and pin, and hot-reload a graph into the server's script host.",
       "tools": [

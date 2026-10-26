@@ -1,17 +1,23 @@
 //! The Model Context Protocol over stdio: JSON-RPC 2.0, one message per line.
 //!
-//! The server answers `initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list` and
-//! `prompts/get`. It never sends requests of its own; its one notification is
-//! `notifications/tools/list_changed`, when a studio starts or stops serving its tools. Tool
-//! failures come back as results with `isError: true` and a message written for the model, so
-//! it can correct the call.
+//! The server answers `initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
+//! `prompts/get`, `resources/list`, `resources/read` and `resources/templates/list`. It never
+//! sends requests of its own; its one notification is `notifications/tools/list_changed`, when
+//! a studio starts or stops serving its tools. Tool failures come back as results with
+//! `isError: true` and a message written for the model, so it can correct the call.
+//!
+//! A tool result carries at most `mcp.inline_result_max_bytes` inline: its JSON text and the
+//! base64 of the images it sends whole. A larger value goes to the resource store
+//! ([`Resources`]) and the result carries its `euc://` URI, a preview and a hint to read it
+//! with `resource_read`; a larger image goes there too, and the result carries a PNG thumbnail
+//! that fits, at most 256 px a side. `structuredContent` repeats the same (small) value.
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use euc_agent_surface::{CallContext, Registry, ToolError, ToolOutput};
+use euc_agent_surface::{CallContext, Registry, ResourceInfo, Resources, ToolError, ToolOutput};
 use euc_agents::{ContentAgent, CONTENT_AGENTS};
 use serde_json::{json, Value};
 
@@ -34,9 +40,22 @@ const TOOLS_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/li
 /// are never staged.
 const RESERVED_CLIENT: &str = "studio";
 
+/// Results the server keeps when the registry has no store of its own.
+const FALLBACK_STORE_BYTES: u64 = 256 << 20;
+/// Characters of a stored result's text that its inline summary previews.
+const PREVIEW_CHARS: usize = 1024;
+/// Inline bytes kept back for each stored image's link.
+const LINK_BYTES: usize = 512;
+/// Sides a thumbnail tries, largest first.
+const THUMBNAIL_SIDES: [u32; 4] = [256, 128, 64, 32];
+/// Resources per `resources/list` page.
+const RESOURCE_PAGE: usize = 50;
+
 /// One MCP connection over a [`Registry`].
 pub struct McpServer {
     registry: Registry,
+    /// Where results too large to return inline go: the registry's store, or one in memory.
+    resources: Resources,
     client: String,
     protocol: &'static str,
     /// `initialize` has been answered, so notifications may be sent.
@@ -45,8 +64,13 @@ pub struct McpServer {
 
 impl McpServer {
     pub fn new(registry: Registry) -> Self {
+        let resources = registry
+            .resources()
+            .cloned()
+            .unwrap_or_else(|| Resources::in_memory(FALLBACK_STORE_BYTES));
         Self {
             registry,
+            resources,
             client: "unknown".into(),
             protocol: PROTOCOL_VERSIONS[0],
             initialized: false,
@@ -55,6 +79,11 @@ impl McpServer {
 
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// The store oversized results go to.
+    pub fn resources(&self) -> &Resources {
+        &self.resources
     }
 
     /// Presents a token the transport carried, such as an HTTP `Authorization` header, when
@@ -178,6 +207,9 @@ impl McpServer {
             "tools/call" => self.tools_call(&params),
             "prompts/list" => Ok(prompts_list()),
             "prompts/get" => self.prompts_get(&params),
+            "resources/list" => Ok(self.resources_list(&params)),
+            "resources/read" => self.resources_read(&params),
+            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
             _ => Err((-32601, format!("method not found: {method}"))),
         };
         Some(match result {
@@ -208,7 +240,8 @@ impl McpServer {
             "protocolVersion": self.protocol,
             "capabilities": {
                 "tools": { "listChanged": true },
-                "prompts": { "listChanged": false }
+                "prompts": { "listChanged": false },
+                "resources": { "subscribe": false, "listChanged": false }
             },
             "serverInfo": {
                 "name": euc_agents::SERVER_NAME,
@@ -250,7 +283,7 @@ impl McpServer {
         let ctx = CallContext::new(self.client.clone());
         self.registry.refresh();
         match self.registry.call(name, &args, &ctx) {
-            Ok(output) => Ok(self.tool_result(output)),
+            Ok(output) => Ok(self.tool_result(name, output)),
             Err(error @ ToolError::UnknownTool { .. }) => Err((-32602, error.to_string())),
             Err(error) => Ok(json!({
                 "content": [{ "type": "text", "text": error.to_string() }],
@@ -259,21 +292,130 @@ impl McpServer {
         }
     }
 
-    fn tool_result(&self, output: ToolOutput) -> Value {
-        let mut content = vec![json!({ "type": "text", "text": output.value.to_string() })];
+    /// The result of a call to `tool`, held to the inline limit: what does not fit goes to the
+    /// resource store.
+    fn tool_result(&self, tool: &str, output: ToolOutput) -> Value {
+        let max = self.resources.inline_max_bytes();
+        let mut value = output.value;
+        let mut text = value.to_string();
+        let mut stored = Vec::new();
+        if text.len() > max {
+            value = match self.resources.put(
+                "result",
+                &format!("result of {tool}"),
+                "application/json",
+                text.as_bytes(),
+            ) {
+                Ok(info) => {
+                    let summary = stored_summary(&info, &text, max);
+                    stored.push(info);
+                    summary
+                }
+                Err(error) => json!({
+                    "error": format!("the result was {} bytes, over mcp.inline_result_max_bytes ({max}), and could not be stored: {error}", text.len()),
+                    "preview": preview(&text)
+                }),
+            };
+            text = value.to_string();
+        }
+        let mut budget = max
+            .saturating_sub(text.len())
+            .saturating_sub(LINK_BYTES * output.images.len());
+        let mut content = vec![json!({ "type": "text", "text": text })];
         for image in &output.images {
-            content.push(json!({
-                "type": "image",
-                "data": base64(&image.bytes),
-                "mimeType": image.mime
-            }));
+            let data = base64(&image.bytes);
+            if data.len() <= budget {
+                budget -= data.len();
+                content.push(json!({ "type": "image", "data": data, "mimeType": image.mime }));
+                continue;
+            }
+            if let Ok(info) = self.resources.put(
+                "image",
+                &format!("image from {tool}"),
+                image.mime,
+                &image.bytes,
+            ) {
+                stored.push(info);
+            }
+            if let Some(thumb) = thumbnail(&image.bytes, budget) {
+                budget -= thumb.len();
+                content.push(json!({ "type": "image", "data": thumb, "mimeType": "image/png" }));
+            }
+        }
+        for info in &stored {
+            content.push(self.link(info));
         }
         let mut result = json!({ "content": content, "isError": false });
         // Structured content arrived in 2025-06-18 and must be an object.
-        if self.protocol >= "2025-06-18" && output.value.is_object() {
-            result["structuredContent"] = output.value;
+        if self.protocol >= "2025-06-18" && value.is_object() {
+            result["structuredContent"] = value;
         }
         result
+    }
+
+    /// A content item naming a stored resource: a `resource_link` from 2025-06-18, text before.
+    fn link(&self, info: &ResourceInfo) -> Value {
+        if self.protocol >= "2025-06-18" {
+            json!({
+                "type": "resource_link",
+                "uri": info.uri,
+                "name": info.name,
+                "mimeType": info.mime,
+                "size": info.bytes
+            })
+        } else {
+            json!({
+                "type": "text",
+                "text": format!(
+                    "Stored as {} ({}, {} bytes); read it with resource_read.",
+                    info.uri, info.mime, info.bytes
+                )
+            })
+        }
+    }
+
+    fn resources_list(&self, params: &Value) -> Value {
+        let all = self.resources.list();
+        let start = params
+            .get("cursor")
+            .and_then(Value::as_str)
+            .and_then(|cursor| cursor.parse::<usize>().ok())
+            .unwrap_or(0);
+        let resources: Vec<Value> = all
+            .iter()
+            .skip(start)
+            .take(RESOURCE_PAGE)
+            .map(|info| {
+                json!({
+                    "uri": info.uri,
+                    "name": info.name,
+                    "mimeType": info.mime,
+                    "size": info.bytes
+                })
+            })
+            .collect();
+        let mut reply = json!({ "resources": resources });
+        if start + RESOURCE_PAGE < all.len() {
+            reply["nextCursor"] = Value::String((start + RESOURCE_PAGE).to_string());
+        }
+        reply
+    }
+
+    fn resources_read(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or((-32602, "resources/read needs `uri`".to_string()))?;
+        let (Some(info), Some(bytes)) = (self.resources.info(uri), self.resources.read(uri)) else {
+            return Err((-32002, format!("resource not found: {uri}")));
+        };
+        let mut contents = json!({ "uri": info.uri, "mimeType": info.mime });
+        match String::from_utf8(bytes) {
+            Ok(text) if crate::resources::is_text(&info.mime) => contents["text"] = text.into(),
+            Ok(text) => contents["blob"] = base64(text.as_bytes()).into(),
+            Err(err) => contents["blob"] = base64(err.as_bytes()).into(),
+        }
+        Ok(json!({ "contents": [contents] }))
     }
 
     fn prompts_get(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -436,8 +578,74 @@ fn client_name(name: &str) -> String {
     }
 }
 
+/// What a result stored as `info` returns inline: where it is, its size, and the start of it.
+fn stored_summary(info: &ResourceInfo, text: &str, max: usize) -> Value {
+    json!({
+        "stored": true,
+        "resource": info.uri,
+        "mimeType": info.mime,
+        "bytes": info.bytes,
+        "preview": preview(text),
+        "hint": format!(
+            "The result is {} bytes, over mcp.inline_result_max_bytes ({max}), so it is stored. Read it in pages with resource_read {{\"uri\": \"{}\"}} from offset 0, following next_offset, or with resources/read.",
+            info.bytes, info.uri
+        )
+    })
+}
+
+/// The first [`PREVIEW_CHARS`] characters of `text`.
+fn preview(text: &str) -> String {
+    text.chars().take(PREVIEW_CHARS).collect()
+}
+
+/// A PNG thumbnail of the PNG `bytes`, at most 256 px a side, as base64 of at most `budget`
+/// bytes; `None` when it does not decode or no size fits.
+fn thumbnail(bytes: &[u8], budget: usize) -> Option<String> {
+    let image = euc_asset_pipeline::decode_png(bytes).ok()?;
+    for side in THUMBNAIL_SIDES {
+        let (w, h, rgba) = shrink(&image, side);
+        let Ok(png) = euc_asset_pipeline::encode_png(w, h, &rgba) else {
+            continue;
+        };
+        let data = base64(&png);
+        if data.len() <= budget {
+            return Some(data);
+        }
+    }
+    None
+}
+
+/// `image` box-filtered to fit `side` px a side, keeping its aspect.
+fn shrink(image: &euc_asset_pipeline::ImageRgba, side: u32) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (image.width.max(1), image.height.max(1));
+    let scale = (side as f64 / w.max(h) as f64).min(1.0);
+    let (tw, th) = (
+        ((w as f64 * scale).round() as u32).max(1),
+        ((h as f64 * scale).round() as u32).max(1),
+    );
+    let mut out = Vec::with_capacity((tw * th * 4) as usize);
+    for ty in 0..th {
+        let (y0, y1) = (ty * h / th, ((ty + 1) * h / th).max(ty * h / th + 1));
+        for tx in 0..tw {
+            let (x0, x1) = (tx * w / tw, ((tx + 1) * w / tw).max(tx * w / tw + 1));
+            let mut sum = [0u64; 4];
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let at = ((y * w + x) * 4) as usize;
+                    for (c, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(image.rgba.get(at + c).copied().unwrap_or(0));
+                    }
+                }
+            }
+            let n = u64::from((y1.min(h) - y0) * (x1.min(w) - x0)).max(1);
+            out.extend(sum.map(|total| (total / n) as u8));
+        }
+    }
+    (tw, th, out)
+}
+
 /// Standard base64 with padding, which MCP uses for image data.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -480,6 +688,18 @@ mod tests {
                     Permission::Capture,
                 ),
                 ToolDesc::new(
+                    "probe_big",
+                    "Big",
+                    "Returns a large result.",
+                    Permission::CatalogueRead,
+                ),
+                ToolDesc::new(
+                    "probe_photo",
+                    "Photo",
+                    "Returns a large picture.",
+                    Permission::Capture,
+                ),
+                ToolDesc::new(
                     "probe_fail",
                     "Fail",
                     "Always fails.",
@@ -503,6 +723,8 @@ mod tests {
             match tool {
                 "probe_image" => Ok(ToolOutput::new(json!({ "by": ctx.client }))
                     .with_image(Image::png(vec![1, 2, 3]))),
+                "probe_big" => Ok(ToolOutput::new(big_value())),
+                "probe_photo" => Ok(ToolOutput::new(json!({ "frame": 1 })).with_image(photo())),
                 _ => Err(ToolError::failed("it broke")),
             }
         }
@@ -512,6 +734,241 @@ mod tests {
         let mut registry = Registry::new(Grants::read_only());
         registry.register(Probe).unwrap();
         McpServer::new(registry)
+    }
+
+    /// About 60 KB of JSON, with text that needs escaping and characters of several bytes.
+    fn big_value() -> Value {
+        let items: Vec<Value> = (0..2000)
+            .map(|i| json!({ "i": i, "name": format!("item \"{i}\" é→") }))
+            .collect();
+        json!({ "items": items })
+    }
+
+    /// A 512 px PNG of noise, which compresses badly: about 1 MB.
+    fn photo() -> Image {
+        let mut state = 0x2545_f491_u32;
+        let rgba: Vec<u8> = (0..512 * 512 * 4)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                if i % 4 == 3 {
+                    255
+                } else {
+                    state as u8
+                }
+            })
+            .collect();
+        Image::png(euc_asset_pipeline::encode_png(512, 512, &rgba).unwrap())
+    }
+
+    /// A server whose results stay under `max` bytes inline, with `resource_*` over its store.
+    fn small_server(max: usize) -> McpServer {
+        let resources = Resources::in_memory(64 << 20).with_inline_max(max);
+        let mut registry = Registry::new(Grants::all()).with_resources(resources.clone());
+        registry.register(Probe).unwrap();
+        registry
+            .register(crate::resources::ResourceSurface::new(resources))
+            .unwrap();
+        let mut server = McpServer::new(registry);
+        call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+        );
+        server
+    }
+
+    /// The bytes a result carries inline: its text and image data.
+    fn inline_bytes(result: &Value) -> usize {
+        result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| match item["type"].as_str() {
+                Some("text") => item["text"].as_str().unwrap().len(),
+                Some("image") => item["data"].as_str().unwrap().len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    fn tool(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+        call(
+            server,
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
+        )["result"]
+            .clone()
+    }
+
+    #[test]
+    fn large_result_becomes_resource() {
+        let mut server = small_server(4096);
+        let result = tool(&mut server, "probe_big", json!({}));
+        assert_eq!(result["isError"], false);
+        assert!(inline_bytes(&result) <= 4096, "{}", inline_bytes(&result));
+        let summary = &result["structuredContent"];
+        assert_eq!(summary["stored"], true);
+        let uri = summary["resource"].as_str().unwrap();
+        assert!(uri.starts_with("euc://result/"));
+        assert!(summary["hint"].as_str().unwrap().contains("resource_read"));
+        let link = &result["content"][1];
+        assert_eq!(
+            (link["type"].as_str(), link["uri"].as_str()),
+            (Some("resource_link"), Some(uri))
+        );
+        // resources/read gives back the whole value.
+        let read = call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": uri } }),
+        );
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), big_value());
+        // A small result stays inline.
+        let small = tool(&mut server, "probe_image", json!({}));
+        assert_eq!(small["content"][1]["type"], "image");
+        assert_eq!(small["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn resource_read_pages_reassemble_the_result() {
+        let mut server = small_server(4096);
+        let uri = tool(&mut server, "probe_big", json!({}))["structuredContent"]["resource"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut text = String::new();
+        let mut offset = Some(0u64);
+        let mut pages = 0;
+        while let Some(at) = offset {
+            let page = tool(
+                &mut server,
+                "resource_read",
+                json!({ "uri": uri, "offset": at }),
+            );
+            assert_eq!(page["isError"], false, "{page}");
+            assert!(inline_bytes(&page) <= 4096);
+            let body = &page["structuredContent"];
+            assert_eq!(body["offset"], at);
+            text.push_str(body["text"].as_str().unwrap());
+            offset = body["next_offset"].as_u64();
+            pages += 1;
+        }
+        assert!(pages > 20, "{pages} pages");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), big_value());
+        // A limit smaller than a page, and a URI that is not there.
+        let page = tool(
+            &mut server,
+            "resource_read",
+            json!({ "uri": uri, "limit": 10 }),
+        );
+        assert_eq!(page["structuredContent"]["text"], "{\"items\":[");
+        let missing = tool(
+            &mut server,
+            "resource_read",
+            json!({ "uri": "euc://result/none" }),
+        );
+        assert_eq!(missing["isError"], true);
+        assert!(missing["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("resource_list"));
+    }
+
+    #[test]
+    fn resource_lists_page_by_cursor_and_offset() {
+        let mut server = small_server(4096);
+        for i in 0..120u32 {
+            server
+                .resources()
+                .put("t", &format!("r{i}"), "text/plain", &i.to_le_bytes())
+                .unwrap();
+        }
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = match &cursor {
+                Some(cursor) => json!({ "cursor": cursor }),
+                None => json!({}),
+            };
+            let page = call(
+                &mut server,
+                json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": params }),
+            );
+            let resources = page["result"]["resources"].as_array().unwrap();
+            seen.extend(
+                resources
+                    .iter()
+                    .map(|r| r["name"].as_str().unwrap().to_string()),
+            );
+            match page["result"]["nextCursor"].as_str() {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 120);
+        assert_eq!(seen[0], "r119", "newest first");
+        let listed = tool(
+            &mut server,
+            "resource_list",
+            json!({ "offset": 100, "limit": 50 }),
+        );
+        let body = &listed["structuredContent"];
+        assert_eq!(body["total"], 120);
+        assert_eq!(body["resources"].as_array().unwrap().len(), 20);
+        assert_eq!(body["used_bytes"], 480);
+    }
+
+    #[test]
+    fn a_large_image_is_stored_with_a_thumbnail_inline() {
+        let mut server = small_server(16384);
+        let result = tool(&mut server, "probe_photo", json!({}));
+        assert!(inline_bytes(&result) <= 16384, "{}", inline_bytes(&result));
+        let content = result["content"].as_array().unwrap();
+        let thumb = content
+            .iter()
+            .find(|item| item["type"] == "image")
+            .expect("a thumbnail");
+        let png =
+            euc_asset_pipeline::decode_png(&decode64(thumb["data"].as_str().unwrap())).unwrap();
+        assert!(
+            png.width <= 256 && png.height == png.width,
+            "{}x{}",
+            png.width,
+            png.height
+        );
+        let link = content
+            .iter()
+            .find(|item| item["type"] == "resource_link")
+            .expect("a link");
+        let uri = link["uri"].as_str().unwrap();
+        assert!(uri.starts_with("euc://image/"));
+        assert_eq!(server.resources().read(uri).unwrap(), photo().bytes);
+        // Before 2025-06-18 the link is a line of text.
+        call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05" } }),
+        );
+        let old = tool(&mut server, "probe_photo", json!({}));
+        let last = old["content"].as_array().unwrap().last().unwrap().clone();
+        assert!(last["text"].as_str().unwrap().contains(uri));
+        assert!(old.get("structuredContent").is_none());
+    }
+
+    fn decode64(text: &str) -> Vec<u8> {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bits = 0u32;
+        let mut count = 0;
+        let mut out = Vec::new();
+        for byte in text.bytes().filter(|b| *b != b'=') {
+            bits = (bits << 6) | TABLE.iter().position(|t| *t == byte).unwrap() as u32;
+            count += 6;
+            if count >= 8 {
+                count -= 8;
+                out.push((bits >> count) as u8);
+            }
+        }
+        out
     }
 
     fn call(server: &mut McpServer, message: Value) -> Value {
@@ -551,8 +1008,8 @@ mod tests {
         );
         assert_eq!(
             listed["result"]["tools"].as_array().unwrap().len(),
-            1,
-            "only the token's scope"
+            2,
+            "only the token's scope: probe_image and probe_photo"
         );
     }
 
@@ -692,7 +1149,7 @@ mod tests {
         assert!(garbage.contains("-32700"));
         let missing = call(
             &mut server,
-            json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "sampling/createMessage" }),
         );
         assert_eq!(missing["error"]["code"], -32601);
         let batch = json!([
