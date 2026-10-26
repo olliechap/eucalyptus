@@ -124,10 +124,25 @@ fn skeleton_rig_round_trips_and_refuses_bad_maps() {
 fn retargeted_clip_matches_on_same_proportions() {
     let from = rigged(&biped(), BIPED_RIG);
     let to = rigged(&other_biped(1.0), &other_rig());
-    let walk = AnimClip::from_ir(&biped_cycle("walk", 1.0, 0.5, 1.2), &from).unwrap();
+    let mut walk_ir = biped_cycle("walk", 1.0, 0.5, 1.2);
+    // Morph weights belong to a mesh, not the skeleton: the bake carries them as they are.
+    walk_ir
+        .channels
+        .push(euc_asset_pipeline::ir::AnimChannelIr {
+            node: 40,
+            path: euc_asset_pipeline::ir::AnimPath::Weights,
+            interpolation: euc_asset_pipeline::ir::Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![0.0, 1.0],
+            components: 1,
+        });
+    let walk = AnimClip::from_ir(&walk_ir, &from).unwrap();
     let retarget = Retarget::new(&from, &to).unwrap();
     assert!((retarget.scale - 1.0).abs() < 1e-6);
     let baked = walk.retarget(&retarget, &from, &to, 30.0).unwrap();
+    let mut weight = [0.0f32];
+    assert!(baked.sample_morph_weights(40, 0.25, &mut weight));
+    assert_eq!(weight, [0.25]);
     assert_eq!(baked.skeleton, to.hash);
     assert_ne!(baked.skeleton, walk.skeleton);
     let (mut a, mut b) = (Pose::rest(&from), Pose::rest(&to));

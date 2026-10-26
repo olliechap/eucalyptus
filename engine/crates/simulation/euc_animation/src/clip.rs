@@ -3,6 +3,10 @@
 //! A clip is built from the importer's keyed [`AnimationIr`] (step, linear and cubic keys as
 //! glTF has them) or from the pipeline's compressed `MANI` clip ([`CompressedClip`]: uniform
 //! frames, range-quantised). Sampling never allocates.
+//!
+//! Morph-target weight channels of a keyed clip are kept per mesh node and sampled apart from
+//! the pose ([`AnimClip::sample_morph_weights`]), for character rendering's blendshapes
+//! (CHAR-04). The compressed `MANI` format does not carry them yet.
 
 use euc_asset_pipeline::anim::QuantChannel;
 use euc_asset_pipeline::ir::{AnimPath, AnimationIr, Interpolation};
@@ -155,9 +159,23 @@ pub struct AnimClip {
     pub sample_rate_hz: f32,
     /// Markers, sorted by time.
     pub notifies: Vec<ClipNotify>,
-    /// Imported tracks that drive no joint of the skeleton (morph weights, other nodes).
+    /// Imported tracks that drive no joint of the skeleton (other nodes, and morph weights of
+    /// a compressed clip).
     pub skipped_tracks: u32,
     tracks: Tracks,
+    /// Morph-target weight tracks by mesh node, sorted by node.
+    morphs: Vec<MorphTrack>,
+}
+
+/// The weights of one mesh node's morph targets over time.
+#[derive(Clone, Debug, PartialEq)]
+struct MorphTrack {
+    node: u32,
+    interpolation: Interpolation,
+    /// Weights per key.
+    count: usize,
+    times: Vec<f32>,
+    values: Vec<f32>,
 }
 
 impl AnimClip {
@@ -165,8 +183,13 @@ impl AnimClip {
     pub fn from_ir(ir: &AnimationIr, skeleton: &Skeleton) -> Result<Self, AnimError> {
         check_duration(&ir.name, ir.duration)?;
         let mut tracks = Vec::new();
+        let mut morphs = Vec::new();
         let mut skipped = 0;
         for channel in &ir.channels {
+            if channel.path == AnimPath::Weights {
+                morphs.push(MorphTrack::from_ir(&ir.name, channel)?);
+                continue;
+            }
             let (Some(path), Some(joint)) = (
                 Path::from_ir(channel.path),
                 skeleton.joint_of_node(channel.node),
@@ -204,6 +227,13 @@ impl AnimClip {
         }
         // Stable order: by joint, then path.
         tracks.sort_by_key(|t| (t.joint, t.path as u8));
+        morphs.sort_by_key(|m| m.node);
+        if morphs.windows(2).any(|w| w[0].node == w[1].node) {
+            return Err(AnimError::Clip(format!(
+                "{}: two morph weight channels drive one node",
+                ir.name
+            )));
+        }
         Ok(Self {
             name: ir.name.clone(),
             skeleton: skeleton.hash,
@@ -212,6 +242,7 @@ impl AnimClip {
             notifies: Vec::new(),
             skipped_tracks: skipped,
             tracks: Tracks::Keyed(tracks),
+            morphs,
         })
     }
 
@@ -265,6 +296,7 @@ impl AnimClip {
                 frame_count: clip.frame_count,
                 tracks,
             },
+            morphs: Vec::new(),
         })
     }
 
@@ -357,6 +389,8 @@ impl AnimClip {
             notifies: self.notifies.clone(),
             skipped_tracks: 0,
             tracks: Tracks::Keyed(tracks),
+            // Weights belong to meshes, not joints, so they carry over as they are.
+            morphs: self.morphs.clone(),
         })
     }
 
@@ -369,6 +403,22 @@ impl AnimClip {
         };
         let at = self.notifies.partition_point(|n| n.time_s <= time_s);
         self.notifies.insert(at, ClipNotify { time_s, notify });
+    }
+
+    /// The mesh nodes this clip has morph weights for, each with its weight count.
+    pub fn morph_nodes(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.morphs.iter().map(|m| (m.node, m.count))
+    }
+
+    /// Writes `node`'s morph-target weights at `time_s` (clamped to the clip) into `out`, as
+    /// many as both hold; the rest of `out` is left as it is. False when the clip has no
+    /// weights for `node`. Does not allocate.
+    pub fn sample_morph_weights(&self, node: u32, time_s: f32, out: &mut [f32]) -> bool {
+        let Ok(at) = self.morphs.binary_search_by_key(&node, |m| m.node) else {
+            return false;
+        };
+        self.morphs[at].sample(clamp_time(time_s, self.duration_s), out);
+        true
     }
 
     pub fn is_compressed(&self) -> bool {
@@ -621,6 +671,87 @@ fn write(out: &mut Pose, joint: u16, path: Path, v: [f32; 4]) {
         Path::Scale => out.scale[j] = Vec3::new(v[0], v[1], v[2]),
     }
     out.flags[j] = BoneFlag::Animated;
+}
+
+impl MorphTrack {
+    fn from_ir(
+        clip: &str,
+        channel: &euc_asset_pipeline::ir::AnimChannelIr,
+    ) -> Result<Self, AnimError> {
+        let bad = |msg: &str| Err(AnimError::Clip(format!("{clip}: {msg}")));
+        let count = channel.components as usize;
+        let stride = if channel.interpolation == Interpolation::CubicSpline {
+            3 * count
+        } else {
+            count
+        };
+        let n = channel.times.len();
+        if count == 0 || n == 0 || channel.values.len() != n * stride {
+            return bad("a morph weight channel's values do not match its key times");
+        }
+        if channel.times.windows(2).any(|w| w[1] < w[0])
+            || channel.times.iter().any(|t| !t.is_finite())
+            || channel.values.iter().any(|v| !v.is_finite())
+        {
+            return bad("a morph weight channel has non-finite or decreasing keys");
+        }
+        Ok(Self {
+            node: channel.node,
+            interpolation: channel.interpolation,
+            count,
+            times: channel.times.clone(),
+            values: channel.values.clone(),
+        })
+    }
+
+    /// glTF sampling of every weight: step, linear or cubic Hermite.
+    fn sample(&self, t: f32, out: &mut [f32]) {
+        let c = self.count;
+        let cubic = self.interpolation == Interpolation::CubicSpline;
+        let stride = if cubic { 3 * c } else { c };
+        let value =
+            |key: usize, i: usize| self.values[key * stride + if cubic { c } else { 0 } + i];
+        let n = self.times.len();
+        let width = c.min(out.len());
+        let fixed = if n == 1 || t <= self.times[0] {
+            Some(0)
+        } else if t >= self.times[n - 1] {
+            Some(n - 1)
+        } else {
+            None
+        };
+        if let Some(key) = fixed {
+            for (i, w) in out[..width].iter_mut().enumerate() {
+                *w = value(key, i);
+            }
+            return;
+        }
+        let next = self.times.partition_point(|k| *k <= t).clamp(1, n - 1);
+        let prev = next - 1;
+        let (t0, t1) = (self.times[prev], self.times[next]);
+        let dt = t1 - t0;
+        let s = if dt > 0.0 {
+            ((t - t0) / dt).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (s2, s3) = (s * s, s * s * s);
+        for (i, w) in out[..width].iter_mut().enumerate() {
+            let (a, b) = (value(prev, i), value(next, i));
+            *w = match self.interpolation {
+                Interpolation::Step => a,
+                Interpolation::Linear => a + (b - a) * s,
+                Interpolation::CubicSpline => {
+                    let out_tan = self.values[prev * stride + 2 * c + i];
+                    let in_tan = self.values[next * stride + i];
+                    (2.0 * s3 - 3.0 * s2 + 1.0) * a
+                        + (s3 - 2.0 * s2 + s) * dt * out_tan
+                        + (-2.0 * s3 + 3.0 * s2) * b
+                        + (s3 - s2) * dt * in_tan
+                }
+            };
+        }
+    }
 }
 
 /// glTF sampling: step, linear (slerp for rotations) or cubic Hermite.

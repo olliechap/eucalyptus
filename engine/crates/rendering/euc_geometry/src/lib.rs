@@ -19,9 +19,10 @@ pub use culling::{
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use skinning::{
-    posed_sphere, skin_normal, skin_normal_dq, skin_point, skin_point_dq, skin_tangent,
-    skin_tangent_dq, world_sphere, SkinSource, SkinWeights, SkinnedVertex, Skinning,
-    SkinningFeature, SkinningMethod, SkinningStats, SKINNED, SKINNED_STRIDE, SKIN_PASS,
+    morph_point, posed_sphere, skin_normal, skin_normal_dq, skin_point, skin_point_dq,
+    skin_tangent, skin_tangent_dq, world_sphere, MorphTarget, MorphTargets, SkinSource,
+    SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod, SkinningStats,
+    MAX_MORPH_TARGETS, SKINNED, SKINNED_STRIDE, SKIN_PASS,
 };
 pub use timing::PassTimings;
 

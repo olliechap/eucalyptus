@@ -9,8 +9,14 @@
 //! many features hold the handle. The renderer's own vertex-skinned bin stays as the reference
 //! the tests compare against, and as the path for skinned instances nobody registers.
 //!
-//! The CPU functions ([`skin_point`], [`skin_normal`], [`skin_point_dq`], [`skin_normal_dq`])
-//! follow the GPU's rules, for tests and tools.
+//! Morph targets (blendshapes, CHAR-04) apply in the same pass, in bind space before the
+//! joints: an instance given [`MorphTargets`] with [`Skinning::set_morphs`] adds each target's
+//! position and normal deltas scaled by its weight ([`Skinning::set_morph_weights`]). Only
+//! targets with a weight this frame or last frame are read, and an instance without morphs
+//! reads none.
+//!
+//! The CPU functions ([`skin_point`], [`skin_normal`], [`skin_point_dq`], [`skin_normal_dq`],
+//! [`morph_point`]) follow the GPU's rules, for tests and tools.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -40,7 +46,13 @@ pub const SKINNED_STRIDE: u64 = 64;
 /// The compute pass's name.
 pub const SKIN_PASS: &str = "geo.skin";
 /// Bytes per skinning job.
-const JOB_STRIDE: u64 = 32;
+const JOB_STRIDE: u64 = 48;
+/// Bytes per active morph target in a frame: delta record, weight, last frame's weight, pad.
+const MORPH_STRIDE: u64 = 16;
+/// Floats per morph delta record: position delta, normal delta.
+const MORPH_RECORD_FLOATS: usize = 6;
+/// Most morph targets one instance takes.
+pub const MAX_MORPH_TARGETS: usize = 256;
 const INITIAL_VERTICES: u32 = 1 << 14;
 const KEYS: &[&str] = &["geo.skinning_method"];
 
@@ -81,6 +93,17 @@ struct SkinJob {
     joints: u32,
     start: u32,
     method: u32,
+    morph_first: u32,
+    morph_count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+};
+// A morph target with a weight this frame or last: its first delta record, both weights.
+struct MorphUse {
+    record: u32,
+    weight: f32,
+    previous: f32,
     pad: u32,
 };
 @group(0) @binding(0) var<storage, read> jobs: array<SkinJob>;
@@ -89,6 +112,9 @@ struct SkinJob {
 @group(0) @binding(1) var<storage, read> source: array<u32>;
 @group(0) @binding(2) var<storage, read_write> skinned: array<f32>;
 @group(0) @binding(3) var<uniform> skin_params: vec4<u32>;
+// Six floats per vertex and target: position delta, normal delta.
+@group(0) @binding(4) var<storage, read> morph_deltas: array<f32>;
+@group(0) @binding(5) var<storage, read> morph_uses: array<MorphUse>;
 
 // The job whose vertex range holds vertex `i` of the dispatch.
 fn find_job(i: u32) -> u32 {
@@ -202,16 +228,30 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     var w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
     let t = bitcast<vec4<f32>>(vec4<u32>(source[s + 16u], source[s + 17u], source[s + 18u], source[s + 19u]));
     let base = instance_info[job.slot].w;
-    var pos = p;
-    var prev = p;
-    var normal = n;
+    // Morph targets in bind space: this frame's weights move the point and the normal, last
+    // frame's the previous point.
+    var mp = p;
+    var mprev = p;
+    var mn = n;
+    for (var k = 0u; k < job.morph_count; k = k + 1u) {
+        let u = morph_uses[job.morph_first + k];
+        let o = (u.record + v) * 6u;
+        let dp = vec3<f32>(morph_deltas[o], morph_deltas[o + 1u], morph_deltas[o + 2u]);
+        let dn = vec3<f32>(morph_deltas[o + 3u], morph_deltas[o + 4u], morph_deltas[o + 5u]);
+        mp = mp + u.weight * dp;
+        mprev = mprev + u.previous * dp;
+        mn = mn + u.weight * dn;
+    }
+    var pos = mp;
+    var prev = mprev;
+    var normal = mn;
     var tangent = t.xyz;
     let sum = w.x + w.y + w.z + w.w;
     if (base != NO_SKIN && sum > 1e-6) {
         w = w / sum;
         if (job.method == 1u) {
-            let now = skin_dq(base, joints, w, job.joints, p, n, t.xyz, false);
-            let before = skin_dq(base, joints, w, job.joints, p, n, t.xyz, true);
+            let now = skin_dq(base, joints, w, job.joints, mp, mn, t.xyz, false);
+            let before = skin_dq(base, joints, w, job.joints, mprev, mn, t.xyz, true);
             pos = now[0];
             normal = now[1];
             tangent = now[2];
@@ -226,9 +266,9 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let j = (base + joints[k]) * 3u;
-                pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
-                prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
-                normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
+                pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], mp);
+                prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], mprev);
+                normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], mn);
                 tangent = tangent + w[k] * affine_vector(palette[j], palette[j + 1u], palette[j + 2u], t.xyz);
             }
         }
@@ -310,6 +350,105 @@ impl SkinSource {
     }
 }
 
+/// One morph target (blendshape): a position delta and a normal delta per vertex of the mesh,
+/// in its bind space.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphTarget {
+    pub name: String,
+    pub positions: Vec<[f32; 3]>,
+    /// Empty when the target moves no normal.
+    pub normals: Vec<[f32; 3]>,
+}
+
+/// The morph targets of one skinned mesh, as the cook writes them (`MorphTargetIr`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphTargets {
+    pub targets: Vec<MorphTarget>,
+}
+
+impl MorphTargets {
+    /// Checks the targets against a mesh of `vertex_count` vertices: every delta list has one
+    /// entry a vertex, every value is finite, and there are at most [`MAX_MORPH_TARGETS`].
+    pub fn check(&self, vertex_count: u32) -> Result<(), RenderError> {
+        let bad = |msg: String| Err(RenderError::BadMesh(msg));
+        if self.targets.len() > MAX_MORPH_TARGETS {
+            return bad(format!(
+                "{} morph targets, more than the {MAX_MORPH_TARGETS} an instance takes",
+                self.targets.len()
+            ));
+        }
+        for t in &self.targets {
+            let n = vertex_count as usize;
+            if t.positions.len() != n || !(t.normals.is_empty() || t.normals.len() == n) {
+                return bad(format!(
+                    "morph target {} has {} position and {} normal deltas for {n} vertices",
+                    t.name,
+                    t.positions.len(),
+                    t.normals.len()
+                ));
+            }
+            if t.positions
+                .iter()
+                .chain(&t.normals)
+                .flatten()
+                .any(|v| !v.is_finite())
+            {
+                return bad(format!("morph target {} has a non-finite delta", t.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// The deltas as the pass reads them: per target, per vertex, six floats.
+    fn records(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        for t in &self.targets {
+            for (i, p) in t.positions.iter().enumerate() {
+                let n = t.normals.get(i).copied().unwrap_or([0.0; 3]);
+                out.extend(p.iter().chain(&n));
+            }
+        }
+        out
+    }
+}
+
+/// A point moved by morph targets as the pass moves it, before skinning: `point` plus each
+/// target's delta for `vertex` times its weight.
+pub fn morph_point(point: Vec3, vertex: usize, targets: &MorphTargets, weights: &[f32]) -> Vec3 {
+    let mut out = point;
+    for (t, w) in targets.targets.iter().zip(weights) {
+        let d = t.positions[vertex];
+        out = out + Vec3::new(d[0], d[1], d[2]) * *w;
+    }
+    out
+}
+
+/// An instance's morph targets: where its deltas sit and its weights.
+#[derive(Clone, Debug)]
+struct Morphs {
+    records: Arc<Vec<f32>>,
+    /// First delta record in the morph buffer; one record per vertex and target.
+    first_record: u32,
+    targets: u32,
+    weights: Vec<f32>,
+    /// The weights the last prepared frame used, for motion vectors.
+    previous: Vec<f32>,
+    /// Longest position delta of each target.
+    reach: Vec<f32>,
+}
+
+impl Morphs {
+    /// How far the morphs can move a vertex from its bind position, at this frame's weights or
+    /// last frame's.
+    fn pad(&self) -> f32 {
+        self.reach
+            .iter()
+            .zip(self.weights.iter().zip(&self.previous))
+            .map(|(r, (w, p))| r * w.abs().max(p.abs()))
+            .sum()
+    }
+}
+
 /// One skinned vertex read back from the GPU, in the instance's model space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedVertex {
@@ -330,9 +469,11 @@ pub struct SkinningStats {
     pub vertices: u32,
     /// Instances left out because their owner said no view sees them ([`Skinning::set_skipped`]).
     pub skipped: u32,
+    /// Morph targets read this frame, over every instance.
+    pub morph_targets: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Entry {
     instance: InstanceId,
     source: SkinSource,
@@ -342,12 +483,35 @@ struct Entry {
     joints: u32,
     /// Model-space bounding sphere of the current pose.
     sphere: (Vec3, f32),
+    /// The palette last given to [`Skinning::set_pose`], so a morph weight change can move the
+    /// sphere; empty for the bind pose.
+    palette: Vec<Mat4>,
     /// This instance's method; `None` follows the pass's.
     method: Option<SkinningMethod>,
     /// Left out of the pass until cleared ([`Skinning::set_skipped`]).
     skip: bool,
     /// In the last prepared frame's jobs.
     skinned: bool,
+    morphs: Option<Morphs>,
+}
+
+impl Entry {
+    /// The posed sphere, with the bind sphere grown by how far the morphs reach.
+    fn update_sphere(&mut self) {
+        let (center, radius) = self.source.sphere;
+        let pad = self.morphs.as_ref().map_or(0.0, Morphs::pad);
+        let bind = (center, radius + pad);
+        self.sphere = if self.palette.is_empty() {
+            bind
+        } else {
+            posed_sphere(
+                bind,
+                &self.palette,
+                self.source.joints,
+                self.source.unweighted,
+            )
+        };
+    }
 }
 
 struct Gpu {
@@ -355,6 +519,8 @@ struct Gpu {
     layout: BindGroupLayout,
     params: Buffer,
     jobs: Option<(Buffer, u32)>,
+    /// This frame's [`MorphUse`] list and its capacity in entries.
+    uses: Option<(Buffer, u32)>,
 }
 
 struct State {
@@ -362,6 +528,11 @@ struct State {
     index: HashMap<InstanceId, usize>,
     output: Option<Buffer>,
     output_alloc: RangeAllocator,
+    /// Morph delta records of every instance with morphs.
+    morph_buffer: Option<Buffer>,
+    morph_alloc: RangeAllocator,
+    /// Deltas added since the buffer was last written; all of them when it is replaced.
+    morph_dirty: bool,
     method: SkinningMethod,
     gpu: Option<Gpu>,
     total_vertices: u32,
@@ -378,6 +549,9 @@ impl Default for State {
             index: HashMap::new(),
             output: None,
             output_alloc: RangeAllocator::new(INITIAL_VERTICES),
+            morph_buffer: None,
+            morph_alloc: RangeAllocator::new(0),
+            morph_dirty: false,
             method: SkinningMethod::default(),
             gpu: None,
             total_vertices: 0,
@@ -425,12 +599,108 @@ impl Skinning {
             out_first,
             joints: source.joints,
             sphere: source.sphere,
+            palette: Vec::new(),
             method: None,
             skip: false,
             skinned: false,
+            morphs: None,
         });
         state.index.insert(instance, at);
         out_first
+    }
+
+    /// Gives `instance` morph targets, all at weight 0, replacing any it had. An empty set
+    /// takes them away. Fails for an instance not added, or targets that do not fit its mesh
+    /// ([`MorphTargets::check`]).
+    pub fn set_morphs(
+        &self,
+        instance: InstanceId,
+        targets: &MorphTargets,
+    ) -> Result<(), RenderError> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let at = *state
+            .index
+            .get(&instance)
+            .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
+        let vertices = state.entries[at].source.vertex_count;
+        targets.check(vertices)?;
+        if let Some(old) = state.entries[at].morphs.take() {
+            state
+                .morph_alloc
+                .free(old.first_record, old.targets * vertices);
+        }
+        if targets.targets.is_empty() {
+            return Ok(());
+        }
+        let count = targets.targets.len() as u32;
+        let records = count * vertices;
+        let first_record = loop {
+            if let Some(first) = state.morph_alloc.alloc(records) {
+                break first;
+            }
+            let grown = (state.morph_alloc.capacity() + records).next_power_of_two();
+            state.morph_alloc.grow(grown);
+        };
+        let reach = targets
+            .targets
+            .iter()
+            .map(|t| {
+                t.positions
+                    .iter()
+                    .map(|d| Vec3::new(d[0], d[1], d[2]).length())
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let entry = &mut state.entries[at];
+        entry.morphs = Some(Morphs {
+            records: Arc::new(targets.records()),
+            first_record,
+            targets: count,
+            weights: vec![0.0; count as usize],
+            previous: vec![0.0; count as usize],
+            reach,
+        });
+        entry.update_sphere();
+        state.morph_dirty = true;
+        Ok(())
+    }
+
+    /// Sets `instance`'s morph weights, one a target in order; targets past the end of
+    /// `weights` go to 0. Fails for an instance without morph targets, more weights than
+    /// targets, or a weight that is not finite.
+    pub fn set_morph_weights(
+        &self,
+        instance: InstanceId,
+        weights: &[f32],
+    ) -> Result<(), RenderError> {
+        let mut state = self.lock();
+        let at = *state
+            .index
+            .get(&instance)
+            .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
+        let morphs = state.entries[at]
+            .morphs
+            .as_mut()
+            .ok_or_else(|| RenderError::BadMesh("the instance has no morph targets".into()))?;
+        if weights.len() > morphs.weights.len() || weights.iter().any(|w| !w.is_finite()) {
+            return Err(RenderError::BadMesh(format!(
+                "{} morph weights for {} targets, or one not finite",
+                weights.len(),
+                morphs.weights.len()
+            )));
+        }
+        morphs.weights.fill(0.0);
+        morphs.weights[..weights.len()].copy_from_slice(weights);
+        state.entries[at].update_sphere();
+        Ok(())
+    }
+
+    /// `instance`'s morph weights, one a target; `None` without morph targets.
+    pub fn morph_weights(&self, instance: InstanceId) -> Option<Vec<f32>> {
+        let state = self.lock();
+        let at = *state.index.get(&instance)?;
+        state.entries[at].morphs.as_ref().map(|m| m.weights.clone())
     }
 
     /// Stops skinning `instance` and frees its vertices.
@@ -446,6 +716,11 @@ impl Skinning {
         state
             .output_alloc
             .free(entry.out_first, entry.source.vertex_count);
+        if let Some(m) = entry.morphs {
+            state
+                .morph_alloc
+                .free(m.first_record, m.targets * entry.source.vertex_count);
+        }
     }
 
     pub fn contains(&self, instance: InstanceId) -> bool {
@@ -467,12 +742,9 @@ impl Skinning {
         };
         let entry = &mut state.entries[at];
         entry.joints = joints.len() as u32;
-        entry.sphere = posed_sphere(
-            entry.source.sphere,
-            joints,
-            entry.source.joints,
-            entry.source.unweighted,
-        );
+        entry.palette.clear();
+        entry.palette.extend_from_slice(joints);
+        entry.update_sphere();
         Ok(())
     }
 
@@ -578,7 +850,7 @@ impl Skinning {
         let entry = state
             .index
             .get(&instance)
-            .map(|at| state.entries[*at])
+            .map(|at| state.entries[*at].clone())
             .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
         let output = state.output.ok_or_else(|| {
             RenderError::UnknownHandle("skinned buffer (render a frame first)".into())
@@ -623,6 +895,8 @@ impl Skinning {
                 BindGroupLayoutEntry::new(1, compute, BindingType::STORAGE_READ),
                 BindGroupLayoutEntry::new(2, compute, BindingType::STORAGE_RW),
                 BindGroupLayoutEntry::new(3, compute, BindingType::UniformBuffer),
+                BindGroupLayoutEntry::new(4, compute, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(5, compute, BindingType::STORAGE_READ),
             ],
         ))?;
         let source = format!("{SCENE_WGSL}{SKIN_WGSL}");
@@ -647,6 +921,7 @@ impl Skinning {
             layout,
             params,
             jobs: None,
+            uses: None,
         });
         Ok(())
     }
@@ -689,8 +964,38 @@ impl Skinning {
         }
         let mut guard = self.lock();
         let state = &mut *guard;
+        // The morph deltas: the buffer always exists, so the pass binds something.
+        let morph_needed =
+            (state.morph_alloc.capacity() as u64 * MORPH_RECORD_FLOATS as u64 * 4).max(16);
+        if state
+            .morph_buffer
+            .and_then(|b| device.buffer_desc(b))
+            .is_none_or(|d| d.size < morph_needed)
+        {
+            let buffer = device.create_buffer(&BufferDesc::new(
+                "geo.skin.morph_deltas",
+                morph_needed,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            if let Some(old) = state.morph_buffer.replace(buffer) {
+                device.destroy_buffer(old);
+            }
+            state.morph_dirty = true;
+        }
+        if state.morph_dirty
+            && let Some(buffer) = state.morph_buffer
+        {
+            for m in state.entries.iter().filter_map(|e| e.morphs.as_ref()) {
+                let bytes: Vec<u8> = m.records.iter().flat_map(|f| f.to_le_bytes()).collect();
+                let offset = m.first_record as u64 * MORPH_RECORD_FLOATS as u64 * 4;
+                device.write_buffer(buffer, offset, &bytes)?;
+            }
+            state.morph_dirty = false;
+        }
         let method = state.method;
         let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
+        let mut uses: Vec<u8> = Vec::new();
+        let mut use_count = 0u32;
         let mut start = 0u32;
         let mut count = 0u32;
         let mut skipped = 0u32;
@@ -704,6 +1009,24 @@ impl Skinning {
                 continue;
             }
             e.skinned = true;
+            let morph_first = use_count;
+            if let Some(m) = &mut e.morphs {
+                for (k, (w, p)) in m.weights.iter().zip(&m.previous).enumerate() {
+                    if *w == 0.0 && *p == 0.0 {
+                        continue;
+                    }
+                    let record = m.first_record + k as u32 * e.source.vertex_count;
+                    uses.extend(record.to_le_bytes());
+                    uses.extend(w.to_le_bytes());
+                    uses.extend(p.to_le_bytes());
+                    uses.extend(0u32.to_le_bytes());
+                    use_count += 1;
+                }
+                m.previous.copy_from_slice(&m.weights);
+            }
+            if e.morphs.is_some() {
+                e.update_sphere();
+            }
             for word in [
                 slot,
                 e.source.first_vertex,
@@ -712,6 +1035,10 @@ impl Skinning {
                 e.joints,
                 start,
                 e.method.unwrap_or(method) as u32,
+                morph_first,
+                use_count - morph_first,
+                0,
+                0,
                 0,
             ] {
                 jobs.extend(word.to_le_bytes());
@@ -724,6 +1051,7 @@ impl Skinning {
             instances: count,
             vertices: start,
             skipped,
+            morph_targets: use_count,
         };
         let Some(gpu) = &mut state.gpu else {
             return Ok(());
@@ -747,6 +1075,24 @@ impl Skinning {
             }
         };
         device.write_buffer(job_buffer, 0, &jobs)?;
+        let use_buffer = match gpu.uses {
+            Some((buffer, capacity)) if capacity >= use_count => buffer,
+            _ => {
+                let capacity = use_count.max(64).next_power_of_two();
+                let buffer = device.create_buffer(&BufferDesc::new(
+                    "geo.skin.morph_uses",
+                    capacity as u64 * MORPH_STRIDE,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                ))?;
+                if let Some((old, _)) = gpu.uses.replace((buffer, capacity)) {
+                    device.destroy_buffer(old);
+                }
+                buffer
+            }
+        };
+        if !uses.is_empty() {
+            device.write_buffer(use_buffer, 0, &uses)?;
+        }
         let params: Vec<u8> = [count, start, 0, 0]
             .iter()
             .flat_map(|v| v.to_le_bytes())
@@ -764,8 +1110,10 @@ impl Skinning {
         if state.total_vertices == 0 {
             return None;
         }
+        let morph_deltas = state.morph_buffer?;
         let gpu = state.gpu.as_ref()?;
         let (jobs, _) = gpu.jobs?;
+        let (uses, _) = gpu.uses?;
         let (pipeline, layout, params) = (gpu.pipeline, gpu.layout, gpu.params);
         if graph.buffer(SKINNED).is_none() {
             graph.import_buffer(SKINNED, output, AccessScope::VERTEX);
@@ -802,6 +1150,8 @@ impl Skinning {
                                 BindingResource::buffer(source),
                                 BindingResource::buffer(output),
                                 BindingResource::buffer(params),
+                                BindingResource::buffer(morph_deltas),
+                                BindingResource::buffer(uses),
                             ],
                         ),
                     );

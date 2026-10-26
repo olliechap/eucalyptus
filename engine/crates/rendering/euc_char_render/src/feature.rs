@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, QueryState, World};
-use euc_geometry::{SkinSource, Skinning, SkinningMethod};
+use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_reflect::settings::SettingValue;
@@ -55,7 +55,7 @@ use euc_rhi::{
     ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::components::{CharacterPose, SkinnedCharacter};
+use crate::components::{CharacterMorphWeights, CharacterPose, SkinnedCharacter};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::CharacterError;
 use euc_geometry::PassTimings;
@@ -158,9 +158,11 @@ pub struct CharacterStats {
     pub lods: [u32; 4],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct MeshEntry {
     source: SkinSource,
+    /// Blendshapes every character of the mesh gets (CHAR-04).
+    morphs: Option<Arc<MorphTargets>>,
     first_index: u32,
     index_count: u32,
     geometry: euc_renderer::GeometryId,
@@ -245,8 +247,56 @@ impl Characters {
             index_count: range.index_count,
             geometry,
             method: None,
+            morphs: None,
         });
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
+    }
+
+    /// Gives `mesh` its morph targets (blendshapes, from the cook's `MorphTargetIr`), for its
+    /// characters now and later; each starts at weight 0. An empty set takes them away. A mesh
+    /// without morph targets costs nothing in the skinning pass.
+    pub fn set_mesh_morphs(
+        &self,
+        mesh: CharacterMeshId,
+        targets: MorphTargets,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownMesh(mesh))?;
+        targets.check(entry.source.vertex_count)?;
+        entry.morphs = (!targets.targets.is_empty()).then(|| Arc::new(targets));
+        let morphs = entry.morphs.clone().unwrap_or_default();
+        let state = &*state;
+        for c in state.characters.values().filter(|c| c.mesh == mesh) {
+            state.skinning.set_morphs(c.instance, &morphs)?;
+        }
+        Ok(())
+    }
+
+    /// Sets a character's morph weights, one a target of its mesh in order (what animation's
+    /// `AnimClip::sample_morph_weights` writes); the targets past the end
+    /// go to 0. Fails for a mesh without morph targets or more weights than targets.
+    pub fn set_morph_weights(
+        &self,
+        id: CharacterId,
+        weights: &[f32],
+    ) -> Result<(), CharacterError> {
+        let state = self.lock();
+        let entry = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        state.skinning.set_morph_weights(entry.instance, weights)?;
+        Ok(())
+    }
+
+    /// A character's morph weights; `None` when its mesh has no morph targets.
+    pub fn morph_weights(&self, id: CharacterId) -> Option<Vec<f32>> {
+        let state = self.lock();
+        let entry = state.characters.get(&id.0)?;
+        state.skinning.morph_weights(entry.instance)
     }
 
     /// Skins every character of `mesh`, now and later, with `method`: dual quaternions for a
@@ -289,10 +339,11 @@ impl Characters {
         desc: CharacterDesc,
     ) -> Result<CharacterId, CharacterError> {
         let mut state = self.lock();
-        let mesh = *state
+        let mesh = state
             .meshes
             .get(desc.mesh.0 as usize)
-            .ok_or(CharacterError::UnknownMesh(desc.mesh))?;
+            .ok_or(CharacterError::UnknownMesh(desc.mesh))?
+            .clone();
         let flags = FLAG_HIDDEN
             | if desc.cast_shadow {
                 FLAG_CAST_SHADOW
@@ -310,6 +361,9 @@ impl Characters {
         scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.source.joints as usize])?;
         state.skinning.add(instance, mesh.source);
         state.skinning.set_instance_method(instance, mesh.method);
+        if let Some(morphs) = &mesh.morphs {
+            state.skinning.set_morphs(instance, morphs)?;
+        }
         let id = state.next_id;
         state.next_id += 1;
         state.characters.insert(
@@ -650,6 +704,7 @@ struct ExtractedCharacter {
     position: WorldPos,
     rotation: Quat,
     rows: Option<Vec<[f32; 12]>>,
+    morph_weights: Option<Vec<f32>>,
 }
 
 /// The feature's slot of the render world.
@@ -727,6 +782,10 @@ impl CharacterFeature {
                     if was.fade != c.fade {
                         let _ = characters.set_fade(id, c.fade);
                     }
+                    if entry.last.morph_weights != x.morph_weights {
+                        let _ = characters
+                            .set_morph_weights(id, x.morph_weights.as_deref().unwrap_or(&[]));
+                    }
                     entry.last = x.clone();
                     continue;
                 }
@@ -746,6 +805,9 @@ impl CharacterFeature {
             };
             if let Some(rows) = &x.rows {
                 let _ = characters.set_pose_rows(scene, id, rows);
+            }
+            if let Some(weights) = &x.morph_weights {
+                let _ = characters.set_morph_weights(id, weights);
             }
             let _ = characters.set_fade(id, c.fade);
             self.ecs.insert(
@@ -918,16 +980,20 @@ impl RenderFeature for CharacterFeature {
             &SkinnedCharacter,
             &WorldTransform,
             Option<&CharacterPose>,
+            Option<&CharacterMorphWeights>,
         )>::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(|(entity, character, transform, pose)| ExtractedCharacter {
-                entity: entity.to_bits(),
-                character: *character,
-                position: transform.position,
-                rotation: transform.rotation,
-                rows: pose.map(|p| p.rows.clone()),
-            })
+            .map(
+                |(entity, character, transform, pose, morphs)| ExtractedCharacter {
+                    entity: entity.to_bits(),
+                    character: *character,
+                    position: transform.position,
+                    rotation: transform.rotation,
+                    rows: pose.map(|p| p.rows.clone()),
+                    morph_weights: morphs.map(|m| m.0.clone()),
+                },
+            )
             .collect();
         characters.sort_by_key(|c| c.entity);
         out.insert(CharacterExtract { characters });

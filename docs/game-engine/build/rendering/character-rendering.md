@@ -17,8 +17,11 @@
 - ECS characters (`components.rs`, CHAR-01): `SkinnedCharacter`, `WorldTransform` and
   `CharacterPose` are extracted into the render world and synced to the scene in `update_scene`.
   `r.char.debug_view` (`lod`, `profile`) is read.
+- Blendshapes (CHAR-04, review): `Characters::set_mesh_morphs` gives a mesh `MorphTargets`, and
+  `set_morph_weights` or the `CharacterMorphWeights` component sets a character's weights;
+  geometry's skinning pass applies them in bind space before the joints.
 - **Missing:** skin, eye and teeth shading, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowds, hair, blendshapes, cloth, the `r.char.*`
+  skipping unseen skinning, `CharacterLodChain`, crowds, hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
   `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
   arrive with Play.
@@ -75,7 +78,7 @@ well at the P3 mission's distances without subsurface blur.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | APIPE-05, GEOM-04 | todo |
+| P3a | M | APIPE-05, GEOM-04 | review |
 
 **Goal.** Morph targets from the cook apply in the skinning pass with per-character weights from
 animation (faces, correctives).
