@@ -1,0 +1,9 @@
+# A public function in a binary.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/bin/spin.rs
+--- before
+fn main() {}
+--- after
+pub fn run() {}
+fn main() {}

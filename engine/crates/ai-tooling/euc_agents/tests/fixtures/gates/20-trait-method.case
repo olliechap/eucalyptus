@@ -1,0 +1,13 @@
+# A method added to a public trait.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub trait Spin {
+    fn rate(&self) -> f32;
+}
+--- after
+pub trait Spin {
+    fn rate(&self) -> f32;
+    fn stop(&mut self);
+}

@@ -1,0 +1,13 @@
+# A trait implemented for a public type.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub struct W;
+--- after
+pub struct W;
+impl Default for W {
+    fn default() -> Self {
+        W
+    }
+}

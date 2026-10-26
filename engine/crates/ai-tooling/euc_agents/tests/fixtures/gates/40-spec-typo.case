@@ -1,0 +1,12 @@
+# A typo fixed in a module spec.
+expect: 
+false_positives: 
+=== docs/game-engine/modules/core/kernel.md
+--- before
+# Kernel
+
+The kernal runs the fixed tick.
+--- after
+# Kernel
+
+The kernel runs the fixed tick.

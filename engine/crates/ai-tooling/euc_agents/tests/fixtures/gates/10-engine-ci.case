@@ -1,0 +1,8 @@
+# A pipeline profile changed.
+expect: protected:engine/ci
+false_positives: 
+=== engine/ci/nightly.ron
+--- before
+(soak: true)
+--- after
+(soak: false)

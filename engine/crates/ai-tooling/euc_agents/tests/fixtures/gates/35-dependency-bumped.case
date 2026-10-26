@@ -1,0 +1,10 @@
+# A workspace dependency's version bumped.
+expect: dependency
+false_positives: 
+=== engine/Cargo.toml
+--- before
+[workspace.dependencies]
+syn = "2"
+--- after
+[workspace.dependencies]
+syn = "2.1"

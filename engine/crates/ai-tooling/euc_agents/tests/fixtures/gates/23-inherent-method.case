@@ -1,0 +1,15 @@
+# A public method on a type.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub struct W;
+impl W {
+    fn a(&self) {}
+}
+--- after
+pub struct W;
+impl W {
+    fn a(&self) {}
+    pub fn b(&self) {}
+}

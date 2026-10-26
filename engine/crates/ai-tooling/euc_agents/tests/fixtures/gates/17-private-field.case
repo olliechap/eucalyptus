@@ -1,0 +1,13 @@
+# A private field on a public struct.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub struct Wheel {
+    pub size: f32,
+}
+--- after
+pub struct Wheel {
+    pub size: f32,
+    cache: u32,
+}

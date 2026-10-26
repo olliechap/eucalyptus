@@ -1,0 +1,8 @@
+# A perf baseline refreshed.
+expect: protected:verify/baselines
+false_positives: 
+=== verify/baselines/city.ron
+--- before
+(mean: 10.0)
+--- after
+(mean: 11.0)

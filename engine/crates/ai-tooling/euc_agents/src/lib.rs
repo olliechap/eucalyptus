@@ -23,6 +23,9 @@
 //! - [`Workspace`]: a task's git worktree on `agents/<task>`, and the check that its diff stays
 //!   inside the task's write set.
 //!
+//! - [`required_gates`]: the approval gates a change needs, from its diff and the protected-area
+//!   map. A task moved to review with a workspace carries them ([`Task::gates`]).
+//!
 //! This crate does not open a socket and does not call a model. A harness it starts in a
 //! terminal calls the model, in the person's own window and account.
 
@@ -30,6 +33,7 @@
 
 mod approval;
 mod content;
+mod gates;
 mod harness;
 mod launch;
 mod plan;
@@ -41,6 +45,9 @@ pub use approval::{
     approve_task_assets, content_folders, is_person, task_assets, task_ref, AssetApproval,
 };
 pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
+pub use gates::{
+    gates_note, required_gates, review_gates, ApprovalGate, ChangeSet, FileChange, GateKind,
+};
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,
     SERVER_NAME, SERVER_PROGRAM,

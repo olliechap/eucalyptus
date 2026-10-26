@@ -1,0 +1,24 @@
+# The word unsafe in a comment and a string.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+/// Spins things.
+pub fn spin(speed: f32) -> f32 {
+    speed * 2.0
+}
+
+fn helper() -> u32 {
+    1
+}
+--- after
+/// Spins things.
+pub fn spin(speed: f32) -> f32 {
+    speed * 2.0
+}
+
+fn helper() -> u32 {
+    // no unsafe here
+    let _ = "unsafe";
+    1
+}

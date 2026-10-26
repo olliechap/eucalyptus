@@ -292,3 +292,76 @@ fn path_tricks_are_all_rejected() {
     ws.remove().unwrap();
     main_index_untouched(&repo);
 }
+
+#[test]
+fn a_task_moved_to_review_carries_its_approval_gates() {
+    use euc_agents::{GateKind, TaskChange, TaskKind, TaskState, TaskStore};
+    let repo = repo("gates");
+    write(
+        &repo,
+        "agents/protected-areas.ron",
+        "(areas: [(path: \"engine/layers.ron\", owners: [\"architect\"])])\n",
+    );
+    write(&repo, "engine/layers.ron", "(peers: [])\n");
+    write(
+        &repo,
+        "engine/crates/gameplay/euc_spin/src/lib.rs",
+        "pub fn spin() {}\n",
+    );
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "map"]);
+    let store = TaskStore::for_project(&repo);
+    let task = store
+        .create("Spin faster", "", TaskKind::Feature, "claude-code")
+        .unwrap();
+    let ws = Workspace::create(&repo, &task.id.to_string()).unwrap();
+    write(&ws.path, "engine/layers.ron", "(peers: [(\"a\", \"b\")])\n");
+    write(
+        &ws.path,
+        "engine/crates/gameplay/euc_spin/src/lib.rs",
+        "pub fn spin() {}\npub fn stop() {}\n",
+    );
+    let change = ws.change_set().unwrap();
+    assert_eq!(change.files.len(), 2);
+    assert_eq!(
+        change.files[1].before.as_deref(),
+        Some(b"(peers: [])\n".as_slice())
+    );
+
+    let review = TaskChange {
+        state: Some(TaskState::Review),
+        ..TaskChange::default()
+    };
+    let task = store
+        .apply(task.id, "claude-code", review)
+        .unwrap()
+        .unwrap();
+    let ids: Vec<&str> = task.gates.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(ids, ["protected:engine/layers.ron", "public_api:euc_spin"]);
+    assert_eq!(task.gates[0].kind, GateKind::Protected);
+    assert_eq!(
+        task.notes.last().unwrap().text,
+        "Approval gates: protected:engine/layers.ron, public_api:euc_spin."
+    );
+    // Saved with the task, and read back.
+    assert_eq!(store.get(task.id).unwrap().unwrap().gates, task.gates);
+
+    // A task with no workspace moves to review with no gates.
+    let plain = store
+        .create("Write notes", "", TaskKind::Doc, "claude-code")
+        .unwrap();
+    let plain = store
+        .apply(
+            plain.id,
+            "claude-code",
+            TaskChange {
+                state: Some(TaskState::Review),
+                ..TaskChange::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(plain.gates.is_empty());
+    ws.remove().unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}
