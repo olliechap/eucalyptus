@@ -18,9 +18,10 @@
   the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
   from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
   create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
-  review).
+  review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
+  a task moved to review with a workspace carries its gates; AGENT-05 review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
-- **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, the approval gate engine, review links, the scheduler, the merge queue and
+- **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, review links, the scheduler, the merge queue and
   post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, 3 live
   (the plan limits).
 - This crate never calls a model or uses the network; a harness it starts does, in the person's own
@@ -148,7 +149,7 @@ or already has an open task. The studio's Tasks page action is SHELL's, not this
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | AGENT-02 | todo |
+| P3a | L | AGENT-02 | review |
 
 **Goal.** A task in review shows the approval gates its diff requires (protected paths, public API
 change, new `unsafe`, dependency change, budget or spec change, licence change), computed from the

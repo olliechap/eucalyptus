@@ -1,0 +1,16 @@
+# The `unsafe_code` lint loosened in a manifest.
+expect: unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Cargo.toml
+--- before
+[package]
+name = "euc_spin"
+
+[lints.rust]
+unsafe_code = "forbid"
+--- after
+[package]
+name = "euc_spin"
+
+[lints.rust]
+unsafe_code = "allow"

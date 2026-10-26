@@ -1,0 +1,8 @@
+# A gate definition edited.
+expect: protected:verify/gates
+false_positives: 
+=== verify/gates/frame.ron
+--- before
+(p95_ms: 16.6)
+--- after
+(p95_ms: 18.0)

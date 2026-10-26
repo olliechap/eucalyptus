@@ -102,7 +102,7 @@ fn names_task(task: &str, id: u64) -> bool {
 
 /// `*` matches within one folder, `**` across folders. A pattern with no wildcard matches the
 /// path itself and everything under it.
-fn glob(pattern: &str, path: &str) -> bool {
+pub(crate) fn glob(pattern: &str, path: &str) -> bool {
     let pattern = pattern.trim().trim_start_matches("./");
     if !pattern.contains('*') {
         let pattern = pattern.trim_end_matches('/');

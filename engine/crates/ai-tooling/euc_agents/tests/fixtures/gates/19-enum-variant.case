@@ -1,0 +1,15 @@
+# A variant added to a public enum.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub enum Axis {
+    X,
+    Y,
+}
+--- after
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}

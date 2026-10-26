@@ -1,0 +1,12 @@
+# A new peer edge in the layer map.
+expect: protected:engine/layers.ron
+false_positives: 
+=== engine/layers.ron
+--- before
+(
+    peers: [],
+)
+--- after
+(
+    peers: [("euc_a", "euc_b")],
+)

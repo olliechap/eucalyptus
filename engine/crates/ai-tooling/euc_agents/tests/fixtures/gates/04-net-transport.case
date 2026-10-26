@@ -1,0 +1,8 @@
+# A private constant in a transport crate.
+expect: protected:engine/crates/*/euc_net_*/**
+false_positives: 
+=== engine/crates/net/euc_net_transport/src/mtu.rs
+--- before
+const MTU: usize = 1200;
+--- after
+const MTU: usize = 1400;

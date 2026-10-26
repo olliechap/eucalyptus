@@ -1,0 +1,8 @@
+# A work package's status moved in a build spec.
+expect: 
+false_positives: 
+=== docs/game-engine/build/core/kernel.md
+--- before
+| P3a | M | — | todo |
+--- after
+| P3a | M | — | review |

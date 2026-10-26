@@ -1,0 +1,12 @@
+# A crate's licence field changes.
+expect: licence
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Cargo.toml
+--- before
+[package]
+name = "euc_spin"
+license.workspace = true
+--- after
+[package]
+name = "euc_spin"
+license = "GPL-3.0"

@@ -1,0 +1,8 @@
+# A public constant's value changes.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub const MAX: u32 = 8;
+--- after
+pub const MAX: u32 = 9;

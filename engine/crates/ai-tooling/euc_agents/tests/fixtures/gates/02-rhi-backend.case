@@ -1,0 +1,12 @@
+# A private change inside an RHI backend.
+expect: protected:engine/crates/*/euc_rhi*/**
+false_positives: 
+=== engine/crates/render/euc_rhi_vulkan/src/device.rs
+--- before
+fn pick() -> u32 {
+    0
+}
+--- after
+fn pick() -> u32 {
+    1
+}

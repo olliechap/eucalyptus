@@ -1,0 +1,10 @@
+# The allocator's private code.
+expect: protected:engine/crates/core/euc_memory
+false_positives: 
+=== engine/crates/core/euc_memory/src/arena.rs
+--- before
+fn grow() {}
+--- after
+fn grow() {
+    let _ = 1;
+}
