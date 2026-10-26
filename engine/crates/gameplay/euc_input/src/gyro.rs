@@ -7,8 +7,11 @@
 //!   second: still means the rate stays within 0.03 rad/s of its recent average, the
 //!   acceleration within 0.3 m/s² of its own, and the rate under 0.2 rad/s, and the bias is the
 //!   mean rate over the still stretch. Any movement starts the second again. Once calibrated, a
-//!   still second moves the bias only when its mean is within 0.02 rad/s of it, so tracking
-//!   drift never mistakes a slow, steady pan for bias. A game can also
+//!   still stretch moves the bias only when its mean is within 0.02 rad/s of the bias the
+//!   stretch began with, so tracking drift never mistakes a slow, steady pan for bias; a
+//!   stretch still for five seconds whose averaged rate stayed within 0.02 rad/s after its
+//!   first second
+//!   takes its mean outright, so a wrong calibration does not last. A game can also
 //!   calibrate by hand ([`GyroCalibration::begin_manual`] and
 //!   [`GyroCalibration::finish_manual`]) while the player puts the pad down.
 //! - **Space** (`input.gyro.space`), after Jibb Smart's GyroWiki. Local turns about the pad's
@@ -75,6 +78,8 @@ pub const GYRO_KEYS: [&str; 7] = [
 
 /// Seconds a pad must stay still before auto-calibration takes its bias.
 pub const CALIBRATION_STILL_SECS: f32 = 1.0;
+/// Seconds of stillness after which auto-calibration takes the mean whatever the bias was.
+pub const CALIBRATION_RESET_SECS: f32 = 5.0;
 /// Rate noise, in radians per second, still allowed around the recent average.
 const STILL_RATE_NOISE: f32 = 0.03;
 /// Acceleration noise, in metres per second squared, still allowed around the recent average.
@@ -82,8 +87,8 @@ const STILL_ACCEL_NOISE: f32 = 0.3;
 /// No bias is this large: a rate above it is the pad turning, and a first calibration never
 /// takes a bias above it.
 const MAX_BIAS: f32 = 0.2;
-/// Once calibrated, how far a still second's mean may sit from the bias and still move it:
-/// drift, not a slow pan.
+/// Once calibrated, how far a still stretch's mean may sit from the bias it began with and
+/// still move it: drift, not a slow pan.
 const MAX_DRIFT: f32 = 0.02;
 /// Time constant of the averages stillness compares against.
 const STILL_AVERAGE_SECS: f32 = 0.05;
@@ -234,6 +239,12 @@ pub struct GyroCalibration {
     accel_average: Vec3,
     /// When the current still stretch began, and the rates summed over it.
     still_since_ns: Option<u64>,
+    /// The bias when the current still stretch began, which drift is measured from.
+    stretch_bias: Vec3,
+    /// The lowest and highest averaged rate over the stretch after its first second, per axis:
+    /// a ramp spreads them.
+    stretch_low: Vec3,
+    stretch_high: Vec3,
     still_sum: [f64; 3],
     still_count: u32,
     manual: bool,
@@ -257,8 +268,13 @@ impl GyroCalibration {
 
     /// Whether the pad has been still for [`CALIBRATION_STILL_SECS`] up to now.
     pub fn still(&self, t_ns: u64) -> bool {
+        self.still_for(t_ns) >= CALIBRATION_STILL_SECS
+    }
+
+    /// Seconds the pad has been still up to `t_ns`.
+    fn still_for(&self, t_ns: u64) -> f32 {
         self.still_since_ns
-            .is_some_and(|since| t_ns.saturating_sub(since) as f32 * 1e-9 >= CALIBRATION_STILL_SECS)
+            .map_or(0.0, |since| t_ns.saturating_sub(since) as f32 * 1e-9)
     }
 
     /// Starts calibrating by hand: every sample until [`Self::finish_manual`] counts, still or
@@ -308,6 +324,17 @@ impl GyroCalibration {
             && length(sub(accel, self.accel_average)) < STILL_ACCEL_NOISE
             && length(gyro) < MAX_BIAS;
         if self.manual || still {
+            // The spread counts from the stretch's first second on, once the average has
+            // settled from whatever came before.
+            if self.still(t_ns) {
+                for axis in 0..3 {
+                    self.stretch_low[axis] = self.stretch_low[axis].min(rate_average[axis]);
+                    self.stretch_high[axis] = self.stretch_high[axis].max(rate_average[axis]);
+                }
+            } else {
+                self.stretch_low = rate_average;
+                self.stretch_high = rate_average;
+            }
             self.track(gyro, t_ns, auto);
         } else {
             self.reset_still();
@@ -316,17 +343,24 @@ impl GyroCalibration {
     }
 
     fn track(&mut self, gyro: Vec3, t_ns: u64, auto: bool) {
-        self.still_since_ns.get_or_insert(t_ns);
+        if self.still_since_ns.is_none() {
+            self.still_since_ns = Some(t_ns);
+            self.stretch_bias = self.bias;
+        }
         for (sum, v) in self.still_sum.iter_mut().zip(gyro) {
             *sum += f64::from(v);
         }
         self.still_count += 1;
         if auto && !self.manual && self.still(t_ns) {
             let mean = self.mean();
-            let accept = if self.calibrated {
-                length(sub(mean, self.bias)) < MAX_DRIFT
-            } else {
+            let steady = length(sub(self.stretch_high, self.stretch_low)) < MAX_DRIFT;
+            let accept = if !self.calibrated {
                 length(mean) < MAX_BIAS
+            } else if steady && self.still_for(t_ns) >= CALIBRATION_RESET_SECS {
+                // Long and level: whatever the bias was, this is the pad at rest.
+                length(mean) < MAX_BIAS
+            } else {
+                length(sub(mean, self.stretch_bias)) < MAX_DRIFT
             };
             if accept {
                 self.bias = mean;
@@ -809,6 +843,35 @@ mod tests {
         let mut fresh = GyroLook::new(on());
         run(&mut fresh, 0, 2.0, |_| [0.0, 0.25, 0.0]);
         assert!(!fresh.calibration(PAD).unwrap().calibrated());
+    }
+
+    #[test]
+    fn a_pan_ramping_up_from_rest_does_not_creep_the_bias() {
+        let mut look = GyroLook::new(on());
+        let biased = |i| BIAS.map(|b| b + noise(i));
+        run(&mut look, 0, 2.0, biased);
+        // A one second ramp to 0.15 rad/s, smooth enough to stay "still", then a 4 s hold.
+        let ramp = |i: u64| (i as f32 / 1000.0).min(1.0) * 0.15;
+        run(&mut look, 2000 * STEP_NS, 5.0, |i| {
+            [BIAS[0], BIAS[1] + ramp(i), BIAS[2]].map(|b| b + noise(i))
+        });
+        let bias = look.calibration(PAD).unwrap().bias();
+        assert!(length(sub(bias, BIAS)) < MAX_DRIFT, "{bias:?}");
+    }
+
+    #[test]
+    fn a_wrong_calibration_is_corrected_by_a_long_stillness() {
+        let mut look = GyroLook::new(on());
+        // A steady 0.15 rad/s turn read as still: a wrong first bias.
+        run(&mut look, 0, 1.5, |i| [0.0, 0.15 + noise(i), 0.0]);
+        let wrong = look.calibration(PAD).unwrap().bias();
+        assert!((wrong[1] - 0.15).abs() < 1e-3, "{wrong:?}");
+        // Truly still for 6 s.
+        run(&mut look, 1500 * STEP_NS, 6.0, |i| {
+            BIAS.map(|b| b + noise(i))
+        });
+        let bias = look.calibration(PAD).unwrap().bias();
+        assert!(length(sub(bias, BIAS)) < 1e-3, "{bias:?}");
     }
 
     #[test]

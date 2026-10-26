@@ -242,6 +242,21 @@ OS has it; crash dumps the platform SDKs accept.
 
 **Spec.** [Evolution path](../../modules/core/platform.md#evolution-path) v3.
 
+### PLAT-10 Pad motion sensors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | PLAT-05, INPUT-06 | todo |
+
+**Scope.** A backend that pushes `RawInputKind::PadMotion` for DualSense/DS4, Switch Pro/Joy-Con
+and Steam Deck, through SDL3 (zlib) or hidapi, decided in the WP under the licence rules, with
+gilrs kept for buttons and sticks or replaced. Per-sample device timestamps mapped to `now_ns`. On
+ring overflow, the device's oldest `PadMotion` goes before any press (PLAT-D9). Handheld detection
+for `GyroLook::handheld`. Turns the five motion rows (`input.gyro.mode`, `sensitivity`,
+`aim_only`, `space`, `auto_calibrate`) live.
+
+**Spec.** Platform "What to build" item 6 (gamepads), and input "Gyro".
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

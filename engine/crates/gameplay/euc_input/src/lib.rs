@@ -88,9 +88,9 @@ pub use frame_record::{
 pub use glyphs::{glyph_label, Glyph, GlyphSet, InputGlyphs};
 pub use gyro::{
     space_rates, FlickStick, GyroCalibration, GyroLook, GyroMode, GyroSettings, GyroSpace,
-    CALIBRATION_STILL_SECS, FLICK_THRESHOLD, GYRO_AIM_ONLY_KEY, GYRO_AUTO_CALIBRATE_KEY,
-    GYRO_FLICK_STICK_KEY, GYRO_FLICK_TIME_KEY, GYRO_KEYS, GYRO_MODE_KEY, GYRO_SENSITIVITY_KEY,
-    GYRO_SPACE_KEY,
+    CALIBRATION_RESET_SECS, CALIBRATION_STILL_SECS, FLICK_THRESHOLD, GYRO_AIM_ONLY_KEY,
+    GYRO_AUTO_CALIBRATE_KEY, GYRO_FLICK_STICK_KEY, GYRO_FLICK_TIME_KEY, GYRO_KEYS, GYRO_MODE_KEY,
+    GYRO_SENSITIVITY_KEY, GYRO_SPACE_KEY,
 };
 pub use haptic_asset::{HapticAsset, HapticCaps, MotorTrack, TriggerEffect, TwoMotorFallback};
 pub use haptics::{

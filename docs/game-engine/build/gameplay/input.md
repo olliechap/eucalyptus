@@ -153,8 +153,8 @@ flick, 0.8 to let go, eased over `input.gyro.flick_time_ms`) and `GyroLook`, whi
 `InputRuntime::feed` runs for the look player and adds to the view through
 `LookLatch::add_turn`. The two flick-stick rows are live; the five motion rows are read and go
 live with the first motion backend. Mode automatic waits for handheld detection, so gyro and
-flick stick are off by default. Not yet: a motion backend (with handheld detection and a ring
-policy that drops old motion before presses), late latch of gyro still in the ring, IMU
+flick stick are off by default. Not yet: a motion backend (PLAT-10, with handheld detection,
+the ring policy and the five rows going live), late latch of gyro still in the ring, IMU
 goldens, sensor-fused gravity, the ratcheting button.
 
 ### INPUT-07 Haptic assets and adaptive triggers
