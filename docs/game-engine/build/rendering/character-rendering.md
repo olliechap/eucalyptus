@@ -22,7 +22,10 @@
   geometry's skinning pass applies them in bind space before the joints.
 - Pre-integrated skin (CHAR-02, review): shading model 1 through materials' registry, the model
   word and curvature slot in the G-buffer, `char.skin_lut`, and lighting's `skin_direct`.
-- **Missing:** eye and teeth shading, the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
+- Eyes and teeth (CHAR-03, review): shading models 2 and 3, `Characters::set_eye` and
+  `set_teeth`, the iris with parallax made in `char.gbuffer`, lighting's `eye_direct` and
+  `teeth_direct`.
+- **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowds, hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
   `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
@@ -80,7 +83,7 @@ transmission waits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | CHAR-02 | todo |
+| P3a | M | CHAR-02 | review |
 
 **Goal.** Eye (refraction approximation, iris parallax, wet highlight) and teeth shading models.
 
@@ -89,6 +92,32 @@ transmission waits.
 **Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
 
 **Review.** Permutation budget respected.
+
+**Built.** Eye is shading model 2 and teeth model 3 (ids proposed here for review, as CHAR-02's
+resolution leaves them to this WP), registered like skin: `eye_shading_model()`,
+`teeth_shading_model()`, and `shading_models()` for all three, which `euc_client` registers.
+A character is one model: `Characters::set_eye` and `set_teeth` sit beside `set_skin`, and each
+replaces the others. An eye's mesh uses the front-projected UV convention (iris centred on
+`(0.5, 0.5)`); its `EyeProfile` gives the iris colour, iris radius, pupil size, chamber depth and
+limbus width (two extra words per draw, so `DRAW_WORDS` is 6), its material the sclera and the
+tear film's roughness. `char.gbuffer` makes the iris: the view ray refracted by the cornea (IOR
+1.376) travels the chamber's depth, which falls from the profile's at the centre to 0 at the
+limbus, and that tangent offset moves the iris lookup through the surface's screen-derivative UV
+frame (iris parallax); the albedo is sclera, iris or a black pupil with soft rings, and the
+metallic slot holds the iris mask. Lighting's `eye_direct` shades the sclera Lambertian, the iris
+by light refracted through the cornea (Fresnel in and out, the refracted cosine against the
+cornea's normal: the refraction approximation), and the tear film's GGX over both (the wet
+highlight). `teeth_direct` is an energy-normalised wrapped diffuse, `w` from four parameter bits
+of translucency, plus dielectric GGX. Permutations: none added. Both are runtime branches in the
+one `char.gbuffer` pipeline and the one lighting resolve, and registering them leaves a
+skin-only frame bit-identical (`registering_eyes_and_teeth_leaves_skin_frames_identical`). The
+face golden is `lit_face_with_eyes_and_teeth_matches_each_models_twin`: a head in skin with two
+eyes and teeth, every pixel against its model's CPU twin, with the albedo's 8-bit step as slack.
+Also `an_eye_writes_its_iris_pupil_and_mask`, `the_iris_shifts_towards_the_viewer` (fails with
+parallax off) and `a_character_has_one_shading_model`. Limits: the iris plane is taken as the
+cornea's normal in lighting; no sclera transmission, iris caustics or eye AO; area and indirect
+light shade both as the standard dielectric; ECS characters get eyes and teeth only through the
+handle (`CharacterSkin` covers skin alone).
 
 ### CHAR-04 Blendshapes
 

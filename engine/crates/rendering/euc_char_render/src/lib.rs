@@ -2,7 +2,8 @@
 //! standard material ([`CharacterFeature`]), from the vertices geometry's compute skinning pass
 //! writes ([`euc_geometry::Skinning`]), a skin preset for that material ([`SkinProfile`]), and
 //! the pre-integrated skin shading model characters with a profile draw with ([`skin`],
-//! CHAR-02). Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
+//! CHAR-02), and the eye and teeth shading models ([`eye`], [`teeth`], CHAR-03); all three are
+//! in [`shading_models`]. Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
 //! as the test oracle. Characters and costumes are not authored here.
 //!
 //! The joint palette is the GPU scene's: [`Characters::set_pose`] takes a plain slice of joint
@@ -14,11 +15,13 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod components;
+pub mod eye;
 mod feature;
 mod lod;
 mod lut;
 mod sample;
 pub mod skin;
+pub mod teeth;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
@@ -26,6 +29,10 @@ pub use components::{CharacterMorphWeights, CharacterPose, CharacterSkin, Skinne
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
     PassTimings, SkinWeights, Skinning, SkinningMethod,
+};
+pub use eye::{
+    eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_MODEL_ID, EYE_PARAM_BITS, EYE_WGSL,
+    IRIS_DEPTH_MAX_MM,
 };
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
@@ -41,8 +48,18 @@ pub use skin::{
     vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES, SKIN_LUT_SIZE,
     SKIN_MODEL_ID, SKIN_PARAM_BITS, SKIN_WGSL,
 };
+pub use teeth::{teeth_shading_model, TeethProfile, TEETH_MODEL_ID, TEETH_PARAM_BITS, TEETH_WGSL};
 
-use euc_renderer::{MaterialParams, RenderError};
+use euc_renderer::{MaterialParams, RenderError, ShadingModelDesc};
+
+/// The character shading models, for the materials registry: skin, eye and teeth.
+pub fn shading_models() -> Vec<ShadingModelDesc> {
+    vec![
+        skin_shading_model(),
+        eye_shading_model(),
+        teeth_shading_model(),
+    ]
+}
 use euc_rhi::RhiError;
 
 /// Character rendering errors. None of them panic.

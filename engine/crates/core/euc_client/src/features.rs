@@ -18,9 +18,10 @@ use euc_ui::{UiFeature, UiFrameHandle};
 use euc_vfx::{Vfx, VfxFeature};
 
 /// The shading models besides the standard one that the world features register, for lighting
-/// to evaluate and material graphs to name: the skin model characters write (CHAR-02).
+/// to evaluate and material graphs to name: the skin, eye and teeth models characters write
+/// (CHAR-02, CHAR-03).
 pub fn shading_models() -> Vec<ShadingModelDesc> {
-    vec![euc_char_render::skin_shading_model()]
+    euc_char_render::shading_models()
 }
 
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
