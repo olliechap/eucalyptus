@@ -29,6 +29,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::NarrativeError;
 
+mod saving;
+pub use saving::{JournalLoad, LoadKind};
+
 /// The quest source format this build reads.
 pub const QUEST_VERSION: u16 = 1;
 /// The cooked `.mqst` format this build reads.
@@ -36,7 +39,6 @@ pub const MQST_VERSION: u16 = 1;
 const MQST_MAGIC: &[u8; 4] = b"MQST";
 /// The saved journal format this build reads.
 pub const JOURNAL_VERSION: u16 = 1;
-const JOURNAL_MAGIC: &[u8; 4] = b"MJNL";
 
 pub type MissionId = AssetId;
 pub type ObjectiveId = u32;
@@ -934,156 +936,6 @@ fn read_parts(r: &mut Reader) -> Option<Parts> {
     })
 }
 
-fn put_opt_u32(w: &mut Vec<u8>, v: Option<u32>) {
-    match v {
-        Some(v) => {
-            w.push(1);
-            put_u32(w, v);
-        }
-        None => w.push(0),
-    }
-}
-
-fn mission_state_byte(s: MissionState) -> u8 {
-    match s {
-        MissionState::Inactive => 0,
-        MissionState::Active => 1,
-        MissionState::Succeeded => 2,
-        MissionState::Failed => 3,
-    }
-}
-
-fn objective_state_byte(s: ObjectiveState) -> u8 {
-    match s {
-        ObjectiveState::Hidden => 0,
-        ObjectiveState::Active => 1,
-        ObjectiveState::Complete => 2,
-        ObjectiveState::Failed => 3,
-    }
-}
-
-fn put_objectives(w: &mut Vec<u8>, objectives: &[(ObjectiveState, u16)]) {
-    put_u32(w, objectives.len() as u32);
-    for &(state, count) in objectives {
-        w.push(objective_state_byte(state));
-        w.extend_from_slice(&count.to_le_bytes());
-    }
-}
-
-fn put_nodes(w: &mut Vec<u8>, nodes: &[NodeState]) {
-    put_u32(w, nodes.len() as u32);
-    w.extend(nodes.iter().map(|n| match n {
-        NodeState::Dormant => 0u8,
-        NodeState::Armed => 1,
-        NodeState::Latched => 2,
-    }));
-}
-
-fn put_bools(w: &mut Vec<u8>, bools: &[bool]) {
-    put_u32(w, bools.len() as u32);
-    w.extend(bools.iter().map(|b| u8::from(*b)));
-}
-
-impl Reader<'_> {
-    fn opt_u32(&mut self) -> Option<Option<u32>> {
-        Some(if self.bool()? {
-            Some(self.u32()?)
-        } else {
-            None
-        })
-    }
-
-    /// A table that must hold exactly `len` items.
-    fn exactly(&mut self, len: usize) -> Option<()> {
-        (self.u32()? as usize == len).then_some(())
-    }
-
-    fn objectives(&mut self, need: &[ObjectiveDef]) -> Option<Vec<(ObjectiveState, u16)>> {
-        self.exactly(need.len())?;
-        need.iter()
-            .map(|def| {
-                let state = match self.u8()? {
-                    0 => ObjectiveState::Hidden,
-                    1 => ObjectiveState::Active,
-                    2 => ObjectiveState::Complete,
-                    3 => ObjectiveState::Failed,
-                    _ => return None,
-                };
-                let count = self.u16()?;
-                (count <= def.need).then_some((state, count))
-            })
-            .collect()
-    }
-
-    fn nodes(&mut self, len: usize) -> Option<Vec<NodeState>> {
-        self.exactly(len)?;
-        (0..len)
-            .map(|_| match self.u8()? {
-                0 => Some(NodeState::Dormant),
-                1 => Some(NodeState::Armed),
-                2 => Some(NodeState::Latched),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn bools(&mut self, len: usize) -> Option<Vec<bool>> {
-        self.exactly(len)?;
-        (0..len).map(|_| self.bool()).collect()
-    }
-}
-
-fn read_journal(r: &mut Reader, graph: &QuestGraph) -> Option<MissionJournal> {
-    let n = graph.node_count();
-    let m = graph.parts.edges.len();
-    let mission = AssetId(u128::from_le_bytes(r.take()?));
-    let mut j = MissionJournal::new(graph, r.u64()?);
-    j.mission = mission;
-    j.state = match r.u8()? {
-        0 => MissionState::Inactive,
-        1 => MissionState::Active,
-        2 => MissionState::Succeeded,
-        3 => MissionState::Failed,
-        _ => return None,
-    };
-    j.checkpoint = r.opt_u32()?;
-    j.sequence_tick = if r.bool()? { Some(r.u64()?) } else { None };
-    for (o, (state, count)) in j
-        .objectives
-        .iter_mut()
-        .zip(r.objectives(graph.objectives())?)
-    {
-        o.state = state;
-        o.count = count;
-    }
-    j.choices = (0..r.count(8)?)
-        .map(|_| Some((r.u32()?, r.u32()?)))
-        .collect::<Option<_>>()?;
-    j.nodes = r.nodes(n)?;
-    j.edge_off = r.bools(m)?;
-    j.snapshots = (0..r.count(8)?)
-        .map(|_| {
-            let checkpoint = r.u32()?;
-            let node = r.u32()?;
-            let ok =
-                graph.parts.nodes.get(node as usize)?.1 == QuestNodeKind::Checkpoint(checkpoint);
-            let snap = Snapshot {
-                checkpoint,
-                node,
-                nodes: r.nodes(n)?,
-                edge_off: r.bools(m)?,
-                objectives: r.objectives(graph.objectives())?,
-                choices: r.u32()?,
-                queued: (0..r.count(4)?)
-                    .map(|_| r.u32().filter(|&q| (q as usize) < n))
-                    .collect::<Option<_>>()?,
-            };
-            (ok && snap.choices as usize <= j.choices.len()).then_some(snap)
-        })
-        .collect::<Option<_>>()?;
-    Some(j)
-}
-
 /// A node's progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeState {
@@ -1095,7 +947,8 @@ pub enum NodeState {
 }
 
 /// One mission's progress: the source of truth gameplay saves and replication sends.
-/// Allocation-free once made: the queues are sized to the graph.
+/// Allocation-free on the idle path, with queues sized to the graph; a checkpoint snapshot
+/// allocates.
 #[derive(Clone, Debug)]
 pub struct MissionJournal {
     pub mission: MissionId,
@@ -1118,6 +971,10 @@ pub struct MissionJournal {
     latched: Vec<u32>,
     /// One per checkpoint reached, oldest first.
     snapshots: Vec<Snapshot>,
+    /// Each node's authored id and each edge's `(from, to)` ids, by index: saves name
+    /// progress by these, so they survive a patch to the mission.
+    node_ids: Vec<NodeId>,
+    edge_ids: Vec<(NodeId, NodeId)>,
 }
 
 /// The journal as it stood when a checkpoint node latched, before its successors were queued.
@@ -1171,74 +1028,19 @@ impl MissionJournal {
             queued: vec![false; n],
             latched: Vec::with_capacity(n),
             snapshots: Vec::new(),
+            node_ids: graph.parts.nodes.iter().map(|n| n.0).collect(),
+            edge_ids: graph
+                .parts
+                .edges
+                .iter()
+                .map(|&(f, t)| {
+                    (
+                        graph.parts.nodes[f as usize].0,
+                        graph.parts.nodes[t as usize].0,
+                    )
+                })
+                .collect(),
         }
-    }
-
-    /// The journal as a save blob: magic, version, the graph's content hash, the mission and
-    /// seed, then progress (mission state, last checkpoint, sequence tick, objectives, choices,
-    /// node states, branch-disabled edges) and the checkpoint snapshots.
-    pub fn to_save_bytes(&self) -> Vec<u8> {
-        let mut w = Vec::new();
-        w.extend_from_slice(JOURNAL_MAGIC);
-        w.extend_from_slice(&JOURNAL_VERSION.to_le_bytes());
-        w.extend_from_slice(&self.graph);
-        w.extend_from_slice(&self.mission.0.to_le_bytes());
-        put_u64(&mut w, self.seed);
-        w.push(mission_state_byte(self.state));
-        put_opt_u32(&mut w, self.checkpoint);
-        match self.sequence_tick {
-            Some(t) => {
-                w.push(1);
-                put_u64(&mut w, t);
-            }
-            None => w.push(0),
-        }
-        let objectives: Vec<_> = self.objectives.iter().map(|o| (o.state, o.count)).collect();
-        put_objectives(&mut w, &objectives);
-        put_u32(&mut w, self.choices.len() as u32);
-        for &(c, o) in &self.choices {
-            put_u32(&mut w, c);
-            put_u32(&mut w, o);
-        }
-        put_nodes(&mut w, &self.nodes);
-        put_bools(&mut w, &self.edge_off);
-        put_u32(&mut w, self.snapshots.len() as u32);
-        for snap in &self.snapshots {
-            put_u32(&mut w, snap.checkpoint);
-            put_u32(&mut w, snap.node);
-            put_nodes(&mut w, &snap.nodes);
-            put_bools(&mut w, &snap.edge_off);
-            put_objectives(&mut w, &snap.objectives);
-            put_u32(&mut w, snap.choices);
-            put_u32(&mut w, snap.queued.len() as u32);
-            for &q in &snap.queued {
-                put_u32(&mut w, q);
-            }
-        }
-        w
-    }
-
-    /// Reads a save blob for `graph`, refusing a wrong magic, a newer version, another graph's
-    /// journal, and tables that do not fit the graph.
-    pub fn from_save_bytes(graph: &QuestGraph, bytes: &[u8]) -> Result<Self, NarrativeError> {
-        if bytes.len() < 6 || &bytes[..4] != JOURNAL_MAGIC {
-            return Err(NarrativeError::Parse("not a saved journal".into()));
-        }
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version > JOURNAL_VERSION {
-            return Err(NarrativeError::BadVersion(version));
-        }
-        let mut r = Reader(&bytes[6..]);
-        let bad = || NarrativeError::Parse("saved journal does not fit its graph".into());
-        if r.take::<32>() != Some(graph.content_hash) {
-            return Err(invalid("saved journal belongs to another graph"));
-        }
-        let mut j = read_journal(&mut r, graph).ok_or_else(bad)?;
-        if !r.0.is_empty() || j.mission != graph.mission() {
-            return Err(bad());
-        }
-        j.graph = graph.content_hash;
-        Ok(j)
     }
 
     /// Checkpoints that [`MissionJournal::restore`] can go back to, oldest first.

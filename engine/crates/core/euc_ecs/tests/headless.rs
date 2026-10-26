@@ -276,3 +276,15 @@ mod determinism {
         assert_eq!(report.ticks_run, settings.determinism_smoke_ticks);
     }
 }
+
+#[test]
+fn resources_can_be_taken_out() {
+    #[derive(Debug, PartialEq)]
+    struct Score(u32);
+    impl Resource for Score {}
+    let mut world = World::new(WorldDesc::default());
+    assert_eq!(world.remove_resource::<Score>(), None);
+    world.insert_resource(Score(7));
+    assert_eq!(world.remove_resource::<Score>(), Some(Score(7)));
+    assert!(world.resource::<Score>().is_none());
+}

@@ -958,7 +958,7 @@ Roadmap: P1 — · P2 S a camera beat · P3 ↑ the closing beat · P4 ↑ race 
 - Text boxes that type, scroll, page and wait, and end in a choice the player answers (NARR-01, review).
 - Spoken conversations from `DialogueGraph` RON (lines, choices with timeouts, events) played by `DialogueRunner`: `SubtitleLine`s for the UI, voice `SoundEventId`s for the audio bridge after the subtitle lead, barks drawn by weight with cooldowns that lose to conversations (NARR-04, review).
 - Missions: `QuestSource` RON cooked to a `QuestGraph` with a cycle check and a hashed `.mqst` file; `MissionJournal` evaluates only dirty nodes (objectives, triggers, gates, branches, checkpoints, ends) and emits closed-enum effects in node-id order, checked against a naive model on random graphs (NARR-02, review).
-- Journal saves: checkpoint snapshots and `restore`, a versioned save blob with a restore golden, and `JournalSaves`, gameplay's `SaveParticipant` (NARR-03, review).
+- Journal saves: checkpoint snapshots and `restore`, a versioned save blob keyed by authored ids that loads into a patched mission (falling back to a checkpoint or the start), a restore golden, and `JournalSaves`, gameplay's `SaveParticipant`, which resolves each save's mission graph (NARR-03, review).
 
 **To do**
 - **P3:** the beat that closes the P3 mission.

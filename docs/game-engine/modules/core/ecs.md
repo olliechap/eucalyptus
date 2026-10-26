@@ -261,6 +261,7 @@ impl World {
     pub fn insert_resource<R: Resource>(&mut self, value: R);
     pub fn resource<R: Resource>(&self) -> Option<&R>;
     pub fn resource_mut<R: Resource>(&mut self) -> Option<Mut<'_, R>>;
+    pub fn remove_resource<R: Resource>(&mut self) -> Option<R>;
 
     pub fn query<Q: QueryData, F: QueryFilter>(&mut self) -> QueryState<Q, F>;
     pub fn run_schedule(&mut self, label: impl ScheduleLabel);

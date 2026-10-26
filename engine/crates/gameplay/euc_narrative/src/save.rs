@@ -1,25 +1,48 @@
 //! The mission journal in the game's saves (NARR-03): a [`SaveParticipant`] that writes the
-//! [`MissionJournal`] resource as its versioned blob and reads it back against the mission's
-//! graph, and the checkpoint save a quest checkpoint asks for.
+//! [`MissionJournal`] resource as its versioned blob and reads it back against the graph of the
+//! mission the blob names, and the checkpoint save a quest checkpoint asks for.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::World;
 use euc_gameplay::{SaveError, SaveKind, SaveParticipant, Saves};
 
-use crate::quest::{MissionJournal, QuestEffect, QuestGraph, JOURNAL_VERSION};
+use crate::quest::{LoadKind, MissionId, MissionJournal, QuestEffect, QuestGraph, JOURNAL_VERSION};
 
 /// The journal's key in a save file.
 pub const JOURNAL_SAVE_KEY: &str = "narrative.journal";
 
-/// Saves the [`MissionJournal`] resource of the mission playing `graph`.
+/// Finds a mission's graph by its id.
+pub type GraphResolver = dyn Fn(MissionId) -> Option<Arc<QuestGraph>> + Send + Sync;
+
+/// How the last loaded journal came back, kept as a resource after a load. The load's effects
+/// are sent as [`QuestEffect`] events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalLoaded(pub LoadKind);
+
+impl euc_ecs::Resource for JournalLoaded {}
+
+/// Saves the [`MissionJournal`] resource, and loads it against the graph of whichever mission
+/// the save names.
 pub struct JournalSaves {
-    pub graph: Arc<QuestGraph>,
+    resolve: Box<GraphResolver>,
 }
 
 impl JournalSaves {
-    pub fn new(graph: Arc<QuestGraph>) -> Self {
-        Self { graph }
+    pub fn new(
+        resolve: impl Fn(MissionId) -> Option<Arc<QuestGraph>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resolve: Box::new(resolve),
+        }
+    }
+
+    /// Resolves missions from a fixed set of graphs.
+    pub fn from_graphs(graphs: impl IntoIterator<Item = Arc<QuestGraph>>) -> Self {
+        let graphs: BTreeMap<MissionId, Arc<QuestGraph>> =
+            graphs.into_iter().map(|g| (g.mission(), g)).collect();
+        Self::new(move |id| graphs.get(&id).cloned())
     }
 
     fn error(message: impl Into<String>) -> SaveError {
@@ -47,8 +70,9 @@ impl SaveParticipant for JournalSaves {
             .unwrap_or_default())
     }
 
-    /// Replaces the journal resource. An empty blob (a save made before the mission) puts back
-    /// a journal that has not started, keeping the live one's seed.
+    /// Replaces the journal resource with the saved one. An empty blob (a save made with no
+    /// mission under way) leaves no journal. A mission whose data changed since the save loads
+    /// patched or from a fallback rather than failing; [`JournalLoaded`] says which.
     fn load(&self, world: &mut World, version: u32, data: &[u8]) -> Result<(), SaveError> {
         if version > u32::from(JOURNAL_VERSION) {
             return Err(Self::error(format!(
@@ -56,13 +80,21 @@ impl SaveParticipant for JournalSaves {
             )));
         }
         if data.is_empty() {
-            let seed = world.resource::<MissionJournal>().map_or(0, |j| j.seed);
-            world.insert_resource(MissionJournal::new(&self.graph, seed));
+            world.remove_resource::<MissionJournal>();
+            world.remove_resource::<JournalLoaded>();
             return Ok(());
         }
-        let journal = MissionJournal::from_save_bytes(&self.graph, data)
+        let mission =
+            MissionJournal::saved_mission(data).map_err(|e| Self::error(e.to_string()))?;
+        let graph = (self.resolve)(mission)
+            .ok_or_else(|| Self::error(format!("no mission {:032x} to load", mission.0)))?;
+        let load = MissionJournal::from_save_bytes(&graph, data)
             .map_err(|e| Self::error(e.to_string()))?;
-        world.insert_resource(journal);
+        world.insert_resource(load.journal);
+        world.insert_resource(JournalLoaded(load.kind));
+        for effect in load.effects {
+            world.send_event(effect);
+        }
         Ok(())
     }
 }

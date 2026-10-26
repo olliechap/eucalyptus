@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_asset_db::AssetId;
 use euc_math::{Rng, StreamId};
 use euc_narrative::quest::{
-    CheckpointId, ChoiceId, Gate, MissionJournal, MissionState, NodeId, NodeState, ObjectiveDef,
-    ObjectiveId, ObjectiveState, Predicate, QuestEffect, QuestEvent, QuestGraph, QuestKey,
-    QuestNode, QuestNodeKind, QuestSource, QUEST_VERSION,
+    CheckpointId, ChoiceId, Gate, LoadKind, MissionJournal, MissionState, NodeId, NodeState,
+    ObjectiveDef, ObjectiveId, ObjectiveState, Predicate, QuestEffect, QuestEvent, QuestGraph,
+    QuestKey, QuestNode, QuestNodeKind, QuestSource, QUEST_VERSION,
 };
 use euc_narrative::NarrativeError;
 use euc_reflect::LocKey;
@@ -804,8 +804,17 @@ fn journal_matches_the_naive_model() {
             }
             // The journal survives a save at every step (NARR-03).
             let saved = journal.to_save_bytes();
-            let loaded = MissionJournal::from_save_bytes(&graph, &saved).unwrap();
+            let loaded = MissionJournal::from_save_bytes(&graph, &saved)
+                .unwrap()
+                .journal;
             assert_eq!(loaded.to_save_bytes(), saved, "save at {at}");
+            // Read as a patched mission (another graph hash), the same graph takes it whole.
+            let mut moved = saved.clone();
+            moved[22] ^= 0x01;
+            let patched = MissionJournal::from_save_bytes(&graph, &moved).unwrap();
+            assert_eq!(patched.kind, LoadKind::Patched, "patched at {at}");
+            assert!(patched.effects.is_empty(), "patched at {at}");
+            assert_eq!(patched.journal.to_save_bytes(), saved, "patched at {at}");
             for (id, s) in &model.nodes {
                 assert_eq!(journal.node(&graph, *id), Some(*s), "node {id} at {at}");
             }

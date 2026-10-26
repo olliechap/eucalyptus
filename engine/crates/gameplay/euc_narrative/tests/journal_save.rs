@@ -8,10 +8,10 @@ use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_gameplay::{MemorySaveStorage, SaveKind, SaveParticipant, Saves};
 use euc_narrative::quest::{
-    MissionJournal, MissionState, NodeState, ObjectiveState, QuestEffect, QuestEvent, QuestGraph,
-    QuestKey, QuestNode, QuestNodeKind, QuestSource, JOURNAL_VERSION, QUEST_VERSION,
+    LoadKind, MissionJournal, MissionState, NodeState, ObjectiveState, QuestEffect, QuestEvent,
+    QuestGraph, QuestKey, QuestNode, QuestNodeKind, QuestSource, JOURNAL_VERSION, QUEST_VERSION,
 };
-use euc_narrative::save::{request_checkpoint_save, JournalSaves, JOURNAL_SAVE_KEY};
+use euc_narrative::save::{request_checkpoint_save, JournalLoaded, JournalSaves, JOURNAL_SAVE_KEY};
 use euc_narrative::NarrativeError;
 use euc_reflect::LocKey;
 
@@ -74,7 +74,10 @@ fn checkpoint_journal_matches_the_restore_golden() {
     );
 
     // The golden loads, fails the loud way, and restores to the checkpoint.
-    let mut j = MissionJournal::from_save_bytes(&g, &golden).unwrap();
+    let load = MissionJournal::from_save_bytes(&g, &golden).unwrap();
+    assert_eq!(load.kind, LoadKind::Exact);
+    assert!(load.effects.is_empty());
+    let mut j = load.journal;
     assert_eq!(j.to_save_bytes(), golden);
     assert_eq!(j.checkpoints().collect::<Vec<_>>(), [1]);
     apply(
@@ -242,12 +245,20 @@ fn saved_journals_refuse_damage_and_other_graphs() {
     long.push(0);
     assert!(MissionJournal::from_save_bytes(&g, &long).is_err());
     // Every byte flipped either fails to load or loads to a journal that saves the same bytes
-    // (an older version number saves as the current one).
+    // (an older version number saves as the current one). A flipped graph hash reads as a
+    // patched mission, and since nothing changed it carries the progress over whole.
     for i in 0..bytes.len() {
         let mut bad = bytes.clone();
         bad[i] ^= 0x01;
-        if let Ok(j) = MissionJournal::from_save_bytes(&g, &bad) {
-            assert_eq!(j.to_save_bytes()[6..], bad[6..], "byte {i}");
+        if let Ok(load) = MissionJournal::from_save_bytes(&g, &bad) {
+            let again = load.journal.to_save_bytes();
+            match load.kind {
+                LoadKind::Exact => assert_eq!(again[6..], bad[6..], "byte {i}"),
+                kind => {
+                    assert_eq!(kind, LoadKind::Patched, "byte {i}");
+                    assert_eq!(again, bytes, "byte {i}");
+                }
+            }
         }
     }
 }
@@ -257,9 +268,10 @@ fn world_with_saves(graph: &Arc<QuestGraph>) -> World {
     let mut saves = Saves::new(MemorySaveStorage::new());
     saves.game_version = "test".into();
     saves.autosave_interval_secs = 0.0;
-    saves
-        .participants
-        .push(Arc::new(JournalSaves::new(graph.clone())));
+    saves.participants.push(Arc::new(JournalSaves::from_graphs([
+        graph.clone(),
+        Arc::new(two_checkpoints()),
+    ])));
     world.insert_resource(saves);
     world
 }
@@ -289,17 +301,34 @@ fn the_journal_rides_in_gameplay_saves() {
     assert_eq!(j.state, MissionState::Active);
     assert_eq!(j.to_save_bytes(), saved);
 
-    // A save made before the mission loads as a journal that has not started.
+    assert_eq!(
+        world.resource::<JournalLoaded>(),
+        Some(&JournalLoaded(LoadKind::Exact))
+    );
+
+    // A save made with no mission under way loads as no journal.
     let mut early = world_with_saves(&g);
     Saves::save_now(&early, "before", SaveKind::Manual).unwrap();
     early.insert_resource(at_checkpoint(&g));
     Saves::load_now(&mut early, "before").unwrap();
-    let j = early.resource::<MissionJournal>().unwrap();
-    assert_eq!(j.state, MissionState::Inactive);
-    assert_eq!(j.seed, 0x5eed);
+    assert!(early.resource::<MissionJournal>().is_none());
 
-    // The blob is versioned: a newer one is refused, a damaged one is an error, not a panic.
-    let p = JournalSaves::new(g.clone());
+    // The save names its mission: a save of the other mission loads against that mission's
+    // graph, whichever journal is live.
+    let chase = Arc::new(two_checkpoints());
+    let mut other = MissionJournal::new(&chase, 4);
+    apply(&mut other, &chase, QuestEvent::Start);
+    early.insert_resource(other.clone());
+    Saves::save_now(&early, "chase", SaveKind::Manual).unwrap();
+    early.insert_resource(at_checkpoint(&g));
+    Saves::load_now(&mut early, "chase").unwrap();
+    let j = early.resource::<MissionJournal>().unwrap();
+    assert_eq!(j.mission, chase.mission());
+    assert_eq!(j.to_save_bytes(), other.to_save_bytes());
+
+    // The blob is versioned: a newer one is refused, a damaged one is an error, not a panic,
+    // and a mission the game no longer has is an error too.
+    let p = JournalSaves::from_graphs([g.clone()]);
     assert_eq!(p.key(), JOURNAL_SAVE_KEY);
     assert_eq!(p.version(), u32::from(JOURNAL_VERSION));
     assert!(p
@@ -308,6 +337,155 @@ fn the_journal_rides_in_gameplay_saves() {
     assert!(p
         .load(&mut world, u32::from(JOURNAL_VERSION), &saved[..20])
         .is_err());
+    assert!(p
+        .load(
+            &mut world,
+            u32::from(JOURNAL_VERSION),
+            &other.to_save_bytes()
+        )
+        .is_err());
+}
+
+fn cook(source: &str) -> QuestGraph {
+    QuestSource::from_ron(source)
+        .unwrap()
+        .cook(MISSION)
+        .unwrap()
+}
+
+fn load(g: &QuestGraph, bytes: &[u8]) -> (MissionJournal, LoadKind, Vec<QuestEffect>) {
+    let load = MissionJournal::from_save_bytes(g, bytes).unwrap();
+    (load.journal, load.kind, load.effects)
+}
+
+/// The heist at its checkpoint, saved, then loaded into patched cuts of the mission.
+#[test]
+fn saves_survive_a_patched_mission() {
+    let saved = at_checkpoint(&heist()).to_save_bytes();
+
+    // A bigger reward: the progress carries over and the new reward is paid.
+    let richer = cook(&HEIST.replace("count: 5", "count: 9"));
+    let (mut j, kind, effects) = load(&richer, &saved);
+    assert_eq!((kind, effects), (LoadKind::Patched, vec![]));
+    assert_eq!(j.checkpoints().collect::<Vec<_>>(), [1]);
+    assert_eq!(j.node(&richer, 50), Some(NodeState::Armed));
+    apply(
+        &mut j,
+        &richer,
+        QuestEvent::Chose {
+            choice: 7,
+            option: 1,
+        },
+    );
+    let end = apply(&mut j, &richer, QuestEvent::Overlap(key("exit")));
+    assert!(end.contains(&QuestEffect::GiveItem {
+        item: key("gold"),
+        count: 9
+    }));
+    assert_eq!(j.state, MissionState::Succeeded);
+
+    // New nodes: one behind the start arms at once, one ahead waits its turn.
+    let longer = cook(
+        &HEIST
+            .replace(
+                "(id: 70,",
+                "(id: 25, kind: Trigger(on: Interact(\"radio\"))),\n        (id: 65, kind: Trigger(on: Overlap(\"van\"))),\n        (id: 70,",
+            )
+            .replace("(61, 70)", "(61, 65), (65, 70), (10, 25)"),
+    );
+    let (mut j, kind, effects) = load(&longer, &saved);
+    assert_eq!((kind, effects), (LoadKind::Patched, vec![]));
+    assert_eq!(j.node(&longer, 25), Some(NodeState::Armed));
+    assert_eq!(j.node(&longer, 65), Some(NodeState::Dormant));
+    apply(
+        &mut j,
+        &longer,
+        QuestEvent::Chose {
+            choice: 7,
+            option: 1,
+        },
+    );
+    apply(&mut j, &longer, QuestEvent::Overlap(key("exit")));
+    assert_eq!(j.state, MissionState::Active);
+    apply(&mut j, &longer, QuestEvent::Overlap(key("van")));
+    assert_eq!(j.state, MissionState::Succeeded);
+
+    // The optional objective cut: it is gone from the journal and the rest plays on.
+    let shorter = cook(
+        &HEIST
+            .replace("        (id: 3, text: 2003, optional: true),\n", "")
+            .replace(
+                "        (id: 22, kind: Objective(objective: 3, on: Interact(\"safe\"))),\n",
+                "",
+            )
+            .replace(", (10, 22)", ""),
+    );
+    let (j, kind, _) = load(&shorter, &saved);
+    assert_eq!(kind, LoadKind::Patched);
+    assert!(j.objective(3).is_none());
+    assert_eq!(j.objective(1).unwrap().state, ObjectiveState::Complete);
+    assert_eq!(j.node(&shorter, 50), Some(NodeState::Armed));
+
+    // Patched progress saves by id like any other: it loads exactly into its own graph.
+    let (_, kind, _) = load(&shorter, &j.to_save_bytes());
+    assert_eq!(kind, LoadKind::Exact);
+}
+
+#[test]
+fn a_patch_that_breaks_progress_falls_back() {
+    let g = heist();
+    let mut past = at_checkpoint(&g);
+    apply(
+        &mut past,
+        &g,
+        QuestEvent::Chose {
+            choice: 7,
+            option: 1,
+        },
+    );
+    let saved = past.to_save_bytes();
+
+    // The exit trigger the save waits on became a gate: back to the checkpoint, where the
+    // branch is asked again and the layer reloads.
+    let gated = cook(&HEIST.replace("kind: Trigger(on: Overlap(\"exit\"))", "kind: Gate(Any)"));
+    let (j, kind, effects) = load(&gated, &saved);
+    assert_eq!(kind, LoadKind::FromCheckpoint(1));
+    assert_eq!(
+        effects,
+        [QuestEffect::SetLayer {
+            layer: key("heist_layer"),
+            loaded: true
+        }]
+    );
+    assert_eq!(j.node(&gated, 50), Some(NodeState::Armed));
+    assert!(j.choices.is_empty());
+
+    // The vault door now counts toward a new objective the save never saw: nothing saved
+    // fits, so the mission starts again.
+    let moved = cook(
+        &HEIST
+            .replace(
+                "(id: 3, text: 2003, optional: true),",
+                "(id: 3, text: 2003, optional: true),\n        (id: 4, text: 2004),",
+            )
+            .replace(
+                "Objective(objective: 2, on: Overlap",
+                "Objective(objective: 4, on: Overlap",
+            ),
+    );
+    let (j, kind, effects) = load(&moved, &saved);
+    assert_eq!(kind, LoadKind::FromStart);
+    assert_eq!(
+        effects,
+        [QuestEffect::SetLayer {
+            layer: key("heist_layer"),
+            loaded: true
+        }]
+    );
+    assert_eq!(j.state, MissionState::Active);
+    assert_eq!(j.node(&moved, 21), Some(NodeState::Armed));
+    assert_eq!(j.seed, 0x5eed);
+    assert!(j.checkpoints().next().is_none());
 }
 
 #[test]

@@ -874,6 +874,12 @@ impl World {
         self.resources.get_mut(&TypeId::of::<R>())?.downcast_mut()
     }
 
+    /// Takes a resource out of the world.
+    pub fn remove_resource<R: Resource>(&mut self) -> Option<R> {
+        let boxed = self.resources.remove(&TypeId::of::<R>())?;
+        boxed.downcast().ok().map(|r| *r)
+    }
+
     pub fn add_system(
         &mut self,
         name: &'static str,

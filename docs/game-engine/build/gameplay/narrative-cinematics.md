@@ -18,8 +18,9 @@
 - `quest`: `QuestSource` RON cooked to `QuestGraph` with a cycle check and the `.mqst` file;
   `MissionJournal` with a dirty queue, gates, branches, checkpoints and closed-enum effects
   (NARR-02, review).
-- `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob and
-  `save::JournalSaves`, gameplay's `SaveParticipant` (NARR-03, review).
+- `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob,
+  keyed by authored ids so it loads into a patched mission, and `save::JournalSaves`,
+  gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
 - **Missing:** the mission plugin, other sequencer tracks,
   spline cameras, the agent surface. Settings: 9 keys, 2 live.
 
