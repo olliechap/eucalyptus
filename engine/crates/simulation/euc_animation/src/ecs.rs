@@ -30,7 +30,9 @@ use euc_physics::{
 
 use crate::clip::{AnimNotify, RootMotionDelta};
 use crate::debug::IkGoals;
+use crate::graph::BoundGraph;
 use crate::ik::{FootIk, FootProbe, GroundHit};
+use crate::instance::HotReloadReport;
 use crate::pose::{Placement, SkinningPalette};
 use crate::{
     AnimConfig, AnimError, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin, AnimLodState,
@@ -65,6 +67,20 @@ pub struct AnimNotifies(pub Vec<AnimNotify>);
 
 impl Component for AnimNotifies {}
 
+/// An edited graph for an entity, swapped in by the next `anim.evaluate` before it evaluates
+/// ([`AnimGraphInstance::hot_reload`]), so the swap falls on a tick boundary. The component is
+/// removed and the report left as an [`AnimHotReloaded`].
+#[derive(Clone, Debug)]
+pub struct AnimGraphReload(pub Arc<BoundGraph>);
+
+impl Component for AnimGraphReload {}
+
+/// What the last hot reload of an entity's graph could not carry over.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnimHotReloaded(pub HotReloadReport);
+
+impl Component for AnimHotReloaded {}
+
 /// Counters from the last `anim.evaluate`, for debug views and tests.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnimStats {
@@ -77,6 +93,8 @@ pub struct AnimStats {
     pub lods: [u32; 4],
     /// Reduced-rate characters that blended this tick instead of evaluating.
     pub interpolated: u32,
+    /// Graphs swapped by an [`AnimGraphReload`] this tick.
+    pub hot_reloads: u32,
 }
 
 impl Resource for AnimStats {}
@@ -176,6 +194,19 @@ fn evaluate_system(world: &mut World) {
             p.advance(dt);
             stats.lods[AnimLod::PhaseOnly.index()] += 1;
         }
+    }
+
+    let mut reloads = world.entities_with::<AnimGraphReload>();
+    reloads.sort_by_key(|e| e.to_bits());
+    for entity in reloads {
+        let graph = world.get::<AnimGraphReload>(entity).map(|r| r.0.clone());
+        let _ = world.remove::<AnimGraphReload>(entity);
+        let report = match (graph, world.get_mut::<AnimGraphInstance>(entity)) {
+            (Some(graph), Some(instance)) => instance.hot_reload(graph),
+            _ => continue,
+        };
+        stats.hot_reloads += 1;
+        let _ = world.insert(entity, AnimHotReloaded(report));
     }
 
     let mut entities = world.entities_with::<AnimGraphInstance>();

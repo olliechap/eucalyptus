@@ -6,7 +6,7 @@
 //!
 //! Morph-target weight channels of a keyed clip are kept per mesh node and sampled apart from
 //! the pose ([`AnimClip::sample_morph_weights`]), for character rendering's blendshapes
-//! (CHAR-04). The compressed `MANI` format does not carry them yet.
+//! (CHAR-04). A compressed clip keeps them too, decoded to linear keys at its frame rate.
 
 use euc_asset_pipeline::anim::QuantChannel;
 use euc_asset_pipeline::ir::{AnimPath, AnimationIr, Interpolation};
@@ -159,8 +159,7 @@ pub struct AnimClip {
     pub sample_rate_hz: f32,
     /// Markers, sorted by time.
     pub notifies: Vec<ClipNotify>,
-    /// Imported tracks that drive no joint of the skeleton (other nodes, and morph weights of
-    /// a compressed clip).
+    /// Imported tracks that drive no joint of the skeleton (other nodes).
     pub skipped_tracks: u32,
     tracks: Tracks,
     /// Morph-target weight tracks by mesh node, sorted by node.
@@ -255,18 +254,9 @@ impl AnimClip {
         }
         let frames = clip.frame_count as usize;
         let mut tracks = Vec::new();
+        let mut morphs = Vec::new();
         let mut skipped = 0;
-        for track in &clip.tracks {
-            let (Some(path), Some(joint)) = (
-                Path::from_ir(track.path),
-                skeleton.joint_of_node(track.node),
-            ) else {
-                skipped += 1;
-                continue;
-            };
-            if track.channels.len() != path.components() {
-                return bad("a track has the wrong number of channels");
-            }
+        for (index, track) in clip.tracks.iter().enumerate() {
             for c in &track.channels {
                 let need = match c.bits {
                     0 => 0,
@@ -278,6 +268,20 @@ impl AnimClip {
                     return bad("a channel's data does not match its frames");
                 }
             }
+            if track.path == AnimPath::Weights {
+                morphs.push(MorphTrack::from_compressed(clip, index)?);
+                continue;
+            }
+            let (Some(path), Some(joint)) = (
+                Path::from_ir(track.path),
+                skeleton.joint_of_node(track.node),
+            ) else {
+                skipped += 1;
+                continue;
+            };
+            if track.channels.len() != path.components() {
+                return bad("a track has the wrong number of channels");
+            }
             tracks.push(QuantTrack {
                 joint,
                 path,
@@ -285,6 +289,10 @@ impl AnimClip {
             });
         }
         tracks.sort_by_key(|t| (t.joint, t.path as u8));
+        morphs.sort_by_key(|m| m.node);
+        if morphs.windows(2).any(|w| w[0].node == w[1].node) {
+            return bad("two morph weight tracks drive one node");
+        }
         Ok(Self {
             name: clip.name.clone(),
             skeleton: skeleton.hash,
@@ -296,7 +304,7 @@ impl AnimClip {
                 frame_count: clip.frame_count,
                 tracks,
             },
-            morphs: Vec::new(),
+            morphs,
         })
     }
 
@@ -701,6 +709,32 @@ impl MorphTrack {
             count,
             times: channel.times.clone(),
             values: channel.values.clone(),
+        })
+    }
+
+    /// Track `index` of a compressed clip (its data already checked) as linear keys, one per
+    /// frame, with the values the codec decodes.
+    fn from_compressed(clip: &CompressedClip, index: usize) -> Result<Self, AnimError> {
+        let track = &clip.tracks[index];
+        let count = track.channels.len();
+        if count == 0 {
+            return Err(AnimError::Clip(format!(
+                "{}: a morph weight track has no weights",
+                clip.name
+            )));
+        }
+        let times = (0..clip.frame_count)
+            .map(|f| (f as f32 / clip.sample_rate).min(clip.duration))
+            .collect();
+        let values = (0..clip.frame_count)
+            .flat_map(|f| clip.frame(index, f))
+            .collect();
+        Ok(Self {
+            node: track.node,
+            interpolation: Interpolation::Linear,
+            count,
+            times,
+            values,
         })
     }
 

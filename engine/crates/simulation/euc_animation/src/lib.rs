@@ -6,11 +6,14 @@
 //!   moves poses across, and [`AnimClip::retarget`] bakes a clip for another biped at cook time.
 //! - [`AnimClip`] maps an imported clip ([`AnimClip::from_ir`], glTF step, linear and cubic
 //!   keys) or the pipeline's compressed clip ([`AnimClip::from_compressed`]) onto a skeleton
-//!   and samples per-joint TRS into a [`Pose`] without allocating.
+//!   and samples per-joint TRS into a [`Pose`] without allocating. [`cook_clip`] cooks a clip
+//!   with its notifies into a `.mclip` ([`AnimClip::from_mclip`] reads it back).
 //! - [`AnimGraph`] is the `.magraph` RON asset: parameters, clip nodes, 1D and 2D blend
 //!   spaces, lerp, additive and layered blends, and state machines with conditions and timed
 //!   crossfades, and slot nodes where gameplay plays one-shot [`MontageDecl`] montages with
-//!   sections, blend in and out ([`AnimGraphInstance::play_montage`]). [`AnimGraph::bind`] resolves it against a skeleton and clips;
+//!   sections, blend in and out ([`AnimGraphInstance::play_montage`]). [`AnimGraph::cook`]
+//!   checks and canonicalises it; [`AnimGraph::bind`] resolves it against a skeleton and clips;
+//!   [`AnimGraphInstance::hot_reload`] swaps an edited graph in, keeping state by name;
 //!   [`AnimGraphInstance::evaluate`] advances it one fixed tick, a pure function of the graph,
 //!   parameters, phases and `dt`, and emits [`AnimNotify`]s and a [`RootMotionDelta`].
 //! - The capsule is authoritative. In-place clips follow it (speed-synced playback); clips
@@ -50,6 +53,7 @@ mod ik;
 mod instance;
 mod lod;
 mod math;
+mod mclip;
 mod pose;
 mod ragdoll;
 mod rig;
@@ -68,26 +72,31 @@ pub use debug::{
     IK_GOAL_SIZE,
 };
 pub use ecs::{
-    cast_foot_probes, placement_of, AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin,
-    ModelFacing, PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES,
-    SPAN_IK,
+    cast_foot_probes, placement_of, AnimGraphReload, AnimHotReloaded, AnimNotifies,
+    AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing, PaletteCamera, ANIM_ACCESS, EVALUATE,
+    PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
 };
 pub use error::AnimError;
 pub use graph::{
-    AnimGraph, BoundGraph, ClipNode, Condition, GraphNode, MontageDecl, NodeDecl, NotifyDecl,
-    NotifyKind, ParamDecl, ParamKind, SectionDecl, SectionNext, SpeedSync, StateDecl, StateMachine,
-    TransitionDecl, Weight, GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SECTIONS, MAX_SYNC_RATE,
+    AnimGraph, BoundGraph, ClipNode, Condition, CookedGraph, GraphCheck, GraphNode, MontageDecl,
+    NodeDecl, NotifyDecl, NotifyKind, ParamDecl, ParamKind, SectionDecl, SectionNext, SpeedSync,
+    StateDecl, StateMachine, TransitionDecl, Weight, GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SECTIONS,
+    MAX_SYNC_RATE,
 };
 pub use ik::{
     FootIk, FootIkReport, FootIkSettings, FootProbe, FootSupport, GroundHit, IkCtx, IkGoal,
     IkSolver, LegChain, SoleClamp, TwoBoneIk,
 };
-pub use instance::{AnimGraphInstance, MontageState, ParamBlock, ParamValue};
+pub use instance::{AnimGraphInstance, HotReloadReport, MontageState, ParamBlock, ParamValue};
 pub use lod::{
     advance_phase_only, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin, AnimLodState,
     AnimLodViewer, PhaseOnly,
 };
 pub use math::Mat3x4;
+pub use mclip::{
+    cook_clip, Mclip, MclipHeader, MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES,
+    MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK, MCLIP_VERSION,
+};
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
 pub use ragdoll::{
     BonePose, BoneVelocity, CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig,

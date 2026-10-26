@@ -421,6 +421,169 @@ impl AnimGraph {
         h.0
     }
 
+    /// The graph processor: reads a `.magraph`, checks it without a skeleton or clips, and
+    /// writes it back in canonical form. Every node, machine, state, parameter and slot a graph
+    /// names must exist, with the right parameter kinds; every transition's `from` (or `"*"`)
+    /// and `to` must be states of its machine, and its `default` one of them; no node may
+    /// reach itself. Joint names (masks, footsteps) and clips are checked when the graph is
+    /// bound. The same graph always gives the same text and hash.
+    pub fn cook(text: &str) -> Result<CookedGraph, AnimError> {
+        let graph = Self::from_ron(text)?;
+        let report = graph.check()?;
+        Ok(CookedGraph {
+            ron: graph.to_ron()?,
+            hash: graph.content_hash(),
+            clips: report.clips,
+            unreachable: report.unreachable,
+            graph,
+        })
+    }
+
+    /// Checks the graph without a skeleton or clips (see [`AnimGraph::cook`]).
+    pub fn check(&self) -> Result<GraphCheck, AnimError> {
+        let empty = Arc::new(Skeleton {
+            name: String::new(),
+            names: Vec::new(),
+            parents: Vec::new(),
+            bind_local: Vec::new(),
+            inverse_bind: Vec::new(),
+            origin: euc_math::Transform::IDENTITY,
+            nodes: Vec::new(),
+            root_motion_joint: 0,
+            hash: 0,
+            sockets: Vec::new(),
+            humanoid: Default::default(),
+        });
+        let none = |_: &str| None;
+        let mut b = Binder::new(self, empty, &none)?;
+        let mut clips = std::collections::BTreeSet::new();
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        for decl in &self.nodes {
+            let user = format!("node {}", decl.name);
+            let user = user.as_str();
+            nodes.push(match &decl.node {
+                GraphNode::Clip(c) => {
+                    if !(c.rate.is_finite() && c.rate >= 0.0) {
+                        return err(format!("{user} has rate {}", c.rate));
+                    }
+                    let sync = match &c.speed_sync {
+                        None => None,
+                        Some(s) => {
+                            if !(s.authored_speed.is_finite() && s.authored_speed > 0.0) {
+                                return err(format!(
+                                    "{user} has authored speed {}",
+                                    s.authored_speed
+                                ));
+                            }
+                            Some((b.param(&s.param, user, &["float"])?, s.authored_speed))
+                        }
+                    };
+                    if let Some(n) = c.notifies.iter().find(|n| !n.time.is_finite()) {
+                        return err(format!("{user} has a notify at {}", n.time));
+                    }
+                    clips.insert(c.clip.clone());
+                    BNode::Clip {
+                        clip: 0,
+                        rate: c.rate,
+                        looping: c.looping,
+                        root_motion: c.root_motion,
+                        sync,
+                        notifies: Vec::new(),
+                    }
+                }
+                GraphNode::Layered {
+                    base,
+                    layer,
+                    weight,
+                    ..
+                } => BNode::Layered {
+                    base: b.node(base, user)?,
+                    layer: b.node(layer, user)?,
+                    weight: b.weight(weight, user)?,
+                    mask: Vec::new(),
+                },
+                GraphNode::Slot { input, .. } => BNode::Slot {
+                    slot: 0,
+                    input: b.node(input, user)?,
+                    mask: Vec::new(),
+                },
+                _ => b.bind_node(decl)?,
+            });
+        }
+        let mut machines = Vec::with_capacity(self.machines.len());
+        for m in &self.machines {
+            machines.push(b.bind_machine(m)?);
+        }
+        for (i, m) in self.montages.iter().enumerate() {
+            let user = format!("montage {}", m.name);
+            if self.montages[..i].iter().any(|o| o.name == m.name) {
+                return err(format!("montage {} is declared twice", m.name));
+            }
+            if !b.slots.contains(&m.slot) {
+                return err(format!(
+                    "{user} plays on slot {}, which no node has",
+                    m.slot
+                ));
+            }
+            if !(m.rate.is_finite() && m.rate > 0.0) {
+                return err(format!("{user} has rate {}", m.rate));
+            }
+            for (what, v) in [("blend_in", m.blend_in), ("blend_out", m.blend_out)] {
+                if !(v.is_finite() && v >= 0.0) {
+                    return err(format!("{user} has {what} {v}"));
+                }
+            }
+            for (j, d) in m.sections.iter().enumerate() {
+                if m.sections[..j].iter().any(|o| o.name == d.name) {
+                    return err(format!("{user}: two sections are named {}", d.name));
+                }
+                if let SectionNext::Section(next) = &d.next
+                    && !m.sections.iter().any(|o| o.name == *next)
+                {
+                    return err(format!(
+                        "{user}: section {} goes to {next}, which does not exist",
+                        d.name
+                    ));
+                }
+            }
+            clips.insert(m.clip.clone());
+        }
+        b.node(&self.root, "the graph root")?;
+        let mut mark = vec![0u8; nodes.len()];
+        for i in 0..nodes.len() {
+            check_cycle(&nodes, &machines, i as u16, &mut mark, &self.nodes)?;
+        }
+        // States no chain of transitions reaches from the default.
+        let mut unreachable = Vec::new();
+        for m in &machines {
+            let mut seen = vec![false; m.states.len()];
+            seen[m.default as usize] = true;
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for t in &m.transitions {
+                    let from_seen = match t.from {
+                        Some(f) => seen[f as usize],
+                        None => true,
+                    };
+                    if from_seen && !seen[t.to as usize] {
+                        seen[t.to as usize] = true;
+                        grew = true;
+                    }
+                }
+            }
+            for (s, state) in m.states.iter().enumerate() {
+                if !seen[s] {
+                    unreachable.push(format!("{}/{}", m.name, state.name));
+                }
+            }
+        }
+        Ok(GraphCheck {
+            clips: clips.into_iter().collect(),
+            unreachable,
+        })
+    }
+
     /// Checks the graph against `skeleton` and the clips `clips` finds by name, and resolves
     /// every reference to an index.
     pub fn bind(
@@ -430,6 +593,30 @@ impl AnimGraph {
     ) -> Result<Arc<BoundGraph>, AnimError> {
         Binder::new(self, skeleton, &clips)?.finish()
     }
+}
+
+/// What [`AnimGraph::check`] found in a graph that passed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphCheck {
+    /// The clips the graph plays, sorted: the cook's dependencies.
+    pub clips: Vec<String>,
+    /// States no chain of transitions reaches from their machine's default, as
+    /// `machine/state`. A warning for the editor, not an error.
+    pub unreachable: Vec<String>,
+}
+
+/// A graph cooked by [`AnimGraph::cook`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookedGraph {
+    pub graph: AnimGraph,
+    /// The graph in canonical RON.
+    pub ron: String,
+    /// [`AnimGraph::content_hash`].
+    pub hash: u64,
+    /// The clips the graph plays, sorted.
+    pub clips: Vec<String>,
+    /// See [`GraphCheck::unreachable`].
+    pub unreachable: Vec<String>,
 }
 
 // ---------- Bound form ----------
@@ -653,6 +840,39 @@ struct Binder<'a> {
     clip_index: BTreeMap<String, u16>,
 }
 
+/// Notify markers resolved against `skeleton` (a footstep names its foot joint), clamped into a
+/// clip of `duration` and sorted by time.
+pub(crate) fn resolve_notifies(
+    skeleton: &Skeleton,
+    decls: &[NotifyDecl],
+    duration: f32,
+    user: &str,
+) -> Result<Vec<ClipNotify>, AnimError> {
+    let mut notifies = Vec::new();
+    for n in decls {
+        if !n.time.is_finite() {
+            return err(format!("{user} has a notify at {}", n.time));
+        }
+        let notify = match &n.kind {
+            NotifyKind::Footstep(bone) => AnimNotify::Footstep {
+                bone: skeleton
+                    .find(bone)
+                    .ok_or_else(|| AnimError::Graph(format!("{user}: no joint named {bone}")))?,
+            },
+            NotifyKind::ActionFinished(tag) => AnimNotify::ActionFinished {
+                tag: AnimTag::from_name(tag),
+            },
+            NotifyKind::Cue(name) => AnimNotify::Generic { id: name_id(name) },
+        };
+        notifies.push(ClipNotify {
+            time_s: n.time.clamp(0.0, duration),
+            notify,
+        });
+    }
+    notifies.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    Ok(notifies)
+}
+
 fn err<T>(msg: String) -> Result<T, AnimError> {
     Err(AnimError::Graph(msg))
 }
@@ -787,36 +1007,13 @@ impl<'a> Binder<'a> {
         Ok(i)
     }
 
-    /// Notify markers, clamped into a clip of `duration` and sorted by time.
     fn notifies(
         &self,
         decls: &[NotifyDecl],
         duration: f32,
         user: &str,
     ) -> Result<Vec<ClipNotify>, AnimError> {
-        let mut notifies = Vec::new();
-        for n in decls {
-            if !n.time.is_finite() {
-                return err(format!("{user} has a notify at {}", n.time));
-            }
-            let notify = match &n.kind {
-                NotifyKind::Footstep(bone) => AnimNotify::Footstep {
-                    bone: self.skeleton.find(bone).ok_or_else(|| {
-                        AnimError::Graph(format!("{user}: no joint named {bone}"))
-                    })?,
-                },
-                NotifyKind::ActionFinished(tag) => AnimNotify::ActionFinished {
-                    tag: AnimTag::from_name(tag),
-                },
-                NotifyKind::Cue(name) => AnimNotify::Generic { id: name_id(name) },
-            };
-            notifies.push(ClipNotify {
-                time_s: n.time.clamp(0.0, duration),
-                notify,
-            });
-        }
-        notifies.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
-        Ok(notifies)
+        resolve_notifies(&self.skeleton, decls, duration, user)
     }
 
     /// Per-joint weights for a mask of joints with their subtrees.
