@@ -36,8 +36,8 @@
   | Target | Format | Content |
   |---|---|---|
   | albedo | `Rgba8UnormSrgb` | base colour (rgb, sRGB); material occlusion (a, linear, 1 for none) |
-  | normal | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
-  | emissive | `Rgba16Float` | emitted radiance |
+  | normal | `Rgba16Float` | octahedral normal (xy), roughness (z), metallic or the shading model's slot (w) |
+  | emissive | `Rgba16Float` | emitted radiance (rgb); alpha is the model word `id \| param << 4` (renderer, Data formats) |
   | motion | `Rg16Float` | screen-UV motion |
   | ids | `R32Uint` | instance slot and LOD |
   | depth | `Depth32Float` | reverse-Z depth |

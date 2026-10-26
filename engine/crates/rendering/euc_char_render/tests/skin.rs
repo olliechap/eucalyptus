@@ -281,7 +281,12 @@ fn skin_word_carries_family_and_curvature() {
             (id, param) => {
                 assert_eq!((id, param), (SKIN_MODEL_ID, 5), "word at {i}");
                 let w = shot.normal[i][3];
-                assert!((w - slot).abs() <= 2e-4, "slot {w} at {i}, expected {slot}");
+                let half = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(slot));
+                let step = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(slot) + 1) - half;
+                assert!(
+                    (w - half).abs() <= step,
+                    "slot {w} at {i}, expected {half} (one f16 step {step})"
+                );
                 skinned += 1;
             }
         }
