@@ -11,8 +11,12 @@
 //! [`ExplorerBot`] is a small Go-Explore: an archive of visited cells, each with a snapshot,
 //! restored to return to the least-visited frontier before wandering on, scored by coverage.
 //! Detectors: [`StuckDetector`], [`FallThroughDetector`], [`OutOfBoundsDetector`],
-//! [`ExplosionDetector`] and [`HitchDetector`], with thresholds from `verify.detect.*`
-//! ([`BotSettings`]). [`fixture::FixtureMap`] is a small grid world for tests.
+//! [`ExplosionDetector`], [`SoftLockDetector`] and [`HitchDetector`], with thresholds from
+//! `verify.detect.*` ([`BotSettings`]).
+//!
+//! Worlds: [`SessionWorld`] plays an engine-mcp headless session through `euc_verify`'s
+//! [`euc_verify::scenario::HeadlessSession`]: frames go in with `input_inject`, views come from
+//! `session_observe` (VER-11). [`fixture::FixtureMap`] is a small grid world for tests.
 
 #![forbid(unsafe_code)]
 
@@ -21,17 +25,19 @@ mod explorer;
 pub mod fixture;
 mod run;
 mod scripted;
+mod session;
 mod settings;
 
 pub use detect::{
     DetectorObservation, ExplosionDetector, FallThroughDetector, HitchDetector,
-    OutOfBoundsDetector, StuckDetector,
+    OutOfBoundsDetector, SoftLockDetector, StuckDetector,
 };
 pub use euc_input::InputFrame;
 pub use euc_verify::{FindingDraft, FindingKind};
 pub use explorer::{cell_of, ExplorerBot};
 pub use run::{BotReport, BotRun};
 pub use scripted::{BotScript, ScriptedBot, Waypoint};
+pub use session::{SessionWorld, SANDBOX_MOVE, SESSION_TICK_HZ};
 pub use settings::BotSettings;
 
 use euc_math::{Vec3, WorldPos};
@@ -70,6 +76,8 @@ pub struct ObjectiveView {
     pub done: bool,
     /// Where the marker points, when it does.
     pub target: Option<WorldPos>,
+    /// Whether the game can still reach it (its nav query); `None` when it cannot tell.
+    pub reachable: Option<bool>,
 }
 
 /// A read-only, per-player view of the game: what a player could know. Bots that are not
@@ -103,6 +111,13 @@ pub trait PlaytestBot: Send {
     }
     /// The snapshot taken because [`Self::wants_snapshot`] asked.
     fn snapshot_taken(&mut self, _id: SnapshotId) {}
+    /// The world no longer has `id` (a session keeps only its latest snapshots).
+    fn restore_failed(&mut self, _id: SnapshotId) {}
+    /// Whether the bot ever asks for a restore. A restore rewinds every player, so a run seats
+    /// at most one such bot.
+    fn restores(&self) -> bool {
+        false
+    }
     /// Share of the map's cells the bot has visited, for bots scored on coverage.
     fn coverage(&self) -> Option<f64> {
         None
@@ -115,6 +130,11 @@ pub trait Detector: Send {
     fn observe(&mut self, obs: &DetectorObservation, tick: u64) -> Option<FindingDraft>;
     /// Forgets what it has seen, as after a snapshot restore.
     fn reset(&mut self) {}
+    /// Whether it watches the world rather than a player (a hitch is the whole tick's), so a
+    /// run checks it once, on the first player.
+    fn per_world(&self) -> bool {
+        false
+    }
 }
 
 /// A headless game bots play. Its only input is [`Self::step`].

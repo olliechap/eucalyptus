@@ -1,7 +1,9 @@
 //! Detectors: rules over each player's [`DetectorObservation`] every tick, from the
-//! verification spec's table. Each fires once per episode and re-arms when the condition clears.
+//! verification spec's table. Stuck, fall-through, out-of-bounds and soft-lock fire once and
+//! re-arm when their condition clears; explosion fires once per body until a reset; hitch
+//! reports every slow tick, once per world.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use euc_math::WorldPos;
 use euc_verify::{FindingDraft, FindingKind};
@@ -39,11 +41,12 @@ fn pos(p: WorldPos) -> [f64; 3] {
 /// A draft at the pawn's position, identified by the detector and the metre cell it is in.
 fn draft(kind: FindingKind, detector: &str, message: String, at: WorldPos) -> FindingDraft {
     let p = pos(at);
+    // `+ 0.0` turns -0 into 0, so both sides of zero name one cell.
     let cell = format!(
         "{:.0},{:.0},{:.0}",
-        p[0].floor(),
-        p[1].floor(),
-        p[2].floor()
+        p[0].floor() + 0.0,
+        p[1].floor() + 0.0,
+        p[2].floor() + 0.0
     );
     let mut draft = FindingDraft::new(kind, message, vec![detector.to_string(), cell]);
     draft.world_pos = Some(p);
@@ -234,6 +237,8 @@ pub struct ExplosionDetector {
     energy_ratio: f64,
     last: Vec<(u64, f64)>,
     fired: Vec<u64>,
+    /// Findings for other bodies that exploded in the same tick, reported on the next ticks.
+    queued: VecDeque<FindingDraft>,
 }
 
 impl ExplosionDetector {
@@ -243,6 +248,7 @@ impl ExplosionDetector {
             energy_ratio: settings.explosion_energy_ratio,
             last: Vec::new(),
             fired: Vec::new(),
+            queued: VecDeque::new(),
         }
     }
 }
@@ -253,13 +259,12 @@ impl Detector for ExplosionDetector {
     }
 
     fn observe(&mut self, obs: &DetectorObservation, _tick: u64) -> Option<FindingDraft> {
-        let mut found = None;
         for &(id, speed, energy) in &obs.bodies {
             let before = self.last.iter().find(|(b, _)| *b == id).map(|(_, e)| *e);
             // A body at rest gaining energy is starting to move, not exploding: only a jump
             // from at least a joule counts.
             let jump = before.is_some_and(|e| e >= 1.0 && energy > e * self.energy_ratio);
-            if (speed > self.speed_mps || jump) && !self.fired.contains(&id) && found.is_none() {
+            if (speed > self.speed_mps || jump) && !self.fired.contains(&id) {
                 self.fired.push(id);
                 let mut finding = draft(
                     FindingKind::PhysicsExplosion,
@@ -271,16 +276,17 @@ impl Detector for ExplosionDetector {
                     obs.bot.pose,
                 );
                 finding.identity.push(format!("body {id}"));
-                found = Some(finding);
+                self.queued.push_back(finding);
             }
         }
         self.last = obs.bodies.iter().map(|&(id, _, e)| (id, e)).collect();
-        found
+        self.queued.pop_front()
     }
 
     fn reset(&mut self) {
         self.last.clear();
         self.fired.clear();
+        self.queued.clear();
     }
 }
 
@@ -316,6 +322,69 @@ impl Detector for HitchDetector {
             ),
             obs.bot.pose,
         ))
+    }
+
+    fn per_world(&self) -> bool {
+        true
+    }
+}
+
+/// An active objective the game says it cannot reach (`reachable: Some(false)`) for
+/// `verify.detect.soft_lock_s`. Objectives that are done, or whose reachability is unknown, never
+/// count.
+pub struct SoftLockDetector {
+    window: u64,
+    /// Ticks each objective has been unreachable, and whether it has fired.
+    blocked: BTreeMap<String, (u64, bool)>,
+}
+
+impl SoftLockDetector {
+    pub fn new(settings: &BotSettings, tick_hz: u32) -> Self {
+        Self {
+            window: ((settings.soft_lock_s * f64::from(tick_hz)).ceil() as u64).max(1),
+            blocked: BTreeMap::new(),
+        }
+    }
+}
+
+impl Detector for SoftLockDetector {
+    fn name(&self) -> &'static str {
+        "soft_lock"
+    }
+
+    fn observe(&mut self, obs: &DetectorObservation, _tick: u64) -> Option<FindingDraft> {
+        let stuck: Vec<&str> = obs
+            .bot
+            .objectives
+            .iter()
+            .filter(|o| !o.done && o.reachable == Some(false))
+            .map(|o| o.id.as_str())
+            .collect();
+        self.blocked.retain(|id, _| stuck.contains(&id.as_str()));
+        let mut found = None;
+        for id in stuck {
+            let (ticks, fired) = self.blocked.entry(id.to_string()).or_default();
+            *ticks += 1;
+            if *ticks >= self.window && !*fired && found.is_none() {
+                *fired = true;
+                let seconds = *ticks as f64 / f64::from(obs.tick_hz.max(1));
+                let mut finding = FindingDraft::new(
+                    FindingKind::SoftLock,
+                    format!(
+                        "objective `{id}` stayed active with no reachable completion for {seconds:.1} s (player {})",
+                        obs.bot.player
+                    ),
+                    vec![self.name().to_string(), id.to_string()],
+                );
+                finding.world_pos = Some(pos(obs.bot.pose));
+                found = Some(finding);
+            }
+        }
+        found
+    }
+
+    fn reset(&mut self) {
+        self.blocked.clear();
     }
 }
 

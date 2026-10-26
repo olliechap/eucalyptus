@@ -5,19 +5,30 @@
 //! rarely returned to, by restoring that cell's snapshot, and wanders on from there.
 //! It is scored on coverage: archived cells over the map's navigable cells.
 //!
+//! The return is chosen a little each tick: every `act` weighs the next [`SCAN_PER_TICK`] archived
+//! cells in order, wrapping round, and keeps the best seen since the last return, so one `act`
+//! costs the same on any map (`verify.bot_act_budget_us`). On an archive bigger than a period's
+//! scan, the best is from the cells weighed in that period.
+//!
 //! When it presses to move and does not, it lingers instead of returning: it tries each of eight
 //! directions in turn and keeps the wander going for up to its linger time, so a stuck spot
 //! holds it long enough for the stuck detector's window to fill. A wall lets it go at once,
-//! since some direction moves it.
+//! since some direction moves it. It lingers once per cell: a spot it has already held is
+//! found, so it moves on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use euc_math::{Rng, StreamId, WorldPos};
 
-use crate::{move_frame, BotObservation, BotSetup, InputFrame, PlaytestBot, SnapshotId};
+use crate::{
+    move_frame, BotObservation, BotSettings, BotSetup, InputFrame, PlaytestBot, SnapshotId,
+};
 
 /// Ticks of wandering between returns.
 const EXPLORE_TICKS: u32 = 90;
+/// Archived cells weighed for the next return in each `act`.
+pub const SCAN_PER_TICK: usize = 32;
 /// Ticks a wandering direction is held, at least and below at most.
 const HOLD_TICKS: std::ops::Range<u32> = 8..40;
 /// Ticks pressing without moving before the bot lingers, and that each lingering direction is
@@ -25,8 +36,9 @@ const HOLD_TICKS: std::ops::Range<u32> = 8..40;
 const STILL_TICKS: u32 = 10;
 /// Movement under this, in metres, is standing still.
 const STILL_M: f64 = 1e-4;
-/// Seconds the bot lingers on a stuck spot by default: past `verify.detect.stuck_s`'s default.
-const LINGER_S: f64 = 31.0;
+/// Seconds past the stuck detector's window the bot lingers, and the longest linger.
+const LINGER_MARGIN_S: f64 = 1.0;
+const LINGER_MAX_S: f64 = 600.0;
 
 /// The coverage cell `pos` is in, on the X–Z grid of `cell_m` metres.
 pub fn cell_of(pos: WorldPos, cell_m: f64) -> (i64, i64) {
@@ -42,7 +54,11 @@ struct Cell {
     snapshot: Option<SnapshotId>,
     visits: u32,
     chosen: u32,
+    /// Neighbours (of four) not archived yet, kept as cells arrive.
+    open: u8,
 }
+
+const NEIGHBOURS: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 /// Explores by returning to its least-chosen archived cell and wandering on.
 pub struct ExplorerBot {
@@ -60,6 +76,11 @@ pub struct ExplorerBot {
     still: u32,
     linger_s: f64,
     linger_left: u32,
+    /// Cells it has lingered in to the end.
+    lingered: BTreeSet<(i64, i64)>,
+    /// The last cell weighed, and the best cell to return to weighed since the last return.
+    scan_after: Option<(i64, i64)>,
+    scan_best: Option<((i64, i64), SnapshotId, f64)>,
 }
 
 impl Default for ExplorerBot {
@@ -81,15 +102,22 @@ impl ExplorerBot {
             explore_left: EXPLORE_TICKS,
             last_pos: None,
             still: 0,
-            linger_s: LINGER_S,
+            linger_s: BotSettings::default().stuck_s + LINGER_MARGIN_S,
             linger_left: 0,
+            lingered: BTreeSet::new(),
+            scan_after: None,
+            scan_best: None,
         }
     }
 
-    /// Lingers `seconds` on a spot where it cannot move: set past the stuck detector's window
-    /// (`verify.detect.stuck_s`) so the detector can fire.
+    /// An explorer that lingers just past `verify.detect.stuck_s`, so the stuck detector fires.
+    pub fn for_settings(settings: &BotSettings) -> Self {
+        Self::new().with_linger_s(settings.stuck_s + LINGER_MARGIN_S)
+    }
+
+    /// Lingers `seconds`, at most ten minutes, on a spot where it cannot move; 0 never lingers.
     pub fn with_linger_s(mut self, seconds: f64) -> Self {
-        self.linger_s = seconds.max(0.0);
+        self.linger_s = seconds.clamp(0.0, LINGER_MAX_S);
         self
     }
 
@@ -98,31 +126,41 @@ impl ExplorerBot {
         self.archive.len()
     }
 
-    /// The archived cell to return to: Go-Explore's weight, highest for cells rarely visited
-    /// and rarely returned to, raised for cells beside unreached ones; the first cell in order
-    /// breaks ties.
-    fn frontier(&self) -> Option<((i64, i64), SnapshotId)> {
+    /// Weighs the next [`SCAN_PER_TICK`] archived cells for the return: Go-Explore's weight,
+    /// highest for cells rarely visited and rarely returned to, raised for cells beside unreached
+    /// ones; the cell weighed first breaks ties.
+    fn scan(&mut self) {
         let weight = |entry: &Cell| {
             1.0 / (f64::from(entry.chosen) + 1.0).sqrt()
                 + 1.0 / (f64::from(entry.visits) + 1.0).sqrt()
         };
-        let mut best: Option<((i64, i64), SnapshotId, f64)> = None;
-        for (cell, entry) in &self.archive {
+        let start = self.scan_after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut last = None;
+        for (cell, entry) in self
+            .archive
+            .range((start, Bound::Unbounded))
+            .take(SCAN_PER_TICK)
+        {
+            last = Some(*cell);
             let Some(snapshot) = entry.snapshot else {
                 continue;
             };
             // Cells next to ones never reached are the frontier. A wall's cells are never
             // reached either, but returning there wears their weight down.
-            let open = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                .iter()
-                .filter(|(dx, dz)| !self.archive.contains_key(&(cell.0 + dx, cell.1 + dz)))
-                .count();
-            let w = weight(entry) * (1.0 + open as f64 / 4.0);
-            if best.is_none_or(|(_, _, b)| w > b) {
-                best = Some((*cell, snapshot, w));
+            let w = weight(entry) * (1.0 + f64::from(entry.open) / 4.0);
+            if self.scan_best.is_none_or(|(_, _, b)| w > b) {
+                self.scan_best = Some((*cell, snapshot, w));
             }
         }
-        best.map(|(cell, snapshot, _)| (cell, snapshot))
+        // Past the last cell, start again from the first.
+        self.scan_after = last;
+    }
+
+    /// The cell to return to: the best weighed since the last return, if it still has its
+    /// snapshot.
+    fn frontier(&mut self) -> Option<((i64, i64), SnapshotId)> {
+        let (cell, snapshot, _) = self.scan_best.take()?;
+        (self.archive.get(&cell)?.snapshot == Some(snapshot)).then_some((cell, snapshot))
     }
 
     /// A direction toward a cell not archived yet, two cells away, when one of eight is;
@@ -165,6 +203,22 @@ impl PlaytestBot for ExplorerBot {
             return InputFrame::new(tick, 0);
         };
         let cell = cell_of(obs.pose, setup.cell_m);
+        if !self.archive.contains_key(&cell) {
+            let mut open = 0;
+            for (dx, dz) in NEIGHBOURS {
+                match self.archive.get_mut(&(cell.0 + dx, cell.1 + dz)) {
+                    Some(next) => next.open = next.open.saturating_sub(1),
+                    None => open += 1,
+                }
+            }
+            self.archive.insert(
+                cell,
+                Cell {
+                    open,
+                    ..Cell::default()
+                },
+            );
+        }
         let entry = self.archive.entry(cell).or_default();
         entry.visits += 1;
         if entry.snapshot.is_none() && self.pending.is_none() {
@@ -182,15 +236,19 @@ impl PlaytestBot for ExplorerBot {
         } else {
             self.still += 1;
         }
-        if self.still >= STILL_TICKS && self.linger_left > 0 {
+        if self.still >= STILL_TICKS && !self.lingered.contains(&cell) {
             // Stuck, or against a wall: turn an eighth every few ticks and do not return yet.
-            self.linger_left -= 1;
+            if self.linger_left <= 1 {
+                self.lingered.insert(cell);
+            }
+            self.linger_left = self.linger_left.saturating_sub(1);
             if self.still.is_multiple_of(STILL_TICKS) {
                 let angle = f64::from(self.still / STILL_TICKS) * std::f64::consts::FRAC_PI_4;
                 self.direction = (angle.cos() as f32, angle.sin() as f32);
             }
             return move_frame(&setup, tick, self.direction.0, self.direction.1);
         }
+        self.scan();
         if self.explore_left == 0 {
             self.explore_left = EXPLORE_TICKS;
             self.hold = 0;
@@ -219,6 +277,19 @@ impl PlaytestBot for ExplorerBot {
 
     fn wants_snapshot(&mut self) -> bool {
         self.pending.is_some()
+    }
+
+    fn restore_failed(&mut self, id: SnapshotId) {
+        // The world dropped it: the cell takes a new one next time the bot stands there.
+        for entry in self.archive.values_mut() {
+            if entry.snapshot == Some(id) {
+                entry.snapshot = None;
+            }
+        }
+    }
+
+    fn restores(&self) -> bool {
+        true
     }
 
     fn snapshot_taken(&mut self, id: SnapshotId) {

@@ -29,6 +29,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_verify::bench_bot_act",
+      "metric": "`PlaytestBot::act` for scripted and explorer bots",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000049999999999999996,
+      "hard_limit": 0.000049999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_verify::bench_dedupe",
       "metric": "Finding dedupe against 100k signatures",
       "unit": "s",

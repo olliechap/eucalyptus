@@ -385,6 +385,7 @@
             unit: "s",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (

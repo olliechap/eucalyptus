@@ -17,6 +17,12 @@ euc_reflect = { workspace = true }
 euc_verify = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+euc_agent_surface = { workspace = true }
+euc_engine_mcp = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -3,7 +3,9 @@
 //! A session is an in-process [`World`] that starts paused at tick 0 and advances only when an
 //! agent steps it (EMCP-D6). It never touches the project. Its component types and systems come
 //! from a [`Sessions`] setup: [`Sessions::sandbox`] has `Name`, `Transform` and `Velocity` with a
-//! `motion` system, until games register their own.
+//! `motion` system, until games register their own, and a player's `Pawn`, moved by its
+//! `sandbox.move` input, with `Objective`s for `session_observe`, the bots' per-player view
+//! (VER-11).
 //!
 //! [`SessionStore`] is the host's [`SessionAccess`] (MCP-15): a module's own surface gets the
 //! [`SharedSessions`] as an `Arc<dyn SessionAccess>` and reaches a session's world, kernel and its
@@ -21,7 +23,8 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 pub use euc_ecs::ComponentType;
-use euc_ecs::{Component, Resource, SystemDesc, World, WorldDesc};
+use euc_ecs::{Component, Entity, Resource, SystemDesc, World, WorldDesc};
+use euc_input::{PlayerSlot, SessionInput};
 #[cfg(test)]
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,12 @@ const MAX_SESSIONS: usize = 8;
 const MAX_ENTITIES: usize = 10_000;
 pub(crate) use euc_agent_surface::session::{session_arg, MAX_STEP};
 const MAX_SNAPSHOTS: usize = 16;
+/// How far `session_observe` sees by default, in metres, and the most entities it lists.
+const OBSERVE_RADIUS_M: f64 = 50.0;
+const OBSERVE_LIMIT: u64 = 8;
+const OBSERVE_MAX: u64 = 64;
+/// The sandbox action that moves a pawn: x along world X, y along world Z.
+const MOVE_ACTION: &str = "sandbox.move";
 
 /// A display name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,6 +99,175 @@ fn motion(world: &mut World) {
     }
 }
 
+/// A player's pawn: the `pawn_move` system sets its `Velocity` along world X and Z from the
+/// player's `sandbox.move` input each tick, `speed` m/s at full stick. `session_observe` finds a
+/// player by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pawn {
+    pub player: u8,
+    pub speed: f32,
+}
+impl Component for Pawn {}
+
+impl Default for Pawn {
+    fn default() -> Self {
+        Self {
+            player: 0,
+            speed: 4.0,
+        }
+    }
+}
+
+/// An objective as the HUD shows it: done or not, where its marker points, and whether the
+/// game can still reach it (`None` when it has no way to tell).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Objective {
+    pub id: String,
+    pub done: bool,
+    pub target: Option<[f32; 3]>,
+    pub reachable: Option<bool>,
+}
+impl Component for Objective {}
+
+/// The tick the world's systems are running, set before each tick's schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionTick(pub u64);
+impl Resource for SessionTick {}
+
+/// Moves each pawn by its player's frame for this tick: the one injected for it, else the
+/// latest before it, so held input stays held.
+#[allow(deprecated)]
+fn pawn_move(world: &mut World) {
+    let tick = world.resource::<SessionTick>().map_or(0, |t| t.0);
+    let mut moves: Vec<(Entity, f32, f32)> = Vec::new();
+    if let Some(input) = world.resource::<SessionInput>() {
+        let axes = input.assembler.schema().axes();
+        let index = |suffix: &str| {
+            axes.iter()
+                .position(|a| a.name == format!("{MOVE_ACTION}.{suffix}"))
+        };
+        let (x, z) = (index("x"), index("y"));
+        for entity in world.entities_with_both::<Pawn, Velocity>() {
+            let Some(pawn) = world.get::<Pawn>(entity) else {
+                continue;
+            };
+            let frame = input.injected.latest(PlayerSlot(pawn.player), tick);
+            let axis = |i: Option<usize>| {
+                i.and_then(|i| frame.and_then(|f| f.axes.get(i).copied()))
+                    .unwrap_or(0.0)
+                    .clamp(-1.0, 1.0)
+            };
+            moves.push((entity, axis(x) * pawn.speed, axis(z) * pawn.speed));
+        }
+    }
+    for (entity, x, z) in moves {
+        if let Some(velocity) = world.get_mut::<Velocity>(entity) {
+            velocity.linear[0] = x;
+            velocity.linear[2] = z;
+        }
+    }
+}
+
+/// `player`'s view for `session_observe`: what a player could know, and with `oracle` what the
+/// engine knows for detectors.
+#[allow(deprecated)]
+fn observe(
+    world: &World,
+    tick: u64,
+    player: u8,
+    radius: f64,
+    limit: usize,
+    oracle: bool,
+) -> Result<Value, ToolError> {
+    let pawn = world
+        .entities_with::<Pawn>()
+        .into_iter()
+        .find(|e| world.get::<Pawn>(*e).is_some_and(|p| p.player == player))
+        .ok_or_else(|| {
+            ToolError::not_found(
+                format!("a pawn for player {player}"),
+                format!("Spawn one: ecs_spawn with {{\"Pawn\": {{\"player\": {player}}}, \"Transform\": {{}}, \"Velocity\": {{}}}}."),
+            )
+        })?;
+    let at = world
+        .get::<Transform>(pawn)
+        .map_or([0.0; 3], |t| t.translation);
+    let velocity = world.get::<Velocity>(pawn).map_or([0.0; 3], |v| v.linear);
+    let distance = |p: [f32; 3]| {
+        (0..3)
+            .map(|i| (f64::from(p[i]) - f64::from(at[i])).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let mut visible: Vec<(f64, u64, Value)> = world
+        .entities_with_both::<Name, Transform>()
+        .into_iter()
+        .filter(|e| *e != pawn)
+        .filter_map(|e| {
+            let pos = world.get::<Transform>(e)?.translation;
+            let d = distance(pos);
+            (d <= radius).then(|| {
+                let kind = world
+                    .get::<Name>(e)
+                    .map(|n| n.0.clone())
+                    .unwrap_or_default();
+                (
+                    d,
+                    e.to_bits(),
+                    json!({ "id": e.to_bits(), "entity": e.agent_id(), "kind": kind, "pos": pos }),
+                )
+            })
+        })
+        .collect();
+    visible.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    visible.truncate(limit);
+    let mut objectives: Vec<&Objective> = world
+        .entities_with::<Objective>()
+        .into_iter()
+        .filter_map(|e| world.get::<Objective>(e))
+        .collect();
+    objectives.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut out = json!({
+        "player": player,
+        "tick": tick,
+        "entity": pawn.agent_id(),
+        "pose": at,
+        "velocity": velocity,
+        // The sandbox has no ground or gravity.
+        "on_ground": true,
+        "nav_cell": null,
+        "visible": visible.into_iter().map(|(.., v)| v).collect::<Vec<_>>(),
+        "objectives": objectives,
+    });
+    if oracle {
+        let mut bodies: Vec<(u64, f64)> = world
+            .entities_with_both::<Transform, Velocity>()
+            .into_iter()
+            .filter(|e| *e != pawn)
+            .filter_map(|e| {
+                let pos = world.get::<Transform>(e)?.translation;
+                let v = world.get::<Velocity>(e)?.linear;
+                (distance(pos) <= radius).then(|| {
+                    let speed = v.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>().sqrt();
+                    (e.to_bits(), speed)
+                })
+            })
+            .collect();
+        bodies.sort_by_key(|b| b.0);
+        out["oracle"] = json!({
+            "falling": false,
+            "ground_height": null,
+            "kill_z": null,
+            "in_bounds": true,
+            // The sandbox has no mass: energy is for one kilogram.
+            "bodies": bodies.iter().map(|(id, speed)| json!([id, speed, 0.5 * speed * speed])).collect::<Vec<_>>(),
+        });
+    }
+    Ok(out)
+}
+
 fn vector(len: usize) -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": len, "maxItems": len })
 }
@@ -130,9 +308,10 @@ impl Session {
     pub(crate) fn step_ticks(&mut self, ticks: u64) {
         for _ in 0..ticks {
             self.kernel.app.step_ticks(1);
+            self.world.insert_resource(SessionTick(self.tick));
             self.world.run_schedule();
+            self.tick += 1;
         }
-        self.tick += ticks;
     }
 }
 
@@ -208,7 +387,8 @@ impl Sessions {
         })))
     }
 
-    /// `Name`, `Transform` and `Velocity`, moved by a `motion` system.
+    /// `Name`, `Transform` and `Velocity`, moved by a `motion` system, and `Pawn` and
+    /// `Objective`, with a `pawn_move` system before it.
     pub fn sandbox() -> SharedSessions {
         Self::new(
             vec![
@@ -229,15 +409,49 @@ impl Sessions {
                         "additionalProperties": false
                     }),
                 ),
+                ComponentType::of::<Pawn>(
+                    "Pawn",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "player": { "type": "integer", "minimum": 0, "maximum": 255 },
+                            "speed": { "type": "number" }
+                        },
+                        "additionalProperties": false
+                    }),
+                ),
+                ComponentType::of::<Objective>(
+                    "Objective",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "done": { "type": "boolean" },
+                            "target": { "anyOf": [vector(3), { "type": "null" }] },
+                            "reachable": { "type": ["boolean", "null"] }
+                        },
+                        "additionalProperties": false
+                    }),
+                ),
             ],
-            vec![(
-                SystemDesc {
-                    name: "motion",
-                    reads: &["Velocity"],
-                    writes: &["Transform"],
-                },
-                motion as fn(&mut World),
-            )],
+            vec![
+                (
+                    SystemDesc {
+                        name: "pawn_move",
+                        reads: &["Pawn"],
+                        writes: &["Velocity"],
+                    },
+                    pawn_move as fn(&mut World),
+                ),
+                (
+                    SystemDesc {
+                        name: "motion",
+                        reads: &["Velocity"],
+                        writes: &["Transform"],
+                    },
+                    motion as fn(&mut World),
+                ),
+            ],
         )
     }
 
@@ -336,9 +550,10 @@ impl SessionMut for Session {
         self.kernel.app.step_frames(1, frame_dt);
         let ticks = self.kernel.app.clock().tick().0 - before;
         for _ in 0..ticks {
+            self.world.insert_resource(SessionTick(self.tick));
             self.world.run_schedule();
+            self.tick += 1;
         }
-        self.tick += ticks;
         ticks
     }
 
@@ -522,6 +737,29 @@ impl AgentSurface for SessionSurface {
                     "snapshot": { "type": "string", "description": "A snapshot id from session_snapshot." }
                 },
                 "required": ["session", "snapshot"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "session_observe",
+                "Observe as a player",
+                "A player's read-only view, the one playtest bots act on: their pawn's pose and velocity, the named entities they can see (nearest first, within `radius`, at most `limit`) and the objectives, as the HUD shows them. With `oracle` it adds what only the engine knows, for detectors: fall state, ground, kill-Z, bounds and nearby bodies' speeds and energies. A player's pawn is the entity whose `Pawn` names them.",
+                Permission::WorldRead,
+            )
+            .example("Player 0's view", serde_json::json!({"session": "s1"}))
+            .example(
+                "Player 1 with the detectors' fields",
+                serde_json::json!({"session": "s1", "player": 1, "oracle": true}),
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "player": { "type": "integer", "minimum": 0, "maximum": 255, "default": 0 },
+                    "radius": { "type": "number", "exclusiveMinimum": 0, "default": OBSERVE_RADIUS_M, "description": "How far the player sees, in metres." },
+                    "limit": { "type": "integer", "minimum": 0, "maximum": OBSERVE_MAX, "default": OBSERVE_LIMIT, "description": "The most visible entities listed." },
+                    "oracle": { "type": "boolean", "default": false, "description": "Add the engine's privileged fields, for detectors; bots never read them." }
+                },
+                "required": ["session"],
                 "additionalProperties": false
             })),
             ToolDesc::new(
@@ -716,6 +954,23 @@ impl AgentSurface for SessionSurface {
                     "alive": session.world.alive_count(),
                     "hash": state_hash(&session.world)?
                 })
+            }
+            "session_observe" => {
+                let id = args.required_str("session")?;
+                let player = args.u64("player").unwrap_or(0);
+                let player = u8::try_from(player)
+                    .map_err(|_| ToolError::invalid("/player", "expected 0 to 255"))?;
+                let radius = args.f64("radius").unwrap_or(OBSERVE_RADIUS_M);
+                if radius.is_nan() || radius <= 0.0 {
+                    return Err(ToolError::invalid(
+                        "/radius",
+                        "expected a positive distance",
+                    ));
+                }
+                let limit = args.u64("limit").unwrap_or(OBSERVE_LIMIT).min(OBSERVE_MAX) as usize;
+                let oracle = args.bool("oracle").unwrap_or(false);
+                let session = sessions.session(id)?;
+                observe(&session.world, session.tick, player, radius, limit, oracle)?
             }
             "session_close" => {
                 let id = args.required_str("session")?;
@@ -926,7 +1181,7 @@ mod tests {
         let mut registry = registry();
         let open = call(&mut registry, "session_open", json!({})).unwrap();
         assert_eq!(open["session"], "s1");
-        assert_eq!(open["systems"], json!(["motion"]));
+        assert_eq!(open["systems"], json!(["pawn_move", "motion"]));
         let spawned = call(
             &mut registry,
             "ecs_spawn",
@@ -1049,7 +1304,7 @@ mod tests {
         let missing = call(&mut registry, "session_step", json!({ "session": "s9" })).unwrap_err();
         assert!(missing.to_string().contains("Open sessions: s1."));
         let schedule = call(&mut registry, "ecs_schedule", json!({ "session": "s1" })).unwrap();
-        assert_eq!(schedule["systems"][0]["writes"], json!(["Transform"]));
+        assert_eq!(schedule["systems"][1]["writes"], json!(["Transform"]));
         call(&mut registry, "session_close", json!({ "session": "s1" })).unwrap();
         assert!(call(&mut registry, "ecs_query", json!({ "session": "s1" })).is_err());
     }
