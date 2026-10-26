@@ -2,15 +2,22 @@
 //! dialogue in text boxes ([`dialogue`]); spoken conversations, barks and subtitles
 //! ([`conversation`]); and missions, objectives and their journal ([`quest`]), saved with the
 //! game ([`save`]). Sequences carry animation, sound, music, subtitle and gameplay tracks and
-//! spline camera rails ([`tracks`]).
+//! spline camera rails ([`tracks`]). [`runner`] plays a mission headless with a bot; the `tools`
+//! feature adds the `narrative_*` agent surface.
 
 #![forbid(unsafe_code)]
 
 pub mod conversation;
 pub mod dialogue;
 pub mod quest;
+pub mod runner;
 pub mod save;
 pub mod tracks;
+
+#[cfg(feature = "tools")]
+pub mod agent_surface;
+#[cfg(feature = "tools")]
+pub use agent_surface::{NarrativeSurface, NARRATIVE_CONTENT_DIR};
 
 use std::sync::Arc;
 

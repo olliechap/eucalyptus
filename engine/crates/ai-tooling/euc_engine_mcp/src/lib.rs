@@ -20,6 +20,7 @@
 //! | `vfx` | effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, debug-view captures of an effect on this machine's GPU | `asset.read`, `world.read`, `world.write`, `capture` |
 //! | `post` | a profile's post stack; post's exposure, pass timings and a stage capture for a built-in scene on this machine's GPU | `world.read`, `capture` |
 //! | `gameplay` | check movement params and scenario assets; run a movement scenario headless on the standard course | `asset.read`, `session.manage` |
+//! | `narrative` | check missions; play one headless with a bot, read its journal, skip to a checkpoint; raise quest events by hand in debug builds | `asset.read`, `session.manage`, `world.read`, `world.write` |
 //! | `audio` | a headless audio engine: load banks, post events, buses and voices, stats, record the mix to WAV | `world.read`, `world.write`, `capture` |
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
@@ -66,6 +67,7 @@ pub use euc_io::IoSurface;
 pub use euc_kernel::KernelSurface;
 pub use euc_lighting::LightSurface;
 pub use euc_materials::MaterialSurface;
+pub use euc_narrative::{NarrativeSurface, NARRATIVE_CONTENT_DIR};
 pub use euc_nav_build::NavSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
@@ -142,6 +144,7 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(VfxSurface::new(root, sessions))?;
     registry.register(MaterialSurface::new(root))?;
     registry.register(GameplaySurface::new(root))?;
+    registry.register(NarrativeSurface::new(root))?;
     registry.register(AudioSurface::new(root))?;
     registry.register(ScriptSurface::new(root))?;
     registry.register(UiSurface::new())?;

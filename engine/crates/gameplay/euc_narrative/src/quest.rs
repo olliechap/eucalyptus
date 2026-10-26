@@ -577,6 +577,20 @@ impl QuestGraph {
         self.parts.nodes.len()
     }
 
+    /// Every node's id and kind, in source order.
+    pub fn nodes(&self) -> impl Iterator<Item = (NodeId, QuestNodeKind)> + '_ {
+        self.parts.nodes.iter().map(|(id, kind, _)| (*id, *kind))
+    }
+
+    /// A node's authored effects.
+    pub fn effects(&self, id: NodeId) -> Option<&[QuestEffect]> {
+        self.parts
+            .nodes
+            .iter()
+            .find(|n| n.0 == id)
+            .map(|n| n.2.as_slice())
+    }
+
     /// Node ids in the order the evaluator weighs them.
     pub fn topological_order(&self) -> Vec<NodeId> {
         let mut order: Vec<(u32, NodeId)> = self
