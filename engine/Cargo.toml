@@ -30,6 +30,8 @@ members = [
     "crates/world/euc_weather",
     "crates/world/euc_tilemap",
     "crates/simulation/euc_physics",
+    "crates/simulation/euc_physics_format",
+    "crates/simulation/euc_physics_cook",
     "crates/simulation/euc_animation",
     "crates/audio/euc_audio",
     "crates/audio/euc_audio_chip",
@@ -98,6 +100,8 @@ euc_voxel = { path = "crates/rendering/euc_voxel" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }
 euc_physics = { path = "crates/simulation/euc_physics" }
+euc_physics_format = { path = "crates/simulation/euc_physics_format" }
+euc_physics_cook = { path = "crates/simulation/euc_physics_cook" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio_types = { path = "crates/audio/euc_audio_types" }
 euc_audio = { path = "crates/audio/euc_audio" }
@@ -151,6 +155,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).
 ktx2 = "0.4"
 serde_json = "1"
+# parry3d (Apache-2.0; its V-HACD files carry Khaled Mamou's BSD-3-Clause notice), the line rapier3d
+# 0.36 uses. Pinned exactly because cooked colliders depend on it (PHYS-04 decision): bump it only
+# together with rapier3d, and expect the convex cook goldens to change. Only euc_physics_cook
+# depends on it directly (deny.toml enforces it); euc_physics reaches parry through rapier3d.
+parry3d = { version = "=0.31.1", default-features = false, features = ["required-features", "std", "alloc", "enhanced-determinism"] }
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }

@@ -1,0 +1,30 @@
+[package]
+name = "euc_physics_cook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_physics_format = { workspace = true }
+# Hulls and V-HACD, single-threaded, with enhanced determinism (PHYS-04 decision).
+parry3d = { workspace = true }
+# The cooked file's content hash and the host math fingerprint.
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The merge test checks what parry's V-HACD gives on its own.
+parry3d = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"
