@@ -1478,3 +1478,307 @@ fn cook_twice_identical() {
     };
     assert_eq!(cook("audio-twice-a"), cook("audio-twice-b"));
 }
+
+/// A GLB with one mesh, `body`, of axis-aligned boxes from `boxes` (min, max), outward and
+/// counter-clockwise.
+fn boxes_glb(boxes: &[([f32; 3], [f32; 3])]) -> Vec<u8> {
+    let (mut positions, mut indices): (Vec<[f32; 3]>, Vec<u16>) = (Vec::new(), Vec::new());
+    for (min, max) in boxes {
+        let base = positions.len() as u16;
+        for i in 0..8u16 {
+            positions.push([
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            ]);
+        }
+        for t in [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ] {
+            indices.extend(t.iter().map(|i| base + i));
+        }
+    }
+    let mut bin: Vec<u8> = positions
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let pos_len = bin.len();
+    bin.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
+    let idx_len = bin.len() - pos_len;
+    let lo = |a: usize| positions.iter().map(|p| p[a]).fold(f32::MAX, f32::min);
+    let hi = |a: usize| positions.iter().map(|p| p[a]).fold(f32::MIN, f32::max);
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{total}}}],
+"bufferViews":[{{"buffer":0,"byteLength":{pos_len}}},{{"buffer":0,"byteOffset":{pos_len},"byteLength":{idx_len}}}],
+"accessors":[{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}},
+{{"bufferView":1,"componentType":5123,"count":{icount},"type":"SCALAR"}}],
+"meshes":[{{"name":"body","primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+"nodes":[{{"name":"body","mesh":0}}]}}"#,
+        lo(0),
+        lo(1),
+        lo(2),
+        hi(0),
+        hi(1),
+        hi(2),
+        total = bin.len(),
+        count = positions.len(),
+        icount = indices.len(),
+    );
+    crate::make_glb(json.as_bytes(), &bin)
+}
+
+/// Two 1 m boxes 2 m apart: a decomposition keeps both.
+fn two_boxes() -> Vec<u8> {
+    boxes_glb(&[
+        ([-2.0, 0.0, -0.5], [-1.0, 1.0, 0.5]),
+        ([1.0, 0.0, -0.5], [2.0, 1.0, 0.5]),
+    ])
+}
+
+/// Writes a scene's sidecar with these importer settings and this id (a new one, or the
+/// sidecar's own when it exists).
+fn scene_meta(
+    project: &Project,
+    path: &str,
+    id: Option<AssetId>,
+    settings: &[(&str, euc_reflect::settings::SettingValue)],
+) {
+    let (_, name, version) = crate::cook::importer_for(path).unwrap();
+    let mut importer = euc_asset_db::ImporterMeta {
+        name: name.into(),
+        version,
+        ..Default::default()
+    };
+    for (key, value) in settings {
+        importer.settings.insert((*key).into(), value.clone());
+    }
+    let meta_path = project.content().join(format!("{path}.meta"));
+    let id = id.unwrap_or_else(|| {
+        std::fs::read_to_string(&meta_path)
+            .ok()
+            .map(|text| euc_asset_db::MetaFile::parse(&text, path).unwrap().id)
+            .unwrap_or_else(AssetId::new_v7)
+    });
+    euc_asset_db::MetaFile::new(id, types::SCENE, importer)
+        .write(&meta_path)
+        .unwrap();
+}
+
+fn collider<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifact {
+    let source = report.sources.iter().find(|s| s.path == path).unwrap();
+    assert!(source.error.is_none(), "{:?}", source.error);
+    source
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::COLLIDER)
+        .expect("a collider sub-asset")
+}
+
+fn dev_cook(project: &Project, cooker: &Cooker) -> crate::CookReport {
+    cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn collider_cook_twice_identical() {
+    let id = AssetId(0x0190_0000_0000_7000_8000_0000_0000_0042);
+    let cook = |name: &str, mode: &str| {
+        let project = Project::new(name);
+        project.write("props/crate.glb", &two_boxes());
+        scene_meta(
+            &project,
+            "props/crate.glb",
+            Some(id),
+            &[("collision", text(mode))],
+        );
+        let report = dev_cook(&project, &project.cooker());
+        let c = collider(&report, "props/crate.glb");
+        assert_eq!(c.sub_path.as_deref(), Some("collider/body"));
+        assert_eq!(c.id, AssetId::derive(id, "collider/body"));
+        c.bytes.clone()
+    };
+    for mode in ["hull", "decompose", "trimesh"] {
+        let a = cook(&format!("collider-a-{mode}"), mode);
+        let b = cook(&format!("collider-b-{mode}"), mode);
+        assert_eq!(a, b, "{mode} cooks the same bytes twice");
+        let header = euc_physics_format::read_header(&a).unwrap();
+        let kind = match mode {
+            "hull" => euc_physics_format::ShapeKind::Convex,
+            "decompose" => euc_physics_format::ShapeKind::Compound,
+            _ => euc_physics_format::ShapeKind::TriMesh,
+        };
+        assert_eq!(header.kind, kind);
+    }
+    // No collision setting, no collider.
+    let project = Project::new("collider-none");
+    project.write("props/crate.glb", &two_boxes());
+    let report = dev_cook(&project, &project.cooker());
+    assert!(report.artifacts().all(|a| a.type_id != types::COLLIDER));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn collider_hash_is_content_hash() {
+    let project = Project::new("collider-hash");
+    project.write("props/crate.glb", &two_boxes());
+    scene_meta(
+        &project,
+        "props/crate.glb",
+        None,
+        &[("collision", text("hull"))],
+    );
+    let report = dev_cook(&project, &project.cooker());
+    let c = collider(&report, "props/crate.glb");
+    assert_eq!(c.hash, ContentHash::of(&c.bytes));
+    // The cooker's own hash of the file is the same content hash.
+    let scene = crate::import_gltf_scene("props/crate.glb", &two_boxes(), &mut |_| {
+        Err(AssetError::Gltf("no files".into()))
+    })
+    .unwrap();
+    let mesh = &scene.meshes[0];
+    let direct = euc_physics_cook::cook_convex(
+        &euc_physics_cook::MeshInput {
+            positions: &mesh.positions,
+            triangles: mesh.indices.as_chunks::<3>().0,
+            materials: None,
+        },
+        &euc_physics_cook::ConvexMode::Hull,
+        &euc_physics_cook::CookBudgets::default(),
+    )
+    .unwrap();
+    assert_eq!(direct.bytes, c.bytes);
+    assert_eq!(ContentHash(direct.hash), c.hash);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn collider_key_tracks_settings_and_host_math() {
+    use crate::collider_cook::{
+        collider_host_math_hex, collider_key, ColliderAssetSettings, ColliderCookSettings,
+        CollisionMode,
+    };
+    let project = Project::new("collider-key");
+    project.write("props/crate.glb", &two_boxes());
+    scene_meta(
+        &project,
+        "props/crate.glb",
+        None,
+        &[("collision", text("decompose"))],
+    );
+    let mut cooker = project.cooker();
+    let first = dev_cook(&project, &cooker);
+    assert_eq!(first.host_math_collider, collider_host_math_hex());
+    let again = dev_cook(&project, &cooker);
+    assert_eq!(again.ddc.misses, 0, "unchanged settings hit the cache");
+    // The project's decomposition settings are part of the key.
+    cooker.set_collider_settings(ColliderCookSettings {
+        vhacd_concavity: 0.02,
+        ..ColliderCookSettings::default()
+    });
+    assert_eq!(
+        dev_cook(&project, &cooker).ddc.misses,
+        1,
+        "new settings miss"
+    );
+    // So is the asset's own part count.
+    scene_meta(
+        &project,
+        "props/crate.glb",
+        None,
+        &[
+            ("collision", text("decompose")),
+            ("max_hulls", euc_reflect::settings::SettingValue::Int(4)),
+        ],
+    );
+    assert_eq!(
+        dev_cook(&project, &cooker).ddc.misses,
+        1,
+        "a new part count misses"
+    );
+
+    // Host maths keys hull and decompose, not triangle meshes.
+    let project_settings = ColliderCookSettings::default();
+    let key = |mode| {
+        collider_key(
+            &ColliderAssetSettings {
+                mode,
+                max_hulls: None,
+            },
+            &project_settings,
+        )
+    };
+    let math = collider_host_math_hex();
+    assert!(key(CollisionMode::Hull).contains(math));
+    assert!(key(CollisionMode::Decompose).contains(math));
+    assert!(!key(CollisionMode::TriMesh).contains(math));
+    assert!(key(CollisionMode::None).is_empty());
+    let fingerprint: String =
+        euc_physics_cook::cook_fingerprint(euc_physics_format::ShapeKind::TriMesh)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+    assert!(key(CollisionMode::TriMesh).contains(&fingerprint));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn collider_budget_failure_names_rule() {
+    let project = Project::new("collider-budget");
+    project.write("props/crate.glb", &two_boxes());
+    // More parts than the project's physics.cook_max_hulls allows.
+    scene_meta(
+        &project,
+        "props/crate.glb",
+        None,
+        &[
+            ("collision", text("decompose")),
+            ("max_hulls", euc_reflect::settings::SettingValue::Int(64)),
+        ],
+    );
+    let report = dev_cook(&project, &project.cooker());
+    let errors = report.errors();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("collider body") && e.contains("max_hulls")),
+        "{errors:?}"
+    );
+    // A bad mode is refused too.
+    scene_meta(
+        &project,
+        "props/crate.glb",
+        None,
+        &[("collision", text("sphere"))],
+    );
+    let errors = dev_cook(&project, &project.cooker()).errors();
+    assert!(errors.iter().any(|e| e.contains("collision")), "{errors:?}");
+}
+
+#[test]
+fn build_id_names_collider_cooker() {
+    let fields = crate::cook::build_id_fields(3);
+    assert!(fields.contains(&euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec()));
+    assert!(fields.contains(&euc_physics_cook::fingerprint().to_vec()));
+    // Host maths never enters the build id.
+    let math = euc_physics_cook::host_math_fingerprint().to_vec();
+    assert!(!fields.contains(&math));
+}

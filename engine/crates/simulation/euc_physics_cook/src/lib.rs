@@ -23,6 +23,18 @@ use std::collections::BTreeMap;
 use euc_physics_format::{CookedShape, HeightField, TriMesh};
 pub use euc_physics_format::{FormatError, ShapeKind, FORMAT_VERSION};
 
+/// The `physics.cook_*` settings (`physics.settings.ron`, "Cooking") a cook host maps onto
+/// [`DecompositionSettings`] and [`CookBudgets`]; the asset pipeline reads them (APIPE-15).
+pub mod setting_keys {
+    pub const MAX_HULLS: &str = "physics.cook_max_hulls";
+    pub const MAX_HULL_VERTICES: &str = "physics.cook_max_hull_vertices";
+    pub const MAX_TRIANGLES: &str = "physics.cook_max_triangles";
+    pub const MIN_PART_FRACTION: &str = "physics.cook_min_part_fraction";
+    pub const MAX_PART_RATIO: &str = "physics.cook_max_part_ratio";
+    pub const VHACD_RESOLUTION: &str = "physics.cook_vhacd_resolution";
+    pub const VHACD_CONCAVITY: &str = "physics.cook_vhacd_concavity";
+}
+
 /// The parry3d version this crate is built against; a test checks it against the workspace pin.
 pub const PARRY_VERSION: &str = "0.31.1";
 /// Inputs per function in [`host_math_fingerprint`].

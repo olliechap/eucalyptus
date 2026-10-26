@@ -290,6 +290,35 @@ runtime, so cooked bytes, and with them artifact hashes, would differ between ma
 **Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), BC6H paragraph in
 Implementation status.
 
+### APIPE-15 Cook colliders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | PHYS-04, APIPE-04 | review |
+
+**Goal.** A mesh's import settings choose `collision` (`none`, `hull`, `decompose`, `trimesh`), and
+the cook writes a `.mphys` sub-asset through `euc_physics_cook`, so packages carry cooked, budgeted
+colliders.
+
+**Decision.** `reviews/phys04-collider-cooking-decision.md`, sections 5.3 and 5.4.
+
+**Steps.** A built-in collider step (type `euc.collider`) fed from the cooked mesh's IR; the
+`physics.cook_*` settings as project defaults, per-asset `max_hulls` within them; the key, the
+`PerHost` rule for hull and decompose, `host_math_collider` in the cook report and `manifest.ron`,
+and the two build-id fields; budget failures as cook errors naming the rule; `Content` returns a
+collider's bytes for `CookedShapeRef::decode`.
+
+**Tests.** `collider_cook_twice_identical`, `collider_hash_is_content_hash`,
+`collider_key_tracks_settings_and_host_math` (host math only for hull and decompose),
+`collider_budget_failure_names_rule`, `build_id_names_collider_cooker`.
+
+**Settings.** The seven `physics.cook_*` rows get `live: true`.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Mesh-sourced colliders are a built-in step (record 5.1); terrain, world and fracture
+cooks stay in their modules.
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

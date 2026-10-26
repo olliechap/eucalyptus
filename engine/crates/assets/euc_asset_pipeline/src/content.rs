@@ -299,6 +299,17 @@ impl Content {
         self.fetch_asset(entry.id, StreamCategory::Misc, &scope)
     }
 
+    /// A cooked collider's `.mphys` bytes, by id, for `euc_physics::CookedShapeRef::decode`
+    /// (APIPE-15). A scene's colliders are its sub-assets at `collider/<mesh name>`, so the id
+    /// is `AssetId::derive(scene, "collider/<mesh name>")` under the default sub-asset policy.
+    /// Only a package holds them: a content folder is not cooked.
+    pub fn collider(&self, id: AssetId) -> Result<Vec<u8>, AssetError> {
+        let bytes = self.read_id(id)?;
+        euc_physics_format::read_header(&bytes)
+            .map_err(|e| AssetError::Format(format!("collider {id}: {e}")))?;
+        Ok(bytes)
+    }
+
     /// The bytes of a data file or a plain file (see the module notes).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
         let scope = LoadingScope::begin(format!("content {path}"));
