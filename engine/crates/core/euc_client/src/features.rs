@@ -87,7 +87,8 @@ pub struct Features {
 }
 
 impl Features {
-    /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred`: characters,
+    /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred` and
+    /// `visbuffer`: characters,
     /// materials with the standard surface material, lighting, the sky and fog, particles and
     /// post, and with `canvas` the pixel canvas over them. On `forward2d`: the pixel canvas.
     /// The renderer orders them by the resources they share; features that share nothing keep
@@ -99,7 +100,7 @@ impl Features {
     ) -> Result<Self, String> {
         let err = |e: euc_renderer::RenderError| e.to_string();
         let (world, canvas) = match pipeline {
-            PipelineKind::Deferred => {
+            PipelineKind::Deferred | PipelineKind::VisBuffer => {
                 let world = WorldFeatures::add(renderer)?;
                 let canvas = if canvas {
                     let feature = Canvas2dFeature::over_world();

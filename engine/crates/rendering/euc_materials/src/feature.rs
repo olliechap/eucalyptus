@@ -19,11 +19,11 @@ use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
-    BufferRead, BuildContext, DebugView, DrawTemplate, GraphTextureDesc, InsertionPoint, PassKind,
-    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, ScenePipelines,
-    TextureRead, TextureWrite, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH,
-    GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_TILES,
-    VIS_CLUSTERS, VIS_IDS,
+    visbuffer_active, BufferRead, BuildContext, DebugView, DrawTemplate, GraphTextureDesc,
+    InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse,
+    ScenePipelines, TextureRead, TextureWrite, UseKind, View, ViewKind, GBUFFER_ALBEDO,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS,
+    MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindingResource, ColorTarget, Device, Format, GpuTimestamp,
@@ -111,6 +111,10 @@ pub struct MaterialFeature {
     decal_layout: Option<BindGroupLayout>,
     /// The decal merge pipeline and its group 2.
     merge: Option<(PipelineHandle, BindGroupLayout)>,
+    /// The `visbuffer` pipeline ran in the last frame built.
+    visbuffer: bool,
+    /// The resolve was turned on for it, not by the caller.
+    auto_resolve: bool,
 }
 
 impl MaterialFeature {
@@ -127,6 +131,8 @@ impl MaterialFeature {
             resolved: Arc::new(AtomicU64::new(0)),
             decal_layout: None,
             merge: None,
+            visbuffer: false,
+            auto_resolve: false,
         }
     }
 
@@ -235,6 +241,7 @@ impl RenderFeature for MaterialFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        self.follow_visbuffer(ctx);
         if view.kind == ViewKind::Shadow || ctx.debug_view == DebugView::Overdraw {
             return;
         }
@@ -304,6 +311,26 @@ impl RenderFeature for MaterialFeature {
 }
 
 impl MaterialFeature {
+    /// Turns the resolve on while the `visbuffer` pipeline runs (REND-06), from the next frame,
+    /// and off again when it stops, unless it was on before.
+    fn follow_visbuffer(&mut self, ctx: &BuildContext<'_>) {
+        let active = visbuffer_active(ctx);
+        if active == self.visbuffer {
+            return;
+        }
+        let Ok(mut runtime) = self.runtime.lock() else {
+            return;
+        };
+        self.visbuffer = active;
+        if active && !runtime.resolve_enabled() {
+            runtime.set_resolve(true);
+            self.auto_resolve = true;
+        } else if !active && self.auto_resolve {
+            runtime.set_resolve(false);
+            self.auto_resolve = false;
+        }
+    }
+
     /// `materials.gbuffer`: the resolve draws, then the raster draws.
     fn build_surfaces(
         &self,

@@ -29,6 +29,7 @@ pub mod texture;
 pub mod translucency;
 pub mod view;
 pub mod vis;
+pub mod visbuffer;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{
@@ -90,6 +91,7 @@ pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, View
 pub use vis::{
     MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };
+pub use visbuffer::{visbuffer_active, VisBufferFeature, VISBUFFER_FEATURE};
 
 use euc_rhi::{Buffer, RhiError};
 

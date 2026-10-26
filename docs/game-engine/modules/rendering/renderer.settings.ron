@@ -17,7 +17,7 @@
                 (value: "forward2d", name: "Forward 2D"),
                 (value: "forward3d", name: "Forward 3D", phase: 2),
                 (value: "deferred", name: "Deferred", phase: 2, live: true),
-                (value: "visbuffer", name: "Visibility buffer", phase: 2),
+                (value: "visbuffer", name: "Visibility buffer", phase: 2, live: true),
             ]),
             default: "deferred",
             scope: Game,

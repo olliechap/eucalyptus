@@ -26,6 +26,7 @@ use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
 use crate::translucency::TranslucencyFeature;
 use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+use crate::visbuffer::VisBufferFeature;
 use crate::{FrameContext, RenderError};
 
 /// Distance from the scene origin at which the renderer rebases to the main camera.
@@ -39,14 +40,18 @@ pub enum PipelineKind {
     /// G-buffer, lighting, tonemap.
     #[default]
     Deferred,
+    /// The deferred frame with its opaque G-buffer resolved from a visibility buffer
+    /// ([`crate::VisBufferFeature`]); the deferred raster where the device cannot run it.
+    VisBuffer,
 }
 
 impl PipelineKind {
-    /// Parses an `r.pipeline` value. `visbuffer` and `forward3d` are not built yet and give
+    /// Parses an `r.pipeline` value. `forward3d` is not built yet and gives
     /// [`PipelineKind::Deferred`].
     pub fn parse(value: &str) -> Self {
         match value {
             "forward2d" => PipelineKind::Forward2d,
+            "visbuffer" => PipelineKind::VisBuffer,
             _ => PipelineKind::Deferred,
         }
     }
@@ -58,6 +63,12 @@ impl PipelineKind {
             PipelineKind::Deferred => vec![
                 Box::new(DirectDrawFeature::new()),
                 Box::new(DeferredFeature::new()),
+                Box::new(TranslucencyFeature::new()),
+            ],
+            PipelineKind::VisBuffer => vec![
+                Box::new(DirectDrawFeature::new()),
+                Box::new(DeferredFeature::new()),
+                Box::new(VisBufferFeature::new()),
                 Box::new(TranslucencyFeature::new()),
             ],
         }

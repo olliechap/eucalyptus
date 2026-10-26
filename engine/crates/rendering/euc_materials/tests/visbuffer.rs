@@ -24,8 +24,8 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::test_scene::{grid_plane, SceneRole, SharedScene, SHARED_SCENE_SIZE};
 use euc_renderer::vis::decode_vis_id;
 use euc_renderer::{
-    FrameInput, InstanceDesc, InstanceId, InstanceOverrides, Renderer, RendererDesc, View, ViewId,
-    MATERIAL_FLAG_RESOLVED,
+    FrameInput, InstanceDesc, InstanceId, InstanceOverrides, PipelineKind, Renderer, RendererDesc,
+    RendererSettings, View, ViewId, MATERIAL_FLAG_RESOLVED,
 };
 use euc_rhi::{Device, Format, TextureDesc, TextureUsage};
 
@@ -46,16 +46,30 @@ struct Rig {
 
 impl Rig {
     fn new(settings: MaterialSettings) -> Option<Self> {
+        Self::on(settings, PipelineKind::Deferred, true)
+    }
+
+    /// A rig on `pipeline`, with the test-only id raster or without it.
+    fn on(settings: MaterialSettings, pipeline: PipelineKind, harness: bool) -> Option<Self> {
         let device = Device::headless().ok()?;
-        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+        let desc = RendererDesc {
+            settings: RendererSettings {
+                pipeline,
+                ..RendererSettings::default()
+            },
+            ..RendererDesc::default()
+        };
+        let mut r = Renderer::new(&device, desc).expect("renderer");
         let runtime = MaterialRuntime::new(&device, settings)
             .expect("runtime")
             .shared();
         let capture = GBufferCapture::new();
         r.add_feature(Box::new(MaterialFeature::new(runtime.clone())))
             .expect("material feature");
-        r.add_feature(Box::new(VisHarness::new(runtime.clone())))
-            .expect("harness");
+        if harness {
+            r.add_feature(Box::new(VisHarness::new(runtime.clone())))
+                .expect("harness");
+        }
         r.add_feature(Box::new(capture.clone())).expect("capture");
         Some(Self {
             r,
@@ -631,6 +645,44 @@ fn resolve_matches_the_raster_gbuffer() {
                 .any(|&i| a.motion[i] != [0.0, 0.0]),
             "{role:?} has no motion"
         );
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn the_visbuffer_pipeline_resolves_default_and_graph_materials() {
+    // REND-06's own id raster, classification and default resolve, with no harness: the sphere,
+    // glow and fence keep graph materials (resolved by the material feature, which the pipeline
+    // turns the resolve on for); the others keep default materials (resolved by the renderer).
+    let roles = [SceneRole::Sphere, SceneRole::Glow, SceneRole::Fence];
+    let Some(mut raster) = Rig::on(settings(), PipelineKind::Deferred, false) else {
+        return;
+    };
+    if !raster.r.device().caps().gpu_driven() {
+        return;
+    }
+    let shared = build_scene(&mut raster, &roles, false);
+    let a = run_raster(&mut raster, &shared);
+
+    let mut rig = Rig::on(settings(), PipelineKind::VisBuffer, false).expect("rig");
+    let shared = build_scene(&mut rig, &roles, false);
+    // The first frame turns the resolve on; its pipelines build before the next.
+    frame(&mut rig, &shared, 0);
+    assert!(rig.runtime.lock().unwrap().resolve_enabled());
+    rig.wait();
+    frame(&mut rig, &shared, 0);
+    frame(&mut rig, &shared, 1);
+    let b = rig.read();
+    assert_eq!(rig.resolvable(), 3);
+    assert_eq!(rig.resolved_counter(), 3);
+    let c = compare(&a, &b);
+    assert_within_ceilings(&c);
+    // Every role is drawn, by whichever path, but the sign: its default material is one-sided
+    // and the camera sees its back.
+    for role in SceneRole::ALL.into_iter().filter(|r| *r != SceneRole::Sign) {
+        let slot = slot_of(&rig, shared.instance(role));
+        let covered = c.q.iter().filter(|&&i| a.slot(i) == Some(slot)).count();
+        assert!(covered >= 20, "{role:?} covers {covered} pixels");
     }
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

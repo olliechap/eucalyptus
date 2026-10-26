@@ -33,8 +33,9 @@
   `ForwardLightReads` with fallbacks from `GpuScene::forward_bindings`) and its CPU twin.
 - GPU scene deltas fill the RHI staging ring in place (`Device::write_buffer_with`); `FrameReport::staging`
   carries the ring's stats (RHI-06).
-- **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
-  `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
+- The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
+  GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
+- **Missing:** culled and meshlet clusters in the `visbuffer` id raster, `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
@@ -131,7 +132,7 @@ vertices carry the tangent for when it does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | XL | REND-03, GEOM-02, MAT-03, REND-13 | todo |
+| P3a | XL | REND-03, GEOM-02, MAT-03, REND-13 | review |
 
 **Goal.** The `visbuffer` pipeline: geometry writes instance and triangle ids, a classify pass bins
 pixels by material, and each bin resolves into the G-buffer; `r.pipeline = visbuffer` stops falling
@@ -149,6 +150,22 @@ binning test.
 **Done when.** `cargo test -p euc_renderer -p euc_geometry -p euc_materials`; `cargo run -p xtask -- ci`.
 
 **Review.** Co-developed with GEOM-02 and MAT-03 against one shared test scene.
+
+**Built.** `visbuffer.rs`: `PipelineKind::VisBuffer` adds `VisBufferFeature` to the deferred
+features. The id raster (`renderer.vis_raster`, at `MaterialClassify`, after characters' G-buffer
+passes) draws every visible instance an id raster draws at LOD 0 in one-sided, mirrored and
+two-sided groups; `renderer.vis_classify` bins 8 × 8 tiles per material in three compute dispatches,
+with an extra bin of the tiles that hold a default material; `renderer.vis_resolve` writes the
+default material's G-buffer from that bin with the raster's own `GBUFFER_PIXEL_WGSL`. Materials
+resolve their bins (MAT-03) and turn the resolve on while the pipeline runs; their resolve already
+takes texture derivatives from the barycentrics (step 3), and default materials sample no
+textures. The deferred G-buffer pass only clears under `visbuffer`; without `gpu_driven` it draws
+as before (step 4). Tests: `tests/visbuffer.rs` matches the deferred frame on the shared test scene
+(ids, depth, albedo, normals and motion within rounding, FLIP mean ≤ 0.01; lavapipe measures 0
+differing ids and FLIP 6e-6) and bins 64 materials exactly as `classify_tiles`;
+`euc_materials/tests/visbuffer.rs` runs graph and default materials through the real pipeline
+against the raster G-buffer. Follow-up: geometry's culled lists and meshlet records into the id
+raster (it stands down when the meshlet raster has made `vis.ids`).
 
 ### REND-07 Translucency and the forward pass
 

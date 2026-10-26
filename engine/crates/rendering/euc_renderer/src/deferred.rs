@@ -1244,12 +1244,15 @@ impl RenderFeature for DeferredFeature {
         );
         graph.create_texture(SCENE_HDR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
 
+        // The `visbuffer` pipeline draws the opaque scene from ids; the G-buffer pass then only
+        // clears, and nothing is drawn late.
+        let visbuffer = crate::visbuffer::visbuffer_active(ctx);
         graph.add_pass(
             "renderer.gbuffer",
             InsertionPoint::VisibilityBuffer,
             PassKind::Raster,
             move |pass| {
-                let draw = draw_template.declare(pass);
+                let draw = (!visbuffer).then(|| draw_template.declare(pass));
                 for (slot, (name, _)) in targets.iter().enumerate() {
                     if let Some(t) = pass.texture(name) {
                         pass.color_target(slot as u8, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
@@ -1260,7 +1263,9 @@ impl RenderFeature for DeferredFeature {
                 }
                 Box::new(move |ctx| {
                     if ctx.begin_render_pass() {
-                        draw.record(ctx, pipelines.gbuffer);
+                        if let Some(draw) = &draw {
+                            draw.record(ctx, pipelines.gbuffer);
+                        }
                         ctx.end_render_pass();
                     }
                 })
@@ -1274,7 +1279,10 @@ impl RenderFeature for DeferredFeature {
             InsertionPoint::MaterialResolve,
             PassKind::Raster,
             move |pass| {
-                let Some(draw) = draw_template.declare_late(pass) else {
+                let late = (!visbuffer)
+                    .then(|| draw_template.declare_late(pass))
+                    .flatten();
+                let Some(draw) = late else {
                     return Box::new(|_| {});
                 };
                 for (slot, (name, _)) in targets.iter().enumerate() {

@@ -401,10 +401,75 @@ fn vis_decode(id: u32) -> vec2<u32> {
 }
 "#;
 
+/// The default material's G-buffer texel ([`GBUFFER_PIXEL_WGSL`]): one text for the raster
+/// G-buffer pipelines and the visibility buffer's default resolve, so both write the same texel.
+macro_rules! gbuffer_pixel_wgsl {
+    () => {
+        r#"
+struct Surface {
+    base_color: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    emissive: vec3<f32>,
+    occlusion: f32,
+};
+
+// The default opaque material.
+fn material_surface(material: Material, uv: vec2<f32>) -> Surface {
+    var s: Surface;
+    s.base_color = material.base_color.rgb;
+    s.roughness = material.params.x;
+    s.metallic = material.params.y;
+    s.emissive = material.emissive.rgb;
+    s.occlusion = clamp(material.params.w, 0.0, 1.0);
+    return s;
+}
+
+struct GBufferOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal_material: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) ids: u32,
+};
+
+// The default material's G-buffer texel for instance `slot` at `lod`: `normal` is the
+// interpolated, unnormalised world normal, `front` whether the pixel sees the triangle's front,
+// and the clip positions this frame's and last frame's.
+fn gbuffer_pixel(slot: u32, lod: u32, normal: vec3<f32>, front: bool, uv: vec2<f32>, cur_clip: vec4<f32>, prev_clip: vec4<f32>) -> GBufferOut {
+    let info = instance_info[slot];
+    var s = material_surface(materials[info.y], uv);
+    s.base_color = s.base_color * instance_overrides[slot * 2u].rgb;
+    s.emissive = s.emissive + instance_overrides[slot * 2u + 1u].rgb;
+    var n = normalize(normal);
+    if (!front) {
+        n = -n;
+    }
+    var out: GBufferOut;
+    // Alpha is the material occlusion.
+    out.albedo = vec4<f32>(s.base_color, s.occlusion);
+    out.normal_material = vec4<f32>(oct_encode(n), s.roughness, s.metallic);
+    out.emissive = vec4<f32>(s.emissive, 0.0);
+    let cur = cur_clip.xy / cur_clip.w;
+    let prev = prev_clip.xy / prev_clip.w;
+    // Screen-UV offset from last frame to this one.
+    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
+    out.ids = (slot + 1u) | (min(lod, 15u) << 28u);
+    return out;
+}
+"#
+    };
+}
+
+/// Needs [`SCENE_WGSL`]: `Surface`, the default `material_surface`, `GBufferOut` and
+/// `gbuffer_pixel`, which writes the default material's G-buffer texel.
+pub const GBUFFER_PIXEL_WGSL: &str = gbuffer_pixel_wgsl!();
+
 /// Scene draws: the G-buffer, depth-only and overdraw pipelines. Group 2 holds the visible list:
 /// entry `instance_index` is `slot | lod << 28`. The G-buffer pipelines use `vs_static_default`
 /// and `vs_skinned_default`, which drop instances whose material a feature draws.
-pub const GBUFFER_WGSL: &str = r#"
+pub const GBUFFER_WGSL: &str = concat!(
+    r#"
 @group(2) @binding(0) var<storage, read> visible: array<u32>;
 
 struct VsOut {
@@ -537,33 +602,9 @@ fn skinned_vertex(
     return finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv);
 }
 
-struct Surface {
-    base_color: vec3<f32>,
-    roughness: f32,
-    metallic: f32,
-    emissive: vec3<f32>,
-    occlusion: f32,
-};
-
-// The default opaque material.
-fn material_surface(material: Material, uv: vec2<f32>) -> Surface {
-    var s: Surface;
-    s.base_color = material.base_color.rgb;
-    s.roughness = material.params.x;
-    s.metallic = material.params.y;
-    s.emissive = material.emissive.rgb;
-    s.occlusion = clamp(material.params.w, 0.0, 1.0);
-    return s;
-}
-
-struct GBufferOut {
-    @location(0) albedo: vec4<f32>,
-    @location(1) normal_material: vec4<f32>,
-    @location(2) emissive: vec4<f32>,
-    @location(3) motion: vec2<f32>,
-    @location(4) ids: u32,
-};
-
+"#,
+    gbuffer_pixel_wgsl!(),
+    r#"
 @fragment
 fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
     return gbuffer_out(in, front);
@@ -571,25 +612,7 @@ fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
 
 // `fs_gbuffer`'s output, for fragment shaders that wrap it.
 fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
-    let info = instance_info[in.ids.x];
-    var s = material_surface(materials[info.y], in.uv);
-    s.base_color = s.base_color * instance_overrides[in.ids.x * 2u].rgb;
-    s.emissive = s.emissive + instance_overrides[in.ids.x * 2u + 1u].rgb;
-    var n = normalize(in.normal);
-    if (!front) {
-        n = -n;
-    }
-    var out: GBufferOut;
-    // Alpha is the material occlusion.
-    out.albedo = vec4<f32>(s.base_color, s.occlusion);
-    out.normal_material = vec4<f32>(oct_encode(n), s.roughness, s.metallic);
-    out.emissive = vec4<f32>(s.emissive, 0.0);
-    let cur = in.cur_clip.xy / in.cur_clip.w;
-    let prev = in.prev_clip.xy / in.prev_clip.w;
-    // Screen-UV offset from last frame to this one.
-    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
-    out.ids = (in.ids.x + 1u) | (min(in.ids.y, 15u) << 28u);
-    return out;
+    return gbuffer_pixel(in.ids.x, in.ids.y, in.normal, front, in.uv, in.cur_clip, in.prev_clip);
 }
 
 @fragment
@@ -617,7 +640,8 @@ fn fs_mip_level(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_wireframe(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
 }
-"#;
+"#
+);
 
 /// A fullscreen triangle.
 pub const FULLSCREEN_WGSL: &str = r#"
