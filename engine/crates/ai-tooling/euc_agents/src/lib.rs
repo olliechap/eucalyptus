@@ -19,6 +19,8 @@
 //!
 //! - [`TaskPlan`] and [`validate`]: a request split into leaf tasks, stored in
 //!   [`PlanStore::DIR`], and the fixed rules it must pass before any leaf starts.
+//!   [`plan_view`] is the graph the studio's plan review draws, and [`accept_plan`] files a
+//!   plan's leaves once a person accepts it.
 //!
 //! - [`Workspace`]: a task's git worktree on `agents/<task>`, and the check that its diff stays
 //!   inside the task's write set.
@@ -37,6 +39,7 @@ mod gates;
 mod harness;
 mod launch;
 mod plan;
+mod plan_review;
 mod provenance;
 mod tasks;
 mod workspace;
@@ -58,6 +61,10 @@ pub use launch::{
 pub use plan::{
     patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
     PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,
+};
+pub use plan_review::{
+    accept_plan, edit_plan, plan_view, AcceptError, PlanEdgeView, PlanEdit, PlanNode, PlanRules,
+    PlanView,
 };
 pub use provenance::{read_trailers, CommitProvenance, TaskRef, TaskTrailers, TRAILER_KEYS};
 pub use tasks::{

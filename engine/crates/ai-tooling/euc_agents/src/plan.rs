@@ -41,6 +41,9 @@ pub struct TaskPlan {
     /// limit.
     #[serde(default)]
     pub budget_min: Option<u32>,
+    /// The person who accepted the plan; its leaves are then board tasks ([`crate::accept_plan`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_by: Option<String>,
 }
 
 /// One leaf: a board task and what it may touch.

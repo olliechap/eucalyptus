@@ -18,7 +18,7 @@
   the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
   from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
   create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
-  review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
+  review). `plan_review.rs` (`plan_view`, `edit_plan`, `accept_plan`; AGENT-07 review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
   a task moved to review with a workspace carries its gates; AGENT-05 review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
 - **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, review links, the scheduler, the merge queue and
@@ -190,7 +190,7 @@ task id, and the task page lists them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AGENT-01 | todo |
+| P3a | M | AGENT-01 | review |
 
 **Goal.** The studio shows a plan as a graph of its leaves with the validator's problems, and a
 person accepts or edits it before its leaves are filed.
@@ -200,6 +200,11 @@ person accepts or edits it before its leaves are filed.
 **Tests.** Plan view model tests in `euc_agents`; studio page snapshot per the editor-shell pattern.
 
 **Done when.** `cargo test -p euc_agents -p euc_editor`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `plan_review.rs`: `plan_view`, `PlanEdit` and `edit_plan`, `accept_plan`
+(a person only, nothing filed while the validator finds a problem), tested in
+`tests/plan_review.rs`. `euc_editor` moved to the studio's repository, so the page and its snapshot
+are the studio's; it draws `PlanView` as it comes.
 
 **Review.** Accepting a plan files tasks; it never starts a harness by itself.
 
