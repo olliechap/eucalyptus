@@ -34,6 +34,13 @@ Build output goes to `engine/target/`. If the repository sits in a synced folder
 Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and
 `CARGO_INCREMENTAL=0` keep the target folder small.
 
+Claude Code cloud sessions run `.claude/hooks/session-start.sh` when they start. It installs the
+packages above and the cargo-deny the workflow pins, writes a `~/.cargo/config.toml` that keeps
+`xtask ci` inside the session's disk (line-table debug info, none for third-party crates, no
+incremental caches), and builds what `xtask ci` builds in the background, with its log in
+`engine/target/prewarm.log`. `EUC_NO_PREWARM=1` skips that build. It does nothing on a local
+machine.
+
 ## Making a change
 
 - Work on a branch. For a WP, name it `wp/<ID>-<slug>` and set the WP's status to `doing`, then to
