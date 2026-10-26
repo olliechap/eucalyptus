@@ -57,10 +57,10 @@ pub mod shading;
 #[cfg(feature = "tools")]
 pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
 pub use compile::{
-    compile, switch_permutations, validate, wgsl_location, CompileOptions, CompiledGraph,
-    CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, ShaderVariant,
-    SourceMap, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW, VS_DECAL,
-    VS_SKINNED, VS_STATIC, VS_TILE,
+    compile, switch_permutations, validate, validate_with_models, wgsl_location, CompileOptions,
+    CompiledGraph, CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes,
+    ShaderVariant, SourceMap, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW,
+    VS_DECAL, VS_SKINNED, VS_STATIC, VS_TILE,
 };
 pub use decal::{
     decal_layout_desc, decal_merge_layout_desc, DecalDesc, DecalError, DecalId, Decals,

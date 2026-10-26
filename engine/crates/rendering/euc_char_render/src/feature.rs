@@ -62,9 +62,10 @@ use euc_rhi::{
 
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
+use crate::lut::LutJobs;
 use crate::skin::{
-    skin_lut_layer, skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT,
-    SKIN_LUT_FAMILIES, SKIN_LUT_SIZE, SKIN_MODEL_ID,
+    skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
+    SKIN_LUT_SIZE, SKIN_MODEL_ID,
 };
 use crate::CharacterError;
 use crate::SkinProfile;
@@ -126,12 +127,10 @@ fn vs_deformed(
     return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature);
 }
 
-// The profile debug view's colour of a skin family.
+// The profile debug view's colour of a skin family: `PROFILE_PALETTE`.
 fn family_color(family: u32) -> vec3<f32> {
-    var h = (family + 1u) * 747796405u + 2891336453u;
-    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-    h = (h >> 22u) ^ h;
-    return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0 * 0.8 + 0.2;
+    var palette = array<vec3<f32>, 16>({PROFILE_PALETTE});
+    return palette[min(family, 15u)];
 }
 
 // Interleaved gradient noise in [0, 1) at a pixel, moved every frame.
@@ -173,7 +172,37 @@ fn draw_wgsl() -> String {
         .replace("{PROFILE_DEBUG_BIT}", &PROFILE_DEBUG_BIT.to_string())
         .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
+        .replace(
+            "{PROFILE_PALETTE}",
+            &PROFILE_PALETTE
+                .iter()
+                .map(|[r, g, b]| format!("vec3<f32>({r:?}, {g:?}, {b:?})"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
 }
+
+/// The linear albedo `r.char.debug_view` `profile` gives each skin family: sixteen colours far
+/// apart from each other and from the neutral grey (0.5) of characters without skin
+/// (Trubetskoy's distinct colours, read as linear).
+pub const PROFILE_PALETTE: [[f32; 3]; 16] = [
+    [0.902, 0.098, 0.294],
+    [0.235, 0.706, 0.294],
+    [1.0, 0.882, 0.098],
+    [0.263, 0.388, 0.847],
+    [0.961, 0.510, 0.192],
+    [0.569, 0.118, 0.706],
+    [0.275, 0.941, 0.941],
+    [0.941, 0.196, 0.902],
+    [0.737, 0.965, 0.047],
+    [0.980, 0.745, 0.831],
+    [0.0, 0.502, 0.502],
+    [0.863, 0.745, 1.0],
+    [0.604, 0.388, 0.141],
+    [1.0, 0.980, 0.784],
+    [0.502, 0.0, 0.0],
+    [0.0, 0.0, 0.502],
+];
 
 /// A mesh characters are made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -254,6 +283,22 @@ struct CharacterEntry {
     skin: Option<SkinProfile>,
 }
 
+/// A skin family whose live characters disagree on the mean free path
+/// ([`Characters::skin_family_conflicts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinFamilyConflict {
+    pub family: u8,
+    /// The path the family's table layer is made from: the last one set.
+    pub layer_path_mm: [f32; 3],
+    /// Every path its live characters have.
+    pub paths_mm: Vec<[f32; 3]>,
+}
+
+/// The mean free path of families no profile set.
+fn default_mean_free_path() -> [f32; 3] {
+    SkinProfile::with_albedo([1.0; 3]).mean_free_path_mm
+}
+
 #[derive(Default)]
 struct State {
     meshes: Vec<MeshEntry>,
@@ -267,8 +312,8 @@ struct State {
     /// The mean free path each skin family's table layer is made from: the last profile set
     /// for the family. Unset families use [`SkinProfile::with_albedo`]'s.
     families: [Option<[f32; 3]>; SKIN_LUT_FAMILIES as usize],
-    /// A family changed since the table was last made.
-    lut_dirty: bool,
+    /// The table's layers, made off the render thread.
+    lut: LutJobs,
     /// A mesh was added since the curvature buffer was last written.
     curvature_dirty: bool,
 }
@@ -553,13 +598,48 @@ impl Characters {
             .ok_or(CharacterError::UnknownCharacter(id))?;
         entry.skin = profile;
         if let Some(profile) = profile {
-            let family = &mut state.families[usize::from(profile.family & 15)];
-            if *family != Some(profile.mean_free_path_mm) {
-                *family = Some(profile.mean_free_path_mm);
-                state.lut_dirty = true;
-            }
+            state.families[usize::from(profile.family & 15)] = Some(profile.mean_free_path_mm);
+            state.lut.request(profile.mean_free_path_mm);
+            state.lut.request(default_mean_free_path());
         }
         Ok(())
+    }
+
+    /// Blocks until every skin table layer asked for so far is made, so the next frame draws
+    /// with them. Layers are made off the render thread; until then lighting shades skin with
+    /// the plain clamped cosine. For tests, tools and loading screens.
+    pub fn wait_for_skin_lut(&self) {
+        let jobs = self.lock().lut.clone();
+        jobs.wait();
+    }
+
+    /// Skin table layers still being made.
+    pub fn skin_lut_pending(&self) -> usize {
+        self.lock().lut.pending()
+    }
+
+    /// Families that live characters give different mean free paths. A family has one table
+    /// layer, made from the last profile set for it, so every other character of the family
+    /// is lit with a path that is not its own. Empty when each family agrees.
+    pub fn skin_family_conflicts(&self) -> Vec<SkinFamilyConflict> {
+        let state = self.lock();
+        let mut by_family: BTreeMap<u8, Vec<[f32; 3]>> = BTreeMap::new();
+        for profile in state.characters.values().filter_map(|e| e.skin) {
+            let paths = by_family.entry(profile.family & 15).or_default();
+            if !paths.contains(&profile.mean_free_path_mm) {
+                paths.push(profile.mean_free_path_mm);
+            }
+        }
+        by_family
+            .into_iter()
+            .filter(|(_, paths)| paths.len() > 1)
+            .map(|(family, paths)| SkinFamilyConflict {
+                family,
+                layer_path_mm: state.families[usize::from(family)]
+                    .unwrap_or_else(default_mean_free_path),
+                paths_mm: paths,
+            })
+            .collect()
     }
 
     /// The character's skin profile, from [`Self::set_skin`].
@@ -743,6 +823,8 @@ struct Gpu {
     curvature: Option<(Buffer, u32)>,
     /// The skin table, made when the first skinned character is drawn.
     lut: Option<Texture>,
+    /// The mean free path each layer was last written from.
+    lut_layers: [Option<[f32; 3]>; SKIN_LUT_FAMILIES as usize],
 }
 
 /// Skins characters on the GPU and draws them into the G-buffer. See the module docs.
@@ -1018,16 +1100,17 @@ fn grow(
     }
 }
 
-/// Makes the skin table (on first use) and writes its layers: each family's from its mean free
-/// path, a layer per distinct path.
+/// Makes the skin table (on first use) and writes each layer whose wanted mean free path is
+/// ready and differs from what the layer holds; asks for the paths not ready yet.
 fn write_skin_lut(
     device: &Device,
-    slot: &mut Option<Texture>,
-    families: &[Option<[f32; 3]>; SKIN_LUT_FAMILIES as usize],
+    gpu: &mut Gpu,
+    wanted: &[[f32; 3]; SKIN_LUT_FAMILIES as usize],
+    jobs: &LutJobs,
 ) -> Result<(), RenderError> {
     let size = SKIN_LUT_SIZE;
-    let texture = match slot {
-        Some(t) => *t,
+    let texture = match gpu.lut {
+        Some(t) => t,
         None => {
             let t = device.create_texture(
                 &TextureDesc::d2(
@@ -1039,28 +1122,32 @@ fn write_skin_lut(
                 )
                 .with_layers(SKIN_LUT_FAMILIES as u16),
             )?;
-            *slot = Some(t);
+            gpu.lut = Some(t);
             t
         }
     };
-    let default = SkinProfile::with_albedo([1.0; 3]).mean_free_path_mm;
-    let mut made: Vec<([f32; 3], Vec<u8>)> = Vec::new();
-    for (layer, family) in families.iter().enumerate() {
-        let path = family.unwrap_or(default);
-        if !made.iter().any(|(p, _)| *p == path) {
-            let texels: Vec<u8> = skin_lut_layer(path)
-                .iter()
-                .flat_map(|t| [t[0], t[1], t[2], 1.0])
-                .flat_map(|v| euc_rhi::f32_to_f16(v).to_le_bytes())
-                .collect();
-            made.push((path, texels));
+    for (layer, path) in wanted.iter().enumerate() {
+        if gpu.lut_layers[layer] == Some(*path) {
+            continue;
         }
-        let texels = &made.iter().find(|(p, _)| *p == path).expect("made above").1;
+        let Some(texels) = jobs.get(*path) else {
+            jobs.request(*path);
+            continue;
+        };
         let region = TextureRegion {
             origin: [0, 0, layer as u32],
             ..TextureRegion::full(size, size)
         };
-        device.write_texture(texture, &region, texels, None)?;
+        device.write_texture(texture, &region, &texels, None)?;
+        gpu.lut_layers[layer] = Some(*path);
+    }
+    if gpu
+        .lut_layers
+        .iter()
+        .zip(wanted)
+        .all(|(l, w)| *l == Some(*w))
+    {
+        jobs.retain(wanted);
     }
     Ok(())
 }
@@ -1077,6 +1164,12 @@ impl RenderFeature for CharacterFeature {
             InsertionPoint::VisibilityBuffer,
             SHADOW_DEPTH,
             UseKind::Modify,
+        ));
+        // The skin table lighting looks up by name.
+        uses.push(ResourceUse::new(
+            InsertionPoint::VisibilityBuffer,
+            SKIN_LUT,
+            UseKind::Create,
         ));
         uses
     }
@@ -1135,6 +1228,7 @@ impl RenderFeature for CharacterFeature {
             visible: None,
             curvature: None,
             lut: None,
+            lut_layers: [None; SKIN_LUT_FAMILIES as usize],
         });
         Ok(())
     }
@@ -1260,9 +1354,11 @@ impl RenderFeature for CharacterFeature {
                     .collect()
             });
         state.curvature_dirty = false;
-        let lut_layers = (any_skin && (state.lut_dirty || gpu.lut.is_none())).then(|| {
-            state.lut_dirty = false;
-            state.families
+        let lut = any_skin.then(|| {
+            let wanted = state
+                .families
+                .map(|f| f.unwrap_or_else(default_mean_free_path));
+            (wanted, state.lut.clone())
         });
         drop(state);
         skinning.prepare(ctx)?;
@@ -1281,8 +1377,8 @@ impl RenderFeature for CharacterFeature {
                 device.write_buffer(buffer, 0, &bytes)?;
             }
         }
-        if let Some(families) = lut_layers {
-            write_skin_lut(device, &mut gpu.lut, &families)?;
+        if let Some((wanted, jobs)) = lut {
+            write_skin_lut(device, gpu, &wanted, &jobs)?;
         }
         if self.draws.is_empty() {
             return Ok(());
@@ -1319,7 +1415,9 @@ impl RenderFeature for CharacterFeature {
         if !shadow && graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
         }
-        if let (false, Some(lut)) = (shadow, gpu.lut) {
+        // Lighting gets the table once every layer is written.
+        let complete = gpu.lut_layers.iter().all(Option::is_some);
+        if let (false, true, Some(lut)) = (shadow, complete, gpu.lut) {
             graph.import_texture(SKIN_LUT, lut, TextureState::ShaderRead);
         }
         // Cull to the view's frustum, with the jitter its uniforms carry.
@@ -1477,6 +1575,26 @@ impl RenderFeature for CharacterFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_palette_colours_are_far_apart_and_from_grey() {
+        let distance = |a: [f32; 3], b: [f32; 3]| {
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+        for (i, a) in PROFILE_PALETTE.iter().enumerate() {
+            assert!(distance(*a, [0.5; 3]) > 0.25, "family {i} is near the grey");
+            for (j, b) in PROFILE_PALETTE.iter().enumerate().skip(i + 1) {
+                assert!(
+                    distance(*a, *b) > 0.2,
+                    "families {i} and {j}: {a:?} and {b:?}"
+                );
+            }
+        }
+        // Every entry is in the shader.
+        let wgsl = draw_wgsl();
+        assert!(!wgsl.contains("{PROFILE_PALETTE}"));
+        assert_eq!(wgsl.matches("vec3<f32>(0.902").count(), 1);
+    }
 
     #[test]
     fn spheres_outside_a_plane_are_culled_and_broken_ones_kept() {

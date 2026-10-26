@@ -172,7 +172,15 @@ fn with_surfaces(
     registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions))?;
-    registry.register(MaterialSurface::new(root))?;
+    // The shading models the client registers (`euc_client`), so graphs naming them compile.
+    registry.register(
+        MaterialSurface::new(root).with_shading_models(
+            [euc_materials::ShadingModelId(
+                euc_char_render::SKIN_MODEL_ID,
+            )]
+            .into(),
+        ),
+    )?;
     registry.register(GameplaySurface::new(root))?;
     registry.register(NarrativeSurface::new(root))?;
     registry.register(AudioSurface::new(root))?;

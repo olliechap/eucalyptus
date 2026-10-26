@@ -253,6 +253,8 @@ struct Shared {
     sun: Option<SunState>,
     stats: LightingStats,
     timer: GpuTimer,
+    /// Why the resolve for the scene's current shading models failed to build.
+    model_error: Option<String>,
 }
 
 impl Default for Shared {
@@ -280,6 +282,7 @@ impl Default for Shared {
             sun: None,
             stats: LightingStats::default(),
             timer: GpuTimer::default(),
+            model_error: None,
         }
     }
 }
@@ -295,6 +298,15 @@ pub(crate) struct BakeRestore {
 pub struct LightingHandle(Arc<Mutex<Shared>>);
 
 impl LightingHandle {
+    /// Why the resolve for the GPU scene's current shading models failed to build, such as a
+    /// model's WGSL that does not compile. Lighting then keeps the last resolve that built (at
+    /// registration, the standard model alone), where unknown model ids shade as the standard
+    /// dielectric, and does not try that table again. `None` when the resolve matches the
+    /// table.
+    pub fn shading_model_error(&self) -> Option<String> {
+        self.lock().model_error.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Shared> {
         match self.0.lock() {
             Ok(guard) => guard,
@@ -814,8 +826,9 @@ pub struct LightingFeature {
     views: HashMap<ViewId, ViewState>,
     denoiser: TemporalAtrous,
     timer: GpuTimer,
-    /// The shading-model table the resolve was built for: its generation and the graph names
-    /// of its resources, in binding order.
+    /// The shading-model table the resolve was last asked to build for: its generation, and
+    /// the graph names of the resources of the table the resolve was built with, in binding
+    /// order.
     models: (u64, Vec<String>),
 }
 
@@ -1024,17 +1037,30 @@ impl RenderFeature for LightingFeature {
             hdr,
         )?;
         // The shadow maps, the LTC table for area lights, then the shading models' resources.
+        // A table whose models do not build leaves the standard resolve.
         let models = ctx.scene.shading_models();
-        let (resolve, shadow_layout) = Self::resolve_pipeline(
-            device,
-            ctx.shaders,
-            [view, tex7_layout, data_layout],
-            models,
-        )?;
-        self.models = (
-            models.generation(),
-            models.resources().map(|r| r.graph_name.clone()).collect(),
-        );
+        let layouts = [view, tex7_layout, data_layout];
+        let (resolve, shadow_layout) =
+            match Self::resolve_pipeline(device, ctx.shaders, layouts, models) {
+                Ok(built) => {
+                    self.models = (
+                        models.generation(),
+                        models.resources().map(|r| r.graph_name.clone()).collect(),
+                    );
+                    self.shared.lock().model_error = None;
+                    built
+                }
+                Err(err) => {
+                    self.models = (models.generation(), Vec::new());
+                    self.shared.lock().model_error = Some(err.to_string());
+                    Self::resolve_pipeline(
+                        device,
+                        ctx.shaders,
+                        layouts,
+                        &ShadingModelTable::default(),
+                    )?
+                }
+            };
         // The LTC table as two textures: M⁻¹ (a, b, c, d) and the Fresnel weights.
         let size = LTC_SIZE as u32;
         let ltc_texture = |label: &str, texel: fn(&[f32; 6]) -> [f32; 4]| {
@@ -1409,19 +1435,29 @@ impl LightingFeature {
         let device = ctx.device;
         let models = ctx.scene.shading_models();
         if self.models.0 != models.generation() {
-            let (resolve, shadow_layout) = Self::resolve_pipeline(
+            // Tried once per table: a resolve that fails keeps the last good one, whose
+            // resources stay bound.
+            match Self::resolve_pipeline(
                 device,
                 ctx.shaders,
                 [gpu.view_layout, gpu.tex7_layout, gpu.data_layout],
                 models,
-            )?;
-            gpu.resolve = resolve;
-            gpu.shadow_layout = shadow_layout;
-            self.gpu = Some(gpu);
-            self.models = (
-                models.generation(),
-                models.resources().map(|r| r.graph_name.clone()).collect(),
-            );
+            ) {
+                Ok((resolve, shadow_layout)) => {
+                    gpu.resolve = resolve;
+                    gpu.shadow_layout = shadow_layout;
+                    self.gpu = Some(gpu);
+                    self.models = (
+                        models.generation(),
+                        models.resources().map(|r| r.graph_name.clone()).collect(),
+                    );
+                    self.shared.lock().model_error = None;
+                }
+                Err(err) => {
+                    self.models.0 = models.generation();
+                    self.shared.lock().model_error = Some(err.to_string());
+                }
+            }
         }
         let model_names = self.models.1.clone();
         let origin = ctx.scene.origin();

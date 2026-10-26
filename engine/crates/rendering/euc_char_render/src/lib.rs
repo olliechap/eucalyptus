@@ -16,6 +16,7 @@ mod agent_surface;
 mod components;
 mod feature;
 mod lod;
+mod lut;
 mod sample;
 pub mod skin;
 
@@ -28,7 +29,8 @@ pub use euc_geometry::{
 };
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
-    CharacterStats, Characters, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
+    CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
+    PROFILE_PALETTE,
 };
 pub use lod::{
     screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,

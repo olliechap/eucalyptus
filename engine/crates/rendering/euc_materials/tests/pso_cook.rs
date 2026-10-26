@@ -3,12 +3,14 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use euc_materials::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
     standard_particle_material, BlobLibrary, Material, MaterialDomain, MaterialError,
-    MaterialGraph, MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp, ParticleLighting,
-    PipelineSpec, PsoCook, PsoManifest, StaticSwitchDecl, PSO_MANIFEST_FILE, STANDARD_OPAQUE,
-    STANDARD_TRANSLUCENT,
+    MaterialGraph, MaterialInstance, MaterialLibrary, MaterialRuntime, MaterialSettings, NodeOp,
+    ParticleLighting, PipelineSpec, PsoCook, PsoManifest, ShaderDiagnostic, ShadingModelId,
+    StaticSwitchDecl, PSO_MANIFEST_FILE, STANDARD_OPAQUE, STANDARD_TRANSLUCENT,
 };
 use euc_renderer::{Renderer, RendererDesc};
 use euc_rhi::Device;
@@ -353,4 +355,47 @@ fn the_cook_matches_the_runtime_with_lit_particle_stages() {
         euc_materials::particle_inputs_layout_desc()
     );
     record("materials.standard.particle_flipbook.particle.test_quads_lit");
+}
+
+#[test]
+fn a_registered_model_validates_compiles_and_cooks_off_the_runtime() {
+    // A graph naming model 3, which the app registers with its runtime.
+    let mut material = standard_material(MaterialDomain::Surface);
+    material.name = "test.model3".into();
+    material.graph.shading_model = ShadingModelId(3);
+    let models: BTreeSet<ShadingModelId> = [ShadingModelId(3)].into();
+    let includes = Default::default();
+    let refused = |d: &[ShaderDiagnostic]| {
+        d.iter()
+            .any(|d| d.message.contains("shading model 3 is not registered"))
+    };
+
+    assert!(refused(&material.graph.validate(&includes)));
+    assert!(!refused(
+        &material.graph.validate_with_models(&includes, &models)
+    ));
+
+    let mut library = MaterialLibrary::new(settings());
+    library.add_material(material.clone()).unwrap();
+    let compiled = |library: &MaterialLibrary| {
+        library
+            .compile(&material, None)
+            .unwrap()
+            .iter()
+            .all(|p| p.compiled.is_some())
+    };
+    assert!(!compiled(&library));
+    library.set_shading_models(models.clone());
+    assert_eq!(library.shading_models(), &models);
+    assert!(compiled(&library));
+    assert!(library.permutation_report().materials.len() == 1);
+
+    let mut cook = PsoCook::new(settings());
+    cook.add_material(material).unwrap();
+    assert!(
+        cook.manifest().is_err(),
+        "unregistered, the cook refuses it"
+    );
+    cook.set_shading_models(models);
+    assert!(!cook.manifest().unwrap().records.is_empty());
 }

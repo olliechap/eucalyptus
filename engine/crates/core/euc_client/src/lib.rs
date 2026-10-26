@@ -60,7 +60,9 @@ pub use client::{
 };
 pub use content::{content_source, packaged_content};
 pub use euc_asset_pipeline::{Content, ContentSource};
-pub use features::{Features, WorldFeatures, FEATURES, FEATURES_2D, FEATURES_WORLD_2D};
+pub use features::{
+    shading_models, Features, WorldFeatures, FEATURES, FEATURES_2D, FEATURES_WORLD_2D,
+};
 pub use input::{Input, InputDesc, PLAYER};
 pub use overlay::OVERLAY_NODE_ID;
 pub use run::{frame, run, start_game, Game};

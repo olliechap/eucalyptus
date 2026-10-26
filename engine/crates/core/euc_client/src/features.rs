@@ -13,9 +13,15 @@ use euc_materials::{
     SharedRuntime,
 };
 use euc_post::{PostFeature, PostHandle};
-use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer};
+use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer, ShadingModelDesc};
 use euc_ui::{UiFeature, UiFrameHandle};
 use euc_vfx::{Vfx, VfxFeature};
+
+/// The shading models besides the standard one that the world features register, for lighting
+/// to evaluate and material graphs to name: the skin model characters write (CHAR-02).
+pub fn shading_models() -> Vec<ShadingModelDesc> {
+    vec![euc_char_render::skin_shading_model()]
+}
 
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
 /// it adds them.
@@ -157,10 +163,11 @@ impl WorldFeatures {
         materials
             .add_material(standard_material(MaterialDomain::Surface))
             .map_err(|e| e.to_string())?;
-        // The skin shading model the characters write (CHAR-02), for lighting to evaluate.
-        materials
-            .register_shading_model(euc_char_render::skin_shading_model())
-            .map_err(|e| e.to_string())?;
+        for model in shading_models() {
+            materials
+                .register_shading_model(model)
+                .map_err(|e| e.to_string())?;
+        }
         let runtime = materials.shared();
         renderer
             .add_feature(Box::new(MaterialFeature::new(runtime.clone())))
@@ -220,5 +227,29 @@ impl WorldFeatures {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_materials::ShadingModelRegistry;
+    use euc_renderer::{decode_model_word, model_word, MODEL_PARAM_BITS};
+
+    /// Every model the client registers fits the G-buffer's model word (review note N10).
+    #[test]
+    fn every_registered_model_layout_fits() {
+        let mut registry = ShadingModelRegistry::new();
+        let models = super::shading_models();
+        assert!(!models.is_empty());
+        for model in models {
+            assert!((1..=14).contains(&model.id), "{}", model.name);
+            assert!(u32::from(model.param_bits) <= MODEL_PARAM_BITS);
+            assert_eq!(model.extra_gbuffer_bytes, 0);
+            // The word survives the emissive target's f16 alpha at its largest parameter.
+            let word = model_word(model.id, model.max_param());
+            let alpha = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(word as f32));
+            assert_eq!(decode_model_word(alpha), (model.id, model.max_param()));
+            registry.register(model).expect("the registry takes it");
+        }
     }
 }
