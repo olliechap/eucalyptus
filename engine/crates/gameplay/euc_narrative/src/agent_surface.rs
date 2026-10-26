@@ -375,7 +375,7 @@ impl AgentSurface for NarrativeSurface {
                 "The journal of a run: mission state, objectives with counts, branch answers, the checkpoints it can go back to, armed and latched nodes, and the journal hash.",
                 Permission::WorldRead,
             )
-.example("A run's journal", serde_json::json!({"run": "m1"}))
+            .example("A run's journal", serde_json::json!({"run": "m1"}))
             .input(run_only),
             ToolDesc::new(
                 "narrative_skip_to_checkpoint",
@@ -383,7 +383,7 @@ impl AgentSurface for NarrativeSurface {
                 "Moves a run to a checkpoint. One it already reached is restored: the journal rewinds there and what follows it plays again. Otherwise the bot plays on until that checkpoint, or the next one when none is given.",
                 Permission::WorldWrite,
             )
-.example("Skip ahead", serde_json::json!({"run": "m1"}))
+            .example("Skip ahead", serde_json::json!({"run": "m1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -403,7 +403,7 @@ impl AgentSurface for NarrativeSurface {
                     "Debug builds only. Raises one event in a run's journal by hand, as if gameplay had: a named gameplay event (the default), a trigger volume entered, a prompt used, a clock window, a weather state, a finished conversation, or an item count. Returns the effects and the journal.",
                     Permission::WorldWrite,
                 )
-.example("Set a story flag", serde_json::json!({"run": "m1", "name": "met_captain"}))
+                .example("Set a story flag", serde_json::json!({"run": "m1", "name": "met_captain"}))
                 .input(json!({
                     "type": "object",
                     "properties": {

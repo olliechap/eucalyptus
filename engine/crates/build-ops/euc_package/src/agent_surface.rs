@@ -193,7 +193,7 @@ impl AgentSurface for PackageSurface {
                 "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
                 Permission::AssetWrite,
             )
-.example("Pack a build", serde_json::json!({"executable": "target/release/harbour-run", "product": "Harbour Run"}))
+            .example("Pack a build", serde_json::json!({"executable": "target/release/harbour-run", "product": "Harbour Run"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -213,7 +213,7 @@ impl AgentSurface for PackageSurface {
                 "Checks a packed image folder or archive this server packed: the manifest signature with this server's key, the manifest hash, every file, and each .mpak through its Merkle root. `ok` is false with the reason when a check fails.",
                 Permission::AssetRead,
             )
-.example("Check a package", serde_json::json!({"path": "build/package/harbour-run.mpak"}))
+            .example("Check a package", serde_json::json!({"path": "build/package/harbour-run.mpak"}))
             .input(json!({
                 "type": "object",
                 "properties": { "path": { "type": "string" } },

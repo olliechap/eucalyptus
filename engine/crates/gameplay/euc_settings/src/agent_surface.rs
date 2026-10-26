@@ -563,8 +563,8 @@ impl AgentSurface for SettingsSurface {
                 "Saves a game or project setting in its config file, or removes it when value is null so the default applies. Only live settings can be saved. Returns the rules the new values break.",
                 Permission::AssetWrite,
             )
-.example("Cap frames at 120", serde_json::json!({"key": "kernel.pacing_hz", "value": 120}))
-.example("Back to the default", serde_json::json!({"key": "kernel.pacing_hz", "value": null}))
+            .example("Cap frames at 120", serde_json::json!({"key": "kernel.pacing_hz", "value": 120}))
+            .example("Back to the default", serde_json::json!({"key": "kernel.pacing_hz", "value": null}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -591,7 +591,7 @@ impl AgentSurface for SettingsSurface {
                 "Reads the headless store's machine document (display, graphics, the GPU probe) or profile document (controls, audio, interface, bindings), non-default values only.",
                 Permission::WorldRead,
             )
-.example("This machine's settings", serde_json::json!({"store": "machine"}))
+            .example("This machine's settings", serde_json::json!({"store": "machine"}))
             .input(json!({
                 "type": "object",
                 "properties": { "store": { "type": "string", "enum": ["machine", "profile"] } },
@@ -604,7 +604,7 @@ impl AgentSurface for SettingsSurface {
                 "Writes rows in the headless store as the Settings screen does: display rows are staged (settings_revert_display puts them back), others are saved. Session locks refuse what they forbid; refused rows come back with the reason.",
                 Permission::WorldWrite,
             )
-.example("Cap frames at 60", serde_json::json!({"patch": {"kernel.pacing_hz": 60}}))
+            .example("Cap frames at 60", serde_json::json!({"patch": {"kernel.pacing_hz": 60}}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -630,7 +630,7 @@ impl AgentSurface for SettingsSurface {
                 "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
                 Permission::WorldWrite,
             )
-.example("Pin the frame cap", serde_json::json!({"locks": [{"key": "kernel.pacing", "value": "low_latency", "reason": "settings.locked_by_mode"}]}))
+            .example("Pin the frame cap", serde_json::json!({"locks": [{"key": "kernel.pacing", "value": "low_latency", "reason": "settings.locked_by_mode"}]}))
             .input(json!({
                 "type": "object",
                 "properties": {

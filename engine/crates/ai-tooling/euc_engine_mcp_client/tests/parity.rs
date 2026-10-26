@@ -40,8 +40,8 @@ fn stdio(root: &Path) -> impl Transport {
     Stdio::connect(to_server, BufReader::new(from_server), "parity").unwrap()
 }
 
-/// `eucalyptus-mcp serve --http`'s server on a free loopback port.
-fn http(root: &Path) -> Http {
+/// `eucalyptus-mcp serve --http`'s server on a free loopback port: its address and a client.
+fn http(root: &Path) -> (String, Http) {
     let root = root.to_path_buf();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -52,7 +52,9 @@ fn http(root: &Path) -> Http {
         tx.send(server.local_addr().unwrap().to_string()).unwrap();
         let _ = server.serve();
     });
-    Http::connect(&rx.recv().unwrap(), "parity").unwrap()
+    let addr = rx.recv().unwrap();
+    let client = Http::connect(&addr, "parity").unwrap();
+    (addr, client)
 }
 
 /// Times differ from run to run; everything else must not.
@@ -119,9 +121,10 @@ fn script<T: Transport>(client: &mut Client<T>) -> Vec<Result<Value, String>> {
 
 #[test]
 fn the_same_calls_give_the_same_results_over_every_transport() {
-    let local = script(&mut Client::new(in_process(&scratch("in-process"))));
-    let piped = script(&mut Client::new(stdio(&scratch("stdio"))));
-    let remote = script(&mut Client::new(http(&scratch("http"))));
+    let roots = [scratch("in-process"), scratch("stdio"), scratch("http")];
+    let local = script(&mut Client::new(in_process(&roots[0])));
+    let piped = script(&mut Client::new(stdio(&roots[1])));
+    let remote = script(&mut Client::new(http(&roots[2]).1));
     assert_eq!(local.len(), 12);
     // The script reaches real results and real refusals.
     assert!(local[3].is_ok(), "{:?}", local[3]);
@@ -131,4 +134,24 @@ fn the_same_calls_give_the_same_results_over_every_transport() {
         assert_eq!(a, b, "call {i}: in process and stdio differ");
         assert_eq!(a, c, "call {i}: in process and HTTP differ");
     }
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn a_dropped_http_client_ends_its_session() {
+    // The server holds 32 sessions; each dropped client must free its own.
+    let root = scratch("http-drop");
+    let (addr, _) = http(&root);
+    for _ in 0..40 {
+        let mut client = Client::new(Http::connect(&addr, "parity").unwrap());
+        client
+            .surface()
+            .namespaces(&args::SurfaceNamespacesArgs::default())
+            .unwrap();
+    }
+    let mut last = Client::new(Http::connect(&addr, "parity").unwrap());
+    assert!(last.surface().namespaces(&Default::default()).is_ok());
+    let _ = std::fs::remove_dir_all(root);
 }

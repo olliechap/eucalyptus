@@ -485,7 +485,7 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "Lists the tools in one namespace with their summaries, permissions and input schemas.",
             Permission::CatalogueRead,
         )
-.example("The asset tools", serde_json::json!({"namespace": "asset"}))
+        .example("The asset tools", serde_json::json!({"namespace": "asset"}))
         .input(json!({
             "type": "object",
             "properties": {
@@ -500,7 +500,7 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "Finds tools whose name, title or summary match the query words, best first.",
             Permission::CatalogueRead,
         )
-.example("Tools that preview meshes", serde_json::json!({"query": "mesh preview"}))
+        .example("Tools that preview meshes", serde_json::json!({"query": "mesh preview"}))
         .input(json!({
             "type": "object",
             "properties": {

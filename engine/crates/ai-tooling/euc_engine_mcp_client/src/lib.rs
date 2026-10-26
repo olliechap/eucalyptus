@@ -12,9 +12,8 @@
 //! streamable HTTP to `eucalyptus-mcp serve --http`. A tool that refuses a call comes back as
 //! [`ClientError::Tool`] with the message the tool wrote, whichever transport carried it.
 //!
-//! `tests/catalogue.rs` fails when `catalogue.json` no longer matches the server's tools; run
-//! `eucalyptus-mcp catalogue --out engine/crates/ai-tooling/euc_engine_mcp_client/catalogue.json`
-//! from the project root to bring it up to date.
+//! A change to any tool's arguments means regenerating `catalogue.json`: `tests/catalogue.rs`
+//! fails until it matches the server again, and prints [`REFRESH`], the command that does it.
 
 #![forbid(unsafe_code)]
 
@@ -22,12 +21,19 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio as Piped};
+use std::time::Duration;
 
 use euc_agent_surface::{CallContext, Registry, ToolError};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 include!(concat!(env!("OUT_DIR"), "/tools.rs"));
+
+/// Run from the project root, rewrites `catalogue.json` from the server's tools.
+pub const REFRESH: &str = "cargo run --manifest-path engine/Cargo.toml -p euc_engine_mcp --bin eucalyptus-mcp -- catalogue --root . --out engine/crates/ai-tooling/euc_engine_mcp_client/catalogue.json";
+
+/// How long a wire transport waits for the server to read or answer one message.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The protocol revision the wire transports ask for.
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -219,7 +225,9 @@ impl<W: Write, R: BufRead> Drop for Stdio<W, R> {
     }
 }
 
-/// MCP streamable HTTP: one POST to `/mcp` per message, in the session `initialize` opened.
+/// MCP streamable HTTP: one POST to `/mcp` per message, in the session `initialize` opened. The
+/// session is ended with a `DELETE` when the transport is dropped, since the server keeps a
+/// session until then and holds only so many.
 pub struct Http {
     addr: String,
     session: String,
@@ -229,14 +237,14 @@ pub struct Http {
 impl Http {
     /// Opens a session at `addr` (`127.0.0.1:7341`) as `client`.
     pub fn connect(addr: &str, client: &str) -> Result<Self, ClientError> {
-        let (headers, _) = post(addr, None, &initialize(client))?;
+        let (headers, _) = send(addr, "POST", None, Some(&initialize(client)))?;
         let session = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
             .map(|(_, v)| v.clone())
             .ok_or_else(|| ClientError::Protocol("initialize gave no Mcp-Session-Id".into()))?;
         let initialized: Value = serde_json::from_str(INITIALIZED).expect("constant");
-        post(addr, Some(&session), &initialized)?;
+        send(addr, "POST", Some(&session), Some(&initialized))?;
         Ok(Self {
             addr: addr.to_string(),
             session,
@@ -255,20 +263,34 @@ impl Transport for Http {
         self.next_id += 1;
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": { "name": tool, "arguments": args } });
-        let (_, body) = post(&self.addr, Some(&self.session), &message)?;
+        let (_, body) = send(&self.addr, "POST", Some(&self.session), Some(&message))?;
         tool_result(body.ok_or_else(|| ClientError::Protocol("no response body".into()))?)
+    }
+}
+
+impl Drop for Http {
+    fn drop(&mut self) {
+        // Best effort: a server that has gone away has no session to free.
+        let _ = send(&self.addr, "DELETE", Some(&self.session), None);
     }
 }
 
 /// An HTTP response's headers and JSON body, if it has one.
 type Reply = (Vec<(String, String)>, Option<Value>);
 
-/// One POST to `/mcp`.
-fn post(addr: &str, session: Option<&str>, message: &Value) -> Result<Reply, ClientError> {
+/// One request to `/mcp`.
+fn send(
+    addr: &str,
+    method: &str,
+    session: Option<&str>,
+    message: Option<&Value>,
+) -> Result<Reply, ClientError> {
     let mut stream = TcpStream::connect(addr)?;
-    let body = message.to_string();
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    let body = message.map(Value::to_string).unwrap_or_default();
     let mut head = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMCP-Protocol-Version: {PROTOCOL_VERSION}\r\nContent-Length: {}\r\n",
+        "{method} /mcp HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMCP-Protocol-Version: {PROTOCOL_VERSION}\r\nContent-Length: {}\r\n",
         body.len()
     );
     if let Some(session) = session {

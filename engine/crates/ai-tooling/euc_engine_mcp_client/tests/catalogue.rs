@@ -13,6 +13,7 @@ fn the_committed_catalogue_matches_the_server() {
     let served = euc_engine_mcp::export_catalogue(&crate_dir.join("../../../..")).unwrap();
     assert!(
         committed == served,
-        "catalogue.json is out of date; from the project root run\n  cargo run -p euc_engine_mcp --bin eucalyptus-mcp -- catalogue --root . --out engine/crates/ai-tooling/euc_engine_mcp_client/catalogue.json"
+        "catalogue.json is out of date; from the project root run\n  {}",
+        euc_engine_mcp_client::REFRESH
     );
 }
