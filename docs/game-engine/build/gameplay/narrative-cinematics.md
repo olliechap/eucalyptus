@@ -21,8 +21,9 @@
 - `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob,
   keyed by authored ids so it loads into a patched mission, and `save::JournalSaves`,
   gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
-- **Missing:** the mission plugin, other sequencer tracks,
-  spline cameras, the agent surface. Settings: 9 keys, 2 live.
+- `tracks`: animation, sound, music, subtitle and gameplay-effect tracks, spline camera rails,
+  and skips that land on the played-through state (NARR-05, review).
+- **Missing:** the mission plugin, game-defined tracks, the agent surface. Settings: 9 keys, 2 live.
 
 ## Work packages
 
@@ -101,7 +102,7 @@ with sound events posted through ids (no mixer dependency).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MATH-04 | todo |
+| P3a | L | MATH-04 | review |
 
 **Goal.** Animation, audio, subtitle and event tracks beside camera shots, spline cameras, skip, for
 the slice's ending beat.
