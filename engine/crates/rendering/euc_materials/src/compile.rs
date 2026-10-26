@@ -1942,8 +1942,18 @@ pub fn switch_permutations(graph: &MaterialGraph) -> Vec<BTreeMap<String, bool>>
 }
 
 /// Compiles every static permutation and gathers all diagnostics, errors first. Only the
-/// standard shading model counts as registered here; [`compile`] takes the registered ones.
+/// standard shading model counts as registered here; [`validate_with_models`] takes the
+/// registered ones.
 pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderDiagnostic> {
+    validate_with_models(graph, includes, &BTreeSet::new())
+}
+
+/// [`validate`] with `shading_models` registered besides the standard one.
+pub fn validate_with_models(
+    graph: &MaterialGraph,
+    includes: &ShaderIncludes,
+    shading_models: &BTreeSet<ShadingModelId>,
+) -> Vec<ShaderDiagnostic> {
     let mut all = Vec::new();
     let permutations = if graph.static_switches.len() > 8 {
         all.push(ShaderDiagnostic::error(format!(
@@ -1960,7 +1970,7 @@ pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderD
             includes: includes.clone(),
             limits: None,
             variant: ShaderVariant::Raster,
-            shading_models: BTreeSet::new(),
+            shading_models: shading_models.clone(),
         };
         match compile(graph, &options) {
             Ok(compiled) => all.extend(compiled.warnings),
@@ -1976,6 +1986,15 @@ impl MaterialGraph {
     /// Type-checks every permutation. Empty means the graph compiles.
     pub fn validate(&self, includes: &ShaderIncludes) -> Vec<ShaderDiagnostic> {
         validate(self, includes)
+    }
+
+    /// [`Self::validate`] with `shading_models` registered besides the standard one.
+    pub fn validate_with_models(
+        &self,
+        includes: &ShaderIncludes,
+        shading_models: &BTreeSet<ShadingModelId>,
+    ) -> Vec<ShaderDiagnostic> {
+        validate_with_models(self, includes, shading_models)
     }
 
     /// Compiles one permutation. The resolve variant of a domain other than Surface is

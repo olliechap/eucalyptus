@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderCost, ShaderDiagnostic,
 };
-use crate::graph::MaterialDomain;
 use crate::graph::MaterialGraph;
+use crate::graph::{MaterialDomain, ShadingModelId};
 use crate::material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
     standard_particle_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
@@ -154,6 +154,8 @@ pub struct MaterialLibrary {
     materials: BTreeMap<String, Material>,
     instances: BTreeMap<String, MaterialInstance>,
     includes: BTreeMap<String, String>,
+    /// The shading models the app registers, which graphs may name.
+    shading_models: BTreeSet<ShadingModelId>,
 }
 
 impl MaterialLibrary {
@@ -184,6 +186,17 @@ impl MaterialLibrary {
             library.materials.insert(material.name.clone(), material);
         }
         library
+    }
+
+    /// The shading models the app registers with its runtime
+    /// ([`crate::MaterialRuntime::register_shading_model`]), so graphs naming them compile here
+    /// as they do there. The standard model needs no entry.
+    pub fn set_shading_models(&mut self, ids: BTreeSet<ShadingModelId>) {
+        self.shading_models = ids;
+    }
+
+    pub fn shading_models(&self) -> &BTreeSet<ShadingModelId> {
+        &self.shading_models
     }
 
     pub fn settings(&self) -> MaterialSettings {
@@ -326,6 +339,7 @@ impl MaterialLibrary {
                     switches: switches.clone(),
                     includes: self.includes.clone(),
                     limits: Some(self.settings.cost_limits()),
+                    shading_models: self.shading_models.clone(),
                     ..CompileOptions::default()
                 };
                 match graph.compile(&options) {
@@ -359,6 +373,7 @@ impl MaterialLibrary {
     /// `mat.surface_permutation_budget`, as the PSO cook counts them.
     pub fn permutation_report(&self) -> PermutationReport {
         let mut cook = PsoCook::new(self.settings);
+        cook.set_shading_models(self.shading_models.clone());
         for (name, text) in &self.includes {
             cook.set_include(name.clone(), text.clone());
         }

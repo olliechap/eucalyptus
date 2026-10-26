@@ -5,22 +5,26 @@
 //! An installed game warms it on first launch (`euc_package::prewarm`). The payload covers the
 //! engine's standard material ([`PsoCook::standard`]); `--material` adds a game's own materials
 //! (the RON files `MaterialRuntime::watch_material_file` loads, or a folder of them), each in
-//! both cull states, and `--include` the WGSL includes they call. The playtest workflow runs it
+//! both cull states, `--include` the WGSL includes they call, and `--shading-model` the ids of
+//! the shading models the game registers, which its materials may name. The playtest workflow runs it
 //! for every game, with `--material content/materials` when the game has that folder.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use euc_materials::{Material, MaterialSettings, PsoCook};
+use euc_materials::{Material, MaterialSettings, PsoCook, ShadingModelId};
 
 const USAGE: &str = "usage: euc-materials pso-payload --out DIR [--material PATH]... \
-     [--include NAME=FILE]... [--no-standard]
+     [--include NAME=FILE]... [--shading-model ID]... [--no-standard]
 
   pso-payload    Write the PSO payload a package carries, with no GPU: the engine's standard
                  material in both cull states, and every --material in both cull states.
   --out DIR      The payload folder. It must be empty or new.
   --material     A material RON file, or a folder whose .ron files are each one.
   --include      A WGSL include a material calls, by the name the material uses.
+  --shading-model  The id (1 to 14) of a shading model the game registers, such as 1 for
+                 euc_char_render's skin, so materials naming it cook.
   --no-standard  Leave out the engine's standard material.";
 
 enum Error {
@@ -35,6 +39,7 @@ struct PayloadArgs {
     out: Option<PathBuf>,
     materials: Vec<PathBuf>,
     includes: Vec<(String, PathBuf)>,
+    shading_models: BTreeSet<ShadingModelId>,
     no_standard: bool,
 }
 
@@ -55,6 +60,14 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<PayloadArgs, Error> {
                     .filter(|(name, file)| !name.is_empty() && !file.is_empty())
                     .ok_or_else(|| Error::Usage("--include is NAME=FILE".into()))?;
                 args.includes.push((name.to_string(), PathBuf::from(file)));
+            }
+            "--shading-model" => {
+                let id = value("--shading-model")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|id| (1..=14).contains(id))
+                    .ok_or_else(|| Error::Usage("--shading-model is an id from 1 to 14".into()))?;
+                args.shading_models.insert(ShadingModelId(id));
             }
             "--no-standard" => args.no_standard = true,
             other => return Err(Error::Usage(format!("unknown argument {other}"))),
@@ -96,6 +109,7 @@ fn pso_payload(args: PayloadArgs) -> Result<String, Error> {
     } else {
         PsoCook::standard(MaterialSettings::default()).map_err(failed)?
     };
+    cook.set_shading_models(args.shading_models.clone());
     for (name, file) in &args.includes {
         cook.set_include(name.clone(), read(file)?);
     }

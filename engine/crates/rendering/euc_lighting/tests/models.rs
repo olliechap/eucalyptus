@@ -119,6 +119,17 @@ fn scaled_model(id: u8) -> ShadingModelDesc {
 /// `metallic` is both surfaces' metallic (the slot); `stamp` overwrites every model word;
 /// `models` are published to the scene.
 fn lit(metallic: f32, stamp: Option<u32>, models: Vec<ShadingModelDesc>) -> Option<Vec<[f32; 4]>> {
+    lit_then(metallic, stamp, models, None).map(|(hdr, _)| hdr)
+}
+
+/// [`lit`], publishing `later` after the first frame; also gives the handle's
+/// `shading_model_error` at the end.
+fn lit_then(
+    metallic: f32,
+    stamp: Option<u32>,
+    models: Vec<ShadingModelDesc>,
+    later: Option<Vec<ShadingModelDesc>>,
+) -> Option<(Vec<[f32; 4]>, Option<String>)> {
     let device = Device::headless().ok()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let feature = LightingFeature::new();
@@ -162,20 +173,23 @@ fn lit(metallic: f32, stamp: Option<u32>, models: Vec<ShadingModelDesc>) -> Opti
     }
     let view = View::perspective(ViewId(0), at(-1.0, 1.6, 2.2), 1.0, SIZE, SIZE)
         .looking_at(WorldPos::ORIGIN);
-    for _ in 0..2 {
+    let mut later = later;
+    for _ in 0..3 {
         r.render(&FrameInput {
             views: std::slice::from_ref(&view),
             time: 0.0,
         })
         .expect("frame");
+        if let Some(models) = later.take() {
+            r.scene_mut().set_shading_models(models);
+        }
     }
-    Some(
-        lighting
-            .read_capture(r.device(), view.id, LIT_HDR)
-            .expect("capture")
-            .to_f32()
-            .expect("float texels"),
-    )
+    let hdr = lighting
+        .read_capture(r.device(), view.id, LIT_HDR)
+        .expect("capture")
+        .to_f32()
+        .expect("float texels");
+    Some((hdr, lighting.shading_model_error()))
 }
 
 fn bits(hdr: &[[f32; 4]]) -> Vec<[u32; 3]> {
@@ -234,4 +248,48 @@ fn registered_model_replaces_the_direct_brdf() {
         darker > standard.len() / 3,
         "{darker} pixels lost direct light"
     );
+}
+
+/// A model whose WGSL does not compile.
+fn broken_model(id: u8) -> ShadingModelDesc {
+    ShadingModelDesc {
+        wgsl: format!("fn test{id}_direct(n: vec3<f32>) -> vec3<f32> {{ return nope; }}\n"),
+        ..scaled_model(id)
+    }
+}
+
+#[test]
+fn a_model_that_does_not_build_keeps_the_last_good_resolve() {
+    let Some((standard, error)) = lit_then(0.0, Some(3), Vec::new(), None) else {
+        return;
+    };
+    assert_eq!(error, None);
+    // Broken from the start: lighting runs on the standard resolve, where id 3 shades as the
+    // standard dielectric, and says why.
+    let (hdr, error) = lit_then(0.0, Some(3), vec![broken_model(3)], None).unwrap();
+    assert_eq!(bits(&hdr), bits(&standard));
+    assert!(
+        error.is_some_and(|e| e.contains("lighting.resolve")),
+        "no error reported"
+    );
+    // Broken after a good table: the good resolve stays, so slot 0 still gets no direct light.
+    let (good, _) = lit_then(0.0, Some(3), vec![scaled_model(3)], None).unwrap();
+    let (kept, error) = lit_then(
+        0.0,
+        Some(3),
+        vec![scaled_model(3)],
+        Some(vec![broken_model(3)]),
+    )
+    .unwrap();
+    assert!(error.is_some());
+    assert_eq!(bits(&kept), bits(&good));
+    // A good table again clears the error.
+    let (_, error) = lit_then(
+        0.0,
+        Some(3),
+        vec![broken_model(3)],
+        Some(vec![scaled_model(3)]),
+    )
+    .unwrap();
+    assert_eq!(error, None);
 }

@@ -22,6 +22,12 @@ use euc_rhi::Device;
 
 const SIZE: u32 = 64;
 
+/// The face test's bound: the worst relative error measured on lavapipe (0.26 %, the f16
+/// rounding of the HDR target and the table) times 1.3, as `euc_materials`' visibility-buffer
+/// tests set theirs, and a floor well above the worst absolute error left after it (6e-8).
+const FACE_RELATIVE: f32 = 0.0034;
+const FACE_FLOOR: f32 = 1e-4;
+
 fn at(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
 }
@@ -98,6 +104,7 @@ impl Rig {
             .set_pose(self.r.scene_mut(), id, &[Mat4::IDENTITY])
             .unwrap();
         self.characters.set_skin(id, skin).unwrap();
+        self.characters.wait_for_skin_lut();
         id
     }
 
@@ -318,9 +325,40 @@ fn registering_a_model_leaves_standard_frames_identical() {
     );
 }
 
-#[test]
-fn lit_face_matches_the_skin_model_twin() {
-    let Some(mut rig) = Rig::new() else { return };
+/// One skin pixel of the lit face: `n·l`, the frame's colour and the twin's.
+struct FacePixel {
+    x: u32,
+    y: u32,
+    nl: f32,
+    slot: f32,
+    got: [f32; 3],
+    expected: [f32; 3],
+}
+
+impl FacePixel {
+    fn within(&self, c: usize) -> bool {
+        (self.got[c] - self.expected[c]).abs() <= FACE_RELATIVE * self.expected[c] + FACE_FLOOR
+    }
+
+    /// Past the terminator, scattering still brings red light.
+    fn wrapped(&self) -> bool {
+        self.nl < -0.02 && self.got[0] > 1e-3
+    }
+}
+
+/// A head with a nose and two flattened ears in skin family 2, lit by the sun alone (with its
+/// shadow map when `shadows`, and a cube in its way when `occluder`), and the CPU twin of the
+/// skin model at each skin pixel.
+fn lit_face(shadows: bool, occluder: bool) -> Option<Vec<FacePixel>> {
+    let mut rig = Rig::new()?;
+    if shadows {
+        rig.sun.casts_shadows = true;
+        rig.lighting.set_light(1, rig.sun);
+    }
+    if occluder {
+        // Between the sun and the face.
+        rig.cube(at(-0.3, 0.12, 0.15));
+    }
     rig.r
         .scene_mut()
         .set_shading_models(vec![skin_shading_model()]);
@@ -329,7 +367,6 @@ fn lit_face_matches_the_skin_model_twin() {
         mean_free_path_mm: [1.2, 0.5, 0.3],
         ..SkinProfile::with_albedo([0.75, 0.5, 0.4])
     };
-    // A head, a nose and two flattened ears.
     let face = merged(&[
         (0.09, Vec3::ZERO, 1.0),
         (0.018, Vec3::new(0.0, -0.005, 0.088), 1.0),
@@ -341,7 +378,7 @@ fn lit_face_matches_the_skin_model_twin() {
     let shot = rig.shoot(&view);
     let layer = skin_lut_layer(skin.mean_free_path_mm);
     let l = rig.sun.direction.normalize_or_zero() * -1.0;
-    let (mut checked, mut wrapped) = (0, 0);
+    let mut pixels = Vec::new();
     for y in 0..SIZE {
         for x in 0..SIZE {
             let i = (y * SIZE + x) as usize;
@@ -363,26 +400,83 @@ fn lit_face_matches_the_skin_model_twin() {
                     metallic: 0.0,
                 },
             );
-            let got = shot.hdr[i];
-            for c in 0..3 {
+            let expected = std::array::from_fn(|c| {
                 let direct = base[c] / std::f32::consts::PI * falloff[c] + specular[c];
-                let expected = direct * rig.sun.intensity * rig.sun.color[c];
-                assert!(
-                    (got[c] - expected).abs() <= 0.03 * expected + 2e-3,
-                    "pixel {x},{y} channel {c}: got {}, expected {expected} (n·l {}, slot {slot})",
-                    got[c],
-                    n.dot(l)
-                );
-            }
-            // Past the terminator, scattering still brings red light.
-            if n.dot(l) < -0.02 && got[0] > 1e-3 {
-                wrapped += 1;
-            }
-            checked += 1;
+                direct * rig.sun.intensity * rig.sun.color[c]
+            });
+            let got = shot.hdr[i];
+            pixels.push(FacePixel {
+                x,
+                y,
+                nl: n.dot(l),
+                slot,
+                got: [got[0], got[1], got[2]],
+                expected,
+            });
         }
     }
-    assert!(checked > 400, "{checked} skin pixels");
+    Some(pixels)
+}
+
+#[test]
+fn lit_face_matches_the_skin_model_twin() {
+    let Some(pixels) = lit_face(false, false) else {
+        return;
+    };
+    for p in &pixels {
+        for c in 0..3 {
+            assert!(
+                p.within(c),
+                "pixel {},{} channel {c}: got {}, expected {} (n·l {}, slot {})",
+                p.x,
+                p.y,
+                p.got[c],
+                p.expected[c],
+                p.nl,
+                p.slot
+            );
+        }
+    }
+    let wrapped = pixels.iter().filter(|p| p.wrapped()).count();
+    assert!(pixels.len() > 400, "{} skin pixels", pixels.len());
     assert!(wrapped > 5, "{wrapped} pixels lit past the terminator");
+}
+
+/// One face frame with the sun's shadow map on (review note N7). Pre-integrated skin can lose
+/// its wrap where the shadow map clips the band past the terminator. At face scale the
+/// cascades' slope-scaled bias keeps the head from shadowing its own terminator, so the frame
+/// still matches the twin and keeps its wrap; a cube between the sun and the face shows the
+/// shadow does reach skin pixels.
+#[test]
+fn shadowed_face_keeps_the_twin_and_its_wrap() {
+    let (Some(open), Some(shadowed), Some(blocked)) = (
+        lit_face(false, false),
+        lit_face(true, false),
+        lit_face(true, true),
+    ) else {
+        return;
+    };
+    assert_eq!(open.len(), shadowed.len(), "the same skin pixels");
+    for p in &shadowed {
+        assert!(
+            (0..3).all(|c| p.within(c)),
+            "pixel {},{}: got {:?}, expected {:?} (n·l {})",
+            p.x,
+            p.y,
+            p.got,
+            p.expected,
+            p.nl
+        );
+    }
+    let wrapped = shadowed.iter().filter(|p| p.wrapped()).count();
+    assert!(wrapped > 5, "{wrapped} pixels lit past the terminator");
+    let red = |pixels: &[FacePixel]| -> f32 { pixels.iter().map(|p| p.got[0]).sum() };
+    assert!(
+        red(&blocked) < 0.5 * red(&shadowed),
+        "the cube's shadow falls on the skin: {} against {}",
+        red(&blocked),
+        red(&shadowed)
+    );
 }
 
 #[test]
@@ -424,4 +518,102 @@ fn profile_debug_view_colours_by_family() {
     // A character without skin is the neutral grey.
     let grey = shot.albedo(plain);
     assert!(grey.iter().all(|c| c.abs_diff(188) <= 2), "grey {grey:?}");
+}
+
+/// `r.debug_view` `shading_model` (review note N10): grey where the standard model is, and a
+/// colour per model id, brighter for a larger parameter.
+#[test]
+fn shading_model_debug_view_colours_by_model() {
+    let Some(mut rig) = Rig::new() else { return };
+    rig.r
+        .scene_mut()
+        .set_shading_models(vec![skin_shading_model()]);
+    let sphere = merged(&[(0.05, Vec3::ZERO, 1.0)]);
+    let family = |family| SkinProfile {
+        family,
+        ..SkinProfile::with_albedo([0.7, 0.5, 0.4])
+    };
+    rig.spawn(&sphere, at(-0.12, 0.0, 0.0), Some(family(2)));
+    rig.spawn(&sphere, at(0.0, 0.0, 0.0), Some(family(12)));
+    rig.spawn(&sphere, at(0.12, 0.0, 0.0), None);
+    rig.r.apply_settings(&|key| match key {
+        "r.debug_view" => Some(SettingValue::Text("shading_model".into())),
+        _ => None,
+    });
+    let view = camera(at(0.0, 0.0, 0.35));
+    rig.shoot(&view);
+    let image = rig.r.capture(view.id).unwrap().to_rgba8().unwrap();
+    let colour = |x: f32| {
+        let p = view
+            .view_proj(WorldPos::ORIGIN)
+            .clip_point(Vec3::new(x, 0.0, 0.05));
+        let px = ((p[0] / p[3] * 0.5 + 0.5) * SIZE as f32) as u32;
+        let i = ((SIZE / 2 * SIZE + px) * 4) as usize;
+        [image[i], image[i + 1], image[i + 2]]
+    };
+    let (low, high, plain) = (colour(-0.12), colour(0.0), colour(0.12));
+    // The standard model is the neutral grey.
+    assert!(
+        plain.iter().all(|c| c.abs_diff(plain[0]) <= 2),
+        "standard {plain:?}"
+    );
+    assert_ne!(low, plain, "skin has its own colour");
+    // The same id with a larger parameter is brighter.
+    let sum = |c: [u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>();
+    assert!(
+        sum(high) > sum(low),
+        "param 12 {high:?} against param 2 {low:?}"
+    );
+}
+
+/// Review note N3: layers are made off the render thread and rewritten only when a family's
+/// path changes, and families whose characters disagree are reported.
+#[test]
+fn a_changed_family_relights_and_conflicts_are_reported() {
+    let Some(mut rig) = Rig::new() else { return };
+    rig.r
+        .scene_mut()
+        .set_shading_models(vec![skin_shading_model()]);
+    let profile = |path: [f32; 3]| SkinProfile {
+        family: 4,
+        mean_free_path_mm: path,
+        ..SkinProfile::with_albedo([0.75, 0.5, 0.4])
+    };
+    let sphere = merged(&[(0.01, Vec3::ZERO, 1.0)]);
+    let a = rig.spawn(
+        &sphere,
+        at(-0.012, 0.0, 0.0),
+        Some(profile([1.0, 0.45, 0.25])),
+    );
+    let b = rig.spawn(
+        &sphere,
+        at(0.012, 0.0, 0.0),
+        Some(profile([1.0, 0.45, 0.25])),
+    );
+    assert!(rig.characters.skin_family_conflicts().is_empty());
+    assert_eq!(rig.characters.skin_lut_pending(), 0);
+    let view = camera(at(0.0, 0.0, 0.25));
+    let before = rig.shoot(&view).hdr;
+
+    // One character of family 4 takes a much longer path: the family's layer follows it, and
+    // the report names both paths.
+    let long = [4.0, 2.0, 1.0];
+    rig.characters.set_skin(b, Some(profile(long))).unwrap();
+    let conflicts = rig.characters.skin_family_conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert_eq!(conflicts[0].family, 4);
+    assert_eq!(conflicts[0].layer_path_mm, long);
+    assert_eq!(conflicts[0].paths_mm.len(), 2);
+    rig.characters.wait_for_skin_lut();
+    let after = rig.shoot(&view).hdr;
+    let changed = before
+        .iter()
+        .zip(&after)
+        .filter(|(x, y)| (x[0] - y[0]).abs() > 1e-4)
+        .count();
+    assert!(changed > 20, "{changed} pixels relit by the new layer");
+
+    // Both on the long path agree again.
+    rig.characters.set_skin(a, Some(profile(long))).unwrap();
+    assert!(rig.characters.skin_family_conflicts().is_empty());
 }

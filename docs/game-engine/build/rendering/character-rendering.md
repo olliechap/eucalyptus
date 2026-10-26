@@ -226,7 +226,7 @@ overflow; `bench_hero_hair`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | CHAR-02 | todo |
+| P3a | M | CHAR-02 | review |
 
 **Scope.** The non-blocking items of `reviews/char02-pr208-review.md` (N1 to N10):
 - Hand the registered model ids to `validate()`, `MaterialLibrary` (the `mat_*` tools) and
@@ -244,6 +244,12 @@ overflow; `bench_hero_hair`.
   colours (N10).
 - A fixed 16-entry palette for `r.char.debug_view` `profile`: the hashed `family_color` gives
   families 2, 5, 9 and 13 near-identical yellow-greens (evidence capture, v146).
+
+**Status note (review).** Built: N1, N3 (dirty layers off the render thread, the conflict
+report), N5 to N8, N9's fallback, N10 and the palette. Left: N2 waits for CHAR-09's kernel (the
+table is still `r·R(r)` of a Burley-shaped ring with no albedo scaling); N4 is a person's call
+(cook the table for cross-platform bit-identity, or not); N9's freeing of superseded pipelines
+needs an eviction call the RHI's pipeline cache does not have.
 
 **Spec.** Character spec, Skin; `reviews/char02-pr208-review.md`.
 

@@ -689,10 +689,12 @@ impl MaterialRuntime {
     }
 
     fn compile_options(&self, switches: &BTreeMap<String, bool>) -> CompileOptions {
-        CompileOptions {
-            shading_models: self.shading_models.ids(),
-            ..compile_options(&self.settings, &self.includes, switches)
-        }
+        compile_options(
+            &self.settings,
+            &self.includes,
+            &self.shading_models.ids(),
+            switches,
+        )
     }
 
     /// Registers a shading model graphs may then name, such as the one `euc_char_render`
@@ -938,10 +940,12 @@ impl MaterialRuntime {
         let Some(entry) = self.materials.get(material) else {
             return;
         };
-        let options = CompileOptions {
-            shading_models: self.shading_models.ids(),
-            ..resolve_options(&self.settings, &self.includes, &module.compiled.switches)
-        };
+        let options = resolve_options(
+            &self.settings,
+            &self.includes,
+            &self.shading_models.ids(),
+            &module.compiled.switches,
+        );
         let part = match entry.material.graph.compile(&options) {
             Ok(compiled) => {
                 self.store.add(&compiled);
@@ -2624,6 +2628,7 @@ impl MaterialRuntime {
         manifest_for(
             &self.settings,
             &self.includes,
+            &self.shading_models.ids(),
             &self.layouts,
             self.resolve,
             &stages,
@@ -2694,6 +2699,8 @@ pub struct PsoCook {
     materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
     resolve: bool,
     stages: Vec<ParticleVertexStage>,
+    /// The shading models the runtime registers, which graphs may name.
+    shading_models: BTreeSet<ShadingModelId>,
 }
 
 impl PsoCook {
@@ -2712,6 +2719,13 @@ impl PsoCook {
     /// The same include text the runtime is given with `set_include`.
     pub fn set_include(&mut self, name: impl Into<String>, text: impl Into<String>) {
         self.includes.insert(name.into(), text.into());
+    }
+
+    /// The shading models the runtime registers ([`MaterialRuntime::register_shading_model`],
+    /// such as [`ShadingModelRegistry::ids`]), so graphs that name them cook. The standard
+    /// model needs no entry.
+    pub fn set_shading_models(&mut self, ids: BTreeSet<ShadingModelId>) {
+        self.shading_models = ids;
     }
 
     /// Adds a material, culled as it says. Its graph compiles in [`PsoCook::manifest`].
@@ -2786,6 +2800,7 @@ impl PsoCook {
         let manifest = manifest_for(
             &self.settings,
             &self.includes,
+            &self.shading_models,
             &self.layouts,
             self.resolve,
             &self.stages,
@@ -2811,6 +2826,7 @@ impl PsoCook {
 fn compile_options(
     settings: &MaterialSettings,
     includes: &BTreeMap<String, String>,
+    shading_models: &BTreeSet<ShadingModelId>,
     switches: &BTreeMap<String, bool>,
 ) -> CompileOptions {
     CompileOptions {
@@ -2818,7 +2834,7 @@ fn compile_options(
         includes: includes.clone(),
         limits: Some(settings.cost_limits()),
         variant: ShaderVariant::Raster,
-        shading_models: BTreeSet::new(),
+        shading_models: shading_models.clone(),
     }
 }
 
@@ -2826,11 +2842,12 @@ fn compile_options(
 fn resolve_options(
     settings: &MaterialSettings,
     includes: &BTreeMap<String, String>,
+    shading_models: &BTreeSet<ShadingModelId>,
     switches: &BTreeMap<String, bool>,
 ) -> CompileOptions {
     CompileOptions {
         variant: ShaderVariant::Resolve,
-        ..compile_options(settings, includes, switches)
+        ..compile_options(settings, includes, shading_models, switches)
     }
 }
 
@@ -2909,9 +2926,11 @@ fn shadow_record(
 /// particle materials one per module and stage, and each stage has its fallback. Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
+#[allow(clippy::too_many_arguments)]
 fn manifest_for<'a>(
     settings: &MaterialSettings,
     includes: &BTreeMap<String, String>,
+    shading_models: &BTreeSet<ShadingModelId>,
     layouts: &SceneLayouts,
     resolve: bool,
     stages: &[ParticleVertexStage],
@@ -2940,9 +2959,12 @@ fn manifest_for<'a>(
             _ => surface += count,
         }
         for switches in permutations {
-            let compiled = material
-                .graph
-                .compile(&compile_options(settings, includes, &switches))?;
+            let compiled = material.graph.compile(&compile_options(
+                settings,
+                includes,
+                shading_models,
+                &switches,
+            ))?;
             store.add(&compiled);
             match domain {
                 MaterialDomain::Decal => {
@@ -2986,9 +3008,12 @@ fn manifest_for<'a>(
                 }
             }
             if resolve && compiled.domain == MaterialDomain::Surface {
-                let resolved = material
-                    .graph
-                    .compile(&resolve_options(settings, includes, &switches))?;
+                let resolved = material.graph.compile(&resolve_options(
+                    settings,
+                    includes,
+                    shading_models,
+                    &switches,
+                ))?;
                 store.add(&resolved);
                 manifest.add(resolve_pipeline(&material.name, &resolved, layouts));
             }
@@ -2997,7 +3022,12 @@ fn manifest_for<'a>(
     if !stages.is_empty() {
         let fallback = standard_particle_material()
             .graph
-            .compile(&compile_options(settings, includes, &BTreeMap::new()))?;
+            .compile(&compile_options(
+                settings,
+                includes,
+                shading_models,
+                &BTreeMap::new(),
+            ))?;
         store.add(&fallback);
         for stage in stages {
             let (text, hash) = particle_module(&fallback, stage);

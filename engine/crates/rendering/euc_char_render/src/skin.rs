@@ -253,6 +253,81 @@ mod tests {
         assert_eq!(skin_lut_sample(&layer, -1.0, 0.0)[0], 0.0);
     }
 
+    /// The table texel at `(i, j)` integrated independently: the clamped cosine under the
+    /// profile over the whole ring by the midpoint rule on many samples, rather than over the
+    /// table's truncated window (review note N5).
+    fn reference_texel(path_mm: f64, i: usize, j: usize) -> f64 {
+        let size = SKIN_LUT_SIZE as f64;
+        let nl = 2.0 * (i as f64 + 0.5) / size - 1.0;
+        let theta = nl.acos();
+        let radius = 1.0 / ((j as f64 + 0.5) / size * f64::from(SKIN_CURVATURE_MAX_INV_M));
+        let s = path_mm * 1e-3;
+        let n = 200_000;
+        let (mut lit, mut total) = (0.0, 0.0);
+        for k in 0..n {
+            let x = -std::f64::consts::PI + (k as f64 + 0.5) * std::f64::consts::TAU / n as f64;
+            let d = 2.0 * radius * (x / 2.0).sin().abs();
+            let w = (-d / s).exp() + (-d / (3.0 * s)).exp();
+            lit += w * (theta + x).cos().max(0.0);
+            total += w;
+        }
+        lit / total
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn skin_lut_matches_an_independent_integral() {
+        let path = [1.0f32, 0.45, 0.25];
+        let layer = skin_lut_layer(path);
+        let size = SKIN_LUT_SIZE as usize;
+        for (i, j) in [
+            (10, 255),
+            (100, 255),
+            (120, 200),
+            (127, 128),
+            (140, 40),
+            (200, 255),
+            (60, 5),
+        ] {
+            for c in 0..3 {
+                let want = reference_texel(f64::from(path[c]), i, j);
+                let got = f64::from(layer[j * size + i][c]);
+                assert!(
+                    (got - want).abs() < 2e-3,
+                    "texel ({i}, {j}) channel {c}: {got} against {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn skin_lut_rises_with_n_dot_l_and_wraps_more_with_curvature() {
+        let layer = skin_lut_layer([1.0, 0.45, 0.25]);
+        let size = SKIN_LUT_SIZE as usize;
+        for j in 0..size {
+            for i in 1..size {
+                for c in 0..3 {
+                    assert!(
+                        layer[j * size + i][c] >= layer[j * size + i - 1][c] - 1e-6,
+                        "row {j} falls at column {i} channel {c}"
+                    );
+                }
+            }
+        }
+        // Past the terminator (n·l < 0) a tighter curve lets in more light.
+        for i in 0..size / 2 {
+            for j in 1..size {
+                for c in 0..3 {
+                    assert!(
+                        layer[j * size + i][c] >= layer[(j - 1) * size + i][c] - 1e-6,
+                        "column {i} falls at row {j} channel {c}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_registered_model_layout_fits() {
         // Skin is the only model the engine registers today.

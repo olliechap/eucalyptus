@@ -8,14 +8,14 @@
 //! from the project's `mat.*` settings. Writes change instance files there and need
 //! `asset.write`; nothing here needs a GPU.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::{
     BuiltinTexture, Material, MaterialError, MaterialGraph, MaterialInstance, MaterialLibrary,
     MaterialSettings, ParamType, ParameterDecl, ParameterValue, SamplerAddress, SamplerFilter,
-    SamplerValue, ShaderDiagnostic, TextureRef, GRAPH_VERSION,
+    SamplerValue, ShaderDiagnostic, ShadingModelId, TextureRef, GRAPH_VERSION,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -30,6 +30,8 @@ pub const MATERIALS_DIR: &str = "content/materials";
 /// The project's materials and instances.
 pub struct MaterialSurface {
     root: PathBuf,
+    /// The shading models the app registers, which graphs may name ([`Self::with_shading_models`]).
+    shading_models: BTreeSet<ShadingModelId>,
 }
 
 /// The library as read from disk, with where each file-backed entry came from.
@@ -43,7 +45,15 @@ impl MaterialSurface {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            shading_models: BTreeSet::new(),
         }
+    }
+
+    /// Compiles graphs with these shading models registered besides the standard one, as the
+    /// app's runtime has them, such as `euc_char_render`'s skin.
+    pub fn with_shading_models(mut self, ids: BTreeSet<ShadingModelId>) -> Self {
+        self.shading_models = ids;
+        self
     }
 
     /// The project's `mat.*` settings, or the defaults when there is no settings catalogue.
@@ -61,6 +71,7 @@ impl MaterialSurface {
 
     fn load(&self) -> Loaded {
         let mut library = MaterialLibrary::standard(self.settings());
+        library.set_shading_models(self.shading_models.clone());
         let mut sources = BTreeMap::new();
         let mut errors = Vec::new();
         let dir = self.root.join(MATERIALS_DIR);
