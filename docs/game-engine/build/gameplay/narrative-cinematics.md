@@ -15,8 +15,11 @@
   scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, review).
 - `conversation`: `DialogueGraph` lines, choices and events, `DialogueRunner` with subtitles, voice
   ids and barks with cooldowns (NARR-04, review).
-- **Missing:** missions, objectives, the journal, other sequencer tracks, spline
-  cameras, triggers, the agent surface. Settings: 9 keys, 2 live.
+- `quest`: `QuestSource` RON cooked to `QuestGraph` with a cycle check and the `.mqst` file;
+  `MissionJournal` with a dirty queue, gates, branches, checkpoints and closed-enum effects
+  (NARR-02, review).
+- **Missing:** journal saves and checkpoint restore, the mission plugin, other sequencer tracks,
+  spline cameras, the agent surface. Settings: 9 keys, 2 live.
 
 ## Work packages
 
@@ -51,7 +54,7 @@ and a headless test that a yes/no answers through the new path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REFL-02 | todo |
+| P3a | L | REFL-02 | review |
 
 **Goal.** `Mission`, `Objective` and `QuestGraph` assets with a cook and cycle check; a journal with a
 dirty queue that evaluates gates and emits effects as events.

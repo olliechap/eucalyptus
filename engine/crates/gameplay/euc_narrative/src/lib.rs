@@ -1,11 +1,13 @@
 //! Camera sequences played from data: shots on a timeline, with checkpoints to skip to;
 //! dialogue in text boxes ([`dialogue`]); and spoken conversations, barks and subtitles
-//! ([`conversation`]). Animation, audio and gameplay tracks and missions are not built yet.
+//! ([`conversation`]); and missions, objectives and their journal ([`quest`]). Animation, audio
+//! and gameplay tracks are not built yet.
 
 #![forbid(unsafe_code)]
 
 pub mod conversation;
 pub mod dialogue;
+pub mod quest;
 
 use std::sync::Arc;
 
@@ -18,12 +20,14 @@ pub const SEQUENCE_VERSION: u16 = 1;
 
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum NarrativeError {
-    #[error("sequence parse: {0}")]
+    #[error("narrative data parse: {0}")]
     Parse(String),
-    #[error("sequence version {0} is newer than this build reads")]
+    #[error("narrative data version {0} is newer than this build reads")]
     BadVersion(u16),
-    #[error("bad sequence: {0}")]
+    #[error("bad narrative data: {0}")]
     Invalid(String),
+    #[error("quest graph has a cycle through node {0}")]
+    Cycle(u32),
 }
 
 /// One camera key on a sequence timeline.
