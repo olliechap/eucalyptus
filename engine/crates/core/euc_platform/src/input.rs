@@ -509,31 +509,37 @@ impl RawInput {
     /// Tells the thread whether events count. When the game stops owning the mouse, what the
     /// thread already delivered goes into the ring, then a release for each button it left
     /// down: the release itself happens while the window's events drive the mouse (or in
-    /// another app), so without this the button would stay down.
+    /// another app), so without this the button would stay down. Whatever the thread hands
+    /// over after that (an event caught mid-hand-off, a backlog emptying late) is dropped, so
+    /// no press follows the release.
     fn update_raw_mouse(&mut self) {
         let owns = self.owns_mouse();
         let Some(thread) = &self.raw_mouse else {
             return;
         };
         let was = thread.active();
-        thread.set_active(owns);
-        if was && !owns {
-            self.pump_raw_mouse();
-            let t_ns = now_ns();
-            for button in MouseButton::ALL {
-                if self.raw_held & (1 << button as u8) != 0 {
-                    self.push(RawInputEvent {
-                        device: DeviceId::MOUSE,
-                        t_ns,
-                        kind: RawInputKind::MouseButton {
-                            button,
-                            pressed: false,
-                        },
-                    });
-                }
-            }
-            self.raw_held = 0;
+        if !(was && !owns) {
+            thread.set_active(owns);
+            return;
         }
+        self.pump_raw_mouse();
+        if let Some(thread) = &self.raw_mouse {
+            thread.set_active(false);
+        }
+        let t_ns = now_ns();
+        for button in MouseButton::ALL {
+            if self.raw_held & (1 << button as u8) != 0 {
+                self.push(RawInputEvent {
+                    device: DeviceId::MOUSE,
+                    t_ns,
+                    kind: RawInputKind::MouseButton {
+                        button,
+                        pressed: false,
+                    },
+                });
+            }
+        }
+        self.raw_held = 0;
     }
 
     fn pump_raw_mouse(&mut self) {
@@ -541,6 +547,9 @@ impl RawInput {
             return;
         };
         while let Some(event) = thread.pop() {
+            if !thread.active() {
+                continue;
+            }
             if let RawInputKind::MouseButton { button, pressed } = event.kind {
                 let bit = 1 << button as u8;
                 if pressed {

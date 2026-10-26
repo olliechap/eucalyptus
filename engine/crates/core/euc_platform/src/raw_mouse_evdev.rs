@@ -681,6 +681,65 @@ mod tests {
         assert_eq!(allocs, 0, "the read path allocated {allocs} times");
     }
 
+    /// Reads `evdev` once into a fresh, active sink and returns what came out.
+    fn read_once(evdev: &mut Evdev) -> Vec<RawInputKind> {
+        let (producer, mut consumer) = event_ring(64);
+        let shared = Arc::new(RawShared::default());
+        shared.active.store(true, Ordering::Relaxed);
+        let mut sink = RawSink::new(producer, shared);
+        evdev.read(&mut sink, 0);
+        std::iter::from_fn(|| consumer.pop())
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    fn press(button: MouseButton, pressed: bool) -> RawInputKind {
+        RawInputKind::MouseButton { button, pressed }
+    }
+
+    #[test]
+    fn buttons_work_again_in_the_read_after_an_overflow() {
+        let (reader, mut writer) = pipe();
+        let mut evdev = Evdev::from_files(vec![reader]);
+        // First read: Left down, an overflow, the resync (a pipe's state reads as all up), and
+        // a press already in this read, which the resync covers.
+        let mut bytes = Vec::new();
+        bytes.extend(event_bytes(1, 0, EV_KEY, BTN_LEFT, 1));
+        bytes.extend(event_bytes(1, 0, EV_SYN, SYN_REPORT, 0));
+        bytes.extend(event_bytes(1, 1, EV_SYN, SYN_DROPPED, 0));
+        bytes.extend(event_bytes(1, 2, EV_SYN, SYN_REPORT, 0));
+        bytes.extend(event_bytes(1, 3, EV_KEY, BTN_MIDDLE, 1));
+        bytes.extend(event_bytes(1, 3, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(
+            read_once(&mut evdev),
+            [
+                press(MouseButton::Left, true),
+                press(MouseButton::Left, false)
+            ]
+        );
+        // Second read: buttons count again.
+        let mut bytes = event_bytes(1, 4, EV_KEY, BTN_RIGHT, 1);
+        bytes.extend(event_bytes(1, 4, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Right, true)]);
+    }
+
+    #[test]
+    fn unplugging_a_device_releases_its_held_buttons() {
+        let (reader, mut writer) = pipe();
+        let mut evdev = Evdev::from_files(vec![reader]);
+        let mut bytes = event_bytes(1, 0, EV_KEY, BTN_LEFT, 1);
+        bytes.extend(event_bytes(1, 0, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Left, true)]);
+        // The device goes (the pipe's writer closes: POLLHUP), with Left still down.
+        drop(writer);
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Left, false)]);
+        assert!(evdev.devices.is_empty());
+        assert!(evdev.pollfds.is_empty());
+    }
+
     fn pipe() -> (File, File) {
         let mut fds = [0; 2];
         // SAFETY: `fds` has room for the two descriptors pipe2 returns.
