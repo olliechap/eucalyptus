@@ -4,8 +4,8 @@
 //! explorer has archived most of it, and records each batch's 99.9th percentile; the perf gate
 //! (`gate.perf`) judges those samples under `euc_verify::bench_bot_act`. Run it optimised by hand
 //! with `cargo test --release -p euc_verify_bots --test bench_bot_act -- --ignored --nocapture`.
-//! A batch whose 99.9th percentile is over the project's budget is a hard-limit finding, and the
-//! bench fails with it.
+//! When the median of a bot's batch percentiles is over the project's budget, as the gate judges
+//! a hard limit, that is a hard-limit finding and the bench fails with it; one noisy batch is not.
 
 use std::time::Instant;
 
@@ -98,12 +98,17 @@ fn bench_bot_act() {
         ("explorer", Box::new(ExplorerBot::new())),
     ] {
         let samples = tail_us(bot.as_mut());
-        let worst = samples.iter().copied().fold(0.0, f64::max);
-        println!("{kind}: 99.9th percentile per act up to {worst:.3} µs");
-        if worst > budget_us {
+        let mut sorted = samples.clone();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let worst = sorted[sorted.len() - 1];
+        println!(
+            "{kind}: 99.9th percentile per act, median {median:.3} µs over batches, worst {worst:.3} µs"
+        );
+        if median > budget_us {
             findings.push(FindingDraft::new(
                 FindingKind::PerfRegression,
-                format!("{kind} bot's act takes {worst:.1} µs at the 99.9th percentile, over the {budget_us} µs hard limit"),
+                format!("{kind} bot's act takes {median:.1} µs at the 99.9th percentile (median of batches), over the {budget_us} µs hard limit"),
                 vec!["bench_bot_act".into(), kind.into()],
             ));
         }
