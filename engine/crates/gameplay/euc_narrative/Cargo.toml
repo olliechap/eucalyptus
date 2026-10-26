@@ -25,6 +25,10 @@ serde = { workspace = true }
 blake3 = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# bench_sequence (NARR-05).
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

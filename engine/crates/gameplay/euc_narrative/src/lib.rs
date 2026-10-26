@@ -1,7 +1,8 @@
 //! Camera sequences played from data: shots on a timeline, with checkpoints to skip to;
 //! dialogue in text boxes ([`dialogue`]); spoken conversations, barks and subtitles
 //! ([`conversation`]); and missions, objectives and their journal ([`quest`]), saved with the
-//! game ([`save`]). Animation, audio and gameplay tracks are not built yet.
+//! game ([`save`]). Sequences carry animation, sound, music, subtitle and gameplay tracks and
+//! spline camera rails ([`tracks`]).
 
 #![forbid(unsafe_code)]
 
@@ -9,15 +10,17 @@ pub mod conversation;
 pub mod dialogue;
 pub mod quest;
 pub mod save;
+pub mod tracks;
 
 use std::sync::Arc;
 
-use euc_math::Vec3;
+use euc_math::{Spline, Vec3};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// The sequence format this build reads.
-pub const SEQUENCE_VERSION: u16 = 1;
+/// The sequence format this build reads. Version 2 added tracks and rails; version 1 files have
+/// neither and still load.
+pub const SEQUENCE_VERSION: u16 = 2;
 
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum NarrativeError {
@@ -44,11 +47,11 @@ pub struct CameraShot {
     pub cut: bool,
 }
 
-fn default_fov() -> f32 {
+pub(crate) fn default_fov() -> f32 {
     60.0
 }
 
-/// A cinematic timeline. Only the camera track exists so far.
+/// A cinematic timeline: camera shots and rails, and tracks of keys beside them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
     pub version: u16,
@@ -58,6 +61,11 @@ pub struct Sequence {
     /// Times `skip_to_checkpoint` jumps to, in seconds.
     #[serde(default)]
     pub checkpoints: Vec<f64>,
+    /// Spline cameras that replace the shots while they run.
+    #[serde(default)]
+    pub rails: Vec<tracks::CameraRail>,
+    #[serde(default)]
+    pub tracks: Vec<tracks::Track>,
 }
 
 impl Sequence {
@@ -102,11 +110,43 @@ impl Sequence {
                 "checkpoint times must be finite".into(),
             ));
         }
+        for (i, rail) in self.rails.iter().enumerate() {
+            rail.validate(i, self.length_s)?;
+        }
+        for (i, track) in self.tracks.iter().enumerate() {
+            track.validate(i, self.length_s)?;
+        }
         Ok(())
     }
 
-    /// The camera at `t` seconds.
+    /// The rails' curves, in rail order.
+    pub fn rail_splines(&self) -> Result<Vec<Spline>, NarrativeError> {
+        self.rails.iter().map(tracks::CameraRail::spline).collect()
+    }
+
+    /// The rail driving the camera at `t`, if any.
+    pub fn rail_at(&self, t: f64) -> Option<usize> {
+        self.rails.iter().rposition(|r| r.active(t))
+    }
+
+    /// The camera at `t` seconds. Builds the rails' curves each call; a [`Sequencer`] keeps
+    /// them.
     pub fn camera_at(&self, t: f64) -> CinematicCamera {
+        let splines = self.rail_splines().unwrap_or_default();
+        self.camera_on(t, &splines)
+    }
+
+    fn camera_on(&self, t: f64, splines: &[Spline]) -> CinematicCamera {
+        if let Some((i, spline)) = self.rail_at(t).and_then(|i| splines.get(i).map(|s| (i, s))) {
+            let rail = &self.rails[i];
+            let mut camera = rail.camera(spline, t);
+            camera.cut = rail.cut && t == rail.start_s;
+            return camera;
+        }
+        self.shot_camera_at(t)
+    }
+
+    fn shot_camera_at(&self, t: f64) -> CinematicCamera {
         let next = self.shots.partition_point(|s| s.start_s <= t);
         let i = next.saturating_sub(1);
         let shot = &self.shots[i];
@@ -148,12 +188,19 @@ impl CinematicCamera {
     }
 }
 
-/// Plays one sequence on the fixed tick.
+/// Plays one sequence on the fixed tick, firing its tracks' keys as it goes.
 #[derive(Clone, Debug, Default)]
 pub struct Sequencer {
     sequence: Option<Arc<Sequence>>,
+    splines: Vec<Spline>,
     time_s: f64,
+    /// Keys at or before this time have fired.
+    fired_to: f64,
     camera: Option<CinematicCamera>,
+    rail: Option<usize>,
+    state: tracks::SequenceState,
+    events: Vec<tracks::SequenceEvent>,
+    scratch: Vec<(f64, u32, u32)>,
 }
 
 impl Sequencer {
@@ -161,11 +208,15 @@ impl Sequencer {
         Self::default()
     }
 
-    /// Starts `seq` from its beginning.
+    /// Starts `seq` from its beginning and fires its keys at time 0.
     pub fn play(&mut self, seq: Arc<Sequence>) {
+        self.splines = seq.rail_splines().unwrap_or_default();
         self.time_s = 0.0;
-        self.camera = Some(seq.camera_at(0.0));
+        self.fired_to = f64::NEG_INFINITY;
+        self.state = tracks::SequenceState::default();
+        self.rail = None;
         self.sequence = Some(seq);
+        self.advance(0.0, tracks::Window::Play);
     }
 
     /// Advances by `dt` seconds. Returns false once the sequence has ended.
@@ -177,14 +228,18 @@ impl Sequencer {
             self.time_s += dt;
         }
         if self.time_s >= seq.length_s {
-            self.stop();
+            let end = seq.length_s;
+            self.advance(end, tracks::Window::Play);
+            self.end();
             return false;
         }
-        self.camera = Some(seq.camera_at(self.time_s));
+        self.advance(self.time_s, tracks::Window::Play);
         true
     }
 
-    /// Jumps to the next checkpoint, or ends the sequence when there is none.
+    /// Jumps to the next checkpoint, or ends the sequence when there is none. Every gameplay
+    /// effect keyed in between fires once, in order; animation parameters, music and the
+    /// subtitle land where playing through would have left them; sounds in between are dropped.
     pub fn skip_to_checkpoint(&mut self) {
         let Some(seq) = &self.sequence else {
             return;
@@ -200,15 +255,62 @@ impl Sequencer {
         match next {
             Some(t) => {
                 self.time_s = t;
-                self.camera = Some(seq.camera_at(t));
+                self.advance(t, tracks::Window::Skip);
             }
-            None => self.stop(),
+            None => {
+                let end = seq.length_s;
+                self.advance(end, tracks::Window::Skip);
+                self.end();
+            }
         }
     }
 
+    fn advance(&mut self, to: f64, window: tracks::Window) {
+        let Some(seq) = &self.sequence else {
+            return;
+        };
+        tracks::fire(
+            &seq.tracks,
+            self.fired_to,
+            to,
+            window,
+            &mut self.state,
+            &mut self.scratch,
+            &mut self.events,
+        );
+        self.fired_to = to;
+        let rail = seq.rail_at(to);
+        let mut camera = seq.camera_on(to, &self.splines);
+        if rail.is_some() || self.rail.is_some() {
+            // Onto, between and off rails is always a cut.
+            camera.cut = rail != self.rail
+                && rail.is_none_or(|i| seq.rails[i].cut)
+                && self.rail.is_none_or(|i| seq.rails[i].cut);
+        }
+        self.rail = rail;
+        self.camera = Some(camera);
+    }
+
+    fn end(&mut self) {
+        self.events.push(tracks::SequenceEvent::Ended);
+        self.stop();
+    }
+
+    /// Stops without firing anything more. Undrained events stay until drained.
     pub fn stop(&mut self) {
         self.sequence = None;
         self.camera = None;
+        self.rail = None;
+    }
+
+    /// Moves the events fired so far into `out`.
+    pub fn drain_events(&mut self, out: &mut Vec<tracks::SequenceEvent>) {
+        out.append(&mut self.events);
+    }
+
+    /// What the tracks have set so far.
+    pub fn state(&self) -> &tracks::SequenceState {
+        &self.state
     }
 
     pub fn camera(&self) -> Option<&CinematicCamera> {
@@ -247,6 +349,8 @@ impl CameraBeat {
                 cut: true,
             }],
             checkpoints: Vec::new(),
+            rails: Vec::new(),
+            tracks: Vec::new(),
         }
     }
 }
