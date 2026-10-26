@@ -123,7 +123,7 @@ impl EngineSurface {
     }
 
     /// Returns one module's spec summary: crates, phase, the full done and still-to-do status, its sections, and the spec path to read for detail.
-    #[agent_tool(name = "engine_module", title = "Read a module", permission = CatalogueRead, version = 1)]
+    #[agent_tool(name = "engine_module", title = "Read a module", permission = CatalogueRead, version = 1, example = r#"{"name": "ecs"}"#)]
     fn engine_module(&self, args: ModuleArgs) -> Result<Value, ToolError> {
         let name = args.name;
         let modules = self.modules()?;
@@ -280,7 +280,8 @@ mod tests {
                 },
                 "required": ["name"],
                 "additionalProperties": false
-            })),
+            }))
+            .example("Example", json!({ "name": "ecs" })),
         ];
         assert_eq!(surface().tools(), by_hand);
         for info in [

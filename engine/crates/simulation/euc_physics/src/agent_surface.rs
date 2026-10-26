@@ -115,6 +115,7 @@ impl AgentSurface for PhysicsSurface {
                 "The session's physics bodies by kind, sleeping and awake dynamic bodies against the physics.max_active_bodies limit, colliders, joints, the physics tick and a state hash. `enabled` is false until a body is spawned.",
                 Permission::WorldRead,
             )
+.example("Step timings", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
                 "physics_raycast",
@@ -122,6 +123,7 @@ impl AgentSurface for PhysicsSurface {
                 "Casts one ray through the session's physics world against every solid collider. Returns the nearest hit (position, normal, distance, body, collider and entity) or null.",
                 Permission::WorldRead,
             )
+.example("Straight down", serde_json::json!({"session": "s1", "origin": [0.0, 10.0, 0.0], "dir": [0.0, -1.0, 0.0], "max_dist": 100.0}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -139,6 +141,7 @@ impl AgentSurface for PhysicsSurface {
                 "Every body in the session's physics world in handle order: kind, entity, position, rotation (x y z w), linear and angular velocity and whether it sleeps, with the physics tick and state hash. Equal hashes mean bit-identical physics.",
                 Permission::WorldRead,
             )
+.example("Bodies and contacts", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
                 "physics_spawn_test_body",
@@ -146,6 +149,7 @@ impl AgentSurface for PhysicsSurface {
                 "Spawns an entity with a body and a box or sphere collider; physics_stats and physics_raycast see it after the next step. `size` is the box's half extents or the sphere's radius. The first call adds physics to the session.",
                 Permission::WorldWrite,
             )
+.example("A box above the floor", serde_json::json!({"session": "s1", "shape": "box", "at": [0.0, 5.0, 0.0]}))
             .input(json!({
                 "type": "object",
                 "properties": {

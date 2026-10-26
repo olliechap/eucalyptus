@@ -410,6 +410,7 @@ impl AgentSurface for AssetSurface {
                 "Decodes one asset and returns its facts: image size, audio format and length, mesh vertex and triangle counts with bounds, or RON data as JSON.",
                 Permission::AssetRead,
             )
+.example("The engine's box mesh", serde_json::json!({"path": "engine/content/meshes/box.gltf"}))
             .input(path.clone()),
             ToolDesc::new(
                 "asset_preview",
@@ -417,6 +418,7 @@ impl AgentSurface for AssetSurface {
                 "Returns a PNG you can look at: a glTF mesh drawn by the CPU preview renderer, or a PNG image as it is. Turn the mesh camera with yaw and pitch in degrees.",
                 Permission::Capture,
             )
+.example("Preview the box mesh", serde_json::json!({"path": "engine/content/meshes/box.gltf"}))
             .input(json!({
                 "type": "object",
                 "properties": {

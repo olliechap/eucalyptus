@@ -396,6 +396,7 @@ impl AgentSurface for VfxSurface {
                 "Admits an effect into the session's effect world at a position (default the origin) with a seed and importance: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
                 Permission::WorldWrite,
             )
+.example("A spark burst", serde_json::json!({"session": "s1", "effect": "sparks"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -414,6 +415,7 @@ impl AgentSurface for VfxSurface {
                 "Removes a running effect from the session's effect world and frees its pages and budget.",
                 Permission::WorldWrite,
             )
+.example("Stop an effect", serde_json::json!({"session": "s1", "instance": 0}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session, "instance": instance },
@@ -426,6 +428,7 @@ impl AgentSurface for VfxSurface {
                 "The session's running effects with their LOD, capacity per emitter and each emitter's bounds in world space.",
                 Permission::WorldRead,
             )
+.example("Running effects", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session },
@@ -438,6 +441,7 @@ impl AgentSurface for VfxSurface {
                 "The session's heap pages and each capped category's particles against their budgets, as the budgets debug view draws them, with running, LOD 1 and culled counts.",
                 Permission::WorldRead,
             )
+.example("Particle budgets", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session },

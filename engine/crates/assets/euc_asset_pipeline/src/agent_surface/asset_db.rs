@@ -85,6 +85,7 @@ pub(crate) fn tools() -> Vec<ToolDesc> {
             "Full-text BM25 search over asset names, paths, types, tags and descriptions, with prefix matching on the last word. Ranking by meaning is the caller's job.",
             Permission::AssetRead,
         )
+.example("Meshes named box", serde_json::json!({"text": "box"}))
         .input(json!({
             "type": "object",
             "properties": {
@@ -122,6 +123,7 @@ pub(crate) fn tools() -> Vec<ToolDesc> {
             "Records that this agent wrote the file at `path` (content-relative): hashes its bytes and appends an agent provenance entry with this run and `task`, creating the asset's record and .meta when it has none. Bytes already recorded add nothing. It never approves; a person does that on the task board.",
             Permission::AssetWrite,
         )
+.example("Record a written asset", serde_json::json!({"path": "content/meshes/crate.gltf"}))
         .input(json!({
             "type": "object",
             "properties": {

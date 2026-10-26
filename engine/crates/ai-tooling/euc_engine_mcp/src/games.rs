@@ -297,6 +297,7 @@ impl AgentSurface for GamesSurface {
                 "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
                 Permission::CatalogueRead,
             )
+.example("What creating a game would do", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
             ToolDesc::new(
                 "games_create",
@@ -304,6 +305,7 @@ impl AgentSurface for GamesSurface {
                 "Makes the planned game: engine/games/<slug>/ as a plugin crate in the workspace, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that already exists.",
                 Permission::AssetWrite,
             )
+.example("A new game", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
         ]
     }

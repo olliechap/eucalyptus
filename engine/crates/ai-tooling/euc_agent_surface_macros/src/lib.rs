@@ -19,8 +19,9 @@
 //! keeps the function and adds two beside it:
 //!
 //! - `engine_modules_tool() -> ToolDesc`: the name, the title (the name when there is none), the
-//!   doc comment as the description, the permission, the version, and the input schema from the
-//!   argument type's reflection (`euc_agent_surface::input_schema`).
+//!   doc comment as the description, the permission, the version, the input schema from the
+//!   argument type's reflection (`euc_agent_surface::input_schema`), and an example for each
+//!   `example = "<JSON arguments>"` option, which may be given more than once.
 //! - `engine_modules_call(&self, args: Args<'_>, ctx: &CallContext) -> Result<ToolOutput,
 //!   ToolError>`: reads the call's JSON into the argument type and calls the function. An
 //!   `AgentSurface::call` matches the tool name to it.
@@ -73,6 +74,8 @@ struct Options {
     title: Option<String>,
     permission: syn::Ident,
     version: u32,
+    /// Example arguments as JSON text, in order.
+    examples: Vec<String>,
 }
 
 fn string(expr: &Expr, key: &str) -> Result<String> {
@@ -104,6 +107,7 @@ fn options(attr: TokenStream) -> Result<Options> {
     let mut title = None;
     let mut permission = None;
     let mut version = None;
+    let mut examples = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for meta in &metas {
         let key = meta
@@ -111,7 +115,7 @@ fn options(attr: TokenStream) -> Result<Options> {
             .get_ident()
             .map(ToString::to_string)
             .unwrap_or_default();
-        if seen.contains(&key) {
+        if seen.contains(&key) && key != "example" {
             return Err(Error::new_spanned(meta, format!("`{key}` is given twice")));
         }
         let Meta::NameValue(nv) = meta else {
@@ -135,6 +139,7 @@ fn options(attr: TokenStream) -> Result<Options> {
                 name = Some(value);
             }
             "title" => title = Some(string(&nv.value, "title")?),
+            "example" => examples.push(string(&nv.value, "example")?),
             "permission" => {
                 let ident = match &nv.value {
                     Expr::Path(path) => path.path.get_ident().cloned(),
@@ -173,8 +178,8 @@ fn options(attr: TokenStream) -> Result<Options> {
                 return Err(Error::new_spanned(
                     meta.path(),
                     format!(
-                        "unknown option `{key}`; #[agent_tool] takes name, title, permission \
-                         and version"
+                        "unknown option `{key}`; #[agent_tool] takes name, title, permission, \
+                         version and example"
                     ),
                 ))
             }
@@ -187,6 +192,7 @@ fn options(attr: TokenStream) -> Result<Options> {
         title,
         permission: permission.ok_or_else(|| missing("permission = <Permission>"))?,
         version: version.ok_or_else(|| missing("version = <n>"))?,
+        examples,
     })
 }
 
@@ -289,6 +295,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let title = options.title.as_deref().unwrap_or(name);
     let permission = &options.permission;
     let version = options.version;
+    let examples = options.examples.iter();
     let tool_fn = format_ident!("{}_tool", ident);
     let call_fn = format_ident!("{}_call", ident);
     let reflect = quote_spanned!(args_ty.span()=>
@@ -316,6 +323,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             )
             .input(::euc_agent_surface::input_schema(#reflect))
             .version(#version)
+            #(.example_json("Example", #examples))*
         }
 
         #[doc = #call_doc]

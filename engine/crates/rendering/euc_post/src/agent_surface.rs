@@ -294,6 +294,7 @@ impl AgentSurface for PostSurface {
                 "Renders the built-in scene for a number of frames (default 4) and returns one stage of the last as a PNG: pre_upscale (the lit HDR post starts from), post_upscale (after TAA), pre_grade (after bloom) or final (the output). HDR stages are clamped to 0..1 and sRGB-encoded. Also returns the exposure the view reached.",
                 Permission::Capture,
             )
+.example("The final image", serde_json::json!({"stage": "final"}))
             .input(json!({
                 "type": "object",
                 "properties": {

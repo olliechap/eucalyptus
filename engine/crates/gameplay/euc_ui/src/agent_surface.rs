@@ -241,6 +241,7 @@ impl AgentSurface for UiSurface {
                 "Focuses the first node matching a selector that can take focus, as a pointer does, and runs a frame.",
                 Permission::WorldWrite,
             )
+.example("Focus the start button", serde_json::json!({"selector": "#start"}))
             .input(selector.clone()),
             ToolDesc::new(
                 "ui_press",
@@ -248,6 +249,7 @@ impl AgentSurface for UiSurface {
                 "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
                 Permission::WorldWrite,
             )
+.example("Accept", serde_json::json!({"key": "accept"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -263,6 +265,7 @@ impl AgentSurface for UiSurface {
                 "The label or text, in the current locale, of every node matching a selector.",
                 Permission::WorldRead,
             )
+.example("Every button's label", serde_json::json!({"selector": "Button"}))
             .input(selector),
         ]
     }
