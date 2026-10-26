@@ -1,10 +1,13 @@
 //! Names the checks the workspace already runs, and the CI graph as data ([`CiPipeline`],
-//! [`run_pipeline`], [`CiReport`]), and the build profiles ([`BuildProfile`]).
+//! [`run_pipeline`], [`CiReport`]), the build profiles ([`BuildProfile`]), hot builds of plugin
+//! libraries and their lint ([`hot`]) and the codegen driver's steps ([`codegen`]).
 //! Signed store packages are not built here.
 
 #![forbid(unsafe_code)]
 
 mod ci;
+pub mod codegen;
+pub mod hot;
 mod profile;
 
 pub use ci::{
