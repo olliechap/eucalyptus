@@ -22,30 +22,7 @@ fn key(name: &str) -> QuestKey {
 
 /// A heist: start, then two objectives (three coins, the vault door), a gate on both, a
 /// checkpoint, then a branch: go loud (fail) or slip out (succeed, with a reward).
-const HEIST: &str = r#"(
-    version: 1,
-    title: 1001,
-    layer: Some("heist_layer"),
-    failure: Checkpoint,
-    objectives: [
-        (id: 1, text: 2001, need: 3),
-        (id: 2, text: 2002),
-        (id: 3, text: 2003, optional: true),
-    ],
-    nodes: [
-        (id: 10, kind: Start, effects: [SetLayer(layer: "heist_layer", loaded: true)]),
-        (id: 20, kind: Objective(objective: 1, on: Item(item: "coin", at_least: 0))),
-        (id: 21, kind: Objective(objective: 2, on: Overlap("vault_door")), editor_pos: Some((40.0, 8.0))),
-        (id: 22, kind: Objective(objective: 3, on: Interact("safe"))),
-        (id: 30, kind: Gate(All), effects: [StartSequence("vault_opens")]),
-        (id: 40, kind: Checkpoint(1)),
-        (id: 50, kind: Branch(choice: 7)),
-        (id: 60, kind: Fail, effects: [SetTag(tag: "alarm", on: true)]),
-        (id: 61, kind: Trigger(on: Overlap("exit"))),
-        (id: 70, kind: Succeed, effects: [GiveItem(item: "gold", count: 5)]),
-    ],
-    edges: [(10, 20), (10, 21), (10, 22), (20, 30), (21, 30), (30, 40), (40, 50), (50, 60), (50, 61), (61, 70)],
-)"#;
+const HEIST: &str = include_str!("data/heist.mquest");
 
 fn heist() -> QuestGraph {
     QuestSource::from_ron(HEIST).unwrap().cook(MISSION).unwrap()
@@ -825,6 +802,10 @@ fn journal_matches_the_naive_model() {
                     o.id
                 );
             }
+            // The journal survives a save at every step (NARR-03).
+            let saved = journal.to_save_bytes();
+            let loaded = MissionJournal::from_save_bytes(&graph, &saved).unwrap();
+            assert_eq!(loaded.to_save_bytes(), saved, "save at {at}");
             for (id, s) in &model.nodes {
                 assert_eq!(journal.node(&graph, *id), Some(*s), "node {id} at {at}");
             }

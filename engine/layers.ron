@@ -158,6 +158,10 @@
         // GAME-12). The camera crate never depends on euc_gameplay; spectator, replay and photo
         // cameras work without pawns.
         ("euc_gameplay", "euc_gameplay_camera"),
+        // Narrative saves its mission journal through gameplay's SaveParticipant and asks for
+        // checkpoint saves through Saves (narrative spec, Depends on and Integration points;
+        // NARR-03). Gameplay never depends on euc_narrative.
+        ("euc_narrative", "euc_gameplay"),
         // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
         // spec, Dependencies).
         ("euc_settings", "euc_ui"),
