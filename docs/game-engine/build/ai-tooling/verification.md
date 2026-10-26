@@ -78,7 +78,7 @@ own failing test (invariant 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-06, INPUT-01 | todo |
+| P3a | L | MCP-06, INPUT-01 | review |
 
 **Goal.** Bots drive a game through `InputFrame`s in a headless session: scripted bots follow a
 route, explorer bots maximise coverage, and detectors (stuck, fell out, soft lock, hitch, memory

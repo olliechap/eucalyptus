@@ -259,6 +259,7 @@
             unit: "µs",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Performance budgets",
         ),
         (
@@ -281,6 +282,7 @@
             default: 0.8,
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Performance budgets",
         ),
         (
@@ -305,6 +307,7 @@
             unit: "s",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -317,6 +320,7 @@
             unit: "m²",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -329,6 +333,7 @@
             unit: "m",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -341,6 +346,7 @@
             unit: "s",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -353,6 +359,7 @@
             unit: "m/s",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -365,6 +372,7 @@
             unit: "×",
             scope: Project,
             phase: 3,
+            live: true,
             spec: "Playtest bots",
         ),
         (
@@ -401,6 +409,7 @@
             unit: "×",
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Playtest bots",
         ),
         (

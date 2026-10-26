@@ -91,6 +91,8 @@
         "euc_engine_mcp_client": 6,
         "euc_knowledge": 6,
         "euc_verify": 6,
+        // Playtest bots and detectors (VER-03): they file euc_verify findings.
+        "euc_verify_bots": 6,
         // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
         "euc_verify_harness": 6,
         "euc_verify_harness_macros": 6,
@@ -196,6 +198,10 @@
         ("euc_verify", "euc_knowledge"),
         // Flake quarantine files its follow-up task on the board (VER-02).
         ("euc_verify", "euc_agents"),
+        // Bots' detectors report euc_verify findings, and read their settings through
+        // euc_knowledge (VER-03).
+        ("euc_verify_bots", "euc_verify"),
+        ("euc_verify_bots", "euc_knowledge"),
         // The harness re-exports its own attribute macro.
         ("euc_verify_harness", "euc_verify_harness_macros"),
     ],
