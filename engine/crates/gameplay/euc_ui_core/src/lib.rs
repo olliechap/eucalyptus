@@ -67,4 +67,12 @@ pub enum UiError {
     DeadNode,
     #[error("{0} cannot hold children")]
     NotAContainer(&'static str),
+    #[error("template: {0}")]
+    Template(String),
+    #[error("binding type mismatch at {path}: expected {expected}, schema has {found}")]
+    BindingType {
+        path: String,
+        expected: &'static str,
+        found: String,
+    },
 }

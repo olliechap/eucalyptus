@@ -133,7 +133,7 @@ turns with the player with a round mask.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | UI-03, REFL-02 | todo |
+| P3a | L | UI-03, REFL-02 | review |
 
 **Goal.** `.mui` templates (tree, classes, bindings) loaded as assets, and bindings from ECS
 components and resources to widget properties.

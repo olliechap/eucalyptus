@@ -136,3 +136,56 @@ fn snapshot_includes_registered_reflect_components() {
     let plain = World::new(WorldDesc::default());
     assert!(!plain.snapshot_ron().unwrap().contains("Health"));
 }
+
+#[derive(Clone, Debug, PartialEq, Reflect)]
+struct Score {
+    points: i32,
+}
+impl euc_ecs::Resource for Score {}
+
+#[test]
+fn value_changed_and_resources_by_name() {
+    let mut world = world();
+    let entity = world.spawn();
+    world
+        .insert(
+            entity,
+            Health {
+                current: 3,
+                max: 10,
+            },
+        )
+        .unwrap();
+    let before = world.change_tick() - 1;
+    assert!(world.value_changed(entity, "Health", before));
+    assert!(!world.value_changed(entity, "Stance", before));
+    assert!(!world.value_changed(entity, "Nope", before));
+    world.run_schedule();
+    let since = world.change_tick() - 1;
+    assert!(!world.value_changed(entity, "Health", since));
+    world
+        .set_value(
+            entity,
+            "Health",
+            &Health {
+                current: 4,
+                max: 10,
+            }
+            .to_value(),
+        )
+        .unwrap();
+    assert!(world.value_changed(entity, "Health", since));
+
+    world.register_reflect_resource::<Score>();
+    assert_eq!(world.resource_value("Score"), None);
+    world.insert_resource(Score { points: 7 });
+    assert_eq!(
+        world.resource_value("Score"),
+        Some(Score { points: 7 }.to_value())
+    );
+    assert_eq!(
+        world.reflected_resource_info("Score").unwrap().name,
+        "Score"
+    );
+    assert_eq!(world.resource_value("Health"), None);
+}

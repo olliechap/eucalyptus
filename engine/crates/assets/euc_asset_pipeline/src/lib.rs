@@ -438,10 +438,12 @@ pub enum AssetFormat {
     Graph,
     /// `.magraph`: an animation graph, blend trees and state machines, in RON (graph-tools).
     AnimGraph,
+    /// `.mui`: a UI template, a widget tree with classes and bindings, in RON (ui-runtime).
+    UiTemplate,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 20] = [
+    pub const ALL: [AssetFormat; 21] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -462,6 +464,7 @@ impl AssetFormat {
         AssetFormat::WorldIndex,
         AssetFormat::Graph,
         AssetFormat::AnimGraph,
+        AssetFormat::UiTemplate,
     ];
 
     /// The format for a file's extension, ignoring case.
@@ -498,6 +501,7 @@ impl AssetFormat {
             AssetFormat::WorldIndex => "mwi",
             AssetFormat::Graph => "mgraph",
             AssetFormat::AnimGraph => "magraph",
+            AssetFormat::UiTemplate => "mui",
         }
     }
 
@@ -542,6 +546,7 @@ impl AssetFormat {
                 | AssetFormat::Sequence
                 | AssetFormat::Graph
                 | AssetFormat::AnimGraph
+                | AssetFormat::UiTemplate
         )
     }
 
@@ -568,6 +573,7 @@ impl AssetFormat {
             AssetFormat::WorldIndex => "World index",
             AssetFormat::Graph => "Graph",
             AssetFormat::AnimGraph => "Animation graph",
+            AssetFormat::UiTemplate => "UI template",
         }
     }
 }
