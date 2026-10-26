@@ -96,8 +96,14 @@ impl SaveParticipant for JournalSaves {
             world.insert_resource(JournalLoaded::MissionGone(mission));
             return Ok(());
         };
-        let load = MissionJournal::from_save_bytes(&graph, data)
+        let mut load = MissionJournal::from_save_bytes(&graph, data)
             .map_err(|e| Self::error(e.to_string()))?;
+        // A fallback replays nodes whose effects the rest of this save already holds; only what
+        // is safe twice goes out again. A patch's effects are new nodes latching for the first
+        // time, so they all go.
+        if matches!(load.kind, LoadKind::FromCheckpoint(_) | LoadKind::FromStart) {
+            load.effects.retain(QuestEffect::is_idempotent);
+        }
         world.insert_resource(load.journal);
         world.insert_resource(JournalLoaded::Loaded(load.kind));
         for effect in load.effects {
