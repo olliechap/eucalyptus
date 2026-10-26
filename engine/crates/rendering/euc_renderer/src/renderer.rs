@@ -14,7 +14,7 @@ use euc_rhi::{
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
 use crate::feature::{
-    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse,
+    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
 };
 use crate::graph::{
     AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
@@ -26,6 +26,7 @@ use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
 use crate::translucency::TranslucencyFeature;
 use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+use crate::visbuffer::VisBufferFeature;
 use crate::{FrameContext, RenderError};
 
 /// Distance from the scene origin at which the renderer rebases to the main camera.
@@ -39,14 +40,18 @@ pub enum PipelineKind {
     /// G-buffer, lighting, tonemap.
     #[default]
     Deferred,
+    /// The deferred frame with its opaque G-buffer resolved from a visibility buffer
+    /// ([`crate::VisBufferFeature`]); the deferred raster where the device cannot run it.
+    VisBuffer,
 }
 
 impl PipelineKind {
-    /// Parses an `r.pipeline` value. `visbuffer` and `forward3d` are not built yet and give
+    /// Parses an `r.pipeline` value. `forward3d` is not built yet and gives
     /// [`PipelineKind::Deferred`].
     pub fn parse(value: &str) -> Self {
         match value {
             "forward2d" => PipelineKind::Forward2d,
+            "visbuffer" => PipelineKind::VisBuffer,
             _ => PipelineKind::Deferred,
         }
     }
@@ -58,6 +63,12 @@ impl PipelineKind {
             PipelineKind::Deferred => vec![
                 Box::new(DirectDrawFeature::new()),
                 Box::new(DeferredFeature::new()),
+                Box::new(TranslucencyFeature::new()),
+            ],
+            PipelineKind::VisBuffer => vec![
+                Box::new(DirectDrawFeature::new()),
+                Box::new(DeferredFeature::new()),
+                Box::new(VisBufferFeature::new()),
                 Box::new(TranslucencyFeature::new()),
             ],
         }
@@ -588,6 +599,16 @@ impl Renderer {
             .filter(|slot| slot.enabled)
             .map(|slot| slot.feature.name())
             .collect();
+        let mut created: Vec<&'static str> = self
+            .features
+            .iter()
+            .filter(|slot| slot.enabled)
+            .flat_map(|slot| slot.uses.iter())
+            .filter(|u| u.kind == UseKind::Create)
+            .map(|u| u.resource)
+            .collect();
+        created.sort_unstable();
+        created.dedup();
         let mut graph = RenderGraph::new();
         for view in &views {
             graph.begin_view(view.id);
@@ -628,6 +649,7 @@ impl Renderer {
                     .map_or(&[], |(_, p)| p.as_slice()),
                 frame: self.frame,
                 features: &names,
+                created: &created,
             };
             for slot in &mut self.features {
                 if slot.enabled {

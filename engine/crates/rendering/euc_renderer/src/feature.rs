@@ -108,11 +108,19 @@ pub struct BuildContext<'a> {
     pub frame: u64,
     /// Names of the enabled features, in order.
     pub features: &'a [&'static str],
+    /// Resources the enabled features declare [`UseKind::Create`] on ([`RenderFeature::uses`]).
+    pub created: &'a [&'static str],
 }
 
 impl BuildContext<'_> {
     pub fn has_feature(&self, name: &str) -> bool {
         self.features.contains(&name)
+    }
+
+    /// True when an enabled feature declares that it creates `resource`, so every feature can
+    /// agree before any builds on who makes it this frame.
+    pub fn creates(&self, resource: &str) -> bool {
+        self.created.contains(&resource)
     }
 }
 

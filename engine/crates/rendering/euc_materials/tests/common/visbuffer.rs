@@ -229,7 +229,7 @@ impl RenderFeature for VisHarness {
             tiles: tx * ty,
             first_tile: 0,
         };
-        let bins: Vec<u8> = (0..scene.material_count().max(1))
+        let bins: Vec<u8> = (0..scene.material_slots().max(1))
             .flat_map(|m| {
                 if resolved.contains_key(&m) {
                     all.to_bytes()

@@ -18,7 +18,7 @@ pub const PAPER_WHITE: &str = "r.post.paper_white";
 /// Renderer settings. Missing or malformed values keep the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RendererSettings {
-    /// `r.pipeline`. `visbuffer` and `forward3d` are not built and fall back to `deferred`.
+    /// `r.pipeline`. `forward3d` is not built and falls back to `deferred`.
     pub pipeline: PipelineKind,
     /// `r.max_instances`: the GPU scene refuses spawns past this.
     pub max_instances: u32,
@@ -114,6 +114,10 @@ mod tests {
         assert_eq!(s.paper_white_nits, 500, "clamped to the setting's range");
         let s = RendererSettings::from_lookup(&|k: &str| {
             (k == "r.pipeline").then(|| SettingValue::Text("visbuffer".into()))
+        });
+        assert_eq!(s.pipeline, PipelineKind::VisBuffer);
+        let s = RendererSettings::from_lookup(&|k: &str| {
+            (k == "r.pipeline").then(|| SettingValue::Text("forward3d".into()))
         });
         assert_eq!(s.pipeline, PipelineKind::Deferred);
     }

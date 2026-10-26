@@ -450,6 +450,12 @@ impl GpuScene {
         (self.materials.len() - self.free_materials.len()) as u32
     }
 
+    /// One past the highest `MaterialId` ever handed out, freed entries included: the size of
+    /// a table indexed by material, such as the visibility buffer's bins.
+    pub fn material_slots(&self) -> u32 {
+        self.materials.len() as u32
+    }
+
     /// Sets the parameters `id` overrides. They reach the GPU at the next upload.
     pub fn set_overrides(
         &mut self,
