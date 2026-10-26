@@ -20,7 +20,9 @@
 - Blendshapes (CHAR-04, review): `Characters::set_mesh_morphs` gives a mesh `MorphTargets`, and
   `set_morph_weights` or the `CharacterMorphWeights` component sets a character's weights;
   geometry's skinning pass applies them in bind space before the joints.
-- **Missing:** skin, eye and teeth shading, dual-quaternion skinning, occlusion culling and LOD,
+- Pre-integrated skin (CHAR-02, review): shading model 1 through materials' registry, the model
+  word and curvature slot in the G-buffer, `char.skin_lut`, and lighting's `skin_direct`.
+- **Missing:** eye and teeth shading, the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowds, hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
   `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
@@ -49,7 +51,7 @@ extraction, not only the `Characters` handle, and the `r.char.*` keys the code c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-02 | todo |
+| P3a | M | MAT-02 | review |
 
 **Goal.** A `SkinProfile` and a pre-integrated skin lookup used by a skin shading path, so faces read
 well at the P3 mission's distances without subsurface blur.
@@ -59,6 +61,20 @@ well at the P3 mission's distances without subsurface blur.
 **Done when.** `cargo test -p euc_char_render -p euc_materials`; `cargo run -p xtask -- ci`.
 
 **Review.** Shading model id registered through materials, not hard-coded in the renderer.
+
+**Built.** As `reviews/char02-skin-gbuffer-decision.md` (option A, delegated review 2026-10-26)
+lays out. Skin is shading model 1, registered by the app through materials'
+`ShadingModelRegistry` from `skin_shading_model()`; the renderer and lighting never name it. A
+skinned character writes the model word `1 | family << 4` into `gbuffer.emissive` alpha and its
+bind-pose vertex curvature over `SKIN_CURVATURE_MAX_INV_M` (400 /m) into `gbuffer.normal.w`.
+`char.skin_lut` (256 × 256 × 16, `Rgba16Float`) holds one pre-integrated layer per family, and
+lighting evaluates `skin_direct` (pre-integrated diffuse plus GGX specular) for punctual lights.
+Readers that do not evaluate a model read its metallic as 0, decals keep its slot, and standard
+frames are bit-identical (renderer, materials and lighting scenes hashed before and after).
+`r.char.debug_view` `profile` and `r.debug_view` `shading_model` show the word. The face golden is
+`lit_face_matches_the_skin_model_twin`, against the CPU twin rather than a stored image. Limits:
+area and indirect light shade skin as the standard dielectric; curvature ignores character scale;
+transmission waits.
 
 ### CHAR-03 Eyes and teeth
 
@@ -169,7 +185,7 @@ instances inside the hard limit.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | MAT-11 | todo |
+| P5 | XL | MAT-11, REND-15 | todo |
 
 **Scope.** `HairAsset` strands for heroes and cards for the rest. Gate: strand budget error on
 overflow; `bench_hero_hair`.

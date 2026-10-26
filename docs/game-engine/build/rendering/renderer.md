@@ -296,6 +296,25 @@ particles. Decided in `reviews/rend07-scope-decisions.md` item 4.
 
 **Spec.** Renderer spec, translucency; `reviews/rend07-translucency-forward.md` planning note 4.
 
+### REND-15 Extended G-buffer target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-02 | todo |
+
+**Scope.** `gbuffer.extended` holds a model's `extra_gbuffer_bytes` (0..=8; `Rg32Uint` or
+`Rgba8Uint`, the WP decides). It is created only when a registered model needs it and one of its
+materials is resident, never cleared; pipelines without extra bytes write it with mask 0, and
+lighting reads it only for ids that declare extra bytes. Model id 15 means "the real id is here".
+The WP solves the 32 B/sample colour attachment floor one of three ways: require adapters that
+report more bytes per sample, with each model's thin encoding as its fallback; write the target
+from a compute visibility-buffer resolve as a storage texture, outside the attachment limit; or
+repack the thin G-buffer toward the spec's denser layout. MAT-11 and CHAR-10 depend on it; CHAR-03
+only if eyes need a separate iris normal, CHAR-11 only if cloth is anisotropic.
+
+**Spec.** Renderer spec, Data formats (thin G-buffer); `reviews/char02-skin-gbuffer-decision.md`,
+Follow-up WP.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

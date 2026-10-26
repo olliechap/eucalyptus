@@ -80,13 +80,19 @@ impl MaterialDomain {
     }
 }
 
-/// A shading model id; 4 bits in the G-buffer. Only [`ShadingModelId::STANDARD`] exists in v1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A shading model id: bits 0..4 of the G-buffer's model word
+/// (`euc_renderer::deferred::GBUFFER_MODEL_WGSL`). A graph may name the standard model or one
+/// registered in a [`crate::ShadingModelRegistry`]; see [`crate::shading`] for the id table.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct ShadingModelId(pub u8);
 
 impl ShadingModelId {
     /// Metallic-roughness GGX, the renderer's lighting model.
     pub const STANDARD: Self = Self(0);
+    /// Reserved: the real id is in the extended G-buffer target (REND-15). Never registered.
+    pub const EXTENDED: Self = Self(15);
 }
 
 /// The type of a value flowing along an edge.

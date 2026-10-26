@@ -1,7 +1,8 @@
 //! Character rendering: the draw of skinned characters into the renderer's G-buffer with its
 //! standard material ([`CharacterFeature`]), from the vertices geometry's compute skinning pass
-//! writes ([`euc_geometry::Skinning`]), and a simple skin preset for that material
-//! ([`SkinProfile`]). Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
+//! writes ([`euc_geometry::Skinning`]), a skin preset for that material ([`SkinProfile`]), and
+//! the pre-integrated skin shading model characters with a profile draw with ([`skin`],
+//! CHAR-02). Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
 //! as the test oracle. Characters and costumes are not authored here.
 //!
 //! The joint palette is the GPU scene's: [`Characters::set_pose`] takes a plain slice of joint
@@ -16,10 +17,11 @@ mod components;
 mod feature;
 mod lod;
 mod sample;
+pub mod skin;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
-pub use components::{CharacterMorphWeights, CharacterPose, SkinnedCharacter};
+pub use components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
     PassTimings, SkinWeights, Skinning, SkinningMethod,
@@ -32,6 +34,11 @@ pub use lod::{
     screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
 };
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
+pub use skin::{
+    curvature_slot, skin_lut_layer, skin_lut_sample, skin_param, skin_shading_model,
+    vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES, SKIN_LUT_SIZE,
+    SKIN_MODEL_ID, SKIN_PARAM_BITS, SKIN_WGSL,
+};
 
 use euc_renderer::{MaterialParams, RenderError};
 use euc_rhi::RhiError;
@@ -53,9 +60,10 @@ pub enum CharacterError {
     Rhi(#[from] RhiError),
 }
 
-/// A character's skin, mapped onto the renderer's standard material. The subsurface fields are
-/// kept for the skin shading model that is still to do; today only `albedo` and `roughness`
-/// reach the G-buffer.
+/// A character's skin. `albedo` and `roughness` make its standard material
+/// ([`Self::standard_material`]); with [`Characters::set_skin`] the character also draws with the
+/// skin shading model, whose table layer `family` is made from `mean_free_path_mm`.
+/// `transmission` is kept for CHAR-09.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinProfile {
     /// Mean free path of light under the skin, red, green and blue, in millimetres.

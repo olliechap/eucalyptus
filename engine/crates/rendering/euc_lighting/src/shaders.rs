@@ -1386,7 +1386,10 @@ fn fs_atrous(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
 
 /// The resolve: every light over the G-buffer, shadows, indirect light and emissive into HDR,
-/// and the same without drawn emitters' emission into `lighting.gi_source`. Takes [`LTC_WGSL`].
+/// and the same without drawn emitters' emission into `lighting.gi_source`. Takes [`LTC_WGSL`],
+/// `euc_renderer::GBUFFER_MODEL_WGSL` and [`shading_models_wgsl`]: punctual lights go through
+/// `model_cos`, which runs the standard BRDF on standard pixels and dispatches the others on
+/// the model word.
 pub const RESOLVE_WGSL: &str = r#"
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -1623,7 +1626,10 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     let nm = textureLoad(normal_tex, pixel, 0);
     let n = oct_decode(nm.xy);
     let roughness = clamp(nm.z, 0.045, 1.0);
-    let metallic = clamp(nm.w, 0.0, 1.0);
+    let e = textureLoad(emissive_tex, pixel, 0);
+    let model = gb_model_id(e);
+    let model_param = gb_model_param(e);
+    let metallic = clamp(gb_metallic(nm, e), 0.0, 1.0);
     let pv = view_pos(pos.xy, d);
     let p = view_to_world(pv);
     var v = normalize(u_view.camera_pos.xyz - p);
@@ -1657,7 +1663,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (light.color.w > 0.5) {
             sun_visibility = shadow;
         }
-        direct = direct + brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * shadow;
+        direct = direct + model_cos(model, model_param, nm.w, n, v, l, base, roughness, metallic) * light.color.rgb * shadow;
     }
     let froxel = froxels[froxel_of(pos.xy, d)];
     let count = min(froxel.y, lighting.grid.w);
@@ -1743,7 +1749,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
             }
             shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, pos.xy, 59.0 + f32(i)));
         }
-        direct = direct + brdf_cos(n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
+        direct = direct + model_cos(model, model_param, nm.w, n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
     }
     // The material's baked occlusion (the albedo target's alpha) times screen-space AO.
     var ao = albedo.a;
@@ -1766,7 +1772,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         spec_radiance = textureLoad(reflections_tex, pixel, 0).rgb;
     }
     let specular_indirect = spec_radiance * env_brdf(f0, roughness, nv) * spec_occlusion;
-    let emissive = textureLoad(emissive_tex, pixel, 0).rgb;
+    let emissive = e.rgb;
     var color = emissive + direct + diffuse_indirect + specular_indirect;
     switch debug {
         case 1u: { color = heat(f32(count) / 16.0); }
@@ -1796,3 +1802,43 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     return ResolveOut(vec4<f32>(hdr, 1.0), vec4<f32>(gi, 1.0));
 }
 "#;
+
+/// The first binding of group 3 that holds shading-model resources in the resolve; the shadow
+/// maps and the LTC table come before it.
+pub const MODEL_RESOURCE_BINDING: u32 = 6;
+
+/// The resolve's shading-model part for `models`: their `gb_metallic` mask, resources (group 3
+/// from [`MODEL_RESOURCE_BINDING`]) and evaluation WGSL, and `model_cos`, the direct light of a
+/// pixel by its model id. The standard model and every id not in the table run `brdf_cos`; an
+/// unregistered id has metallic 0 through `gb_metallic`.
+pub fn shading_models_wgsl(models: &euc_renderer::ShadingModelTable) -> String {
+    use std::fmt::Write as _;
+    let mut out = models.metallic_wgsl();
+    for (k, resource) in models.resources().enumerate() {
+        let _ = writeln!(
+            out,
+            "@group(3) @binding({}) var {}: texture_2d_array<f32>;",
+            MODEL_RESOURCE_BINDING as usize + k,
+            resource.wgsl_name
+        );
+    }
+    for model in models.models() {
+        let _ = writeln!(out, "// shading model {} ({})", model.id, model.name);
+        out.push_str(&model.wgsl);
+        out.push('\n');
+    }
+    out.push_str(
+        "fn model_cos(id: u32, param: u32, slot: f32, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> vec3<f32> {\n    if (id == 0u) {\n        return brdf_cos(n, v, l, base, roughness, metallic);\n    }\n    switch id {\n",
+    );
+    for model in models.models() {
+        let _ = writeln!(
+            out,
+            "        case {}u: {{ return {}(n, v, l, base, roughness, slot, param); }}",
+            model.id, model.direct_entry
+        );
+    }
+    out.push_str(
+        "        default: {}\n    }\n    return brdf_cos(n, v, l, base, roughness, metallic);\n}\n",
+    );
+    out
+}

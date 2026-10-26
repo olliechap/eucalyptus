@@ -24,6 +24,7 @@ use std::fmt::Write as _;
 use euc_renderer::shaders::{
     FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
+use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
 
 use crate::graph::{
@@ -212,6 +213,9 @@ pub struct CompileOptions {
     /// Checked for deferred domains when set.
     pub limits: Option<CostLimits>,
     pub variant: ShaderVariant,
+    /// The registered shading models a graph may name besides the standard one
+    /// ([`crate::ShadingModelRegistry::ids`]).
+    pub shading_models: BTreeSet<ShadingModelId>,
 }
 
 /// A graph compiled for one static-switch permutation.
@@ -1450,19 +1454,38 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
     }
 }
 
-/// Checks the graph's structure: ids, edges, outputs, parameters, switches.
-fn check_structure(graph: &MaterialGraph, diagnostics: &mut Vec<ShaderDiagnostic>) {
+/// Checks the graph's structure: ids, edges, outputs, parameters, switches, and that its
+/// shading model is registered.
+fn check_structure(
+    graph: &MaterialGraph,
+    options: &CompileOptions,
+    diagnostics: &mut Vec<ShaderDiagnostic>,
+) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
             "the {} domain is not built yet (surface, masked, translucent, decal and particle are)",
             graph.domain.name()
         )));
     }
-    if graph.shading_model != ShadingModelId::STANDARD {
-        diagnostics.push(ShaderDiagnostic::error(format!(
-            "shading model {} is not registered; v1 has only the standard model (0)",
-            graph.shading_model.0
-        )));
+    let model = graph.shading_model;
+    if model != ShadingModelId::STANDARD {
+        if !options.shading_models.contains(&model) {
+            let registered: Vec<String> = std::iter::once(0)
+                .chain(options.shading_models.iter().map(|m| m.0))
+                .map(|id| id.to_string())
+                .collect();
+            diagnostics.push(ShaderDiagnostic::error(format!(
+                "shading model {} is not registered (registered: {})",
+                model.0,
+                registered.join(", ")
+            )));
+        } else if !graph.domain.is_deferred() {
+            diagnostics.push(ShaderDiagnostic::error(format!(
+                "shading model {} needs the G-buffer; the {} domain uses the standard model",
+                model.0,
+                graph.domain.name()
+            )));
+        }
     }
     let mut ids = HashSet::new();
     for node in &graph.nodes {
@@ -1551,7 +1574,7 @@ pub fn compile(
     options: &CompileOptions,
 ) -> Result<CompiledGraph, Vec<ShaderDiagnostic>> {
     let mut diagnostics = Vec::new();
-    check_structure(graph, &mut diagnostics);
+    check_structure(graph, options, &mut diagnostics);
     let layout = match ParameterLayout::new(&graph.parameters) {
         Ok(layout) => layout,
         Err(err) => {
@@ -1695,6 +1718,10 @@ pub fn compile(
         }
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
+            // Standard modules stay as they were: only another model writes the model word.
+            if graph.shading_model != ShadingModelId::STANDARD {
+                module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
+            }
             module.push_text(
                 match variant {
                     ShaderVariant::Raster => MATERIAL_RASTER_WGSL,
@@ -1781,7 +1808,7 @@ pub fn compile(
     }
     module.push_line("    return out;\n}", LineOrigin::Generated);
     module.push_text(
-        &fragment_entry(graph.domain, uses_normal, variant),
+        &fragment_entry(graph.domain, uses_normal, variant, graph.shading_model),
         LineOrigin::Generated,
     );
 
@@ -1810,7 +1837,9 @@ pub fn compile(
 }
 
 /// The body every G-buffer entry shares, after it has `s` (the surface) and `px` (the pixel).
-fn shade_body(domain: MaterialDomain, uses_normal: bool) -> String {
+/// A model other than the standard one writes its id in the model word, with parameter 0; its
+/// metallic slot is the graph's `metallic` output.
+fn shade_body(domain: MaterialDomain, uses_normal: bool, model: ShadingModelId) -> String {
     let normal = if uses_normal {
         "    let n = mat_perturb_normal(s, px.tangent, px.front, m.normal);"
     } else {
@@ -1821,11 +1850,24 @@ fn shade_body(domain: MaterialDomain, uses_normal: bool) -> String {
     } else {
         ""
     };
-    format!("    let m = evaluate_material(s);\n{normal}\n{cut}    return mat_gbuffer(px, m, n);\n")
+    let ret = if model == ShadingModelId::STANDARD {
+        "    return mat_gbuffer(px, m, n);\n".to_string()
+    } else {
+        format!(
+            "    var g = mat_gbuffer(px, m, n);\n    g.emissive.a = gb_model_word({}u, 0u);\n    return g;\n",
+            model.0
+        )
+    };
+    format!("    let m = evaluate_material(s);\n{normal}\n{cut}{ret}")
 }
 
-fn fragment_entry(domain: MaterialDomain, uses_normal: bool, variant: ShaderVariant) -> String {
-    let body = shade_body(domain, uses_normal);
+fn fragment_entry(
+    domain: MaterialDomain,
+    uses_normal: bool,
+    variant: ShaderVariant,
+    model: ShadingModelId,
+) -> String {
+    let body = shade_body(domain, uses_normal, model);
     if variant == ShaderVariant::Resolve {
         return format!(
             "\n@fragment\nfn {FS_RESOLVE}(@builtin(position) pos: vec4<f32>) -> MatGBufferOut {{\n    let r = mat_resolve(pos);\n    if (!r.ok) {{\n        discard;\n    }}\n    let s = r.s;\n    let px = r.px;\n{body}}}\n"
@@ -1899,7 +1941,8 @@ pub fn switch_permutations(graph: &MaterialGraph) -> Vec<BTreeMap<String, bool>>
         .collect()
 }
 
-/// Compiles every static permutation and gathers all diagnostics, errors first.
+/// Compiles every static permutation and gathers all diagnostics, errors first. Only the
+/// standard shading model counts as registered here; [`compile`] takes the registered ones.
 pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderDiagnostic> {
     let mut all = Vec::new();
     let permutations = if graph.static_switches.len() > 8 {
@@ -1917,6 +1960,7 @@ pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderD
             includes: includes.clone(),
             limits: None,
             variant: ShaderVariant::Raster,
+            shading_models: BTreeSet::new(),
         };
         match compile(graph, &options) {
             Ok(compiled) => all.extend(compiled.warnings),
@@ -1969,6 +2013,52 @@ mod tests {
             variant,
             ..CompileOptions::default()
         }
+    }
+
+    #[test]
+    fn compile_accepts_registered_model_and_refuses_unregistered() {
+        let standard = crate::material::standard_material(MaterialDomain::Surface).graph;
+        let registered = CompileOptions {
+            shading_models: [ShadingModelId(3)].into(),
+            ..options(ShaderVariant::Raster)
+        };
+        // Registering a model changes nothing in a standard module.
+        let plain = compile(&standard, &options(ShaderVariant::Raster)).unwrap();
+        assert_eq!(compile(&standard, &registered).unwrap().wgsl, plain.wgsl);
+        assert!(!plain.wgsl.contains("gb_model_word"));
+
+        let mut other = standard.clone();
+        other.shading_model = ShadingModelId(3);
+        let errors = compile(&other, &options(ShaderVariant::Raster)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.message.contains("shading model 3 is not registered")),
+            "{errors:?}"
+        );
+        for variant in [ShaderVariant::Raster, ShaderVariant::Resolve] {
+            let compiled = compile(
+                &other,
+                &CompileOptions {
+                    variant,
+                    ..registered.clone()
+                },
+            )
+            .unwrap();
+            assert!(compiled
+                .wgsl
+                .contains("g.emissive.a = gb_model_word(3u, 0u);"));
+            assert!(compiled.wgsl.contains("fn gb_model_word("));
+        }
+        let mut translucent = crate::material::standard_material(MaterialDomain::Translucent).graph;
+        translucent.shading_model = ShadingModelId(3);
+        let errors = compile(&translucent, &registered).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.message.contains("needs the G-buffer")),
+            "{errors:?}"
+        );
     }
 
     fn both(graph: &MaterialGraph) -> (CompiledGraph, CompiledGraph) {

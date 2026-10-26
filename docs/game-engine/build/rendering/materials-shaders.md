@@ -234,10 +234,14 @@ DXIL and MetalLib targets. Check Slang's licence before adding it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | MAT-09 | todo |
+| P5 | L | MAT-09, REND-15 | todo |
 
 **Scope.** Layered BSDF flattened to at most four slabs; registering shading models (skin, eyes, hair,
 cloth) with a G-buffer id.
+
+Registration and the thin encoding came with CHAR-02 (`ShadingModelRegistry`, the model word in
+`gbuffer.emissive` alpha). MAT-11 keeps the layered BSDF and the extended data, and depends on
+REND-15.
 
 **Spec.** Task slicing step 9.
 

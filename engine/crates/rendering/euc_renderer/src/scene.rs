@@ -33,6 +33,7 @@ use crate::deferred::BinPipelines;
 use crate::forward_light::{ForwardBindings, ForwardLight};
 use crate::math::{Mat4, Mat4Ext};
 use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
+use crate::shading_model::{ShadingModelDesc, ShadingModelTable};
 use crate::RenderError;
 
 /// Instance flag: drawn into shadow views.
@@ -311,6 +312,7 @@ pub struct GpuScene {
     forward_light: ForwardLight,
     forward_light_buffer: Buffer,
     forward_fallbacks: ForwardBindings,
+    shading_models: ShadingModelTable,
     epoch: u64,
     stats: SceneStats,
 }
@@ -387,6 +389,7 @@ impl GpuScene {
             forward_light: ForwardLight::default(),
             forward_light_buffer,
             forward_fallbacks: ForwardBindings::new(device, forward_light_buffer)?,
+            shading_models: ShadingModelTable::default(),
             epoch: 0,
             stats: SceneStats::default(),
         };
@@ -814,6 +817,19 @@ impl GpuScene {
 
     pub fn forward_light(&self) -> &ForwardLight {
         &self.forward_light
+    }
+
+    /// The registered shading models besides the standard one (CHAR-02), which lighting
+    /// dispatches on.
+    pub fn shading_models(&self) -> &ShadingModelTable {
+        &self.shading_models
+    }
+
+    /// Replaces the registered shading models. `euc_materials`' registry calls this with the
+    /// models it validated; nothing else should. Pipelines that read the table rebuild when its
+    /// generation changes.
+    pub fn set_shading_models(&mut self, models: Vec<ShadingModelDesc>) {
+        self.shading_models.set(models);
     }
 
     /// [`ForwardLight::BYTES`], `UNIFORM | COPY_DST`; holds [`Self::forward_light`] from this

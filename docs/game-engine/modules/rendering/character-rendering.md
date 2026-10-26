@@ -32,7 +32,9 @@
 
 **Done (blendshapes, CHAR-04, review).** `Characters::set_mesh_morphs` gives a character mesh its morph targets (`MorphTargets`, re-exported from geometry: per target a name and a position and optional normal delta per vertex, as the cook's `MorphTargetIr` holds them), for its characters now and later, each at weight 0. `Characters::set_morph_weights` sets a character's weights, one a target in order (the rest go to 0), and an ECS character takes them from a `CharacterMorphWeights` component; whatever runs animation copies `AnimClip::sample_morph_weights` into it, as with `CharacterPose`. Geometry's skinning pass applies them (GEOM-04's pass; see geometry's spec). A mesh without morph targets costs nothing: its job reads no morph data. Tests: `zero_weights_match_bind_pose` (a morphed character at weight 0 is bit-identical to a plain one, also once weights return to 0), `blendshape_weight_round_trip` (GPU output against the CPU oracle `morph_point` then `skin_point`, last frame's weights in `previous`, bounds holding every vertex, bad weights and deltas refused) and `full_weight_draws_like_the_baked_mesh` (at weight 1 the frame matches a mesh with the deltas baked in, within 2 of 255 a channel). This is the frame comparison standing in for the golden the build spec names; no image is committed. Deltas are stored dense (six floats a vertex and target) and per character; sparse deltas shared by every character of a mesh, and wrinkle maps, are still to do.
 
-**Still to do.** The skin, eye and teeth shading models (screen-space subsurface blur and the pre-integrated skin lookup), occlusion culling of characters, per-LOD meshes (the near mesh, animation-texture crowds and impostors), `CrowdRenderBatch` with animation textures, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m` and `r.char.hero_cap` (each waits for the LOD, strand or subsurface work it controls), an animation-to-`CharacterPose` copy system (above L3: the game client, or gameplay behind its `client` feature), and the `char.*` surface.
+**Done (pre-integrated skin shading model, CHAR-02, review).** Skin is shading model 1 (`SKIN_MODEL_ID`), the only id this crate names. `skin_shading_model()` exports its `ShadingModelDesc`, and the app registers it with materials (`MaterialRuntime::register_shading_model`; `euc_client` does at startup), which publishes it to lighting; this crate gains no crate edge. `Characters::set_skin` (or the `CharacterSkin` component) gives a character a `SkinProfile`; its pixels then write the model word `1 | family << 4` into `gbuffer.emissive` alpha (param bits 4..6 stay 0, reserved for CHAR-09) and the curvature slot into `gbuffer.normal.w`. Curvature is each vertex's bind-pose curvature in 1/m (`vertex_curvature`: the mean over its edges of `|Δn·Δp| / |Δp|²`, exactly `1/r` on a sphere), computed once when the mesh is added, interpolated across the triangle and stored as `clamp(curvature / SKIN_CURVATURE_MAX_INV_M, 0, 1)`. Lighting evaluates `SKIN_WGSL`'s `skin_direct` for punctual lights: `base / π` times the pre-integrated falloff at `n·l` and the slot, plus the standard dielectric GGX specular. The falloff comes from `char.skin_lut`, an `Rgba16Float` 256 × 256 × 16 texture array imported into each main view's graph: one layer per family, cooked once per distinct mean free path (`skin_lut_layer`, Penner's ring integral of a Burley-shaped profile per channel, every texel at most 1), sampled bilinearly with `textureLoad`; `skin_lut_sample` is its CPU twin. Unset families use `SkinProfile::with_albedo`'s mean free path. Without the model registered, skin pixels shade as the standard dielectric. `r.char.debug_view` `profile` colours each character by the family decoded from its word, and characters without skin grey. Limits: area lights and indirect light shade skin as the standard dielectric; curvature is the bind pose's in mesh units, so a scaled character keeps its unscaled curvature; `SkinProfile::transmission` is not used yet. Tests: `skin_word_carries_family_and_curvature`, `registering_a_model_leaves_standard_frames_identical`, `lit_face_matches_the_skin_model_twin` (a head with a nose and ears under a sun, every skin pixel against the CPU twin within 3 %, with light past the terminator) and `profile_debug_view_colours_by_family` in `tests/skin.rs`, and the unit tests `skin_lut_has_no_nan_and_energy_le_one`, `every_registered_model_layout_fits` and `sphere_vertices_have_the_inverse_radius_as_curvature`.
+
+**Still to do.** The eye and teeth shading models, the hero screen-space subsurface blur (CHAR-09) and skin transmission, occlusion culling of characters, per-LOD meshes (the near mesh, animation-texture crowds and impostors), `CrowdRenderBatch` with animation textures, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m` and `r.char.hero_cap` (each waits for the LOD, strand or subsurface work it controls), an animation-to-`CharacterPose` copy system (above L3: the game client, or gameplay behind its `client` feature), and the `char.*` surface.
 
 ## Purpose and scope
 
@@ -133,6 +135,14 @@ Subsurface Scattering", SIGGRAPH 2015) so the blur does not wash out shadow edge
 rejected when the depth difference exceeds 2 cm. LOD1 and LOD2 skip this pass and use a
 pre-integrated lookup (Penner) stored in a 256×256 LUT per profile family (at most 16 families
 resident).
+
+**G-buffer layout (CHAR-02).** Skin is shading model 1. Its model word in `gbuffer.emissive`
+alpha holds the family in param bits 0..3 (the LUT layer) and 0 in bits 4..6, reserved for
+CHAR-09. The metallic slot `gbuffer.normal.w` holds `clamp(curvature_inv_m /
+SKIN_CURVATURE_MAX_INV_M, 0, 1)`; roughness and the normal keep their places. One constant,
+`SKIN_CURVATURE_MAX_INV_M = 400` (a 2.5 mm radius, the smallest at ears and nostrils), is shared
+by the encoder, the LUT's curvature axis and the evaluator; changing it is a LUT format change,
+not a setting.
 
 ### Hair
 
@@ -297,6 +307,7 @@ does not link `euc_animation`. `CharacterQuery` is the extract view: entity, wor
 - **physics** (answered): `ClothSim::positions()` returns `(WorldPos, &[Vec3])` in authored vertex order with no normals, so this crate rebuilds normals every frame. `ClothDeformSource` (origin, origin-relative positions and normals, authored vertex order) is defined by geometry; this crate implements it.
 - **geometry**: `bench_crowd_skinning` is the LOD0/LOD1 GPU path only (about 64). Animation-texture crowds stay outside that bench.
 - **materials-shaders**: reserve five `ShadingModelId` values (skin, eye, teeth, hair, cloth) inside the 4-bit field, and a `MaterialDomain::Custom` slot for strand lighting.
+  Resolution (delegated review, 2026-10-26): skin is id 1 now; the others are assigned with their WPs, and teeth may share the skin layout.
 
 ## Performance budgets
 
@@ -447,6 +458,7 @@ v3 does not turn crowds into per-character strand grooms. That cost stays on LOD
 - **No crate edge to animation.** Cook parses `AnimClip` bytes. A layout change breaks grooms silently. Mitigation: version word in the header; cook fails on mismatch.
 - **SSS on split screen.** Two views double the blur. Mitigation: hero cap is per view, and split screen forces LOD1 beyond the primary player.
 - **4-bit shading-model field.** Five character models plus terrain, foliage and default fill 4 bits quickly. Mitigation: hair strands use `MaterialDomain::Custom` and do not take a G-buffer id beyond the resolve bin; still flagged as an interface request.
+  Resolution (delegated review, 2026-10-26): skin is id 1 now; the others are assigned with their WPs, and teeth may share the skin layout. Id 15 is the extended escape; extra data goes to REND-15.
 - **Proposed:** none. Cloth deformation is a trait (`ClothDeformSource`), not a new module.
 - **Open question:** should LOD2 store vertex animation textures instead of bone palettes when crowd meshes drop under 500 vertices? Current lean: bone palettes, one format.
 

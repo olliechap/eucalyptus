@@ -6,11 +6,23 @@
 //! | Name | Format | Content |
 //! |---|---|---|
 //! | [`GBUFFER_ALBEDO`] | `Rgba8UnormSrgb` | base colour; alpha is material occlusion (1 is none) |
-//! | [`GBUFFER_NORMAL`] | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
-//! | [`GBUFFER_EMISSIVE`] | `Rgba16Float` | emitted radiance |
+//! | [`GBUFFER_NORMAL`] | `Rgba16Float` | octahedral normal (xy), roughness, metallic or the model's slot |
+//! | [`GBUFFER_EMISSIVE`] | `Rgba16Float` | emitted radiance; alpha is the model word |
 //! | [`GBUFFER_MOTION`] | `Rg16Float` | screen-UV motion since last frame |
 //! | [`GBUFFER_IDS`] | `R32Uint` | `slot + 1` in bits 0..28, LOD in bits 28..32 |
 //! | [`GBUFFER_DEPTH`] | `Depth32Float` | reverse-Z depth |
+//!
+//! The model word (CHAR-02) is `gbuffer.emissive` alpha: `id | param << 4`, an integer in
+//! `0..=2047`, exact through f16. Bits 0..4 are the shading-model id ([`SHADING_MODEL_STANDARD`]
+//! 0, ids 1 to 14 registered through `euc_materials`, [`SHADING_MODEL_EXTENDED`] 15 reserved for
+//! the extended target), bits 4..11 the model's parameter. The G-buffer clears emissive to zero,
+//! so empty pixels and sky decode as the standard model, and the standard model writes `+0.0`.
+//! Only G-buffer encoders write alpha; decals write emissive RGB only. Readers decode it with
+//! [`GBUFFER_MODEL_WGSL`] after a `textureLoad`, and nothing blends, filters, downsamples or
+//! averages it: a pass that gathers neighbours decodes each tap. Every model keeps the shading
+//! normal in `normal.xy` and roughness in `normal.z`; `normal.w` is metallic unless the model
+//! uses it as its slot ([`crate::ShadingModelDesc::uses_metallic_slot`]), and readers that do
+//! not evaluate the model read metallic through `gb_metallic` ([`GBUFFER_METALLIC_WGSL`]).
 //!
 //! Scene draws are indirect. Each view reads three buffers by name: [`DRAW_ARGS`] (indexed
 //! indirect args, 20 bytes each, bin `b` starting at entry `b * capacity`), [`DRAW_COUNTS`] (one
@@ -72,6 +84,66 @@ pub const GBUFFER_COLORS: [&str; 5] = [
     GBUFFER_MOTION,
     GBUFFER_IDS,
 ];
+
+/// The standard model's id in the model word: metallic-roughness GGX.
+pub const SHADING_MODEL_STANDARD: u8 = 0;
+/// Reserved: the pixel's real id and parameter are in the extended target (REND-15). Never
+/// registered.
+pub const SHADING_MODEL_EXTENDED: u8 = 15;
+/// Bits of the model word's parameter.
+pub const MODEL_PARAM_BITS: u32 = 7;
+/// The largest model word.
+pub const MODEL_WORD_MAX: u32 = 2047;
+
+/// The model word of `id` and `param`, each clamped to its field, as [`GBUFFER_MODEL_WGSL`]'s
+/// `gb_model_word` writes it.
+pub const fn model_word(id: u8, param: u32) -> u32 {
+    let id = if id > 15 { 15 } else { id as u32 };
+    let param = if param > 127 { 127 } else { param };
+    id | param << 4
+}
+
+/// `(id, param)` of a model word read back as a float, as the WGSL decode does it.
+pub fn decode_model_word(alpha: f32) -> (u8, u32) {
+    let alpha = if alpha.is_nan() { 0.0 } else { alpha };
+    let word = alpha.clamp(0.0, MODEL_WORD_MAX as f32).round() as u32;
+    ((word & 15) as u8, word >> 4)
+}
+
+/// The model word's encode and decode. Self-contained; include it only where a shader writes
+/// or reads the word.
+pub const GBUFFER_MODEL_WGSL: &str = r#"
+// The model word in gbuffer.emissive alpha (euc_renderer::deferred): id | param << 4.
+fn gb_model_word(id: u32, param: u32) -> f32 {
+    return f32(min(id, 15u) | (min(param, 127u) << 4u));
+}
+
+fn gb_word(e: vec4<f32>) -> u32 {
+    return u32(round(clamp(e.a, 0.0, 2047.0)));
+}
+
+fn gb_model_id(e: vec4<f32>) -> u32 {
+    return gb_word(e) & 15u;
+}
+
+fn gb_model_param(e: vec4<f32>) -> u32 {
+    return gb_word(e) >> 4u;
+}
+"#;
+
+/// `gb_metallic(normal, emissive)`: `normal.w` where the pixel's model reads it as metallic, 0
+/// where the model uses the slot or is not registered. Needs [`GBUFFER_MODEL_WGSL`] and a
+/// `GB_METALLIC_MODELS` mask; [`crate::ShadingModelTable::metallic_wgsl`] declares both but
+/// the first.
+pub const GBUFFER_METALLIC_WGSL: &str = r#"
+fn gb_metallic(nm: vec4<f32>, e: vec4<f32>) -> f32 {
+    let id = gb_model_id(e);
+    if (id == 0u) {
+        return nm.w;
+    }
+    return select(0.0, nm.w, ((GB_METALLIC_MODELS >> id) & 1u) != 0u);
+}
+"#;
 
 /// One [`ResourceUse`] of `kind` at `point` for each G-buffer colour target and its depth.
 pub fn gbuffer_uses(point: InsertionPoint, kind: UseKind) -> Vec<ResourceUse> {
@@ -157,6 +229,9 @@ pub enum DebugView {
     /// The lit frame with a bar per timed pass, up to [`MAX_TIMING_BARS`]: its GPU time against
     /// a 60 Hz frame, green under 1 ms, amber under 4 ms, red above.
     GpuTimings,
+    /// The shading model in the model word: one colour per id, brighter for a larger
+    /// parameter; the standard model is grey.
+    ShadingModel,
 }
 
 /// The texture size the mip level view measures against, in texels per UV unit.
@@ -167,7 +242,7 @@ pub const MAX_TIMING_BARS: usize = 16;
 pub const DEBUG_SCENE: &str = "debug.scene";
 
 impl DebugView {
-    pub const ALL: [DebugView; 15] = [
+    pub const ALL: [DebugView; 16] = [
         DebugView::None,
         DebugView::Albedo,
         DebugView::Normals,
@@ -183,6 +258,7 @@ impl DebugView {
         DebugView::MipLevel,
         DebugView::Wireframe,
         DebugView::GpuTimings,
+        DebugView::ShadingModel,
     ];
 
     /// The mode number shaders see in `u_view.info.x`.
@@ -208,6 +284,7 @@ impl DebugView {
             DebugView::MipLevel => "mip_level",
             DebugView::Wireframe => "wireframe",
             DebugView::GpuTimings => "gpu_timings",
+            DebugView::ShadingModel => "shading_model",
         }
     }
 
@@ -783,6 +860,43 @@ struct DeferredGpu {
     wireframe: Option<Option<BinPipelines>>,
     /// The GPU timings view's pipeline, layout and bar buffer, made the first time it shows.
     timings: Option<(PipelineHandle, BindGroupLayout, Buffer)>,
+    /// The [`crate::ShadingModelTable::generation`] `lighting` and `debug` were made for.
+    models: u64,
+}
+
+/// The lighting and debug pipelines, which read metallic through the shading-model table's
+/// `gb_metallic`.
+#[allow(clippy::too_many_arguments)]
+fn model_pipelines(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    models: &crate::ShadingModelTable,
+    view: BindGroupLayout,
+    scene: BindGroupLayout,
+    lighting_layout: BindGroupLayout,
+    debug_layout: BindGroupLayout,
+    output: Format,
+) -> Result<(PipelineHandle, PipelineHandle), RenderError> {
+    let metallic = models.metallic_wgsl();
+    let lighting = fullscreen(
+        device,
+        shaders,
+        "renderer.lighting",
+        &format!("{GBUFFER_MODEL_WGSL}{metallic}{LIGHTING_WGSL}"),
+        "fs_lighting",
+        vec![view, lighting_layout],
+        Format::Rgba16Float,
+    )?;
+    let debug = fullscreen(
+        device,
+        shaders,
+        "renderer.debug",
+        &format!("{GBUFFER_MODEL_WGSL}{metallic}{DEBUG_WGSL}"),
+        "fs_debug",
+        vec![view, scene, debug_layout],
+        output,
+    )?;
+    Ok((lighting, debug))
 }
 
 impl DeferredGpu {
@@ -992,16 +1106,19 @@ impl RenderFeature for DeferredFeature {
             ],
         )?;
         let view = ctx.view_layout;
+        let models = ctx.scene.shading_models();
+        let (lighting, debug) = model_pipelines(
+            device,
+            ctx.shaders,
+            models,
+            view,
+            scene_layout,
+            lighting_layout,
+            debug_layout,
+            ctx.output_format,
+        )?;
         let gpu = DeferredGpu {
-            lighting: fullscreen(
-                device,
-                ctx.shaders,
-                "renderer.lighting",
-                LIGHTING_WGSL,
-                "fs_lighting",
-                vec![view, lighting_layout],
-                Format::Rgba16Float,
-            )?,
+            lighting,
             tonemap: fullscreen(
                 device,
                 ctx.shaders,
@@ -1011,15 +1128,7 @@ impl RenderFeature for DeferredFeature {
                 vec![view, tonemap_layout],
                 ctx.output_format,
             )?,
-            debug: fullscreen(
-                device,
-                ctx.shaders,
-                "renderer.debug",
-                DEBUG_WGSL,
-                "fs_debug",
-                vec![view, scene_layout, debug_layout],
-                ctx.output_format,
-            )?,
+            debug,
             scene,
             lighting_layout,
             tonemap_layout,
@@ -1037,6 +1146,7 @@ impl RenderFeature for DeferredFeature {
             mip_level: None,
             wireframe: None,
             timings: None,
+            models: models.generation(),
         };
         self.gpu = Some(gpu);
         Ok(())
@@ -1059,6 +1169,26 @@ impl RenderFeature for DeferredFeature {
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let Some(gpu) = &mut self.gpu else { return };
+        let models = ctx.scene.shading_models();
+        if gpu.models != models.generation() {
+            match model_pipelines(
+                ctx.device,
+                ctx.shaders,
+                models,
+                ctx.view_layout,
+                ctx.scene.layout(),
+                gpu.lighting_layout,
+                gpu.debug_layout,
+                ctx.output_format,
+            ) {
+                Ok((lighting, debug)) => {
+                    gpu.lighting = lighting;
+                    gpu.debug = debug;
+                }
+                Err(err) => eprintln!("renderer: shading model pipelines: {err}"),
+            }
+            gpu.models = models.generation();
+        }
         let (w, h) = (view.width, view.height);
         let scene_group = ctx.scene_group;
         let pipelines = gpu.scene;
@@ -1579,5 +1709,31 @@ impl RenderFeature for SpriteFeature {
                 })
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod model_word_tests {
+    use super::*;
+
+    #[test]
+    fn model_word_round_trips_through_f16() {
+        for word in 0..=MODEL_WORD_MAX {
+            let half = euc_rhi::f32_to_f16(word as f32);
+            let back = euc_rhi::f16_to_f32(half);
+            assert_eq!(back, word as f32, "word {word} is not exact in f16");
+            let (id, param) = decode_model_word(back);
+            assert_eq!(model_word(id, param), word);
+            assert_eq!((u32::from(id), param), (word & 15, word >> 4));
+        }
+        // The standard model's word is +0.0, half bits 0x0000.
+        assert_eq!(
+            euc_rhi::f32_to_f16(model_word(SHADING_MODEL_STANDARD, 0) as f32),
+            0
+        );
+        assert_eq!(model_word(200, 500), MODEL_WORD_MAX, "fields clamp");
+        assert_eq!(decode_model_word(-3.0), (0, 0));
+        assert_eq!(decode_model_word(f32::NAN), (0, 0));
+        assert_eq!(decode_model_word(1e9), (15, 127));
     }
 }

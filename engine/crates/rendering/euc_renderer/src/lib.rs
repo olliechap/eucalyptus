@@ -22,6 +22,7 @@ pub mod renderer;
 pub mod scene;
 pub mod settings;
 pub mod shaders;
+pub mod shading_model;
 #[cfg(feature = "test-scene")]
 pub mod test_scene;
 pub mod texture;
@@ -38,13 +39,14 @@ pub use canvas::{
     CanvasTexture,
 };
 pub use deferred::{
-    any_winding, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, gbuffer_uses,
-    BinPipelines, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
-    SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DEBUG_SCENE, DRAW_ARGS,
-    DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS,
-    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MAX_TIMING_BARS,
-    MIP_REFERENCE_SIZE, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH,
-    SHADOW_SLOPE_BIAS,
+    any_winding, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, decode_model_word,
+    gbuffer_uses, model_word, BinPipelines, DebugView, DeferredFeature, DirectDrawFeature,
+    DirectionalLight, DrawTemplate, SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue,
+    DEBUG_SCENE, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO,
+    GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_METALLIC_WGSL,
+    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, MAX_TIMING_BARS, MIP_REFERENCE_SIZE,
+    MODEL_PARAM_BITS, MODEL_WORD_MAX, OUTPUT, OVERDRAW, SCENE_HDR, SHADING_MODEL_EXTENDED,
+    SHADING_MODEL_STANDARD, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 pub use feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
@@ -80,6 +82,7 @@ pub use scene::{
     MATERIAL_FLAG_TWO_SIDED,
 };
 pub use settings::RendererSettings;
+pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{translucent_layout_desc, TranslucencyFeature};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
