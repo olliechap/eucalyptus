@@ -10,6 +10,10 @@ side = "shared"
 ships = true
 
 [dependencies]
+# Voice lines as sound event ids; no mixer (NARR-04).
+euc_audio_types = { workspace = true }
+# Speakers cast to entities.
+euc_ecs = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }

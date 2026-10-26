@@ -1,9 +1,10 @@
-//! Camera sequences played from data: shots on a timeline, with checkpoints to skip to; and
-//! dialogue in text boxes ([`dialogue`]). Animation, audio and gameplay tracks, branching
-//! dialogue and missions are not built yet.
+//! Camera sequences played from data: shots on a timeline, with checkpoints to skip to;
+//! dialogue in text boxes ([`dialogue`]); and spoken conversations, barks and subtitles
+//! ([`conversation`]). Animation, audio and gameplay tracks and missions are not built yet.
 
 #![forbid(unsafe_code)]
 
+pub mod conversation;
 pub mod dialogue;
 
 use std::sync::Arc;
