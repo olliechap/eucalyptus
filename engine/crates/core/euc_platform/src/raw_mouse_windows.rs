@@ -201,13 +201,14 @@ impl RawSource for WindowsRawInput {
             MsgWaitForMultipleObjectsEx(0, null(), timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
         };
         self.read_buffer(sink);
-        // Then the queue. A WM_INPUT here came after the buffered read; its packet is read
-        // before the message is passed on, which frees it, so none is lost.
+        // Then the whole thread's queue (thread messages too, or MWMO_INPUTAVAILABLE would wake
+        // for them at once, forever). A WM_INPUT here came after the buffered read; its packet
+        // is read before the message is passed on, which frees it, so none is lost.
         // SAFETY: `msg` is a valid MSG for PeekMessageW to fill, and each message is
         // dispatched once.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) != 0 {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_INPUT {
                     self.read_message(msg.lParam as HRAWINPUT, sink);
                 }

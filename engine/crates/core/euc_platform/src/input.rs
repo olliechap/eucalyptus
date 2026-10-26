@@ -389,6 +389,8 @@ pub struct RawInput {
     raw_mouse_error: Option<String>,
     mouse_captured: bool,
     window_focused: bool,
+    /// Buttons the raw input thread has delivered as down, bit `button as u8`.
+    raw_held: u8,
 }
 
 impl RawInput {
@@ -451,6 +453,7 @@ impl RawInput {
             raw_mouse_error: None,
             mouse_captured: false,
             window_focused: true,
+            raw_held: 0,
         }
     }
 
@@ -503,10 +506,52 @@ impl RawInput {
         self.mouse_captured && self.window_focused
     }
 
-    fn update_raw_mouse(&self) {
-        if let Some(thread) = &self.raw_mouse {
-            thread.set_active(self.owns_mouse());
+    /// Tells the thread whether events count. When the game stops owning the mouse, what the
+    /// thread already delivered goes into the ring, then a release for each button it left
+    /// down: the release itself happens while the window's events drive the mouse (or in
+    /// another app), so without this the button would stay down.
+    fn update_raw_mouse(&mut self) {
+        let owns = self.owns_mouse();
+        let Some(thread) = &self.raw_mouse else {
+            return;
+        };
+        let was = thread.active();
+        thread.set_active(owns);
+        if was && !owns {
+            self.pump_raw_mouse();
+            let t_ns = now_ns();
+            for button in MouseButton::ALL {
+                if self.raw_held & (1 << button as u8) != 0 {
+                    self.push(RawInputEvent {
+                        device: DeviceId::MOUSE,
+                        t_ns,
+                        kind: RawInputKind::MouseButton {
+                            button,
+                            pressed: false,
+                        },
+                    });
+                }
+            }
+            self.raw_held = 0;
         }
+    }
+
+    fn pump_raw_mouse(&mut self) {
+        let Some(mut thread) = self.raw_mouse.take() else {
+            return;
+        };
+        while let Some(event) = thread.pop() {
+            if let RawInputKind::MouseButton { button, pressed } = event.kind {
+                let bit = 1 << button as u8;
+                if pressed {
+                    self.raw_held |= bit;
+                } else {
+                    self.raw_held &= !bit;
+                }
+            }
+            self.push(event);
+        }
+        self.raw_mouse = Some(thread);
     }
 
     /// True while the raw input thread delivers the mouse's motion, buttons and wheel: the
@@ -518,12 +563,7 @@ impl RawInput {
     /// Moves what the raw input thread read and the native gamepad backend into the ring. Call
     /// once per frame, before draining.
     pub fn pump(&mut self) {
-        if let Some(mut thread) = self.raw_mouse.take() {
-            while let Some(event) = thread.pop() {
-                self.push(event);
-            }
-            self.raw_mouse = Some(thread);
-        }
+        self.pump_raw_mouse();
         let Some(mut native) = self.native.take() else {
             return;
         };
@@ -1132,6 +1172,77 @@ mod tests {
         assert_eq!(out, [mv(5)]);
         input.set_mouse_captured(false);
         assert!(!input.raw_mouse_owns_mouse());
+    }
+
+    #[test]
+    fn losing_the_mouse_releases_the_buttons_the_thread_left_down() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::raw_mouse::tests::Script;
+        use crate::raw_mouse::{MouseBackend, RawMouseThread, RawSource};
+
+        let mut input = RawInput::headless();
+        let script = Arc::new(Mutex::new(VecDeque::new()));
+        let source = Script(script.clone());
+        let thread = RawMouseThread::spawn_with(
+            MouseBackend::Test,
+            64,
+            Box::new(move || Ok(Box::new(source) as Box<dyn RawSource>)),
+        )
+        .unwrap();
+        input.set_raw_mouse(thread);
+        input.set_mouse_captured(true);
+        let button = |t, button, pressed| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseButton { button, pressed },
+            )
+        };
+        script.lock().unwrap().extend([
+            button(1, MouseButton::Left, true),
+            button(2, MouseButton::Right, true),
+            button(3, MouseButton::Right, false),
+        ]);
+        for _ in 0..2000 {
+            if input.raw_mouse.as_ref().unwrap().read_count() >= 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The thread counts a read just before it pushes it.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Focus goes before the next pump: what the thread read still arrives, then Left,
+        // still down, is released; Right was released already.
+        input.set_window_focused(false);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let kinds: Vec<_> = out.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: true
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Right,
+                    pressed: true
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Right,
+                    pressed: false
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: false
+                },
+            ]
+        );
+        // Nothing is held now, so losing capture too sends nothing more.
+        input.set_window_focused(true);
+        input.set_mouse_captured(false);
+        assert_eq!(input.pending(), 0);
     }
 
     #[test]
