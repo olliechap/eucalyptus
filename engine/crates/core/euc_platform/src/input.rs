@@ -226,7 +226,10 @@ pub enum RawInputKind {
     },
     /// One motion-sensor sample from a pad: angular velocity in radians per second and
     /// acceleration (specific force, so about 9.81 up at rest) in metres per second squared, on
-    /// the pad's axes: +X right, +Y up out of its face, +Z towards the player. Uncalibrated:
+    /// the pad's axes: +X right, +Y up out of its face, +Z towards the player (SDL3's
+    /// convention). Rotation is right-handed: positive is counter-clockwise looking down the
+    /// axis from its positive end. `t_ns` is the sample's own time, strictly increasing per
+    /// device, so a report carrying several samples stamps each one. Uncalibrated:
     /// `euc_input`'s gyro removes the bias. Never coalesced, since rates do not add. No backend
     /// reports it yet (gilrs has no motion sensors); tools and tests inject it.
     PadMotion {

@@ -36,7 +36,7 @@
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
   database, accessibility, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
-  Settings: 45 keys, 34 live.
+  Settings: 45 keys, 29 live.
 
 ## Work packages
 
@@ -151,9 +151,11 @@ sensors) and `gyro.rs`: `GyroCalibration` (bias from a still second, restarted b
 hand), `space_rates` (local, player with GyroWiki's relax bound, world), `FlickStick` (0.9 to
 flick, 0.8 to let go, eased over `input.gyro.flick_time_ms`) and `GyroLook`, which
 `InputRuntime::feed` runs for the look player and adds to the view through
-`LookLatch::add_turn`. The seven `input.gyro.*` rows are live. Mode automatic waits for handheld
-detection, so gyro and flick stick are off by default. Not yet: a motion backend, late latch of
-gyro still in the ring, IMU goldens, the ratcheting button.
+`LookLatch::add_turn`. The two flick-stick rows are live; the five motion rows are read and go
+live with the first motion backend. Mode automatic waits for handheld detection, so gyro and
+flick stick are off by default. Not yet: a motion backend (with handheld detection and a ring
+policy that drops old motion before presses), late latch of gyro still in the ring, IMU
+goldens, sensor-fused gravity, the ratcheting button.
 
 ### INPUT-07 Haptic assets and adaptive triggers
 

@@ -428,7 +428,6 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
-            live: true,
         ),
         (
             // The spec gives the unit but no value; 1.0 (one to one) is the chosen default.
@@ -442,13 +441,12 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
-            live: true,
         ),
         (
             // The spec names the toggle with no default; off is the chosen default.
             key: "input.gyro.aim_only",
             name: "Gyro only while aiming",
-            help: "Uses the gyro only while the aim action is held.",
+            help: "Uses the gyro only while aiming (the game tells input when the player aims).",
             section: "Gyro",
             kind: Toggle,
             default: false,
@@ -456,7 +454,6 @@
             player: Profile,
             phase: 3,
             spec: "What to build",
-            live: true,
         ),
         (
             key: "input.gyro.space",
@@ -472,7 +469,6 @@
             scope: Game,
             phase: 3,
             spec: "Gyro",
-            live: true,
         ),
         (
             key: "input.gyro.auto_calibrate",
@@ -484,7 +480,6 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
-            live: true,
         ),
         (
             key: "input.gyro.flick_stick",

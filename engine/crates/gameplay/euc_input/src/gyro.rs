@@ -5,16 +5,19 @@
 //! - **Calibration.** Each pad has a [`GyroCalibration`] that removes the gyro's bias. With
 //!   `input.gyro.auto_calibrate` it learns the bias whenever the pad has been still for a
 //!   second: still means the rate stays within 0.03 rad/s of its recent average, the
-//!   acceleration within 0.3 m/s² of its own, and the rate under 0.5 rad/s, and the bias is the
-//!   mean rate over the still stretch. Any movement starts the second again. A game can also
+//!   acceleration within 0.3 m/s² of its own, and the rate under 0.2 rad/s, and the bias is the
+//!   mean rate over the still stretch. Any movement starts the second again. Once calibrated, a
+//!   still second moves the bias only when its mean is within 0.02 rad/s of it, so tracking
+//!   drift never mistakes a slow, steady pan for bias. A game can also
 //!   calibrate by hand ([`GyroCalibration::begin_manual`] and
 //!   [`GyroCalibration::finish_manual`]) while the player puts the pad down.
 //! - **Space** (`input.gyro.space`), after Jibb Smart's GyroWiki. Local turns about the pad's
 //!   own axes: yaw about its up axis, pitch about its right axis. Player (the default) yaws
 //!   about gravity, taking a bounded share of the pad's yaw and roll so a tilted pad still
 //!   turns the way the hands do. World yaws exactly about gravity and pitches about the
-//!   pad's right axis flattened onto the horizontal. Gravity is the acceleration averaged over
-//!   0.1 s.
+//!   pad's right axis flattened onto the horizontal, fading pitch out as the pad turns on its
+//!   side, where that axis is vertical. Gravity is the acceleration low-passed over 0.1 s, not
+//!   fused with the gyro.
 //! - **Sensitivity** (`input.gyro.sensitivity`) is degrees of view per degree of pad, the same
 //!   at every rate: there is no acceleration curve. Turning the pad right turns the view
 //!   right and tipping its far edge up looks up; `input.look.invert_y` is for sticks and the
@@ -26,8 +29,14 @@
 //!
 //! [`FlickStick`] (`input.gyro.flick_stick`, off by default): pushing the right stick to its
 //! edge turns the view to face the way it points, over `input.gyro.flick_time_ms` with an
-//! ease-out; turning the stick around its edge then turns the view by the same angle. A game
-//! that turns flick stick on leaves its own right-stick look unbound.
+//! ease-out; turning the stick around its edge then turns the view by the same angle. The
+//! stick is judged once all of a sample's axis events at one time are in, so a diagonal push
+//! flicks straight to its angle. A game that turns flick stick on leaves its own right-stick
+//! look unbound.
+//!
+//! The five motion rows (mode, sensitivity, aim only, space, auto-calibration) are read but not
+//! live: no platform backend reports `PadMotion` yet, so they go live with the first one. The two
+//! flick-stick rows are live, since every pad has a right stick.
 //!
 //! The turn goes to [`crate::LookLatch::add_turn`] at each sample, so it reaches the tick's
 //! `InputFrame` and the camera's latched view.
@@ -70,8 +79,12 @@ pub const CALIBRATION_STILL_SECS: f32 = 1.0;
 const STILL_RATE_NOISE: f32 = 0.03;
 /// Acceleration noise, in metres per second squared, still allowed around the recent average.
 const STILL_ACCEL_NOISE: f32 = 0.3;
-/// No bias is this large: a rate above it is the pad turning.
-const MAX_BIAS: f32 = 0.5;
+/// No bias is this large: a rate above it is the pad turning, and a first calibration never
+/// takes a bias above it.
+const MAX_BIAS: f32 = 0.2;
+/// Once calibrated, how far a still second's mean may sit from the bias and still move it:
+/// drift, not a slow pan.
+const MAX_DRIFT: f32 = 0.02;
 /// Time constant of the averages stillness compares against.
 const STILL_AVERAGE_SECS: f32 = 0.05;
 /// Time constant of the gravity estimate.
@@ -309,8 +322,16 @@ impl GyroCalibration {
         }
         self.still_count += 1;
         if auto && !self.manual && self.still(t_ns) {
-            self.bias = self.mean();
-            self.calibrated = true;
+            let mean = self.mean();
+            let accept = if self.calibrated {
+                length(sub(mean, self.bias)) < MAX_DRIFT
+            } else {
+                length(mean) < MAX_BIAS
+            };
+            if accept {
+                self.bias = mean;
+                self.calibrated = true;
+            }
         }
     }
 }
@@ -324,22 +345,26 @@ pub fn space_rates(space: GyroSpace, gyro: Vec3, down: Vec3) -> (f32, f32) {
         return local;
     }
     let down = down.map(|v| v / g);
-    let world_yaw = -(down[1] * gyro[1] + down[2] * gyro[2]);
     match space {
         GyroSpace::Local => local,
         GyroSpace::Player => {
+            // Yaw and roll only: the pad's pitch stays pitch.
+            let world_yaw = -(down[1] * gyro[1] + down[2] * gyro[2]);
             let reach = (gyro[1] * gyro[1] + gyro[2] * gyro[2]).sqrt();
             let yaw = world_yaw.signum() * (world_yaw.abs() * YAW_RELAX).min(reach);
             (yaw, gyro[0])
         }
         GyroSpace::World => {
-            // The pad's right axis with its vertical part removed.
+            let world_yaw = -dot(down, gyro);
+            // The pad's right axis with its vertical part removed; on its side that axis is
+            // vertical, so pitch fades out (GyroWiki's side reduction) rather than taking yaw.
             let right = sub([1.0, 0.0, 0.0], down.map(|v| v * down[0]));
             let len = length(right);
+            let side = ((down[1].abs().max(down[2].abs()) - 0.125) / 0.125).clamp(0.0, 1.0);
             let pitch = if len > 1e-3 {
-                dot(gyro, right) / len
+                dot(gyro, right) / len * side
             } else {
-                gyro[0]
+                0.0
             };
             (world_yaw, pitch)
         }
@@ -362,6 +387,8 @@ pub struct FlickStick {
     held: bool,
     /// The stick's angle when last seen at its edge, clockwise from up.
     angle: f32,
+    /// The time of axis events taken but not yet judged.
+    pending_ns: Option<u64>,
     /// The flick under way: its whole turn, the share given so far, and when it began.
     flick: f32,
     flick_given: f32,
@@ -385,14 +412,31 @@ impl FlickStick {
     }
 
     /// Takes one right-stick axis event (up and right positive) at `t_ns` with flicks lasting
-    /// `flick_ns`, and returns the yaw, right positive, it turns at once.
+    /// `flick_ns`, and returns the yaw, right positive, it turns at once. The stick is judged
+    /// when an event at a later time arrives, or at [`Self::flush`], so the X and Y of one
+    /// report count together.
     pub fn axis(&mut self, axis: PadAxis, value: f32, t_ns: u64, flick_ns: u64) -> f32 {
         let value = if value.is_finite() { value } else { 0.0 };
+        if !matches!(axis, PadAxis::RightX | PadAxis::RightY) {
+            return 0.0;
+        }
+        let turn = match self.pending_ns {
+            Some(pending) if pending != t_ns => self.flush(flick_ns),
+            _ => 0.0,
+        };
         match axis {
             PadAxis::RightX => self.stick[0] = value,
-            PadAxis::RightY => self.stick[1] = value,
-            _ => return 0.0,
+            _ => self.stick[1] = value,
         }
+        self.pending_ns = Some(t_ns);
+        turn
+    }
+
+    /// Judges the axis events taken so far, and returns the yaw it turns at once.
+    pub fn flush(&mut self, flick_ns: u64) -> f32 {
+        let Some(t_ns) = self.pending_ns.take() else {
+            return 0.0;
+        };
         let [x, y] = self.stick;
         let magnitude = (x * x + y * y).sqrt();
         let angle = x.atan2(y);
@@ -501,10 +545,10 @@ impl GyroLook {
                         event.t_ns,
                         settings.auto_calibrate,
                     );
-                    let up = accel.map(|v| -v);
+                    let gravity = accel.map(|v| -v);
                     let down = match pad.down {
-                        Some(down) => blend(down, up, smoothing(dt, GRAVITY_SECS)),
-                        None => up,
+                        Some(down) => blend(down, gravity, smoothing(dt, GRAVITY_SECS)),
+                        None => gravity,
                     };
                     pad.down = Some(down);
                     if gyro_on && dt > 0.0 {
@@ -520,6 +564,7 @@ impl GyroLook {
             }
         }
         if settings.flick_stick {
+            yaw += self.flick.flush(flick_ns);
             yaw += self.flick.advance(now_ns);
         }
         (yaw, pitch)
@@ -708,8 +753,157 @@ mod tests {
         let mut look = GyroLook::new(settings);
         let (yaw, pitch) = run(&mut look, 0, 0.5, |_| [1.0, 1.0, 0.0]);
         assert_eq!((yaw, pitch), (0.0, 0.0));
+        let defaults = GyroSettings::default();
+        assert_eq!(defaults.mode, GyroMode::Auto);
+        assert!(!defaults.flick_stick);
+        // A full push, then long past any flick time: nothing turns.
         let (yaw, _) = look.observe(&[stick(STEP_NS, PadAxis::RightX, 1.0)], STEP_NS, false);
         assert_eq!(yaw, 0.0);
+        assert_eq!(look.observe(&[], 200 * STEP_NS, false), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_misconfigured_mode_stays_off() {
+        for value in [
+            SettingValue::Text("AUTO".into()),
+            SettingValue::Text("On".into()),
+            SettingValue::Text("true".into()),
+            SettingValue::Text(String::new()),
+            SettingValue::Bool(true),
+            SettingValue::Int(1),
+        ] {
+            let s = GyroSettings::from_settings(|k| (k == GYRO_MODE_KEY).then(|| value.clone()));
+            assert_eq!(s.mode, GyroMode::Auto, "{value:?}");
+            assert!(!s.gyro_on(false), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_steady_pan_is_not_learned_as_bias() {
+        let mut look = GyroLook::new(on());
+        let biased = |i| BIAS.map(|b| b + noise(i));
+        run(&mut look, 0, 1.2, biased);
+        assert!(look.calibration(PAD).unwrap().calibrated());
+        // Pans of a flat pad about vertical: the accelerometer does not change, and the rate
+        // is steady, so only the bias limits tell them from drift.
+        let mut start = 1200 * STEP_NS;
+        for pan in [0.3, 0.1] {
+            let (yaw, _) = run(&mut look, start, 2.0, |i| {
+                [BIAS[0], BIAS[1] - pan, BIAS[2]].map(|b| b + noise(i))
+            });
+            let bias = look.calibration(PAD).unwrap().bias();
+            assert!(length(sub(bias, BIAS)) < MAX_DRIFT, "{pan}: {bias:?}");
+            assert!(
+                (yaw - 2.0 * pan).abs() < 0.01,
+                "the whole pan turns: {pan} {yaw}"
+            );
+            start += 2000 * STEP_NS;
+        }
+        // Small drift is still tracked.
+        let drifted = [BIAS[0] + 0.01, BIAS[1], BIAS[2]];
+        run(&mut look, start, 1.2, |i| drifted.map(|b| b + noise(i)));
+        let bias = look.calibration(PAD).unwrap().bias();
+        assert!(length(sub(bias, drifted)) < 1e-3, "{bias:?}");
+
+        // A first calibration never takes a rate past the cap.
+        let mut fresh = GyroLook::new(on());
+        run(&mut fresh, 0, 2.0, |_| [0.0, 0.25, 0.0]);
+        assert!(!fresh.calibration(PAD).unwrap().calibrated());
+    }
+
+    #[test]
+    fn a_shaking_pad_is_not_still() {
+        let mut look = GyroLook::new(on());
+        let n = 2000;
+        for i in 0..n {
+            let t = i * STEP_NS;
+            // Steady rate, but the hand is moving the pad about.
+            let shake = if i % 20 < 10 { 1.0 } else { -1.0 };
+            let accel = [shake, 9.81, 0.0];
+            look.observe(&[motion(t, BIAS, accel)], t, false);
+        }
+        assert!(!look.calibration(PAD).unwrap().calibrated());
+    }
+
+    #[test]
+    fn a_stalled_pad_turns_at_most_the_gap_limit() {
+        let mut look = GyroLook::new(on());
+        let turn = [0.0, -1.0, 0.0];
+        look.observe(&[motion(0, turn, FLAT)], 0, false);
+        let (yaw, _) = look.observe(&[motion(1_000_000_000, turn, FLAT)], 1_000_000_000, false);
+        assert!((yaw - 0.05).abs() < 1e-6, "{yaw}");
+    }
+
+    #[test]
+    fn world_space_yaws_about_true_vertical_however_the_pad_is_rolled() {
+        for roll_deg in [30f32, 90.0] {
+            let roll = roll_deg.to_radians();
+            // The pad rolled about its z: true up in pad axes.
+            let up = [-roll.sin(), roll.cos(), 0.0];
+            let down = up.map(|v| -v);
+            let (yaw, _) = space_rates(GyroSpace::World, up, down);
+            assert!((yaw - 1.0).abs() < 1e-5, "{roll_deg}: {yaw}");
+        }
+        // On its side the right axis is vertical: no pitch, and none just short of it.
+        for down in [[1.0, 0.0, 0.0], [0.999, 0.0447, 0.0]] {
+            let (_, pitch) = space_rates(GyroSpace::World, [0.2, 0.0, 0.5], down);
+            assert!(pitch.abs() < 1e-6, "{down:?}: {pitch}");
+        }
+        // Tipped back 30 degrees and rolled 20: tipping about the horizontal right axis is
+        // pure pitch.
+        let (tip, roll) = (30f32.to_radians(), 20f32.to_radians());
+        let up = [-tip.cos() * roll.sin(), tip.cos() * roll.cos(), tip.sin()];
+        let right = sub([1.0, 0.0, 0.0], up.map(|v| v * up[0]));
+        let right = right.map(|v| v / length(right));
+        let (yaw, pitch) = space_rates(GyroSpace::World, right, up.map(|v| -v));
+        assert!(
+            yaw.abs() < 1e-5 && (pitch - 1.0).abs() < 1e-5,
+            "{yaw} {pitch}"
+        );
+    }
+
+    #[test]
+    fn the_stick_stays_held_between_the_release_and_flick_radii() {
+        let mut look = flick_look(0);
+        look.observe(&[stick(0, PadAxis::RightY, 1.0)], 0, false);
+        look.observe(&[stick(STEP_NS, PadAxis::RightY, 0.85)], STEP_NS, false);
+        assert!(look.flick.held());
+        // Back out to the edge pointing right: a quarter turn of rotation, not a new flick.
+        let t = 2 * STEP_NS;
+        let (yaw, _) = look.observe(
+            &[
+                stick(t, PadAxis::RightX, 1.0),
+                stick(t, PadAxis::RightY, 0.0),
+            ],
+            t,
+            false,
+        );
+        assert!((yaw - PI / 2.0).abs() < 1e-5, "{yaw}");
+    }
+
+    #[test]
+    fn a_diagonal_push_flicks_straight_to_its_angle() {
+        let mut look = flick_look(100);
+        let a = 70f32.to_radians();
+        // Judged on X alone, the push would flick a quarter turn and then turn back 20 degrees
+        // at once.
+        let (yaw, _) = look.observe(
+            &[
+                stick(0, PadAxis::RightX, a.sin()),
+                stick(0, PadAxis::RightY, a.cos()),
+            ],
+            0,
+            false,
+        );
+        assert_eq!(yaw, 0.0, "the flick starts at the push");
+        let (mut total, mut least) = (0.0f32, f32::MAX);
+        for i in 1..=12 {
+            let (yaw, _) = look.observe(&[], i * 10 * STEP_NS, false);
+            total += yaw;
+            least = least.min(yaw);
+        }
+        assert!((total - a).abs() < 1e-5, "{total}");
+        assert!(least >= 0.0, "never turns back: {least}");
     }
 
     #[test]
