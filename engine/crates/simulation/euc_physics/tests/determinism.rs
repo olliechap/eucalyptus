@@ -208,7 +208,7 @@ fn cooked_shapes() -> &'static [CookedShapeRef; 3] {
             &budgets,
         )
         .unwrap();
-        // A dumbbell: two boxes joined by a bar, decomposed.
+        // Two separate boxes in one mesh, decomposed.
         let (mut positions, mut triangles) = (Vec::new(), Vec::new());
         for (min, max) in [
             ([-0.6, -0.2, -0.2], [-0.2, 0.2, 0.2]),

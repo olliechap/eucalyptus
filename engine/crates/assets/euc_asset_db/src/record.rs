@@ -20,6 +20,8 @@ pub mod types {
     pub const ANIMATION: &str = "euc.animation";
     pub const AUDIO: &str = "euc.audio";
     pub const DATA: &str = "euc.data";
+    /// A cooked `.mphys` collider, a sub-asset of a scene beside its mesh (APIPE-15).
+    pub const COLLIDER: &str = "euc.collider";
     /// A file the database tracks without knowing its type, such as a glTF's `.bin` buffer.
     pub const FILE: &str = "euc.file";
 }

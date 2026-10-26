@@ -16,6 +16,7 @@ mod agent_surface;
 pub mod anim;
 pub mod audio_cook;
 mod codec;
+pub mod collider_cook;
 pub mod content;
 pub mod cook;
 pub mod ddc;

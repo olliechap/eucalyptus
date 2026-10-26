@@ -29,6 +29,10 @@ use crate::audio_cook::{
     audio_host_key, cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings,
 };
 use crate::codec::{Reader, Writer};
+use crate::collider_cook::{
+    collider_host_math_hex, collider_key, cook_collider, ColliderAssetSettings,
+    ColliderCookSettings, CollisionMode,
+};
 use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
 use crate::ir::{
     AlphaMode, MaterialIr, NodeIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage,
@@ -253,6 +257,9 @@ pub struct CookReport {
     pub notices: Vec<String>,
     /// The host maths fingerprint the audio steps were keyed on (APIPE-08), in hex.
     pub host_math: String,
+    /// The host maths fingerprint the hull and decompose collider steps were keyed on
+    /// (APIPE-15), in hex.
+    pub host_math_collider: String,
 }
 
 impl CookReport {
@@ -393,6 +400,8 @@ pub struct Cooker {
     zstd_level: u8,
     /// The `snd.opus_*` settings the audio steps read.
     opus: OpusCookSettings,
+    /// The `physics.cook_*` settings the collider steps read.
+    colliders: ColliderCookSettings,
 }
 
 /// What one cook step can see.
@@ -409,6 +418,7 @@ struct Ctx {
     fresh: bool,
     gate: Arc<MemoryGate>,
     opus: OpusCookSettings,
+    colliders: ColliderCookSettings,
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -506,14 +516,15 @@ struct Job {
 
 impl Cooker {
     /// Opens the project's cache under `.eucalyptus/ddc/v1` with the project's saved
-    /// pipeline settings, its package compression level (`io.zstd_level`) and its audio
-    /// settings (`snd.opus_*`).
+    /// pipeline settings, its package compression level (`io.zstd_level`), its audio
+    /// settings (`snd.opus_*`) and its collider settings (`physics.cook_*`).
     pub fn new(project_root: &Path, content_root: &Path) -> Result<Self, AssetError> {
         let settings = PipelineSettings::load(project_root)?;
         let io = IoSettings::load(project_root).map_err(|e| AssetError::Cook(e.to_string()))?;
         let mut cooker = Self::with_settings(project_root, content_root, settings)?;
         cooker.zstd_level = io.zstd_level;
         cooker.opus = OpusCookSettings::load(project_root)?;
+        cooker.colliders = ColliderCookSettings::load(project_root)?;
         Ok(cooker)
     }
 
@@ -534,6 +545,7 @@ impl Cooker {
             anim: AnimSettings::default(),
             zstd_level: IoSettings::default().zstd_level,
             opus: OpusCookSettings::default(),
+            colliders: ColliderCookSettings::default(),
         })
     }
 
@@ -546,6 +558,11 @@ impl Cooker {
     /// The `snd.opus_*` settings sounds cook with.
     pub fn set_opus_settings(&mut self, opus: OpusCookSettings) {
         self.opus = opus;
+    }
+
+    /// The `physics.cook_*` settings colliders cook with.
+    pub fn set_collider_settings(&mut self, colliders: ColliderCookSettings) {
+        self.colliders = colliders;
     }
 
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
@@ -717,6 +734,7 @@ impl Cooker {
             licences: None,
             notices: Vec::new(),
             host_math: host_math_hex().into(),
+            host_math_collider: collider_host_math_hex().into(),
         };
         if mode.packages() {
             let errors = report.errors();
@@ -802,6 +820,7 @@ impl Cooker {
             fresh: false,
             gate: Arc::clone(&self.gate),
             opus: self.opus,
+            colliders: self.colliders,
         };
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
@@ -1014,7 +1033,19 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("policy", format!("{:?}", ctx.policy).as_bytes())
         .input("target", &ctx.target.fingerprint())
         .input("audio", audio_key(ctx, job).as_bytes())
+        .input("collider", scene_collider_key(ctx, job).as_bytes())
         .finish()
+}
+
+/// What a scene's collider steps depend on beyond its source and importer settings
+/// (PHYS-04 decision 5.3). Empty for every other type and for a scene with no colliders.
+fn scene_collider_key(ctx: &Ctx, job: &Job) -> String {
+    if job.type_id != types::SCENE {
+        return String::new();
+    }
+    ColliderAssetSettings::from_importer(Some(&job.importer))
+        .map(|asset| collider_key(&asset, &ctx.colliders))
+        .unwrap_or_default()
 }
 
 /// What an audio step's output depends on beyond its source and importer settings: the
@@ -1049,6 +1080,7 @@ impl Ctx {
             fresh: ctx.fresh,
             gate: Arc::clone(&ctx.gate),
             opus: ctx.opus,
+            colliders: ctx.colliders,
         }
     }
 }
@@ -1153,7 +1185,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             {
                 metrics.push((metrics::TEXTURE_PX.into(), f64::from(px)));
             }
-            outputs = process_scene(ctx, job.id, &scene, &mut out.warnings)?;
+            outputs = process_scene(ctx, job.id, &job.importer, &scene, &mut out.warnings)?;
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
             // A KTX2's levels are already made: they are kept, compressed or not.
@@ -1346,6 +1378,7 @@ fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
 fn process_scene(
     ctx: &Ctx,
     source: AssetId,
+    importer: &ImporterMeta,
     scene: &SceneIr,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Output>, AssetError> {
@@ -1379,6 +1412,15 @@ fn process_scene(
         "animation",
         scene.animations.iter().map(|a| a.name.as_str()).collect(),
     );
+    let collider = ColliderAssetSettings::from_importer(Some(importer))?;
+    let collider_ids = if collider.mode == CollisionMode::None {
+        Vec::new()
+    } else {
+        sub(
+            "collider",
+            scene.meshes.iter().map(|m| m.name.as_str()).collect(),
+        )
+    };
 
     // Textures: embedded ones cook here; external ones are their own sources.
     let mut texture_asset: Vec<AssetId> = Vec::new();
@@ -1430,6 +1472,16 @@ fn process_scene(
             sub_path: Some(mesh_ids[i].0.clone()),
             bytes: encode_cooked_mesh(&cooked)?,
         });
+        // The mesh's collider, beside it at `collider/<name>` (APIPE-15).
+        if let Some(bytes) = cook_collider(mesh, &collider, &ctx.colliders)? {
+            outputs.push(Output {
+                id: collider_ids[i].1,
+                type_id: types::COLLIDER,
+                name: mesh.name.clone(),
+                sub_path: Some(collider_ids[i].0.clone()),
+                bytes,
+            });
+        }
     }
     for (i, skin) in scene.skins.iter().enumerate() {
         outputs.push(Output {
@@ -1765,7 +1817,29 @@ struct Manifest {
     merkle_root: String,
     /// The cook host's maths fingerprint, which keys the audio steps (APIPE-08).
     host_math: String,
+    /// The cook host's physics maths fingerprint, which keys hull and decompose colliders
+    /// (APIPE-15).
+    host_math_collider: String,
     assets: Vec<ManifestEntry>,
+}
+
+/// What decides a package's build id besides its artifacts, in order.
+pub(crate) fn build_id_fields(zstd_level: u8) -> Vec<Vec<u8>> {
+    vec![
+        // The package format and its codec (the libzstd version, the codec's parameters and the
+        // level). Two packages whose bytes differ never share a build id.
+        euc_io::package::VERSION.to_le_bytes().to_vec(),
+        euc_io::package::codec_fingerprint().to_le_bytes().to_vec(),
+        vec![zstd_level],
+        // Cooked audio's bytes also depend on the audio codec (APIPE-08). The host's maths is not
+        // hashed: identical bytes cooked on two hosts keep one build id, and the manifest
+        // records it.
+        euc_audio_codec::FINGERPRINT.as_bytes().to_vec(),
+        // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04
+        // decision). The host's maths is not hashed either: the manifest records it.
+        euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec(),
+        euc_physics_cook::fingerprint().to_vec(),
+    ]
 }
 
 fn write_release(
@@ -1778,15 +1852,9 @@ fn write_release(
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
-    // What decides the stored bytes besides the artifacts: the package format and its codec
-    // (the libzstd version, the codec's parameters and the level). Two packages whose bytes
-    // differ never share a build id.
-    build.field(&euc_io::package::VERSION.to_le_bytes());
-    build.field(&euc_io::package::codec_fingerprint().to_le_bytes());
-    build.field(&[zstd_level]);
-    // Cooked audio's bytes also depend on the audio codec (APIPE-08). The host's maths is not
-    // hashed: identical bytes cooked on two hosts keep one build id, and the manifest records it.
-    build.field(euc_audio_codec::FINGERPRINT.as_bytes());
+    for field in build_id_fields(zstd_level) {
+        build.field(&field);
+    }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
         build.field(&artifact.hash.0);
@@ -1844,6 +1912,7 @@ fn write_release(
         package: PACKAGE_FILE.into(),
         merkle_root: summary.merkle_root.to_hex(),
         host_math: host_math_hex().into(),
+        host_math_collider: collider_host_math_hex().into(),
         assets: entries,
     };
     let text =

@@ -22,6 +22,9 @@ euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
 # Cooks sounds to EAM1 media: PCM16, IMA ADPCM and Opus with the 48 kHz resampler (APIPE-08).
 euc_audio_codec = { workspace = true, features = ["encode"] }
+# Cooks mesh colliders to .mphys (APIPE-15, PHYS-04 decision).
+euc_physics_cook = { workspace = true }
+euc_physics_format = { workspace = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
