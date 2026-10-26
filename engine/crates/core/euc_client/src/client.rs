@@ -295,8 +295,12 @@ impl Client {
         }
         let swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
         let output_format = swapchain.format();
+        let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
-        Self::finish(desc, settings, &device, output_format, Some(parts))
+        let mut client = Self::finish(desc, settings, &device, output_format, Some(parts))?;
+        // Until the first focus event, the window's own answer says whether the game has it.
+        client.input.raw.set_window_focused(focused);
+        Ok(client)
     }
 
     /// A client with no window on a headless GPU device, for tests and tools: it always draws

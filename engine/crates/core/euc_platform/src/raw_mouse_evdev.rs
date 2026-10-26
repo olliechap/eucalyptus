@@ -69,6 +69,9 @@ pub(crate) struct EvdevDecoder {
     /// Buttons down as sent, bit `n` for `BTN_LEFT + n`.
     pressed: u8,
     dropping: bool,
+    /// Set by a resync until [`EvdevDecoder::end_read`]: button events already read from the
+    /// device with that resync are older than the state it read, so they are skipped.
+    stale_keys: bool,
 }
 
 impl EvdevDecoder {
@@ -85,11 +88,15 @@ impl EvdevDecoder {
         if self.dropping {
             if (kind, code) == (EV_SYN, SYN_REPORT) {
                 self.dropping = false;
+                self.stale_keys = true;
                 self.resync(buttons().unwrap_or(0), out);
             }
             return;
         }
         match (kind, code) {
+            // The kernel drops queued button events when the state is read, but not those
+            // this read already took; the state read covers them.
+            (EV_KEY, _) if self.stale_keys => {}
             (EV_REL, REL_X) => self.dx += value,
             (EV_REL, REL_Y) => self.dy += value,
             (EV_REL, REL_WHEEL) => self.wheel += value,
@@ -126,6 +133,16 @@ impl EvdevDecoder {
             }
             _ => {}
         }
+    }
+
+    /// The end of one `read` from the device.
+    pub(crate) fn end_read(&mut self) {
+        self.stale_keys = false;
+    }
+
+    /// Releases every button still down (the device is gone).
+    pub(crate) fn release_all(&mut self, out: &mut impl FnMut(RawInputKind)) {
+        self.resync(0, out);
     }
 
     /// Sends a press or release for every button whose state differs from `down`.
@@ -408,6 +425,7 @@ impl RawSource for Evdev {
                         },
                     );
                 }
+                self.devices[i].decoder.end_read();
                 if n < self.buf.len() {
                     break;
                 }
@@ -419,8 +437,16 @@ impl RawSource for Evdev {
         }
         self.gone.sort_unstable();
         self.gone.dedup();
+        let t_ns = now_ns();
         while let Some(i) = self.gone.pop() {
-            self.devices.remove(i);
+            // Its releases will never come.
+            self.devices.remove(i).decoder.release_all(&mut |kind| {
+                sink.offer(RawInputEvent {
+                    device: DeviceId::MOUSE,
+                    t_ns,
+                    kind,
+                })
+            });
         }
         self.rebuild_pollfds();
     }
@@ -486,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_lost_in_an_overflow_is_sent_at_the_resync() {
+    fn a_release_lost_in_an_overflow_is_sent_at_the_resync_and_unplugging_releases() {
         let mut decoder = EvdevDecoder::default();
         let mut out = Vec::new();
         let mut reads = 0;
@@ -505,10 +531,16 @@ mod tests {
             (EV_KEY, BTN_MIDDLE, 1),
             (EV_SYN, SYN_REPORT, 0),
             (EV_REL, REL_Y, 2),
+            // Read with the resync, so already in the state it read: skipped.
+            (EV_KEY, BTN_RIGHT, 1),
             (EV_SYN, SYN_REPORT, 0),
         ] {
             decoder.feed(kind, code, value, &mut buttons, &mut |k| out.push(k));
         }
+        // The next read's buttons count again; unplugged, what is down is released.
+        decoder.end_read();
+        decoder.feed(EV_KEY, BTN_SIDE, 1, &mut buttons, &mut |k| out.push(k));
+        decoder.release_all(&mut |k| out.push(k));
         assert_eq!(reads, 1);
         assert_eq!(
             out,
@@ -526,6 +558,18 @@ mod tests {
                     pressed: true
                 },
                 RawInputKind::MouseMove { dx: 0.0, dy: 2.0 },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Back,
+                    pressed: true
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Right,
+                    pressed: false
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Back,
+                    pressed: false
+                },
             ]
         );
     }
@@ -635,6 +679,65 @@ mod tests {
         }
         assert!(backlog > 4, "the backlog was not used");
         assert_eq!(allocs, 0, "the read path allocated {allocs} times");
+    }
+
+    /// Reads `evdev` once into a fresh, active sink and returns what came out.
+    fn read_once(evdev: &mut Evdev) -> Vec<RawInputKind> {
+        let (producer, mut consumer) = event_ring(64);
+        let shared = Arc::new(RawShared::default());
+        shared.active.store(true, Ordering::Relaxed);
+        let mut sink = RawSink::new(producer, shared);
+        evdev.read(&mut sink, 0);
+        std::iter::from_fn(|| consumer.pop())
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    fn press(button: MouseButton, pressed: bool) -> RawInputKind {
+        RawInputKind::MouseButton { button, pressed }
+    }
+
+    #[test]
+    fn buttons_work_again_in_the_read_after_an_overflow() {
+        let (reader, mut writer) = pipe();
+        let mut evdev = Evdev::from_files(vec![reader]);
+        // First read: Left down, an overflow, the resync (a pipe's state reads as all up), and
+        // a press already in this read, which the resync covers.
+        let mut bytes = Vec::new();
+        bytes.extend(event_bytes(1, 0, EV_KEY, BTN_LEFT, 1));
+        bytes.extend(event_bytes(1, 0, EV_SYN, SYN_REPORT, 0));
+        bytes.extend(event_bytes(1, 1, EV_SYN, SYN_DROPPED, 0));
+        bytes.extend(event_bytes(1, 2, EV_SYN, SYN_REPORT, 0));
+        bytes.extend(event_bytes(1, 3, EV_KEY, BTN_MIDDLE, 1));
+        bytes.extend(event_bytes(1, 3, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(
+            read_once(&mut evdev),
+            [
+                press(MouseButton::Left, true),
+                press(MouseButton::Left, false)
+            ]
+        );
+        // Second read: buttons count again.
+        let mut bytes = event_bytes(1, 4, EV_KEY, BTN_RIGHT, 1);
+        bytes.extend(event_bytes(1, 4, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Right, true)]);
+    }
+
+    #[test]
+    fn unplugging_a_device_releases_its_held_buttons() {
+        let (reader, mut writer) = pipe();
+        let mut evdev = Evdev::from_files(vec![reader]);
+        let mut bytes = event_bytes(1, 0, EV_KEY, BTN_LEFT, 1);
+        bytes.extend(event_bytes(1, 0, EV_SYN, SYN_REPORT, 0));
+        writer.write_all(&bytes).unwrap();
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Left, true)]);
+        // The device goes (the pipe's writer closes: POLLHUP), with Left still down.
+        drop(writer);
+        assert_eq!(read_once(&mut evdev), [press(MouseButton::Left, false)]);
+        assert!(evdev.devices.is_empty());
+        assert!(evdev.pollfds.is_empty());
     }
 
     fn pipe() -> (File, File) {
