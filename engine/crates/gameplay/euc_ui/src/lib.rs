@@ -82,6 +82,7 @@ mod menu;
 mod mission;
 mod name_entry;
 mod sample;
+mod template;
 mod text_field;
 mod widgets;
 
@@ -128,6 +129,11 @@ pub use style::{
     Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
     StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition, TransitionProperty,
     DEFAULT_THEME,
+};
+pub use template::{
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateBinding, TemplateNode,
+    TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory, MAX_TEMPLATE_DEPTH,
+    MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

@@ -16,6 +16,7 @@ tools = ["dep:euc_agent_surface", "dep:serde_json"]
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+euc_ecs = { workspace = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
 euc_platform = { workspace = true }
@@ -23,6 +24,7 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 euc_ui_core = { workspace = true }
+ron = { workspace = true }
 serde = { workspace = true }
 swash = { workspace = true }
 taffy = { workspace = true }

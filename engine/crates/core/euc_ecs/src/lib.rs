@@ -247,6 +247,14 @@ struct ReflectReg {
     info: fn() -> &'static euc_reflect::TypeInfo,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
     set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
+    stamp: fn(&World, Entity) -> Option<u32>,
+}
+
+/// A resource registered with [`World::register_reflect_resource`].
+struct ResourceReg {
+    name: &'static str,
+    info: fn() -> &'static euc_reflect::TypeInfo,
+    get: fn(&World) -> Option<euc_reflect::Value>,
 }
 
 struct Codec {
@@ -476,6 +484,7 @@ pub struct World {
     events: EventQueues,
     codecs: Vec<Codec>,
     reflected: Vec<ReflectReg>,
+    reflected_resources: Vec<ResourceReg>,
     /// Advances once per `Tick` schedule run and once per query iteration. Atomic so a
     /// read-only query can advance it through `&World`.
     change_tick: AtomicU64,
@@ -511,6 +520,7 @@ impl World {
             events: EventQueues::default(),
             codecs: Vec::new(),
             reflected: Vec::new(),
+            reflected_resources: Vec::new(),
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
             jobs: None,
@@ -1129,6 +1139,7 @@ impl World {
                 })?;
                 world.insert(entity, component)
             },
+            stamp: |world, entity| world.component_stamp::<T>(entity),
         });
         if self.codecs.iter().any(|codec| codec.name == name) {
             return;
@@ -1193,6 +1204,52 @@ impl World {
             }
         }
         ron::to_string(&snap).map_err(|err| EcsError::Snapshot(err.to_string()))
+    }
+
+    /// Whether `entity`'s reflected `component` was written after tick `since`, as
+    /// [`Self::changed`] answers for a type: by name, for readers that only know the name (UI
+    /// bindings). False when the entity has none or no reflected component has that name.
+    pub fn value_changed(&self, entity: Entity, component: &str, since: u64) -> bool {
+        if since > u64::from(u32::MAX) {
+            return false;
+        }
+        let Some(reg) = self.reflected.iter().find(|reg| reg.name == component) else {
+            return false;
+        };
+        (reg.stamp)(self, entity).is_some_and(|stamp| tick_changed(stamp, since as u32))
+    }
+
+    /// Registers a resource that derives `Reflect` under its type name, so
+    /// [`Self::resource_value`] reads it by name. Resources carry no change ticks, so a reader
+    /// compares values.
+    pub fn register_reflect_resource<R: Resource + euc_reflect::Reflect>(&mut self) {
+        let name = R::type_info().name;
+        if self.reflected_resources.iter().any(|reg| reg.name == name) {
+            return;
+        }
+        self.reflected_resources.push(ResourceReg {
+            name,
+            info: R::type_info,
+            get: |world| world.resource::<R>().map(euc_reflect::Reflect::to_value),
+        });
+    }
+
+    /// The reflected resource registered as `name`, as a value; `None` when it is not in the
+    /// world or no reflected resource has that name.
+    pub fn resource_value(&self, name: &str) -> Option<euc_reflect::Value> {
+        let reg = self
+            .reflected_resources
+            .iter()
+            .find(|reg| reg.name == name)?;
+        (reg.get)(self)
+    }
+
+    /// The type info of the reflected resource registered as `name`.
+    pub fn reflected_resource_info(&self, name: &str) -> Option<&'static euc_reflect::TypeInfo> {
+        self.reflected_resources
+            .iter()
+            .find(|reg| reg.name == name)
+            .map(|reg| (reg.info)())
     }
 
     /// `entity`'s `component` as a reflected value; `None` when the entity has none or no

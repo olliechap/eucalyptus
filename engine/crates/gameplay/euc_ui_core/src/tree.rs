@@ -1,6 +1,7 @@
 //! The retained widget tree: styles, flex and grid layout (taffy, wrapped here), signal
 //! bindings, focus and spatial navigation, screens and the draw list.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use taffy::prelude::{
@@ -143,7 +144,7 @@ type BindFn = Box<dyn Fn(&ReactiveCx) -> PropValue>;
 
 struct BindingSlot {
     node: UiNodeId,
-    prop: &'static str,
+    prop: Cow<'static, str>,
     f: BindFn,
     deps: Vec<u32>,
     alive: bool,
@@ -644,12 +645,13 @@ impl UiTree {
         &mut self,
         cx: &ReactiveCx,
         node: UiNodeId,
-        prop: &'static str,
+        prop: impl Into<Cow<'static, str>>,
         f: impl Fn(&ReactiveCx) -> PropValue + 'static,
     ) -> Result<(), UiError> {
+        let prop = prop.into();
         let i = self.index(node).ok_or(UiError::DeadNode)?;
         let (value, deps) = cx.track(|cx| f(cx));
-        self.apply_prop(i, prop, value);
+        self.apply_prop(i, &prop, value);
         let slot = self.bindings.len();
         for d in &deps {
             self.by_signal.entry(*d).or_default().push(slot);
@@ -692,8 +694,8 @@ impl UiTree {
                 }
             }
             self.bindings[slot].deps = deps;
-            let prop = self.bindings[slot].prop;
-            self.apply_prop(i, prop, value);
+            let prop = self.bindings[slot].prop.clone();
+            self.apply_prop(i, &prop, value);
         }
     }
 
