@@ -125,7 +125,7 @@ the allocation test still passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-05 | todo |
+| P3a | M | AUD-05 | review |
 
 **Goal.** The P3 cue bar holds in the slice: HRTF for the nearest 64 voices, distance bands, 3 dB
 duck cap, direct-path occlusion, a 30 ms marker. Gate: the cue-sector test and the duck measurement.
