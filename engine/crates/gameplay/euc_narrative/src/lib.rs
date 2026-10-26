@@ -9,6 +9,7 @@
 
 pub mod conversation;
 pub mod dialogue;
+pub mod mission;
 pub mod quest;
 pub mod runner;
 pub mod save;
