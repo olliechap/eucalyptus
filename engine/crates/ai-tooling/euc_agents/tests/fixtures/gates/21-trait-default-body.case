@@ -1,0 +1,16 @@
+# A default method's body changes.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+pub trait Spin {
+    fn rate(&self) -> f32 {
+        1.0
+    }
+}
+--- after
+pub trait Spin {
+    fn rate(&self) -> f32 {
+        2.0
+    }
+}

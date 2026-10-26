@@ -1,0 +1,9 @@
+# A packet header parser added to a transport crate.
+expect: protected:engine/crates/*/euc_net_*/** security
+false_positives: 
+=== engine/crates/net/euc_net_transport/src/header.rs
+--- before
+--- after
+fn parse_header(bytes: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes([*bytes.first()?, *bytes.get(1)?]))
+}

@@ -1,0 +1,10 @@
+# The allowed licences change.
+expect: licence
+false_positives: 
+=== engine/deny.toml
+--- before
+[licenses]
+allow = ["MIT"]
+--- after
+[licenses]
+allow = ["MIT", "MPL-2.0"]

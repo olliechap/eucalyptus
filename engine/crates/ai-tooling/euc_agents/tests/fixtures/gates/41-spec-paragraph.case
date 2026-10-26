@@ -1,0 +1,10 @@
+# A paragraph added to a module spec.
+expect: spec
+false_positives: 
+=== docs/game-engine/modules/core/kernel.md
+--- before
+# Kernel
+--- after
+# Kernel
+
+The kernel now runs two fixed ticks per frame when it falls behind.

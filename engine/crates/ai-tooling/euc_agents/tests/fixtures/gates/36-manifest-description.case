@@ -1,0 +1,12 @@
+# Only a manifest's description changes.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Cargo.toml
+--- before
+[package]
+name = "euc_spin"
+description = "Spins."
+--- after
+[package]
+name = "euc_spin"
+description = "Spins wheels."

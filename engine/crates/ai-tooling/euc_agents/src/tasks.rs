@@ -154,6 +154,10 @@ pub struct Task {
     pub runs: Vec<TaskRun>,
     #[serde(default)]
     pub notes: Vec<TaskNote>,
+    /// The approval gates the task's change needs, worked out from its workspace's diff when it
+    /// moved to review. A person approves them by marking the task done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<crate::gates::ApprovalGate>,
 }
 
 impl Task {
@@ -425,7 +429,8 @@ pub struct TaskChange {
 ///
 /// A store opened for a project approves a task's assets when a person marks it done
 /// ([`crate::approve_task_assets`]): the move to done fails, and the task stays as it was,
-/// when the batch cannot be approved.
+/// when the batch cannot be approved. A task moved to review with a workspace gets the approval
+/// gates its diff needs ([`crate::required_gates`]).
 #[derive(Clone, Debug)]
 pub struct TaskStore {
     dir: PathBuf,
@@ -522,6 +527,7 @@ impl TaskStore {
             decisions: Vec::new(),
             runs: Vec::new(),
             notes: Vec::new(),
+            gates: Vec::new(),
         };
         self.write(&task)?;
         Ok(task)
@@ -589,6 +595,18 @@ impl TaskStore {
             .note
             .map(|note| note.trim().to_string())
             .unwrap_or_default();
+        if let (Some(TaskState::Review), Some(project)) = (state, &self.project)
+            && let Some(gates) = crate::gates::review_gates(project, task.id)
+        {
+            task.gates = gates.map_err(io::Error::other)?;
+            if let Some(line) = crate::gates::gates_note(&task.gates) {
+                text = if text.is_empty() {
+                    line
+                } else {
+                    format!("{text}\n{line}")
+                };
+            }
+        }
         if let (Some(TaskState::Done), Some(project)) = (state, &self.project) {
             let approval = crate::approval::approve_task_assets(project, &task, author)
                 .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;

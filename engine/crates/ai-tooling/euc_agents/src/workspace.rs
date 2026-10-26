@@ -226,6 +226,42 @@ impl Workspace {
         Ok(changes)
     }
 
+    /// The change since the base commit: every changed path with its bytes at the base commit
+    /// and in the worktree now. Symlinks and submodules are listed with no bytes.
+    pub fn change_set(&self) -> Result<crate::gates::ChangeSet, WorkspaceError> {
+        let mut paths: Vec<(String, bool)> = self
+            .changes()?
+            .into_iter()
+            .map(|(raw, special)| (String::from_utf8_lossy(&raw).into_owned(), special))
+            .collect();
+        paths.sort();
+        paths.dedup_by(|a, b| a.0 == b.0);
+        let mut files = Vec::new();
+        for (path, special) in paths {
+            let (before, after) = if special || path_problem(&path).is_some() {
+                (None, None)
+            } else {
+                let before = git(
+                    &self.path,
+                    &["show", &format!("{}:{path}", self.base_commit)],
+                )
+                .ok();
+                let after = if self.through_symlink(&path) {
+                    None
+                } else {
+                    std::fs::read(self.path.join(&path)).ok()
+                };
+                (before, after)
+            };
+            files.push(crate::gates::FileChange {
+                path,
+                before,
+                after,
+            });
+        }
+        Ok(crate::gates::ChangeSet { files })
+    }
+
     /// Whether a folder on the way to `path`, or the file itself, is a symlink on disk.
     fn through_symlink(&self, path: &str) -> bool {
         let mut at = self.path.clone();

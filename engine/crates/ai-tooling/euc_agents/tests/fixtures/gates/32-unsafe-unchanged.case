@@ -1,0 +1,18 @@
+# Existing unsafe code stays as it is while other code changes.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+fn a() -> u8 {
+    unsafe { read() }
+}
+fn b() -> u8 {
+    1
+}
+--- after
+fn b() -> u8 {
+    2
+}
+fn a() -> u8 {
+    unsafe { read() }
+}

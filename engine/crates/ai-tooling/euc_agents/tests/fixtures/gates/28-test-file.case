@@ -1,0 +1,7 @@
+# A public helper in an integration test.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/tests/spin.rs
+--- before
+--- after
+pub fn fixture() {}

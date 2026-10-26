@@ -1,0 +1,8 @@
+# CI workflow edited.
+expect: protected:.github/workflows
+false_positives: 
+=== .github/workflows/ci.yml
+--- before
+on: push
+--- after
+on: [push, pull_request]

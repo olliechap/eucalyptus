@@ -1,0 +1,12 @@
+# An anti-cheat validator tweak.
+expect: protected:engine/crates/*/euc_anticheat*/**
+false_positives: 
+=== engine/crates/net/euc_anticheat/src/speed.rs
+--- before
+fn limit() -> f32 {
+    9.0
+}
+--- after
+fn limit() -> f32 {
+    9.5
+}

@@ -1,0 +1,6 @@
+# A new approved golden image (binary).
+expect: protected:goldens
+false_positives: 
+=== goldens/hud/health.png
+--- before: none
+--- after: none

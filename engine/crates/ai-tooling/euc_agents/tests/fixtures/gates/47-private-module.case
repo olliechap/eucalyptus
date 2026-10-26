@@ -1,0 +1,7 @@
+# A `pub` function in a private module: not reachable, but counted.
+expect: 
+false_positives: public_api:euc_spin
+=== engine/crates/gameplay/euc_spin/src/detail.rs
+--- before
+--- after
+pub fn internal() {}

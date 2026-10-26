@@ -1,0 +1,12 @@
+# A budget row of a spec table relaxed.
+expect: budget
+false_positives: 
+=== docs/game-engine/modules/core/kernel.md
+--- before
+| Item | Budget |
+|---|---|
+| Tick | 2.0 ms |
+--- after
+| Item | Budget |
+|---|---|
+| Tick | 2.5 ms |

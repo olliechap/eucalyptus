@@ -1,0 +1,17 @@
+# A crate gains a dependency.
+expect: dependency
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Cargo.toml
+--- before
+[package]
+name = "euc_spin"
+
+[dependencies]
+euc_math = { workspace = true }
+--- after
+[package]
+name = "euc_spin"
+
+[dependencies]
+euc_math = { workspace = true }
+rand = "0.8"

@@ -159,7 +159,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Editor** | | | | | | |
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
 | **AI tooling** | | | | | | |
-| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator, git-worktree task workspaces with the write-set check | **P1 debt:** approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
+| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting), plan files and the plan validator, git-worktree task workspaces with the write-set check, approval gates computed from a task's diff (AGENT-05, review) | **P1 debt:** merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio and streamable HTTP with permissions, capability tokens, a signed audit chain and the `#[agent_tool]` macro; engine, asset, session, ECS, kernel, physics, light, materials, post, vfx, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
 | 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since the P2 game went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
@@ -1044,9 +1044,10 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
 - Plan files in `.eucalyptus/tasks/plans/` and the deterministic plan validator: cycles, write-set overlap, gates, budgets, protected areas, never-written paths, leaf and crate limits, layer rules (AGENT-01, review).
 - `Workspace`: a git worktree per task at `.eucalyptus/worktrees/<task>` on `agents/<task>`, sharing `engine/target`; the write-set check refuses committed, staged, edited or new paths outside the set, and symlinks, `..`, `.git` and Windows-unsafe names; `open_terminal_in` starts a harness there (AGENT-02, review).
+- The approval gate engine: protected areas, public API (read with `syn`), `unsafe`, dependencies, licences, budgets, specs and security, computed from the diff and written on a task when it moves to review (AGENT-05, review).
 
 **To do**
-- **P1 debt (v1 contents):** approval gates computed from diffs; the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
+- **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review.
 - **P4:** content agents for terrain, foliage, splines and procgen; **v2:** harness plans and test-first by default, merge-queue bisect.
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.

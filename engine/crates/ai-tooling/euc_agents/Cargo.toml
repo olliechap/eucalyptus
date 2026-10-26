@@ -13,6 +13,10 @@ ships = false
 [dependencies]
 euc_asset_db = { workspace = true }
 euc_reflect = { workspace = true }
+# The approval gate engine reads public items and `unsafe` from changed sources (AGENT-05).
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, features = ["full"] }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
