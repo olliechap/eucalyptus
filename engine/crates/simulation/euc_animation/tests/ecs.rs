@@ -388,3 +388,71 @@ fn foot_probes_batched_match_single() {
     assert!(batched[0].is_none(), "the sensor-only filter hits no solid");
     assert!(cast_foot_probes(&query, &jobs, &[]).is_empty());
 }
+
+/// An `AnimGraphReload` swaps every actor's graph on the next tick boundary. An edit that
+/// leaves the behaviour alone gives the same poses as a world that never reloaded.
+#[test]
+fn graph_reload_swaps_between_ticks() {
+    let config = AnimConfig::default();
+    let (mut a, mut b) = (scene(1, config), scene(1, config));
+    let skel = Arc::clone(
+        &b.world
+            .get::<AnimGraphInstance>(b.actors[0])
+            .unwrap()
+            .graph()
+            .skeleton,
+    );
+    let clips: BTreeMap<String, Arc<AnimClip>> = [
+        biped_pose("idle", 2.0, 0.0, 0.0),
+        biped_cycle("walk", 1.0, 0.5, 0.0),
+    ]
+    .iter()
+    .map(|c| {
+        (
+            c.name.clone(),
+            Arc::new(AnimClip::from_ir(c, &skel).unwrap()),
+        )
+    })
+    .collect();
+    let edited = GRAPH.replacen(
+        "parameters: [",
+        r#"parameters: [(name: "lean", kind: Float(0.0)), "#,
+        1,
+    );
+    let edited = AnimGraph::from_ron(&edited)
+        .unwrap()
+        .bind(skel, |n| clips.get(n).cloned())
+        .unwrap();
+    for tick in 0..120 {
+        if tick == 45 {
+            for e in &b.actors {
+                b.world
+                    .insert(*e, AnimGraphReload(Arc::clone(&edited)))
+                    .unwrap();
+            }
+        }
+        step(&mut a, tick);
+        step(&mut b, tick);
+        let reloads = b.world.resource::<AnimStats>().unwrap().hot_reloads;
+        assert_eq!(reloads, if tick == 45 { 8 } else { 0 }, "tick {tick}");
+        for (ea, eb) in a.actors.iter().zip(&b.actors) {
+            assert_eq!(
+                a.world.get::<Pose>(*ea).unwrap().hash(),
+                b.world.get::<Pose>(*eb).unwrap().hash(),
+                "tick {tick}"
+            );
+        }
+    }
+    for e in &b.actors {
+        let inst = b.world.get::<AnimGraphInstance>(*e).unwrap();
+        assert_eq!(inst.graph().hash, edited.hash);
+        assert!(b.world.get::<AnimGraphReload>(*e).is_none());
+        assert_eq!(
+            b.world.get::<AnimHotReloaded>(*e).unwrap().0,
+            HotReloadReport {
+                nodes_kept: 4,
+                ..HotReloadReport::default()
+            }
+        );
+    }
+}

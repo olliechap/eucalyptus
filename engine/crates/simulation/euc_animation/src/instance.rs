@@ -127,6 +127,24 @@ impl MontageState {
     }
 }
 
+/// What [`AnimGraphInstance::hot_reload`] could not carry over to the edited graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotReloadReport {
+    /// Parameters the edited graph no longer has, or has with another kind.
+    pub params_dropped: Vec<String>,
+    /// Machines the edited graph no longer has.
+    pub machines_dropped: Vec<String>,
+    /// States that were current and are gone, as `machine/state`; the machine went back to
+    /// its default.
+    pub states_lost: Vec<String>,
+    /// Montages that were playing and are gone (or moved slot, or lost their section).
+    pub montages_dropped: Vec<String>,
+    /// Nodes whose phase carried over.
+    pub nodes_kept: u32,
+    /// The skeleton changed, so the poses fades start from began again at rest.
+    pub skeleton_changed: bool,
+}
+
 /// Per-entity graph runtime. Parameters are its only input from gameplay and behaviour.
 #[derive(Clone, Debug)]
 pub struct AnimGraphInstance {
@@ -203,6 +221,128 @@ impl AnimGraphInstance {
 
     pub fn graph(&self) -> &Arc<BoundGraph> {
         &self.graph
+    }
+
+    /// Swaps in an edited graph between evaluations, keeping what still matches by name: the
+    /// parameters (by name and kind, eased values too), each machine's state (with its time
+    /// in state and any crossfade), node phases, montages (by slot, montage and section) and
+    /// the poses fades start from, and the tick and root motion. A machine whose state is gone
+    /// goes back to its default state, cut from the pose it last showed. Poses start again
+    /// from rest when the skeleton changed. The report says what was dropped.
+    pub fn hot_reload(&mut self, graph: Arc<BoundGraph>) -> HotReloadReport {
+        let old = std::mem::replace(self, Self::new(graph));
+        let (og, ng) = (old.graph.clone(), self.graph.clone());
+        let mut report = HotReloadReport {
+            skeleton_changed: og.skeleton.hash != ng.skeleton.hash,
+            ..HotReloadReport::default()
+        };
+        self.root_motion_enabled = old.root_motion_enabled;
+        self.root_motion = old.root_motion;
+        self.tick = old.tick;
+        self.cut = old.cut.clone();
+        for (i, (name, _)) in og.params.iter().enumerate() {
+            let value = old.params.values[i];
+            match ng.param_index(name) {
+                Some(j) if self.params.values[j as usize].kind() == value.kind() => {
+                    self.params.values[j as usize] = value;
+                    self.eased[j as usize] = old.eased[i];
+                }
+                _ => report.params_dropped.push(name.clone()),
+            }
+        }
+        let mut kept_nodes = vec![false; ng.nodes.len()];
+        for (i, name) in og.node_names.iter().enumerate() {
+            if let Some(j) = ng.node_names.iter().position(|n| n == name) {
+                self.nodes[j] = old.nodes[i];
+                kept_nodes[j] = true;
+            }
+        }
+        let poses = !report.skeleton_changed;
+        let (old_machines, new_machines) = (og.machines.len(), ng.machines.len());
+        for (i, m) in og.machines.iter().enumerate() {
+            let Some(j) = ng.machine_index(&m.name) else {
+                report.machines_dropped.push(m.name.clone());
+                continue;
+            };
+            let j = j as usize;
+            let rt = old.machines[i];
+            let state = |s: u16| ng.state_index(j as u16, &m.states[s as usize].name);
+            if poses {
+                self.frozen[j].copy_from(&old.frozen[i]);
+                self.last[j].copy_from(&old.last[i]);
+            }
+            let Some(current) = state(rt.current) else {
+                report
+                    .states_lost
+                    .push(format!("{}/{}", m.name, m.states[rt.current as usize].name));
+                // Back to the default, cut from the pose it last showed.
+                let k = &mut self.machines[j];
+                k.from_frozen = poses;
+                if poses {
+                    self.frozen[j].copy_from(&old.last[i]);
+                }
+                for n in &ng.machines[j].states[k.current as usize].subtree {
+                    self.nodes[*n as usize] = NodeRt::default();
+                }
+                continue;
+            };
+            let previous = rt.previous.and_then(state);
+            let k = &mut self.machines[j];
+            k.current = current;
+            k.time_in_state = rt.time_in_state;
+            k.fade = rt.fade;
+            k.fade_len = rt.fade_len;
+            k.previous = previous;
+            k.from_frozen = rt.from_frozen;
+            if rt.previous.is_some() && previous.is_none() {
+                // The state it faded from is gone: finish the fade from the last pose.
+                k.from_frozen = poses;
+                k.fade_len = (rt.fade_len - rt.fade).max(0.0);
+                k.fade = 0.0;
+                if poses {
+                    self.frozen[j].copy_from(&old.last[i]);
+                }
+            }
+            if !poses && k.from_frozen {
+                k.from_frozen = false;
+            }
+        }
+        for (i, slot) in og.slots.iter().enumerate() {
+            let Some(j) = ng.slot_index(slot) else {
+                if let Some(m) = old.montages[i] {
+                    report
+                        .montages_dropped
+                        .push(og.montages[m.montage as usize].name.clone());
+                }
+                continue;
+            };
+            let j = j as usize;
+            if poses {
+                self.frozen[new_machines + j].copy_from(&old.frozen[old_machines + i]);
+                self.last[new_machines + j].copy_from(&old.last[old_machines + i]);
+            }
+            let Some(mut m) = old.montages[i] else {
+                continue;
+            };
+            let decl = &og.montages[m.montage as usize];
+            let section = &decl.sections[m.section as usize].name;
+            let found = ng.montage_index(&decl.name).and_then(|k| {
+                let nm = &ng.montages[k as usize];
+                let s = nm.sections.iter().position(|s| s.name == *section)?;
+                (nm.slot as usize == j).then_some((k, s as u16))
+            });
+            match found {
+                Some((k, s)) => {
+                    m.montage = k;
+                    m.section = s;
+                    m.from_frozen &= poses;
+                    self.montages[j] = Some(m);
+                }
+                None => report.montages_dropped.push(decl.name.clone()),
+            }
+        }
+        report.nodes_kept = kept_nodes.iter().filter(|k| **k).count() as u32;
+        report
     }
 
     // ----- Parameters -----
