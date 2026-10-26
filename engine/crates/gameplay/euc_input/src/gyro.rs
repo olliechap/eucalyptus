@@ -327,9 +327,14 @@ impl GyroCalibration {
             // The spread counts from the stretch's first second on, once the average has
             // settled from whatever came before.
             if self.still(t_ns) {
-                for axis in 0..3 {
-                    self.stretch_low[axis] = self.stretch_low[axis].min(rate_average[axis]);
-                    self.stretch_high[axis] = self.stretch_high[axis].max(rate_average[axis]);
+                for ((low, high), v) in self
+                    .stretch_low
+                    .iter_mut()
+                    .zip(self.stretch_high.iter_mut())
+                    .zip(rate_average)
+                {
+                    *low = low.min(v);
+                    *high = high.max(v);
                 }
             } else {
                 self.stretch_low = rate_average;
