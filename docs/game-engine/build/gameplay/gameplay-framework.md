@@ -20,8 +20,10 @@
   (`AttributeSet`, `aggregate`).
 - GAME-12 (review): `src/aim.rs` (`AimRig`, `AimStance`, `solve_aim`, `look_angles_to`), the converging
   over-the-shoulder aim weapons and bots use, and the rigs in `euc_gameplay_camera`.
+- GAME-11 (review): missions in the game live in `euc_narrative::mission` (narrative depends on
+  gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
-  and inventory, prediction keys, anti-cheat data, missions' fail and retry,
+  and inventory, prediction keys, anti-cheat data,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
 - BEH-04 (review): `src/bots.rs`, the bot controller that drives pawns from behaviour's brain actions.
@@ -190,7 +192,7 @@ the slice's ammo and health pickups.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | todo |
+| P3a | M | NARR-02 | review |
 
 **Goal.** A game mode hook that runs narrative's missions, fails on rules (player dead, objective
 lost), and retries from the last checkpoint with a clean state.

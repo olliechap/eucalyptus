@@ -224,6 +224,19 @@ pub enum QuestEffect {
 
 impl euc_ecs::Event for QuestEffect {}
 
+impl QuestEffect {
+    /// Whether applying it again to a world that already has it changes nothing: tags, layers
+    /// and checkpoint markers set state, while items, sequences, overrides and failures act.
+    /// A replay over a world that already lived through the effects (a load that falls back
+    /// to a checkpoint, a retry without a checkpoint save) sends only these.
+    pub fn is_idempotent(&self) -> bool {
+        matches!(
+            self,
+            QuestEffect::SetTag { .. } | QuestEffect::SetLayer { .. } | QuestEffect::Checkpoint(_)
+        )
+    }
+}
+
 /// How a gate weighs its predecessors' edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Gate {
@@ -331,7 +344,7 @@ impl QuestSource {
     }
 }
 
-fn invalid(what: impl Into<String>) -> NarrativeError {
+pub(crate) fn invalid(what: impl Into<String>) -> NarrativeError {
     NarrativeError::Invalid(what.into())
 }
 
@@ -1163,6 +1176,21 @@ impl MissionJournal {
         }
         self.settle(graph, out);
         Ok(())
+    }
+
+    /// Fails an active mission from outside its graph, for a game rule (the player died, an
+    /// escort was lost). Active objectives fail with it. Returns whether it failed.
+    pub fn fail(&mut self) -> bool {
+        if self.state != MissionState::Active {
+            return false;
+        }
+        self.state = MissionState::Failed;
+        for o in &mut self.objectives {
+            if o.state == ObjectiveState::Active {
+                o.state = ObjectiveState::Failed;
+            }
+        }
+        true
     }
 
     /// Weighs the dirty queue empty, then writes the effects.

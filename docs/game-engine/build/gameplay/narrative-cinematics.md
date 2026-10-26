@@ -24,7 +24,9 @@
 - `tracks`: animation, sound, music, subtitle and gameplay-effect tracks, spline camera rails,
   and skips that land on the played-through state (NARR-05, review).
 - `runner::MissionRunner` and the `narrative_*` agent surface behind `tools` (NARR-06, review).
-- **Missing:** the mission plugin, game-defined tracks. Settings: 9 keys, 2 live.
+- `mission`: missions in the world, fail rules and retry (GAME-11, review; the WP is in the
+  gameplay framework's build spec).
+- **Missing:** game-defined tracks. Settings: 9 keys, 2 live.
 
 ## Work packages
 
