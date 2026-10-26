@@ -102,7 +102,8 @@ fn arm_clip(rotation: Interpolation, translation: Interpolation) -> AnimationIr 
                 vec![0.0, 0.5],
                 vec![1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
             ),
-            // A morph-weight channel and a channel on a node outside the skin are skipped.
+            // A morph-weight channel is kept apart from the pose; a channel on a node outside
+            // the skin is skipped.
             channel(
                 1,
                 AnimPath::Weights,
@@ -129,8 +130,9 @@ fn sampling_matches_hand_computed_poses_on_two_bones() {
         &skel,
     )
     .unwrap();
-    assert_eq!(clip.skipped_tracks, 2);
+    assert_eq!(clip.skipped_tracks, 1);
     assert_eq!(clip.track_count(), 3);
+    assert_eq!(clip.morph_nodes().collect::<Vec<_>>(), [(1, 1)]);
     let mut pose = Pose::default();
     for (t, scale) in [(0.25f32, 1.0f32), (0.75, 2.0)] {
         clip.sample(&skel, t, &mut pose).unwrap();
@@ -184,6 +186,106 @@ fn sampling_matches_hand_computed_poses_on_two_bones() {
         clip.sample(&other, 0.0, &mut pose),
         Err(AnimError::SkeletonMismatch { .. })
     ));
+}
+
+/// Morph-target weights keyed in an imported clip come back out of the clip as keyed, between
+/// keys as glTF interpolates them (CHAR-04).
+#[test]
+fn blendshape_weight_round_trip() {
+    let skel = skeleton(&two_bone());
+    let weights = |node, interpolation, times: Vec<f32>, values: Vec<f32>| AnimChannelIr {
+        node,
+        path: AnimPath::Weights,
+        interpolation,
+        times,
+        values,
+        components: 2,
+    };
+    let ir = AnimationIr {
+        name: "face".into(),
+        duration: 1.0,
+        channels: vec![
+            // Two targets on node 4: (0, 1) at 0 s and (1, 0.5) at 1 s.
+            weights(
+                4,
+                Interpolation::Linear,
+                vec![0.0, 1.0],
+                vec![0.0, 1.0, 1.0, 0.5],
+            ),
+            // Two targets on node 2, stepped.
+            weights(
+                2,
+                Interpolation::Step,
+                vec![0.0, 0.5],
+                vec![0.25, 0.75, 1.0, 1.0],
+            ),
+            // Cubic keys: in-tangent, value, out-tangent of both weights per key.
+            weights(
+                6,
+                Interpolation::CubicSpline,
+                vec![0.0, 1.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0],
+            ),
+        ],
+    };
+    let clip = AnimClip::from_ir(&ir, &skel).unwrap();
+    assert_eq!(clip.skipped_tracks, 0);
+    assert_eq!(
+        clip.morph_nodes().collect::<Vec<_>>(),
+        [(2, 2), (4, 2), (6, 2)]
+    );
+    let mut out = [9.0f32; 3];
+    for (t, want) in [
+        (0.0, [0.0, 1.0]),
+        (0.5, [0.5, 0.75]),
+        (1.0, [1.0, 0.5]),
+        (3.0, [1.0, 0.5]),
+    ] {
+        assert!(clip.sample_morph_weights(4, t, &mut out));
+        assert_eq!(out[..2], want, "linear at {t}");
+        assert_eq!(out[2], 9.0, "past the target count stays as it was");
+    }
+    assert!(clip.sample_morph_weights(2, 0.49, &mut out));
+    assert_eq!(out[..2], [0.25, 0.75]);
+    assert!(clip.sample_morph_weights(2, 0.5, &mut out));
+    assert_eq!(out[..2], [1.0, 1.0]);
+    // Zero tangents: smoothstep between the keys.
+    assert!(clip.sample_morph_weights(6, 0.5, &mut out));
+    assert!(
+        (out[0] - 0.5).abs() < 1e-6 && (out[1] - 1.0).abs() < 1e-6,
+        "{out:?}"
+    );
+    let mut one = [0.0f32];
+    assert!(
+        clip.sample_morph_weights(4, 1.0, &mut one),
+        "a shorter slice takes the first weights"
+    );
+    assert_eq!(one, [1.0]);
+    assert!(
+        !clip.sample_morph_weights(3, 0.5, &mut out),
+        "no weights for node 3"
+    );
+
+    // A retarget carries the weights over: `retargeted_clip_matches_on_same_proportions`.
+
+    let mut bad = ir.clone();
+    bad.channels[0].values.pop();
+    assert!(
+        AnimClip::from_ir(&bad, &skel).is_err(),
+        "values that do not match the keys"
+    );
+    let mut twice = ir.clone();
+    twice.channels[1].node = 4;
+    assert!(
+        AnimClip::from_ir(&twice, &skel).is_err(),
+        "two channels on one node"
+    );
+    let mut nan = ir;
+    nan.channels[2].values[4] = f32::NAN;
+    assert!(
+        AnimClip::from_ir(&nan, &skel).is_err(),
+        "a non-finite weight"
+    );
 }
 
 #[test]

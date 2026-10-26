@@ -19,10 +19,10 @@ mod sample;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
-pub use components::{CharacterPose, SkinnedCharacter};
+pub use components::{CharacterMorphWeights, CharacterPose, SkinnedCharacter};
 pub use euc_geometry::{
-    skin_normal, skin_normal_dq, skin_point, skin_point_dq, PassTimings, SkinWeights, Skinning,
-    SkinningMethod,
+    morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
+    PassTimings, SkinWeights, Skinning, SkinningMethod,
 };
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,

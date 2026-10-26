@@ -2,9 +2,9 @@
 //! Each test returns early when there is no adapter.
 
 use euc_char_render::{
-    middle_ring_ratio, skin_normal, skin_point, skin_point_dq, twist_arm_mesh, twist_pose,
-    CharacterDesc, CharacterFeature, CharacterLod, CharacterTier, Characters, SkinProfile,
-    SkinWeights, SkinningMethod,
+    middle_ring_ratio, morph_point, skin_normal, skin_point, skin_point_dq, twist_arm_mesh,
+    twist_pose, CharacterDesc, CharacterFeature, CharacterLod, CharacterTier, Characters,
+    MorphTarget, MorphTargets, SkinProfile, SkinWeights, SkinningMethod,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_renderer::{DebugView, FrameInput, Mat4, MeshData, Renderer, RendererDesc, View, ViewId};
@@ -642,5 +642,267 @@ fn unseen_character_not_skinned() {
     assert_eq!(characters.lod(behind), Some(CharacterLod::Impostor));
     assert_eq!(characters.stats().lods, [0, 0, 0, 1]);
     let _ = (seen, no_shadow);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+// ---------------------------------------------------------------- blendshapes (CHAR-04)
+
+/// Two morph targets on the bar: `lift` raises the top ring 0.4 m and swells it 0.1 m out with
+/// a normal delta; `push` moves the lowest ring 0.3 m along +Z.
+fn bar_morphs(mesh: &MeshData) -> MorphTargets {
+    let n = mesh.positions.len();
+    let mut lift = MorphTarget {
+        name: "lift".into(),
+        positions: vec![[0.0; 3]; n],
+        normals: vec![[0.0; 3]; n],
+    };
+    let mut push = MorphTarget {
+        name: "push".into(),
+        positions: vec![[0.0; 3]; n],
+        normals: Vec::new(),
+    };
+    for i in 24..28 {
+        let p = mesh.positions[i];
+        lift.positions[i] = [p[0] * 0.5, 0.4, p[2] * 0.5];
+        lift.normals[i] = [0.0, 0.25, 0.0];
+    }
+    for i in 0..4 {
+        push.positions[i] = [0.0, 0.0, 0.3];
+    }
+    MorphTargets {
+        targets: vec![lift, push],
+    }
+}
+
+fn frame(r: &mut Renderer, time: f32) {
+    r.render(&FrameInput {
+        views: &[camera()],
+        time,
+    })
+    .expect("frame");
+}
+
+#[test]
+fn zero_weights_match_bind_pose() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = two_bone_bar();
+    let plain = characters.add_mesh(&device, r.scene_mut(), &mesh).unwrap();
+    let morphed = characters.add_mesh(&device, r.scene_mut(), &mesh).unwrap();
+    characters
+        .set_mesh_morphs(morphed, bar_morphs(&mesh))
+        .unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.45, 0.4]).standard_material());
+    let a = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(plain, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    let b = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(morphed, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    assert_eq!(characters.morph_weights(a), None, "no morph targets");
+    assert_eq!(characters.morph_weights(b), Some(vec![0.0, 0.0]));
+    let joints = matrices(&pose(0.6));
+    for id in [a, b] {
+        characters.set_pose(r.scene_mut(), id, &joints).unwrap();
+    }
+    frame(&mut r, 0.0);
+    let skinning = characters.skinning();
+    assert_eq!(
+        skinning.stats().morph_targets,
+        0,
+        "zero weights read no target"
+    );
+    assert_eq!(
+        characters.read_skinned(&device, a).unwrap(),
+        characters.read_skinned(&device, b).unwrap(),
+        "weight 0 is the mesh as it is"
+    );
+    // Weights up for a frame and back down: once the previous frame's weights are zero too,
+    // the morphed character is exactly the plain one again.
+    characters.set_morph_weights(b, &[1.0, 0.5]).unwrap();
+    frame(&mut r, 0.1);
+    assert_eq!(skinning.stats().morph_targets, 2);
+    assert_ne!(
+        characters.read_skinned(&device, a).unwrap(),
+        characters.read_skinned(&device, b).unwrap()
+    );
+    characters.set_morph_weights(b, &[]).unwrap();
+    frame(&mut r, 0.2);
+    assert_eq!(
+        skinning.stats().morph_targets,
+        2,
+        "last frame's weights still move `previous`"
+    );
+    frame(&mut r, 0.3);
+    assert_eq!(skinning.stats().morph_targets, 0);
+    assert_eq!(
+        characters.read_skinned(&device, a).unwrap(),
+        characters.read_skinned(&device, b).unwrap()
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn blendshape_weight_round_trip() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = two_bone_bar();
+    let morphs = bar_morphs(&mesh);
+    let mesh_id = characters.add_mesh(&device, r.scene_mut(), &mesh).unwrap();
+    characters.set_mesh_morphs(mesh_id, morphs.clone()).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.45, 0.4]).standard_material());
+    let id = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh_id, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    let first = pose(0.5);
+    characters
+        .set_pose(r.scene_mut(), id, &matrices(&first))
+        .unwrap();
+    let w1 = [0.75, -0.5];
+    characters.set_morph_weights(id, &w1).unwrap();
+    assert_eq!(characters.morph_weights(id), Some(w1.to_vec()));
+    frame(&mut r, 0.0);
+    let weights = |i: usize| SkinWeights {
+        joints: mesh.joints[i],
+        weights: mesh.weights[i],
+    };
+    let point = |i: usize| {
+        let p = mesh.positions[i];
+        Vec3::new(p[0], p[1], p[2])
+    };
+    let skinned = characters.read_skinned(&device, id).unwrap();
+    for (i, v) in skinned.iter().enumerate() {
+        let want = skin_point(morph_point(point(i), i, &morphs, &w1), &first, weights(i));
+        assert!(
+            near(v.position, want, 1e-4),
+            "vertex {i}: {v:?} vs {want:?}"
+        );
+    }
+    // The morphed top ring and the pushed bottom ring stay inside the posed bounds.
+    let (center, radius) = characters.bounds(r.scene(), id).unwrap();
+    for v in &skinned {
+        let p = Vec3::new(v.position[0], v.position[1], v.position[2]);
+        assert!(
+            (p - center).length() <= radius + 1e-4,
+            "{p:?} outside the sphere"
+        );
+    }
+
+    // A second frame with new weights and a new pose: `previous` holds the first frame's
+    // weights through the first pose, for motion vectors.
+    let second = pose(-0.3);
+    let w2 = [0.2];
+    characters
+        .set_pose(r.scene_mut(), id, &matrices(&second))
+        .unwrap();
+    characters.set_morph_weights(id, &w2).unwrap();
+    assert_eq!(characters.morph_weights(id), Some(vec![0.2, 0.0]));
+    frame(&mut r, 0.1);
+    for (i, v) in characters
+        .read_skinned(&device, id)
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let now = skin_point(
+            morph_point(point(i), i, &morphs, &[0.2, 0.0]),
+            &second,
+            weights(i),
+        );
+        let before = skin_point(morph_point(point(i), i, &morphs, &w1), &first, weights(i));
+        assert!(near(v.position, now, 1e-4), "vertex {i}");
+        assert!(near(v.previous, before, 1e-4), "previous {i}");
+    }
+
+    assert!(
+        characters.set_morph_weights(id, &[0.0; 3]).is_err(),
+        "more weights than targets"
+    );
+    assert!(characters.set_morph_weights(id, &[f32::NAN]).is_err());
+    let mut short = morphs.clone();
+    short.targets[0].positions.pop();
+    assert!(
+        characters.set_mesh_morphs(mesh_id, short).is_err(),
+        "a delta per vertex"
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// At full weight a morphed character draws as a mesh with the deltas baked in.
+#[test]
+fn full_weight_draws_like_the_baked_mesh() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = two_bone_bar();
+    let morphs = bar_morphs(&mesh);
+    let mut baked = mesh.clone();
+    for t in &morphs.targets {
+        for (i, d) in t.positions.iter().enumerate() {
+            for (b, d) in baked.positions[i].iter_mut().zip(d) {
+                *b += d;
+            }
+        }
+        for (i, d) in t.normals.iter().enumerate() {
+            for (b, d) in baked.normals[i].iter_mut().zip(d) {
+                *b += d;
+            }
+        }
+    }
+    let morphed = characters.add_mesh(&device, r.scene_mut(), &mesh).unwrap();
+    characters.set_mesh_morphs(morphed, morphs).unwrap();
+    let reference = characters.add_mesh(&device, r.scene_mut(), &baked).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.45, 0.4]).standard_material());
+    let joints = matrices(&pose(0.4));
+    let mut images = Vec::new();
+    for (mesh_id, weights) in [(morphed, Some([1.0, 1.0])), (reference, None)] {
+        let id = characters
+            .spawn(
+                r.scene_mut(),
+                CharacterDesc::new(mesh_id, material, WorldPos::ORIGIN),
+            )
+            .unwrap();
+        characters.set_pose(r.scene_mut(), id, &joints).unwrap();
+        if let Some(w) = weights {
+            characters.set_morph_weights(id, &w).unwrap();
+        }
+        // Two frames, so last frame's weights match this frame's and nothing moves.
+        frame(&mut r, 0.0);
+        let image = r
+            .render_and_capture(&[camera()], ViewId(0))
+            .unwrap()
+            .to_rgba8()
+            .unwrap();
+        characters.despawn(r.scene_mut(), id);
+        images.push(image);
+    }
+    assert!(images[0].chunks(4).any(|p| p[0] > 0), "the character shows");
+    let worst = images[0]
+        .iter()
+        .zip(&images[1])
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "largest channel difference {worst}");
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

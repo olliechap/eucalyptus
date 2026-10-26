@@ -46,5 +46,13 @@ pub struct CharacterPose {
     pub rows: Vec<[f32; 12]>,
 }
 
+/// The morph weights of a [`SkinnedCharacter`] whose mesh has morph targets
+/// ([`crate::Characters::set_mesh_morphs`]): one a target, in order, as
+/// [`crate::Characters::set_morph_weights`] takes. Whatever runs animation copies
+/// `AnimClip::sample_morph_weights` into it. Without one the weights stay as they were.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterMorphWeights(pub Vec<f32>);
+
 impl Component for SkinnedCharacter {}
 impl Component for CharacterPose {}
+impl Component for CharacterMorphWeights {}
