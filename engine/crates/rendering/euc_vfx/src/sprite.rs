@@ -20,9 +20,10 @@ use euc_vfx_graph::SpriteBlend;
 /// The sprite stage's name, part of its pipelines' labels.
 pub const SPRITE_STAGE: &str = "vfx_sprite";
 
-/// The sprite stage's text, appended to each particle material's module. Every top-level name
-/// starts with `vfx_`, `Vfx`, `VFX_` or `vs_vfx_`, so it never meets a material's names.
-pub const SPRITE_STAGE_WGSL: &str = r#"
+/// What every VFX particle stage starts with: the group 1 bindings, the parameter block's
+/// layout and the helpers the renderers share. Every top-level name starts with `vfx_`, `Vfx`,
+/// `VFX_` or `vs_vfx_`, so it never meets a material's names.
+pub const STAGE_PRELUDE_WGSL: &str = r#"
 const VFX_PAGE: u32 = 4096u;
 const VFX_FLIP_RATE: u32 = 1u;
 const VFX_FLIP_LOOP: u32 = 2u;
@@ -33,6 +34,7 @@ struct VfxEmitter {
     shape: vec4<f32>, velocity: vec4<f32>, dir: vec4<f32>, life: vec4<f32>, forces: vec4<f32>,
     collide: vec4<f32>, colors: array<vec4<f32>, 4>, color_t: vec4<f32>, sizes: vec4<f32>,
     size_t: vec4<f32>, render: vec4<f32>, flipbook: vec4<f32>, sprite: vec4<f32>,
+    renderer: vec4<f32>,
 };
 // x: seconds since the last step; y: the step length.
 struct VfxDraw { lerp: vec4<f32> };
@@ -109,6 +111,69 @@ fn vfx_bent_normal(to_cam: vec3<f32>, right: vec3<f32>, up: vec3<f32>, c: vec2<f
     return normalize(mix(to_cam, side, clamp(bend, 0.0, 1.0)));
 }
 
+// A quad's six corners: two counter-clockwise triangles over [-1, 1]².
+var<private> vfx_quad: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+);
+const VFX_NONE: u32 = 0xffffffffu;
+
+// A particle where it draws, `since` seconds past its step (`interpolated_position`).
+struct VfxPoint {
+    at: vec3<f32>,
+    // The velocity the next step uses.
+    vel: vec3<f32>,
+    // Normalised age, and age in seconds.
+    t: f32,
+    age: f32,
+    size: f32,
+    random: f32,
+    // Its emitter's parameter block.
+    index: u32,
+};
+
+fn vfx_point(slot: u32) -> VfxPoint {
+    var k: VfxPoint;
+    let p = vfx_particles[slot];
+    k.index = vfx_page_params[slot / VFX_PAGE];
+    let e = vfx_params[k.index];
+    let since = vfx_draw.lerp.x;
+    let dt = vfx_draw.lerp.y;
+    k.vel = (p.p1.xyz + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
+    k.at = p.p0.xyz + k.vel * since;
+    k.age = p.p0.w + since;
+    k.t = clamp(k.age / max(p.p1.w, 1e-6), 0.0, 1.0);
+    k.size = p.p2.x * vfx_curve4(e.sizes, e.size_t, e.render.w, k.t);
+    k.random = p.p2.y;
+    return k;
+}
+
+// The camera's right and up axes.
+fn vfx_camera_right() -> vec3<f32> {
+    return vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
+}
+
+fn vfx_camera_up() -> vec3<f32> {
+    return vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
+}
+
+// `out` lit at its vertex along `out.normal` from the forward lighting, as the sprite's lit
+// entry lights a corner.
+fn vfx_light(vertex: ParticleVarying) -> ParticleVarying {
+    var out = vertex;
+    let n = normalize(out.normal);
+    let view_dir = normalize(u_view.camera_pos.xyz - out.world);
+    let direct = fwd_direct(out.world, n, view_dir, fwd_pixel_of(out.world), vec3<f32>(1.0), 1.0, 0.0);
+    out.lighting = direct.diffuse + fwd_ambient_irradiance(out.world, n) / FWD_PI;
+    out.normal = n;
+    return out;
+}
+
+"#;
+
+/// The sprite stage's own text, after [`STAGE_PRELUDE_WGSL`]; [`sprite_stage`] appends both to
+/// each particle material's module.
+pub const SPRITE_STAGE_WGSL: &str = r#"
 struct VfxCorner {
     out: ParticleVarying,
     centre: vec3<f32>,
@@ -193,28 +258,34 @@ fn vs_vfx_sprite_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
 }
 "#;
 
-/// The sprite stage: group 1 = 0 emitter params, 1 particles, 2 sorted entries, 3 page params
-/// (storage, read, VERTEX), 4 draw uniform (VERTEX). Entries `vs_vfx_sprite` and lit
+/// Group 1 of every VFX particle stage: 0 emitter params, 1 particles, 2 sorted entries, 3 page
+/// params (storage, read, VERTEX), 4 draw uniform (VERTEX). Four vertex-visible storage
+/// buffers, so a lit pipeline stays inside WebGPU's default limit of eight.
+pub fn stage_layout() -> BindGroupLayoutDesc {
+    let vertex = ShaderStages::VERTEX;
+    let entry = BindGroupLayoutEntry::new;
+    BindGroupLayoutDesc::new(
+        "vfx.sprite",
+        vec![
+            entry(0, vertex, BindingType::STORAGE_READ),
+            entry(1, vertex, BindingType::STORAGE_READ),
+            entry(2, vertex, BindingType::STORAGE_READ),
+            entry(3, vertex, BindingType::STORAGE_READ),
+            entry(4, vertex, BindingType::UniformBuffer),
+        ],
+    )
+}
+
+/// The sprite stage: group 1 is [`stage_layout`]. Entries `vs_vfx_sprite` and lit
 /// `vs_vfx_sprite_lit`; TriangleList; no vertex buffers. Six vertices per particle,
 /// vertex-pulled (entry = vertex_index / 6).
 pub fn sprite_stage() -> ParticleVertexStage {
-    let vertex = ShaderStages::VERTEX;
-    let entry = BindGroupLayoutEntry::new;
     ParticleVertexStage {
         name: SPRITE_STAGE.into(),
-        wgsl: SPRITE_STAGE_WGSL.into(),
+        wgsl: format!("{STAGE_PRELUDE_WGSL}{SPRITE_STAGE_WGSL}"),
         entry: "vs_vfx_sprite".into(),
         lit_entry: Some("vs_vfx_sprite_lit".into()),
-        layout: BindGroupLayoutDesc::new(
-            "vfx.sprite",
-            vec![
-                entry(0, vertex, BindingType::STORAGE_READ),
-                entry(1, vertex, BindingType::STORAGE_READ),
-                entry(2, vertex, BindingType::STORAGE_READ),
-                entry(3, vertex, BindingType::STORAGE_READ),
-                entry(4, vertex, BindingType::UniformBuffer),
-            ],
-        ),
+        layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
     }
@@ -361,7 +432,7 @@ pub mod twin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::twin::*;
     use super::*;
     use euc_math::Vec3;
@@ -413,7 +484,7 @@ mod tests {
 
     /// Top-level names in `wgsl`: the name after `fn`, `struct`, `const` or `var` on lines that
     /// start in column 0, binding attributes skipped.
-    fn top_level_names(wgsl: &str) -> Vec<String> {
+    pub(crate) fn top_level_names(wgsl: &str) -> Vec<String> {
         let mut names = Vec::new();
         for line in wgsl.lines() {
             let mut rest = line;
@@ -440,7 +511,7 @@ mod tests {
 
     #[test]
     fn sprite_stage_identifiers_are_prefixed() {
-        let names = top_level_names(SPRITE_STAGE_WGSL);
+        let names = top_level_names(&sprite_stage().wgsl);
         assert!(names.len() >= 20, "{names:?}");
         for name in [
             "vfx_params",

@@ -113,7 +113,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | VFX-04 | todo |
+| P3a | L | VFX-04 | review |
 
 **Goal.** Ribbon and beam renderers (tracers, trails) and mesh particles (shell casings, debris).
 
@@ -124,6 +124,17 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 **Review.** Each renderer within its category budget. A lit renderer's group 1 keeps 4
 vertex-visible storage buffers or fewer, so the lit pipeline stays inside WebGPU's default limit of
 8 (VFX-07's stage budget); otherwise it relies on raised adapter limits.
+
+**Built.** `Ribbon`, `Beam` and `Mesh` render modules (one render module per emitter), packed into a
+new `renderer` slot of the parameter block (272 bytes); the spawn now stores each particle's spawn
+number. Three particle stages beside the sprite's share its group 1 (four storage buffers) and have
+lit entries; each registers with its default materials the first time a live emitter uses it. A
+ribbon is a draw run of its own per running effect, gathered in spawn order; beams and meshes batch
+like sprites. Mesh particles are built-in convex shapes (box, hexagonal prism), not meshes from the
+geometry module. Goldens: `beam_golden_matches_the_cpu_twin`, `ribbon_golden_matches_the_cpu_twin`,
+`mesh_golden_matches_the_cpu_twin`, and `every_renderer_draws_lit_with_its_default_and_in_the_overdraw_view`.
+Particles count against their category's budget as sprites do: a renderer changes how particles
+draw, not how many there are.
 
 ### VFX-07 Lit particles and flipbooks
 
