@@ -18,14 +18,15 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
+use crate::meshlet::{MeshletPath, MeshletReader, Meshlets};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferWrite, BuildContext, GraphBufferDesc, GraphTextureDesc, InsertionPoint, PassKind,
-    PrepareContext, RenderError, RenderFeature, RenderGraph, TextureRead, TextureWrite, View,
-    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE,
-    GBUFFER_DEPTH,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    TextureWrite, UseKind, View, ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
+    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -78,6 +79,10 @@ const DRAW_BINS: u32 = 4u;
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
 
+"#;
+
+/// The HZB test both culls share: it reads `params.hzb_*` and `hzb` from the cull's bindings.
+pub(crate) const OCCLUSION_WGSL: &str = r#"
 fn corner(c: vec3<f32>, r: f32, i: u32) -> vec3<f32> {
     let s = vec3<f32>(
         select(-1.0, 1.0, (i & 1u) != 0u),
@@ -131,6 +136,9 @@ fn occluded(c: vec3<f32>, r: f32) -> bool {
     return !unsure && near_clip.z / near_clip.w < farthest;
 }
 
+"#;
+
+const CULL_MAIN_WGSL: &str = r#"
 @compute @workgroup_size(64)
 fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = gid.x;
@@ -335,6 +343,8 @@ pub struct CullingFeature {
     stats: CullStatsReader,
     /// `geo.debug_view`, shared with the [`crate::debug::GeometryDebugFeature`].
     pub(crate) debug: Arc<AtomicU32>,
+    /// The meshlet cull and id raster ([`Self::with_meshlets`]).
+    meshlets: Option<MeshletPath>,
 }
 
 impl Default for CullingFeature {
@@ -348,6 +358,7 @@ impl Default for CullingFeature {
             frozen: HashMap::new(),
             stats: CullStatsReader::default(),
             debug: Arc::new(AtomicU32::new(0)),
+            meshlets: None,
         }
     }
 }
@@ -357,6 +368,18 @@ impl CullingFeature {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Also culls the meshlets of `meshlets`' geometries per main view and rasterises the
+    /// survivors into `vis.ids` ([`crate::meshlet`]).
+    pub fn with_meshlets(mut self, meshlets: Meshlets) -> Self {
+        self.meshlets = Some(MeshletPath::new(meshlets));
+        self
+    }
+
+    /// The handle to read per-view [`crate::MeshletFrame`]s through, with [`Self::with_meshlets`].
+    pub fn meshlet_reader(&self) -> Option<MeshletReader> {
+        self.meshlets.as_ref().map(MeshletPath::reader)
     }
 
     /// The handle to read per-view [`CullStats`] through after the feature is added.
@@ -464,7 +487,8 @@ impl RenderFeature for CullingFeature {
             "geometry.hzb.reduce",
             vec![BindingType::TEXTURE_2D_UNFILTERED, storage_out],
         )?;
-        let cull_source = format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}");
+        let cull_source =
+            format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{OCCLUSION_WGSL}{CULL_MAIN_WGSL}");
         let gpu = CullGpu {
             cull: compute(
                 ctx,
@@ -499,6 +523,9 @@ impl RenderFeature for CullingFeature {
             ))?,
         };
         self.gpu = Some(gpu);
+        if let Some(meshlets) = &mut self.meshlets {
+            meshlets.register(ctx)?;
+        }
         Ok(())
     }
 
@@ -649,6 +676,10 @@ impl RenderFeature for CullingFeature {
             },
         );
 
+        if let Some(meshlets) = &mut self.meshlets {
+            meshlets.build(view, graph, ctx, hzb, dummy);
+        }
+        let Some(gpu) = &self.gpu else { return };
         let Some(hzb) = hzb else { return };
         let (copy, reduce) = (gpu.hzb_copy, gpu.hzb_reduce);
         let (copy_layout, reduce_layout) = (gpu.hzb_layout_copy, gpu.hzb_layout_reduce);
@@ -720,7 +751,25 @@ impl RenderFeature for CullingFeature {
                 snapshot.destroy(ctx.device);
             }
         }
+        if let Some(meshlets) = &mut self.meshlets {
+            meshlets.prepare(ctx)?;
+        }
         Ok(())
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        if self.meshlets.is_none() {
+            return Vec::new();
+        }
+        vec![
+            ResourceUse::creates(VIS_IDS),
+            ResourceUse::creates(VIS_CLUSTERS),
+            ResourceUse::new(
+                InsertionPoint::VisibilityBuffer,
+                GBUFFER_DEPTH,
+                UseKind::Modify,
+            ),
+        ]
     }
 
     fn settings(&self) -> &'static [&'static str] {
