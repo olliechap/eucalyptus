@@ -222,6 +222,31 @@ overflow; `bench_hero_hair`.
 
 **Spec.** Evolution path v3.
 
+### CHAR-14 Skin follow-ups from the CHAR-02 review
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | CHAR-02 | todo |
+
+**Scope.** The non-blocking items of `reviews/char02-pr208-review.md` (N1 to N10):
+- Hand the registered model ids to `validate()`, `MaterialLibrary` (the `mat_*` tools) and
+  `PsoCook`, so a graph naming a registered model validates and cooks (N1).
+- Align the LUT's profile with CHAR-09's Burley kernel (`1/r` and albedo scaling) before or with
+  CHAR-09 (N2).
+- Regenerate only dirty LUT layers off the render thread, or cook them, and warn when two live
+  characters give one family different mean free paths (N3); decide whether the LUT is cooked for
+  cross-platform bit-identity (N4).
+- An independent LUT reference check and monotonicity tests (N5); tighten the face test's bound
+  to the measured error × 1.3 (N6); one face frame with sun shadows on (N7).
+- Declare `char.skin_lut` in `CharacterFeature::uses()` (N8); keep the last good lighting resolve
+  when a model's WGSL fails, and free superseded pipelines (N9).
+- Test every model the client registers for layout fit, and the `shading_model` debug view's
+  colours (N10).
+- A fixed 16-entry palette for `r.char.debug_view` `profile`: the hashed `family_color` gives
+  families 2, 5, 9 and 13 near-identical yellow-greens (evidence capture, v146).
+
+**Spec.** Character spec, Skin; `reviews/char02-pr208-review.md`.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.
