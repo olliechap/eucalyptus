@@ -128,12 +128,12 @@ pub fn sort_key(slot: u32, distance: f32) -> u32 {
     run | ((distance.max(1e-6).to_bits() >> 9) & KEY_DISTANCE_MASK)
 }
 
-/// A ribbon particle's key: the run, then `0x3F_FFFF − (serial & 0x3F_FFFF)`, so a ribbon's
-/// entries run oldest to newest. Spawn numbers wrap every 2^22 (19 hours at 60 a second),
-/// which breaks one ribbon's order for one lifetime.
-pub fn ribbon_key(slot: u32, serial: u32) -> u32 {
+/// A ribbon particle's key: the run, then its age in spawns, `(next − serial) & 0x3F_FFFF`,
+/// where `next` is the spawn number after the last step's, so a ribbon's entries run oldest to
+/// newest. Wrapping counters keep the order while fewer than 2^22 particles live.
+pub fn ribbon_key(slot: u32, serial: u32, next: u32) -> u32 {
     let run = (MAX_DRAW_RUNS as u32 - 1 - slot) << KEY_SLOT_SHIFT;
-    run | (KEY_DISTANCE_MASK - (serial & KEY_DISTANCE_MASK))
+    run | (next.wrapping_sub(serial) & KEY_DISTANCE_MASK)
 }
 
 /// The job slot bit that marks a ribbon's job: its gather keys by spawn number.
@@ -239,14 +239,24 @@ mod tests {
     #[test]
     fn ribbon_keys_order_a_run_oldest_first() {
         // Within a run, a lower spawn number sorts first (descending keys draw first).
-        let keys: Vec<u32> = (0..100).map(|serial| ribbon_key(3, serial)).collect();
+        let keys: Vec<u32> = (0..100).map(|serial| ribbon_key(3, serial, 100)).collect();
         assert!(keys.windows(2).all(|w| w[0] > w[1]));
+        // Across the counter wrapping: the GPU holds serials mod 2^24, and next runs on.
+        let wrap = 1u64 << 24;
+        let next = (wrap + 3) as u32;
+        let keys: Vec<u32> = (wrap - 3..wrap + 3)
+            .map(|serial| ribbon_key(3, (serial % wrap) as u32, next))
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] > w[1]), "{keys:?}");
+        let keys: Vec<u32> = ((1 << 22) - 3..(1 << 22) + 3)
+            .map(|serial| ribbon_key(3, serial, (1 << 22) + 3))
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] > w[1]), "{keys:?}");
         // Runs stay apart whatever the spawn number.
-        assert!(ribbon_key(2, KEY_DISTANCE_MASK) > ribbon_key(3, 0));
-        assert!(ribbon_key(2, 0) > sort_key(3, 1e6));
-        assert_eq!(ribbon_key(0, 5), ribbon_key(0, 5 + (1 << 22)));
+        assert!(ribbon_key(2, 0, KEY_DISTANCE_MASK) > ribbon_key(3, 0, 0));
+        assert!(ribbon_key(2, 0, 0) > sort_key(3, 1e6));
         let gather = crate::feature::GATHER_WGSL;
-        assert!(gather.contains("0x3fffffu - (u32(p.p2.z) & 0x3fffffu)"));
+        assert!(gather.contains("(job.c.z + job.b.z - u32(p.p2.z)) & 0x3fffffu"));
         assert_eq!(RIBBON_SLOT, 0x8000_0000);
         assert!(gather.contains("RIBBON_SLOT: u32 = 0x80000000u"));
     }

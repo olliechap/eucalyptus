@@ -131,6 +131,12 @@ fn fs_overdraw(in: ParticleVarying) -> @location(0) vec4<f32> {
     if (length(in.uv * 2.0 - 1.0) > 1.0) { discard; }
     return vec4<f32>(0.08, 0.03, 0.008, 0.0);
 }
+
+// Ribbons, beams and meshes: every covered pixel, whatever the material's shape.
+@fragment
+fn fs_overdraw_solid(in: ParticleVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.08, 0.03, 0.008, 0.0);
+}
 "#;
 
 const BOUNDS_COLOR: [f32; 4] = [0.0, 4.0, 4.0, 1.0];

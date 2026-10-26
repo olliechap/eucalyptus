@@ -433,10 +433,11 @@ fn gather(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     if (p.p1.w <= 0.0) { return; }
     let d = distance(p.p0.xyz, u_view.camera_pos.xyz);
     // draw::sort_key: the run, then the distance's top bits; draw::ribbon_key: the run, then
-    // the spawn number, oldest first.
+    // the age in spawns, oldest first. p2.z is the serial mod 2^24, and 2^22 divides 2^24, so
+    // the age survives the counter wrapping.
     var low = (bitcast<u32>(max(d, 1e-6)) >> 9u) & 0x3fffffu;
     if ((marked & RIBBON_SLOT) != 0u) {
-        low = 0x3fffffu - (u32(p.p2.z) & 0x3fffffu);
+        low = (job.c.z + job.b.z - u32(p.p2.z)) & 0x3fffffu;
     }
     let key = ((1023u - slot) << 22u) | low;
     let at = atomicAdd(&run_args[0], 1u);
@@ -797,6 +798,8 @@ pub struct VfxFeature {
     /// Each renderer's stage, once registered: the sprite's when the feature is, the others
     /// when an effect first draws with them.
     stages: [Option<ParticleStageId>; 4],
+    /// Effects loaded when the stages were last looked at.
+    systems_seen: u32,
     timings: PassTimings,
     gpu: Option<Gpu>,
     simulated_frame: Option<u64>,
@@ -838,6 +841,7 @@ impl VfxFeature {
             })),
             runtime,
             stages: [None; 4],
+            systems_seen: 0,
             timings: PassTimings::default(),
             gpu: None,
             simulated_frame: None,
@@ -869,8 +873,9 @@ impl VfxFeature {
     }
 
     /// Registers `renderer`'s stage and default materials, unless they are there: the sprite's
-    /// when the feature is registered, the others the first time a live emitter draws with
-    /// them, so scenes without ribbons, beams or meshes compile none of their pipelines.
+    /// when the feature is registered, the others when an effect that draws with them is
+    /// loaded, so scenes that load no ribbons, beams or meshes compile none of their pipelines
+    /// and the first spawn compiles nothing.
     fn register_renderer(
         &mut self,
         ctx: &mut PrepareContext<'_>,
@@ -906,18 +911,29 @@ impl VfxFeature {
         Ok(())
     }
 
-    /// Registers the renderers live emitters draw with that are not registered yet.
-    fn register_live_renderers(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let wanted: BTreeSet<VfxRenderer> = {
+    /// Registers the renderers loaded effects draw with that are not registered yet.
+    fn register_loaded_renderers(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<(), RenderError> {
+        if self.stages.iter().all(Option::is_some) {
+            return Ok(());
+        }
+        let (count, wanted): (u32, BTreeSet<VfxRenderer>) = {
             let state = self.lock();
-            state
+            let count = state.world.system_count();
+            if count == self.systems_seen {
+                return Ok(());
+            }
+            let wanted = state
                 .world
-                .live_emitters()
+                .loaded_renderers()
                 .into_iter()
-                .map(|(_, e)| e.renderer)
                 .filter(|r| self.stages[r.index()].is_none())
-                .collect()
+                .collect();
+            (count, wanted)
         };
+        self.systems_seen = count;
         for renderer in wanted {
             self.register_renderer(ctx, renderer)?;
         }
@@ -951,7 +967,7 @@ impl VfxFeature {
         {
             let mut runtime = self.runtime();
             for (index, material, blend, renderer) in &emitters {
-                // A renderer registers in the next prepare; until then the emitter is not drawn.
+                // A renderer registers in the prepare after its effect loads.
                 let Some(stage) = self.stages[renderer.index()] else {
                     continue;
                 };
@@ -1222,7 +1238,13 @@ impl RenderFeature for VfxFeature {
                 "vfx.overdraw",
                 ctx.shaders.stage(&draw_source, unlit_entry(renderer)),
             );
-            desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_overdraw"));
+            // The sprite keeps its disc; the others count every pixel they cover.
+            let fragment = if renderer == VfxRenderer::Sprite {
+                "fs_overdraw"
+            } else {
+                "fs_overdraw_solid"
+            };
+            desc.fragment = Some(ctx.shaders.stage(&draw_source, fragment));
             desc.layouts = vec![view_layout, sprite_layout, inputs_layout];
             let mut target = ColorTarget::new(Format::Rgba16Float);
             target.blend = Some(BlendMode::Premultiplied);
@@ -1325,7 +1347,7 @@ impl RenderFeature for VfxFeature {
         if self.gpu.is_none() {
             return Ok(());
         }
-        self.register_live_renderers(ctx)?;
+        self.register_loaded_renderers(ctx)?;
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(());
         };

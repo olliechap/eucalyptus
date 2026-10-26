@@ -3,8 +3,8 @@
 //! ([`stage_layout`]), so every renderer's lit pipeline binds four vertex-visible storage
 //! buffers.
 //!
-//! - **Ribbon** (`vs_vfx_ribbon`): a trail. Each running effect's ribbon emitter is a draw run
-//!   of its own whose entries the gather orders by spawn number, oldest first, so segment `s`
+//! - **Ribbon** (`vs_vfx_ribbon`): a trail. Each emitter instance's ribbon is a draw run of
+//!   its own whose entries the gather orders by age in spawns, oldest first, so segment `s`
 //!   joins sorted entries `s` and `s + 1` when both are in the run. Each point's side is
 //!   `cross(next − previous, to camera)`, shared by the two segments that meet there, so the
 //!   strip has no gaps at bends. `u` is the point's normalised age, `v` runs across.
@@ -33,7 +33,8 @@ pub const BEAM_STAGE: &str = "vfx_beam";
 pub const MESH_STAGE: &str = "vfx_mesh";
 
 /// Vertices one mesh particle draws: the prism's 20 triangles. A box draws 12 and leaves the
-/// rest collapsed.
+/// rest collapsed, 24 vertex invocations it pays for nothing (fine at debris counts; a LOD
+/// could draw fewer).
 pub const MESH_VERTICES: u32 = 60;
 
 /// Vertices per particle (a ribbon's per segment), by [`VfxRenderer::index`].
@@ -203,6 +204,9 @@ fn vfx_mesh_vertex(v: u32) -> VfxMeshVertex {
     if (dot(nl, nl) == 0.0) { return k; }
     let f = vfx_mesh_frame(p, e.renderer.w);
     let stretch = e.renderer.y;
+    // Exact here because every face normal of both shapes is along the stretch axis or across
+    // it. A general mesh needs the inverse transpose, normalize(side·n.x + up·n.y +
+    // axis·n.z / stretch).
     let n = normalize(f.side * nl.x + f.up * nl.y + f.axis * nl.z);
     let first = vfx_mesh_world(p, f, stretch, vfx_mesh_pos[local - i % 3u]);
     if (dot(n, u_view.camera_pos.xyz - first) <= 0.0) { return k; }
@@ -590,6 +594,8 @@ pub mod twin {
     pub struct MeshTriangle {
         pub corners: [Vec3; 3],
         pub normal: Vec3,
+        /// Its corners' uvs, as the stage writes them.
+        pub uvs: [[f32; 2]; 3],
         /// Its index among the shape's triangles.
         pub index: usize,
     }
@@ -641,6 +647,7 @@ pub mod twin {
             out.push(MeshTriangle {
                 corners,
                 normal,
+                uvs: [tri[0].uv, tri[1].uv, tri[2].uv],
                 index,
             });
         }

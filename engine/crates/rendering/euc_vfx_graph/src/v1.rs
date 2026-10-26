@@ -207,7 +207,8 @@ pub enum EmitterModule {
         normal_bend: f32,
     },
     /// Trail: the emitter's particles joined oldest to newest into one camera-facing strip per
-    /// running effect, as wide as each particle. `u` runs along it by each particle's
+    /// emitter instance, as wide as each particle. Wants a rate-spawned emitter with a fixed
+    /// lifetime. `u` runs along it by each particle's
     /// normalised age, `v` across it.
     Ribbon {
         blend: SpriteBlend,

@@ -1,20 +1,28 @@
 //! Ribbons, beams and mesh particles (VFX-06) on whatever adapter is present (lavapipe here):
 //! a golden per renderer against the CPU twin (`euc_vfx::renderers::twin`), each pixel the
-//! twin's triangles composited in draw order; and every renderer drawing lit, with its default
-//! material and in the overdraw view. Each test returns early when there is no adapter.
+//! twin's triangles composited in draw order, drawn with a material that shows the stage's uvs;
+//! a lit mesh golden against the forward-lighting twin; the overdraw view covering every drawn
+//! pixel; registration at load; and every renderer drawing lit, with its default material and
+//! in the overdraw view. Each test returns early when there is no adapter.
 
 mod common;
 
 use std::collections::BTreeSet;
 
 use common::capture::{neighbourhood_edge, within};
-use common::rig::{at, sprite_camera, vertex_colour_material, ForwardFixture, Rig};
+use common::rig::{
+    at, published, sprite_camera, vertex_colour_material, ForwardFixture, Published, Rig,
+};
 use euc_materials::particle::twin::{over, shade};
-use euc_materials::{MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions};
+use euc_materials::{
+    MaterialDomain, MaterialGraph, MaterialInstance, NodeOp, ParticleBlend, ParticleLighting,
+    ParticleOptions,
+};
 use euc_math::{Mat4, Vec3, WorldPos};
-use euc_renderer::View;
+use euc_renderer::forward_light::twin::{probe_sh, ForwardInputs};
+use euc_renderer::{ForwardLight, View};
 use euc_vfx::renderers::twin::{beam_corners, mesh_triangles, ribbon_corners};
-use euc_vfx::sprite::twin::SpriteCamera;
+use euc_vfx::sprite::twin::{corner_lighting, SpriteCamera, CORNERS};
 use euc_vfx::{
     ribbon_key, sort_key, MeshShape, ParticleSample, SpawnVfx, VfxDebugView, VfxFeature,
     VfxInstanceId, VfxSeed, VfxSystem,
@@ -22,6 +30,10 @@ use euc_vfx::{
 
 const UNLIT: ParticleOptions = ParticleOptions {
     lighting: ParticleLighting::Unlit,
+    blend: ParticleBlend::Alpha,
+};
+const LIT: ParticleOptions = ParticleOptions {
+    lighting: ParticleLighting::Lit,
     blend: ParticleBlend::Alpha,
 };
 /// Colour over life: from `YOUNG` at birth to `OLD` at death.
@@ -37,12 +49,25 @@ fn t_of(s: &ParticleSample) -> f32 {
     (s.age / s.lifetime.max(1e-6)).clamp(0.0, 1.0)
 }
 
-/// One twin triangle: corners, vertex colours, where it draws (descending key, then its
-/// place in the particle's vertices) and the face it belongs to.
+/// What `test.uv` draws at a corner: `(u, v, colour.b)` at the colour's alpha.
+fn uv_colour(uv: [f32; 2], colour: [f32; 4]) -> [f32; 4] {
+    [uv[0], uv[1], colour[2], colour[3]]
+}
+
+/// The uv the beam and ribbon stages write at quad corner `c` (x along, y across), as
+/// `(c.x·0.5 + 0.5, 0.5 − c.y·0.5)`.
+fn quad_uv(c: [f32; 2]) -> [f32; 2] {
+    [c[0] * 0.5 + 0.5, 0.5 - c[1] * 0.5]
+}
+
+/// One twin triangle: corners, vertex colours, the lighting at each corner for a lit
+/// material, where it draws (descending key, then its place in the particle's vertices) and
+/// the face it belongs to.
 #[derive(Clone, Copy, Debug)]
 struct Tri {
     p: [Vec3; 3],
     c: [[f32; 4]; 3],
+    l: Option<[[f32; 3]; 3]>,
     key: u32,
     seq: u32,
     face: (usize, u32),
@@ -53,10 +78,16 @@ fn quad(p: [Vec3; 4], c: [[f32; 4]; 4], key: u32, face: usize) -> [Tri; 2] {
     [[0, 1, 2], [0, 2, 3]].map(|k| Tri {
         p: k.map(|i| p[i]),
         c: k.map(|i| c[i]),
+        l: None,
         key,
         seq: if k[1] == 1 { 0 } else { 1 },
         face: (face, 0),
     })
+}
+
+/// A face id for a mesh triangle: triangles of one face share their normal exactly.
+fn normal_id(n: Vec3) -> u32 {
+    n.x.to_bits() ^ n.y.to_bits().rotate_left(11) ^ n.z.to_bits().rotate_left(22)
 }
 
 /// The ray through pixel point (x, y), in pixels from the top-left.
@@ -128,9 +159,16 @@ fn twin_pixel(view: &View, tris: &[Tri], pre: [f32; 4], i: usize) -> Option<([f3
     let mut out = pre;
     for (t, w) in &covers {
         let c: [f32; 4] = std::array::from_fn(|k| (0..3).map(|n| t.c[n][k] * w[n]).sum());
+        let (options, lighting) = match t.l {
+            Some(l) => (
+                LIT,
+                std::array::from_fn(|k| (0..3).map(|n| l[n][k] * w[n]).sum()),
+            ),
+            None => (UNLIT, [1.0; 3]),
+        };
         out = over(
             out,
-            shade(UNLIT, [c[0], c[1], c[2]], [0.0; 3], c[3], [1.0; 3], 1.0),
+            shade(options, [c[0], c[1], c[2]], [0.0; 3], c[3], lighting, 1.0),
         );
     }
     Some((out, covers.len()))
@@ -180,8 +218,39 @@ fn compare(rig: &Rig, tris: &[Tri], pre: &[[f32; 4]]) -> (usize, usize) {
     (compared, overlapped)
 }
 
-/// The rig with the unlit vertex-colour material `test.c` and its instance `test.c.0`, and the
-/// lit one `test.lit` with `test.lit.0`.
+/// Draws the same frame again in the overdraw view: every pixel the twin is sure of gains the
+/// heat colour, at the corners of quads and faces as much as in their middles.
+fn assert_overdraw_covers(rig: &mut Rig, tris: &[Tri], pre: &[[f32; 4]], step: u32) {
+    let ids = rig.read().ids();
+    rig.vfx.set_debug_view(VfxDebugView::Overdraw);
+    rig.frame(step);
+    let heat = rig.read().hdr();
+    rig.vfx.set_debug_view(VfxDebugView::Off);
+    let view = &rig.view;
+    let mut covered = 0;
+    for i in 0..heat.len() {
+        if neighbourhood_edge(&ids, view.width, view.height, i) {
+            continue;
+        }
+        let Some((_, n)) = twin_pixel(view, tris, pre[i], i) else {
+            continue;
+        };
+        if n == 0 {
+            continue;
+        }
+        assert!(
+            heat[i][0] - pre[i][0] > 0.05,
+            "pixel {i}: overdraw {:?} over {:?}",
+            heat[i],
+            pre[i]
+        );
+        covered += 1;
+    }
+    assert!(covered >= 60, "{covered} covered pixels");
+}
+
+/// The rig with the unlit vertex-colour material `test.c` and its instance `test.c.0`, the
+/// lit one `test.lit` with `test.lit.0`, and `test.uv` with `test.uv.0`.
 fn rig_with_materials(extra: Vec<Box<dyn euc_renderer::RenderFeature>>) -> Option<Rig> {
     let mut rig = Rig::new(extra)?;
     rig.floor_and_wall();
@@ -199,9 +268,40 @@ fn rig_with_materials(extra: Vec<Box<dyn euc_renderer::RenderFeature>>) -> Optio
             )
             .unwrap();
         }
+        rt.add_material(uv_material()).unwrap();
+        rt.add_instance(
+            rig.r.scene_mut(),
+            MaterialInstance::new("test.uv.0", "test.uv"),
+        )
+        .unwrap();
     }
     rig.wait();
     Some(rig)
+}
+
+/// `test.uv`: `base = (TexCoord.x, TexCoord.y, VertexColor.b)`, `opacity = VertexColor.a`;
+/// unlit, alpha.
+fn uv_material() -> euc_materials::Material {
+    let mut g = MaterialGraph::new(MaterialDomain::Particle);
+    let uv = g.add(NodeOp::TexCoord);
+    let colour = g.add(NodeOp::VertexColor);
+    let pick = |g: &mut MaterialGraph, from: euc_materials::NodeId, pin: &str, mask: &str| {
+        let n = g.add(NodeOp::Swizzle { mask: mask.into() });
+        g.connect(from, pin, n, "x");
+        n
+    };
+    let u = pick(&mut g, uv, "out", "x");
+    let v = pick(&mut g, uv, "out", "y");
+    let b = pick(&mut g, colour, "rgba", "b");
+    let base = g.add(NodeOp::Combine);
+    g.connect(u, "out", base, "x");
+    g.connect(v, "out", base, "y");
+    g.connect(b, "out", base, "z");
+    g.connect_output(base, "out", "base_color");
+    g.connect_output(colour, "a", "opacity");
+    let mut material = euc_materials::Material::new("test.uv", g);
+    material.particle = UNLIT;
+    material
 }
 
 /// An effect of one emitter of `modules` and `render`, coloured `YOUNG` to `OLD`.
@@ -270,7 +370,7 @@ fn beam_golden_matches_the_cpu_twin() {
         "SpawnBurst(at_s: 0.0, count: 10), Lifetime(min_s: 2.0, max_s: 2.0), \
          ShapeBox(half_extents_m: (0.9, 0.35, 0.3)), VelocityCone(direction: (1.0, 0.4, 0.0), \
          angle_deg: 70.0, min_mps: 0.3, max_mps: 0.6), InitSize(min_m: 0.18, max_m: 0.18)",
-        "Beam(blend: Alpha, material: Some(\"test.c.0\"), length_s: 1.2)",
+        "Beam(blend: Alpha, material: Some(\"test.uv.0\"), length_s: 1.2)",
     );
     let length_s = 1.2;
     let id = spawn(&rig, &system, -0.2, 0.8, -0.6, 11);
@@ -284,7 +384,12 @@ fn beam_golden_matches_the_cpu_twin() {
         let corners = beam_corners(&cam, s.position, s.velocity, s.size, length_s);
         let c = colour_at(t_of(s));
         let key = sort_key(0, (s.position - cam.position).length());
-        tris.extend(quad(corners, [c; 4], key, k));
+        tris.extend(quad(
+            corners,
+            CORNERS.map(|q| uv_colour(quad_uv(q), c)),
+            key,
+            k,
+        ));
     }
     // A still beam is one width long, along the camera's up.
     let still = beam_corners(&cam, Vec3::ZERO, Vec3::ZERO, 0.2, 1.0);
@@ -293,6 +398,7 @@ fn beam_golden_matches_the_cpu_twin() {
     let (compared, overlapped) = compare(&rig, &tris, &pre);
     assert!(compared >= 80, "{compared} compared pixels");
     assert!(overlapped >= 3, "{overlapped} overlapping pixels");
+    assert_overdraw_covers(&mut rig, &tris, &pre, 30);
 }
 
 #[test]
@@ -302,87 +408,105 @@ fn ribbon_golden_matches_the_cpu_twin() {
     };
     rig.frame(0);
     let pre = rig.read().hdr();
-    let system = effect(
-        "SpawnRate(per_second: 15.0), Lifetime(min_s: 1.2, max_s: 1.2), \
-         VelocityCone(direction: (1.0, 1.1, 0.2), angle_deg: 0.0, min_mps: 1.6, max_mps: 1.6), \
-         Gravity(acceleration: (0.0, -2.6, 0.0)), InitSize(min_m: 0.32, max_m: 0.32)",
-        "Ribbon(blend: Alpha, material: Some(\"test.c.0\"))",
-    );
-    // Two running ribbons of one effect: each joins only its own particles.
-    let places = [Vec3::new(-1.0, 0.45, -0.9), Vec3::new(-0.6, 0.35, -0.2)];
-    let ids = [5, 6].map(|seed| {
-        let p = places[seed as usize - 5];
-        spawn(&rig, &system, p.x as f64, p.y as f64, p.z as f64, seed)
-    });
+    let arc = |lifetime: &str| {
+        effect(
+            &format!(
+                "SpawnRate(per_second: 15.0), Lifetime({lifetime}), \
+                 VelocityCone(direction: (1.0, 1.1, 0.2), angle_deg: 0.0, min_mps: 1.6, \
+                 max_mps: 1.6), Gravity(acceleration: (0.0, -2.6, 0.0)), \
+                 InitSize(min_m: 0.32, max_m: 0.32)"
+            ),
+            "Ribbon(blend: Alpha, material: Some(\"test.uv.0\"))",
+        )
+    };
+    let even = arc("min_s: 1.2, max_s: 1.2");
+    // Mixed lifetimes: particles die mid-trail and the ribbon joins the survivors.
+    let mixed = arc("min_s: 0.5, max_s: 1.2");
+    // Two running ribbons of one effect, each joined only to its own particles, and one of
+    // the mixed effect.
+    let places = [
+        (Vec3::new(-1.0, 0.45, -0.9), &even, 5),
+        (Vec3::new(-0.6, 0.35, -0.2), &even, 6),
+        (Vec3::new(-1.3, 1.05, -1.4), &mixed, 7),
+    ];
+    let ids: Vec<VfxInstanceId> = places
+        .iter()
+        .map(|(p, system, seed)| spawn(&rig, system, p.x as f64, p.y as f64, p.z as f64, *seed))
+        .collect();
     run(&mut rig, 54);
-    assert_eq!(rig.counter(VfxFeature::NAME, "draw_runs"), 2);
+    assert_eq!(rig.counter(VfxFeature::NAME, "draw_runs"), 3);
     let cam = camera(&rig);
-    let slots = slots(&cam, &[(places[0], &system), (places[1], &system)]);
+    let effects: Vec<(Vec3, &VfxSystem)> = places.iter().map(|(p, s, _)| (*p, *s)).collect();
+    let slots = slots(&cam, &effects);
     let mut tris = Vec::new();
-    let mut joined = 0;
+    let (mut joined, mut gaps) = (0, 0);
     for (r, id) in ids.iter().enumerate() {
         let mut samples = rig.particles(*id);
         samples.sort_by_key(|s| s.serial);
-        assert!(samples.len() >= 12, "{} particles", samples.len());
-        // Spawn numbers run on without gaps: the newest particles are the trail's head.
-        assert!(samples.windows(2).all(|w| w[1].serial == w[0].serial + 1));
-        let slot = slots[r];
+        assert!(samples.len() >= 6, "{} particles", samples.len());
+        gaps += samples
+            .windows(2)
+            .filter(|w| w[1].serial != w[0].serial + 1)
+            .count();
+        let next = samples.last().unwrap().serial + 1;
         let points: Vec<(Vec3, f32)> = samples.iter().map(|s| (s.position, s.size)).collect();
         for s in 0..points.len() - 1 {
             let corners = ribbon_corners(&cam, &points, s);
-            let (a, b) = (
-                colour_at(t_of(&samples[s])),
-                colour_at(t_of(&samples[s + 1])),
-            );
-            let key = ribbon_key(slot, samples[s].serial);
-            tris.extend(quad(corners, [a, b, b, a], key, r * 1000 + s));
+            // The stage's uv: u the point's normalised age, v across.
+            let (a, b) = (&samples[s], &samples[s + 1]);
+            let colours = CORNERS.map(|q| {
+                let p = if q[0] < 0.0 { a } else { b };
+                uv_colour([t_of(p), 0.5 - q[1] * 0.5], colour_at(t_of(p)))
+            });
+            let key = ribbon_key(slots[r], a.serial, next);
+            tris.extend(quad(corners, colours, key, r * 1000 + s));
             joined += 1;
         }
     }
-    assert!(joined >= 24, "{joined} segments");
+    assert!(joined >= 30, "{joined} segments");
+    assert!(gaps >= 1, "no particle died mid-trail");
     let (compared, _) = compare(&rig, &tris, &pre);
-    assert!(compared >= 100, "{compared} compared pixels");
+    assert!(compared >= 120, "{compared} compared pixels");
 }
 
-#[test]
-fn mesh_golden_matches_the_cpu_twin() {
-    let Some(mut rig) = rig_with_materials(Vec::new()) else {
-        return;
-    };
-    rig.frame(0);
-    let pre = rig.read().hdr();
+/// Box and prism effects drawn with `material`, run 40 steps: the twin's triangles, each
+/// corner coloured by `colour(uv, colour, corner, normal)` and lit by `light` when given.
+type Corner<'a> = &'a dyn Fn([f32; 2], [f32; 4]) -> [f32; 4];
+type Light<'a> = Option<&'a dyn Fn(Vec3, Vec3) -> [f32; 3]>;
+
+fn mesh_scene(
+    rig: &mut Rig,
+    material: &str,
+    colour: Corner<'_>,
+    light: Light<'_>,
+) -> (Vec<Tri>, usize) {
     let shapes = [
         (MeshShape::Box, "Box", 0.4),
         (MeshShape::Prism, "Prism", -0.5),
     ];
     let mut spawned = Vec::new();
-    let mut systems = Vec::new();
     for (shape, name, x) in shapes {
         let system = effect(
             "SpawnBurst(at_s: 0.0, count: 6), Lifetime(min_s: 3.0, max_s: 3.0), \
              ShapeBox(half_extents_m: (0.45, 0.3, 0.2)), VelocityCone(direction: (0.3, 1.0, \
              0.5), angle_deg: 60.0, min_mps: 0.1, max_mps: 0.3), \
-             InitSize(min_m: 0.26, max_m: 0.26)",
+             InitSize(min_m: 0.32, max_m: 0.32)",
             &format!(
-                "Mesh(shape: {name}, material: Some(\"test.c.0\"), stretch: 1.6, \
+                "Mesh(shape: {name}, material: Some(\"{material}\"), stretch: 1.6, \
                  spin_rps: 0.4)"
             ),
         );
-        spawned.push((spawn(&rig, &system, x, 0.85, -0.7, 21), shape));
-        systems.push((Vec3::new(x as f32, 0.85, -0.7), system));
+        spawned.push((spawn(rig, &system, x, 0.85, -0.7, 21), shape));
     }
-    run(&mut rig, 40);
-    let cam = camera(&rig);
-    let effects: Vec<(Vec3, &VfxSystem)> = systems.iter().map(|(p, s)| (*p, s)).collect();
-    let slots = slots(&cam, &effects);
+    run(rig, 40);
+    // Both effects draw with one pipeline and group: one run, slot 0.
+    assert_eq!(rig.counter(VfxFeature::NAME, "draw_runs"), 1);
+    let cam = camera(rig);
     let mut tris = Vec::new();
     let mut back_faces = 0;
-    let mut runs = BTreeSet::new();
     for (e, (id, shape)) in spawned.iter().enumerate() {
         let samples = rig.particles(*id);
         assert_eq!(samples.len(), 6);
-        let slot = slots[e];
-        runs.insert(slot);
         for (k, s) in samples.iter().enumerate() {
             let front = mesh_triangles(
                 cam.position,
@@ -398,28 +522,113 @@ fn mesh_golden_matches_the_cpu_twin() {
             let total = if *shape == MeshShape::Box { 12 } else { 20 };
             back_faces += total - front.len();
             let c = colour_at(t_of(s));
-            let key = sort_key(slot, (s.position - cam.position).length());
+            let key = sort_key(0, (s.position - cam.position).length());
             for t in front {
                 tris.push(Tri {
                     p: t.corners,
-                    c: [c; 3],
+                    c: [0, 1, 2].map(|n| colour(t.uvs[n], c)),
+                    l: light.map(|f| [0, 1, 2].map(|n| f(t.corners[n], t.normal))),
                     key,
                     seq: t.index as u32,
-                    face: (
-                        e * 1000 + k,
-                        t.normal.x.to_bits()
-                            ^ t.normal.y.to_bits().rotate_left(11)
-                            ^ t.normal.z.to_bits().rotate_left(22),
-                    ),
+                    face: (e * 1000 + k, normal_id(t.normal)),
                 });
             }
         }
     }
-    assert_eq!(runs.len(), 2);
+    (tris, back_faces)
+}
+
+#[test]
+fn mesh_golden_matches_the_cpu_twin() {
+    let Some(mut rig) = rig_with_materials(Vec::new()) else {
+        return;
+    };
+    rig.frame(0);
+    let pre = rig.read().hdr();
+    let (tris, back_faces) = mesh_scene(&mut rig, "test.uv.0", &uv_colour, None);
     // About half of every solid faces away and is not drawn.
     assert!(back_faces >= 6 * 6 + 6 * 10 - 12, "{back_faces} back faces");
     let (compared, _) = compare(&rig, &tris, &pre);
     assert!(compared >= 80, "{compared} compared pixels");
+    assert_overdraw_covers(&mut rig, &tris, &pre, 40);
+}
+
+fn published_inputs<'a>(data: &'a Published) -> impl Fn(Vec3) -> ForwardInputs<'a> + 'a {
+    move |p| ForwardInputs {
+        position: p,
+        locals: &data.lights,
+        sun_visibility: 1.0,
+        probe: probe_sh(&data.view, &data.probes, p),
+    }
+}
+
+#[test]
+fn lit_mesh_matches_the_cpu_twin() {
+    let Some(mut rig) = rig_with_materials(vec![Box::new(ForwardFixture::default())]) else {
+        return;
+    };
+    rig.frame(0);
+    let pre = rig.read().hdr();
+    let data = published(rig.r.scene().origin());
+    let inputs = published_inputs(&data);
+    let forward: ForwardLight = rig.r.scene().forward_light().clone();
+    let eye = rig.view.position.relative_to(WorldPos::ORIGIN);
+    // vfx_light: the corner lit along its face's normal, seen from the camera.
+    let light =
+        |p: Vec3, n: Vec3| corner_lighting(&forward, &inputs(p), n, (eye - p).normalize_or_zero());
+    let plain = |_: [f32; 2], c: [f32; 4]| c;
+    let (tris, _) = mesh_scene(&mut rig, "test.lit.0", &plain, Some(&light));
+    assert!(rig.counter(VfxFeature::NAME, "lit_runs") >= 1);
+    let (compared, _) = compare(&rig, &tris, &pre);
+    assert!(compared >= 80, "{compared} compared pixels");
+    // Faces turned from the point light are compared too.
+    let point = Vec3::new(
+        data.lights[0].pos_range[0],
+        data.lights[0].pos_range[1],
+        data.lights[0].pos_range[2],
+    );
+    let ids = rig.read().ids();
+    let view = &rig.view;
+    let away = (0..pre.len())
+        .filter(|&i| !neighbourhood_edge(&ids, view.width, view.height, i))
+        .filter(|&i| twin_pixel(view, &tris, pre[i], i).is_some_and(|(_, n)| n >= 1))
+        .filter(|&i| {
+            let (x, y) = (
+                (i as u32 % view.width) as f32,
+                (i as u32 / view.width) as f32,
+            );
+            let (o, d) = ray(view, x + 0.5, y + 0.5);
+            tris.iter()
+                .filter(|t| hit(t, o, d).is_some())
+                .max_by_key(|t| (t.key, std::cmp::Reverse(t.seq)))
+                .is_some_and(|t| {
+                    let n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]);
+                    n.dot(point - t.p[0]) < 0.0
+                })
+        })
+        .count();
+    assert!(away >= 20, "{away} pixels on faces turned from the light");
+}
+
+#[test]
+fn renderer_registers_when_its_effect_loads() {
+    let Some(mut rig) = rig_with_materials(Vec::new()) else {
+        return;
+    };
+    rig.frame(0);
+    let stage = |rig: &Rig, name: &str| rig.runtime.lock().unwrap().particle_stage(name);
+    assert!(stage(&rig, euc_vfx::BEAM_STAGE).is_none());
+    let beam = effect(
+        "SpawnBurst(at_s: 0.0, count: 1), Lifetime(min_s: 1.0, max_s: 1.0)",
+        "Beam(blend: Alpha)",
+    );
+    rig.vfx.load(&beam).unwrap();
+    rig.frame(1);
+    // Loaded, never spawned: the beam's pipelines are ready before its first shot.
+    assert!(stage(&rig, euc_vfx::BEAM_STAGE).is_some());
+    assert!(stage(&rig, euc_vfx::RIBBON_STAGE).is_none());
+    assert!(stage(&rig, euc_vfx::MESH_STAGE).is_none());
+    assert_eq!(rig.vfx.stats().running, 0);
 }
 
 /// One effect per renderer, 0.6 m apart, drawn with `material` (or the defaults).
