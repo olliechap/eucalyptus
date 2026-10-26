@@ -299,6 +299,12 @@ fn write_event(w: &mut Vec<u8>, event: &RawInputEvent) {
             w.push(9);
             w.extend_from_slice(&id.to_le_bytes());
         }
+        RawInputKind::PadMotion { gyro, accel } => {
+            w.push(10);
+            for v in gyro.into_iter().chain(accel) {
+                f(w, v);
+            }
+        }
     }
 }
 
@@ -358,6 +364,10 @@ fn read_event(r: &mut Reader) -> Result<RawInputEvent, InputError> {
         }
         8 => RawInputKind::ImePreedit { id: r.u32()? },
         9 => RawInputKind::ImeCommit { id: r.u32()? },
+        10 => RawInputKind::PadMotion {
+            gyro: [r.f32()?, r.f32()?, r.f32()?],
+            accel: [r.f32()?, r.f32()?, r.f32()?],
+        },
         other => return Err(InputError::Malformed(format!("event kind {other}"))),
     };
     Ok(RawInputEvent { device, t_ns, kind })
@@ -460,6 +470,14 @@ mod tests {
                 kind: RawInputKind::PadAxis {
                     axis: PadAxis::RightTrigger,
                     value: 0.123_456_79,
+                },
+            },
+            RawInputEvent {
+                device: DeviceId(2),
+                t_ns: 17,
+                kind: RawInputKind::PadMotion {
+                    gyro: [0.1, -0.25, 3.0],
+                    accel: [0.5, 9.81, -1.5],
                 },
             },
         ];

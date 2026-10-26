@@ -127,3 +127,60 @@ fn markers_in_order() {
     assert!(close(latched.view.yaw, 0.2), "{latched:?}");
     assert!(latched.at_ns > 0);
 }
+
+#[test]
+fn gyro_and_flick_stick_turn_the_tick_and_the_camera() {
+    let mut input = runtime();
+    let pad = DeviceId(2);
+    input.devices.handle(&euc_platform::DeviceEvent::Added(
+        euc_platform::DeviceInfo {
+            id: pad,
+            name: "pad".into(),
+            kind: euc_platform::DeviceKind::Gamepad,
+            virtual_device: true,
+            rumble: false,
+        },
+    ));
+    let motion = |t_ns, yaw_rate: f32| RawInputEvent {
+        device: pad,
+        t_ns,
+        kind: RawInputKind::PadMotion {
+            gyro: [0.0, yaw_rate, 0.0],
+            accel: [0.0, 9.81, 0.0],
+        },
+    };
+    // Off by default: turning the pad does nothing.
+    let mut raw = RawInput::headless();
+    raw.push(motion(MS, -1.0));
+    raw.push(motion(2 * MS, -1.0));
+    input.sample(&mut raw, 3 * MS);
+    let frames = input.assemble_frames(1, 0, 8 * MS);
+    assert_eq!(frames[0].1.view.yaw, 0.0);
+
+    input.gyro.settings = GyroSettings {
+        mode: GyroMode::On,
+        flick_stick: true,
+        flick_time_ms: 0,
+        ..GyroSettings::default()
+    };
+    // Turning right at 1 rad/s from the last sample at 2 ms to 20 ms, and a flick a quarter
+    // turn left.
+    for i in 0..=10 {
+        raw.push(motion((10 + i) * MS, -1.0));
+    }
+    raw.push(RawInputEvent {
+        device: pad,
+        t_ns: 21 * MS,
+        kind: RawInputKind::PadAxis {
+            axis: euc_platform::PadAxis::RightX,
+            value: -1.0,
+        },
+    });
+    input.sample(&mut raw, 22 * MS);
+    let want = 0.018 - std::f32::consts::FRAC_PI_2;
+    let latched = input.late_latch(&mut raw, 23 * MS).unwrap();
+    assert!(close(latched.view.yaw, want), "{latched:?}");
+    let frames = input.assemble_frames(2, 8 * MS, 8 * MS);
+    assert!(close(frames[0].1.view.yaw, want), "{:?}", frames[0].1.view);
+    assert_eq!(frames[0].1.view.pitch, 0.0);
+}

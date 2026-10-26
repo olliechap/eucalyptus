@@ -328,6 +328,7 @@ impl PlayerControls {
             RawInputKind::MouseMove { .. } => Some(ControlKey::MouseDelta),
             RawInputKind::MouseWheel { .. } => Some(ControlKey::MouseWheel),
             RawInputKind::MousePosition { .. }
+            | RawInputKind::PadMotion { .. }
             | RawInputKind::Char(_)
             | RawInputKind::ImePreedit { .. }
             | RawInputKind::ImeCommit { .. } => None,
@@ -373,8 +374,9 @@ impl PlayerControls {
                 }
             }
             RawInputKind::MousePosition { x, y } => self.cursor = Some(Vec2::new(x, y)),
-            // Text goes to text fields, not to actions.
-            RawInputKind::Char(_)
+            // Motion goes to the gyro look, and text to text fields, not to actions.
+            RawInputKind::PadMotion { .. }
+            | RawInputKind::Char(_)
             | RawInputKind::ImePreedit { .. }
             | RawInputKind::ImeCommit { .. } => {}
         }

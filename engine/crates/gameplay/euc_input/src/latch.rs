@@ -13,8 +13,10 @@
 //! edge or a frame, and hit-scan keeps using the tick's view.
 //!
 //! The latch reads raw mouse counts at [`LookLatch::radians_per_count`], which the game sets
-//! from its sensitivity. Gamepad look runs at tick rate for now. With `input.late_latch` off,
-//! the camera gets the sampled motion only, a frame later.
+//! from its sensitivity. Gyro look and flick stick ([`crate::GyroLook`]) add their turn in
+//! radians at each sample ([`LookLatch::add_turn`]), so the camera shows it at the next latch;
+//! gyro still in the ring is not latched yet. Gamepad stick look runs at tick rate for now.
+//! With `input.late_latch` off, the camera gets the sampled motion only, a frame later.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -49,6 +51,8 @@ pub struct LookLatch {
     view: ViewAngles,
     /// Counts sampled since the last cut.
     sampled: (f32, f32),
+    /// Turn in radians (yaw right, pitch up) added since the last cut: gyro and flick stick.
+    sampled_turn: (f32, f32),
     sampled_oldest_ns: Option<u64>,
     sampled_newest_ns: Option<u64>,
     /// The latest sample's time: ring events after it are not sampled yet.
@@ -59,9 +63,14 @@ pub struct LookLatch {
 /// `view` turned by `(dx, dy)` counts: yaw wraps to `[-pi, pi)`, pitch clamps to `+-pi/2`.
 fn turned(view: ViewAngles, (dx, dy): (f32, f32), scale: f32, invert_y: bool) -> ViewAngles {
     let dy = if invert_y { dy } else { -dy };
+    turned_by(view, (dx * scale, dy * scale))
+}
+
+/// `view` turned by `yaw` right and `pitch` up, in radians, wrapped and clamped as [`turned`].
+fn turned_by(view: ViewAngles, (yaw, pitch): (f32, f32)) -> ViewAngles {
     ViewAngles {
-        yaw: (view.yaw + dx * scale + PI).rem_euclid(TAU) - PI,
-        pitch: (view.pitch + dy * scale).clamp(-FRAC_PI_2, FRAC_PI_2),
+        yaw: (view.yaw + yaw + PI).rem_euclid(TAU) - PI,
+        pitch: (view.pitch + pitch).clamp(-FRAC_PI_2, FRAC_PI_2),
     }
 }
 
@@ -81,6 +90,7 @@ impl LookLatch {
             invert_y: false,
             view: ViewAngles::default(),
             sampled: (0.0, 0.0),
+            sampled_turn: (0.0, 0.0),
             sampled_oldest_ns: None,
             sampled_newest_ns: None,
             sampled_until_ns: 0,
@@ -97,6 +107,7 @@ impl LookLatch {
     pub fn set_view(&mut self, view: ViewAngles) {
         self.view = view;
         self.sampled = (0.0, 0.0);
+        self.sampled_turn = (0.0, 0.0);
         self.sampled_oldest_ns = None;
         self.sampled_newest_ns = None;
     }
@@ -114,16 +125,29 @@ impl LookLatch {
         self.sampled_until_ns = self.sampled_until_ns.max(now_ns);
     }
 
+    /// Adds a turn already in radians, `yaw` right and `pitch` up, from one sample: gyro look
+    /// and flick stick. It joins the view at the next cut and shows at the next latch.
+    pub fn add_turn(&mut self, yaw: f32, pitch: f32) {
+        if yaw.is_finite() && pitch.is_finite() {
+            self.sampled_turn.0 += yaw;
+            self.sampled_turn.1 += pitch;
+        }
+    }
+
     /// The tick's input cut-off: the sampled motion joins the view, which the tick's
     /// `InputFrame` carries.
     pub fn cut(&mut self) -> ViewAngles {
-        self.view = turned(
-            self.view,
-            self.sampled,
-            self.radians_per_count,
-            self.invert_y,
+        self.view = turned_by(
+            turned(
+                self.view,
+                self.sampled,
+                self.radians_per_count,
+                self.invert_y,
+            ),
+            self.sampled_turn,
         );
         self.sampled = (0.0, 0.0);
+        self.sampled_turn = (0.0, 0.0);
         self.sampled_oldest_ns = None;
         self.sampled_newest_ns = None;
         self.view
@@ -147,7 +171,10 @@ impl LookLatch {
             }
         }
         self.latched = LatchedView {
-            view: turned(self.view, motion, self.radians_per_count, self.invert_y),
+            view: turned_by(
+                turned(self.view, motion, self.radians_per_count, self.invert_y),
+                self.sampled_turn,
+            ),
             at_ns: now_ns,
             oldest_event_ns: oldest,
             newest_event_ns: newest,
@@ -192,5 +219,16 @@ mod tests {
         let view = latch.latch(&[mouse(30, 100.0, 0.0)], 40);
         assert!((view.view.yaw - 0.05).abs() < 1e-6);
         assert_eq!(view.newest_event_ns, Some(10));
+    }
+
+    #[test]
+    fn added_turn_shows_at_the_latch_and_joins_the_cut() {
+        let mut latch = LookLatch::new(PlayerSlot(0), 0.01);
+        latch.observe(&[mouse(10, 5.0, 0.0)], 20);
+        latch.add_turn(0.2, 0.1);
+        let shown = latch.latch(&[], 30).view;
+        assert!((shown.yaw - 0.25).abs() < 1e-6 && (shown.pitch - 0.1).abs() < 1e-6);
+        assert_eq!(latch.cut(), shown);
+        assert_eq!(latch.latch(&[], 40).view, shown, "the cut used the turn up");
     }
 }

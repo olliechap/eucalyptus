@@ -3,7 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use euc_input::{ActionMap, AimZoom, InputRuntime, LookLatch, MouseSensitivity, PlayerSlot};
+use euc_input::{
+    ActionMap, AimZoom, GyroMode, GyroSettings, InputRuntime, LookLatch, MouseSensitivity,
+    PlayerSlot, GYRO_AIM_ONLY_KEY, GYRO_FLICK_STICK_KEY, GYRO_KEYS, GYRO_MODE_KEY,
+    GYRO_SENSITIVITY_KEY,
+};
 use euc_reflect::settings::SettingValue;
 use euc_reflect::LocKey;
 use euc_settings::*;
@@ -84,6 +88,49 @@ fn look_rows_round_trip_through_input() {
     again.apply_input(&mut runtime).unwrap();
     assert_eq!(runtime.mouse(), want);
     assert_eq!(rate(&runtime), want.radians_per_count());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gyro_rows_show_and_reach_input() {
+    let dir = temp_dir("gyro");
+    let (mut s, _) = open(&dir, &GYRO_KEYS);
+    let shown: Vec<String> = Page::ALL
+        .iter()
+        .flat_map(|page| s.view(Some(*page), &[]).rows)
+        .map(|r| r.key)
+        .collect();
+    // The player's own rows show; space, auto-calibration and flick time are the game's.
+    for key in [
+        GYRO_MODE_KEY,
+        GYRO_SENSITIVITY_KEY,
+        GYRO_AIM_ONLY_KEY,
+        GYRO_FLICK_STICK_KEY,
+    ] {
+        assert!(shown.iter().any(|k| k == key), "{key}: {shown:?}");
+    }
+    let mut runtime = input();
+    s.apply_input(&mut runtime).unwrap();
+    assert_eq!(
+        runtime.gyro.settings,
+        GyroSettings::default(),
+        "off by default"
+    );
+    for (key, value) in [
+        (GYRO_MODE_KEY, SettingValue::Text("on".into())),
+        (GYRO_SENSITIVITY_KEY, SettingValue::Float(2.0)),
+        (GYRO_FLICK_STICK_KEY, SettingValue::Bool(true)),
+    ] {
+        s.store.set(key, value).unwrap();
+    }
+    s.apply_input(&mut runtime).unwrap();
+    let want = GyroSettings {
+        mode: GyroMode::On,
+        sensitivity: 2.0,
+        flick_stick: true,
+        ..GyroSettings::default()
+    };
+    assert_eq!(runtime.gyro.settings, want);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

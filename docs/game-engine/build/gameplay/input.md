@@ -31,9 +31,12 @@
   with a required licence, and `glyph_label` (INPUT-08, review).
 - `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
   fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, review).
-- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, gyro and flick stick, haptic assets through the asset
-  database, accessibility, late latch for gamepad and gyro look, per-event latency stats.
-  Settings: 45 keys, 16 live.
+- `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
+  stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, review).
+- **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
+  database, accessibility, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
+  latency stats.
+  Settings: 45 keys, 34 live.
 
 ## Work packages
 
@@ -133,7 +136,7 @@ fairness defaults for a person to review. Not yet: calling the pipeline from a k
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PLAT-05 | todo |
+| P3a | M | PLAT-05 | review |
 
 **Goal.** Gyro aiming with calibration and a flick-stick mode for pads that report motion.
 
@@ -142,6 +145,15 @@ fairness defaults for a person to review. Not yet: calling the pipeline from a k
 **Done when.** `cargo test -p euc_input -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Review.** Off by default.
+
+**Built.** `RawInputKind::PadMotion` in platform (no backend reports it yet; gilrs has no motion
+sensors) and `gyro.rs`: `GyroCalibration` (bias from a still second, restarted by movement, or by
+hand), `space_rates` (local, player with GyroWiki's relax bound, world), `FlickStick` (0.9 to
+flick, 0.8 to let go, eased over `input.gyro.flick_time_ms`) and `GyroLook`, which
+`InputRuntime::feed` runs for the look player and adds to the view through
+`LookLatch::add_turn`. The seven `input.gyro.*` rows are live. Mode automatic waits for handheld
+detection, so gyro and flick stick are off by default. Not yet: a motion backend, late latch of
+gyro still in the ring, IMU goldens, the ratcheting button.
 
 ### INPUT-07 Haptic assets and adaptive triggers
 

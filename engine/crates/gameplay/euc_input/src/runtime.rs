@@ -13,6 +13,7 @@ use euc_reflect::CVarRegistry;
 use crate::assemble::InputFrameAssembler;
 use crate::device::DeviceManager;
 use crate::frame::InputFrame;
+use crate::gyro::{GyroLook, GyroSettings, GYRO_KEYS};
 use crate::haptics::HapticsPlayer;
 use crate::latch::{LatchedView, LookLatch};
 use crate::map::{ActionMap, PlayerSlot};
@@ -34,6 +35,9 @@ pub struct InputRuntime {
     /// The local player's late-latched look when set: samples feed it, each assembled frame
     /// takes its view from it, and the `LateLatch` phase latches the camera's view.
     pub look: Option<LookLatch>,
+    /// The look player's gyro and flick stick, which turn the [`LookLatch`] when there is one.
+    /// The `input.gyro.*` settings apply to it ([`Self::apply_cvars`]); off by default.
+    pub gyro: GyroLook,
     /// The mouse look the settings last applied ([`Self::apply_cvars`]).
     mouse: MouseSensitivity,
     /// The zoom the game is aiming through, or `None` at the hip.
@@ -53,6 +57,7 @@ impl InputRuntime {
             recorder: InputRecorder::new(),
             frames: None,
             look: None,
+            gyro: GyroLook::default(),
             mouse: MouseSensitivity::default(),
             aim: None,
             peeked: Vec::new(),
@@ -102,6 +107,9 @@ impl InputRuntime {
                 look.set_aim(&self.mouse, self.aim);
             }
         }
+        if GYRO_KEYS.iter().any(|key| get(key).is_some()) {
+            self.gyro.settings = GyroSettings::from_settings(get);
+        }
     }
 
     /// The mouse look the settings last applied.
@@ -139,6 +147,9 @@ impl InputRuntime {
         self.now_ns = now_ns;
         for event in devices {
             self.devices.handle(event);
+            if let DeviceEvent::Removed(id) = event {
+                self.gyro.remove(*id);
+            }
         }
         self.recorder.record_sample(now_ns, devices, events);
         let mut by_player: BTreeMap<PlayerSlot, Vec<RawInputEvent>> = BTreeMap::new();
@@ -154,6 +165,8 @@ impl InputRuntime {
         for (player, events) in by_player {
             if let Some(look) = self.look.as_mut().filter(|look| look.player == player) {
                 look.observe(&events, now_ns);
+                let (yaw, pitch) = self.gyro.observe(&events, now_ns, self.aim.is_some());
+                look.add_turn(yaw, pitch);
             }
             self.map.process(player, &events, now_ns);
             if let Some(frames) = self.frames.as_mut() {

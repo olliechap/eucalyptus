@@ -428,6 +428,7 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             // The spec gives the unit but no value; 1.0 (one to one) is the chosen default.
@@ -441,6 +442,7 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             // The spec names the toggle with no default; off is the chosen default.
@@ -454,6 +456,7 @@
             player: Profile,
             phase: 3,
             spec: "What to build",
+            live: true,
         ),
         (
             key: "input.gyro.space",
@@ -469,6 +472,7 @@
             scope: Game,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             key: "input.gyro.auto_calibrate",
@@ -480,6 +484,7 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "input.gyro.flick_stick",
@@ -492,6 +497,7 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             key: "input.gyro.flick_time_ms",
@@ -504,6 +510,7 @@
             scope: Game,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             key: "input.bindings.preset",
