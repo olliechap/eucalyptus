@@ -677,6 +677,14 @@ fn the_visbuffer_pipeline_resolves_default_and_graph_materials() {
     assert_eq!(rig.resolved_counter(), 3);
     let c = compare(&a, &b);
     assert_within_ceilings(&c);
+    // The shading-model word (emissive alpha) survives both resolves bit for bit.
+    for &i in &c.q {
+        assert_eq!(
+            a.emissive[i][3].to_bits(),
+            b.emissive[i][3].to_bits(),
+            "model word at {i}"
+        );
+    }
     // Every role is drawn, by whichever path, but the sign: its default material is one-sided
     // and the camera sees its back.
     for role in SceneRole::ALL.into_iter().filter(|r| *r != SceneRole::Sign) {

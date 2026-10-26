@@ -13,9 +13,10 @@
 //!    `MaterialClassify`, after every pass that draws into the G-buffer at `VisibilityBuffer`
 //!    (characters), so their depth hides what is behind them and no resolve writes over them;
 //! 3. `renderer.vis_classify` (also at `MaterialClassify`) bins every 8 × 8 tile once per material
-//!    that has a pixel in it, in three compute dispatches: count, prefix sum, write. Bin
-//!    `material_count` (one past the last material) holds the tiles with any pixel of a default
-//!    material, for the default resolve;
+//!    that has a pixel in it, in three compute dispatches: count, prefix sum, write. Bins are
+//!    indexed by `MaterialId` up to `GpuScene::material_slots`, and bin `material_slots` (one
+//!    past the highest material) holds the tiles with any pixel of a default material, for the
+//!    default resolve;
 //! 4. `renderer.vis_resolve` (at `MaterialResolve`, before features that add to the G-buffer
 //!    there) draws that bin's tiles and writes the default material's G-buffer texel from the
 //!    visibility buffer, with [`crate::shaders::GBUFFER_PIXEL_WGSL`], the raster's own text.
@@ -24,10 +25,10 @@
 //! clears the G-buffer and draws shadow views, lighting and tonemap; it leaves its G-buffer
 //! raster empty while this feature is active ([`visbuffer_active`]). Instances are not culled
 //! here: every one the scene has is drawn at LOD 0. Feeding geometry's culled lists and meshlet
-//! records into the same id raster is follow-up work; until then the feature stands down when
-//! geometry's meshlet raster has made the ids. The pipeline needs compute and indirect draws with a first instance
-//! (`DeviceCaps::gpu_driven`); without them the feature does nothing and the deferred raster
-//! draws the scene.
+//! records into the same id raster is follow-up work (GEOM-13). The pipeline needs compute and
+//! indirect draws with a first instance (`DeviceCaps::gpu_driven`), and no other feature may
+//! create [`VIS_IDS`] (geometry's meshlet raster does); otherwise [`visbuffer_active`] is false
+//! for every feature alike, this one adds nothing, and the deferred raster draws the scene.
 
 use std::collections::HashMap;
 
@@ -74,23 +75,25 @@ const VIS_CURSORS: &str = "renderer.vis.cursors";
 const CORNERS: u32 = VIS_CLUSTER_TRIANGLES * 3;
 
 /// True when the `visbuffer` pipeline draws this frame's opaque scene: [`VisBufferFeature`] is
-/// enabled and the device can run it. The deferred feature leaves its G-buffer raster empty
-/// then.
+/// enabled, the device can run it, and no other feature creates [`VIS_IDS`]. Every feature
+/// asks this before it builds, so they agree: the deferred feature leaves its G-buffer raster
+/// empty when it is true and draws as ever when it is false.
 pub fn visbuffer_active(ctx: &BuildContext<'_>) -> bool {
-    ctx.has_feature(VISBUFFER_FEATURE) && ctx.device.caps().gpu_driven()
+    ctx.has_feature(VISBUFFER_FEATURE) && ctx.device.caps().gpu_driven() && !ctx.creates(VIS_IDS)
 }
 
-/// The bin of the tiles with any pixel of a default material: one past the last material.
-pub fn default_bin(material_count: u32) -> u32 {
-    material_count.max(1)
+/// The bin of the tiles with any pixel of a default material: one past the highest material
+/// (`GpuScene::material_slots`).
+pub fn default_bin(material_slots: u32) -> u32 {
+    material_slots.max(1)
 }
 
-/// Entries the tile list needs for a render size and material count, at most: every tile in
-/// every bin a tile can be in.
-pub fn tile_capacity(width: u32, height: u32, material_count: u32) -> u32 {
+/// Entries the tile list needs for a render size and `GpuScene::material_slots`, at most:
+/// every tile in every bin a tile can be in.
+pub fn tile_capacity(width: u32, height: u32, material_slots: u32) -> u32 {
     let (tx, ty) = tile_count(width, height);
     // A tile holds at most one pixel's worth of materials each, and joins the default bin.
-    tx * ty * (material_count.clamp(1, VIS_TILE_SIZE * VIS_TILE_SIZE) + 1)
+    tx * ty * (material_slots.clamp(1, VIS_TILE_SIZE * VIS_TILE_SIZE) + 1)
 }
 
 /// True when an id raster draws instances of a material with these flags (as uploaded this
@@ -145,9 +148,9 @@ pub fn classify_tiles(
     records: &[VisCluster],
     material_of_slot: impl Fn(u32) -> Option<u32>,
     flags_of: impl Fn(u32) -> u32,
-    material_count: u32,
+    material_slots: u32,
 ) -> Vec<Vec<u32>> {
-    let default = default_bin(material_count);
+    let default = default_bin(material_slots);
     let mut bins = vec![Vec::new(); default as usize + 1];
     let (tiles_x, tiles_y) = tile_count(width, height);
     for ty in 0..tiles_y {
@@ -390,8 +393,8 @@ pub struct VisBufferFeature {
     params: HashMap<ViewId, Buffer>,
     /// Records drawn for the last main view built: one-sided, mirrored, two-sided.
     drawn: [u32; 3],
-    /// The meshlet stand-down has been reported.
-    warned: bool,
+    /// The pipeline ran for the last main view built.
+    active: bool,
 }
 
 impl VisBufferFeature {
@@ -597,7 +600,12 @@ impl RenderFeature for VisBufferFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        if view.kind == ViewKind::Shadow || !visbuffer_active(ctx) {
+        if view.kind == ViewKind::Shadow {
+            return;
+        }
+        self.active = visbuffer_active(ctx);
+        if !self.active {
+            self.drawn = [0; 3];
             return;
         }
         let Some(gpu) = &self.gpu else { return };
@@ -611,23 +619,12 @@ impl RenderFeature for VisBufferFeature {
             return;
         };
         let (width, height) = (depth_desc.width, depth_desc.height);
-        if graph.texture(VIS_IDS).is_some() {
-            // Feeding meshlet records into this pipeline is follow-up work; until then the two
-            // do not run together.
-            if !self.warned {
-                self.warned = true;
-                eprintln!(
-                    "renderer: the visbuffer pipeline does not run with geometry's meshlet raster yet"
-                );
-            }
-            return;
-        }
         let scene = ctx.scene;
         let (records, groups) = raster_clusters(scene);
         self.drawn = groups;
         let bytes: Vec<u8> = records.iter().flat_map(|c| c.to_bytes()).collect();
-        let bins = default_bin(scene.material_count());
-        let capacity = tile_capacity(width, height, scene.material_count());
+        let bins = default_bin(scene.material_slots());
+        let capacity = tile_capacity(width, height, scene.material_slots());
         let device = ctx.device;
         let made = self
             .write_clusters(device, view.id, &bytes)
@@ -902,6 +899,7 @@ impl RenderFeature for VisBufferFeature {
     fn counters(&self) -> Vec<(&'static str, u64)> {
         let [one_sided, mirrored, two_sided] = self.drawn.map(u64::from);
         vec![
+            ("active", u64::from(self.active)),
             ("clusters", one_sided + mirrored + two_sided),
             ("clusters.mirrored", mirrored),
             ("clusters.two_sided", two_sided),

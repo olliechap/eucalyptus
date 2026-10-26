@@ -14,7 +14,7 @@ use euc_rhi::{
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
 use crate::feature::{
-    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse,
+    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
 };
 use crate::graph::{
     AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
@@ -599,6 +599,16 @@ impl Renderer {
             .filter(|slot| slot.enabled)
             .map(|slot| slot.feature.name())
             .collect();
+        let mut created: Vec<&'static str> = self
+            .features
+            .iter()
+            .filter(|slot| slot.enabled)
+            .flat_map(|slot| slot.uses.iter())
+            .filter(|u| u.kind == UseKind::Create)
+            .map(|u| u.resource)
+            .collect();
+        created.sort_unstable();
+        created.dedup();
         let mut graph = RenderGraph::new();
         for view in &views {
             graph.begin_view(view.id);
@@ -639,6 +649,7 @@ impl Renderer {
                     .map_or(&[], |(_, p)| p.as_slice()),
                 frame: self.frame,
                 features: &names,
+                created: &created,
             };
             for slot in &mut self.features {
                 if slot.enabled {

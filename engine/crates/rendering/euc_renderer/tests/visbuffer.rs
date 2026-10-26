@@ -8,20 +8,20 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{neighbourhood_edge, Capture, Frame};
-use euc_math::{DVec3, WorldPos};
-use euc_renderer::test_scene::{grid_plane, SharedScene};
+use euc_math::{DVec3, Vec3, WorldPos};
+use euc_renderer::test_scene::{grid_plane, SceneRole, SharedScene};
 use euc_renderer::vis::MATERIAL_BIN_STRIDE;
 use euc_renderer::visbuffer::{
     classify_tiles, default_bin, raster_clusters, tile_capacity, VIS_CLASSIFY_PASS,
     VIS_RASTER_PASS, VIS_RESOLVE_PASS,
 };
 use euc_renderer::{
-    BufferRead, BuildContext, FrameInput, InsertionPoint, InstanceDesc, MaterialParams, PassKind,
-    PipelineKind, RenderFeature, RenderGraph, Renderer, RendererDesc, RendererSettings,
-    ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, VisBufferFeature, GBUFFER_ALBEDO,
-    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
-    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, MATERIAL_TILES,
-    VIS_IDS,
+    BufferRead, BuildContext, FrameInput, GraphTextureDesc, InsertionPoint, InstanceDesc,
+    MaterialParams, PassKind, PipelineKind, RenderFeature, RenderGraph, Renderer, RendererDesc,
+    RendererSettings, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, VisBufferFeature,
+    GBUFFER_ALBEDO, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS,
+    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED, MATERIAL_TILES, VIS_IDS,
 };
 use euc_rhi::{Buffer, BufferDesc, BufferUsage, Device, Texture, TextureDesc, TextureRegion};
 
@@ -52,16 +52,72 @@ fn counter(r: &Renderer, name: &str) -> u64 {
         .map_or(0, |(_, v)| v)
 }
 
+/// How a shared-scene run differs from the plain scene.
+#[derive(Clone, Copy, PartialEq)]
+enum Setup {
+    Plain,
+    /// A material made before the roles and removed after, so the last role's material id is
+    /// past `material_count` (MAT-04 frees entries).
+    RemovedMaterial,
+    /// Another feature creates `vis.ids`, as geometry's meshlet raster does.
+    IdsElsewhere,
+    /// The sign's default material is two-sided; the camera sees its back.
+    TwoSidedSign,
+}
+
+/// Creates `vis.ids` in every main view and writes nothing to it, standing in for geometry's
+/// meshlet raster.
+struct IdsElsewhere;
+
+impl RenderFeature for IdsElsewhere {
+    fn name(&self) -> &'static str {
+        "test.ids_elsewhere"
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::creates(VIS_IDS)]
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        if view.kind != ViewKind::Shadow {
+            graph.create_texture(
+                VIS_IDS,
+                GraphTextureDesc::new(view.width, view.height, euc_rhi::Format::R32Uint),
+            );
+        }
+    }
+}
+
 /// The shared scene's frame 1 (after frame 0, for motion) on `pipeline`, and the passes it ran.
-fn shared_frame(device: &Device, pipeline: PipelineKind) -> (Frame, Renderer, Vec<String>) {
+fn shared_frame(
+    device: &Device,
+    pipeline: PipelineKind,
+    setup: Setup,
+) -> (Frame, Renderer, SharedScene, Vec<String>) {
     let mut r = renderer(device, pipeline);
     let capture = Capture::new();
     r.add_feature(Box::new(capture.clone())).unwrap();
+    if setup == Setup::IdsElsewhere {
+        r.add_feature(Box::new(IdsElsewhere)).unwrap();
+    }
+    let extra = r.scene_mut().add_material(MaterialParams::default());
     let shared = SharedScene::build(device, r.scene_mut()).expect("shared scene");
+    if setup == Setup::RemovedMaterial {
+        r.scene_mut().remove_material(extra).unwrap();
+        assert!(r.scene().material_slots() > r.scene().material_count());
+    }
+    if setup == Setup::TwoSidedSign {
+        r.scene_mut()
+            .set_material_flags(
+                shared.default_material(SceneRole::Sign),
+                MATERIAL_FLAG_TWO_SIDED,
+            )
+            .unwrap();
+    }
     render(&mut r, &SharedScene::view(0));
     shared.pose(r.scene_mut(), 1).unwrap();
     let passes = render(&mut r, &SharedScene::view(1));
-    (capture.read(device, ViewId(0)), r, passes)
+    (capture.read(device, ViewId(0)), r, shared, passes)
 }
 
 /// Linear HDR to sRGB bytes, clamped, for FLIP.
@@ -108,16 +164,105 @@ fn visbuffer_matches_the_deferred_raster_on_the_shared_scene() {
     if !device.caps().gpu_driven() {
         return;
     }
-    let (raster, _, _) = shared_frame(&device, PipelineKind::Deferred);
-    let (vis, r, names) = shared_frame(&device, PipelineKind::VisBuffer);
+    // No default material of this scene is two-sided: deferred does not honour the flag yet
+    // (REND-16), so `two_sided_default_materials_draw_both_faces` covers it on its own.
+    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::Plain);
+    let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::Plain);
     assert_eq!(device.take_validation_errors(), Vec::new());
     // Every instance goes through the id raster, the glow in the mirrored group.
+    assert_eq!(counter(&r, "active"), 1);
     assert!(counter(&r, "clusters") > 0);
     assert!(counter(&r, "clusters.mirrored") > 0);
     for pass in [VIS_RASTER_PASS, VIS_CLASSIFY_PASS, VIS_RESOLVE_PASS] {
         let name = format!("view0/{pass}");
         assert!(names.contains(&name), "{pass} missing: {names:?}");
     }
+    assert_matches(&raster, &vis);
+}
+
+#[test]
+fn a_removed_material_leaves_the_other_bins_in_place() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        return;
+    }
+    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::RemovedMaterial);
+    let (vis, r, _, _) = shared_frame(&device, PipelineKind::VisBuffer, Setup::RemovedMaterial);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert_eq!(counter(&r, "active"), 1);
+    assert_matches(&raster, &vis);
+}
+
+#[test]
+fn visbuffer_turns_off_for_every_feature_when_another_makes_the_ids() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        return;
+    }
+    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::IdsElsewhere);
+    let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::IdsElsewhere);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    // The deferred raster draws the scene, and no visbuffer pass runs.
+    assert_eq!(counter(&r, "active"), 0);
+    assert!(names.contains(&"view0/renderer.gbuffer".to_string()));
+    for pass in [VIS_RASTER_PASS, VIS_CLASSIFY_PASS, VIS_RESOLVE_PASS] {
+        let name = format!("view0/{pass}");
+        assert!(!names.contains(&name), "{pass} ran: {names:?}");
+    }
+    assert_matches(&raster, &vis);
+    assert!(vis.ids().iter().filter(|&&id| id != 0).count() > 5000);
+}
+
+#[test]
+fn two_sided_default_materials_draw_both_faces() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        return;
+    }
+    let (vis, r, shared, _) = shared_frame(&device, PipelineKind::VisBuffer, Setup::TwoSidedSign);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert!(counter(&r, "clusters.two_sided") > 0);
+    let sign = r.scene().slot(shared.instance(SceneRole::Sign)).unwrap();
+    let ids = vis.ids();
+    let normals = f16s(&vis.textures[GBUFFER_NORMAL]);
+    let camera = SharedScene::view(1).position.0;
+    let to_camera = Vec3::new(
+        (camera.x - 0.3) as f32,
+        (camera.y - 0.8) as f32,
+        (camera.z + 1.5) as f32,
+    );
+    let pixels: Vec<usize> = (0..ids.len())
+        .filter(|&i| ids[i] & 0x0fff_ffff == sign + 1)
+        .collect();
+    // The camera sees the sign's back: a one-sided sign covers nothing.
+    assert!(
+        pixels.len() > 100,
+        "the sign covers {} pixels",
+        pixels.len()
+    );
+    for &i in &pixels {
+        let n = oct_decode(normals[4 * i], normals[4 * i + 1]);
+        assert!(n.dot(to_camera) > 0.0, "sign normal {n:?} at {i}");
+    }
+}
+
+fn oct_decode(x: f32, y: f32) -> Vec3 {
+    let mut n = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
+    let t = (-n.z).max(0.0);
+    n.x += if n.x >= 0.0 { -t } else { t };
+    n.y += if n.y >= 0.0 { -t } else { t };
+    n.normalize_or_zero()
+}
+
+/// The visbuffer frame against the deferred one: the same ids but at triangle edges, and the
+/// same G-buffer within rounding there, the model word (emissive alpha) bit for bit.
+fn assert_matches(raster: &Frame, vis: &Frame) {
     let (w, h) = (raster.width, raster.height);
     assert_eq!((vis.width, vis.height), (w, h));
 
@@ -177,11 +322,34 @@ fn visbuffer_matches_the_deferred_raster_on_the_shared_scene() {
         vis.textures[GBUFFER_IDS].len()
     );
 
+    // Emissive within rounding, and the shading-model word in its alpha bit for bit: 0 (the
+    // standard model) for every default material.
+    let (emissive_r, emissive_v) = (
+        &raster.textures[GBUFFER_EMISSIVE],
+        &vis.textures[GBUFFER_EMISSIVE],
+    );
+    let word = |bytes: &[u8], i: usize| u16::from_le_bytes([bytes[8 * i + 6], bytes[8 * i + 7]]);
+    let (emissive_rf, emissive_vf) = (f16s(emissive_r), f16s(emissive_v));
+    for i in (0..ids_r.len()).filter(|&i| same(i)) {
+        assert_eq!(
+            word(emissive_r, i),
+            word(emissive_v, i),
+            "model word at {i}"
+        );
+        for c in 0..3 {
+            let (a, b) = (emissive_rf[4 * i + c], emissive_vf[4 * i + c]);
+            assert!((a - b).abs() <= 1e-3 * a.abs().max(1.0), "emissive at {i}");
+        }
+    }
+    for i in 0..ids_v.len() {
+        assert_eq!(word(emissive_v, i), 0, "model word at {i}");
+    }
+
     // The lit frames match under FLIP.
     let image = |f: &Frame| euc_verify::image::Image::new(w, h, srgb8(&f.hdr())).unwrap();
     let flip = euc_verify::image::flip(
-        &image(&raster),
-        &image(&vis),
+        &image(raster),
+        &image(vis),
         euc_verify::image::DEFAULT_PPD,
         &[],
     )
@@ -226,7 +394,7 @@ impl RenderFeature for BinCapture {
         let Some(desc) = graph.texture(VIS_IDS).and_then(|t| graph.texture_desc(t)) else {
             return;
         };
-        let count = ctx.scene.material_count();
+        let count = ctx.scene.material_slots();
         let bins_size = u64::from(default_bin(count) + 1) * MATERIAL_BIN_STRIDE;
         let tiles_size = u64::from(tile_capacity(desc.width, desc.height, count)) * 4;
         let device = ctx.device;
@@ -330,6 +498,8 @@ fn sixty_four_materials_bin_like_the_cpu_twin() {
         .upload(&device, &grid_plane(0.5, 1, 1.0))
         .unwrap();
     let geometry = scene.meshes_mut().single(plane).unwrap();
+    // A material removed once the others exist leaves a hole below the highest id (MAT-04).
+    let spare = scene.add_material(MaterialParams::default());
     let mut materials = Vec::new();
     for i in 0..64u32 {
         let material = scene.add_material(MaterialParams {
@@ -349,6 +519,8 @@ fn sixty_four_materials_bin_like_the_cpu_twin() {
         scene.spawn(desc).unwrap();
         materials.push(material);
     }
+    scene.remove_material(spare).unwrap();
+    assert!(scene.material_slots() > scene.material_count());
     let view = View::perspective(
         ViewId(0),
         WorldPos(DVec3::new(0.0, 4.6, 0.01)),
@@ -377,7 +549,7 @@ fn sixty_four_materials_bin_like_the_cpu_twin() {
     );
 
     let scene = r.scene();
-    let count = scene.material_count();
+    let count = scene.material_slots();
     assert!(count >= 64);
     let (records, _) = raster_clusters(scene);
     let twin = classify_tiles(

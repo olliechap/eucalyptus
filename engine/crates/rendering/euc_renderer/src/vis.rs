@@ -22,7 +22,7 @@ pub const VIS_IDS: &str = "vis.ids";
 /// visibility id's cluster.
 pub const VIS_CLUSTERS: &str = "vis.clusters";
 /// Per view, indirect + storage: one [`MaterialBin`] per `MaterialId`, at
-/// `id * MATERIAL_BIN_STRIDE`. At least `GpuScene::material_count() * MATERIAL_BIN_STRIDE` bytes.
+/// `id * MATERIAL_BIN_STRIDE`. At least `GpuScene::material_slots() * MATERIAL_BIN_STRIDE` bytes.
 pub const MATERIAL_BINS: &str = "material.bins";
 /// Per view, storage: packed tiles ([`pack_tile`]); a bin's tiles are
 /// `[first_tile, first_tile + tiles)`.

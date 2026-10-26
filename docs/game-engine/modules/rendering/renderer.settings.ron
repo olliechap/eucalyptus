@@ -11,7 +11,7 @@
         (
             key: "r.pipeline",
             name: "Render pipeline",
-            help: "Which frame layout draws the game. The visibility buffer is the full 3D path. Deferred draws a thin G-buffer and lights it. The forward paths are the P1 and P2 bootstrap.",
+            help: "Which frame layout draws the game. The visibility buffer draws the opaque scene from an id buffer and resolves materials per 8×8 tile; it does not yet use geometry's culling, LODs or meshlets. Deferred draws a thin G-buffer and lights it. The forward paths are the P1 and P2 bootstrap.",
             section: "Pipeline",
             kind: Choice([
                 (value: "forward2d", name: "Forward 2D"),

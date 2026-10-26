@@ -35,7 +35,8 @@
   carries the ring's stats (RHI-06).
 - The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
-- **Missing:** culled and meshlet clusters in the `visbuffer` id raster, `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
+- **Missing:** culled and meshlet clusters in the `visbuffer` id raster (GEOM-13), two-sided
+  default materials on the deferred raster (REND-16), `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
@@ -164,8 +165,12 @@ as before (step 4). Tests: `tests/visbuffer.rs` matches the deferred frame on th
 (ids, depth, albedo, normals and motion within rounding, FLIP mean ≤ 0.01; lavapipe measures 0
 differing ids and FLIP 6e-6) and bins 64 materials exactly as `classify_tiles`;
 `euc_materials/tests/visbuffer.rs` runs graph and default materials through the real pipeline
-against the raster G-buffer. Follow-up: geometry's culled lists and meshlet records into the id
-raster (it stands down when the meshlet raster has made `vis.ids`).
+against the raster G-buffer, with the shading-model word bit for bit. Bins are indexed up to
+`GpuScene::material_slots`, so removed materials keep the others in place. When another feature
+declares it creates `vis.ids` (geometry's meshlet raster), `visbuffer_active` is false for every
+feature (`BuildContext::creates`) and the deferred raster draws. Follow-ups from the review
+(`reviews/rend06-pr222-review.md`): GEOM-13 (culled and meshlet clusters into the visibility
+buffer) and REND-16 (two-sided default materials on deferred).
 
 ### REND-07 Translucency and the forward pass
 
@@ -331,6 +336,20 @@ only if eyes need a separate iris normal, CHAR-11 only if cloth is anisotropic.
 
 **Spec.** Renderer spec, Data formats (thin G-buffer); `reviews/char02-skin-gbuffer-decision.md`,
 Follow-up WP.
+
+### REND-16 Two-sided default materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | REND-13 | todo |
+
+**Scope.** The deferred G-buffer pipelines and the default translucent pipelines honour
+`MATERIAL_FLAG_TWO_SIDED` on default materials, as the visibility buffer's id raster and
+geometry's meshlet raster already do: two-sided default bins or pipeline variants (touching
+`DRAW_BINS`, geometry's culling bins and `PsoCook` parity), with back faces' normals turned to the
+viewer. Test: deferred equals visbuffer on the shared scene with the sign two-sided.
+
+**Spec.** `reviews/rend06-pr222-review.md`, ruling 2.
 
 ## Module rules for implementers
 

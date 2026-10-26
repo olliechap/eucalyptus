@@ -185,6 +185,29 @@ ones for destruction.
 
 **Spec.** Evolution path v3.
 
+### GEOM-13 Every culled instance into the visibility buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | REND-06, GEOM-02, GEOM-03, GEOM-04 | todo |
+
+**Scope.** When `CullingFeature` runs, it writes `vis.clusters` and `vis.ids` for every opaque
+instance an id raster draws (`euc_renderer::visbuffer::id_raster_draws`), not only meshlet meshes:
+frustum and HZB culling and LOD selection per instance with the chosen LOD in each record,
+instance clusters and meshlet survivors in one record space, one-sided, mirrored and two-sided
+groups, and GEOM-03's late pass rasterising its survivors into `vis.ids` before
+`renderer.vis_classify`. Meshlet instances stop drawing a second time on the instance path. The
+renderer's `renderer.vis_raster` stays the fallback when no culling feature runs; classification
+and the default resolve stay in the renderer and read whichever producer made the ids. Not the
+cluster DAG or streaming (GEOM-06, GEOM-07). Review with REND.
+
+**Tests.** With `CullingFeature` (LODs, an off-screen and an occluded instance), `visbuffer` equals
+deferred within REND-06's bounds; a meshlet plus non-meshlet scene draws every instance exactly
+once from one producer; culled and drawn cluster counters; an `euc_verify` budget showing CPU time
+per frame no longer grows with instance count.
+
+**Spec.** `reviews/rend06-pr222-review.md`, ruling 1.
+
 ## Module rules for implementers
 
 1. Every GPU culling path has a CPU twin and a property test against it.
