@@ -4189,6 +4189,34 @@
               "args": {
                 "session": "s1"
               },
+              "title": "A session's calls"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "session_call_log",
+          "permission": "world.read",
+          "summary": "Every call that changed the session, with the tick it ran at, and the session's tick and state hash now. Replaying the calls on a fresh session gives the same hash (`eucalyptus-mcp replay`).",
+          "title": "Read a session's call log",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
               "title": "Close a session"
             }
           ],
@@ -4215,17 +4243,57 @@
           "examples": [
             {
               "args": {},
-              "title": "No arguments"
+              "title": "A sandbox world"
+            },
+            {
+              "args": {
+                "memory_mb": 2048,
+                "mode": "process",
+                "plugin": "target/debug/libmy_game.so",
+                "wall_s": 600
+              },
+              "title": "A game plugin in its own process"
             }
           ],
           "input": {
             "additionalProperties": false,
-            "properties": {},
+            "properties": {
+              "id": {
+                "description": "Open the session under this id instead of the next `s<n>`; a host names its process sessions this way.",
+                "pattern": "^[a-z][a-z0-9]{0,15}$",
+                "type": "string"
+              },
+              "memory_mb": {
+                "description": "Process sessions: memory past which the child is stopped (default mcp.session_default_memory_mb).",
+                "maximum": 131072,
+                "minimum": 256,
+                "type": "integer"
+              },
+              "mode": {
+                "default": "in_process",
+                "description": "Where the world runs: in this server, or in a child process.",
+                "enum": [
+                  "in_process",
+                  "process"
+                ]
+              },
+              "plugin": {
+                "description": "A game plugin library (cdylib) the world registers; process sessions only.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "wall_s": {
+                "description": "Process sessions: wall time after which the session is closed (default mcp.session_default_wall_s).",
+                "maximum": 86400,
+                "minimum": 10,
+                "type": "integer"
+              }
+            },
             "type": "object"
           },
           "name": "session_open",
           "permission": "session.manage",
-          "summary": "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once.",
+          "summary": "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way.",
           "title": "Open a session",
           "version": 1
         },
@@ -4261,6 +4329,80 @@
           "permission": "session.manage",
           "summary": "Puts the session back to a snapshot: entities, components and tick.",
           "title": "Restore a snapshot",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "max_ticks": 600,
+                "session": "s1",
+                "until": {
+                  "below": 1.0,
+                  "component": "Transform",
+                  "entity": "0v1",
+                  "pointer": "/translation/1"
+                }
+              },
+              "title": "Until the crate has fallen below 1 m"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "max_ticks": {
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "until": {
+                "additionalProperties": false,
+                "description": "A component value to watch on one entity: equal to `equals`, or above `above`, or below `below`.",
+                "properties": {
+                  "above": {
+                    "type": "number"
+                  },
+                  "below": {
+                    "type": "number"
+                  },
+                  "component": {
+                    "type": "string"
+                  },
+                  "entity": {
+                    "description": "An entity id such as `0v1`.",
+                    "type": "string"
+                  },
+                  "equals": {
+                    "description": "Met when the value equals this."
+                  },
+                  "pointer": {
+                    "default": "",
+                    "description": "A JSON Pointer into the component's JSON, such as `/translation/1`; empty for the whole value.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entity",
+                  "component"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "until",
+              "max_ticks"
+            ],
+            "type": "object"
+          },
+          "name": "session_run_until",
+          "permission": "session.manage",
+          "summary": "Steps the session tick by tick until a component value meets a condition or max_ticks pass, checking after each tick, so there is no need to poll. Returns the tick, whether the condition was met, the last value read and the state hash.",
+          "title": "Run until a condition",
           "version": 1
         },
         {

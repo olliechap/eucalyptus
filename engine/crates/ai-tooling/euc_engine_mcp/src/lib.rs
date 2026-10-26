@@ -11,7 +11,7 @@
 //! | `surface` | find tools: namespaces, describe, search | `catalogue.read` |
 //! | `engine` | status, module list, one module's spec summary | `catalogue.read` |
 //! | `asset` | list, inspect, preview (PNG image content) | `asset.read`, `capture` |
-//! | `session` | open, step, snapshot, restore, close headless worlds | `session.manage` |
+//! | `session` | open, step, run until a condition, snapshot, restore, close headless worlds, in this process or a child; read a session's call log | `session.manage`, `world.read` |
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
 //! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
@@ -44,6 +44,7 @@ mod engine;
 mod games;
 mod http;
 mod mcp;
+mod process;
 mod sessions;
 pub mod studio;
 mod sync_lane;
@@ -80,9 +81,10 @@ pub use euc_vfx::VfxSurface;
 pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
+pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
 pub use sessions::{
-    ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
-    TickRate, Transform, Velocity, TICK_HZ,
+    ComponentType, EcsSurface, Name, RecordedCall, SessionSurface, SessionSystem, Sessions,
+    SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
 };
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
@@ -123,8 +125,36 @@ fn mesh_preview(
 /// `<root>/.eucalyptus/audit.jsonl`, in segments sized by the project's `mcp.audit_*` values.
 pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
     let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
-    let mut registry = Registry::new(grants).with_audit(audit);
-    let sessions = Sessions::sandbox();
+    let registry = Registry::new(grants).with_audit(audit);
+    with_surfaces(registry, root, Sessions::sandbox(), None)
+}
+
+/// [`engine_registry`] with process sessions: `session_open` with `mode: "process"` runs a
+/// session in a child started from `processes.exe`.
+pub fn process_registry(
+    root: &Path,
+    grants: Grants,
+    processes: ProcessConfig,
+) -> Result<Registry, RegistryError> {
+    let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
+    let registry = Registry::new(grants).with_audit(audit);
+    with_surfaces(registry, root, Sessions::sandbox(), Some(processes))
+}
+
+/// What a process session's child (`eucalyptus-session`) serves its host: every engine surface over
+/// `sessions`, unaudited, since the host audits each call it forwards.
+pub fn headless_registry(root: &Path, sessions: SharedSessions) -> Result<Registry, RegistryError> {
+    with_surfaces(Registry::new(Grants::all()), root, sessions, None)
+}
+
+fn with_surfaces(
+    registry: Registry,
+    root: &Path,
+    sessions: SharedSessions,
+    processes: Option<ProcessConfig>,
+) -> Result<Registry, RegistryError> {
+    let mut registry =
+        registry.with_router(process::SessionRouter::new(sessions.clone(), processes));
     registry.register(EngineSurface::new(root))?;
     registry.register(asset_surface(root))?;
     registry.register(IoSurface::new(root))?;
@@ -166,7 +196,10 @@ pub fn export_catalogue(root: &Path) -> Result<serde_json::Value, RegistryError>
 /// that reach a person's running studio. The studio's own playground uses [`engine_registry`], so the studio
 /// never calls itself through its mailbox.
 pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
-    let mut registry = engine_registry(root, grants.clone())?;
+    let mut registry = match ProcessConfig::for_server(root) {
+        Some(processes) => process_registry(root, grants.clone(), processes)?,
+        None => engine_registry(root, grants.clone())?,
+    };
     registry.register(StudioSurface::new(root, grants.clone()))?;
     registry.register(StudioSurface::collab(root, grants))?;
     registry.refresh();

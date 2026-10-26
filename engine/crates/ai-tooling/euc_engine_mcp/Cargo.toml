@@ -14,6 +14,10 @@ ships = false
 name = "eucalyptus-mcp"
 path = "src/bin/eucalyptus-mcp.rs"
 
+[[bin]]
+name = "eucalyptus-session"
+path = "src/bin/eucalyptus-session.rs"
+
 [dependencies]
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }

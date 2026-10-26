@@ -165,7 +165,7 @@ loom model of the queue if the queue is lock-free.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-05 | todo |
+| P3a | L | MCP-05 | review |
 
 **Goal.** A session can run a game plugin in a child process (crash isolated, memory capped), with a
 warm pool for fast starts, `run_until` and input injection, and call-log replay.

@@ -1,0 +1,335 @@
+//! Process sessions (MCP-06): a game plugin runs in a child `eucalyptus-session`, a crash
+//! ends only its session, a warm child is reused, call logs replay to the same hash, and no
+//! child outlives the server.
+//!
+//! The fixture game crate is built as `crash` together with the child binary, in one cargo
+//! command, so both share one build of every dependency (as `euc_script`'s reload test does).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use euc_agent_surface::{CallContext, Grants, Registry};
+use euc_engine_mcp::{engine_registry, process_registry, replay_calls, ProcessConfig};
+use serde_json::{json, Value};
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn target() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"))
+        .join("debug")
+}
+
+/// The session child binary and the crash fixture library, built once for every test here.
+fn built() -> &'static (PathBuf, PathBuf) {
+    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let status = Command::new(env!("CARGO"))
+            .current_dir(workspace())
+            .args([
+                "build",
+                "-q",
+                "-p",
+                "euc_engine_mcp",
+                "--bin",
+                "eucalyptus-session",
+            ])
+            .args(["-p", "script_fixture_plugin", "--lib"])
+            .env("EUC_FIXTURE_VERSION", "crash")
+            .status()
+            .expect("cargo");
+        assert!(status.success(), "building the server and fixture failed");
+        let dir = std::env::temp_dir().join(format!("euc_mcp_process_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |stem: &str, prefix: &str, suffix: &str| format!("{prefix}{stem}{suffix}");
+        let lib = dir.join(name("crash_fixture", "", std::env::consts::DLL_SUFFIX));
+        std::fs::copy(
+            target().join(name(
+                "script_fixture_plugin",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX,
+            )),
+            &lib,
+        )
+        .unwrap();
+        let exe = dir.join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(
+            target().join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX)),
+            &exe,
+        )
+        .unwrap();
+        (exe, lib)
+    })
+}
+
+fn project(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("euc_mcp_process_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    root
+}
+
+fn server(root: &Path, pool_size: usize) -> Registry {
+    let (exe, _) = built();
+    let mut config = ProcessConfig::load(root, exe.clone());
+    config.pool_size = pool_size;
+    process_registry(root, Grants::all(), config).unwrap()
+}
+
+fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, String> {
+    registry
+        .call(tool, &args, &CallContext::new("test"))
+        .map(|output| output.value)
+        .map_err(|err| err.to_string())
+}
+
+fn alive(pid: u64) -> bool {
+    // A zombie still has a /proc entry; a reaped or killed child shows as gone or `Z`.
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| !stat.contains(") Z "))
+        .unwrap_or(false)
+}
+
+#[test]
+fn process_session_survives_game_panic() {
+    let (_, lib) = built();
+    let root = project("panic");
+    let mut registry = server(&root, 0);
+    let opened = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "plugin": lib.to_str().unwrap() }),
+    )
+    .unwrap();
+    let id = opened["session"].as_str().unwrap().to_string();
+    assert!(id.starts_with('p'), "{opened}");
+    assert_eq!(opened["plugin"]["name"], "fixture");
+    let pid = opened["process"]["pid"].as_u64().unwrap();
+
+    // The fixture seeds three scores on the first tick and adds 1 a tick.
+    let stepped = call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 3 }),
+    )
+    .unwrap();
+    assert_eq!(stepped["alive"], 3, "{stepped}");
+
+    // At score 5 the game panics: the session ends, the server answers.
+    let crashed = call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 10 }),
+    )
+    .unwrap_err();
+    assert!(crashed.contains("crashed"), "{crashed}");
+    assert!(!alive(pid), "the crashed child was reaped");
+    let after = call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 1 }),
+    )
+    .unwrap_err();
+    assert!(after.contains("crashed"), "{after}");
+
+    // The server still runs sessions, in process and in a new child.
+    let local = call(&mut registry, "session_open", json!({})).unwrap();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": local["session"], "ticks": 2 }),
+    )
+    .unwrap();
+    let again = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    assert_ne!(again["session"], opened["session"]);
+}
+
+#[test]
+fn pool_reuses_warm_process() {
+    let root = project("pool");
+    let mut registry = server(&root, 1);
+    let first = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    assert_eq!(first["process"]["warm"], false, "nothing was warm yet");
+    let pid = first["process"]["pid"].clone();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": first["session"], "ticks": 5 }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "session_close",
+        json!({ "session": first["session"] }),
+    )
+    .unwrap();
+
+    let second = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    assert_eq!(second["process"]["warm"], true);
+    assert_eq!(
+        second["process"]["pid"], pid,
+        "the closed session's child is reused"
+    );
+    assert_ne!(second["session"], first["session"]);
+    let status = call(
+        &mut registry,
+        "session_step",
+        json!({ "session": second["session"], "ticks": 1 }),
+    )
+    .unwrap();
+    assert_eq!(
+        status["tick"], 1,
+        "a reused child starts a fresh world: {status}"
+    );
+
+    // A third session while the second is open takes the child the pool started meanwhile.
+    let third = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    assert_eq!(third["process"]["warm"], true);
+    assert_ne!(third["process"]["pid"], pid);
+}
+
+#[test]
+fn no_child_outlives_the_server() {
+    let root = project("orphans");
+    let mut registry = server(&root, 2);
+    let mut pids = Vec::new();
+    for _ in 0..2 {
+        let opened = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+        pids.push(opened["process"]["pid"].as_u64().unwrap());
+    }
+    // Two open sessions plus a pool of two.
+    drop(registry);
+    for pid in pids {
+        assert!(!alive(pid), "child {pid} outlived the server");
+    }
+}
+
+#[test]
+fn replayed_call_log_gives_same_hash() {
+    let root = project("replay");
+    let mut registry = engine_registry(&root, Grants::all()).unwrap();
+    let opened = call(&mut registry, "session_open", json!({})).unwrap();
+    let id = opened["session"].clone();
+    let spawned = call(
+        &mut registry,
+        "ecs_spawn",
+        json!({ "session": id, "components": {
+            "Transform": { "translation": [0.0, 10.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+            "Velocity": { "linear": [0.0, -2.0, 0.0] }
+        }}),
+    )
+    .unwrap();
+    let entity = spawned["entity"].clone();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 7 }),
+    )
+    .unwrap();
+    let until = call(
+        &mut registry,
+        "session_run_until",
+        json!({ "session": id, "max_ticks": 1000, "until": {
+            "entity": entity, "component": "Transform", "pointer": "/translation/1", "below": 0.0
+        }}),
+    )
+    .unwrap();
+    assert_eq!(until["met"], true, "{until}");
+    assert!(until["value"].as_f64().unwrap() < 0.0);
+    let snap = call(&mut registry, "session_snapshot", json!({ "session": id })).unwrap();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 4 }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "session_restore",
+        json!({ "session": id, "snapshot": snap["snapshot"] }),
+    )
+    .unwrap();
+
+    let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
+    let tools: Vec<&str> = log["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            "ecs_spawn",
+            "session_step",
+            "session_run_until",
+            "session_snapshot",
+            "session_step",
+            "session_restore"
+        ]
+    );
+    assert_eq!(log["calls"][1]["tick"], 0);
+    assert_eq!(log["calls"][2]["tick"], 7);
+
+    // A fresh server replays it to the same tick and hash.
+    let mut fresh = engine_registry(&project("replay_fresh"), Grants::all()).unwrap();
+    let report = replay_calls(&mut fresh, &log, &json!({})).unwrap();
+    assert_eq!(report["same_hash"], true, "{report}");
+    assert_eq!(report["same_ticks"], true, "{report}");
+    assert_eq!(report["hash"], log["hash"]);
+
+    // A log with a call changed does not.
+    let mut changed = log.clone();
+    changed["calls"][0]["args"]["components"]["Velocity"]["linear"] = json!([0.0, -3.0, 0.0]);
+    let report = replay_calls(&mut fresh, &changed, &json!({})).unwrap();
+    assert_eq!(report["same_hash"], false, "{report}");
+}
+
+#[test]
+fn a_process_session_call_log_replays_in_process() {
+    let root = project("process_replay");
+    let mut registry = server(&root, 0);
+    let opened = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    let id = opened["session"].clone();
+    call(
+        &mut registry,
+        "ecs_spawn",
+        json!({ "session": id, "components": { "Velocity": { "linear": [1.0, 0.0, 0.0] }, "Transform": { "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] } } }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 30 }),
+    )
+    .unwrap();
+    let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
+    assert_eq!(log["calls"].as_array().unwrap().len(), 2, "{log}");
+    let mut local = engine_registry(&project("process_replay_local"), Grants::all()).unwrap();
+    let report = replay_calls(&mut local, &log, &json!({})).unwrap();
+    assert_eq!(report["same_hash"], true, "{report}");
+}
+
+#[test]
+fn a_plugin_runs_only_in_a_process_session() {
+    let root = project("in_process_plugin");
+    let mut registry = engine_registry(&root, Grants::all()).unwrap();
+    let err = call(
+        &mut registry,
+        "session_open",
+        json!({ "plugin": "game.so" }),
+    )
+    .unwrap_err();
+    assert!(err.contains("mode"), "{err}");
+    let err = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap_err();
+    assert!(err.contains("process sessions"), "{err}");
+
+    // A chosen id is never reused for the next automatic one.
+    call(&mut registry, "session_open", json!({ "id": "s1" })).unwrap();
+    let next = call(&mut registry, "session_open", json!({})).unwrap();
+    assert_eq!(next["session"], "s2");
+}

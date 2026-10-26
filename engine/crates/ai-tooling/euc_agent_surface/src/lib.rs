@@ -50,7 +50,7 @@ pub use audit::{
 pub use euc_agent_surface_macros::agent_tool;
 pub use reflect::{args_from_json, input_schema, unsupported_fields};
 #[cfg(feature = "host")]
-pub use registry::{NamespaceInfo, Registry, RegistryError};
+pub use registry::{CallRouter, NamespaceInfo, Registry, RegistryError};
 
 /// `#[agent_tool]` mistakes, each a compile error (MCP-01). The macro's own tests check that
 /// each message names the problem.

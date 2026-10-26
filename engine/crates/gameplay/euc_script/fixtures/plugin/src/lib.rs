@@ -1,6 +1,7 @@
 //! A game crate for the hot reload tests. `EUC_FIXTURE_VERSION` at build time picks what it
-//! does: `1` scores 1 a tick and keeps a `Spin`, `2` scores 10 a tick and drops `Spin`, and
-//! `panic` panics in `register`.
+//! does: `1` scores 1 a tick and keeps a `Spin`, `2` scores 10 a tick and drops `Spin`,
+//! `panic` panics in `register`, and `crash` scores 1 a tick and panics in its system when a
+//! score reaches 5, as a game with a bug does mid-run (engine MCP's process session tests).
 
 use euc_ecs::{Component, World};
 use euc_script::{export_plugin, GamePlugin};
@@ -65,6 +66,10 @@ impl GamePlugin for Fixture {
             let mut scores = world.query::<&mut Score>();
             for score in scores.iter_mut(world) {
                 score.points += Fixture::step();
+                assert!(
+                    VERSION != "crash" || score.points < 5,
+                    "the fixture crashes at score 5"
+                );
             }
         });
     }
