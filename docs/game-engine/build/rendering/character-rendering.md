@@ -106,13 +106,15 @@ limbus, and that tangent offset moves the iris lookup through the surface's scre
 frame (iris parallax); the albedo is sclera, iris or a black pupil with soft rings, and the
 metallic slot holds the iris mask. Lighting's `eye_direct` shades the sclera Lambertian, the iris
 by light refracted through the cornea (Fresnel in and out, the refracted cosine against the
-cornea's normal: the refraction approximation), and the tear film's GGX over both (the wet
-highlight). `teeth_direct` is an energy-normalised wrapped diffuse, `w` from four parameter bits
+cornea's normal: the refraction approximation, normalised by `EYE_IRIS_NORM` to add no energy
+over the hemisphere, like the teeth wrap), and the tear film's GGX over both (the wet
+highlight). `teeth_direct` is a wrapped diffuse normalised over the hemisphere, `w` from four parameter bits
 of translucency, plus dielectric GGX. Permutations: none added. Both are runtime branches in the
 one `char.gbuffer` pipeline and the one lighting resolve, and registering them leaves a
 skin-only frame bit-identical (`registering_eyes_and_teeth_leaves_skin_frames_identical`). The
 face golden is `lit_face_with_eyes_and_teeth_matches_each_models_twin`: a head in skin with two
-eyes and teeth, every pixel against its model's CPU twin, with the albedo's 8-bit step as slack.
+eyes and teeth, every pixel against its model's CPU twin, with half the albedo's 8-bit sRGB step
+either side as slack (lavapipe's decode is off by up to half a step at dark bytes).
 Also `an_eye_writes_its_iris_pupil_and_mask`, `the_iris_shifts_towards_the_viewer` (fails with
 parallax off) and `a_character_has_one_shading_model`. Limits: the iris plane is taken as the
 cornea's normal in lighting; no sclera transmission, iris caustics or eye AO; area and indirect

@@ -23,8 +23,10 @@
 //! - the sclera as a Lambertian diffuse;
 //! - the iris by the light refracted through the cornea (the **refraction approximation**):
 //!   Fresnel transmission in, the cosine of the refracted direction against the cornea's normal
-//!   (standing in for the iris plane), and Fresnel transmission out. The iris therefore stays
-//!   lit when the light comes from the side, where a plain cosine would be dark;
+//!   (standing in for the iris plane), and Fresnel transmission out, normalised by
+//!   [`EYE_IRIS_NORM`] so it adds no energy over the hemisphere, like the teeth wrap. The iris
+//!   therefore stays lit when the light comes from the side, where a plain cosine would be
+//!   dark;
 //! - the **wet highlight**, the tear film's GGX specular, over both, at the material's
 //!   roughness.
 //!
@@ -41,11 +43,15 @@ pub const EYE_PARAM_BITS: u8 = 0;
 pub const CORNEA_IOR: f32 = 1.376;
 /// The deepest iris [`EyeProfile::iris_depth_mm`] encodes.
 pub const IRIS_DEPTH_MAX_MM: f32 = 5.0;
+/// `2 ∫₀¹ cos_t(μ)(1 − F(μ)) dμ` for [`CORNEA_IOR`]: the iris lobe's hemisphere integral over
+/// Lambert's. Lighting divides the lobe by it, so the iris adds no energy over the hemisphere.
+pub const EYE_IRIS_NORM: f32 = 1.3309;
 
 /// The eye model's evaluation in the lighting resolve (see `euc_renderer::shading_model`).
 pub const EYE_WGSL: &str = r#"
 const EYE_PI: f32 = 3.14159265;
 const EYE_IOR: f32 = 1.376;
+const EYE_IRIS_NORM: f32 = 1.3309;
 
 // Schlick's Fresnel reflectance of the cornea at cosine `c`.
 fn eye_fresnel(c: f32) -> f32 {
@@ -60,7 +66,7 @@ fn eye_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughne
     if (nl > 0.0) {
         // The light refracted by the cornea, against its normal.
         let cos_t = sqrt(max(1.0 - (1.0 - nl * nl) / (EYE_IOR * EYE_IOR), 0.0));
-        iris = cos_t * (1.0 - eye_fresnel(nl)) * (1.0 - eye_fresnel(dot(n, v)));
+        iris = cos_t * (1.0 - eye_fresnel(nl)) * (1.0 - eye_fresnel(dot(n, v))) / EYE_IRIS_NORM;
     }
     let diffuse = base / EYE_PI * mix(sclera, iris, clamp(slot, 0.0, 1.0));
     return diffuse + brdf_cos(n, v, l, vec3<f32>(0.0), roughness, 0.0);
@@ -232,6 +238,32 @@ mod tests {
         assert_eq!(b >> 8 & 255, 128, "2.5 of 5 mm");
         assert_eq!(b >> 16 & 255, 26);
         assert_eq!(b >> 24, 0);
+    }
+
+    #[test]
+    fn iris_lobe_adds_no_energy() {
+        let f0 = ((CORNEA_IOR - 1.0) / (CORNEA_IOR + 1.0)).powi(2) as f64;
+        let ior = f64::from(CORNEA_IOR);
+        let steps = 10_000;
+        let integral: f64 = (0..steps)
+            .map(|i| {
+                let mu = (i as f64 + 0.5) / steps as f64;
+                let cos_t = (1.0 - (1.0 - mu * mu) / (ior * ior)).max(0.0).sqrt();
+                let fresnel = f0 + (1.0 - f0) * (1.0 - mu).powi(5);
+                cos_t * (1.0 - fresnel)
+            })
+            .sum::<f64>()
+            * 2.0
+            / steps as f64;
+        let normalised = integral / f64::from(EYE_IRIS_NORM);
+        assert!(normalised <= 1.0 + 1e-3, "{normalised}");
+        assert!(
+            normalised >= 1.0 - 1e-3,
+            "{normalised}: the constant has drifted"
+        );
+        // The shader's copies of the constants match.
+        assert!(EYE_WGSL.contains(&format!("EYE_IRIS_NORM: f32 = {EYE_IRIS_NORM:?};")));
+        assert!(EYE_WGSL.contains(&format!("EYE_IOR: f32 = {CORNEA_IOR:?};")));
     }
 
     #[test]

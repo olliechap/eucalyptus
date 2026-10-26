@@ -6,7 +6,7 @@
 use euc_char_render::{
     iris_mask, shading_models, skin_lut_layer, skin_lut_sample, skin_shading_model, CharacterDesc,
     CharacterFeature, CharacterId, Characters, EyeProfile, SkinProfile, TeethProfile, CORNEA_IOR,
-    EYE_MODEL_ID, SKIN_MODEL_ID, TEETH_MODEL_ID,
+    EYE_IRIS_NORM, EYE_MODEL_ID, SKIN_MODEL_ID, TEETH_MODEL_ID,
 };
 use euc_lighting::units::{brdf_cos, SurfaceParams};
 use euc_lighting::{
@@ -173,9 +173,10 @@ impl Shot {
         std::array::from_fn(|c| srgb_decode(f32::from(self.albedo[4 * i + c])))
     }
 
-    /// The linear albedo half an 8-bit sRGB step below and above the stored byte: the GPU's
-    /// own decode of the byte lies between them (lavapipe's is off the exact curve by up to a
-    /// few tenths of a percent at dark values, such as an iris).
+    /// The linear albedo half an 8-bit sRGB step below and above the stored byte: any decoder whose
+    /// result re-encodes to the stored byte lies between them. lavapipe's decode is off the exact
+    /// curve by up to +2.4 % at byte 8, about −2 % at bytes 21–39 and +0.7 % near byte 97 (under
+    /// 0.25 % above byte 135), so only dark albedo (iris, pupil) needs the interval.
     fn albedo_bounds(&self, i: usize) -> [[f32; 3]; 2] {
         let byte = |c: usize| f32::from(self.albedo[4 * i + c]);
         [
@@ -288,7 +289,7 @@ fn eye_twin(n: Vec3, v: Vec3, l: Vec3, base: [f32; 3], roughness: f32, slot: f32
         let cos_t = (1.0 - (1.0 - nl * nl) / (CORNEA_IOR * CORNEA_IOR))
             .max(0.0)
             .sqrt();
-        cos_t * (1.0 - fresnel(nl)) * (1.0 - fresnel(n.dot(v)))
+        cos_t * (1.0 - fresnel(nl)) * (1.0 - fresnel(n.dot(v))) / EYE_IRIS_NORM
     } else {
         0.0
     };

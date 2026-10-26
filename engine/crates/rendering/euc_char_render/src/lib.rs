@@ -31,8 +31,8 @@ pub use euc_geometry::{
     PassTimings, SkinWeights, Skinning, SkinningMethod,
 };
 pub use eye::{
-    eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_MODEL_ID, EYE_PARAM_BITS, EYE_WGSL,
-    IRIS_DEPTH_MAX_MM,
+    eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_IRIS_NORM, EYE_MODEL_ID,
+    EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
