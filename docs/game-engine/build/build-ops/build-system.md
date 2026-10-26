@@ -21,7 +21,9 @@
   (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
   `package`, `repro`, `budgets-sync`, `build --profile` (BUILD-07, review; a shipping server
   build refuses a client or tool crate in its closure; `--time` writes clean and incremental times
-  to `target/build-times/` for the baseline a person commits).
+  to `target/build-times/` for the baseline a person commits), `hot-build`, `check-hot-reload`,
+  `codegen` and `schema` (BUILD-09, review: `euc_build::hot` and `euc_build::codegen` hold the
+  logic; the codegen tools themselves are not built yet, so `codegen` names each missing one).
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
 - The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
@@ -35,7 +37,7 @@
   `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
   audio read the clock by design.
 - **Missing:** the editor, console and cook-worker profiles, the committed build-time baseline,
-  hot builds and codegen hooks, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
+  the codegen tools (schema, cvars, bindgen) and `check-hot-reload` in the pre-merge pipeline, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
   4 live (`build.jobs`, `build.sccache`, `build.affected_tests`, `build.pre_merge_timeout_min`).
 
 ## Work packages
@@ -254,7 +256,7 @@ before; `cargo run -p xtask -- check-settings`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BUILD-08, SCRIPT-01 | todo |
+| P3a | M | BUILD-08, SCRIPT-01 | review |
 
 **Scope.** The hot-build driver for scripting's plugin crates, `check-hot-reload` lints, codegen
 stubs that exec missing tools with a clear error.

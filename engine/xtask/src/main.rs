@@ -3,6 +3,7 @@ mod agent_code;
 mod build;
 mod determinism;
 mod filing;
+mod hot;
 mod layers;
 mod plan;
 mod provenance;
@@ -19,6 +20,10 @@ fn main() {
         Some("ci") => ci(args.collect()),
         Some("determinism") => check_determinism(),
         Some("check-plan") => check_plan(),
+        Some("check-hot-reload") => check_hot_reload(args.collect()),
+        Some("codegen") => codegen(false),
+        Some("hot-build") => hot_build(args.collect()),
+        Some("schema") => codegen(true),
         Some("plan") => show_plan(args.collect()),
         Some("package") => package(args.collect()),
         Some("provenance") => verify_provenance(args.collect()),
@@ -34,6 +39,12 @@ fn main() {
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
+            eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
+            eprintln!("       cargo run -p xtask -- codegen");
+            eprintln!(
+                "       cargo run -p xtask -- hot-build -p <plugin crate> [--with <crate>]..."
+            );
+            eprintln!("       cargo run -p xtask -- schema");
             eprintln!("       cargo run -p xtask -- plan [--ready | --json | --file <ID>]");
             eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
@@ -51,6 +62,66 @@ fn build(args: Vec<String>) {
     if let Err(err) = result {
         eprintln!("{err}");
         std::process::exit(1);
+    }
+}
+
+/// Builds a plugin crate's library for a hot reload and reports its build fingerprint
+/// (BUILD-09).
+fn hot_build(args: Vec<String>) {
+    match hot::hot_build(&workspace_root(), args) {
+        Ok(report) => {
+            println!(
+                "hot build {} in {} ms: {}",
+                report.package,
+                report.build_ms,
+                report.library.display()
+            );
+            println!(
+                "abi {} fingerprint {}",
+                report.abi_version, report.fingerprint
+            );
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Lints plugin crates for statics, thread-locals and `'static` borrows, which dangle once the
+/// library unloads (BUILD-09).
+fn check_hot_reload(args: Vec<String>) {
+    match hot::check_hot_reload(&workspace_root(), args) {
+        Ok(checked) => println!("hot-reload check ok: {checked} plugin crates"),
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("hot-reload check failed: plugin crates keep no statics, thread-locals or 'static borrows");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Runs the codegen steps in order, or only the schema export, and writes the freshness stamp
+/// when all of them ran (BUILD-09).
+fn codegen(schema_only: bool) {
+    match hot::codegen(&workspace_root(), hot::codegen_steps(schema_only)) {
+        Ok(stamp) => println!(
+            "codegen ok: {} steps at {}",
+            stamp.steps.len(),
+            stamp.commit
+        ),
+        Err(stamp) => {
+            let failed = stamp
+                .steps
+                .iter()
+                .filter(|(_, o)| !matches!(o, euc_build::codegen::CodegenOutcome::Ran { .. }))
+                .count();
+            eprintln!(
+                "codegen failed: {failed} of {} steps did not run",
+                stamp.steps.len()
+            );
+            std::process::exit(1);
+        }
     }
 }
 
