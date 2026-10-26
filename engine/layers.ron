@@ -86,6 +86,9 @@
         "euc_client": 5,
         "euc_agents": 6,
         "euc_engine_mcp": 6,
+        // The typed client (MCP-08): generated from the catalogue; it depends on no euc_* crate
+        // but euc_agent_surface, and tests against euc_engine_mcp as a dev-dependency.
+        "euc_engine_mcp_client": 6,
         "euc_knowledge": 6,
         "euc_verify": 6,
         // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
