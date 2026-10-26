@@ -183,25 +183,26 @@ fn draw_wgsl() -> String {
 }
 
 /// The linear albedo `r.char.debug_view` `profile` gives each skin family: sixteen colours far
-/// apart from each other and from the neutral grey (0.5) of characters without skin
-/// (Trubetskoy's distinct colours, read as linear).
+/// apart from each other and from the neutral grey (0.5) of characters without skin.
+/// Trubetskoy's distinct colours, converted from sRGB to linear so they look as he chose them
+/// once lit and encoded; read as linear, the pale ones washed out to near white.
 pub const PROFILE_PALETTE: [[f32; 3]; 16] = [
-    [0.902, 0.098, 0.294],
-    [0.235, 0.706, 0.294],
-    [1.0, 0.882, 0.098],
-    [0.263, 0.388, 0.847],
-    [0.961, 0.510, 0.192],
-    [0.569, 0.118, 0.706],
-    [0.275, 0.941, 0.941],
-    [0.941, 0.196, 0.902],
-    [0.737, 0.965, 0.047],
-    [0.980, 0.745, 0.831],
-    [0.0, 0.502, 0.502],
-    [0.863, 0.745, 1.0],
-    [0.604, 0.388, 0.141],
-    [1.0, 0.980, 0.784],
-    [0.502, 0.0, 0.0],
-    [0.0, 0.0, 0.502],
+    [0.7914, 0.0097, 0.0703],
+    [0.0451, 0.4566, 0.0703],
+    [1.0, 0.7523, 0.0097],
+    [0.0562, 0.1246, 0.6866],
+    [0.9136, 0.2234, 0.0307],
+    [0.2836, 0.013, 0.4566],
+    [0.0615, 0.871, 0.871],
+    [0.871, 0.0319, 0.7914],
+    [0.5025, 0.9222, 0.0037],
+    [0.9551, 0.5148, 0.6577],
+    [0.0, 0.2159, 0.2159],
+    [0.7162, 0.5148, 1.0],
+    [0.3232, 0.1246, 0.0176],
+    [1.0, 0.9551, 0.5771],
+    [0.2159, 0.0, 0.0],
+    [0.0, 0.0, 0.2159],
 ];
 
 /// A mesh characters are made from.
@@ -1578,7 +1579,16 @@ mod tests {
 
     #[test]
     fn profile_palette_colours_are_far_apart_and_from_grey() {
+        // Measured as shown: after the sRGB encode of the output.
+        let encode = |c: f32| {
+            if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        };
         let distance = |a: [f32; 3], b: [f32; 3]| {
+            let (a, b) = (a.map(encode), b.map(encode));
             ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
         };
         for (i, a) in PROFILE_PALETTE.iter().enumerate() {
@@ -1593,7 +1603,7 @@ mod tests {
         // Every entry is in the shader.
         let wgsl = draw_wgsl();
         assert!(!wgsl.contains("{PROFILE_PALETTE}"));
-        assert_eq!(wgsl.matches("vec3<f32>(0.902").count(), 1);
+        assert_eq!(wgsl.matches("vec3<f32>(0.7914").count(), 1);
     }
 
     #[test]
