@@ -80,7 +80,7 @@ impl AgentSurface for MemorySurface {
                 "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
                 Permission::SessionManage,
             )
-.example("Sample one allocation in 64", serde_json::json!({"rate": 64}))
+            .example("Sample one allocation in 64", serde_json::json!({"rate": 64}))
             .input(json!({
                 "type": "object",
                 "properties": { "rate": { "type": "integer", "minimum": 0, "maximum": 65536 } },
@@ -93,7 +93,7 @@ impl AgentSurface for MemorySurface {
                 "Records a named marker: samples taken after it belong to it. Marking a name again moves it to now.",
                 Permission::SessionManage,
             )
-.example("Mark the heap", serde_json::json!({"name": "level-loaded"}))
+            .example("Mark the heap", serde_json::json!({"name": "level-loaded"}))
             .input(json!({
                 "type": "object",
                 "properties": { "name": mark_name() },
@@ -106,7 +106,7 @@ impl AgentSurface for MemorySurface {
                 "Sampled allocations made between marks from and to (now when to is left out) that are still live, grouped by call site and tag, with estimated live bytes and counts, largest first. Sites are return addresses.",
                 Permission::WorldRead,
             )
-.example("Growth since a mark", serde_json::json!({"from": "level-loaded"}))
+            .example("Growth since a mark", serde_json::json!({"from": "level-loaded"}))
             .input(json!({
                 "type": "object",
                 "properties": {

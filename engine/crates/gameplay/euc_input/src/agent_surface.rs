@@ -440,7 +440,7 @@ impl AgentSurface for InputSurface {
                 "The session's input actions: id, name, kind, whether it goes into a network frame, required, and buffer window. A session no game gave a map uses the sandbox actions.",
                 Permission::WorldRead,
             )
-.example("The actions", serde_json::json!({"session": "s1"}))
+            .example("The actions", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
                 "input_list_contexts",
@@ -448,7 +448,7 @@ impl AgentSurface for InputSurface {
                 "A player's active context stack, highest priority first, with each context's bindings.",
                 Permission::WorldRead,
             )
-.example("The input contexts", serde_json::json!({"session": "s1"}))
+            .example("The input contexts", serde_json::json!({"session": "s1"}))
             .input(with_player.clone()),
             ToolDesc::new(
                 "input_schema",
@@ -456,7 +456,7 @@ impl AgentSurface for InputSurface {
                 "The net buttons and axes every input frame follows, and the schema hash netcode and recordings check.",
                 Permission::WorldRead,
             )
-.example("The input schema", serde_json::json!({"session": "s1"}))
+            .example("The input schema", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
                 "input_action_state",
@@ -464,7 +464,7 @@ impl AgentSurface for InputSurface {
                 "A player's action values at the session's current tick, from the frame injected for it, and whether that frame is synthesized. `actions` limits the names.",
                 Permission::WorldRead,
             )
-.example("Every action's value", serde_json::json!({"session": "s1"}))
+            .example("Every action's value", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -481,7 +481,7 @@ impl AgentSurface for InputSurface {
                 "Queues frames holding these action values for a player from the session's current tick for `ticks` ticks, in place of devices. Every injected frame carries the SYNTHESIZED flag. Actions not named are at rest; at most three buttons may change in one tick.",
                 Permission::WorldWrite,
             )
-.example("Jump and move right", serde_json::json!({"session": "s1", "actions": {"jump": true, "move": [1.0, 0.0]}}))
+            .example("Jump and move right", serde_json::json!({"session": "s1", "actions": {"jump": true, "move": [1.0, 0.0]}}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -499,7 +499,7 @@ impl AgentSurface for InputSurface {
                 "Starts recording the frames of these players (player 0 by default) from the current tick.",
                 Permission::WorldWrite,
             )
-.example("Start recording", serde_json::json!({"session": "s1"}))
+            .example("Start recording", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -516,7 +516,7 @@ impl AgentSurface for InputSurface {
                 "Stops the recording and keeps it in the session: its id, frame count, and the size and hash of its .mrec encoding.",
                 Permission::WorldWrite,
             )
-.example("Stop recording", serde_json::json!({"session": "s1"}))
+            .example("Stop recording", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
                 "input_diff_recordings",
@@ -524,7 +524,7 @@ impl AgentSurface for InputSurface {
                 "Where two recordings from input_record_stop first differ, in any sessions: player, tick and field, or `same`.",
                 Permission::WorldRead,
             )
-.example("Two runs of the same input", serde_json::json!({"a": "recordings/run-1.inputs", "b": "recordings/run-2.inputs"}))
+            .example("Two runs of the same input", serde_json::json!({"a": "recordings/run-1.inputs", "b": "recordings/run-2.inputs"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -540,7 +540,7 @@ impl AgentSurface for InputSurface {
                 "The input debug overlay's page for a player as text lines: tick, synthesized flag, context stack and every action's live value.",
                 Permission::WorldRead,
             )
-.example("What the player is pressing", serde_json::json!({"session": "s1"}))
+            .example("What the player is pressing", serde_json::json!({"session": "s1"}))
             .input(with_player),
         ]
     }

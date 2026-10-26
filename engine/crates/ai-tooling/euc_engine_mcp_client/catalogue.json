@@ -1,0 +1,5525 @@
+{
+  "engine_build": "0.1.0",
+  "namespaces": [
+    {
+      "name": "ai",
+      "summary": "Brains in each headless session: list, inspect, trace over a window, set blackboard keys, emit stimuli, squads, stats, and brain asset validation.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "kind": "gunshot",
+                "pos": [
+                  4.0,
+                  0.0,
+                  2.0
+                ],
+                "session": "s1"
+              },
+              "title": "A gunshot near the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "instigator": {
+                "description": "An entity id such as `3v1`.",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "gunshot",
+                  "footstep",
+                  "explosion",
+                  "shout"
+                ]
+              },
+              "pos": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "radius_m": {
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "kind",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "ai_emit_stimulus",
+          "permission": "world.write",
+          "summary": "Sends a gunshot, footstep, explosion or shout that brains within `radius_m` (30 by default) hear next tick.",
+          "title": "Emit a stimulus",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "session": "s1"
+              },
+              "title": "An agent's brain"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "ai_inspect",
+          "permission": "world.read",
+          "summary": "One brain's whole state: asset, LOD, faction, squad, state path, running tree and its running nodes, every blackboard key with its value, what it perceives, the actions it asked for, and its squad role and attack token.",
+          "title": "Inspect a brain",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Every brain"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ai_list_brains",
+          "permission": "world.read",
+          "summary": "Every brain in the session in entity order: its asset, AI LOD, state path, highest awareness of any target, squad and whether it is traced.",
+          "title": "List brains",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "members": [
+                  "3v1",
+                  "4v1"
+                ],
+                "session": "s1"
+              },
+              "title": "A squad of two"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "members": {
+                "items": {
+                  "description": "An entity id such as `3v1`.",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "members"
+            ],
+            "type": "object"
+          },
+          "name": "ai_make_squad",
+          "permission": "world.write",
+          "summary": "Puts brains in a new squad, in the order given (the first leads). The squad coordinator gives them roles and attack tokens from the next tick.",
+          "title": "Make a squad",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "key": "target",
+                "session": "s1",
+                "value": "5v1"
+              },
+              "title": "Point an agent at a target"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "session",
+              "entity",
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "ai_set_blackboard",
+          "permission": "world.write",
+          "summary": "Writes one key of a brain's blackboard (a bool, number, [x, y, z] or entity id by the key's type) and wakes the brain.",
+          "title": "Set a blackboard key",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "asset": "content/ai/guard.btree.ron",
+                "session": "s1"
+              },
+              "title": "A brain from a behaviour asset"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "asset": {
+                "type": "string"
+              },
+              "at": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "faction": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "look": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "trace": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "session",
+              "asset"
+            ],
+            "type": "object"
+          },
+          "name": "ai_spawn_brain",
+          "permission": "world.write",
+          "summary": "Spawns an entity with a brain, perception and a transform. `asset` is a built-in brain (`example_guard`, `example_soldier`) or `.brain.ron` text. The first call adds behaviour to the session; brains see only with physics in the session.",
+          "title": "Spawn a brain",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "A target to perceive"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "faction": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ai_spawn_target",
+          "permission": "world.write",
+          "summary": "Spawns an entity brains can perceive, of `faction` (1 by default).",
+          "title": "Spawn a target",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "squad": "6v1"
+              },
+              "title": "A squad's members and orders"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "squad": {
+                "description": "An entity id such as `3v1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "squad"
+            ],
+            "type": "object"
+          },
+          "name": "ai_squad_info",
+          "permission": "world.read",
+          "summary": "A squad's members with their roles, targets and attack tokens, and who holds a token on each target.",
+          "title": "Read a squad",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Brain timings"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ai_stats",
+          "permission": "world.read",
+          "summary": "Brains by AI LOD, how many are in combat, and last tick's perception counts (candidates, sight checks, rays, deferred, heard).",
+          "title": "AI stats",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "session": "s1"
+              },
+              "title": "An agent's recent decisions"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "ai_trace",
+          "permission": "world.write",
+          "summary": "Turns tracing on for one brain, steps the session `ticks` ticks (at most 3600), and returns a record per think: state, transitions, tree nodes run and their results, actions, perception, role and token. Tracing goes back off afterwards unless it was on.",
+          "title": "Trace a brain",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "asset": "content/ai/guard.btree.ron"
+              },
+              "title": "Check a behaviour asset"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "asset": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asset"
+            ],
+            "type": "object"
+          },
+          "name": "ai_validate_asset",
+          "permission": "asset.read",
+          "summary": "Parses and cooks `.brain.ron` text against the built-in tasks. Returns its trees, keys and states, or the errors.",
+          "title": "Validate a brain asset",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "anim",
+      "summary": "Animated characters in a headless session: graph state, parameters, poses and skeleton and foot IK debug lines.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "session": "s1"
+              },
+              "title": "Bones of a character"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`, from anim_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "anim_debug_lines",
+          "permission": "world.read",
+          "summary": "The debug draw lines for an entity, in world metres: one line per bone from parent to child, and a three-line cross at each foot IK goal from the last solve (none without ground to plant on).",
+          "title": "Skeleton and IK goal lines",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "session": "s1"
+              },
+              "title": "A character's pose"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`, from anim_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "anim_dump_pose",
+          "permission": "world.read",
+          "summary": "An entity's last evaluated pose: each joint's name, parent, local translation, rotation and scale, and model-space position, with the pose's hash and the skinning palette's hash relative to the world origin.",
+          "title": "Dump a pose",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "session": "s1"
+              },
+              "title": "A character's state machine"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`, from anim_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "anim_get_state",
+          "permission": "world.read",
+          "summary": "One entity's graph state as reflected data: each parameter with its value as set (and what the graph reads, for an eased float), and each state machine's state, seconds in it and crossfade weight.",
+          "title": "Read graph state",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Animated entities"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "anim_list",
+          "permission": "world.read",
+          "summary": "The entities with an animation graph in entity order, with the graph's name and each state machine's current state.",
+          "title": "List animated entities",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "3v1",
+                "name": "speed",
+                "session": "s1",
+                "value": 2.5
+              },
+              "title": "Set the run speed"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `3v1`, from anim_list.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "session",
+              "entity",
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "anim_set_param",
+          "permission": "world.write",
+          "summary": "Sets one parameter of an entity's graph: a number for a float, true or false for a toggle, a whole number for an int, and true to fire an event for the next tick. Returns the graph state; the pose changes on the next step.",
+          "title": "Set a graph parameter",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The locomotion demo"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "position": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "anim_spawn_demo",
+          "permission": "world.write",
+          "summary": "Installs the animation systems in a session if it has none, and spawns the neutral fixture biped playing the walker graph (a `speed` float and a `still` toggle) with foot IK, at a position (default the origin). Returns the entity. Step the session to evaluate it.",
+          "title": "Spawn a demo character",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "asset",
+      "summary": "Find, inspect and preview the project's assets (PNG images, WAV audio, glTF meshes and RON data), cook them, and check them against the validation rules.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "asset_cache_stats",
+          "permission": "asset.read",
+          "summary": "Returns the project's derived-data cache: its entry count and size against cook.ddc_local_max_gb. Does not create the cache.",
+          "title": "Read the cook cache",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "mode": {
+                "default": "development",
+                "enum": [
+                  "development",
+                  "playtest",
+                  "release"
+                ]
+              },
+              "target": {
+                "default": "pc-client",
+                "enum": [
+                  "editor",
+                  "pc-client",
+                  "pc-server"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_cook",
+          "permission": "asset.write",
+          "summary": "Cooks a content folder for a target through the derived-data cache, under cook.max_memory_gb, re-cooking the cook.verify_sample_pct share uncached to check it is deterministic. Playtest and release cooks write a package. Returns the report lines, errors, cache counters and memory use.",
+          "title": "Cook content",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "maximum": 16,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kinds": {
+                "items": {
+                  "enum": [
+                    "hard",
+                    "soft",
+                    "build"
+                  ]
+                },
+                "type": "array"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_dependencies",
+          "permission": "asset.read",
+          "summary": "What an asset needs, following hard, soft and build edges (all by default) to `depth` levels: the nodes with their paths and every edge.",
+          "title": "Asset dependencies",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "maximum": 16,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kinds": {
+                "items": {
+                  "enum": [
+                    "hard",
+                    "soft",
+                    "build"
+                  ]
+                },
+                "type": "array"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_dependents",
+          "permission": "asset.read",
+          "summary": "What needs an asset, following edges backwards to `depth` levels: the nodes with their paths and every edge.",
+          "title": "Asset dependents",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "id": {
+                "description": "An asset id in UUID form.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A content-relative path, or `source#sub/path` for a sub-asset.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_get",
+          "permission": "asset.read",
+          "summary": "One asset's record from the content folder's database: id, type, path, parent, tags, extracted metadata, description, budget profile, importer, source hash, provenance count, stored validation results and direct dependencies.",
+          "title": "Read an asset record",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "engine/content/meshes/box.gltf"
+              },
+              "title": "The engine's box mesh"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "Relative to the project root, such as `engine/content/meshes/box.gltf`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "asset_inspect",
+          "permission": "asset.read",
+          "summary": "Decodes one asset and returns its facts: image size, audio format and length, mesh vertex and triangle counts with bounds, or RON data as JSON.",
+          "title": "Inspect an asset",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "description": "Folder relative to the project root. Default: the whole project.",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "image",
+                  "audio",
+                  "mesh",
+                  "data"
+                ]
+              },
+              "limit": {
+                "default": 100,
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_list",
+          "permission": "asset.read",
+          "summary": "Lists asset files (PNG, WAV, glTF, RON) under a folder, with kind and size. Skips hidden folders and build output.",
+          "title": "List assets",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "engine/content/meshes/box.gltf"
+              },
+              "title": "Preview the box mesh"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "Relative to the project root, such as `engine/content/meshes/box.gltf`.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "pitch": {
+                "default": 0,
+                "maximum": 60,
+                "minimum": -60,
+                "type": "number"
+              },
+              "size": {
+                "default": 384,
+                "maximum": 1024,
+                "minimum": 64,
+                "type": "integer"
+              },
+              "yaw": {
+                "default": 0,
+                "maximum": 360,
+                "minimum": -360,
+                "type": "number"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "asset_preview",
+          "permission": "capture",
+          "summary": "Returns a PNG you can look at: a glTF mesh drawn by the CPU preview renderer, or a PNG image as it is. Turn the mesh camera with yaw and pitch in degrees.",
+          "title": "Preview an asset",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "id": {
+                "description": "An asset id in UUID form.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A content-relative path, or `source#sub/path` for a sub-asset.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_provenance",
+          "permission": "asset.read",
+          "summary": "An asset's provenance, oldest first: the bytes each entry describes, who or what made them, the licence, and who approved them, if anyone. A sub-asset shows its source's.",
+          "title": "Asset provenance",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "name_contains": {
+                "type": "string"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "origin": {
+                "enum": [
+                  "human",
+                  "agent",
+                  "generated",
+                  "third_party",
+                  "procedural"
+                ]
+              },
+              "path_prefix": {
+                "type": "string"
+              },
+              "tags_all": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tags_any": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "types": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "validation": {
+                "enum": [
+                  "info",
+                  "warning",
+                  "error",
+                  "ship_blocker"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_query",
+          "permission": "asset.read",
+          "summary": "Assets matching every filter given, sorted by path, one page at a time: types, tags (all or any), path prefix, name, the newest provenance origin, and stored validation severity.",
+          "title": "Query assets",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/meshes/crate.gltf"
+              },
+              "title": "Record a written asset"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "licence": {
+                "description": "SPDX expression; LicenseRef-Studio-Internal when left out.",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "task": {
+                "description": "The task-board id the write is for.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "asset_record_write",
+          "permission": "asset.write",
+          "summary": "Records that this agent wrote the file at `path` (content-relative): hashes its bytes and appends an agent provenance entry with this run and `task`, creating the asset's record and .meta when it has none. Bytes already recorded add nothing. It never approves; a person does that on the task board.",
+          "title": "Record an agent's write",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "text": "box"
+              },
+              "title": "Meshes named box"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "k": {
+                "default": 20,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "name": "asset_search",
+          "permission": "asset.read",
+          "summary": "Full-text BM25 search over asset names, paths, types, tags and descriptions, with prefix matching on the last word. Ranking by meaning is the caller's job.",
+          "title": "Search assets",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
+              "trigger": {
+                "default": "pre_cook",
+                "enum": [
+                  "on_save",
+                  "on_import",
+                  "pre_cook",
+                  "pre_ship"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_validate",
+          "permission": "asset.read",
+          "summary": "Runs the validation rules for a trigger over the registered assets of a content folder (those with a .meta) and returns each result with its severity, and whether any blocks a cook.",
+          "title": "Validate content",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "audio",
+      "summary": "A headless audio engine: load the project's sound banks, post events, list buses and voices, read voice stats, and record the mix to WAV.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "ms": {
+                "default": 1000,
+                "maximum": 60000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "audio_capture",
+          "permission": "capture",
+          "summary": "Renders the next milliseconds of the mix on the calling thread, off the real-time path, and writes it as 16-bit WAV under .eucalyptus/captures/audio/. Returns the file, the peak and the RMS level.",
+          "title": "Record the mix",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "audio_list",
+          "permission": "world.read",
+          "summary": "Lists the loaded banks and events, the bus tree with volumes, and every voice playing or virtual, with its event, media, bus and priority.",
+          "title": "List buses and voices",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "bank": "content/sounds/bank.ron"
+              },
+              "title": "A sound bank"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bank": {
+                "description": "Relative to the project root, such as `content/sounds/bank.ron`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "bank"
+            ],
+            "type": "object"
+          },
+          "name": "audio_load_bank",
+          "permission": "world.write",
+          "summary": "Loads a sound bank (RON) from the project into the headless engine, with the <media>.wav files its events play from the bank's folder.",
+          "title": "Load a sound bank",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "ms": {
+                "default": 100,
+                "maximum": 60000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "audio_mix",
+          "permission": "world.write",
+          "summary": "Renders some milliseconds of the mix and drops it, so voices advance and end. Returns the peak and the stats after.",
+          "title": "Advance the mix",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "event": "ui_click"
+              },
+              "title": "Play an event"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "event": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "type": "object"
+          },
+          "name": "audio_post",
+          "permission": "world.write",
+          "summary": "Posts a loaded event in 2D, with optional parameter values. Says whether it played, or why its limits refused it.",
+          "title": "Post an event",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "audio_stats",
+          "permission": "world.read",
+          "summary": "Real and virtual voices against their limits, instances, frames rendered, media memory, and refused, stolen and dropped voices.",
+          "title": "Read voice stats",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "char",
+      "summary": "The skinned characters in a session, and a capture of a twisted arm skinned with linear blending beside dual quaternions.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "twist_deg": {
+                "maximum": 180,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "name": "char_capture",
+          "permission": "capture",
+          "summary": "Renders the built-in arm twisted about its length on this machine's adapter: linear blending on the left, dual quaternions on the right. Returns each arm's middle cross-section against its rest size (1 keeps it, 0 collapses), the characters each view drew, the skinned vertices and the image.",
+          "title": "Capture the twist comparison",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Characters in a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "char_list",
+          "permission": "world.read",
+          "summary": "The session's entities with a SkinnedCharacter: mesh id, position, scale, fade, whether it casts shadows, its pose's joint count and its LOD (always full until the LOD chain lands).",
+          "title": "List characters",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "ecs",
+      "summary": "Entities and components inside a session's world, and its system schedule.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "session": "s1"
+              },
+              "title": "Remove an entity"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "An entity id such as `0v1`.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "ecs_despawn",
+          "permission": "world.write",
+          "summary": "Removes an entity and its components (and its children) from a session.",
+          "title": "Despawn an entity",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Every entity"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 50,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "with": {
+                "items": {
+                  "enum": [
+                    "Name",
+                    "Transform",
+                    "Velocity"
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ecs_query",
+          "permission": "world.read",
+          "summary": "Lists live entities with their component values, optionally only those that have every listed component.",
+          "title": "Query entities",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The system schedule"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ecs_schedule",
+          "permission": "world.read",
+          "summary": "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
+          "title": "Show the schedule",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "component": "Name",
+                "entity": "0v1",
+                "session": "s1",
+                "value": "crate"
+              },
+              "title": "Rename an entity"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "component": {
+                "enum": [
+                  "Name",
+                  "Transform",
+                  "Velocity"
+                ]
+              },
+              "entity": {
+                "description": "An entity id such as `0v1`.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "value": {
+                "description": "The component's JSON value; see the schemas on ecs_spawn."
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "component",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "ecs_set",
+          "permission": "world.write",
+          "summary": "Adds a component to an entity or replaces its value.",
+          "title": "Set a component",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "An empty entity"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "components": {
+                "additionalProperties": false,
+                "description": "Component values by name, such as {\"Name\": \"crate\", \"Transform\": {\"translation\": [0, 1, 0]}}.",
+                "properties": {
+                  "Name": {
+                    "type": "string"
+                  },
+                  "Transform": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "rotation": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": "array"
+                      },
+                      "scale": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "translation": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "Velocity": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "linear": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "ecs_spawn",
+          "permission": "world.write",
+          "summary": "Spawns an entity in a session, with optional components given by name. Returns its id.",
+          "title": "Spawn an entity",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "engine",
+      "summary": "Engine status and the module catalogue: what each module has built and what is still to do.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "ecs"
+              },
+              "title": "Example"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The module name from engine_modules, such as `ecs` or `engine-mcp`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "engine_module",
+          "permission": "catalogue.read",
+          "summary": "Returns one module's spec summary: crates, phase, the full done and still-to-do status, its sections, and the spec path to read for detail.",
+          "title": "Read a module",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "group": {
+                "description": "Only this group, such as `core` or `rendering`.",
+                "type": "string"
+              },
+              "started": {
+                "description": "Only modules that have (true) or have not (false) been started.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "name": "engine_modules",
+          "permission": "catalogue.read",
+          "summary": "Lists the engine modules from their specs: group, layer, crates, whether work has started, and the first thing still to do.",
+          "title": "List engine modules",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "engine_status",
+          "permission": "catalogue.read",
+          "summary": "Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.",
+          "title": "Engine status",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "gameplay",
+      "summary": "Check the project's movement params and scenario assets, and run a movement scenario headless on the standard traversal course.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "params_asset": {
+                "description": "A .move.ron file relative to the project root. Default: the engine's template params.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "scenario": {
+                "description": "A scenario's RON text, instead of a file.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "scenario_asset": {
+                "description": "A .scenario.ron file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "seed": {
+                "description": "Recorded in the report. Nothing in a movement scenario is random yet.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "gameplay_run_scenario",
+          "permission": "session.manage",
+          "summary": "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run.",
+          "title": "Run a scenario",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "asset_kinds": {
+                "description": "Which kinds to check. Default: both.",
+                "items": {
+                  "enum": [
+                    "movement",
+                    "scenario"
+                  ]
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "type": "object"
+          },
+          "name": "gameplay_validate_assets",
+          "permission": "asset.read",
+          "summary": "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
+          "title": "Validate gameplay assets",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "games",
+      "summary": "Make a new game: the questions, a dry run of what the answers make, and making it with its settings, modules, design notes and starter tasks.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "Harbour Run"
+              },
+              "title": "A new game"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "choices": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "description": "Option ids by question id, from games_questions: {\"dimension\": \"2d\", \"platforms\": [\"windows\", \"linux\"]}. Questions left out take the recommended answer.",
+                "type": "object"
+              },
+              "description": {
+                "description": "One optional sentence about the game. It goes into the design notes.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "games_create",
+          "permission": "asset.write",
+          "summary": "Makes the planned game: engine/games/<slug>/ as a plugin crate in the workspace, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that already exists.",
+          "title": "Make a new game",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "Harbour Run"
+              },
+              "title": "What creating a game would do"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "choices": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "description": "Option ids by question id, from games_questions: {\"dimension\": \"2d\", \"platforms\": [\"windows\", \"linux\"]}. Questions left out take the recommended answer.",
+                "type": "object"
+              },
+              "description": {
+                "description": "One optional sentence about the game. It goes into the design notes.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "games_plan",
+          "permission": "catalogue.read",
+          "summary": "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
+          "title": "Plan a new game",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "games_questions",
+          "permission": "catalogue.read",
+          "summary": "Lists the questions the studio asks when a person makes a new game, step by step, with each option's one-line effect, the recommended answer and the phase of options that cannot be picked yet. Also lists the games already in the project.",
+          "title": "New-game questions",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "input",
+      "summary": "A session's input actions, contexts and frame schema, action values injected as synthesized frames, frame recordings and their diffs, and the input debug overlay.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Every action's value"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "actions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_action_state",
+          "permission": "world.read",
+          "summary": "A player's action values at the session's current tick, from the frame injected for it, and whether that frame is synthesized. `actions` limits the names.",
+          "title": "Read action values",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "a": "recordings/run-1.inputs",
+                "b": "recordings/run-2.inputs"
+              },
+              "title": "Two runs of the same input"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "a": {
+                "type": "string"
+              },
+              "b": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "a",
+              "b"
+            ],
+            "type": "object"
+          },
+          "name": "input_diff_recordings",
+          "permission": "world.read",
+          "summary": "Where two recordings from input_record_stop first differ, in any sessions: player, tick and field, or `same`.",
+          "title": "Diff input recordings",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "actions": {
+                  "jump": true,
+                  "move": [
+                    1.0,
+                    0.0
+                  ]
+                },
+                "session": "s1"
+              },
+              "title": "Jump and move right"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "actions": {
+                "description": "{name: value}: true or false for a button, a number for a 1D axis, [x, y] for a 2D axis.",
+                "type": "object"
+              },
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "name": "input_inject",
+          "permission": "world.write",
+          "summary": "Queues frames holding these action values for a player from the session's current tick for `ticks` ticks, in place of devices. Every injected frame carries the SYNTHESIZED flag. Actions not named are at rest; at most three buttons may change in one tick.",
+          "title": "Inject input",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The actions"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_list_actions",
+          "permission": "world.read",
+          "summary": "The session's input actions: id, name, kind, whether it goes into a network frame, required, and buffer window. A session no game gave a map uses the sandbox actions.",
+          "title": "List input actions",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The input contexts"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_list_contexts",
+          "permission": "world.read",
+          "summary": "A player's active context stack, highest priority first, with each context's bindings.",
+          "title": "List input contexts",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "What the player is pressing"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_overlay",
+          "permission": "world.read",
+          "summary": "The input debug overlay's page for a player as text lines: tick, synthesized flag, context stack and every action's live value.",
+          "title": "Input debug overlay",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Start recording"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "players": {
+                "items": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "seed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_record_start",
+          "permission": "world.write",
+          "summary": "Starts recording the frames of these players (player 0 by default) from the current tick.",
+          "title": "Start an input recording",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Stop recording"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_record_stop",
+          "permission": "world.write",
+          "summary": "Stops the recording and keeps it in the session: its id, frame count, and the size and hash of its .mrec encoding.",
+          "title": "Stop an input recording",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The input schema"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_schema",
+          "permission": "world.read",
+          "summary": "The net buttons and axes every input frame follows, and the schema hash netcode and recordings check.",
+          "title": "Input frame schema",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "io",
+      "summary": "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "io_misses",
+          "permission": "world.read",
+          "summary": "The most recent requests that finished after their deadline, newest first: what was read, its priority, category and tag, and how late it was.",
+          "title": "Recent deadline misses",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "io_mounts",
+          "permission": "world.read",
+          "summary": "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+          "title": "Mount stack",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "io_overlay",
+          "permission": "world.read",
+          "summary": "The diagnostics overlay's streaming page as data and as text lines: residency per category with fill, the queue, the prefetch share and the newest deadline misses.",
+          "title": "Streaming overlay page",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "enum": [
+                  "textures",
+                  "geometry",
+                  "audio",
+                  "animation",
+                  "collision",
+                  "world",
+                  "misc"
+                ]
+              },
+              "top": {
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "io_residency",
+          "permission": "world.read",
+          "summary": "Each streaming category's budget and use, and the largest resident assets with their finest level, bytes, eviction score (lower goes first) and whether they are pinned. `category` keeps one category; `top` caps the assets (default 50).",
+          "title": "Residency by category",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "io_stats",
+          "permission": "world.read",
+          "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read and unclaimed, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
+          "title": "IO stats",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "kernel",
+      "summary": "Each headless session's runtime kernel: tick rate, frames, job pool, plugins and latency markers, and pausing, stepping and retiming it.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Job system counters"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_job_stats",
+          "permission": "world.read",
+          "summary": "Jobs the session's pool has taken, finished and seen panic, and its workers. Per-priority wait times are not recorded yet.",
+          "title": "Job pool stats",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Input to display latency"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_latency",
+          "permission": "world.read",
+          "summary": "The last finished frame's latency markers, in nanoseconds of wall time, and each span between them in microseconds. A headless session marks only its sim start and end.",
+          "title": "Latency markers",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Pause the session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_pause",
+          "permission": "session.manage",
+          "summary": "Pauses the session's tick loop: kernel_step_frames still runs frames, but they run no ticks. Sessions open paused.",
+          "title": "Pause the tick loop",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Loaded plugins"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_plugins",
+          "permission": "world.read",
+          "summary": "The engine plugins the session's app runs, in the order they were added.",
+          "title": "Kernel plugins",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Resume the session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_resume",
+          "permission": "session.manage",
+          "summary": "Resumes the tick loop, so each frame from kernel_step_frames runs the ticks its time covers.",
+          "title": "Resume the tick loop",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "hz": 30,
+                "session": "s1"
+              },
+              "title": "Tick at 30 Hz"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "hz": {
+                "maximum": 240,
+                "minimum": 10,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "hz"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_set_tick_rate",
+          "permission": "session.manage",
+          "summary": "Changes the session's fixed tick rate, 10 to 240 Hz. Systems read it as the TickRate resource, so each tick covers 1/hz seconds.",
+          "title": "Set the tick rate",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "scale": 0.5,
+                "session": "s1"
+              },
+              "title": "Half speed"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "scale": {
+                "maximum": 8.0,
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "scale"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_set_time_scale",
+          "permission": "session.manage",
+          "summary": "Scales the game time each frame from kernel_step_frames covers: 0.5 is half speed, 2 double. Ticks keep their length.",
+          "title": "Set the time scale",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The session's clock"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_status",
+          "permission": "world.read",
+          "summary": "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, and its time scale.",
+          "title": "Kernel status",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "count": 60,
+                "session": "s1"
+              },
+              "title": "One second of frames"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "frame_dt": {
+                "default": 0.016666666666666666,
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "count"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_step_frames",
+          "permission": "session.manage",
+          "summary": "Runs a number of frames of frame_dt seconds (default 1/60) through every phase. A running session ticks as often as the time, times the time scale, covers, up to the catch-up limit; a paused one does not tick.",
+          "title": "Step frames",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "count": 10,
+                "session": "s1"
+              },
+              "title": "Ten ticks"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "count"
+            ],
+            "type": "object"
+          },
+          "name": "kernel_step_ticks",
+          "permission": "session.manage",
+          "summary": "Advances the session by a number of fixed ticks, paused or not. Returns the tick and a state hash.",
+          "title": "Step ticks",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "light",
+      "summary": "Lights in a headless session, the shadow and GI settings of a quality tier, and the lighting feature's GPU pass timings on this machine.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "tier": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "ultra",
+                  "cinematic"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "light_get_settings",
+          "permission": "world.read",
+          "summary": "The lighting settings a quality tier gives (default high): sun and lamp shadow resolution, cascades, distance and filtering, the receiver and raster shadow biases, and the GI and AO methods with their sample counts.",
+          "title": "Read shadow and GI settings",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Lights in a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "light_list",
+          "permission": "world.read",
+          "summary": "The light entities in a session's world in entity order: kind (point, spot, directional, sky), intensity and its unit (lumens, lux, or the sky's scale), mobility, whether it casts shadows, and its position when it has a WorldTransform.",
+          "title": "List lights",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "frames": {
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "tier": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "ultra",
+                  "cinematic"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "light_pass_timings",
+          "permission": "world.read",
+          "summary": "Renders a built-in scene (a floor, a box, a sun and two lamps) through the lighting feature for a number of frames (default 4) at a quality tier, on this machine's GPU, and returns each pass's mean GPU milliseconds. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
+          "title": "Lighting pass timings",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "mat",
+      "summary": "The project's materials and instances: parameters, graph compiles with errors by node and pin, and permutation counts against the budgets.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "graph": {
+                "type": "object"
+              },
+              "graph_ron": {
+                "type": "string"
+              },
+              "material": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "switches": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "name": "mat_compile",
+          "permission": "asset.read",
+          "summary": "Compiles a material by name, a graph as JSON (MaterialGraph), or a material or graph as RON, in every static-switch permutation or the one `switches` picks, with the project's includes and cost limits. Returns each permutation's hash, line count, cost and diagnostics by node and pin, or by include and line.",
+          "title": "Compile a material graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "crate_red",
+                "parent": "crate"
+              },
+              "title": "A red variant"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "overrides": {
+                "type": "object"
+              },
+              "parent": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "static_switches": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              "two_sided": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "parent"
+            ],
+            "type": "object"
+          },
+          "name": "mat_create_instance",
+          "permission": "asset.write",
+          "summary": "Writes content/materials/<name>.ron: an instance of a material or another instance, with parameter overrides, static switches and two_sided. Fails if the chain is longer than four, a switch is unknown or a value does not fit.",
+          "title": "Create a material instance",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "crate"
+              },
+              "title": "A material's parameters"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "mat_get",
+          "permission": "asset.read",
+          "summary": "A material's parameters with their types and defaults and its static switches, or an instance's chain down to its material, every parameter's resolved value and whether the instance overrides it, its switches and two_sided.",
+          "title": "Read a material or instance",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "mat_list",
+          "permission": "asset.read",
+          "summary": "The standard materials and the material and instance files in content/materials/: each material's domain, parameter count and static switches, each instance's parent, material and overrides, and files that do not load.",
+          "title": "List materials and instances",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "mat_permutation_report",
+          "permission": "asset.read",
+          "summary": "Each material's permutations (static-switch combinations times the two vertex paths) against mat.max_permutations, the pipelines the PSO cook writes for it in the cull states its instances use, and the Surface domain's total against mat.surface_permutation_budget.",
+          "title": "Report permutation counts",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "instance": "crate_red",
+                "name": "base_color",
+                "value": [
+                  0.8,
+                  0.1,
+                  0.1,
+                  1.0
+                ]
+              },
+              "title": "Tint an instance"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "instance",
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "mat_set_parameter",
+          "permission": "asset.write",
+          "summary": "Sets one parameter of an instance file in content/materials/ after checking it against the material's declaration, and saves the file. Numbers for float, arrays for vectors and colours (alpha optional), white, black, flat_normal or {\"texture\": name} for textures, {filter, address, anisotropy} for samplers.",
+          "title": "Set an instance parameter",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "mem",
+      "summary": "The server process's memory: budget report, top tags, pressure, and sampled leak diffs between marks.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "from": "level-loaded"
+              },
+              "title": "Growth since a mark"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "to": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "from"
+            ],
+            "type": "object"
+          },
+          "name": "mem_leak_diff",
+          "permission": "world.read",
+          "summary": "Sampled allocations made between marks from and to (now when to is left out) that are still live, grouped by call site and tag, with estimated live bytes and counts, largest first. Sites are return addresses.",
+          "title": "Leak diff",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "level-loaded"
+              },
+              "title": "Mark the heap"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "mem_leak_mark",
+          "permission": "session.manage",
+          "summary": "Records a named marker: samples taken after it belong to it. Marking a name again moves it to now.",
+          "title": "Mark the live set",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "rate": 64
+              },
+              "title": "Sample one allocation in 64"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "rate": {
+                "maximum": 65536,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "rate"
+            ],
+            "type": "object"
+          },
+          "name": "mem_leak_sampling",
+          "permission": "session.manage",
+          "summary": "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
+          "title": "Set leak sampling",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "mem_leak_status",
+          "permission": "world.read",
+          "summary": "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was three quarters full, and the marks so far.",
+          "title": "Leak sampling status",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "mem_pressure",
+          "permission": "world.read",
+          "summary": "The pressure level now: Ok, Soft, Hard or Critical. No history is kept yet.",
+          "title": "Memory pressure",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "name": "mem_report",
+          "permission": "world.read",
+          "summary": "Every tag with a budget, a reservation or allocated bytes: reserved, allocated, soft and hard bytes and whether it is over its hard budget, with the total and the pressure level. tags limits it to those names, such as Ecs or Tools.",
+          "title": "Memory report",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "default": "current",
+                "enum": [
+                  "current",
+                  "reserved"
+                ]
+              },
+              "limit": {
+                "default": 10,
+                "maximum": 256,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "mem_top_tags",
+          "permission": "world.read",
+          "summary": "The tags with the most allocated (current) or reserved bytes, largest first.",
+          "title": "Top memory tags",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "narrative",
+      "summary": "Check the project's missions, play one headless with a bot, read its journal and skip it to a checkpoint.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "run": "m1"
+              },
+              "title": "A run's journal"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "run": {
+                "description": "Which run, as narrative_run_mission returned it: `m1`, `m2`, ...",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "run"
+            ],
+            "type": "object"
+          },
+          "name": "narrative_read_journal",
+          "permission": "world.read",
+          "summary": "The journal of a run: mission state, objectives with counts, branch answers, the checkpoints it can go back to, armed and latched nodes, and the journal hash.",
+          "title": "Read a run's journal",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "choices": {
+                "description": "Branch choice id to option number, such as {\"7\": 1}.",
+                "type": "object"
+              },
+              "max_steps": {
+                "description": "Default 1000.",
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "mission": {
+                "description": "A mission's RON text, instead of a file.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "mission_asset": {
+                "description": "A .mquest file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "seed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stop_at_checkpoint": {
+                "description": "Stop at the first checkpoint reached.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "name": "narrative_run_mission",
+          "permission": "session.manage",
+          "summary": "Plays a mission headless with a bot that does whatever the journal waits for next: it enters the trigger volume, uses the prompt, holds enough of the item, raises the event, and answers each branch from `choices` (option 0 otherwise). Returns each step with its effects, how the run ended and the journal, and keeps the run for the other narrative tools. The same mission, seed and choices give the same journal hash.",
+          "title": "Run a mission",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "met_captain",
+                "run": "m1"
+              },
+              "title": "Set a story flag"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "description": "For `item`: how many the player now holds.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "event",
+                  "overlap",
+                  "interact",
+                  "clock",
+                  "weather",
+                  "dialogue_finished",
+                  "item"
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "run": {
+                "description": "Which run, as narrative_run_mission returned it: `m1`, `m2`, ...",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "run",
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "narrative_set_flag",
+          "permission": "world.write",
+          "summary": "Debug builds only. Raises one event in a run's journal by hand, as if gameplay had: a named gameplay event (the default), a trigger volume entered, a prompt used, a clock window, a weather state, a finished conversation, or an item count. Returns the effects and the journal.",
+          "title": "Raise a quest event (debug)",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "run": "m1"
+              },
+              "title": "Skip ahead"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "checkpoint": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_steps": {
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "run": {
+                "description": "Which run, as narrative_run_mission returned it: `m1`, `m2`, ...",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "run"
+            ],
+            "type": "object"
+          },
+          "name": "narrative_skip_to_checkpoint",
+          "permission": "world.write",
+          "summary": "Moves a run to a checkpoint. One it already reached is restored: the journal rewinds there and what follows it plays again. Otherwise the bot plays on until that checkpoint, or the next one when none is given.",
+          "title": "Skip to a checkpoint",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "narrative_validate_missions",
+          "permission": "asset.read",
+          "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work.",
+          "title": "Validate missions",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "nav",
+      "summary": "Each headless session's navmesh: bake it from the session's colliders, find paths, dump its tiles and validate it.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "max": [
+                  20.0,
+                  4.0,
+                  20.0
+                ],
+                "min": [
+                  -20.0,
+                  -1.0,
+                  -20.0
+                ],
+                "session": "s1"
+              },
+              "title": "A 40 m square"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "max": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "min": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "origin": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "name": "nav_bake",
+          "permission": "world.write",
+          "summary": "Bakes a navmesh for the default human agent from the session's solid physics colliders inside min..max (metres from `origin`, default the world origin), with the project's nav.* settings. Replaces the session's navmesh and returns the bake's counts.",
+          "title": "Bake the navmesh",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The baked tiles"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "nav_dump_tiles",
+          "permission": "world.read",
+          "summary": "Every tile of the session's navmesh in key order: grid position, layer, origin, polygon, vertex, detail triangle and link counts and a content hash. Equal hashes mean identical tiles.",
+          "title": "Dump the navmesh tiles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "from": [
+                  -10.0,
+                  0.0,
+                  -10.0
+                ],
+                "session": "s1",
+                "to": [
+                  10.0,
+                  0.0,
+                  10.0
+                ]
+              },
+              "title": "Across the square"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "to": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "session",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "name": "nav_find_path",
+          "permission": "world.read",
+          "summary": "Queues a path query on the session's navmesh and runs it under the nav.slice_max_nodes and nav.query_budget_ms budgets until it finishes. Returns its status, cost, A* expansions, ticks and the string-pulled waypoints.",
+          "title": "Find a path",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Check the navmesh"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "nav_validate",
+          "permission": "world.read",
+          "summary": "Checks the session's navmesh: every polygon convex, every internal neighbour pointing back, every off-mesh link landing on the mesh. `ok` is true when no problem is found.",
+          "title": "Validate the navmesh",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "package",
+      "summary": "Sideload packs of a built game, signed with a dev key made per server run, and checks of a packed image or archive.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "executable": "target/release/harbour-run",
+                "product": "Harbour Run"
+              },
+              "title": "Pack a build"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content_dir": {
+                "type": "string"
+              },
+              "executable": {
+                "type": "string"
+              },
+              "out": {
+                "type": "string"
+              },
+              "product": {
+                "type": "string"
+              },
+              "runtime_dir": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "executable",
+              "product"
+            ],
+            "type": "object"
+          },
+          "name": "package_pack",
+          "permission": "asset.write",
+          "summary": "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
+          "title": "Pack a sideload build",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "build/package/harbour-run.mpak"
+              },
+              "title": "Check a package"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "package_verify",
+          "permission": "asset.read",
+          "summary": "Checks a packed image folder or archive this server packed: the manifest signature with this server's key, the manifest hash, every file, and each .mpak through its Merkle root. `ok` is false with the reason when a check fails.",
+          "title": "Verify a package",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "physics",
+      "summary": "Each headless session's physics world: body counts, raycasts, a dump of every body, and test bodies to spawn.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "dir": [
+                  0.0,
+                  -1.0,
+                  0.0
+                ],
+                "max_dist": 100.0,
+                "origin": [
+                  0.0,
+                  10.0,
+                  0.0
+                ],
+                "session": "s1"
+              },
+              "title": "Straight down"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "max_dist": {
+                "exclusiveMinimum": 0,
+                "maximum": 100000,
+                "type": "number"
+              },
+              "origin": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "origin",
+              "dir",
+              "max_dist"
+            ],
+            "type": "object"
+          },
+          "name": "physics_raycast",
+          "permission": "world.read",
+          "summary": "Casts one ray through the session's physics world against every solid collider. Returns the nearest hit (position, normal, distance, body, collider and entity) or null.",
+          "title": "Cast a ray",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Bodies and contacts"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "physics_snapshot",
+          "permission": "world.read",
+          "summary": "Every body in the session's physics world in handle order: kind, entity, position, rotation (x y z w), linear and angular velocity and whether it sleeps, with the physics tick and state hash. Equal hashes mean bit-identical physics.",
+          "title": "Dump the physics state",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "at": [
+                  0.0,
+                  5.0,
+                  0.0
+                ],
+                "session": "s1",
+                "shape": "box"
+              },
+              "title": "A box above the floor"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "dynamic",
+                  "kinematic",
+                  "static"
+                ]
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "shape": {
+                "enum": [
+                  "box",
+                  "sphere"
+                ]
+              },
+              "size": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "velocity": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "session",
+              "shape",
+              "at"
+            ],
+            "type": "object"
+          },
+          "name": "physics_spawn_test_body",
+          "permission": "world.write",
+          "summary": "Spawns an entity with a body and a box or sphere collider; physics_stats and physics_raycast see it after the next step. `size` is the box's half extents or the sphere's radius. The first call adds physics to the session.",
+          "title": "Spawn a test body",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Step timings"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "physics_stats",
+          "permission": "world.read",
+          "summary": "The session's physics bodies by kind, sleeping and awake dynamic bodies against the physics.max_active_bodies limit, colliders, joints, the physics tick and a state hash. `enabled` is false until a body is spawned.",
+          "title": "Physics stats",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "post",
+      "summary": "The post stack a profile gives, and post's exposure, GPU pass timings and stage captures for a built-in scene on this machine.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "stage": "final"
+              },
+              "title": "The final image"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "frames": {
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "profile": {
+                "enum": [
+                  "single_player",
+                  "competitive",
+                  "cinematic",
+                  "editor"
+                ]
+              },
+              "stage": {
+                "enum": [
+                  "pre_upscale",
+                  "post_upscale",
+                  "pre_grade",
+                  "final"
+                ]
+              }
+            },
+            "required": [
+              "stage"
+            ],
+            "type": "object"
+          },
+          "name": "post_capture",
+          "permission": "capture",
+          "summary": "Renders the built-in scene for a number of frames (default 4) and returns one stage of the last as a PNG: pre_upscale (the lit HDR post starts from), post_upscale (after TAA), pre_grade (after bloom) or final (the output). HDR stages are clamped to 0..1 and sRGB-encoded. Also returns the exposure the view reached.",
+          "title": "Capture a post stage",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "profile": {
+                "enum": [
+                  "single_player",
+                  "competitive",
+                  "cinematic",
+                  "editor"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "post_get_stack",
+          "permission": "world.read",
+          "summary": "The post stack a profile installs (default single_player): exposure mode and metering, TAA, bloom, the grade with its tonemapper and LUT size, sharpening and the accessibility filters, and the hash of the profile's rules when it has any.",
+          "title": "Read the post stack",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "frames": {
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "profile": {
+                "enum": [
+                  "single_player",
+                  "competitive",
+                  "cinematic",
+                  "editor"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "post_pass_timings",
+          "permission": "world.read",
+          "summary": "Renders a built-in scene (a floor, a bright and a dark box) through the post feature for a number of frames (default 4) with a profile's stack, on this machine's GPU, and returns each post pass's mean GPU milliseconds and the exposure the view reached. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
+          "title": "Post pass timings and exposure",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "render",
+      "summary": "The renderer's debug views, frame captures, render graph dumps and GPU pass timings, drawn from the built-in shared test scene on this machine's adapter. The debug view is set per session.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Capture a frame"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "height": {
+                "maximum": 2048,
+                "minimum": 8,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "width": {
+                "maximum": 2048,
+                "minimum": 8,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "render_capture_frame",
+          "permission": "capture",
+          "summary": "Renders the shared test scene with the session's debug view at a size (default 124 by 92) and returns it as a PNG, with a sidecar: the view, frame, jitter, exposure, build and adapter. Writes nothing to disk.",
+          "title": "Capture a frame",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "render_debug_views",
+          "permission": "world.read",
+          "summary": "Every `r.debug_view` value with whether the renderer draws it and whether this machine's adapter can (the wireframe needs line mode, the GPU timings overlay needs timestamps), and the view a session shows when `session` is given.",
+          "title": "List debug views",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The render graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "render_graph_dump",
+          "permission": "world.read",
+          "summary": "Renders the shared test scene with the session's debug view and returns that frame's render graph: passes with their insertion point, inputs, outputs, barriers and GPU microseconds (measured where the adapter has timestamps), resources with lifetimes and aliasing, and culled passes.",
+          "title": "Dump the render graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Pass timings"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "frames": {
+                "maximum": 60,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "render_pass_timings",
+          "permission": "world.read",
+          "summary": "Renders the shared test scene with the session's debug view for a number of frames (default 8) on this machine's GPU and returns each pass's mean and 99th percentile GPU milliseconds, in recording order. Software adapters time a CPU rasteriser, not a frame budget. Passes are empty without timestamp support.",
+          "title": "Render pass timings",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "view": "normals"
+              },
+              "title": "Show normals"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "view": {
+                "enum": [
+                  "none",
+                  "albedo",
+                  "normals",
+                  "roughness_metal",
+                  "depth",
+                  "motion_vectors",
+                  "emissive",
+                  "instance_ids",
+                  "lod_ids",
+                  "material_ids",
+                  "overdraw",
+                  "occlusion",
+                  "mip_level",
+                  "wireframe",
+                  "gpu_timings"
+                ]
+              }
+            },
+            "required": [
+              "session",
+              "view"
+            ],
+            "type": "object"
+          },
+          "name": "render_set_debug_view",
+          "permission": "world.write",
+          "summary": "Sets the debug view a session's captures, graph dumps and timings draw with (`r.debug_view`): `none` for the lit frame, a G-buffer channel, IDs, overdraw, mip level, wireframe or the GPU timings overlay. Nothing else changes.",
+          "title": "Set the debug view",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "script",
+      "summary": "Compile the project's visual-script graphs (.mgraph), list their errors by node and pin, and hot-reload a graph into the server's script host.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "content/scripts/door.mgraph"
+              },
+              "title": "Compile a graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "graph": {
+                "description": "A .mgraph file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "graph"
+            ],
+            "type": "object"
+          },
+          "name": "script_compile",
+          "permission": "asset.read",
+          "summary": "Type-checks a graph and lowers it. Returns every error and warning with the node, pin or variable it is about (graph-level problems name none), and the entry and block counts when it compiles. Host items a game binds are not known here.",
+          "title": "Compile a graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "default": "content",
+                "description": "Folder relative to the project root.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "script_errors",
+          "permission": "asset.read",
+          "summary": "Checks every .mgraph file under a folder and lists each with its error count and diagnostics.",
+          "title": "List graph errors",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "content/scripts/door.mgraph"
+              },
+              "title": "Reload a graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "graph": {
+                "description": "A .mgraph file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "graph"
+            ],
+            "type": "object"
+          },
+          "name": "script_reload",
+          "permission": "world.write",
+          "summary": "Compiles a graph and loads it into the server's script host, or swaps the running copy, keeping variables whose names and types match. Returns what carried over and the back end graphs run on.",
+          "title": "Hot-reload a graph",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "session",
+      "summary": "Throwaway headless worlds: open one, step it tick by tick, snapshot and restore it. Nothing touches the project.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Close a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "session_close",
+          "permission": "session.manage",
+          "summary": "Closes a session and frees its world and snapshots.",
+          "title": "Close a session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "session_open",
+          "permission": "session.manage",
+          "summary": "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once.",
+          "title": "Open a session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "snapshot": "snap1"
+              },
+              "title": "Go back to a snapshot"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "snapshot": {
+                "description": "A snapshot id from session_snapshot.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "snapshot"
+            ],
+            "type": "object"
+          },
+          "name": "session_restore",
+          "permission": "session.manage",
+          "summary": "Puts the session back to a snapshot: entities, components and tick.",
+          "title": "Restore a snapshot",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Snapshot a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "session_snapshot",
+          "permission": "session.manage",
+          "summary": "Saves the session's state in memory and returns a snapshot id for session_restore.",
+          "title": "Snapshot a session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Step a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "default": 1,
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "session_step",
+          "permission": "session.manage",
+          "summary": "Runs the session's systems for a number of ticks (60 per simulated second). Returns the tick, the live entity count, and a state hash: equal hashes mean equal state.",
+          "title": "Step a session",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "settings",
+      "summary": "Every module's settings: find them, read a game's values and the rules between them, and change the ones the engine reads. The player's settings in a headless store: rows, documents, edits and session locks.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "patch": {
+                  "kernel.pacing_hz": 60
+                }
+              },
+              "title": "Cap frames at 60"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "patch": {
+                "additionalProperties": {
+                  "type": [
+                    "boolean",
+                    "number",
+                    "string"
+                  ]
+                },
+                "description": "Setting keys to new values.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "patch"
+            ],
+            "type": "object"
+          },
+          "name": "settings_apply",
+          "permission": "world.write",
+          "summary": "Writes rows in the headless store as the Settings screen does: display rows are staged (settings_revert_display puts them back), others are saved. Session locks refuse what they forbid; refused rows come back with the reason.",
+          "title": "Change player settings",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "settings_catalogue",
+          "permission": "world.read",
+          "summary": "Lists the player's Settings rows in a headless store: key, page, value, machine or profile, whether the engine reads it, cost tags, and any session lock.",
+          "title": "List player settings rows",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "store": "machine"
+              },
+              "title": "This machine's settings"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "store": {
+                "enum": [
+                  "machine",
+                  "profile"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "store"
+            ],
+            "type": "object"
+          },
+          "name": "settings_document",
+          "permission": "world.read",
+          "summary": "Reads the headless store's machine document (display, graphics, the GPU probe) or profile document (controls, audio, interface, bindings), non-default values only.",
+          "title": "Read a player settings document",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "game": {
+                "description": "A game under engine/games/. Optional when the project has one game.",
+                "type": "string"
+              },
+              "keys": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              "module": {
+                "type": "string"
+              },
+              "preset": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "ultra"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "settings_get",
+          "permission": "catalogue.read",
+          "summary": "Reads effective values for a game (default, then the quality preset, then saved files), and every rule the values break. With no keys or module it lists the saved values. One key also returns its full declaration and rules. preset previews a quality preset without saving it.",
+          "title": "Read setting values",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "live": {
+                "description": "Only settings the engine reads today.",
+                "type": "boolean"
+              },
+              "module": {
+                "description": "A module name, such as lighting-gi.",
+                "type": "string"
+              },
+              "player": {
+                "description": "Only rows in the game's settings menu.",
+                "type": "boolean"
+              },
+              "query": {
+                "description": "Words that must all appear in the key, name, help or section.",
+                "type": "string"
+              },
+              "scope": {
+                "enum": [
+                  "game",
+                  "project",
+                  "studio",
+                  "session"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "settings_list",
+          "permission": "catalogue.read",
+          "summary": "Lists declared settings with their kind, default, scope, phase and whether the engine reads them yet (live). Filter by module, scope, words, player-facing rows or live settings.",
+          "title": "List settings",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "locks": [
+                  {
+                    "key": "kernel.pacing",
+                    "reason": "settings.locked_by_mode",
+                    "value": "low_latency"
+                  }
+                ]
+              },
+              "title": "Pin the frame cap"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locks": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "forbid": {
+                      "items": {
+                        "type": [
+                          "boolean",
+                          "number",
+                          "string"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "reason": {
+                      "description": "A string id the screen shows.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "boolean",
+                        "number",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 200,
+                "type": "array"
+              }
+            },
+            "required": [
+              "locks"
+            ],
+            "type": "object"
+          },
+          "name": "settings_locks",
+          "permission": "world.write",
+          "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
+          "title": "Set session locks",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "settings_revert_display",
+          "permission": "world.write",
+          "summary": "Puts back the last confirmed display mode in the headless store.",
+          "title": "Revert a staged display mode",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "key": "kernel.pacing_hz",
+                "value": 120
+              },
+              "title": "Cap frames at 120"
+            },
+            {
+              "args": {
+                "key": "kernel.pacing_hz",
+                "value": null
+              },
+              "title": "Back to the default"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "game": {
+                "description": "A game under engine/games/. Optional when the project has one game.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "description": "The new value, or null for the default.",
+                "type": [
+                  "boolean",
+                  "number",
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "settings_set",
+          "permission": "asset.write",
+          "summary": "Saves a game or project setting in its config file, or removes it when value is null so the default applies. Only live settings can be saved. Returns the rules the new values break.",
+          "title": "Change a setting",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "surface",
+      "summary": "Find tools: list namespaces, describe one, or search by keyword.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "namespace": "asset"
+              },
+              "title": "The asset tools"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "namespace": {
+                "description": "A namespace from surface_namespaces, such as `asset`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace"
+            ],
+            "type": "object"
+          },
+          "name": "surface_describe",
+          "permission": "catalogue.read",
+          "summary": "Lists the tools in one namespace with their summaries, permissions and input schemas.",
+          "title": "Describe a namespace",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "surface_namespaces",
+          "permission": "catalogue.read",
+          "summary": "Lists every tool namespace with a one-line summary and its tool count. Start here when you do not know which tools exist.",
+          "title": "List tool namespaces",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "query": "mesh preview"
+              },
+              "title": "Tools that preview meshes"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 8,
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Words to match, such as `mesh preview`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "name": "surface_search",
+          "permission": "catalogue.read",
+          "summary": "Finds tools whose name, title or summary match the query words, best first.",
+          "title": "Search tools",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "tasks",
+      "summary": "The project's task board, shared with the people in the studio: list, read, file and update tasks.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "title": "Crate falls through the dock"
+              },
+              "title": "File a bug"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "approvers": {
+                "description": "Roles from agents/people.ron, or people's names, who may approve it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "area": {
+                "description": "A place in the world: region, district, cell or level.",
+                "type": "string"
+              },
+              "assignee": {
+                "description": "A person's name or a harness id.",
+                "type": "string"
+              },
+              "attachments": {
+                "description": "Replays, captures, reports or URLs that go with the task.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "chapter": {
+                "description": "A place in the story: chapter or mission.",
+                "type": "string"
+              },
+              "depends_on": {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "game": {
+                "description": "The game under engine/games/, such as first-game.",
+                "type": "string"
+              },
+              "intent": {
+                "description": "What should be true when it is done.",
+                "type": "string"
+              },
+              "kind": {
+                "default": "feature",
+                "enum": [
+                  "feature",
+                  "bug",
+                  "perf",
+                  "refactor",
+                  "test",
+                  "content",
+                  "doc",
+                  "spec_change",
+                  "interface",
+                  "revert"
+                ]
+              },
+              "labels": {
+                "description": "Free labels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "milestone": {
+                "description": "The roadmap milestone, such as P1 M2.",
+                "type": "string"
+              },
+              "origin": {
+                "description": "Where the task came from: a person, a milestone, a telemetry alert, a finding.",
+                "type": "string"
+              },
+              "priority": {
+                "enum": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ]
+              },
+              "risk": {
+                "description": "human_required when a named person must approve: protected areas, security, live changes.",
+                "enum": [
+                  "autonomous",
+                  "review_required",
+                  "human_required"
+                ]
+              },
+              "spec_refs": {
+                "description": "Spec sections, such as docs/game-engine/modules/core/kernel.md#ticks.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "write_set": {
+                "description": "Files the work changes, relative to the project root.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          },
+          "name": "tasks_create",
+          "permission": "task.write",
+          "summary": "Adds a task to the board in the todo state, for work you found but should not do now.",
+          "title": "File a task",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "id": 12
+              },
+              "title": "Task 12"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The task number.",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "tasks_get",
+          "permission": "catalogue.read",
+          "summary": "Returns one task: title, intent (what done looks like), kind, state, and its history of notes.",
+          "title": "Read a task",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "area": {
+                "type": "string"
+              },
+              "assignee": {
+                "type": "string"
+              },
+              "chapter": {
+                "type": "string"
+              },
+              "game": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "feature",
+                  "bug",
+                  "perf",
+                  "refactor",
+                  "test",
+                  "content",
+                  "doc",
+                  "spec_change",
+                  "interface",
+                  "revert"
+                ]
+              },
+              "limit": {
+                "default": 200,
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "milestone": {
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "default": "open",
+                "enum": [
+                  "todo",
+                  "in_progress",
+                  "review",
+                  "done",
+                  "cancelled",
+                  "open",
+                  "all"
+                ]
+              },
+              "text": {
+                "description": "Words that must all appear in the title or intent.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "tasks_list",
+          "permission": "catalogue.read",
+          "summary": "Lists tasks on the board with their state, newest first. By default only open tasks (todo, in_progress, review), 200 at a time; pass offset for the next page. Filter by kind, game, milestone, area, chapter, assignee or text.",
+          "title": "List tasks",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "id": 12,
+                "note": "Done; tests pass.",
+                "state": "review"
+              },
+              "title": "Move to review with a note"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "approvers": {
+                "description": "Roles from agents/people.ron, or people's names, who may approve it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "area": {
+                "description": "A place in the world: region, district, cell or level.",
+                "type": "string"
+              },
+              "assignee": {
+                "description": "A person's name or a harness id.",
+                "type": "string"
+              },
+              "attachments": {
+                "description": "Replays, captures, reports or URLs that go with the task.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "chapter": {
+                "description": "A place in the story: chapter or mission.",
+                "type": "string"
+              },
+              "checks": {
+                "description": "Results that back the work up. A check with an existing name replaces it.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "link": {
+                      "description": "A report path or URL.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "enum": [
+                        "pass",
+                        "fail",
+                        "pending",
+                        "skipped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "depends_on": {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "game": {
+                "description": "The game under engine/games/, such as first-game.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The task number.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "feature",
+                  "bug",
+                  "perf",
+                  "refactor",
+                  "test",
+                  "content",
+                  "doc",
+                  "spec_change",
+                  "interface",
+                  "revert"
+                ]
+              },
+              "labels": {
+                "description": "Free labels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "milestone": {
+                "description": "The roadmap milestone, such as P1 M2.",
+                "type": "string"
+              },
+              "note": {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "origin": {
+                "description": "Where the task came from: a person, a milestone, a telemetry alert, a finding.",
+                "type": "string"
+              },
+              "priority": {
+                "enum": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ]
+              },
+              "risk": {
+                "description": "human_required when a named person must approve: protected areas, security, live changes.",
+                "enum": [
+                  "autonomous",
+                  "review_required",
+                  "human_required"
+                ]
+              },
+              "spec_refs": {
+                "description": "Spec sections, such as docs/game-engine/modules/core/kernel.md#ticks.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "todo",
+                  "in_progress",
+                  "review",
+                  "cancelled"
+                ]
+              },
+              "title": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "write_set": {
+                "description": "Files the work changes, relative to the project root.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "tasks_update",
+          "permission": "task.write",
+          "summary": "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it, write_set listing the files you changed, and checks with the gates and tests you ran. Plan fields given are set; an empty string or list clears one. Only a person can mark a task done.",
+          "title": "Update a task",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "ui",
+      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "ui_dump",
+          "permission": "world.read",
+          "summary": "Every node of the open screen in tree order: widget type, #id, label, value, checked state, rectangle, and whether it takes focus, has it, or is disabled.",
+          "title": "Dump the widget tree",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "selector": "#start"
+              },
+              "title": "Focus the start button"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "selector": {
+                "description": "`#id`, `.class`, a widget type such as `Button`, with an optional `:focus`, or a style-sheet selector such as `Panel > Button`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
+          "name": "ui_focus",
+          "permission": "world.write",
+          "summary": "Focuses the first node matching a selector that can take focus, as a pointer does, and runs a frame.",
+          "title": "Focus a node",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "height": {
+                "default": 240,
+                "maximum": 4096,
+                "minimum": 64,
+                "type": "integer"
+              },
+              "screen": {
+                "default": "menu",
+                "enum": [
+                  "menu",
+                  "hud"
+                ],
+                "type": "string"
+              },
+              "width": {
+                "default": 320,
+                "maximum": 4096,
+                "minimum": 64,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "ui_open",
+          "permission": "world.write",
+          "summary": "Opens the sample menu or HUD fresh, at a size in pixels, and returns its tree. The menu is open until another call opens a screen.",
+          "title": "Open a sample screen",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "key": "accept"
+              },
+              "title": "Accept"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "enum": [
+                  "up",
+                  "down",
+                  "left",
+                  "right",
+                  "accept",
+                  "back"
+                ],
+                "type": "string"
+              },
+              "times": {
+                "default": 1,
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          },
+          "name": "ui_press",
+          "permission": "world.write",
+          "summary": "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
+          "title": "Press a menu key",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "selector": "Button"
+              },
+              "title": "Every button's label"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "selector": {
+                "description": "`#id`, `.class`, a widget type such as `Button`, with an optional `:focus`, or a style-sheet selector such as `Panel > Button`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
+          "name": "ui_text",
+          "permission": "world.read",
+          "summary": "The label or text, in the current locale, of every node matching a selector.",
+          "title": "Read text",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "vfx",
+      "summary": "Effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, and captures of an effect with a debug view.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "effect": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "frames": {
+                "maximum": 240,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "seed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "view": {
+                "enum": [
+                  "off",
+                  "overdraw",
+                  "emitter_bounds",
+                  "budgets"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "name": "vfx_capture",
+          "permission": "capture",
+          "summary": "Renders an effect (default the built-in example) at the origin for a number of 60 Hz frames (default 30) on this machine's GPU with a vfx.debug_view overlay (off, overdraw, emitter_bounds or budgets) and returns the last frame as a PNG, with its emitters' bounds.",
+          "title": "Capture an effect",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Particle budgets"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "vfx_get_budgets",
+          "permission": "world.read",
+          "summary": "The session's heap pages and each capped category's particles against their budgets, as the budgets debug view draws them, with running, LOD 1 and culled counts.",
+          "title": "Read effect budgets",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Running effects"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "vfx_list_active",
+          "permission": "world.read",
+          "summary": "The session's running effects with their LOD, capacity per emitter and each emitter's bounds in world space.",
+          "title": "List running effects",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "vfx_list_effects",
+          "permission": "asset.read",
+          "summary": "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
+          "title": "List effects",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "effect": "sparks",
+                "session": "s1"
+              },
+              "title": "A spark burst"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "effect": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "importance": {
+                "enum": [
+                  "normal",
+                  "local_player",
+                  "critical"
+                ]
+              },
+              "position": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "seed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "effect"
+            ],
+            "type": "object"
+          },
+          "name": "vfx_spawn",
+          "permission": "world.write",
+          "summary": "Admits an effect into the session's effect world at a position (default the origin) with a seed and importance: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
+          "title": "Spawn an effect in a session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "instance": 0,
+                "session": "s1"
+              },
+              "title": "Stop an effect"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "instance"
+            ],
+            "type": "object"
+          },
+          "name": "vfx_stop",
+          "permission": "world.write",
+          "summary": "Removes a running effect from the session's effect world and frees its pages and budget.",
+          "title": "Stop an effect",
+          "version": 1
+        }
+      ]
+    }
+  ]
+}

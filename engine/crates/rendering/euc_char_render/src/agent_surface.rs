@@ -181,7 +181,7 @@ impl AgentSurface for CharSurface {
                 "The session's entities with a SkinnedCharacter: mesh id, position, scale, fade, whether it casts shadows, its pose's joint count and its LOD (always full until the LOD chain lands).",
                 Permission::WorldRead,
             )
-.example("Characters in a session", serde_json::json!({"session": "s1"}))
+            .example("Characters in a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {

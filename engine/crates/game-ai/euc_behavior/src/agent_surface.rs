@@ -478,7 +478,7 @@ impl AgentSurface for AiSurface {
                 "Every brain in the session in entity order: its asset, AI LOD, state path, highest awareness of any target, squad and whether it is traced.",
                 Permission::WorldRead,
             )
-.example("Every brain", serde_json::json!({"session": "s1"}))
+            .example("Every brain", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -494,7 +494,7 @@ impl AgentSurface for AiSurface {
                 "One brain's whole state: asset, LOD, faction, squad, state path, running tree and its running nodes, every blackboard key with its value, what it perceives, the actions it asked for, and its squad role and attack token.",
                 Permission::WorldRead,
             )
-.example("An agent's brain", serde_json::json!({"session": "s1", "entity": "3v1"}))
+            .example("An agent's brain", serde_json::json!({"session": "s1", "entity": "3v1"}))
             .input(session_entity.clone()),
             ToolDesc::new(
                 "ai_trace",
@@ -502,7 +502,7 @@ impl AgentSurface for AiSurface {
                 "Turns tracing on for one brain, steps the session `ticks` ticks (at most 3600), and returns a record per think: state, transitions, tree nodes run and their results, actions, perception, role and token. Tracing goes back off afterwards unless it was on.",
                 Permission::WorldWrite,
             )
-.example("An agent's recent decisions", serde_json::json!({"session": "s1", "entity": "3v1"}))
+            .example("An agent's recent decisions", serde_json::json!({"session": "s1", "entity": "3v1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -519,7 +519,7 @@ impl AgentSurface for AiSurface {
                 "Writes one key of a brain's blackboard (a bool, number, [x, y, z] or entity id by the key's type) and wakes the brain.",
                 Permission::WorldWrite,
             )
-.example("Point an agent at a target", serde_json::json!({"session": "s1", "entity": "3v1", "key": "target", "value": "5v1"}))
+            .example("Point an agent at a target", serde_json::json!({"session": "s1", "entity": "3v1", "key": "target", "value": "5v1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -537,7 +537,7 @@ impl AgentSurface for AiSurface {
                 "Sends a gunshot, footstep, explosion or shout that brains within `radius_m` (30 by default) hear next tick.",
                 Permission::WorldWrite,
             )
-.example("A gunshot near the origin", serde_json::json!({"session": "s1", "kind": "gunshot", "pos": [4.0, 0.0, 2.0]}))
+            .example("A gunshot near the origin", serde_json::json!({"session": "s1", "kind": "gunshot", "pos": [4.0, 0.0, 2.0]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -556,7 +556,7 @@ impl AgentSurface for AiSurface {
                 "A squad's members with their roles, targets and attack tokens, and who holds a token on each target.",
                 Permission::WorldRead,
             )
-.example("A squad's members and orders", serde_json::json!({"session": "s1", "squad": "6v1"}))
+            .example("A squad's members and orders", serde_json::json!({"session": "s1", "squad": "6v1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg(), "squad": entity_arg() },
@@ -569,7 +569,7 @@ impl AgentSurface for AiSurface {
                 "Brains by AI LOD, how many are in combat, and last tick's perception counts (candidates, sight checks, rays, deferred, heard).",
                 Permission::WorldRead,
             )
-.example("Brain timings", serde_json::json!({"session": "s1"}))
+            .example("Brain timings", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg() },
@@ -582,7 +582,7 @@ impl AgentSurface for AiSurface {
                 "Parses and cooks `.brain.ron` text against the built-in tasks. Returns its trees, keys and states, or the errors.",
                 Permission::AssetRead,
             )
-.example("Check a behaviour asset", serde_json::json!({"asset": "content/ai/guard.btree.ron"}))
+            .example("Check a behaviour asset", serde_json::json!({"asset": "content/ai/guard.btree.ron"}))
             .input(json!({
                 "type": "object",
                 "properties": { "asset": { "type": "string" } },
@@ -595,7 +595,7 @@ impl AgentSurface for AiSurface {
                 "Spawns an entity with a brain, perception and a transform. `asset` is a built-in brain (`example_guard`, `example_soldier`) or `.brain.ron` text. The first call adds behaviour to the session; brains see only with physics in the session.",
                 Permission::WorldWrite,
             )
-.example("A brain from a behaviour asset", serde_json::json!({"session": "s1", "asset": "content/ai/guard.btree.ron"}))
+            .example("A brain from a behaviour asset", serde_json::json!({"session": "s1", "asset": "content/ai/guard.btree.ron"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -615,7 +615,7 @@ impl AgentSurface for AiSurface {
                 "Spawns an entity brains can perceive, of `faction` (1 by default).",
                 Permission::WorldWrite,
             )
-.example("A target to perceive", serde_json::json!({"session": "s1"}))
+            .example("A target to perceive", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -632,7 +632,7 @@ impl AgentSurface for AiSurface {
                 "Puts brains in a new squad, in the order given (the first leads). The squad coordinator gives them roles and attack tokens from the next tick.",
                 Permission::WorldWrite,
             )
-.example("A squad of two", serde_json::json!({"session": "s1", "members": ["3v1", "4v1"]}))
+            .example("A squad of two", serde_json::json!({"session": "s1", "members": ["3v1", "4v1"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
