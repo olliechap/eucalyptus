@@ -1,0 +1,24 @@
+(
+    version: 1,
+    title: 1001,
+    layer: Some("heist_layer"),
+    failure: Checkpoint,
+    objectives: [
+        (id: 1, text: 2001, need: 3),
+        (id: 2, text: 2002),
+        (id: 3, text: 2003, optional: true),
+    ],
+    nodes: [
+        (id: 10, kind: Start, effects: [SetLayer(layer: "heist_layer", loaded: true)]),
+        (id: 20, kind: Objective(objective: 1, on: Item(item: "coin", at_least: 0))),
+        (id: 21, kind: Objective(objective: 2, on: Overlap("vault_door")), editor_pos: Some((40.0, 8.0))),
+        (id: 22, kind: Objective(objective: 3, on: Interact("safe"))),
+        (id: 30, kind: Gate(All), effects: [StartSequence("vault_opens")]),
+        (id: 40, kind: Checkpoint(1)),
+        (id: 50, kind: Branch(choice: 7)),
+        (id: 60, kind: Fail, effects: [SetTag(tag: "alarm", on: true)]),
+        (id: 61, kind: Trigger(on: Overlap("exit"))),
+        (id: 70, kind: Succeed, effects: [GiveItem(item: "gold", count: 5)]),
+    ],
+    edges: [(10, 20), (10, 21), (10, 22), (20, 30), (21, 30), (30, 40), (40, 50), (50, 60), (50, 61), (61, 70)],
+)

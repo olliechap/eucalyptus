@@ -16,6 +16,8 @@ euc_asset_db = { workspace = true }
 euc_audio_types = { workspace = true }
 # Speakers cast to entities.
 euc_ecs = { workspace = true }
+# The journal saves through gameplay's SaveParticipant (NARR-03).
+euc_gameplay = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }

@@ -18,7 +18,10 @@
 - `quest`: `QuestSource` RON cooked to `QuestGraph` with a cycle check and the `.mqst` file;
   `MissionJournal` with a dirty queue, gates, branches, checkpoints and closed-enum effects
   (NARR-02, review).
-- **Missing:** journal saves and checkpoint restore, the mission plugin, other sequencer tracks,
+- `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob,
+  keyed by authored ids so it loads into a patched mission, and `save::JournalSaves`,
+  gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
+- **Missing:** the mission plugin, other sequencer tracks,
   spline cameras, the agent surface. Settings: 9 keys, 2 live.
 
 ## Work packages
@@ -69,7 +72,7 @@ dirty queue that evaluates gates and emits effects as events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | todo |
+| P3a | M | NARR-02 | review |
 
 **Goal.** The journal saves through gameplay's `SaveParticipant` and restores at checkpoints.
 

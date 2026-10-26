@@ -1,13 +1,14 @@
 //! Camera sequences played from data: shots on a timeline, with checkpoints to skip to;
-//! dialogue in text boxes ([`dialogue`]); and spoken conversations, barks and subtitles
-//! ([`conversation`]); and missions, objectives and their journal ([`quest`]). Animation, audio
-//! and gameplay tracks are not built yet.
+//! dialogue in text boxes ([`dialogue`]); spoken conversations, barks and subtitles
+//! ([`conversation`]); and missions, objectives and their journal ([`quest`]), saved with the
+//! game ([`save`]). Animation, audio and gameplay tracks are not built yet.
 
 #![forbid(unsafe_code)]
 
 pub mod conversation;
 pub mod dialogue;
 pub mod quest;
+pub mod save;
 
 use std::sync::Arc;
 
