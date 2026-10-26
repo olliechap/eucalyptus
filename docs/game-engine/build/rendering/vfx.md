@@ -81,7 +81,7 @@ version 1 converting into it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | VFX-03 | todo |
+| P3a | L | VFX-03 | review |
 
 **Goal.** Modules emit WGSL snippets fused per stage into one kernel per effect with a packed
 attribute layout (Slang later, with MAT-09).
