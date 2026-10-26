@@ -36,8 +36,8 @@
   | Target | Format | Content |
   |---|---|---|
   | albedo | `Rgba8UnormSrgb` | base colour (rgb, sRGB); material occlusion (a, linear, 1 for none) |
-  | normal | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
-  | emissive | `Rgba16Float` | emitted radiance |
+  | normal | `Rgba16Float` | octahedral normal (xy), roughness (z), metallic or the shading model's slot (w) |
+  | emissive | `Rgba16Float` | emitted radiance (rgb); alpha is the model word `id \| param << 4` (renderer, Data formats) |
   | motion | `Rg16Float` | screen-UV motion |
   | ids | `R32Uint` | instance slot and LOD |
   | depth | `Depth32Float` | reverse-Z depth |
@@ -72,6 +72,17 @@
 **Done (translucent domain, REND-07).** Translucent materials are drawn by the renderer's translucency pass. Each Translucent module has forward pipelines (`MaterialPass::Forward`: `FS_FORWARD`, one premultiplied `Rgba16Float` target, read-only reverse-Z depth test, group 2 the renderer's `translucent_layout_desc`, through `SceneLayouts::translucent`) in all four draw bins, labelled `materials.<m>.forward.<path>[.mirrored]`; a two-sided one also has back-face pipelines (`MaterialPass::ForwardBack`, cull front, `materials.<m>.two_sided.forward_back.*`), which the renderer draws before the front faces. `TranslucentOptions` (lighting `Lit` or `Unlit`, blend `Alpha` or `Additive`, and `preserve_specular`, which keeps reflections and emission at full strength at low opacity) is a material option in the parameter block's header (`u_mat.header.y`), not a permutation, so materials that differ only in options share one module; instances cannot override it. The module adds the renderer's `FORWARD_LIGHT_WGSL` and `TRANSLUCENT_WGSL` and `MATERIAL_FORWARD_WGSL`, whose `mat_forward` builds a `TranslucentSurface` from the material and the instance's tint and emission and shades it with `translucent_shade`. Translucent modules pass the fragment's position and pixel to `translucent_shade`, which takes the renderer's forward lighting v2 (LGT-14: local lights, sun cascades and probes). The runtime sets `MATERIAL_FLAG_TRANSLUCENT` on a translucent instance's renderer material when it is added, so the G-buffer and shadow passes never draw it, and registers a `TranslucentDraw` for each instance whose forward pipelines are ready; until then the renderer's default translucent pipelines draw it from its fallback parameters with the default options, not its own (a deviation from MAT-D3: the GPU scene's material entry has no room for options). `MaterialCounters::drawn` and `fallback` count translucent instances, and `status` reports them `Ready`, `Pending` or `Failed`. Translucent permutations count against `mat.surface_permutation_budget`, in the cook and in `MaterialLibrary::permutation_report`. Tests: `tests/translucent.rs` (`translucent_material_matches_the_cpu_twin`, `two_sided_translucent_draws_back_faces_first`, `translucent_options_shade_like_the_twin`, `translucent_options_add_no_permutations`, `translucent_fallback_draws_while_compiling`, `translucent_instances_leave_the_gbuffer`, `removing_a_translucent_instance_drops_its_draw`), `the_cook_matches_the_runtime_with_translucent_materials` in `tests/pso_cook.rs`, a Translucent graph in the every-node-kind GPU test, and the unit tests `translucent_options_round_trip_in_ron` and `translucent_counts_against_the_surface_budget`.
 
 **Done (prewarm gate, MAT-06, review).** `PrewarmGate` counts frames from `MaterialCounters` after a warm-up: draws by the default material, particle draws with the fallback, decals skipped while compiling, and pipelines compiled. `MaterialCounters::pso_compiles` (the feature's `pso.compiles`) counts pipelines the runtime asked for that the RHI cache had neither compiled nor started. `PrewarmGate::passed` means no fallback draw and no compile. `tests/prewarm_gate.rs` cooks a generated level's payload with no device, warms a fresh device with it and plays a 96-frame headless recording of spawns, decals, particles and a respawn: `no_fallback_frames_after_warmup`, `the_gate_sees_a_level_that_was_not_warmed` and `a_payload_missing_a_material_fails_the_gate`. A game runs the same gate on its own recording and payload.
+
+**Done (shading-model registry, CHAR-02).** `shading.rs` holds the `ShadingModelRegistry`, the extension point of What to build 14 in its thin form: a crate exports a plain `euc_renderer::ShadingModelDesc` and the app registers it (`MaterialRuntime::register_shading_model`). The registry refuses id 0, id 15, ids above 15, a duplicate id, more than 7 parameter bits and any extended-target bytes (`ShadingModelError`, also `MaterialError::ShadingModel`), and `publish` hands the registered models to the GPU scene each frame, where lighting reads them. `CompileOptions::shading_models` lists the registered ids: a graph naming any other model fails with "shading model N is not registered", and a non-standard model outside the G-buffer domains fails too. A graph with a registered model writes `gb_model_word(id, 0)` into emissive alpha after `mat_gbuffer`; standard graphs compile exactly as before and write word 0. The decal merge reads `gbuffer.emissive` and blends metallic only over standard pixels, so a roughness/metallic decal never bends another model's slot (`decal::twin::compose_over_model` is its CPU twin); decal pipelines still write emissive with mask `0b0111`. The G-buffer table above now reads: normal `w` is metallic or the model's slot, and emissive alpha is the model word (renderer, Data formats). No target, size or bandwidth changes: 32 B a pixel of colour targets plus depth. Ids:
+
+  | Id | Model |
+  |---|---|
+  | 0 | `ShadingModelId::STANDARD`, built in |
+  | 1 | skin (`euc_char_render`, CHAR-02) |
+  | 2..=14 | assigned in the WP that builds each model, recorded here, under "Human review required" |
+  | 15 | `ShadingModelId::EXTENDED`, reserved for the extended target (REND-15), refused by the registry |
+
+  Tests: `registry_refuses_bad_ids`, `compile_accepts_registered_model_and_refuses_unregistered`, `decal_pipelines_never_write_emissive_alpha`, and in `tests/decals.rs` `standard_pixels_write_word_zero` and `decals_leave_the_metallic_slot_of_other_models`.
 
 **Still to do.**
 
@@ -365,6 +376,10 @@ pub trait ShadingModel: Send + Sync + 'static {
     /// Slang module implementing encode/decode and the lighting evaluation interface.
     fn module(&self) -> AssetId;
     fn extra_gbuffer_bytes(&self) -> u8;        // 0..=8 in the extended buffer
+    /// The model keeps its own scalar in the metallic slot (`gbuffer.normal.w`).
+    fn uses_metallic_slot(&self) -> bool;
+    /// Bits of the 7-bit parameter in the G-buffer's model word the model uses.
+    fn param_bits(&self) -> u8;
 }
 
 pub struct MaterialRegistry { /* domains, shading models, MaterialId allocation via renderer */ }
@@ -664,6 +679,7 @@ BSDF at P5 (v2), v3 at P7.
 - **Slang WGSL.** v1 wgpu backend may need the `naga` fallback. Mitigation: that fallback is part of the toolchain diagram already, and a CI job compiles the standard set to all four targets.
 - **DXC licence** is NCSA, not MIT/Apache. Mitigation: validator only, legal review before the binary is vendored.
 - **4-bit shading models** shared with character rendering, terrain and foliage. Mitigation: the interface request above; if the field overflows, extended-buffer ids are a v3 change owned by the renderer.
+  Resolution (delegated review, 2026-10-26): id 15 is the extended escape; extra data goes to REND-15.
 - **Permutation telemetry** can lock out a rare but required cinematic shader. Mitigation: manifests union *recorded* keys with *enumerated* keys; the reducer only drops keys that enumeration itself marks optional.
 - **Proposed:** no new module. The cook worker is a binary of `euc_shader_compiler`, already named in the header, not a separate module.
 - **Open question:** should dynamic branches replace static axes by default for quality enums? Current lean: quality stays static so low-end GPUs do not pay the high path.

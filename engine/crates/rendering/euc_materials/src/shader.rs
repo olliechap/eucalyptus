@@ -533,11 +533,14 @@ fn fs_material_decal(in: DecalVsOut) -> DecalOut {
 /// The decal merge (MAT-07), a fullscreen pass and not a material module: it composites the
 /// accumulated decal normals and roughness/metallic over a copy of `gbuffer.normal` and writes
 /// it back, renormalising the octahedral normal. Halves no decal wrote pass through bit for bit.
-/// Needs `VIEW_WGSL` and `SCENE_WGSL` (for `oct_encode` and `oct_decode`).
+/// Metallic blends only on standard-model pixels: on any other model `normal.w` is the model's
+/// slot, which keeps its bits (CHAR-02). Needs `VIEW_WGSL`, `SCENE_WGSL` (for `oct_encode` and
+/// `oct_decode`) and `GBUFFER_MODEL_WGSL`.
 pub const DECAL_MERGE_WGSL: &str = r#"
 @group(2) @binding(0) var merge_src: texture_2d<f32>;
 @group(2) @binding(1) var merge_normal: texture_2d<f32>;
 @group(2) @binding(2) var merge_surface: texture_2d<f32>;
+@group(2) @binding(3) var merge_emissive: texture_2d<f32>;
 
 @vertex
 fn vs_decal_merge(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -564,7 +567,9 @@ fn fs_decal_merge(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (asf.a > 0.0) {
         out.z = src.z * (1.0 - asf.a) + asf.x;
-        out.w = src.w * (1.0 - asf.a) + asf.y;
+        if (gb_model_id(textureLoad(merge_emissive, px, 0)) == 0u) {
+            out.w = src.w * (1.0 - asf.a) + asf.y;
+        }
     }
     return out;
 }
@@ -1187,6 +1192,34 @@ mod tests {
                 vertex, layouts, ..
             } => (vertex.entry.as_str(), &layouts[2]),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_pipelines_never_write_emissive_alpha() {
+        // The model word lives in gbuffer.emissive alpha (CHAR-02); a decal never touches it.
+        let compiled = crate::material::standard_decal_material()
+            .graph
+            .compile(&CompileOptions::default())
+            .unwrap();
+        let scene = SceneLayouts::default();
+        for bits in 0..16u8 {
+            let channels = DecalChannels {
+                base_color: bits & 1 != 0,
+                emissive: bits & 2 != 0,
+                normal: bits & 4 != 0,
+                roughness_metallic: bits & 8 != 0,
+            };
+            let record = decal_pipeline("d", &compiled, channels, &scene);
+            let PipelineSpec::Graphics { color_targets, .. } = &record.spec else {
+                panic!("{record:?}");
+            };
+            assert_eq!(color_targets[1].format, Format::Rgba16Float);
+            assert_eq!(color_targets[1].write_mask & 0b1000, 0, "{channels:?}");
+            assert_eq!(
+                color_targets[1].write_mask,
+                if channels.emissive { 0b0111 } else { 0 }
+            );
         }
     }
 

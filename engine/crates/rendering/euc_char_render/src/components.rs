@@ -10,7 +10,7 @@ use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::CharacterMeshId;
+use crate::{CharacterMeshId, SkinProfile};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +53,12 @@ pub struct CharacterPose {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterMorphWeights(pub Vec<f32>);
 
+/// Draws a [`SkinnedCharacter`] with the skin shading model and this profile, as
+/// [`crate::Characters::set_skin`]. Without one the character uses the standard model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterSkin(pub SkinProfile);
+
 impl Component for SkinnedCharacter {}
+impl Component for CharacterSkin {}
 impl Component for CharacterPose {}
 impl Component for CharacterMorphWeights {}

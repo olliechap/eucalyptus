@@ -33,9 +33,9 @@ use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     bin_is_mirrored, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId, MaterialParams,
-    TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
-    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
-    MATERIAL_FLAG_TWO_SIDED,
+    ShadingModelDesc, TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
+    MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
+    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -48,7 +48,7 @@ use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
 };
 use crate::decal::{Decals, DECAL_RECORD_BYTES};
-use crate::graph::{MaterialDomain, MaterialGraph, NodeOp};
+use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
     standard_particle_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
@@ -68,6 +68,7 @@ use crate::shader::{
     decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, resolve_pipeline,
     MaterialPass, SceneLayouts, VertexPath,
 };
+use crate::shading::ShadingModelRegistry;
 use crate::MaterialError;
 
 /// The runtime as render features and tools share it.
@@ -493,6 +494,8 @@ pub struct MaterialRuntime {
     /// Particle bind groups to free at the next frame boundary: a caller may hold this frame's
     /// [`ParticleDraw`].
     released: Vec<(Block, BindGroup)>,
+    /// The shading models graphs may name besides the standard one (CHAR-02).
+    shading_models: ShadingModelRegistry,
 }
 
 impl MaterialRuntime {
@@ -539,6 +542,7 @@ impl MaterialRuntime {
             particle_fallback: None,
             particle_fallbacks: 0,
             released: Vec::new(),
+            shading_models: ShadingModelRegistry::new(),
         };
         for (builtin, texel) in [
             (BuiltinTexture::White, [255, 255, 255, 255]),
@@ -685,7 +689,26 @@ impl MaterialRuntime {
     }
 
     fn compile_options(&self, switches: &BTreeMap<String, bool>) -> CompileOptions {
-        compile_options(&self.settings, &self.includes, switches)
+        CompileOptions {
+            shading_models: self.shading_models.ids(),
+            ..compile_options(&self.settings, &self.includes, switches)
+        }
+    }
+
+    /// Registers a shading model graphs may then name, such as the one `euc_char_render`
+    /// exports. Register models at startup, before the materials that name them; the next
+    /// [`Self::begin_frame`] hands them to the GPU scene for lighting. The registry's rules are
+    /// [`ShadingModelRegistry::register`]'s.
+    pub fn register_shading_model(
+        &mut self,
+        desc: ShadingModelDesc,
+    ) -> Result<ShadingModelId, MaterialError> {
+        Ok(self.shading_models.register(desc)?)
+    }
+
+    /// The registered shading models.
+    pub fn shading_models(&self) -> &ShadingModelRegistry {
+        &self.shading_models
     }
 
     fn check_material(&self, material: &Material) -> Result<(), MaterialError> {
@@ -915,7 +938,10 @@ impl MaterialRuntime {
         let Some(entry) = self.materials.get(material) else {
             return;
         };
-        let options = resolve_options(&self.settings, &self.includes, &module.compiled.switches);
+        let options = CompileOptions {
+            shading_models: self.shading_models.ids(),
+            ..resolve_options(&self.settings, &self.includes, &module.compiled.switches)
+        };
         let part = match entry.material.graph.compile(&options) {
             Ok(compiled) => {
                 self.store.add(&compiled);
@@ -1556,6 +1582,7 @@ impl MaterialRuntime {
             self.poll_files();
         }
         self.settle_pending();
+        self.shading_models.publish(scene);
         self.update_instances(scene, true)?;
         self.update_decals(scene.origin())
     }
@@ -2791,6 +2818,7 @@ fn compile_options(
         includes: includes.clone(),
         limits: Some(settings.cost_limits()),
         variant: ShaderVariant::Raster,
+        shading_models: BTreeSet::new(),
     }
 }
 

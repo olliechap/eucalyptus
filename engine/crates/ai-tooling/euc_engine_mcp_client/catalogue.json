@@ -4073,7 +4073,8 @@
                   "occlusion",
                   "mip_level",
                   "wireframe",
-                  "gpu_timings"
+                  "gpu_timings",
+                  "shading_model"
                 ]
               }
             },

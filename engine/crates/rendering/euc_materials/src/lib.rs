@@ -52,6 +52,7 @@ pub mod pso;
 pub mod runtime;
 pub mod settings;
 pub mod shader;
+pub mod shading;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
@@ -106,6 +107,7 @@ pub use shader::{
     MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
     PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL,
 };
+pub use shading::{ShadingModelError, ShadingModelRegistry};
 
 use euc_renderer::RenderError;
 use euc_rhi::RhiError;
@@ -155,6 +157,8 @@ pub enum MaterialError {
     Io(String),
     #[error("gpu: {0}")]
     Gpu(String),
+    #[error(transparent)]
+    ShadingModel(#[from] ShadingModelError),
 }
 
 impl MaterialError {

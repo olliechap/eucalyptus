@@ -27,6 +27,10 @@ euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The skin tests light characters and read the G-buffer back (CHAR-02).
+euc_lighting = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

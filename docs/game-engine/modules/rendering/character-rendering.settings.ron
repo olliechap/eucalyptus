@@ -111,7 +111,7 @@
         (
             key: "r.char.debug_view",
             name: "Character debug view",
-            help: "Colours characters by one of their render properties.",
+            help: "Colours characters by one of their render properties. Skin profile colours each skin family by the family in its G-buffer model word, and characters without skin grey.",
             section: "Debugging",
             kind: Choice([
                 (value: "off", name: "Off"),

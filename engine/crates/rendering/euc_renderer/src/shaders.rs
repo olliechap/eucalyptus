@@ -628,7 +628,10 @@ fn vs_fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> 
 }
 "#;
 
-/// One directional light and ambient over the G-buffer, into HDR.
+/// One directional light and ambient over the G-buffer, into HDR. Needs
+/// [`crate::deferred::GBUFFER_MODEL_WGSL`] and `gb_metallic`; shading models are not
+/// evaluated, so every pixel shades as the standard model, with metallic 0 where the model uses
+/// the slot or is not registered.
 pub const LIGHTING_WGSL: &str = r#"
 struct Light {
     direction: vec4<f32>,
@@ -655,7 +658,8 @@ fn fs_lighting(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let nm = textureLoad(normal_tex, p, 0);
     let n = oct_decode(nm.xy);
     let roughness = clamp(nm.z, 0.04, 1.0);
-    let metallic = nm.w;
+    let e = textureLoad(emissive_tex, p, 0);
+    let metallic = gb_metallic(nm, e);
     let ndc = vec2<f32>(pos.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - pos.y * u_view.viewport.w * 2.0);
     let world4 = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
     let world = world4.xyz / world4.w;
@@ -682,7 +686,7 @@ fn fs_lighting(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // The albedo target's alpha is the material's occlusion.
     let occlusion = textureLoad(albedo_tex, p, 0).a;
     let ambient = light.ambient.rgb * light.ambient.w * albedo * (1.0 - metallic * 0.5) * occlusion;
-    let emissive = textureLoad(emissive_tex, p, 0).rgb;
+    let emissive = e.rgb;
     return vec4<f32>(direct + ambient + emissive, 1.0);
 }
 "#;
@@ -701,6 +705,7 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
 
 /// Debug views over the G-buffer. The mode is `u_view.info.x` ([`crate::DebugView::code`]).
+/// Needs [`crate::deferred::GBUFFER_MODEL_WGSL`] and `gb_metallic`.
 pub const DEBUG_WGSL: &str = r#"
 @group(2) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(2) @binding(1) var normal_tex: texture_2d<f32>;
@@ -740,7 +745,10 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 c = oct_decode(textureLoad(normal_tex, p, 0).xy) * 0.5 + 0.5;
             }
         }
-        case 3u: { c = vec3<f32>(textureLoad(normal_tex, p, 0).zw, 0.0); }
+        case 3u: {
+            let nm = textureLoad(normal_tex, p, 0);
+            c = vec3<f32>(nm.z, gb_metallic(nm, textureLoad(emissive_tex, p, 0)), 0.0);
+        }
         case 4u: {
             // Linear distance, white at the camera fading to black at 100 m.
             var dist = 0.0;
@@ -786,6 +794,17 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             c = textureLoad(albedo_tex, p, 0).rgb * 0.35;
             if (textureLoad(overdraw_tex, p, 0).r > 0.0) {
                 c = vec3<f32>(1.0);
+            }
+        }
+        case 15u: {
+            if (depth > 0.0) {
+                let e = textureLoad(emissive_tex, p, 0);
+                let id = gb_model_id(e);
+                if (id == 0u) {
+                    c = vec3<f32>(0.5);
+                } else {
+                    c = hash_color(id) * (0.4 + 0.6 * f32(gb_model_param(e)) / 127.0);
+                }
             }
         }
         default: { c = vec3<f32>(1.0, 0.0, 1.0); }

@@ -36,6 +36,8 @@
 
 **Done (debug views, timings and agent surface, REND-08).** `DebugView` adds `MipLevel`, `Wireframe` and `GpuTimings` (15 views). Mip level and wireframe redraw the scene into `debug.scene` after the opaque passes against the G-buffer depth (read-only, reverse-Z, with a depth bias for lines): mip level colours each pixel by the mip a 1024-texel texture would sample (`MIP_REFERENCE_SIZE`), and wireframe draws lines over the lit image where the adapter supports line polygon mode. GPU timings draws up to 16 bars of the last measured pass times over the output, against a 16.6 ms budget. Pass timing is off by default (`Renderer::set_pass_timing`): when on, the frame records on one encoder, writes timestamps, resolves them before it finishes and starts a non-blocking read after submit (`PassTimer::start_read`, `PendingPassTimings::try_take`, through the RHI's `Device::read_timestamps_async`). The renderer keeps one timestamp pool across frames, grows it only when a frame has more passes, and frees it when dropped; each read copies its slots out, so frames in flight never hold the pool. Up to four frames are in flight, and `Renderer::pass_timings` returns the newest finished frame's times, never the current one's, so a frame never waits on the GPU. `wait_pass_timings` waits for tests. Behind the `tools` feature, `RenderSurface` gives the `render_*` agent tools on headless sessions, rendering the shared test scene: `render_debug_views` (the views and which this adapter supports), `render_set_debug_view` (the only tool that writes, and only the session's debug view), `render_capture_frame` (a PNG and a sidecar, writing no file), `render_graph_dump` (the last frame's graph with per-pass barriers and measured `gpu_us`) and `render_pass_timings` (mean and p99 over up to 60 frames). Each rendering tool makes its own headless device, so its renderer and scene go with it; the adapter's caps are read once. `euc_engine_mcp` registers it. Tests: `mip_level_wireframe_and_gpu_timings_views`, `pass_timing_does_not_block_and_lands_later`, and the contract tests in `euc_engine_mcp`'s `tests/render.rs`. `cluster_ids` and `vt_residency` wait on the visibility buffer and virtual texturing; the setting `r.debug_view` is not read from settings yet, only through `DebugView` and the agent tool.
 
+**Done (shading-model contract, CHAR-02).** The thin G-buffer carries a model word in `gbuffer.emissive` alpha (see Data formats): `model_word(id, param)`, `decode_model_word` and `GBUFFER_MODEL_WGSL` (`gb_model_word`, `gb_model_id`, `gb_model_param`) encode and decode it, with `SHADING_MODEL_STANDARD` (0), `SHADING_MODEL_EXTENDED` (15, reserved for REND-15), `MODEL_PARAM_BITS` (7) and `MODEL_WORD_MAX` (2047). `shading_model.rs` holds the plain `ShadingModelDesc` (id, name, `uses_metallic_slot`, `param_bits`, `extra_gbuffer_bytes`, WGSL with a direct-light entry and the textures it reads as `ShadingModelResource`s) and the `ShadingModelTable` the GPU scene keeps (`GpuScene::set_shading_models`, `shading_models`), with a generation that bumps on every change. The renderer names no model: materials owns the registry and publishes it here, and lighting dispatches on it. `GBUFFER_METALLIC_WGSL`'s `gb_metallic` returns `normal.w` for the standard model and models that keep metallic there, and 0 for models that use the slot and for unregistered ids, so every reader that does not evaluate a model treats it as dielectric; `renderer.lighting` and the debug views read metallic through it and rebuild when the table changes. `DebugView::ShadingModel` (`shading_model`, 16 views) colours pixels by id, brightened by the parameter, with the standard model grey. Standard pixels write word 0 (+0.0), so standard frames are bit-identical to before. Tests: `model_word_round_trips_through_the_gbuffer`, `standard_pixels_write_word_zero`, `unknown_model_shades_as_dielectric_standard` (`tests/model_word.rs`), `model_word_round_trips_through_f16` and `the_table_sorts_bumps_and_masks`.
+
 **Still to do.** The visibility buffer, material classification and binning, and custom material shaders (only the default opaque material exists); `forward3d`; `visbuffer`, the default `r.pipeline` value, falls back to `deferred`. Async compute scheduling, extension columns, scatter-shader uploads and the compact static instance layout. Glow and other post effects as features in `euc_post`. Cluster IDs and VT residency debug views. Virtual texturing and the studio map. A translucency queue that orders glass, particles and other translucent features per object; local-light shadows and LTC area lights on forward surfaces.
 
 ## Purpose and scope
@@ -208,6 +210,9 @@ Delta upload: per frame, list of (slot, column, value) -> scatter compute pass.
    -> [Renderer] forward+ translucency (sorted), [VFX] particles
    -> [Post] TAA/upscale/tonemap -> UI composite -> present
 ```
+
+Resolution (delegated review, 2026-10-26): material flags are the model word in `gbuffer.emissive`
+alpha (Data formats, thin G-buffer).
 
 Why: the visibility buffer decouples geometry cost (micro-triangles, millions of instances) from
 material cost (shaded once per pixel, not per overdraw). A thin G-buffer is kept because lighting,
@@ -481,6 +486,26 @@ impl RenderFeature for SelectionOutline {
   first_index, base_vertex, triangles | source << 8]` (at most 128 triangles; source 0 static,
   1 skinned). `material.bins` holds 16 bytes a `MaterialId`, `[6, tiles, 0, first_tile]`, a
   non-indexed indirect draw of 8 × 8 tile quads; `material.tiles` holds tiles packed `x | y << 16`.
+- **Thin G-buffer** (`euc_renderer::deferred`; 32 B/px of colour targets plus depth, the device
+  floor's `max_color_attachment_bytes_per_sample`):
+
+  | Target | Format | Holds |
+  |---|---|---|
+  | `gbuffer.albedo` | `Rgba8UnormSrgb` | base colour; alpha is material occlusion |
+  | `gbuffer.normal` | `Rgba16Float` | octahedral normal in `xy`, roughness in `z`, metallic or the model's slot in `w` |
+  | `gbuffer.emissive` | `Rgba16Float` | emitted radiance in `rgb`; alpha is the model word |
+  | `gbuffer.motion` | `Rg16Float` | screen-UV motion since last frame |
+  | `gbuffer.ids` | `R32Uint` | `slot + 1` in bits 0..28, LOD in bits 28..32 |
+
+  The model word is `id | param << 4`, an integer in 0..=2047 stored exactly in f16: id 0 is the
+  standard model, 1..=14 are registered models, 15 is reserved for the extended target (REND-15),
+  and `param` holds 7 bits the model defines. The clear value and every standard pixel write +0.0.
+  Decode is `u32(round(clamp(a, 0, 2047)))`. Rules: only G-buffer encoders write alpha (decals
+  write emissive with mask `0b0111`); readers use `textureLoad`, and nothing blends, filters,
+  downsamples or averages the word, so passes that gather neighbours decode each tap and mask by
+  id. `normal.xy` and `normal.z` keep their meaning for every model; `normal.w` is metallic unless
+  the model declares `uses_metallic_slot`, and then every reader that does not evaluate the model
+  reads metallic 0.
 - **`GeometryId` / `MaterialId`**: opaque u32 indices into renderer-owned GPU tables. Allocated by
   [geometry](geometry.md) and [materials-shaders](materials-shaders.md) through registries the
   renderer exposes, so the GPU scene never depends on those crates.

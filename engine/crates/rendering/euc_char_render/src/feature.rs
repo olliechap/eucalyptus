@@ -14,7 +14,11 @@
 //! 2. `char.gbuffer` (raster, every main, capture and editor view, at
 //!    [`InsertionPoint::VisibilityBuffer`]): draws the deformed vertices into the G-buffer the
 //!    deferred feature cleared, with the renderer's `fs_gbuffer`, so the instance's material,
-//!    motion vectors and debug ids work as for any other mesh. A character faded with
+//!    motion vectors and debug ids work as for any other mesh. A character with a skin
+//!    profile ([`Characters::set_skin`]) also writes the skin model's word (id
+//!    [`crate::SKIN_MODEL_ID`], its family) and its mesh's per-vertex curvature into the
+//!    metallic slot ([`crate::skin`]); the feature puts the skin table in the graph as
+//!    [`crate::SKIN_LUT`] for lighting. A character faded with
 //!    [`Characters::set_fade`] loses that share of its pixels to a screen-door dither that moves
 //!    every frame, which temporal anti-aliasing blends into a fade.
 //! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows. A fade
@@ -39,7 +43,7 @@ use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
+use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
@@ -52,12 +56,18 @@ use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Device,
     Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
-    ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    ShaderStages, StoreOp, Texture, TextureDesc, TextureRegion, TextureState, TextureUsage,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::components::{CharacterMorphWeights, CharacterPose, SkinnedCharacter};
+use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
+use crate::skin::{
+    skin_lut_layer, skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT,
+    SKIN_LUT_FAMILIES, SKIN_LUT_SIZE, SKIN_MODEL_ID,
+};
 use crate::CharacterError;
+use crate::SkinProfile;
 use euc_geometry::PassTimings;
 
 /// The deformed vertex buffer's graph name: geometry's skinned buffer.
@@ -66,10 +76,22 @@ pub const DEFORMED: &str = euc_geometry::SKINNED;
 pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
 
-/// Draws deformed vertices with the renderer's G-buffer output. Each draw has two words in the
-/// visible list: `visible[2 * instance]` is the character's scene slot, as for the renderer's own
-/// draws, and the next is its fade as `f32` bits.
+/// Words per draw in the visible list.
+const DRAW_WORDS: usize = 4;
+/// Bit of a draw's model word that turns on the profile debug view's colours.
+const PROFILE_DEBUG_BIT: u32 = 1 << 16;
+
+/// Draws deformed vertices with the renderer's G-buffer output. Each draw has
+/// [`DRAW_WORDS`] words in the visible list: the character's scene slot, as for the renderer's
+/// own draws; its fade as `f32` bits; its model word (0 for the standard model) with
+/// [`PROFILE_DEBUG_BIT`]; and the offset from its vertex index to its mesh's curvature in
+/// `char_curvature`, as `i32` bits.
 const DRAW_WGSL: &str = r#"
+@group(2) @binding(1) var<storage, read> char_curvature: array<f32>;
+
+const SKIN_CURVATURE_MAX_INV_M: f32 = {SKIN_CURVATURE_MAX_INV_M};
+const PROFILE_DEBUG_BIT: u32 = {PROFILE_DEBUG_BIT}u;
+
 struct CharOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
@@ -78,20 +100,38 @@ struct CharOut {
     @location(3) prev_clip: vec4<f32>,
     @location(4) @interpolate(flat) ids: vec2<u32>,
     @location(5) @interpolate(flat) fade: f32,
+    @location(6) @interpolate(flat) word: u32,
+    @location(7) curvature: f32,
 };
 
 @vertex
 fn vs_deformed(
     @builtin(instance_index) instance: u32,
+    @builtin(vertex_index) vertex: u32,
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) previous: vec3<f32>,
 ) -> CharOut {
-    let entry = visible[2u * instance];
+    let base = {DRAW_WORDS}u * instance;
+    let entry = visible[base];
     let slot = entry & SLOT_MASK;
+    let word = visible[base + 2u];
+    var curvature = 0.0;
+    if ((word & 15u) != 0u) {
+        let k = i32(vertex) + bitcast<i32>(visible[base + 3u]);
+        curvature = char_curvature[min(u32(max(k, 0)), arrayLength(&char_curvature) - 1u)];
+    }
     let v = finish(entry, instance_point(slot, position), prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[2u * instance + 1u]));
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature);
+}
+
+// The profile debug view's colour of a skin family.
+fn family_color(family: u32) -> vec3<f32> {
+    var h = (family + 1u) * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0 * 0.8 + 0.2;
 }
 
 // Interleaved gradient noise in [0, 1) at a pixel, moved every frame.
@@ -105,9 +145,35 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
         discard;
     }
-    return gbuffer_out(VsOut(in.clip, in.normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
+    var out = gbuffer_out(VsOut(in.clip, in.normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
+    let id = in.word & 15u;
+    if (id != 0u) {
+        out.emissive.a = gb_model_word(id, (in.word >> 4u) & 127u);
+        out.normal_material.w = clamp(in.curvature / SKIN_CURVATURE_MAX_INV_M, 0.0, 1.0);
+    }
+    // r.char.debug_view profile: the family decoded from the word written above.
+    if ((in.word & PROFILE_DEBUG_BIT) != 0u) {
+        var c = vec3<f32>(0.5);
+        if (gb_model_id(out.emissive) == {SKIN_MODEL_ID}u) {
+            c = family_color(gb_model_param(out.emissive) & 15u);
+        }
+        out.albedo = vec4<f32>(c, out.albedo.a);
+    }
+    return out;
 }
 "#;
+
+/// [`DRAW_WGSL`] with its constants filled in.
+fn draw_wgsl() -> String {
+    DRAW_WGSL
+        .replace(
+            "{SKIN_CURVATURE_MAX_INV_M}",
+            &format!("{SKIN_CURVATURE_MAX_INV_M:?}"),
+        )
+        .replace("{PROFILE_DEBUG_BIT}", &PROFILE_DEBUG_BIT.to_string())
+        .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
+        .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
+}
 
 /// A mesh characters are made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -168,6 +234,8 @@ struct MeshEntry {
     geometry: euc_renderer::GeometryId,
     /// The mesh's skinning method; `None` follows `geo.skinning_method`.
     method: Option<SkinningMethod>,
+    /// Each vertex's bind-pose curvature in 1/m, for skin ([`vertex_curvature`]).
+    curvature: Arc<Vec<f32>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -182,6 +250,8 @@ struct CharacterEntry {
     lod: CharacterLod,
     /// Whether a view saw it in the last prepared frame.
     seen: bool,
+    /// Its skin profile; `None` draws it with the standard model.
+    skin: Option<SkinProfile>,
 }
 
 #[derive(Default)]
@@ -194,6 +264,13 @@ struct State {
     /// Characters each view drew last frame, after culling.
     drawn: BTreeMap<ViewId, u32>,
     chain: CharacterLodChain,
+    /// The mean free path each skin family's table layer is made from: the last profile set
+    /// for the family. Unset families use [`SkinProfile::with_albedo`]'s.
+    families: [Option<[f32; 3]>; SKIN_LUT_FAMILIES as usize],
+    /// A family changed since the table was last made.
+    lut_dirty: bool,
+    /// A mesh was added since the curvature buffer was last written.
+    curvature_dirty: bool,
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -248,7 +325,13 @@ impl Characters {
             geometry,
             method: None,
             morphs: None,
+            curvature: Arc::new(vertex_curvature(
+                &mesh.positions,
+                &mesh.normals,
+                &mesh.indices,
+            )),
         });
+        state.curvature_dirty = true;
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
     }
 
@@ -376,6 +459,7 @@ impl Characters {
                 tier: CharacterTier::default(),
                 lod: CharacterLod::default(),
                 seen: true,
+                skin: None,
             },
         );
         Ok(CharacterId(id))
@@ -450,6 +534,37 @@ impl Characters {
             fade.clamp(0.0, 1.0)
         };
         Ok(())
+    }
+
+    /// Draws a character with the skin model and `profile` (one profile per character), or with
+    /// the standard model for `None`. The profile's family picks its layer of the skin table,
+    /// which is made from the mean free path of the last profile set for that family. Its
+    /// albedo and roughness are not read here: they come from the character's material, such as
+    /// one made with [`SkinProfile::standard_material`].
+    pub fn set_skin(
+        &self,
+        id: CharacterId,
+        profile: Option<SkinProfile>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.skin = profile;
+        if let Some(profile) = profile {
+            let family = &mut state.families[usize::from(profile.family & 15)];
+            if *family != Some(profile.mean_free_path_mm) {
+                *family = Some(profile.mean_free_path_mm);
+                state.lut_dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// The character's skin profile, from [`Self::set_skin`].
+    pub fn skin(&self, id: CharacterId) -> Option<SkinProfile> {
+        self.lock().characters.get(&id.0).and_then(|e| e.skin)
     }
 
     /// The character's fade, from [`Self::set_fade`].
@@ -624,6 +739,10 @@ struct Gpu {
     depth: PipelineHandle,
     visible_layout: BindGroupLayout,
     visible: Option<(Buffer, u32)>,
+    /// Every mesh's vertex curvature, in mesh order.
+    curvature: Option<(Buffer, u32)>,
+    /// The skin table, made when the first skinned character is drawn.
+    lut: Option<Texture>,
 }
 
 /// Skins characters on the GPU and draws them into the G-buffer. See the module docs.
@@ -650,7 +769,8 @@ pub enum CharacterDebugView {
     /// By LOD: green hero, yellow near, orange crowd, red impostor. Every LOD draws the
     /// character's own mesh for now.
     Lod,
-    /// By skin profile: one colour per material.
+    /// By skin profile: one colour per family, decoded from the model word the character
+    /// wrote; grey for characters without skin.
     Profile,
 }
 
@@ -666,7 +786,7 @@ impl CharacterDebugView {
 }
 
 /// The colour a debug view tints a character's albedo with.
-fn debug_tint(view: CharacterDebugView, material: MaterialId, lod: CharacterLod) -> [f32; 4] {
+fn debug_tint(view: CharacterDebugView, lod: CharacterLod) -> [f32; 4] {
     match view {
         CharacterDebugView::Off => [1.0; 4],
         CharacterDebugView::Lod => match lod {
@@ -675,17 +795,8 @@ fn debug_tint(view: CharacterDebugView, material: MaterialId, lod: CharacterLod)
             CharacterLod::Crowd => [1.0, 0.5, 0.1, 1.0],
             CharacterLod::Impostor => [1.0, 0.1, 0.1, 1.0],
         },
-        CharacterDebugView::Profile => {
-            const PALETTE: [[f32; 4]; 6] = [
-                [1.0, 0.2, 0.2, 1.0],
-                [0.2, 0.4, 1.0, 1.0],
-                [1.0, 0.8, 0.1, 1.0],
-                [0.7, 0.2, 1.0, 1.0],
-                [0.1, 0.9, 0.9, 1.0],
-                [1.0, 0.5, 0.1, 1.0],
-            ];
-            PALETTE[material.0 as usize % PALETTE.len()]
-        }
+        // The draw colours by the family in the model word.
+        CharacterDebugView::Profile => [1.0; 4],
     }
 }
 
@@ -705,6 +816,7 @@ struct ExtractedCharacter {
     rotation: Quat,
     rows: Option<Vec<[f32; 12]>>,
     morph_weights: Option<Vec<f32>>,
+    skin: Option<SkinProfile>,
 }
 
 /// The feature's slot of the render world.
@@ -786,6 +898,9 @@ impl CharacterFeature {
                         let _ = characters
                             .set_morph_weights(id, x.morph_weights.as_deref().unwrap_or(&[]));
                     }
+                    if entry.last.skin != x.skin {
+                        let _ = characters.set_skin(id, x.skin);
+                    }
                     entry.last = x.clone();
                     continue;
                 }
@@ -810,6 +925,7 @@ impl CharacterFeature {
                 let _ = characters.set_morph_weights(id, weights);
             }
             let _ = characters.set_fade(id, c.fade);
+            let _ = characters.set_skin(id, x.skin);
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
@@ -851,11 +967,8 @@ impl CharacterFeature {
                 .saved_overrides
                 .entry(*id)
                 .or_insert((entry.instance, own));
-            let Some(material) = scene.material_of(entry.instance) else {
-                continue;
-            };
             let tinted = InstanceOverrides {
-                tint: debug_tint(self.debug_view, material, entry.lod),
+                tint: debug_tint(self.debug_view, entry.lod),
                 ..saved.1
             };
             if own != tinted {
@@ -905,6 +1018,53 @@ fn grow(
     }
 }
 
+/// Makes the skin table (on first use) and writes its layers: each family's from its mean free
+/// path, a layer per distinct path.
+fn write_skin_lut(
+    device: &Device,
+    slot: &mut Option<Texture>,
+    families: &[Option<[f32; 3]>; SKIN_LUT_FAMILIES as usize],
+) -> Result<(), RenderError> {
+    let size = SKIN_LUT_SIZE;
+    let texture = match slot {
+        Some(t) => *t,
+        None => {
+            let t = device.create_texture(
+                &TextureDesc::d2(
+                    SKIN_LUT,
+                    size,
+                    size,
+                    Format::Rgba16Float,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                )
+                .with_layers(SKIN_LUT_FAMILIES as u16),
+            )?;
+            *slot = Some(t);
+            t
+        }
+    };
+    let default = SkinProfile::with_albedo([1.0; 3]).mean_free_path_mm;
+    let mut made: Vec<([f32; 3], Vec<u8>)> = Vec::new();
+    for (layer, family) in families.iter().enumerate() {
+        let path = family.unwrap_or(default);
+        if !made.iter().any(|(p, _)| *p == path) {
+            let texels: Vec<u8> = skin_lut_layer(path)
+                .iter()
+                .flat_map(|t| [t[0], t[1], t[2], 1.0])
+                .flat_map(|v| euc_rhi::f32_to_f16(v).to_le_bytes())
+                .collect();
+            made.push((path, texels));
+        }
+        let texels = &made.iter().find(|(p, _)| *p == path).expect("made above").1;
+        let region = TextureRegion {
+            origin: [0, 0, layer as u32],
+            ..TextureRegion::full(size, size)
+        };
+        device.write_texture(texture, &region, texels, None)?;
+    }
+    Ok(())
+}
+
 impl RenderFeature for CharacterFeature {
     fn name(&self) -> &'static str {
         Self::NAME
@@ -924,17 +1084,20 @@ impl RenderFeature for CharacterFeature {
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.shared.skinning().register(ctx)?;
         let device = ctx.device;
-        // The same description as the renderer's visible-list layout, so it is the same layout.
+        // The visible list, then every mesh's vertex curvature.
         let visible_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "renderer.visible",
-            vec![BindGroupLayoutEntry::new(
-                0,
-                ShaderStages::VERTEX,
-                BindingType::STORAGE_READ,
-            )],
+            "char.visible",
+            (0..2)
+                .map(|b| {
+                    BindGroupLayoutEntry::new(b, ShaderStages::VERTEX, BindingType::STORAGE_READ)
+                })
+                .collect(),
         ))?;
         let scene_layout = ctx.scene.layout();
-        let draw_source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{DRAW_WGSL}");
+        let draw_source = format!(
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{}",
+            draw_wgsl()
+        );
         let make = |label: &str, fragment: bool| {
             let mut desc =
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(&draw_source, "vs_deformed"));
@@ -970,6 +1133,8 @@ impl RenderFeature for CharacterFeature {
             depth,
             visible_layout,
             visible: None,
+            curvature: None,
+            lut: None,
         });
         Ok(())
     }
@@ -981,17 +1146,19 @@ impl RenderFeature for CharacterFeature {
             &WorldTransform,
             Option<&CharacterPose>,
             Option<&CharacterMorphWeights>,
+            Option<&CharacterSkin>,
         )>::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
             .map(
-                |(entity, character, transform, pose, morphs)| ExtractedCharacter {
+                |(entity, character, transform, pose, morphs, skin)| ExtractedCharacter {
                     entity: entity.to_bits(),
                     character: *character,
                     position: transform.position,
                     rotation: transform.rotation,
                     rows: pose.map(|p| p.rows.clone()),
                     morph_weights: morphs.map(|m| m.0.clone()),
+                    skin: skin.map(|s| s.0),
                 },
             )
             .collect();
@@ -1035,6 +1202,15 @@ impl RenderFeature for CharacterFeature {
         let mut visible = Vec::new();
         self.draws.clear();
         let mut vertices = 0u32;
+        // Where each mesh's curvature starts in the curvature buffer.
+        let mut offsets = Vec::with_capacity(state.meshes.len());
+        let mut total_curvature = 0u32;
+        for mesh in &state.meshes {
+            offsets.push(total_curvature);
+            total_curvature += mesh.curvature.len() as u32;
+        }
+        let profile_debug = self.debug_view == CharacterDebugView::Profile;
+        let mut any_skin = false;
         for entry in state.characters.values() {
             if !entry.seen {
                 continue;
@@ -1047,8 +1223,18 @@ impl RenderFeature for CharacterFeature {
             ) else {
                 continue;
             };
+            let word = match entry.skin {
+                Some(profile) => {
+                    any_skin = true;
+                    model_word(SKIN_MODEL_ID, skin_param(profile.family))
+                }
+                None => 0,
+            } | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
+            let delta = offsets[entry.mesh.0 as usize] as i32 - first as i32;
             visible.extend(slot.to_le_bytes());
             visible.extend(entry.fade.to_bits().to_le_bytes());
+            visible.extend(word.to_le_bytes());
+            visible.extend(delta.to_le_bytes());
             self.draws.push(Draw {
                 first_index: mesh.first_index,
                 index_count: mesh.index_count,
@@ -1065,14 +1251,52 @@ impl RenderFeature for CharacterFeature {
             unseen,
             lods,
         };
+        let curvature: Option<Vec<u8>> =
+            (state.curvature_dirty || gpu.curvature.is_none()).then(|| {
+                state
+                    .meshes
+                    .iter()
+                    .flat_map(|m| m.curvature.iter().flat_map(|k| k.to_le_bytes()))
+                    .collect()
+            });
+        state.curvature_dirty = false;
+        let lut_layers = (any_skin && (state.lut_dirty || gpu.lut.is_none())).then(|| {
+            state.lut_dirty = false;
+            state.families
+        });
         drop(state);
         skinning.prepare(ctx)?;
+        let usage = BufferUsage::STORAGE | BufferUsage::COPY_DST;
+        if let Some(bytes) = curvature {
+            let entries = (bytes.len() / 4).max(1) as u32;
+            let buffer = grow(
+                device,
+                &mut gpu.curvature,
+                "char.curvature",
+                entries,
+                4,
+                usage,
+            )?;
+            if !bytes.is_empty() {
+                device.write_buffer(buffer, 0, &bytes)?;
+            }
+        }
+        if let Some(families) = lut_layers {
+            write_skin_lut(device, &mut gpu.lut, &families)?;
+        }
         if self.draws.is_empty() {
             return Ok(());
         }
         let count = self.draws.len() as u32;
-        let usage = BufferUsage::STORAGE | BufferUsage::COPY_DST;
-        let visible_buffer = grow(device, &mut gpu.visible, "char.visible", count, 8, usage)?;
+        let stride = (DRAW_WORDS * 4) as u64;
+        let visible_buffer = grow(
+            device,
+            &mut gpu.visible,
+            "char.visible",
+            count,
+            stride,
+            usage,
+        )?;
         device.write_buffer(visible_buffer, 0, &visible)?;
         Ok(())
     }
@@ -1082,7 +1306,7 @@ impl RenderFeature for CharacterFeature {
         if self.draws.is_empty() {
             return;
         }
-        let Some((visible, _)) = gpu.visible else {
+        let (Some((visible, _)), Some((curvature, _))) = (gpu.visible, gpu.curvature) else {
             return;
         };
         let Some(output) = self.shared.skinning().build(graph, ctx) else {
@@ -1094,6 +1318,9 @@ impl RenderFeature for CharacterFeature {
         let shadow = view.kind == ViewKind::Shadow;
         if !shadow && graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
+        }
+        if let (false, Some(lut)) = (shadow, gpu.lut) {
+            graph.import_texture(SKIN_LUT, lut, TextureState::ShaderRead);
         }
         // Cull to the view's frustum, with the jitter its uniforms carry.
         let skinning = self.shared.skinning();
@@ -1178,7 +1405,10 @@ impl RenderFeature for CharacterFeature {
                     &BindGroupDesc::sequential(
                         "char.visible",
                         visible_layout,
-                        vec![BindingResource::buffer(visible)],
+                        vec![
+                            BindingResource::buffer(visible),
+                            BindingResource::buffer(curvature),
+                        ],
                     ),
                 );
                 ctx.encoder.set_vertex_buffer(0, output, 0);

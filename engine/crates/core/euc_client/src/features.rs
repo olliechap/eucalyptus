@@ -157,6 +157,10 @@ impl WorldFeatures {
         materials
             .add_material(standard_material(MaterialDomain::Surface))
             .map_err(|e| e.to_string())?;
+        // The skin shading model the characters write (CHAR-02), for lighting to evaluate.
+        materials
+            .register_shading_model(euc_char_render::skin_shading_model())
+            .map_err(|e| e.to_string())?;
         let runtime = materials.shared();
         renderer
             .add_feature(Box::new(MaterialFeature::new(runtime.clone())))

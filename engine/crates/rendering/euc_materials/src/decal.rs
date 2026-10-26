@@ -178,12 +178,12 @@ pub fn decal_layout_desc() -> BindGroupLayoutDesc {
     )
 }
 
-/// Group 2 of the decal merge (`materials.decal_merge`): the copy of `gbuffer.normal`, then the
-/// normal and roughness/metallic accumulators.
+/// Group 2 of the decal merge (`materials.decal_merge`): the copy of `gbuffer.normal`, the
+/// normal and roughness/metallic accumulators, then `gbuffer.emissive` for the model word.
 pub fn decal_merge_layout_desc() -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new(
         "materials.decal_merge",
-        (0..3)
+        (0..4)
             .map(|b| {
                 BindGroupLayoutEntry::new(
                     b,
@@ -378,8 +378,14 @@ pub mod twin {
         pub emissive: Vec3,
     }
 
-    /// Composites `samples`, in draw order, over `pre`.
+    /// Composites `samples`, in draw order, over `pre`, a standard-model pixel.
     pub fn compose(pre: Texel, samples: &[Sample]) -> Texel {
+        compose_over_model(pre, 0, samples)
+    }
+
+    /// [`compose`] over a pixel whose model word has `model_id`: on any model but the standard
+    /// one, `metallic` is the model's slot, which decals leave as it was (CHAR-02).
+    pub fn compose_over_model(pre: Texel, model_id: u8, samples: &[Sample]) -> Texel {
         let mut out = pre;
         let (mut acc_n, mut a_n) = (Vec3::ZERO, 0.0f32);
         let (mut acc_rm, mut a_rm) = ([0.0f32; 2], 0.0f32);
@@ -424,7 +430,9 @@ pub mod twin {
         }
         if a_rm > 0.0 {
             out.roughness = pre.roughness * (1.0 - a_rm) + acc_rm[0];
-            out.metallic = pre.metallic * (1.0 - a_rm) + acc_rm[1];
+            if model_id == 0 {
+                out.metallic = pre.metallic * (1.0 - a_rm) + acc_rm[1];
+            }
         }
         out
     }

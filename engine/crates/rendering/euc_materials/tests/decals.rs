@@ -677,3 +677,95 @@ fn decals_survive_an_origin_rebase() {
     }
     println!("{changed} pixels moved by one level");
 }
+
+/// A stand-in for a registered model that keeps its own scalar in the metallic slot (CHAR-02).
+fn slot_model() -> euc_renderer::ShadingModelDesc {
+    euc_renderer::ShadingModelDesc {
+        id: 3,
+        name: "test3".into(),
+        uses_metallic_slot: true,
+        param_bits: 0,
+        extra_gbuffer_bytes: 0,
+        wgsl: "fn test3_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, \
+               roughness: f32, slot: f32, param: u32) -> vec3<f32> { return vec3<f32>(0.0); }"
+            .into(),
+        direct_entry: "test3_direct".into(),
+        resources: Vec::new(),
+    }
+}
+
+#[test]
+fn standard_pixels_write_word_zero() {
+    let Some(mut fb) = floor_and_box() else {
+        return;
+    };
+    let a = fb.add_material(decal_material("decal_a", graph_a(), DecalChannels::ALL));
+    fb.s.runtime
+        .lock()
+        .unwrap()
+        .decals()
+        .add(desc_a(a))
+        .unwrap();
+    let frame = fb.settle();
+    let covered = (0..frame.len())
+        .filter(|&i| frame.slot(i).is_some())
+        .count();
+    assert!(covered > 1000, "{covered} pixels covered");
+    for i in 0..frame.len() {
+        assert_eq!(frame.emissive[i][3].to_bits(), 0, "model word at {i}");
+    }
+}
+
+#[test]
+fn decals_leave_the_metallic_slot_of_other_models() {
+    let Some(mut fb) = floor_and_box() else {
+        return;
+    };
+    let floor_slot = fb.s.slot(fb.floor);
+    let id = {
+        let mut rt = fb.s.runtime.lock().unwrap();
+        rt.register_shading_model(slot_model()).unwrap();
+        let mut g = MaterialGraph::new(MaterialDomain::Surface);
+        let base = constant(&mut g, &[0.8, 0.8, 0.8]);
+        g.connect_output(base, "out", "base_color");
+        let r = constant(&mut g, &[0.5]);
+        g.connect_output(r, "out", "roughness");
+        let m = constant(&mut g, &[0.37]);
+        g.connect_output(m, "out", "metallic");
+        g.shading_model = euc_materials::ShadingModelId(3);
+        rt.add_material(Material::new("model3", g)).unwrap();
+        rt.add_instance(
+            fb.s.r.scene_mut(),
+            MaterialInstance::new("model3.i", "model3"),
+        )
+        .unwrap()
+    };
+    fb.s.r.scene_mut().set_material(fb.floor, id).unwrap();
+    let pre = fb.settle();
+    let floor: Vec<usize> = (0..pre.len())
+        .filter(|&i| pre.slot(i) == Some(floor_slot))
+        .collect();
+    assert!(floor.len() > 500, "{} floor pixels", floor.len());
+    for &i in &floor {
+        let (id, _) = euc_renderer::decode_model_word(pre.emissive[i][3]);
+        assert_eq!(id, 3, "model id at {i}");
+        assert!((pre.normal[i][3] - 0.37).abs() < 1e-3, "slot at {i}");
+    }
+    let a = fb.add_material(decal_material("decal_a", graph_a(), DecalChannels::ALL));
+    fb.s.runtime
+        .lock()
+        .unwrap()
+        .decals()
+        .add(desc_a(a))
+        .unwrap();
+    let post = fb.settle();
+    assert_unwritten_channels_match(&pre, &post);
+    let (mut normal, mut roughness) = (0, 0);
+    for &i in &floor {
+        let (na, nb) = (bits(pre.normal[i]), bits(post.normal[i]));
+        assert_eq!(na[3], nb[3], "the model's slot at {i}");
+        normal += usize::from(na[..2] != nb[..2]);
+        roughness += usize::from(na[2] != nb[2]);
+    }
+    assert!(normal >= 50 && roughness >= 50, "{normal} {roughness}");
+}

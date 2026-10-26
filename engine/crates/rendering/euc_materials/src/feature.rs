@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
@@ -203,7 +203,7 @@ impl RenderFeature for MaterialFeature {
         self.vis_layout = Some(device.create_bind_group_layout(&vis_resolve_layout_desc())?);
         self.decal_layout = Some(device.create_bind_group_layout(&decal_layout_desc())?);
         let merge_layout = device.create_bind_group_layout(&decal_merge_layout_desc())?;
-        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{DECAL_MERGE_WGSL}");
+        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_MODEL_WGSL}{DECAL_MERGE_WGSL}");
         let mut desc = GraphicsPipelineDesc::new(
             DECAL_MERGE_PASS,
             ctx.shaders.stage(&source, "vs_decal_merge"),
@@ -583,12 +583,18 @@ impl MaterialFeature {
                 if let Some(t) = pass.texture(GBUFFER_NORMAL) {
                     pass.color_target(0, t, LoadOp::Load, StoreOp::Store);
                 }
-                let reads = [DECAL_NORMAL_SRC, DECAL_NORMAL, DECAL_SURFACE].map(|name| {
+                let reads = [
+                    DECAL_NORMAL_SRC,
+                    DECAL_NORMAL,
+                    DECAL_SURFACE,
+                    GBUFFER_EMISSIVE,
+                ]
+                .map(|name| {
                     pass.texture(name)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled))
                 });
                 Box::new(move |ctx| {
-                    let [Some(src), Some(normal), Some(surface)] =
+                    let [Some(src), Some(normal), Some(surface), Some(emissive)] =
                         reads.map(|t| t.and_then(|t| ctx.texture(t)))
                     else {
                         return;
@@ -618,6 +624,7 @@ impl MaterialFeature {
                                 BindingResource::Texture(src),
                                 BindingResource::Texture(normal),
                                 BindingResource::Texture(surface),
+                                BindingResource::Texture(emissive),
                             ],
                         ),
                     );

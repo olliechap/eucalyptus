@@ -183,6 +183,7 @@
                 (value: "motion_vectors", name: "Motion vectors"),
                 (value: "gpu_timings", name: "GPU timings overlay"),
                 (value: "vt_residency", name: "Virtual texture residency", phase: 4),
+                (value: "shading_model", name: "Shading model", phase: 3),
             ]),
             default: "none",
             scope: Session,

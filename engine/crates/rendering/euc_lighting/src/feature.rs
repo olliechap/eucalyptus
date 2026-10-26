@@ -39,17 +39,17 @@ use euc_renderer::{
     ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardViewLight, GraphTexture,
     GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext,
     Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
-    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_PROBES,
-    FORWARD_VIEW_LIGHT, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION,
-    GBUFFER_NORMAL, SCENE_HDR,
+    ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms,
+    FORWARD_PROBES, FORWARD_VIEW_LIGHT, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
     BufferDesc, BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc,
     DepthAttachment, Device, FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc,
-    PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages,
-    StoreOp, Texture, TextureData, TextureDesc, TextureRegion, TextureState, TextureUsage,
-    TextureView, TextureViewDesc, ViewDimension, ViewRef,
+    PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary,
+    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureRegion, TextureState,
+    TextureUsage, TextureView, TextureViewDesc, ViewDimension, ViewRef,
 };
 
 use crate::cluster::{ClusterConfig, ClusterGrid};
@@ -69,8 +69,8 @@ use crate::probes::ProbeVolume;
 use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, KEYS};
 use crate::shaders::{
-    AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL,
-    SSGI_WGSL, SSR_WGSL,
+    shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
+    PREPARE_WGSL, RESOLVE_WGSL, SSGI_WGSL, SSR_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
@@ -691,6 +691,8 @@ struct Gpu {
     sampler: Sampler,
     dummy_shadow: ShadowArray,
     dummy_color: Texture,
+    /// What the resolve binds for a shading-model resource no feature put in the graph.
+    model_fallback: Texture,
 }
 
 /// One drawn instance range in a shadow layer.
@@ -812,6 +814,9 @@ pub struct LightingFeature {
     views: HashMap<ViewId, ViewState>,
     denoiser: TemporalAtrous,
     timer: GpuTimer,
+    /// The shading-model table the resolve was built for: its generation and the graph names
+    /// of its resources, in binding order.
+    models: (u64, Vec<String>),
 }
 
 impl Default for LightingFeature {
@@ -836,7 +841,57 @@ impl LightingFeature {
             views: HashMap::new(),
             denoiser: TemporalAtrous::new(),
             timer: GpuTimer::default(),
+            models: (0, Vec::new()),
         }
+    }
+
+    /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
+    /// table, then each model resource (CHAR-02).
+    fn resolve_pipeline(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        layouts: [BindGroupLayout; 3],
+        models: &ShadingModelTable,
+    ) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
+        let f = ShaderStages::FRAGMENT;
+        let depth_array = BindingType::SampledTexture {
+            sample: SampleKind::Depth,
+            dimension: ViewDimension::D2Array,
+            multisampled: false,
+        };
+        let model_array = BindingType::SampledTexture {
+            sample: SampleKind::Float { filterable: false },
+            dimension: ViewDimension::D2Array,
+            multisampled: false,
+        };
+        let mut entries = vec![
+            (f, depth_array),
+            (f, depth_array),
+            (f, BindingType::Sampler(SamplerKind::Comparison)),
+            (f, BindingType::TEXTURE_2D),
+            (f, BindingType::TEXTURE_2D),
+            (f, BindingType::Sampler(SamplerKind::Filtering)),
+        ];
+        entries.extend(models.resources().map(|_| (f, model_array)));
+        let shadow_layout = layout(device, "lighting.shadow_maps", &entries)?;
+        let model_part = shading_models_wgsl(models);
+        let [view, tex7_layout, data_layout] = layouts;
+        let resolve = fullscreen_pipeline_targets(
+            device,
+            shaders,
+            "lighting.resolve",
+            &[
+                AMBIENT_WGSL,
+                LTC_WGSL,
+                GBUFFER_MODEL_WGSL,
+                &model_part,
+                RESOLVE_WGSL,
+            ],
+            "fs_resolve",
+            vec![view, tex7_layout, data_layout, shadow_layout],
+            &[Format::Rgba16Float, Format::Rgba16Float],
+        )?;
+        Ok((resolve, shadow_layout))
     }
 
     /// The handle to keep for setting lights, sky, probes and settings.
@@ -920,24 +975,6 @@ impl RenderFeature for LightingFeature {
                 (f, read),
             ],
         )?;
-        let depth_array = BindingType::SampledTexture {
-            sample: SampleKind::Depth,
-            dimension: ViewDimension::D2Array,
-            multisampled: false,
-        };
-        // The shadow maps, then the LTC table for area lights.
-        let shadow_layout = layout(
-            device,
-            "lighting.shadow_maps",
-            &[
-                (f, depth_array),
-                (f, depth_array),
-                (f, BindingType::Sampler(SamplerKind::Comparison)),
-                (f, BindingType::TEXTURE_2D),
-                (f, BindingType::TEXTURE_2D),
-                (f, BindingType::Sampler(SamplerKind::Filtering)),
-            ],
-        )?;
         let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CLUSTER_WGSL}");
         let cluster = ready_pipeline(
             device,
@@ -986,15 +1023,18 @@ impl RenderFeature for LightingFeature {
             vec![view, tex4_layout, ssgi_layout],
             hdr,
         )?;
-        let resolve = fullscreen_pipeline_targets(
+        // The shadow maps, the LTC table for area lights, then the shading models' resources.
+        let models = ctx.scene.shading_models();
+        let (resolve, shadow_layout) = Self::resolve_pipeline(
             device,
             ctx.shaders,
-            "lighting.resolve",
-            &[AMBIENT_WGSL, LTC_WGSL, RESOLVE_WGSL],
-            "fs_resolve",
-            vec![view, tex7_layout, data_layout, shadow_layout],
-            &[hdr, hdr],
+            [view, tex7_layout, data_layout],
+            models,
         )?;
+        self.models = (
+            models.generation(),
+            models.resources().map(|r| r.graph_name.clone()).collect(),
+        );
         // The LTC table as two textures: M⁻¹ (a, b, c, d) and the Fresnel weights.
         let size = LTC_SIZE as u32;
         let ltc_texture = |label: &str, texel: fn(&[f32; 6]) -> [f32; 4]| {
@@ -1035,6 +1075,17 @@ impl RenderFeature for LightingFeature {
             hdr,
             TextureUsage::SAMPLED | TextureUsage::COPY_DST,
         ))?;
+        // Two layers, so its whole-texture view is an array like a model resource's.
+        let model_fallback = device.create_texture(
+            &TextureDesc::d2(
+                "lighting.no_model_resource",
+                1,
+                1,
+                hdr,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            )
+            .with_layers(2),
+        )?;
         self.denoiser.register(ctx)?;
         self.timer = GpuTimer::new(device);
         self.shared.lock().timer = self.timer.clone();
@@ -1061,6 +1112,7 @@ impl RenderFeature for LightingFeature {
             sampler,
             dummy_shadow,
             dummy_color,
+            model_fallback,
         });
         Ok(())
     }
@@ -1351,10 +1403,27 @@ impl LightingFeature {
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
     ) -> Result<(), RenderError> {
-        let Some(gpu) = self.gpu else {
+        let Some(mut gpu) = self.gpu else {
             return Ok(());
         };
         let device = ctx.device;
+        let models = ctx.scene.shading_models();
+        if self.models.0 != models.generation() {
+            let (resolve, shadow_layout) = Self::resolve_pipeline(
+                device,
+                ctx.shaders,
+                [gpu.view_layout, gpu.tex7_layout, gpu.data_layout],
+                models,
+            )?;
+            gpu.resolve = resolve;
+            gpu.shadow_layout = shadow_layout;
+            self.gpu = Some(gpu);
+            self.models = (
+                models.generation(),
+                models.resources().map(|r| r.graph_name.clone()).collect(),
+            );
+        }
+        let model_names = self.models.1.clone();
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
         let (settings, config, debug, sky, probes, captures, baking) = {
@@ -2188,6 +2257,13 @@ impl LightingFeature {
                         pass.read_texture(t, TextureRead::Sampled);
                     }
                 }
+                let model_reads: Vec<Option<GraphTexture>> = model_names
+                    .iter()
+                    .map(|name| {
+                        pass.texture(name)
+                            .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                    })
+                    .collect();
                 let mut buffer = |name: &str| {
                     pass.buffer(name)
                         .map(|b| pass.read_buffer(b, BufferRead::Storage))
@@ -2222,6 +2298,19 @@ impl LightingFeature {
                     ) else {
                         return;
                     };
+                    let mut group3 = vec![
+                        BindingResource::View(cascade_view),
+                        BindingResource::View(local_view),
+                        BindingResource::Sampler(gpu.sampler),
+                        BindingResource::Texture(gpu.ltc[0]),
+                        BindingResource::Texture(gpu.ltc[1]),
+                        BindingResource::Sampler(gpu.ltc_sampler),
+                    ];
+                    group3.extend(model_reads.iter().map(|t| {
+                        BindingResource::Texture(
+                            t.and_then(|t| ctx.texture(t)).unwrap_or(gpu.model_fallback),
+                        )
+                    }));
                     let stamps = timer.pass(ctx.pass_name());
                     draw_fullscreen_targets(
                         ctx,
@@ -2243,18 +2332,7 @@ impl LightingFeature {
                                     BindingResource::buffer(probes_buffer),
                                 ],
                             ),
-                            (
-                                3,
-                                gpu.shadow_layout,
-                                vec![
-                                    BindingResource::View(cascade_view),
-                                    BindingResource::View(local_view),
-                                    BindingResource::Sampler(gpu.sampler),
-                                    BindingResource::Texture(gpu.ltc[0]),
-                                    BindingResource::Texture(gpu.ltc[1]),
-                                    BindingResource::Sampler(gpu.ltc_sampler),
-                                ],
-                            ),
+                            (3, gpu.shadow_layout, group3),
                         ],
                         stamps,
                     );
