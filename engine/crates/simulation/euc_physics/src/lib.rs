@@ -6,6 +6,8 @@
 //! the same inputs give bit-identical state on the same build whatever the worker count.
 //!
 //! - [`PhysicsWorld`]: bodies, colliders, joints, the step, events, snapshots and hashes.
+//! - [`CookedShapeRef`] and [`ShapeRef::Cooked`]: cooked `.mphys` colliders, one backend shape
+//!   per content hash in a world.
 //! - [`SceneQuery`]: raycast, sweep, overlap, closest point and batched rays over a snapshot.
 //! - [`move_and_slide`]: the pure capsule controller used by gameplay movement.
 //! - [`PhysicsPlugin`]: ECS components and the `physics.sync_in`, `physics.step` and
@@ -21,6 +23,7 @@
 mod agent_surface;
 mod character;
 mod convert;
+mod cooked;
 mod debug;
 mod ecs;
 pub mod planar;
@@ -36,6 +39,7 @@ pub use character::{
     move_and_slide, CharacterShape, GroundInfo, KinematicCharacter, MoveHits, MoveResult,
     MoveSettings,
 };
+pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 pub use ecs::{
     Collider, Joint, PhysicsPlugin, RigidBody, SimJobs, Velocity, WorldTransform, PHYSICS_ACCESS,

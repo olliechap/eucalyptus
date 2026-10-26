@@ -160,3 +160,155 @@ fn rollback_resimulates_bit_identically() {
         Err(PhysicsError::SnapshotMismatch)
     ));
 }
+
+/// Cooked shapes, built once: a trimesh floor, a hull and a two-part compound.
+fn cooked_shapes() -> &'static [CookedShapeRef; 3] {
+    use euc_physics_cook::{cook_convex, cook_trimesh, ConvexMode, CookBudgets, MeshInput};
+    static SHAPES: std::sync::OnceLock<[CookedShapeRef; 3]> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        let budgets = CookBudgets::default();
+        let floor = cook_trimesh(
+            &MeshInput {
+                positions: &[
+                    [-30.0, 0.0, -30.0],
+                    [30.0, 0.0, -30.0],
+                    [30.0, 0.0, 30.0],
+                    [-30.0, 0.0, 30.0],
+                ],
+                triangles: &[[0, 2, 1], [0, 3, 2]],
+                materials: None,
+            },
+            &budgets,
+        )
+        .unwrap();
+        // An octahedron, cooked as one hull.
+        let hull = cook_convex(
+            &MeshInput {
+                positions: &[
+                    [0.5, 0.0, 0.0],
+                    [-0.5, 0.0, 0.0],
+                    [0.0, 0.5, 0.0],
+                    [0.0, -0.5, 0.0],
+                    [0.0, 0.0, 0.5],
+                    [0.0, 0.0, -0.5],
+                ],
+                triangles: &[
+                    [0, 2, 4],
+                    [2, 1, 4],
+                    [1, 3, 4],
+                    [3, 0, 4],
+                    [2, 0, 5],
+                    [1, 2, 5],
+                    [3, 1, 5],
+                    [0, 3, 5],
+                ],
+                materials: None,
+            },
+            &ConvexMode::Hull,
+            &budgets,
+        )
+        .unwrap();
+        // A dumbbell: two boxes joined by a bar, decomposed.
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for (min, max) in [
+            ([-0.6, -0.2, -0.2], [-0.2, 0.2, 0.2]),
+            ([0.2, -0.2, -0.2], [0.6, 0.2, 0.2]),
+        ] {
+            let base = positions.len() as u32;
+            for i in 0..8u32 {
+                positions.push([
+                    if i & 1 == 0 { min[0] } else { max[0] },
+                    if i & 2 == 0 { min[1] } else { max[1] },
+                    if i & 4 == 0 { min[2] } else { max[2] },
+                ]);
+            }
+            for t in [
+                [0, 2, 1],
+                [1, 2, 3],
+                [4, 5, 6],
+                [5, 7, 6],
+                [0, 1, 4],
+                [1, 5, 4],
+                [2, 6, 3],
+                [3, 6, 7],
+                [0, 4, 2],
+                [2, 4, 6],
+                [1, 3, 5],
+                [3, 7, 5],
+            ] {
+                triangles.push([base + t[0], base + t[1], base + t[2]]);
+            }
+        }
+        let compound = cook_convex(
+            &MeshInput {
+                positions: &positions,
+                triangles: &triangles,
+                materials: None,
+            },
+            &ConvexMode::Decompose(Default::default()),
+            &budgets,
+        )
+        .unwrap();
+        [floor, hull, compound].map(|c| CookedShapeRef::decode(&c.bytes).unwrap())
+    })
+}
+
+/// A cooked floor with a pile of cooked hulls and compounds dropping on it.
+fn cooked_scene() -> Scene {
+    let [floor, hull, compound] = cooked_shapes().clone();
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        batch_ray_bucket: 5,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let ground = world
+        .create_body(&BodyDesc::fixed(wp(0.0, 0.0, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(ground, &ColliderDesc::new(ShapeRef::Cooked(floor)))
+        .unwrap();
+    for i in 0..30u32 {
+        let x = f64::from(i % 5) * 1.3 - 2.6;
+        let y = 1.0 + f64::from(i / 5) * 1.2;
+        let z = f64::from(i % 3) * 0.4;
+        let body = world
+            .create_body(&BodyDesc {
+                rotation: Quat::from_axis_angle(Vec3::Y, i as f32 * 0.3),
+                ..BodyDesc::dynamic(wp(x, y, z))
+            })
+            .unwrap();
+        let shape = if i % 2 == 0 { &hull } else { &compound };
+        world
+            .attach_collider(body, &ColliderDesc::new(ShapeRef::Cooked(shape.clone())))
+            .unwrap();
+    }
+    assert_eq!(world.cooked_shape_count(), 3);
+    let mover = world
+        .create_body(&BodyDesc::kinematic(wp(-8.0, 0.6, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(mover, &ColliderDesc::new(ShapeRef::capsule(0.5, 0.5)))
+        .unwrap();
+    let rays = (0..37)
+        .map(|i| {
+            let a = i as f32 * 0.17;
+            Ray::new(wp(0.0, 1.0, 0.0), Vec3::new(a.cos(), -0.05, a.sin()), 20.0)
+        })
+        .collect();
+    Scene { world, mover, rays }
+}
+
+#[test]
+fn cooked_scene_is_bit_identical_across_worker_counts() {
+    let reference = run(&mut cooked_scene(), &JobSystem::new(0), 0, 240);
+    assert_ne!(reference[10], reference[200]);
+    for workers in [0, 1, 2, 4] {
+        let hashes = run(&mut cooked_scene(), &JobSystem::new(workers), 0, 240);
+        let first = reference.iter().zip(&hashes).position(|(a, b)| a != b);
+        assert_eq!(
+            first, None,
+            "workers {workers}: first divergence at tick {first:?}"
+        );
+    }
+}

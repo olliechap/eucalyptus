@@ -1,0 +1,371 @@
+//! Cooked `.mphys` shapes (PHYS-16): decoded once, put in a world without rebuilding hulls.
+//!
+//! A [`CookedShapeRef`] holds the decoded shape and its canonical bytes behind an `Arc`, so
+//! cloning one is cheap and two refs with the same bytes are equal. The world builds one backend
+//! shape per content hash and shares it between every collider that uses it.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+
+use euc_physics_format::{self as format, ConvexHull, CookedShape, DecodeLimits, ShapeKind};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::shape::{HeightFieldCellStatus, SharedShape};
+use rapier3d::parry::utils::Array2;
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::types::{PhysicsError, PhysicsMaterialId};
+
+struct Inner {
+    hash: [u8; 32],
+    bytes: Box<[u8]>,
+    shape: CookedShape,
+    /// The cooked triangle materials of a trimesh, ready to hand to a collider.
+    triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+}
+
+/// A decoded `.mphys` shape. Equality and hashing go by the content hash of its bytes; serde
+/// writes and reads the `.mphys` bytes.
+#[derive(Clone)]
+pub struct CookedShapeRef(Arc<Inner>);
+
+impl CookedShapeRef {
+    /// Decodes and checks a `.mphys` file with the default [`DecodeLimits`]. Hostile bytes are
+    /// an error, never a panic.
+    pub fn decode(bytes: &[u8]) -> Result<CookedShapeRef, PhysicsError> {
+        let (_, shape) = format::decode(bytes, &DecodeLimits::default())
+            .map_err(|err| PhysicsError::InvalidShape(format!("cooked shape: {err}")))?;
+        match &shape {
+            CookedShape::Convex(hull) => check_hull(hull)?,
+            CookedShape::Compound(parts) => {
+                if parts.is_empty() {
+                    return Err(invalid("a compound with no parts"));
+                }
+                for hull in parts {
+                    check_hull(hull)?;
+                }
+            }
+            CookedShape::TriMesh(_) | CookedShape::HeightField(_) => {}
+        }
+        let triangle_materials = match &shape {
+            CookedShape::TriMesh(mesh) => mesh
+                .materials
+                .as_ref()
+                .map(|m| m.iter().map(|id| PhysicsMaterialId(*id)).collect()),
+            _ => None,
+        };
+        Ok(CookedShapeRef(Arc::new(Inner {
+            hash: *blake3::hash(bytes).as_bytes(),
+            bytes: bytes.into(),
+            shape,
+            triangle_materials,
+        })))
+    }
+
+    /// The blake3 hash of the `.mphys` bytes.
+    pub fn hash(&self) -> [u8; 32] {
+        self.0.hash
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0.bytes
+    }
+
+    pub fn shape(&self) -> &CookedShape {
+        &self.0.shape
+    }
+
+    pub fn kind(&self) -> ShapeKind {
+        self.0.shape.kind()
+    }
+
+    /// The cooked material of each triangle of a trimesh, in triangle order.
+    pub fn triangle_materials(&self) -> Option<&Arc<[PhysicsMaterialId]>> {
+        self.0.triangle_materials.as_ref()
+    }
+
+    pub(crate) fn triangle_count(&self) -> Option<usize> {
+        match &self.0.shape {
+            CookedShape::TriMesh(mesh) => Some(mesh.triangles.len()),
+            _ => None,
+        }
+    }
+}
+
+impl PartialEq for CookedShapeRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.hash == other.0.hash
+    }
+}
+
+impl Eq for CookedShapeRef {}
+
+impl Hash for CookedShapeRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash.hash(state);
+    }
+}
+
+impl fmt::Debug for CookedShapeRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let short: String = self.0.hash[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        f.debug_struct("CookedShapeRef")
+            .field("kind", &self.kind())
+            .field("hash", &short)
+            .field("bytes", &self.0.bytes.len())
+            .finish()
+    }
+}
+
+impl Serialize for CookedShapeRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0.bytes)
+    }
+}
+
+impl<'de> Deserialize<'de> for CookedShapeRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BytesVisitor;
+
+        impl<'de> Visitor<'de> for BytesVisitor {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the bytes of a .mphys file")
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(v.to_vec())
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Vec<u8>, E> {
+                Ok(v)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+                let limit = DecodeLimits::default().max_bytes;
+                let mut out = Vec::new();
+                while let Some(b) = seq.next_element::<u8>()? {
+                    if out.len() as u64 >= limit {
+                        return Err(de::Error::custom("cooked shape is past the byte limit"));
+                    }
+                    out.push(b);
+                }
+                Ok(out)
+            }
+        }
+
+        let bytes = deserializer.deserialize_bytes(BytesVisitor)?;
+        CookedShapeRef::decode(&bytes).map_err(de::Error::custom)
+    }
+}
+
+fn invalid(why: &str) -> PhysicsError {
+    PhysicsError::InvalidShape(format!("cooked shape: {why}"))
+}
+
+/// A hull the backend can take as is: a closed surface where every edge joins two triangles
+/// running opposite ways, with every vertex on or behind every triangle's plane. Checked here
+/// because the backend's convex-mesh constructor asserts on surfaces that are not.
+fn check_hull(hull: &ConvexHull) -> Result<(), PhysicsError> {
+    if hull.vertices.len() < 4 || hull.triangles.len() < 4 {
+        return Err(invalid("a hull needs at least 4 vertices and 4 triangles"));
+    }
+    let mut edges = std::collections::BTreeMap::<(u16, u16), u8>::new();
+    for t in &hull.triangles {
+        if t[0] == t[1] || t[1] == t[2] || t[0] == t[2] {
+            return Err(invalid("a hull triangle repeats a vertex"));
+        }
+        for i in 0..3 {
+            let count = edges.entry((t[i], t[(i + 1) % 3])).or_default();
+            *count += 1;
+            if *count > 1 {
+                return Err(invalid("a hull edge is used twice the same way"));
+            }
+        }
+    }
+    if edges.keys().any(|(a, b)| !edges.contains_key(&(*b, *a))) {
+        return Err(invalid("a hull is not closed"));
+    }
+    let p = |i: u16| {
+        let v = hull.vertices[i as usize];
+        [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]
+    };
+    let mut extent = 0.0f64;
+    for v in &hull.vertices {
+        for c in v {
+            extent = extent.max(f64::from(*c).abs());
+        }
+    }
+    let tolerance = 1e-4 * extent.max(1e-3);
+    for t in &hull.triangles {
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        ];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len == 0.0 {
+            continue;
+        }
+        for i in 0..hull.vertices.len() {
+            let q = p(i as u16);
+            let d = ((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1] + (q[2] - a[2]) * n[2]) / len;
+            if d > tolerance {
+                return Err(invalid("a hull is not convex"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hull_shape(hull: &ConvexHull) -> Option<SharedShape> {
+    let points = hull
+        .vertices
+        .iter()
+        .map(|v| Vector::new(v[0], v[1], v[2]))
+        .collect();
+    let indices: Vec<[u32; 3]> = hull
+        .triangles
+        .iter()
+        .map(|t| [u32::from(t[0]), u32::from(t[1]), u32::from(t[2])])
+        .collect();
+    SharedShape::convex_mesh(points, &indices)
+}
+
+/// Builds the backend shape: hulls as convex meshes (no hull computation), a compound of those
+/// at identity, the trimesh as stored, and the heightfield dequantised with holes as removed
+/// cells.
+pub(crate) fn backend_shape(cooked: &CookedShapeRef) -> Result<SharedShape, PhysicsError> {
+    let built = catch_unwind(AssertUnwindSafe(|| match cooked.shape() {
+        CookedShape::Convex(hull) => hull_shape(hull),
+        CookedShape::Compound(parts) => parts
+            .iter()
+            .map(|h| hull_shape(h).map(|s| (Pose::IDENTITY, s)))
+            .collect::<Option<Vec<_>>>()
+            .map(SharedShape::compound),
+        CookedShape::TriMesh(mesh) => {
+            let vertices = mesh
+                .vertices
+                .iter()
+                .map(|v| Vector::new(v[0], v[1], v[2]))
+                .collect();
+            SharedShape::trimesh(vertices, mesh.triangles.clone()).ok()
+        }
+        CookedShape::HeightField(field) => {
+            let (rows, cols) = (field.rows as usize, field.cols as usize);
+            // Column-major for the backend, as `ShapeRef::HeightField`.
+            let mut data = vec![0.0; rows * cols];
+            for r in 0..field.rows {
+                for c in 0..field.cols {
+                    data[r as usize + c as usize * rows] = field.height(r, c);
+                }
+            }
+            let [sx, sy, sz] = field.scale;
+            let mut shape = rapier3d::parry::shape::HeightField::new(
+                Array2::new(rows, cols, data),
+                Vector::new(sx, sy, sz),
+            );
+            if field.holes.is_some() {
+                for r in 0..field.rows - 1 {
+                    for c in 0..field.cols - 1 {
+                        if field.is_hole(r, c) {
+                            shape.set_cell_status(
+                                r as usize,
+                                c as usize,
+                                HeightFieldCellStatus::CELL_REMOVED,
+                            );
+                        }
+                    }
+                }
+            }
+            Some(SharedShape(Arc::new(shape)))
+        }
+    }));
+    match built {
+        Ok(Some(shape)) => Ok(shape),
+        Ok(None) | Err(_) => Err(invalid("the backend refused the shape")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_physics_cook::{cook_convex, ConvexMode, CookBudgets, MeshInput};
+    use rapier3d::parry::shape::ConvexPolyhedron;
+
+    #[test]
+    fn cooked_convex_loads_without_hull_recompute() {
+        let positions = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        let triangles = [
+            [0, 2, 4],
+            [2, 1, 4],
+            [1, 3, 4],
+            [3, 0, 4],
+            [2, 0, 5],
+            [1, 2, 5],
+            [3, 1, 5],
+            [0, 3, 5],
+        ];
+        let input = MeshInput {
+            positions: &positions,
+            triangles: &triangles,
+            materials: None,
+        };
+        let cooked = cook_convex(&input, &ConvexMode::Hull, &CookBudgets::default()).unwrap();
+        let shape = CookedShapeRef::decode(&cooked.bytes).unwrap();
+        let CookedShape::Convex(hull) = shape.shape() else {
+            panic!("expected a convex shape");
+        };
+        let backend = backend_shape(&shape).unwrap();
+        let poly = backend
+            .as_shape::<ConvexPolyhedron>()
+            .expect("a convex polyhedron");
+        // The backend keeps the cooked vertices in the cooked order: nothing was recomputed.
+        let points: Vec<[f32; 3]> = poly.points().iter().map(|p| [p.x, p.y, p.z]).collect();
+        assert_eq!(points, hull.vertices);
+    }
+
+    #[test]
+    fn open_or_concave_hulls_are_refused() {
+        let tetra = ConvexHull {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        check_hull(&tetra).unwrap();
+        let mut open = tetra.clone();
+        open.triangles[3] = [1, 3, 2];
+        assert!(check_hull(&open).is_err());
+        let mut dented = tetra.clone();
+        dented.vertices.push([0.2, 0.2, 0.2]);
+        dented.triangles = vec![
+            [0, 2, 1],
+            [0, 1, 3],
+            [0, 3, 2],
+            [1, 2, 4],
+            [2, 3, 4],
+            [3, 1, 4],
+        ];
+        assert!(check_hull(&dented).is_err());
+    }
+}

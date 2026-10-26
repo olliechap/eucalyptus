@@ -143,7 +143,7 @@ from a pose with the pose's velocities, for deaths and knockdowns.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PHYS-04 | todo |
+| P3a | M | PHYS-04 | review |
 
 **Goal.** `ShapeRef::Cooked` puts `.mphys` shapes in a world without rebuilding hulls, and colliders
 that use one cooked shape share one backend shape.

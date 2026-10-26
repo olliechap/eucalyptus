@@ -159,5 +159,6 @@ pub(crate) fn shared_shape(shape: &ShapeRef) -> Result<SharedShape, PhysicsError
                 scale,
             ))
         }
+        ShapeRef::Cooked(cooked) => crate::cooked::backend_shape(cooked),
     }
 }
