@@ -191,11 +191,16 @@ impl MissionJournal {
         for (i, &state) in self.nodes.iter().enumerate() {
             let kind = graph.parts.nodes[i].1;
             match (state, kind) {
+                (NodeState::Armed, QuestNodeKind::Objective { .. }) => {
+                    let slot = graph.objective_slot[i] as usize;
+                    if self.objectives[slot].state == ObjectiveState::Hidden {
+                        return false;
+                    }
+                    armed = true;
+                }
                 (
                     NodeState::Armed,
-                    QuestNodeKind::Objective { .. }
-                    | QuestNodeKind::Trigger { .. }
-                    | QuestNodeKind::Branch { .. },
+                    QuestNodeKind::Trigger { .. } | QuestNodeKind::Branch { .. },
                 ) => armed = true,
                 (NodeState::Armed, _) => return false,
                 (NodeState::Latched, QuestNodeKind::Objective { .. }) => {
@@ -221,8 +226,18 @@ fn exact(graph: &QuestGraph, saved: &Saved) -> Option<MissionJournal> {
         o.state = state;
         o.count = count;
     }
+    let mut seen = Vec::new();
     for s in &saved.snapshots {
         let node = j.node_ids.iter().position(|&id| id == s.node)? as u32;
+        // One snapshot per checkpoint node, of the checkpoint it names, with no more answers
+        // than the journal has.
+        if graph.parts.nodes[node as usize].1 != QuestNodeKind::Checkpoint(s.checkpoint)
+            || seen.contains(&node)
+            || s.choices as usize > saved.choices.len()
+        {
+            return None;
+        }
+        seen.push(node);
         let m = map_exact(&j, &s.tables)?;
         let queued = s
             .queued
@@ -260,6 +275,10 @@ fn patched(graph: &QuestGraph, saved: &Saved) -> JournalLoad {
         let QuestNodeKind::Checkpoint(checkpoint) = graph.parts.nodes[node as usize].1 else {
             continue;
         };
+        if snapshots.iter().any(|k: &Snapshot| k.node == node) {
+            // Only the newest snapshot of a checkpoint counts.
+            snapshots.retain(|k: &Snapshot| k.node != node);
+        }
         let m = lookup.map(graph, &s.tables, &known);
         let mut queued: Vec<u32> = s.queued.iter().filter_map(|&q| lookup.node(q)).collect();
         queued.sort_unstable();
@@ -359,7 +378,13 @@ fn map_exact(j: &MissionJournal, t: &Tables) -> Option<Mapped> {
             .iter()
             .zip(&j.objectives)
             .all(|(s, o)| s.0 == o.id);
-    lines_up.then(|| Mapped {
+    // A count past its objective's need is damage: play would overflow it.
+    let counts_fit = t
+        .objectives
+        .iter()
+        .zip(&j.objectives)
+        .all(|(s, o)| s.2 <= o.need);
+    (lines_up && counts_fit).then(|| Mapped {
         nodes: t.nodes.iter().map(|n| n.1).collect(),
         edge_off: t.edges.iter().map(|e| e.2).collect(),
         objectives: t.objectives.iter().map(|o| (o.1, o.2)).collect(),
@@ -437,6 +462,17 @@ impl Lookup {
         for &(id, state, count) in &t.objectives {
             if let Some(&slot) = self.objectives.get(&id) {
                 objectives[slot as usize] = (state, count.min(defs[slot as usize].need));
+            }
+        }
+        // An armed objective node shows its objective, even one the save never saw.
+        for (i, &state) in nodes.iter().enumerate() {
+            if state == NodeState::Armed
+                && let QuestNodeKind::Objective { .. } = graph.parts.nodes[i].1
+            {
+                let o = &mut objectives[graph.objective_slot[i] as usize];
+                if o.0 == ObjectiveState::Hidden {
+                    o.0 = ObjectiveState::Active;
+                }
             }
         }
         Mapped {

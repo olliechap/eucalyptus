@@ -19,7 +19,11 @@ pub type GraphResolver = dyn Fn(MissionId) -> Option<Arc<QuestGraph>> + Send + S
 /// How the last loaded journal came back, kept as a resource after a load. The load's effects
 /// are sent as [`QuestEffect`] events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JournalLoaded(pub LoadKind);
+pub enum JournalLoaded {
+    Loaded(LoadKind),
+    /// The save's mission is not in the game any more, so its journal was dropped.
+    MissionGone(MissionId),
+}
 
 impl euc_ecs::Resource for JournalLoaded {}
 
@@ -72,7 +76,8 @@ impl SaveParticipant for JournalSaves {
 
     /// Replaces the journal resource with the saved one. An empty blob (a save made with no
     /// mission under way) leaves no journal. A mission whose data changed since the save loads
-    /// patched or from a fallback rather than failing; [`JournalLoaded`] says which.
+    /// patched or from a fallback rather than failing, and one the game no longer has is
+    /// dropped; [`JournalLoaded`] says which.
     fn load(&self, world: &mut World, version: u32, data: &[u8]) -> Result<(), SaveError> {
         if version > u32::from(JOURNAL_VERSION) {
             return Err(Self::error(format!(
@@ -86,12 +91,15 @@ impl SaveParticipant for JournalSaves {
         }
         let mission =
             MissionJournal::saved_mission(data).map_err(|e| Self::error(e.to_string()))?;
-        let graph = (self.resolve)(mission)
-            .ok_or_else(|| Self::error(format!("no mission {:032x} to load", mission.0)))?;
+        let Some(graph) = (self.resolve)(mission) else {
+            world.remove_resource::<MissionJournal>();
+            world.insert_resource(JournalLoaded::MissionGone(mission));
+            return Ok(());
+        };
         let load = MissionJournal::from_save_bytes(&graph, data)
             .map_err(|e| Self::error(e.to_string()))?;
         world.insert_resource(load.journal);
-        world.insert_resource(JournalLoaded(load.kind));
+        world.insert_resource(JournalLoaded::Loaded(load.kind));
         for effect in load.effects {
             world.send_event(effect);
         }

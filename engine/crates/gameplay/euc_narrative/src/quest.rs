@@ -1167,7 +1167,7 @@ impl MissionJournal {
                 let o = &mut self.objectives[graph.objective_slot[i as usize] as usize];
                 o.count = match *event {
                     QuestEvent::Item { count, .. } => count.min(u32::from(o.need)) as u16,
-                    _ => (o.count + 1).min(o.need),
+                    _ => o.count.saturating_add(1).min(o.need),
                 };
                 if o.count >= o.need {
                     o.state = ObjectiveState::Complete;

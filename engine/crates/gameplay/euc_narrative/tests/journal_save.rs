@@ -303,7 +303,7 @@ fn the_journal_rides_in_gameplay_saves() {
 
     assert_eq!(
         world.resource::<JournalLoaded>(),
-        Some(&JournalLoaded(LoadKind::Exact))
+        Some(&JournalLoaded::Loaded(LoadKind::Exact))
     );
 
     // A save made with no mission under way loads as no journal.
@@ -327,7 +327,7 @@ fn the_journal_rides_in_gameplay_saves() {
     assert_eq!(j.to_save_bytes(), other.to_save_bytes());
 
     // The blob is versioned: a newer one is refused, a damaged one is an error, not a panic,
-    // and a mission the game no longer has is an error too.
+    // and a mission the game no longer has drops the journal and says so.
     let p = JournalSaves::from_graphs([g.clone()]);
     assert_eq!(p.key(), JOURNAL_SAVE_KEY);
     assert_eq!(p.version(), u32::from(JOURNAL_VERSION));
@@ -337,13 +337,77 @@ fn the_journal_rides_in_gameplay_saves() {
     assert!(p
         .load(&mut world, u32::from(JOURNAL_VERSION), &saved[..20])
         .is_err());
-    assert!(p
-        .load(
-            &mut world,
-            u32::from(JOURNAL_VERSION),
-            &other.to_save_bytes()
-        )
-        .is_err());
+    p.load(
+        &mut world,
+        u32::from(JOURNAL_VERSION),
+        &other.to_save_bytes(),
+    )
+    .unwrap();
+    assert!(world.resource::<MissionJournal>().is_none());
+    assert_eq!(
+        world.resource::<JournalLoaded>(),
+        Some(&JournalLoaded::MissionGone(other.mission))
+    );
+}
+
+#[test]
+fn tables_that_break_play_are_damage() {
+    let g = heist();
+    // A count past its objective's need would overflow in play.
+    let mut j = MissionJournal::new(&g, 1);
+    apply(&mut j, &g, QuestEvent::Start);
+    j.objectives[1].count = u16::MAX;
+    let mut bad = j.to_save_bytes();
+    assert!(MissionJournal::from_save_bytes(&g, &bad).is_err());
+    // Read as a patched mission it is clamped instead, and play does not overflow.
+    bad[22] ^= 0x01;
+    let mut j = MissionJournal::from_save_bytes(&g, &bad).unwrap().journal;
+    assert_eq!(j.objective(2).unwrap().count, 1);
+    apply(&mut j, &g, QuestEvent::Overlap(key("vault_door")));
+
+    // The heist's one snapshot ends the blob: checkpoint id, node 40, tables, answers seen,
+    // and an empty queue.
+    let saved = at_checkpoint(&g).to_save_bytes();
+    let n = saved.len();
+    assert_eq!(saved[n - 4..], [0; 4], "no queued nodes");
+    let snap = (0..n - 8)
+        .rev()
+        .find(|&i| saved[i..i + 8] == [1, 0, 0, 0, 40, 0, 0, 0])
+        .unwrap();
+    // A snapshot of another checkpoint than its node's is damage,
+    let mut wrong = saved.clone();
+    wrong[snap] = 2;
+    assert!(MissionJournal::from_save_bytes(&g, &wrong).is_err());
+    // and so are more answers seen than the journal has.
+    let mut answers = saved.clone();
+    answers[n - 8] = 1;
+    assert!(MissionJournal::from_save_bytes(&g, &answers).is_err());
+}
+
+#[test]
+fn a_patched_objective_node_shows_its_objective() {
+    let g = heist();
+    let mut j = MissionJournal::new(&g, 1);
+    apply(&mut j, &g, QuestEvent::Start);
+    let saved = j.to_save_bytes();
+    // Node 21 counts toward a new objective the save never saw.
+    let moved = cook(
+        &HEIST
+            .replace(
+                "(id: 3, text: 2003, optional: true),",
+                "(id: 3, text: 2003, optional: true),\n        (id: 4, text: 2004),",
+            )
+            .replace(
+                "Objective(objective: 2, on: Overlap",
+                "Objective(objective: 4, on: Overlap",
+            ),
+    );
+    let (mut j, kind, _) = load(&moved, &saved);
+    assert_eq!(kind, LoadKind::Patched);
+    assert_eq!(j.node(&moved, 21), Some(NodeState::Armed));
+    assert_eq!(j.objective(4).unwrap().state, ObjectiveState::Active);
+    apply(&mut j, &moved, QuestEvent::Overlap(key("vault_door")));
+    assert_eq!(j.objective(4).unwrap().state, ObjectiveState::Complete);
 }
 
 fn cook(source: &str) -> QuestGraph {
