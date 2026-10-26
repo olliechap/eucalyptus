@@ -22,6 +22,8 @@ euc_kernel = { workspace = true }
 euc_ecs = { workspace = true }
 euc_reflect = { workspace = true }
 euc_diagnostics = { workspace = true }
+euc_physics_format = { workspace = true }
+blake3 = { workspace = true }
 rapier3d = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -35,5 +37,6 @@ disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [dev-dependencies]
+euc_physics_cook = { workspace = true }
 euc_verify_harness = { workspace = true }
 serde_json = { workspace = true }

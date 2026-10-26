@@ -4,7 +4,7 @@
 //! [`WorldPos`] at the boundary and an `f32` offset from the world's fixed origin inside (D11).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use euc_diagnostics::DebugDraw;
 use euc_ecs::{Entity, Event};
@@ -16,13 +16,15 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::prelude as rp;
 
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
+use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
     ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
-    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId,
+    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId, ShapeRef,
 };
+use rapier3d::parry::shape::SharedShape;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
 pub const SETTING_KEYS: [&str; 8] = [
@@ -327,6 +329,8 @@ pub struct PhysicsWorld {
     published: Mutex<Published>,
     events: Vec<CollisionEvent>,
     geometry_changes: Vec<GeometryChanged>,
+    /// One backend shape per cooked content hash, alive while a collider (or a snapshot) holds it.
+    cooked_shapes: BTreeMap<[u8; 32], Weak<dyn rapier3d::parry::shape::Shape>>,
 }
 
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
@@ -529,6 +533,7 @@ impl PhysicsWorld {
             published: Mutex::new(Published::default()),
             events: Vec::new(),
             geometry_changes: Vec::new(),
+            cooked_shapes: BTreeMap::new(),
         })
     }
 
@@ -887,8 +892,19 @@ impl PhysicsWorld {
         desc: &ColliderDesc,
     ) -> Result<ColliderHandle, PhysicsError> {
         let meta = *self.meta(body)?;
-        let shape = shared_shape(&desc.shape)?;
         desc.validate_triangle_materials()?;
+        let shape = match &desc.shape {
+            ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
+            shape => shared_shape(shape)?,
+        };
+        // A cooked trimesh brings its own triangle materials when the collider gives none.
+        let triangle_materials = desc
+            .triangle_materials
+            .clone()
+            .or_else(|| match &desc.shape {
+                ShapeRef::Cooked(cooked) => cooked.triangle_materials().cloned(),
+                _ => None,
+            });
         finite_vec("local.translation", desc.local.translation)?;
         let local_rot = unit_quat("local.rotation", desc.local.rotation)?;
         let mat = self.desc.materials.get(desc.material).clone();
@@ -943,7 +959,7 @@ impl PhysicsWorld {
                 user_tag: desc.user_tag,
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
-                triangle_materials: desc.triangle_materials.clone(),
+                triangle_materials,
             },
         );
         if meta.kind == BodyKind::Static
@@ -959,6 +975,27 @@ impl PhysicsWorld {
         }
         self.invalidate(meta.kind == BodyKind::Static);
         Ok(handle)
+    }
+
+    /// The backend shape for a cooked shape: the one already built for its content hash while
+    /// any collider still uses it, otherwise a new one.
+    fn cooked_shape(&mut self, cooked: &CookedShapeRef) -> Result<SharedShape, PhysicsError> {
+        let hash = cooked.hash();
+        if let Some(shape) = self.cooked_shapes.get(&hash).and_then(Weak::upgrade) {
+            return Ok(SharedShape(shape));
+        }
+        let shape = crate::cooked::backend_shape(cooked)?;
+        self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
+        self.cooked_shapes.insert(hash, Arc::downgrade(&shape.0));
+        Ok(shape)
+    }
+
+    /// How many distinct cooked backend shapes the world's colliders hold.
+    pub fn cooked_shape_count(&self) -> usize {
+        self.cooked_shapes
+            .values()
+            .filter(|w| w.strong_count() > 0)
+            .count()
     }
 
     pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {

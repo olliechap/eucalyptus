@@ -7,6 +7,7 @@ use euc_math::{Quat, Transform, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::cooked::CookedShapeRef;
 use crate::serde_math;
 
 macro_rules! handle {
@@ -196,6 +197,9 @@ pub enum ShapeRef {
         #[serde(with = "serde_math::vec3")]
         scale: Vec3,
     },
+    /// A cooked `.mphys` shape (PHYS-04): loaded without rebuilding hulls, and shared by every
+    /// collider in a world that uses the same bytes.
+    Cooked(CookedShapeRef),
 }
 
 impl ShapeRef {
@@ -563,6 +567,16 @@ impl ColliderDesc {
                 materials.len(),
                 indices.len()
             ))),
+            ShapeRef::Cooked(cooked) => match cooked.triangle_count() {
+                Some(count) if count == materials.len() => Ok(()),
+                Some(count) => Err(PhysicsError::InvalidShape(format!(
+                    "{} triangle materials for {count} triangles",
+                    materials.len()
+                ))),
+                None => Err(PhysicsError::InvalidShape(
+                    "only a triangle mesh takes per-triangle materials".into(),
+                )),
+            },
             _ => Err(PhysicsError::InvalidShape(
                 "only a triangle mesh takes per-triangle materials".into(),
             )),

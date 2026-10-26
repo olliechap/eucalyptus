@@ -349,6 +349,7 @@ fn no_panic(bytes: &[u8], what: &str) {
 #[test]
 fn random_bytes_never_panic() {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut plausible, mut past_header) = (0, 0);
     for seed in 1..=10_000u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let len = rng.below(400);
@@ -357,15 +358,30 @@ fn random_bytes_never_panic() {
             // A plausible header, so the payload gets read.
             bytes[..4].copy_from_slice(b"MPHS");
             bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
-            bytes[6] = 1 + rng.below(4) as u8;
+            let kind = 1 + rng.below(4) as u8;
+            bytes[6] = kind;
             bytes[7] = 0;
+            // Only the flags the kind allows, so the header passes.
+            let allowed = match kind {
+                3 => TRIANGLE_MATERIALS,
+                4 => CELL_HOLES | CELL_MATERIALS,
+                _ => 0,
+            };
+            bytes[8..12].copy_from_slice(&(rng.next() as u32 & allowed).to_le_bytes());
             bytes[12..16].copy_from_slice(&96u32.to_le_bytes());
             let payload = (bytes.len() - HEADER_LEN) as u64;
             bytes[16..24].copy_from_slice(&payload.to_le_bytes());
             rehash(&mut bytes);
+            plausible += 1;
+            if read_header(&bytes).is_ok() {
+                past_header += 1;
+            }
         }
         no_panic(&bytes, &format!("seed {seed}"));
     }
+    // Every plausible header reaches the payload checks.
+    assert!(plausible > 1_000);
+    assert_eq!(past_header, plausible);
 }
 
 #[test]
