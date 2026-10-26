@@ -114,7 +114,7 @@ fn explorer_reaches_coverage_target_on_fixture() {
 #[test]
 fn explorer_lingers_on_a_stuck_spot_until_it_is_found() {
     let settings = BotSettings::default();
-    let explorer = ExplorerBot::new().with_linger_s(settings.stuck_s + 1.0);
+    let explorer = ExplorerBot::for_settings(&settings);
     let mut run = BotRun::new(FixtureMap::parse(GLUE_LOOP), 2, detectors(settings))
         .with_bot(0, Box::new(explorer));
     let report = run.run(180 * u64::from(TICK_HZ), &settings).unwrap();

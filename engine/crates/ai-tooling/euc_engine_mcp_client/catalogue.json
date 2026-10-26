@@ -1465,7 +1465,9 @@
                   "enum": [
                     "Name",
                     "Transform",
-                    "Velocity"
+                    "Velocity",
+                    "Pawn",
+                    "Objective"
                   ]
                 },
                 "type": "array"
@@ -1529,7 +1531,9 @@
                 "enum": [
                   "Name",
                   "Transform",
-                  "Velocity"
+                  "Velocity",
+                  "Pawn",
+                  "Objective"
                 ]
               },
               "entity": {
@@ -1576,6 +1580,53 @@
                 "properties": {
                   "Name": {
                     "type": "string"
+                  },
+                  "Objective": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "done": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "reachable": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "target": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "number"
+                            },
+                            "maxItems": 3,
+                            "minItems": 3,
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "Pawn": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "player": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "speed": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
                   },
                   "Transform": {
                     "additionalProperties": false,
@@ -4313,6 +4364,66 @@
           "permission": "session.manage",
           "summary": "Closes a session and frees its world and snapshots.",
           "title": "Close a session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Player 0's view"
+            },
+            {
+              "args": {
+                "oracle": true,
+                "player": 1,
+                "session": "s1"
+              },
+              "title": "Player 1 with the detectors' fields"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 8,
+                "description": "The most visible entities listed.",
+                "maximum": 64,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oracle": {
+                "default": false,
+                "description": "Add the engine's privileged fields, for detectors; bots never read them.",
+                "type": "boolean"
+              },
+              "player": {
+                "default": 0,
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "radius": {
+                "default": 50.0,
+                "description": "How far the player sees, in metres.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "session_observe",
+          "permission": "world.read",
+          "summary": "A player's read-only view, the one playtest bots act on: their pawn's pose and velocity, the named entities they can see (nearest first, within `radius`, at most `limit`) and the objectives, as the HUD shows them. With `oracle` it adds what only the engine knows, for detectors: fall state, ground, kill-Z, bounds and nearby bodies' speeds and energies. A player's pawn is the entity whose `Pawn` names them.",
+          "title": "Observe as a player",
           "version": 1
         },
         {

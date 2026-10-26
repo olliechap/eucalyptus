@@ -86,8 +86,8 @@ pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
-    ComponentType, EcsSurface, Name, RecordedCall, SessionSurface, SessionSystem, Sessions,
-    SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
+    ComponentType, EcsSurface, Name, Objective, Pawn, RecordedCall, SessionSurface, SessionSystem,
+    SessionTick, Sessions, SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
 };
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};

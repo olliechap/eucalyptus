@@ -22,10 +22,12 @@
   every report (the report schema golden gained `quarantined`), and pruning of run folders past
   `verify.repro_retention_days`.
 - VER-03 (review): `euc_verify_bots` with scripted and explorer bots and the stuck,
-  fall-through, out-of-bounds, explosion and hitch detectors, on a text-drawn fixture world. Bots
-  on headless sessions, the soft-lock detector and the bot bench are VER-11.
-- **Missing:** bots on engine-mcp sessions, the net soak driver, fuzz and mutation workers, hidden variants,
-  a command to lift a quarantine. Settings: 40 keys, 12 live.
+  fall-through, out-of-bounds, explosion and hitch detectors, on a text-drawn fixture world.
+- VER-11 (review): `SessionWorld` plays engine-mcp sessions through `input_inject` and
+  `session_observe`, the soft-lock detector, one restoring bot per run, per-world hitch, and
+  `bench_bot_act`.
+- **Missing:** the HUD in the bot observation, the net soak driver, fuzz and mutation workers, hidden variants,
+  a command to lift a quarantine. Settings: 40 keys, 22 live.
 
 ## Work packages
 
@@ -106,7 +108,7 @@ detector lands.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VER-03, MCP-06 | todo |
+| P3a | M | VER-03, MCP-06 | review |
 
 **Scope.** A `BotWorld` over an engine-mcp headless session, the in-process bot observation API
 (the module spec's interface request), the soft-lock detector with `verify.detect.soft_lock_s`

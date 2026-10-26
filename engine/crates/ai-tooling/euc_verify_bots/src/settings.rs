@@ -16,6 +16,7 @@ pub const OUT_OF_BOUNDS_S: &str = "verify.detect.out_of_bounds_s";
 pub const EXPLOSION_SPEED_MPS: &str = "verify.detect.explosion_speed_mps";
 pub const EXPLOSION_ENERGY_RATIO: &str = "verify.detect.explosion_energy_ratio";
 pub const HITCH_RATIO: &str = "verify.detect.hitch_ratio";
+pub const SOFT_LOCK_S: &str = "verify.detect.soft_lock_s";
 
 /// What bots and detectors read, with the spec's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +41,8 @@ pub struct BotSettings {
     pub explosion_energy_ratio: f64,
     /// A tick slower than this many times its budget is a hitch.
     pub hitch_ratio: f64,
+    /// Seconds an active objective can stay unreachable before it is a soft-lock.
+    pub soft_lock_s: f64,
 }
 
 impl Default for BotSettings {
@@ -55,6 +58,7 @@ impl Default for BotSettings {
             explosion_speed_mps: 100.0,
             explosion_energy_ratio: 50.0,
             hitch_ratio: 2.0,
+            soft_lock_s: 120.0,
         }
     }
 }
@@ -80,6 +84,7 @@ impl BotSettings {
             explosion_speed_mps: number(EXPLOSION_SPEED_MPS, d.explosion_speed_mps),
             explosion_energy_ratio: number(EXPLOSION_ENERGY_RATIO, d.explosion_energy_ratio),
             hitch_ratio: number(HITCH_RATIO, d.hitch_ratio),
+            soft_lock_s: number(SOFT_LOCK_S, d.soft_lock_s),
         }
     }
 

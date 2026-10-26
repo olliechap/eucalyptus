@@ -90,6 +90,10 @@ impl<W: BotWorld> BotRun<W> {
         &self.world
     }
 
+    pub fn into_world(self) -> W {
+        self.world
+    }
+
     /// The bot at `player`, to read its own state after a run.
     pub fn bot(&self, player: u8) -> Option<&dyn PlaytestBot> {
         self.seats
@@ -98,8 +102,16 @@ impl<W: BotWorld> BotRun<W> {
             .map(|seat| seat.bot.as_ref())
     }
 
-    /// Runs `ticks` ticks, or until the world fails a step.
+    /// Runs `ticks` ticks, or until the world fails a step. A run seats at most one bot that
+    /// restores: a restore rewinds every player.
     pub fn run(&mut self, ticks: u64, settings: &BotSettings) -> Result<BotReport, String> {
+        let restoring = self.seats.iter().filter(|s| s.bot.restores()).count();
+        if restoring > 1 {
+            return Err(format!(
+                "{restoring} seated bots restore snapshots; a restore rewinds every player, so seat one"
+            ));
+        }
+        let first = self.detectors.first().map(|(player, _)| *player);
         let mut report = BotReport::default();
         let budget_us = settings.bot_act_budget_us as f64;
         for _ in 0..ticks {
@@ -127,15 +139,20 @@ impl<W: BotWorld> BotRun<W> {
             for (player, detectors) in &mut self.detectors {
                 let view = self.world.detector_view(*player);
                 for detector in detectors.iter_mut() {
+                    if detector.per_world() && Some(*player) != first {
+                        continue;
+                    }
                     if let Some(finding) = detector.observe(&view, tick) {
                         report.findings.push(finding);
                     }
                 }
             }
             for seat in &mut self.seats {
-                if let Some(id) = seat.bot.wants_restore()
-                    && self.world.restore(id)
-                {
+                if let Some(id) = seat.bot.wants_restore() {
+                    if !self.world.restore(id) {
+                        seat.bot.restore_failed(id);
+                        continue;
+                    }
                     report.restores += 1;
                     for (_, detectors) in &mut self.detectors {
                         detectors.iter_mut().for_each(|d| d.reset());

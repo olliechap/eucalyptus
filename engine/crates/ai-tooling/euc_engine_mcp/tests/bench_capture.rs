@@ -1,6 +1,7 @@
 //! `bench_capture_1080p` (MCP-07): a 1080p colour frame read back from the renderer, encoded as
 //! a PNG and put in the resource store, the row of the module's budgets (40 ms target, 100 ms
-//! hard limit). The perf gate (`gate.perf`) judges the samples this records. Run it by hand
+//! hard limit). The perf gate (`gate.perf`) judges the samples this records, under the name the
+//! module's budget table gives it, `euc_agent_surface::bench_capture_1080p`. Run it by hand
 //! optimised: `cargo test --release -p euc_engine_mcp --test bench_capture -- --ignored --nocapture`.
 
 use euc_agent_surface::Resources;
@@ -37,7 +38,7 @@ fn bench_capture_1080p() {
     let dir = std::env::temp_dir().join(format!("euc-bench-capture-{}", std::process::id()));
     let store = Resources::on_disk(dir, 1 << 30).expect("store");
     let mut serial = 0u8;
-    euc_verify_harness::bench::measure("euc_engine_mcp::bench_capture_1080p", || {
+    euc_verify_harness::bench::measure("euc_agent_surface::bench_capture_1080p", || {
         let mut rgba = renderer
             .capture(view.id)
             .expect("capture")
