@@ -5,7 +5,12 @@
 //! atomics ([`event_ring`]), so it takes no lock the main thread holds. [`crate::RawInput::pump`]
 //! moves them into the main ring. When the ring is full the thread keeps its events in a
 //! backlog of its own, where motion coalesces and presses never do, and retries on its next
-//! wake.
+//! wake. The backlog is allocated once at full size and the backends keep their buffers, so
+//! the event path never allocates (the global allocator's leak sampling takes a lock); the one
+//! step that does is evdev's hot-plug rescan every two seconds.
+//!
+//! Events count only while the game owns the mouse: the cursor is captured and the window has
+//! focus. Both backends read in the background, so without focus they are dropped.
 //!
 //! Backends: Linux reads evdev (`/dev/input/event*`, with the kernel's own event times),
 //! Windows reads Raw Input on a message-only window (stamped as it reads). Elsewhere, or when
@@ -211,8 +216,9 @@ impl EventConsumer {
 #[derive(Default)]
 pub(crate) struct RawShared {
     stop: AtomicBool,
-    /// Events count only while the game owns the mouse (the cursor is captured).
-    active: AtomicBool,
+    /// Events count only while the game owns the mouse (the cursor is captured and the
+    /// window has focus).
+    pub(crate) active: AtomicBool,
     coalesced: AtomicU64,
     dropped: AtomicU64,
     read: AtomicU64,
@@ -226,6 +232,15 @@ pub struct RawSink {
 }
 
 impl RawSink {
+    /// The backlog is allocated once, full size, so the thread never allocates for it again.
+    pub(crate) fn new(ring: EventProducer, shared: Arc<RawShared>) -> Self {
+        Self {
+            ring,
+            backlog: VecDeque::with_capacity(BACKLOG_LIMIT),
+            shared,
+        }
+    }
+
     /// Adds one event read from a device. While the game does not own the mouse it is dropped.
     pub fn offer(&mut self, event: RawInputEvent) {
         self.shared.read.fetch_add(1, Ordering::Relaxed);
@@ -356,11 +371,7 @@ impl RawMouseThread {
                         return;
                     }
                 };
-                let mut sink = RawSink {
-                    ring: producer,
-                    backlog: VecDeque::new(),
-                    shared: thread_shared,
-                };
+                let mut sink = RawSink::new(producer, thread_shared);
                 while !sink.stopping() {
                     let wait = if sink.backlog() > 0 {
                         BACKLOG_WAKE_MS
@@ -512,7 +523,7 @@ pub(crate) mod tests {
         (
             RawSink {
                 ring,
-                backlog: VecDeque::new(),
+                backlog: VecDeque::with_capacity(BACKLOG_LIMIT),
                 shared,
             },
             consumer,

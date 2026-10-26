@@ -388,6 +388,7 @@ pub struct RawInput {
     raw_mouse: Option<RawMouseThread>,
     raw_mouse_error: Option<String>,
     mouse_captured: bool,
+    window_focused: bool,
 }
 
 impl RawInput {
@@ -449,6 +450,7 @@ impl RawInput {
             raw_mouse: None,
             raw_mouse_error: None,
             mouse_captured: false,
+            window_focused: true,
         }
     }
 
@@ -476,24 +478,41 @@ impl RawInput {
 
     /// Runs `thread` as the raw input thread (tests and other backends).
     pub fn set_raw_mouse(&mut self, thread: RawMouseThread) {
-        thread.set_active(self.mouse_captured);
+        thread.set_active(self.owns_mouse());
         self.raw_mouse = Some(thread);
         self.raw_mouse_error = None;
     }
 
-    /// Whether the game owns the mouse (the cursor is captured for mouse look). The raw input
-    /// thread counts events only while it does; otherwise the window's events drive the UI.
+    /// Whether the cursor is captured for mouse look. The game owns the mouse while it is and
+    /// the window has focus; the raw input thread counts events only then, and otherwise the
+    /// window's events drive the UI.
     pub fn set_mouse_captured(&mut self, captured: bool) {
         self.mouse_captured = captured;
+        self.update_raw_mouse();
+    }
+
+    /// Whether the window has focus (on from the start). The raw input thread reads devices
+    /// whatever has focus, so while the window has none its events are dropped: clicks in
+    /// another app never reach the game, even with the cursor still captured.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.update_raw_mouse();
+    }
+
+    fn owns_mouse(&self) -> bool {
+        self.mouse_captured && self.window_focused
+    }
+
+    fn update_raw_mouse(&self) {
         if let Some(thread) = &self.raw_mouse {
-            thread.set_active(captured);
+            thread.set_active(self.owns_mouse());
         }
     }
 
     /// True while the raw input thread delivers the mouse's motion, buttons and wheel: the
     /// app then skips winit's mouse motion, button and wheel events so none counts twice.
     pub fn raw_mouse_owns_mouse(&self) -> bool {
-        self.mouse_captured && self.raw_mouse.is_some()
+        self.owns_mouse() && self.raw_mouse.is_some()
     }
 
     /// Moves what the raw input thread read and the native gamepad backend into the ring. Call
@@ -1033,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_mouse_thread_feeds_the_ring_only_while_captured() {
+    fn raw_mouse_thread_feeds_the_ring_only_while_captured_and_focused() {
         use std::sync::{Arc, Mutex};
 
         use crate::raw_mouse::tests::Script;
@@ -1088,6 +1107,29 @@ mod tests {
         }
         input.drain_until(u64::MAX, &mut out);
         assert_eq!(out, [mv(2), mv(3)]);
+        // Focus lost with the cursor still captured: read and dropped, so input meant for
+        // another app never reaches the game.
+        input.set_window_focused(false);
+        assert!(!input.raw_mouse_owns_mouse());
+        script.lock().unwrap().push_back(mv(4));
+        wait_read(&input, 4);
+        input.pump();
+        assert_eq!(input.pending(), 0);
+        // Focus back: the thread owns the mouse again.
+        input.set_window_focused(true);
+        assert!(input.raw_mouse_owns_mouse());
+        script.lock().unwrap().push_back(mv(5));
+        wait_read(&input, 5);
+        out.clear();
+        for _ in 0..2000 {
+            input.pump();
+            if input.pending() == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, [mv(5)]);
         input.set_mouse_captured(false);
         assert!(!input.raw_mouse_owns_mouse());
     }

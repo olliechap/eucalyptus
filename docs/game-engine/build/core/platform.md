@@ -23,7 +23,7 @@
 - PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, batched datagrams, power and thermal events, VFS mounts, consoles.
-  Settings: 13 keys, 5 live.
+  Settings: 13 keys, 6 live.
 
 ## Work packages
 
@@ -167,17 +167,19 @@ Ollie's Windows machine that a 1 kHz mouse fills the ring at about 1,000 events 
 
 **Built.** `RawMouseThread` (`raw_mouse.rs`) runs `euc-raw-input`. It hands events over through
 `event_ring`, a lock-free single-producer single-consumer ring, so the thread takes no lock the
-main thread holds. It keeps a backlog of its own while the ring is full; motion coalesces there
-and presses never do. Backends:
-- Linux evdev, with the kernel's `CLOCK_MONOTONIC` event times mapped onto `now_ns`.
+main thread holds, and its event path allocates nothing. It keeps a backlog of its own, allocated
+once, while the ring is full; motion coalesces there and presses never do. Backends:
+- Linux evdev, with the kernel's `CLOCK_MONOTONIC` event times mapped onto `now_ns`, and the
+  buttons read back after `SYN_DROPPED` so a lost release is still sent.
 - Windows Raw Input on a message-only window, stamped at read with `now_ns`, in MMCSS "Games".
   It compiles for `x86_64-pc-windows-msvc` but has not been run.
 - Elsewhere, and wherever a backend cannot open, the client stays on winit device events, and
   `RawInput::mouse_backend` and `raw_mouse_error` report it.
 
-`plat.mouse_raw` is now live. The thread counts only while the cursor is captured, and the
-client then skips winit's mouse events. Still open:
-- the manual 1 kHz check on Ollie's Windows machine;
+`plat.mouse_raw` is now live (read at start, `restart: true`). The thread counts only while the
+cursor is captured and the window has focus, and the client then skips winit's mouse events.
+Still open:
+- the manual 1 kHz check on Ollie's Windows machine, comparing press and release counts;
 - macOS IOHID;
 - raw keyboard;
 - gamepads on the thread.

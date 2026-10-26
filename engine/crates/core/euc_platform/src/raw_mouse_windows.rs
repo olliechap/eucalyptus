@@ -1,21 +1,25 @@
 //! Windows Raw Input for the raw input thread: a message-only window registered for the mouse
 //! (`RIDEV_INPUTSINK`, so it reads while another window has focus), read in a tight
-//! `GetRawInputBuffer` loop woken by `MsgWaitForMultipleObjects`. Raw Input has no per-event
+//! `GetRawInputBuffer` loop woken by `MsgWaitForMultipleObjectsEx`. Raw Input has no per-event
 //! time, so each read is stamped with [`now_ns`] (the performance counter) as it is read. The
 //! thread joins MMCSS's "Games" task where the service runs.
 
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+use windows_sys::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+};
 use windows_sys::Win32::UI::Input::{
-    GetRawInputBuffer, RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE,
+    GetRawInputBuffer, GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjects,
-    PeekMessageW, RegisterClassExW, HWND_MESSAGE, MSG, PM_REMOVE, QS_ALLINPUT, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjectsEx,
+    PeekMessageW, RegisterClassExW, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    WM_INPUT, WNDCLASSEXW,
 };
 
 use crate::input::{now_ns, DeviceId, RawInputEvent};
@@ -24,6 +28,11 @@ use crate::raw_mouse::{decode_raw_mouse, RawSink, RawSource};
 /// HID usage page and usage of a mouse.
 const USAGE_PAGE_GENERIC: u16 = 0x01;
 const USAGE_MOUSE: u16 = 0x02;
+
+// The layouts the block walk relies on, as in the x64 SDK.
+const _: () = assert!(std::mem::size_of::<RAWINPUTHEADER>() == 24);
+const _: () = assert!(std::mem::size_of::<RAWINPUT>() == 48);
+const _: () = assert!(std::mem::align_of::<RAWINPUT>() == 8);
 
 /// Bytes of raw input read per `GetRawInputBuffer` call: about a hundred mouse packets.
 const BUFFER_BYTES: usize = 8 * 1024;
@@ -47,6 +56,8 @@ pub(crate) struct WindowsRawInput {
     hwnd: HWND,
     /// 8-byte aligned, as `RAWINPUT` blocks are on 64-bit Windows.
     buffer: Vec<u64>,
+    /// The MMCSS task, when the service took the thread.
+    mmcss: HANDLE,
 }
 
 impl WindowsRawInput {
@@ -100,10 +111,11 @@ impl WindowsRawInput {
             let games = wide("Games");
             let mut task = 0u32;
             // Optional: without the MMCSS service the thread runs at its normal priority.
-            AvSetMmThreadCharacteristicsW(games.as_ptr(), &mut task);
+            let mmcss = AvSetMmThreadCharacteristicsW(games.as_ptr(), &mut task);
             Ok(Self {
                 hwnd,
                 buffer: vec![0; BUFFER_BYTES / 8],
+                mmcss,
             })
         }
     }
@@ -120,50 +132,85 @@ impl WindowsRawInput {
                 return;
             }
             let t_ns = now_ns();
-            let mut block = data.cast::<u8>();
+            let mut block = data.cast::<u8>().cast_const();
             for _ in 0..count {
                 // SAFETY: `GetRawInputBuffer` wrote `count` blocks from `data`, each starting
                 // where `NEXTRAWINPUTBLOCK` (the size rounded up to 8 bytes) puts it.
-                let input = unsafe { &*block.cast::<RAWINPUT>() };
-                if input.header.dwType == RIM_TYPEMOUSE {
-                    // SAFETY: the header says this block holds a mouse packet.
-                    let (mouse, buttons) = unsafe {
-                        let mouse = input.data.mouse;
-                        (mouse, mouse.Anonymous.Anonymous)
-                    };
-                    decode_raw_mouse(
-                        mouse.usFlags,
-                        buttons.usButtonFlags,
-                        buttons.usButtonData,
-                        mouse.lLastX,
-                        mouse.lLastY,
-                        &mut |kind| {
-                            sink.offer(RawInputEvent {
-                                device: DeviceId::MOUSE,
-                                t_ns,
-                                kind,
-                            })
-                        },
-                    );
-                }
-                let step = (input.header.dwSize as usize + 7) & !7;
-                // SAFETY: the next block starts `step` bytes on, inside what was written.
-                block = unsafe { block.add(step) };
+                let size = unsafe { decode_block(block, t_ns, sink) };
+                // SAFETY: the next block starts `size` rounded up to 8 bytes on, inside what
+                // was written.
+                block = unsafe { block.add((size + 7) & !7) };
             }
         }
     }
+
+    /// Reads the packet a `WM_INPUT` message names into `sink`.
+    fn read_message(&mut self, handle: HRAWINPUT, sink: &mut RawSink) {
+        let mut size = (self.buffer.len() * 8) as u32;
+        let data = self.buffer.as_mut_ptr().cast::<core::ffi::c_void>();
+        let header = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+        // SAFETY: `data` points at `size` writable bytes, aligned for `RAWINPUT`, and `handle`
+        // came from a WM_INPUT message not yet passed on.
+        let read = unsafe { GetRawInputData(handle, RID_INPUT, data, &mut size, header) };
+        if read == 0 || read == u32::MAX {
+            return;
+        }
+        // SAFETY: `GetRawInputData` wrote one block at `data`.
+        unsafe { decode_block(data.cast::<u8>(), now_ns(), sink) };
+    }
+}
+
+/// Offers the mouse packet in the raw input block at `block`, if it holds one, and returns
+/// the block's size.
+///
+/// # Safety
+/// `block` points at a whole raw input block, aligned for `RAWINPUT`.
+unsafe fn decode_block(block: *const u8, t_ns: u64, sink: &mut RawSink) -> usize {
+    // SAFETY: every block begins with its header.
+    let header = unsafe { block.cast::<RAWINPUTHEADER>().read() };
+    if header.dwType == RIM_TYPEMOUSE && header.dwSize as usize >= std::mem::size_of::<RAWINPUT>() {
+        // SAFETY: the header says this block holds a whole mouse packet.
+        let (mouse, buttons) = unsafe {
+            let mouse = (*block.cast::<RAWINPUT>()).data.mouse;
+            (mouse, mouse.Anonymous.Anonymous)
+        };
+        decode_raw_mouse(
+            mouse.usFlags,
+            buttons.usButtonFlags,
+            buttons.usButtonData,
+            mouse.lLastX,
+            mouse.lLastY,
+            &mut |kind| {
+                sink.offer(RawInputEvent {
+                    device: DeviceId::MOUSE,
+                    t_ns,
+                    kind,
+                })
+            },
+        );
+    }
+    header.dwSize as usize
 }
 
 impl RawSource for WindowsRawInput {
     fn read(&mut self, sink: &mut RawSink, timeout_ms: u32) {
+        // MWMO_INPUTAVAILABLE wakes for input already in the queue too, not only for new
+        // input, so a packet that came during the last read is not left for the timeout.
         // SAFETY: waiting on no handles, only on this thread's message queue.
-        unsafe { MsgWaitForMultipleObjects(0, null(), 0, timeout_ms, QS_ALLINPUT) };
+        unsafe {
+            MsgWaitForMultipleObjectsEx(0, null(), timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
         self.read_buffer(sink);
-        // Clear the WM_INPUT messages the buffered read left behind, and anything else.
-        // SAFETY: `msg` is a valid MSG for PeekMessageW to fill.
+        // Then the queue. A WM_INPUT here came after the buffered read; its packet is read
+        // before the message is passed on, which frees it, so none is lost.
+        // SAFETY: `msg` is a valid MSG for PeekMessageW to fill, and each message is
+        // dispatched once.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_INPUT {
+                    self.read_message(msg.lParam as HRAWINPUT, sink);
+                }
                 DispatchMessageW(&msg);
             }
         }
@@ -182,6 +229,9 @@ impl Drop for WindowsRawInput {
         unsafe {
             RegisterRawInputDevices(&device, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
             DestroyWindow(self.hwnd);
+            if !self.mmcss.is_null() {
+                AvRevertMmThreadCharacteristics(self.mmcss);
+            }
         }
     }
 }

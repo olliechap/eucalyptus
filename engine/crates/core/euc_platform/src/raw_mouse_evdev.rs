@@ -1,5 +1,8 @@
 //! Linux evdev for the raw input thread: every `/dev/input/event*` device with relative X and Y
 //! axes is read as the mouse, with the kernel's own event times on `CLOCK_MONOTONIC`.
+//!
+//! Reading allocates nothing: the poll set and the read buffer are kept, and only the hot-plug
+//! rescan every [`RESCAN`] (off the event path) opens files and builds paths.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read};
@@ -41,6 +44,9 @@ const IOC_WRITE: libc::c_ulong = 1;
 const IOC_READ: libc::c_ulong = 2;
 /// `EVIOCGBIT(EV_REL, 8)`: which relative axes a device has.
 const EVIOCGBIT_REL: libc::c_ulong = eviocg(IOC_READ, 0x20 + EV_REL as libc::c_ulong, 8);
+/// `EVIOCGKEY(96)`: which keys and buttons are down, one bit per code up to `KEY_MAX`.
+const EVIOCGKEY: libc::c_ulong = eviocg(IOC_READ, 0x18, KEY_BYTES as libc::c_ulong);
+const KEY_BYTES: usize = 96;
 /// `EVIOCSCLOCKID`: the clock event times are on.
 const EVIOCSCLOCKID: libc::c_ulong = eviocg(
     IOC_WRITE,
@@ -50,22 +56,39 @@ const EVIOCSCLOCKID: libc::c_ulong = eviocg(
 
 /// Turns one device's evdev events into raw input kinds: relative motion and the wheel add up
 /// until each `SYN_REPORT`, and buttons go out as they come, after the motion before them.
+///
+/// After `SYN_DROPPED` (the kernel's buffer overflowed and threw events away) everything up to
+/// the next `SYN_REPORT` is discarded, as the evdev protocol says, and at that report the
+/// buttons are read back from the device so a release lost in the overflow is still sent.
 #[derive(Default)]
 pub(crate) struct EvdevDecoder {
     dx: i32,
     dy: i32,
     wheel: i32,
     hwheel: i32,
+    /// Buttons down as sent, bit `n` for `BTN_LEFT + n`.
+    pressed: u8,
+    dropping: bool,
 }
 
 impl EvdevDecoder {
+    /// Decodes one event. `buttons` reads the device's buttons (bit `n` for `BTN_LEFT + n`),
+    /// called only to resync after `SYN_DROPPED`; `None` means unreadable, taken as all up.
     pub(crate) fn feed(
         &mut self,
         kind: u16,
         code: u16,
         value: i32,
+        buttons: &mut impl FnMut() -> Option<u8>,
         out: &mut impl FnMut(RawInputKind),
     ) {
+        if self.dropping {
+            if (kind, code) == (EV_SYN, SYN_REPORT) {
+                self.dropping = false;
+                self.resync(buttons().unwrap_or(0), out);
+            }
+            return;
+        }
         match (kind, code) {
             (EV_REL, REL_X) => self.dx += value,
             (EV_REL, REL_Y) => self.dy += value,
@@ -80,15 +103,45 @@ impl EvdevDecoder {
                     return;
                 }
                 self.flush(out);
+                let bit = 1 << (code - BTN_LEFT);
+                if value == 1 {
+                    self.pressed |= bit;
+                } else {
+                    self.pressed &= !bit;
+                }
                 out(RawInputKind::MouseButton {
                     button,
                     pressed: value == 1,
                 });
             }
             (EV_SYN, SYN_REPORT) => self.flush(out),
-            // The kernel's buffer overflowed: what was summed is incomplete.
-            (EV_SYN, SYN_DROPPED) => *self = Self::default(),
+            // The kernel's buffer overflowed: what was summed is incomplete, and so is the
+            // packet until the next report.
+            (EV_SYN, SYN_DROPPED) => {
+                self.dx = 0;
+                self.dy = 0;
+                self.wheel = 0;
+                self.hwheel = 0;
+                self.dropping = true;
+            }
             _ => {}
+        }
+    }
+
+    /// Sends a press or release for every button whose state differs from `down`.
+    fn resync(&mut self, down: u8, out: &mut impl FnMut(RawInputKind)) {
+        for code in BTN_LEFT..=BTN_EXTRA {
+            let bit = 1u8 << (code - BTN_LEFT);
+            if (self.pressed ^ down) & bit == 0 {
+                continue;
+            }
+            self.pressed ^= bit;
+            if let Some(button) = mouse_button(code) {
+                out(RawInputKind::MouseButton {
+                    button,
+                    pressed: down & bit != 0,
+                });
+            }
         }
     }
 
@@ -132,6 +185,10 @@ struct Device {
 /// The evdev backend: the open mice, rescanned for hot-plug.
 pub(crate) struct Evdev {
     devices: Vec<Device>,
+    /// One per device, in the same order; rebuilt only when a device comes or goes.
+    pollfds: Vec<libc::pollfd>,
+    /// Indices of devices lost in this read, kept to reuse.
+    gone: Vec<usize>,
     dir: Option<PathBuf>,
     last_scan: Instant,
     /// `CLOCK_MONOTONIC` minus [`now_ns`], both in nanoseconds.
@@ -155,6 +212,15 @@ fn is_mouse(file: &File) -> bool {
     // SAFETY: EVIOCGBIT writes at most 8 bytes, the size encoded in the request, into `bits`.
     let n = unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGBIT_REL, bits.as_mut_ptr()) };
     n > 0 && bits[0] & (1 << REL_X) != 0 && bits[0] & (1 << REL_Y) != 0
+}
+
+/// The mouse buttons down on the device `fd`, bit `n` for `BTN_LEFT + n`.
+fn buttons_down(fd: libc::c_int) -> Option<u8> {
+    let mut keys = [0u8; KEY_BYTES];
+    // SAFETY: EVIOCGKEY writes at most `KEY_BYTES` bytes, the size encoded in the request.
+    let n = unsafe { libc::ioctl(fd, EVIOCGKEY, keys.as_mut_ptr()) };
+    let byte = usize::from(BTN_LEFT / 8);
+    (n > byte as libc::c_int).then(|| (keys[byte] >> (BTN_LEFT % 8)) & 0x1f)
 }
 
 impl Evdev {
@@ -186,6 +252,7 @@ impl Evdev {
                 decoder: EvdevDecoder::default(),
             });
         }
+        evdev.rebuild_pollfds();
         evdev.offset_ns = 0;
         evdev
     }
@@ -193,6 +260,8 @@ impl Evdev {
     fn empty(dir: Option<PathBuf>) -> Self {
         Self {
             devices: Vec::new(),
+            pollfds: Vec::new(),
+            gone: Vec::new(),
             dir,
             last_scan: Instant::now(),
             offset_ns: monotonic_ns() - i128::from(now_ns()),
@@ -210,6 +279,7 @@ impl Evdev {
             return 0;
         };
         let mut denied = 0;
+        let before = self.devices.len();
         for entry in entries.flatten() {
             let path = entry.path();
             let is_event = path
@@ -221,9 +291,11 @@ impl Evdev {
             }
             match open_device(&path) {
                 Ok(file) if is_mouse(&file) => {
-                    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
-                    // SAFETY: EVIOCSCLOCKID reads one c_int from the pointer.
-                    unsafe { libc::ioctl(file.as_raw_fd(), EVIOCSCLOCKID, &clock) };
+                    // Without the monotonic clock its times would be wall-clock time, on no
+                    // timeline the game reads, so the device is left out.
+                    if !set_monotonic(&file) {
+                        continue;
+                    }
                     self.devices.push(Device {
                         path,
                         file,
@@ -235,13 +307,35 @@ impl Evdev {
                 Err(_) => {}
             }
         }
+        if self.devices.len() != before {
+            self.rebuild_pollfds();
+        }
         denied
+    }
+
+    fn rebuild_pollfds(&mut self) {
+        self.pollfds.clear();
+        self.pollfds.reserve(self.devices.len());
+        self.pollfds
+            .extend(self.devices.iter().map(|d| libc::pollfd {
+                fd: d.file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }));
+        self.gone.reserve(self.devices.len());
     }
 
     fn event_time(&self, sec: i64, usec: i64) -> u64 {
         let t = i128::from(sec) * 1_000_000_000 + i128::from(usec) * 1_000 - self.offset_ns;
         u64::try_from(t.max(0)).unwrap_or(u64::MAX)
     }
+}
+
+/// Puts the device's event times on `CLOCK_MONOTONIC`.
+fn set_monotonic(file: &File) -> bool {
+    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
+    // SAFETY: EVIOCSCLOCKID reads one c_int from the pointer.
+    unsafe { libc::ioctl(file.as_raw_fd(), EVIOCSCLOCKID, &clock) == 0 }
 }
 
 fn open_device(path: &Path) -> std::io::Result<File> {
@@ -256,48 +350,41 @@ impl RawSource for Evdev {
         if self.dir.is_some() && self.last_scan.elapsed() >= RESCAN {
             self.scan();
         }
-        let mut fds: Vec<libc::pollfd> = self
-            .devices
-            .iter()
-            .map(|d| libc::pollfd {
-                fd: d.file.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            })
-            .collect();
-        // SAFETY: `fds` is a valid array of `fds.len()` pollfds for the call.
+        // SAFETY: `pollfds` is a valid array of `pollfds.len()` pollfds for the call.
         let ready = unsafe {
             libc::poll(
-                fds.as_mut_ptr(),
-                fds.len() as libc::nfds_t,
+                self.pollfds.as_mut_ptr(),
+                self.pollfds.len() as libc::nfds_t,
                 timeout_ms.min(i32::MAX as u32) as i32,
             )
         };
         if ready <= 0 {
             return;
         }
-        let mut gone = Vec::new();
-        for (i, fd) in fds.iter().enumerate() {
-            if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
-                && fd.revents & libc::POLLIN == 0
+        self.gone.clear();
+        for i in 0..self.pollfds.len() {
+            let revents = self.pollfds[i].revents;
+            let fd = self.pollfds[i].fd;
+            if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+                && revents & libc::POLLIN == 0
             {
-                gone.push(i);
+                self.gone.push(i);
                 continue;
             }
-            if fd.revents & libc::POLLIN == 0 {
+            if revents & libc::POLLIN == 0 {
                 continue;
             }
             loop {
                 let n = match self.devices[i].file.read(&mut self.buf) {
                     Ok(0) => {
-                        gone.push(i);
+                        self.gone.push(i);
                         break;
                     }
                     Ok(n) => n,
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => {
-                        gone.push(i);
+                        self.gone.push(i);
                         break;
                     }
                 };
@@ -307,15 +394,19 @@ impl RawSource for Evdev {
                     let ev: libc::input_event =
                         unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast()) };
                     let t_ns = self.event_time(ev.time.tv_sec, ev.time.tv_usec);
-                    self.devices[i]
-                        .decoder
-                        .feed(ev.type_, ev.code, ev.value, &mut |kind| {
+                    self.devices[i].decoder.feed(
+                        ev.type_,
+                        ev.code,
+                        ev.value,
+                        &mut || buttons_down(fd),
+                        &mut |kind| {
                             sink.offer(RawInputEvent {
                                 device: DeviceId::MOUSE,
                                 t_ns,
                                 kind,
                             })
-                        });
+                        },
+                    );
                 }
                 if n < self.buf.len() {
                     break;
@@ -323,11 +414,15 @@ impl RawSource for Evdev {
             }
         }
         // Unplugged devices go; the rescan finds them again if they come back.
-        gone.sort_unstable();
-        gone.dedup();
-        for i in gone.into_iter().rev() {
+        if self.gone.is_empty() {
+            return;
+        }
+        self.gone.sort_unstable();
+        self.gone.dedup();
+        while let Some(i) = self.gone.pop() {
             self.devices.remove(i);
         }
+        self.rebuild_pollfds();
     }
 }
 
@@ -339,13 +434,16 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::raw_mouse::{MouseBackend, RawMouseThread};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use crate::raw_mouse::{event_ring, MouseBackend, RawMouseThread, RawShared};
 
     fn decode(events: &[(u16, u16, i32)]) -> Vec<RawInputKind> {
         let mut decoder = EvdevDecoder::default();
         let mut out = Vec::new();
         for &(kind, code, value) in events {
-            decoder.feed(kind, code, value, &mut |k| out.push(k));
+            decoder.feed(kind, code, value, &mut || None, &mut |k| out.push(k));
         }
         out
     }
@@ -378,6 +476,56 @@ mod tests {
                     button: MouseButton::Back,
                     pressed: false
                 },
+                // The resync after SYN_DROPPED could not read the device: all up.
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_lost_in_an_overflow_is_sent_at_the_resync() {
+        let mut decoder = EvdevDecoder::default();
+        let mut out = Vec::new();
+        let mut reads = 0;
+        // The device now has Left up and Right down.
+        let mut buttons = || {
+            reads += 1;
+            Some(0b10)
+        };
+        for (kind, code, value) in [
+            (EV_KEY, BTN_LEFT, 1),
+            (EV_SYN, SYN_REPORT, 0),
+            // The overflow ate Left's release and Right's press; what follows up to the
+            // report is a partial packet.
+            (EV_SYN, SYN_DROPPED, 0),
+            (EV_REL, REL_X, 9),
+            (EV_KEY, BTN_MIDDLE, 1),
+            (EV_SYN, SYN_REPORT, 0),
+            (EV_REL, REL_Y, 2),
+            (EV_SYN, SYN_REPORT, 0),
+        ] {
+            decoder.feed(kind, code, value, &mut buttons, &mut |k| out.push(k));
+        }
+        assert_eq!(reads, 1);
+        assert_eq!(
+            out,
+            [
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: true
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed: false
+                },
+                RawInputKind::MouseButton {
+                    button: MouseButton::Right,
+                    pressed: true
+                },
+                RawInputKind::MouseMove { dx: 0.0, dy: 2.0 },
             ]
         );
     }
@@ -450,10 +598,100 @@ mod tests {
     }
 
     #[test]
+    fn the_evdev_ioctls_refuse_what_is_not_an_input_device() {
+        // A pipe is not an evdev node: each ioctl fails with ENOTTY and nothing is written.
+        let (reader, _writer) = pipe();
+        assert!(!is_mouse(&reader));
+        assert!(!set_monotonic(&reader));
+        assert_eq!(buttons_down(reader.as_raw_fd()), None);
+    }
+
+    #[test]
+    fn reading_allocates_nothing() {
+        let (reader, mut writer) = pipe();
+        let mut evdev = Evdev::from_files(vec![reader]);
+        // A ring of four, so most of each burst waits in the backlog.
+        let (producer, mut consumer) = event_ring(4);
+        let shared = Arc::new(RawShared::default());
+        shared.active.store(true, Ordering::Relaxed);
+        let mut sink = RawSink::new(producer, shared);
+        let mut burst = Vec::new();
+        for i in 0..40 {
+            burst.extend(event_bytes(1, i, EV_REL, REL_X, 1));
+            burst.extend(event_bytes(1, i, EV_KEY, BTN_LEFT, (i % 2) as i32));
+            burst.extend(event_bytes(1, i, EV_SYN, SYN_REPORT, 0));
+        }
+        let (mut allocs, mut backlog) = (0, 0);
+        for _ in 0..20 {
+            writer.write_all(&burst).unwrap();
+            let before = count::allocations();
+            evdev.read(&mut sink, 0);
+            backlog = backlog.max(sink.backlog());
+            sink.flush();
+            allocs += count::allocations() - before;
+            while consumer.pop().is_some() {}
+            sink.flush();
+            while consumer.pop().is_some() {}
+        }
+        assert!(backlog > 4, "the backlog was not used");
+        assert_eq!(allocs, 0, "the read path allocated {allocs} times");
+    }
+
+    fn pipe() -> (File, File) {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for the two descriptors pipe2 returns.
+        assert_eq!(
+            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: pipe2 returned two fresh descriptors that nothing else owns.
+        unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
+    }
+
+    /// Counts this thread's allocations, for [`reading_allocates_nothing`].
+    mod count {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        struct Counting;
+
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(0) };
+        }
+
+        // SAFETY: every call goes straight to `System`; the count is a const thread-local
+        // with no destructor, so touching it never allocates.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+                // SAFETY: forwarded unchanged.
+                unsafe { System.alloc(layout) }
+            }
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                // SAFETY: forwarded unchanged.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+                // SAFETY: forwarded unchanged.
+                unsafe { System.realloc(ptr, layout, size) }
+            }
+        }
+
+        #[global_allocator]
+        static GLOBAL: Counting = Counting;
+
+        pub(super) fn allocations() -> u64 {
+            COUNT.with(Cell::get)
+        }
+    }
+
+    #[test]
     fn ioctl_numbers_match_the_kernel_headers() {
         // From <linux/input.h> on x86_64: EVIOCGBIT(EV_REL, 8) and EVIOCSCLOCKID.
         assert_eq!(EVIOCGBIT_REL, 0x8008_4522);
         assert_eq!(EVIOCSCLOCKID, 0x4004_45a0);
+        assert_eq!(EVIOCGKEY, 0x8060_4518);
         assert_eq!(EVENT_BYTES, 24);
     }
 }

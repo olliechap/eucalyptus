@@ -148,6 +148,7 @@ where
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
             WindowEvent::Focused(focused) => {
+                client.input.raw.set_window_focused(focused);
                 if let Some(audio) = &mut client.audio {
                     audio.engine.set_focused(focused);
                 }
