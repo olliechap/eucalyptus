@@ -52,6 +52,7 @@ fn plan(leaves: Vec<PlanLeaf>, edges: &[(&str, &str)]) -> TaskPlan {
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect(),
         budget_min: None,
+        accepted_by: None,
     }
 }
 
@@ -372,6 +373,7 @@ fn random_valid_dags_pass() {
             leaves,
             edges,
             budget_min: Some(total),
+            accepted_by: None,
         };
         assert_eq!(check(&p), [], "round {round}");
     }
