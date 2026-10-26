@@ -12,6 +12,7 @@
 use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_agent_surface::session::{SessionAccess, SessionMut};
@@ -108,6 +109,20 @@ pub(crate) struct Session {
     pub(crate) kernel: SessionKernel,
     /// What modules' surfaces keep on this session; dropped with it.
     parts: BTreeMap<TypeId, Box<dyn Any + Send>>,
+    /// The calls that changed the session, in order ([`RecordedCall`]).
+    pub(crate) log: Vec<RecordedCall>,
+    /// The game plugin the world runs, with the library that holds its code. Declared last, so
+    /// the world and every part drop before the library unloads.
+    _plugin: Option<euc_script::ScriptHost>,
+}
+
+/// One call that changed a session: the tick it ran at, the tool and its arguments.
+/// `(session_open, calls)` replays the session ([`crate::replay_calls`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordedCall {
+    pub tick: u64,
+    pub tool: String,
+    pub args: Value,
 }
 
 impl Session {
@@ -128,12 +143,45 @@ pub struct Sessions {
     systems: Vec<SessionSystem>,
     open: BTreeMap<String, Session>,
     next_id: u32,
+    /// A game plugin library every new session's world registers (process sessions).
+    plugin: Option<PathBuf>,
+    /// Deterministic workers each new session's world runs its jobs on; 0 is the calling thread.
+    workers: usize,
 }
 
 pub type SharedSessions = Arc<SessionStore>;
 
 /// The open sessions behind their lock: the host's [`SessionAccess`] (MCP-15).
 pub struct SessionStore(Mutex<Sessions>);
+
+impl SessionStore {
+    /// Every session opened from now on loads the game plugin library at `path` into its
+    /// world. `eucalyptus-mcp headless` sets it, so a game's code runs only in a child process.
+    pub fn set_plugin(&self, path: Option<PathBuf>) {
+        lock_store(self).plugin = path;
+    }
+
+    /// Sessions opened from now on run their world's jobs on `workers` deterministic workers.
+    pub fn set_workers(&self, workers: usize) {
+        lock_store(self).workers = workers;
+    }
+
+    /// The tick of the open in-process session `id`.
+    pub(crate) fn tick_of(&self, id: &str) -> Option<u64> {
+        lock_store(self).open.get(id).map(|session| session.tick)
+    }
+
+    /// Appends `call` to session `id`'s log, when it is still open.
+    pub(crate) fn record(&self, id: &str, call: RecordedCall) {
+        if let Some(session) = lock_store(self).open.get_mut(id) {
+            session.log.push(call);
+        }
+    }
+}
+
+fn lock_store(store: &SessionStore) -> MutexGuard<'_, Sessions> {
+    store.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl std::ops::Deref for SessionStore {
     type Target = Mutex<Sessions>;
@@ -155,6 +203,8 @@ impl Sessions {
             systems,
             open: BTreeMap::new(),
             next_id: 1,
+            plugin: None,
+            workers: 0,
         })))
     }
 
@@ -374,9 +424,66 @@ impl AgentSurface for SessionSurface {
             ToolDesc::new(
                 "session_open",
                 "Open a session",
-                "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once.",
+                "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way.",
                 Permission::SessionManage,
-            ),
+            )
+            .example("A sandbox world", serde_json::json!({}))
+            .example(
+                "A game plugin in its own process",
+                serde_json::json!({"mode": "process", "plugin": "target/debug/libmy_game.so", "memory_mb": 2048, "wall_s": 600}),
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "mode": { "enum": ["in_process", "process"], "default": "in_process", "description": "Where the world runs: in this server, or in a child process." },
+                    "plugin": { "type": "string", "minLength": 1, "description": "A game plugin library (cdylib) the world registers; process sessions only." },
+                    "memory_mb": { "type": "integer", "minimum": 256, "maximum": 131072, "description": "Process sessions: memory past which the child is stopped (default mcp.session_default_memory_mb)." },
+                    "wall_s": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Process sessions: wall time after which the session is closed (default mcp.session_default_wall_s)." },
+                    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$", "description": "Open the session under this id instead of the next `s<n>`; a host names its process sessions this way." }
+                },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "session_run_until",
+                "Run until a condition",
+                "Steps the session tick by tick until a component value meets a condition or max_ticks pass, checking after each tick, so there is no need to poll. Returns the tick, whether the condition was met, the last value read and the state hash.",
+                Permission::SessionManage,
+            )
+            .example(
+                "Until the crate has fallen below 1 m",
+                serde_json::json!({"session": "s1", "until": {"entity": "0v1", "component": "Transform", "pointer": "/translation/1", "below": 1.0}, "max_ticks": 600}),
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "until": {
+                        "type": "object",
+                        "description": "A component value to watch on one entity: equal to `equals`, or above `above`, or below `below`.",
+                        "properties": {
+                            "entity": { "type": "string", "description": "An entity id such as `0v1`." },
+                            "component": { "type": "string" },
+                            "pointer": { "type": "string", "description": "A JSON Pointer into the component's JSON, such as `/translation/1`; empty for the whole value.", "default": "" },
+                            "equals": { "description": "Met when the value equals this." },
+                            "above": { "type": "number" },
+                            "below": { "type": "number" }
+                        },
+                        "required": ["entity", "component"],
+                        "additionalProperties": false
+                    },
+                    "max_ticks": { "type": "integer", "minimum": 1, "maximum": MAX_STEP }
+                },
+                "required": ["session", "until", "max_ticks"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "session_call_log",
+                "Read a session's call log",
+                "Every call that changed the session, with the tick it ran at, and the session's tick and state hash now. Replaying the calls on a fresh session gives the same hash (`eucalyptus-mcp replay`).",
+                Permission::WorldRead,
+            )
+            .example("A session's calls", serde_json::json!({"session": "s1"}))
+            .input(only_session.clone()),
             ToolDesc::new(
                 "session_step",
                 "Step a session",
@@ -437,25 +544,61 @@ impl AgentSurface for SessionSurface {
         let mut sessions = lock(&self.0);
         let value = match tool {
             "session_open" => {
+                if args.str("mode") == Some("process") {
+                    return Err(ToolError::failed(
+                        "this server runs no process sessions; eucalyptus-mcp serve does",
+                    ));
+                }
+                if args.str("plugin").is_some() {
+                    return Err(ToolError::invalid(
+                        "/plugin",
+                        "a game plugin runs only in a process session: add \"mode\": \"process\"",
+                    ));
+                }
                 if sessions.open.len() >= MAX_SESSIONS {
                     return Err(ToolError::failed(format!(
                         "{MAX_SESSIONS} sessions are open; close one with session_close"
                     )));
                 }
-                let id = format!("s{}", sessions.next_id);
-                sessions.next_id += 1;
+                let id = match args.str("id") {
+                    Some(id) if sessions.open.contains_key(id) => {
+                        return Err(ToolError::invalid("/id", format!("session `{id}` is open")));
+                    }
+                    Some(id) => id.to_string(),
+                    // Skips ids a caller chose with `id`.
+                    None => loop {
+                        let id = format!("s{}", sessions.next_id);
+                        sessions.next_id += 1;
+                        if !sessions.open.contains_key(&id) {
+                            break id;
+                        }
+                    },
+                };
                 let mut world = sessions.new_world();
-                let kernel = SessionKernel::headless(TICK_HZ)
+                let kernel = SessionKernel::headless_with_workers(TICK_HZ, sessions.workers)
                     .map_err(|err| ToolError::failed(err.to_string()))?;
                 world.set_job_system(Arc::clone(&kernel.jobs));
+                let plugin = match &sessions.plugin {
+                    Some(path) => {
+                        let mut host = euc_script::ScriptHost::new();
+                        host.load_plugin(path, &mut world).map_err(|err| {
+                            ToolError::failed(format!("{}: {err}", path.display()))
+                        })?;
+                        Some(host)
+                    }
+                    None => None,
+                };
                 let systems: Vec<&str> = world.system_names().collect();
-                let out = json!({
+                let mut out = json!({
                     "session": id,
                     "tick": 0,
                     "tick_hz": TICK_HZ,
                     "components": sessions.component_names(),
                     "systems": systems
                 });
+                if let Some((name, version)) = plugin.as_ref().and_then(|host| host.plugin()) {
+                    out["plugin"] = json!({ "name": name, "version": version });
+                }
                 sessions.open.insert(
                     id.clone(),
                     Session {
@@ -466,9 +609,48 @@ impl AgentSurface for SessionSurface {
                         next_snapshot: 1,
                         kernel,
                         parts: BTreeMap::new(),
+                        log: Vec::new(),
+                        _plugin: plugin,
                     },
                 );
                 out
+            }
+            "session_run_until" => {
+                let id = args.required_str("session")?;
+                let max = args.u64("max_ticks").unwrap_or(1);
+                let until = args.0.get("until").cloned().unwrap_or_default();
+                let components = sessions.components.clone();
+                let session = sessions.session(id)?;
+                let condition = Condition::parse(&until, &session.world)?;
+                let start = session.tick;
+                let mut value = condition.read(&components, &session.world);
+                let mut met = false;
+                while session.tick - start < max {
+                    session.step_ticks(1);
+                    value = condition.read(&components, &session.world);
+                    if condition.met(value.as_ref()) {
+                        met = true;
+                        break;
+                    }
+                }
+                json!({
+                    "session": id,
+                    "tick": session.tick,
+                    "ticks_run": session.tick - start,
+                    "met": met,
+                    "value": value,
+                    "hash": state_hash(&session.world)?
+                })
+            }
+            "session_call_log" => {
+                let id = args.required_str("session")?;
+                let session = sessions.session(id)?;
+                json!({
+                    "session": id,
+                    "tick": session.tick,
+                    "hash": state_hash(&session.world)?,
+                    "calls": session.log
+                })
             }
             "session_step" => {
                 let id = args.required_str("session")?;
@@ -545,6 +727,68 @@ impl AgentSurface for SessionSurface {
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
         };
         Ok(value.into())
+    }
+}
+
+/// What `session_run_until` watches: one entity's component value, or a part of it.
+struct Condition {
+    entity: euc_ecs::Entity,
+    component: String,
+    pointer: String,
+    equals: Option<Value>,
+    above: Option<f64>,
+    below: Option<f64>,
+}
+
+impl Condition {
+    fn parse(until: &Value, world: &World) -> Result<Self, ToolError> {
+        let id = until["entity"].as_str().unwrap_or_default();
+        let entity = euc_ecs::Entity::from_agent_id(id)
+            .filter(|entity| world.is_alive(*entity))
+            .ok_or_else(|| {
+                ToolError::not_found(
+                    format!("entity `{id}`"),
+                    "Call ecs_query to list the session's entities.",
+                )
+            })?;
+        let condition = Self {
+            entity,
+            component: until["component"].as_str().unwrap_or_default().to_string(),
+            pointer: until["pointer"].as_str().unwrap_or_default().to_string(),
+            equals: until.get("equals").cloned(),
+            above: until["above"].as_f64(),
+            below: until["below"].as_f64(),
+        };
+        if condition.equals.is_none() && condition.above.is_none() && condition.below.is_none() {
+            return Err(ToolError::invalid(
+                "/until",
+                "say what to wait for: `equals`, `above` or `below`",
+            ));
+        }
+        Ok(condition)
+    }
+
+    /// The watched value now; `None` when the entity or component is gone.
+    fn read(&self, components: &[ComponentType], world: &World) -> Option<Value> {
+        let whole = match components.iter().find(|c| c.name == self.component) {
+            Some(kind) => kind.get_json(world, self.entity)?,
+            None => euc_reflect::patch::to_json(&world.get_value(self.entity, &self.component)?),
+        };
+        whole.pointer(&self.pointer).cloned()
+    }
+
+    fn met(&self, value: Option<&Value>) -> bool {
+        let Some(value) = value else {
+            return false;
+        };
+        let number = value.as_f64();
+        self.equals.as_ref().is_none_or(|want| want == value)
+            && self
+                .above
+                .is_none_or(|limit| number.is_some_and(|n| n > limit))
+            && self
+                .below
+                .is_none_or(|limit| number.is_some_and(|n| n < limit))
     }
 }
 

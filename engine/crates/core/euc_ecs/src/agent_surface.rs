@@ -51,6 +51,11 @@ impl ComponentType {
     pub fn register(&self, world: &mut World) {
         (self.register)(world, self.name);
     }
+
+    /// The component on `entity` as JSON, when it has one.
+    pub fn get_json(&self, world: &World, entity: Entity) -> Option<Value> {
+        (self.get)(world, entity)
+    }
 }
 
 impl ComponentType {

@@ -55,6 +55,31 @@ pub struct Registry {
     authority: Option<Authority>,
     /// Unix milliseconds, for token expiry and quotas.
     clock: fn() -> u64,
+    router: Option<Box<dyn CallRouter>>,
+}
+
+/// Sees every admitted call, before and after it runs, and may run it somewhere else: a host
+/// forwards calls on a session that lives in another process, and records the calls that
+/// change a session. A routed call is still checked, audited and charged here.
+pub trait CallRouter: Send {
+    /// Runs the call elsewhere and returns its result, or `None` to run it here.
+    fn route(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        permission: Permission,
+        ctx: &CallContext,
+    ) -> Option<Result<ToolOutput, ToolError>>;
+
+    /// Called with the result of a call [`CallRouter::route`] left to run here.
+    fn after(
+        &mut self,
+        _tool: &str,
+        _args: &Value,
+        _permission: Permission,
+        _result: &Result<ToolOutput, ToolError>,
+    ) {
+    }
 }
 
 impl Registry {
@@ -70,7 +95,14 @@ impl Registry {
             audit: None,
             authority: None,
             clock: crate::audit::unix_ms,
+            router: None,
         }
+    }
+
+    /// Passes every admitted call through `router` ([`CallRouter`]).
+    pub fn with_router(mut self, router: impl CallRouter + 'static) -> Self {
+        self.router = Some(Box::new(router));
+        self
     }
 
     /// Run calls only under a capability token signed by `verifier`'s issuer
@@ -303,10 +335,20 @@ impl Registry {
     ) -> (Result<ToolOutput, ToolError>, Option<Permission>) {
         match self.admit(name, args) {
             Ok((index, permission)) => {
+                if let Some(routed) = self
+                    .router
+                    .as_mut()
+                    .and_then(|router| router.route(name, args, permission, ctx))
+                {
+                    return (routed, Some(permission));
+                }
                 let result = match self.entries[index].surface.as_mut() {
                     Some(surface) => surface.call(name, Args(args), ctx),
                     None => self.discover(name, Args(args)),
                 };
+                if let Some(router) = self.router.as_mut() {
+                    router.after(name, args, permission, &result);
+                }
                 (result, Some(permission))
             }
             Err(error) => (Err(error), None),

@@ -99,7 +99,7 @@ from another machine through a tunnel you set up.
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
 | `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |
 | | `ui_open`, `ui_focus`, `ui_press`: open the sample menu or HUD, focus a node, press up, down, left, right, accept or back through the menu input bridge; the commands the UI sent | `world.write` |
-| `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
+| `session` | `session_open`, `session_step`, `session_run_until`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds, in the server or in a child process; `session_call_log`: the calls that changed a session, to replay | `session.manage`, `world.read` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |
 | `kernel` | `kernel_status`, `kernel_job_stats`, `kernel_latency`, `kernel_plugins`: a session's tick rate, frame, pause state, job pool, latency markers and plugins | `world.read` |
@@ -139,6 +139,13 @@ Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simu
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
 to check. Until games register their own components, sessions have `Name`, `Transform` and
 `Velocity`, and a `motion` system that moves transforms by their velocity.
+
+`session_open` with `"mode": "process"` runs the world in a child `eucalyptus-session` process,
+and `"plugin": "path/to/libgame.so"` loads a game's plugin library into it. A game that panics,
+runs past `wall_s` or grows past `memory_mb` ends that session only, and the server keeps going.
+Warm children (`mcp.session_pool_size`) make these sessions quick to open. Save a session's
+`session_call_log` result to a file and `eucalyptus-mcp replay FILE` runs it again and checks the
+state hash matches.
 
 Settings come from the `.settings.ron` file beside each module spec
 ([settings.md](game-engine/settings.md)). `settings_set` refuses a setting the engine does not

@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
-    http_bind, load_audit_settings, serve_registry, DevIssuer, HttpServer, McpServer, StudioWatch,
-    TokenSettings, HTTP_PATH,
+    engine_registry, http_bind, load_audit_settings, process_registry, replay_calls,
+    serve_registry, DevIssuer, HttpServer, McpServer, ProcessConfig, StudioWatch, TokenSettings,
+    HTTP_PATH,
 };
 
 // Counts every allocation by tag, so `mem_report` and `mem_leak_diff` see the server's memory.
@@ -31,6 +32,9 @@ Usage:
   eucalyptus-mcp audit-verify [--root DIR] [--key HEX]      Check the audit log's hash chain and seals.
   eucalyptus-mcp catalogue [--root DIR] [--out FILE]        Write the tool catalogue as JSON (stdout
                                                             without --out), for search and DocFreshness.
+  eucalyptus-mcp replay FILE [--root DIR] [--plugin LIB]    Replay a session_call_log result on a fresh
+                                                            session (a process session running LIB with
+                                                            --plugin) and check it ends with the same hash.
 
 TOKEN runs every call under a capability token:
   --task ID [--grant SCOPES]        Make a key for this run and a token for task ID. SCOPES is a
@@ -54,6 +58,7 @@ fn main() -> ExitCode {
     let root = take_value(&mut args, "--root").unwrap_or_else(|| ".".into());
     let audit_key = take_value(&mut args, "--key");
     let out = take_value(&mut args, "--out");
+    let plugin = take_value(&mut args, "--plugin").map(PathBuf::from);
     let root = tidy(
         PathBuf::from(&root)
             .canonicalize()
@@ -82,6 +87,7 @@ fn main() -> ExitCode {
         Some("setup") => setup(&root, args.get(1)),
         Some("audit-verify") => audit_verify(&root, auth.key.as_deref()),
         Some("catalogue") => catalogue(&root, out.as_deref()),
+        Some("replay") => replay(&root, plugin, args.get(1)),
         None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             Ok(())
@@ -109,6 +115,41 @@ fn catalogue(root: &Path, out: Option<&str>) -> Result<(), String> {
             print!("{text}");
             Ok(())
         }
+    }
+}
+
+/// Replays a call log saved from `session_call_log`.
+fn replay(root: &Path, plugin: Option<PathBuf>, file: Option<&String>) -> Result<(), String> {
+    let file = file.ok_or("replay needs a file holding a session_call_log result")?;
+    let text = fs::read_to_string(file).map_err(|err| format!("{file}: {err}"))?;
+    let log: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| format!("{file}: {err}"))?;
+    // A game plugin runs only in a process session, which keeps the allocator the plugin uses.
+    let (mut registry, open) = match plugin {
+        Some(plugin) => {
+            let processes = ProcessConfig::for_server(root)
+                .ok_or("--plugin needs eucalyptus-session, built beside eucalyptus-mcp")?;
+            let registry =
+                process_registry(root, Grants::all(), processes).map_err(|err| err.to_string())?;
+            (
+                registry,
+                serde_json::json!({ "mode": "process", "plugin": plugin }),
+            )
+        }
+        None => (
+            engine_registry(root, Grants::all()).map_err(|err| err.to_string())?,
+            serde_json::json!({}),
+        ),
+    };
+    let report = replay_calls(&mut registry, &log, &open)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).unwrap_or_default()
+    );
+    if report["same_hash"] == true && report["same_ticks"] == true {
+        Ok(())
+    } else {
+        Err("the replay did not end where the log did".into())
     }
 }
 

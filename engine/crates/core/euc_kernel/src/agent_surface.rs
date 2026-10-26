@@ -25,22 +25,32 @@ const MAX_TIME_SCALE: f64 = 8.0;
 /// A session's kernel, which its host keeps as a session part.
 pub struct SessionKernel {
     pub app: App,
-    /// The pool the world's systems run on: deterministic and on the calling thread, so a
-    /// session's state never depends on threads.
+    /// The pool the world's systems run on: deterministic, so a session's state never depends
+    /// on threads.
     pub jobs: Arc<JobSystem>,
 }
 
 impl SessionKernel {
     /// A headless app at `tick_rate` Hz with a deterministic, single-threaded pool.
     pub fn headless(tick_rate: u32) -> Result<Self, KernelError> {
+        Self::headless_with_workers(tick_rate, 0)
+    }
+
+    /// A headless app whose world's pool has a fixed number of deterministic workers
+    /// (`mcp.deterministic_workers` for a process session); 0 runs jobs on the calling thread.
+    /// The deterministic mode orders job results the same way at any worker count.
+    pub fn headless_with_workers(tick_rate: u32, workers: usize) -> Result<Self, KernelError> {
         let mode = JobMode::Deterministic {
-            single_thread: true,
+            single_thread: workers == 0,
         };
         let mut app = App::new(AppDesc {
             mode: AppMode::Headless,
             workers: Some(0),
             tick_rate,
-            job_mode: mode,
+            // The app's own pool runs nothing of the world's; it stays on the calling thread.
+            job_mode: JobMode::Deterministic {
+                single_thread: true,
+            },
             ..AppDesc::default()
         })?;
         // Latency markers are wall time for people to read; nothing in the world sees them.
@@ -48,7 +58,7 @@ impl SessionKernel {
         app.set_latency_clock(move || watch.elapsed().as_nanos() as u64);
         Ok(Self {
             app,
-            jobs: Arc::new(JobSystem::with_mode(0, mode)),
+            jobs: Arc::new(JobSystem::with_mode(workers, mode)),
         })
     }
 }
