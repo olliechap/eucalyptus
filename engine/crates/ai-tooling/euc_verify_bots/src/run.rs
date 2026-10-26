@@ -107,6 +107,8 @@ impl<W: BotWorld> BotRun<W> {
             let mut frames = Vec::with_capacity(self.seats.len());
             for seat in &mut self.seats {
                 let obs = self.world.observe(seat.player);
+                // Wall time only measures the bot against its budget; it never steers play.
+                #[allow(clippy::disallowed_methods)]
                 let started = Instant::now();
                 let frame = seat.bot.act(&obs, tick);
                 let us = started.elapsed().as_secs_f64() * 1e6;

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use euc_knowledge::settings::{config_dir, load_catalogue, load_values};
+use euc_reflect::settings::files::{config_dir, load_catalogue, load_values};
 use euc_reflect::settings::{Scope, SettingValue};
 
 pub const BOT_ACT_BUDGET_US: &str = "verify.bot_act_budget_us";

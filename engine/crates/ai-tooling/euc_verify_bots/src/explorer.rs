@@ -4,6 +4,11 @@
 //! random ones otherwise, then returns to a promising archived cell, one rarely visited and
 //! rarely returned to, by restoring that cell's snapshot, and wanders on from there.
 //! It is scored on coverage: archived cells over the map's navigable cells.
+//!
+//! When it presses to move and does not, it lingers instead of returning: it tries each of eight
+//! directions in turn and keeps the wander going for up to its linger time, so a stuck spot
+//! holds it long enough for the stuck detector's window to fill. A wall lets it go at once,
+//! since some direction moves it.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +20,13 @@ use crate::{move_frame, BotObservation, BotSetup, InputFrame, PlaytestBot, Snaps
 const EXPLORE_TICKS: u32 = 90;
 /// Ticks a wandering direction is held, at least and below at most.
 const HOLD_TICKS: std::ops::Range<u32> = 8..40;
+/// Ticks pressing without moving before the bot lingers, and that each lingering direction is
+/// held.
+const STILL_TICKS: u32 = 10;
+/// Movement under this, in metres, is standing still.
+const STILL_M: f64 = 1e-4;
+/// Seconds the bot lingers on a stuck spot by default: past `verify.detect.stuck_s`'s default.
+const LINGER_S: f64 = 31.0;
 
 /// The coverage cell `pos` is in, on the X–Z grid of `cell_m` metres.
 pub fn cell_of(pos: WorldPos, cell_m: f64) -> (i64, i64) {
@@ -43,6 +55,11 @@ pub struct ExplorerBot {
     direction: (f32, f32),
     hold: u32,
     explore_left: u32,
+    /// Where it stood last tick, and how many ticks it has pressed without moving.
+    last_pos: Option<WorldPos>,
+    still: u32,
+    linger_s: f64,
+    linger_left: u32,
 }
 
 impl Default for ExplorerBot {
@@ -62,7 +79,18 @@ impl ExplorerBot {
             direction: (0.0, 0.0),
             hold: 0,
             explore_left: EXPLORE_TICKS,
+            last_pos: None,
+            still: 0,
+            linger_s: LINGER_S,
+            linger_left: 0,
         }
+    }
+
+    /// Lingers `seconds` on a spot where it cannot move: set past the stuck detector's window
+    /// (`verify.detect.stuck_s`) so the detector can fire.
+    pub fn with_linger_s(mut self, seconds: f64) -> Self {
+        self.linger_s = seconds.max(0.0);
+        self
     }
 
     /// Cells visited so far.
@@ -127,7 +155,7 @@ impl PlaytestBot for ExplorerBot {
     }
 
     fn reset(&mut self, seed: u64, setup: &BotSetup) {
-        *self = Self::new();
+        *self = Self::new().with_linger_s(self.linger_s);
         self.rng = Rng::stream(seed, StreamId::from_name("explorer"));
         self.setup = Some(setup.clone());
     }
@@ -142,6 +170,27 @@ impl PlaytestBot for ExplorerBot {
         if entry.snapshot.is_none() && self.pending.is_none() {
             self.pending = Some(cell);
         }
+        let pressing = self.direction != (0.0, 0.0);
+        let moved = self.last_pos.is_none_or(|last| {
+            let (a, b) = (obs.pose.0, last.0);
+            (a.x - b.x).hypot(a.y - b.y).hypot(a.z - b.z) > STILL_M
+        });
+        self.last_pos = Some(obs.pose);
+        if moved || !pressing {
+            self.still = 0;
+            self.linger_left = (self.linger_s * f64::from(setup.tick_hz)).ceil() as u32;
+        } else {
+            self.still += 1;
+        }
+        if self.still >= STILL_TICKS && self.linger_left > 0 {
+            // Stuck, or against a wall: turn an eighth every few ticks and do not return yet.
+            self.linger_left -= 1;
+            if self.still.is_multiple_of(STILL_TICKS) {
+                let angle = f64::from(self.still / STILL_TICKS) * std::f64::consts::FRAC_PI_4;
+                self.direction = (angle.cos() as f32, angle.sin() as f32);
+            }
+            return move_frame(&setup, tick, self.direction.0, self.direction.1);
+        }
         if self.explore_left == 0 {
             self.explore_left = EXPLORE_TICKS;
             self.hold = 0;
@@ -150,6 +199,8 @@ impl PlaytestBot for ExplorerBot {
                     entry.chosen += 1;
                 }
                 self.restore = Some(snapshot);
+                self.last_pos = None;
+                self.direction = (0.0, 0.0);
                 return InputFrame::new(tick, setup.axes);
             }
         }

@@ -198,10 +198,8 @@
         ("euc_verify", "euc_knowledge"),
         // Flake quarantine files its follow-up task on the board (VER-02).
         ("euc_verify", "euc_agents"),
-        // Bots' detectors report euc_verify findings, and read their settings through
-        // euc_knowledge (VER-03).
+        // Bots' detectors report euc_verify findings (VER-03).
         ("euc_verify_bots", "euc_verify"),
-        ("euc_verify_bots", "euc_knowledge"),
         // The harness re-exports its own attribute macro.
         ("euc_verify_harness", "euc_verify_harness_macros"),
     ],
