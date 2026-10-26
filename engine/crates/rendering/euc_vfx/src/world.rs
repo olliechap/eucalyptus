@@ -8,7 +8,8 @@ use crate::attach::{Attachment, SpawnVfx, VfxAttach};
 use crate::settings::VfxSettings;
 use crate::VfxError;
 use euc_vfx_graph::{
-    CompiledEmitter, CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES,
+    compile_kernel, CompiledEmitter, CompiledSystem, FusedKernel, ModuleRegistry, VfxAssetError,
+    VfxCategory, VfxCompileError, VfxGraph, VfxSystem, EMITTER_PARAMS_BYTES,
 };
 
 /// Particles per heap page. Each emitter instance owns whole pages.
@@ -223,6 +224,10 @@ pub struct StepJob {
     pub capacity: u32,
     /// Index of the emitter's parameter block.
     pub params: u32,
+    /// The loaded effect, which picks its fused kernel.
+    pub system: u32,
+    /// The emitter's index in its effect, which the fused kernel switches on.
+    pub emitter: u32,
     /// Particles to spawn this step.
     pub spawn: u32,
     /// The first step of this emitter instance: its slots need clearing.
@@ -281,6 +286,8 @@ pub(crate) struct Slot {
 pub struct VfxWorld {
     settings: VfxSettings,
     systems: Vec<CompiledSystem>,
+    /// Each loaded effect's fused kernel, or why it did not compile.
+    kernels: Vec<Result<FusedKernel, VfxCompileError>>,
     param_base: Vec<u32>,
     pub(crate) slots: Vec<Slot>,
     free_slots: Vec<u32>,
@@ -315,6 +322,7 @@ impl VfxWorld {
         Self {
             settings,
             systems: Vec::new(),
+            kernels: Vec::new(),
             param_base: Vec::new(),
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -376,11 +384,25 @@ impl VfxWorld {
     /// Checks and loads an effect.
     pub fn load(&mut self, system: &VfxSystem) -> Result<VfxSystemId, VfxAssetError> {
         let compiled = system.compile()?;
+        self.kernels.push(compile_kernel(
+            &VfxGraph::from_v1(system),
+            &ModuleRegistry::builtin(),
+        ));
         let base = self.param_base.last().copied().unwrap_or(0)
             + self.systems.last().map_or(0, |s| s.emitters.len() as u32);
         self.param_base.push(base);
         self.systems.push(compiled);
         Ok(VfxSystemId(self.systems.len() as u32 - 1))
+    }
+
+    /// How many effects are loaded; their ids run from 0.
+    pub fn system_count(&self) -> u32 {
+        self.systems.len() as u32
+    }
+
+    /// A loaded effect's fused kernel (VFX-04), or why it did not compile.
+    pub fn kernel(&self, id: VfxSystemId) -> Option<&Result<FusedKernel, VfxCompileError>> {
+        self.kernels.get(id.0 as usize)
     }
 
     /// Every loaded emitter's parameter block, in parameter-index order.
@@ -713,6 +735,8 @@ impl VfxWorld {
                     base: run.page_first * PAGE_PARTICLES,
                     capacity: run.capacity,
                     params: params + k as u32,
+                    system: instance.spawn.system.0,
+                    emitter: k as u32,
                     spawn,
                     fresh: run.fresh,
                     position: instance.position,

@@ -36,7 +36,8 @@ pub use euc_vfx_graph::{
     MAX_KEYS, STEP_HZ,
 };
 pub use feature::{
-    heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME,
+    heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, VfxKernelStats,
+    MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME,
 };
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
 pub use sprite::{

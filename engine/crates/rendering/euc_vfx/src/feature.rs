@@ -28,7 +28,7 @@
 //! [`FrameInput::time`]: euc_renderer::FrameInput
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_materials::{
@@ -94,6 +94,12 @@ const DRAW_PASS: &str = "vfx.draw";
 const JOB_STRIDE: u64 = 80;
 const JOB_REGION: u64 = MAX_RECORDS as u64 * JOB_STRIDE;
 const UNIFORM_REGION: u64 = 256;
+/// Most dispatch groups one step runs: an effect with a fused kernel is a group of its own, and
+/// every other job shares one group on the shared kernel.
+pub const MAX_SIM_GROUPS: usize = 32;
+/// A step's jobs, each group's starting on a storage-offset boundary.
+const STEP_JOB_REGION: u64 =
+    (JOB_REGION + MAX_SIM_GROUPS as u64 * UNIFORM_REGION).next_multiple_of(UNIFORM_REGION);
 /// The bitonic sort orders up to 2^`MAX_SORT_LOG2` particles per view.
 const MAX_SORT_LOG2: u64 = 24;
 const MAX_SORT_STAGES: u64 = MAX_SORT_LOG2 * (MAX_SORT_LOG2 + 1) / 2;
@@ -138,6 +144,9 @@ fn linear_id(id: vec3<u32>, groups: vec3<u32>) -> u32 {
 }
 "#;
 
+/// The simulation's entry points and helpers. It calls `vfx_init` and `vfx_update`, which the
+/// shared kernel ([`SHARED_KERNEL_WGSL`]) or an effect's fused kernel
+/// ([`euc_vfx_graph::compile_kernel`]) defines.
 const SIM_WGSL: &str = r#"
 struct Step {
     counts: vec4<u32>,
@@ -153,6 +162,14 @@ struct Step {
 @group(1) @binding(7) var normal_tex: texture_2d<f32>;
 
 const TAU: f32 = 6.2831853;
+
+// What a kernel's `vfx_init` gives a new particle, in effect space.
+struct VfxInit {
+    pos: vec3<f32>,
+    vel: vec3<f32>,
+    life: f32,
+    size: f32,
+};
 
 // The last job whose start is at or before `i`.
 fn find_job(i: u32, spawn: bool) -> u32 {
@@ -211,7 +228,7 @@ fn reset(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&counters[r], 0);
 }
 
-fn collide(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, e: Emitter, dt: f32) {
+fn collide(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, bounce: f32, friction: f32, dt: f32) {
     let clip = u_view.view_proj * vec4<f32>(*x, 1.0);
     if (clip.w <= 0.0) { return; }
     let ndc = clip.xyz / clip.w;
@@ -232,7 +249,7 @@ fn collide(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, e: Emitter,
     let vn = dot(*v, n);
     if (vn < 0.0) {
         let vt = *v - n * vn;
-        *v = vt * (1.0 - e.collide.z) - n * vn * e.collide.y;
+        *v = vt * (1.0 - friction) - n * vn * bounce;
     }
 }
 
@@ -259,13 +276,9 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
         dead[job.a.y + u32(top)] = local;
         return;
     }
-    let e = params[job.a.w];
     var x = p.p0.xyz + sim_step.shift.xyz;
-    var v = (p.p1.xyz + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
-    x = x + v * dt;
-    if (sim_step.counts.w != 0u && e.collide.x > 0.5) {
-        collide(&x, &v, e, dt);
-    }
+    var v = p.p1.xyz;
+    vfx_update(job, &x, &v, dt);
     particles[i] = Particle(vec4<f32>(x, age), vec4<f32>(v, p.p1.w), p.p2);
     atomicAdd(&counters[r], 1);
 }
@@ -293,9 +306,28 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     let free = atomicLoad(&counters[r + 3u]);
     if (i32(k) >= free) { return; }
     let local = dead[job.a.y + u32(free - 1 - i32(k))];
-    let e = params[job.a.w];
     let key = job.c.xy;
     let serial = job.c.z + k;
+    let init = vfx_init(job, key, serial);
+    let pos = init.pos;
+    let vel = init.vel;
+    let life = init.life;
+    let size = init.size;
+    particles[job.a.y + local] = Particle(
+        vec4<f32>(job.origin.xyz + rotate(job.rot, pos), 0.0),
+        vec4<f32>(rotate(job.rot, vel), life),
+        vec4<f32>(size, rand(key, serial, 10u), 0.0, 0.0),
+    );
+    atomicAdd(&counters[r], 1);
+    atomicAdd(&counters[r + 2u], 1);
+}
+"#;
+
+/// The shared kernel: one `vfx_init` and `vfx_update` for every effect, reading each emitter's
+/// parameter block. An effect without a fused kernel runs it.
+const SHARED_KERNEL_WGSL: &str = r#"
+fn vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit {
+    let e = params[job.a.w];
     var pos = vec3<f32>(0.0);
     if (e.shape.x < 0.5) {
         pos = unit(key, serial, 0u) * e.shape.y * pow(rand(key, serial, 2u), 1.0 / 3.0);
@@ -321,13 +353,16 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     }
     let life = max(mix(e.life.x, e.life.y, rand(key, serial, 8u)), 0.001);
     let size = mix(e.life.z, e.life.w, rand(key, serial, 9u));
-    particles[job.a.y + local] = Particle(
-        vec4<f32>(job.origin.xyz + rotate(job.rot, pos), 0.0),
-        vec4<f32>(rotate(job.rot, vel), life),
-        vec4<f32>(size, rand(key, serial, 10u), 0.0, 0.0),
-    );
-    atomicAdd(&counters[r], 1);
-    atomicAdd(&counters[r + 2u], 1);
+    return VfxInit(pos, vel, life, size);
+}
+
+fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32) {
+    let e = params[job.a.w];
+    *v = (*v + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
+    *x = *x + *v * dt;
+    if (sim_step.counts.w != 0u && e.collide.x > 0.5) {
+        collide(x, v, e.collide.y, e.collide.z, dt);
+    }
 }
 "#;
 
@@ -513,6 +548,23 @@ struct Shared {
     lit_live: bool,
     material_missing: u32,
     counters: DrawCounters,
+    /// Whether effects run their fused kernels (VFX-04); off runs every effect on the shared one.
+    fused_kernels: bool,
+    kernel_stats: VfxKernelStats,
+}
+
+/// How effects simulated: on their fused kernels or the shared one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VfxKernelStats {
+    /// Effects with a fused kernel built.
+    pub fused_systems: u32,
+    /// Dispatch groups run on a fused kernel, since the feature started.
+    pub fused_groups: u64,
+    /// Dispatch groups run on the shared kernel.
+    pub shared_groups: u64,
+    /// Effects whose fused kernel did not compile or build, with why. They run the shared
+    /// kernel.
+    pub errors: Vec<(VfxSystemId, String)>,
 }
 
 /// The handle game code keeps: load effects, spawn and stop them, read stats. Cheap to clone.
@@ -524,6 +576,21 @@ impl Vfx {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs each effect on its fused kernel (on, the default) or every effect on the shared
+    /// kernel. The two give the same particles; the switch is for comparing them.
+    pub fn set_fused_kernels(&self, on: bool) {
+        self.lock().fused_kernels = on;
+    }
+
+    pub fn fused_kernels(&self) -> bool {
+        self.lock().fused_kernels
+    }
+
+    /// Which kernels effects ran on.
+    pub fn kernel_stats(&self) -> VfxKernelStats {
+        self.lock().kernel_stats.clone()
     }
 
     /// Checks and loads an effect.
@@ -695,6 +762,10 @@ struct Gpu {
     params: Option<(Buffer, usize)>,
     dummy_depth: Texture,
     dummy_normal: Texture,
+    /// Each effect's fused kernel pipelines, by effect id, once built.
+    fused: BTreeMap<u32, FusedPipelines>,
+    /// Effects whose fused kernel did not build: they run the shared kernel.
+    fused_failed: std::collections::BTreeSet<u32>,
 }
 
 /// Simulates and draws GPU particles. Its uses put it after the deferred feature, which creates
@@ -740,6 +811,8 @@ impl VfxFeature {
                 lit_live: false,
                 material_missing: 0,
                 counters: DrawCounters::default(),
+                fused_kernels: true,
+                kernel_stats: VfxKernelStats::default(),
             })),
             runtime,
             stage: None,
@@ -890,11 +963,56 @@ fn encode_jobs(jobs: &[StepJob], origin: WorldPos) -> (Vec<u8>, u32, u32) {
         out.extend(bytes_of(&[start, spawn_start, job.spawn, job.fresh as u32]));
         out.extend(float_bytes(&[p.x, p.y, p.z, 0.0]));
         out.extend(float_bytes(&[q.x, q.y, q.z, q.w]));
-        out.extend(bytes_of(&[job.key[0], job.key[1], job.serial, 0]));
+        out.extend(bytes_of(&[job.key[0], job.key[1], job.serial, job.emitter]));
         start += job.capacity;
         spawn_start += job.spawn;
     }
     (out, start, spawn_start)
+}
+
+/// A step's dispatch groups: each effect with a fused kernel on its own (by effect id, up to
+/// [`MAX_SIM_GROUPS`] less one), then every other job on the shared kernel.
+fn sim_groups(
+    jobs: &[StepJob],
+    fused: &BTreeMap<u32, FusedPipelines>,
+) -> Vec<(Option<FusedPipelines>, Vec<StepJob>)> {
+    let mut by_system: BTreeMap<u32, Vec<StepJob>> = BTreeMap::new();
+    let mut shared = Vec::new();
+    for job in jobs {
+        let room = by_system.contains_key(&job.system) || by_system.len() < MAX_SIM_GROUPS - 1;
+        if fused.contains_key(&job.system) && room {
+            by_system.entry(job.system).or_default().push(*job);
+        } else {
+            shared.push(*job);
+        }
+    }
+    let mut out: Vec<_> = by_system
+        .into_iter()
+        .map(|(system, jobs)| (fused.get(&system).copied(), jobs))
+        .collect();
+    if !shared.is_empty() {
+        out.push((None, shared));
+    }
+    out
+}
+
+/// One dispatch group of a step: where its jobs and uniform are, and what it runs.
+#[derive(Clone, Copy, Debug)]
+struct GroupPlan {
+    jobs_offset: u64,
+    jobs_bytes: u64,
+    uniform: u64,
+    count: u32,
+    update_total: u32,
+    spawn_total: u32,
+    fused: Option<FusedPipelines>,
+}
+
+/// An effect's fused `update` and `spawn` pipelines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FusedPipelines {
+    update: PipelineHandle,
+    spawn: PipelineHandle,
 }
 
 /// Workgroups for `threads`, folded into two dimensions past the per-dimension limit.
@@ -1010,7 +1128,7 @@ impl RenderFeature for VfxFeature {
         let lit_inputs_layout =
             device.create_bind_group_layout(&particle_lit_inputs_layout_desc())?;
         let view_layout = ctx.view_layout;
-        let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}");
+        let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{SHARED_KERNEL_WGSL}");
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
         let draw_source = format!(
             "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_WGSL}{PARTICLE_VARYING_WGSL}\
@@ -1073,14 +1191,14 @@ impl RenderFeature for VfxFeature {
         let upload = BufferUsage::STORAGE | BufferUsage::COPY_DST;
         let jobs = device.create_buffer(&BufferDesc::new(
             "vfx.jobs",
-            JOB_REGION * MAX_STEPS_PER_FRAME,
+            STEP_JOB_REGION * MAX_STEPS_PER_FRAME,
             upload,
         ))?;
         let draw_jobs =
             device.create_buffer(&BufferDesc::new("vfx.draw_jobs", JOB_REGION, upload))?;
         let steps = device.create_buffer(&BufferDesc::new(
             "vfx.steps",
-            UNIFORM_REGION * MAX_STEPS_PER_FRAME,
+            UNIFORM_REGION * MAX_STEPS_PER_FRAME * MAX_SIM_GROUPS as u64,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
         let dummy_depth = device.create_texture(&TextureDesc::d2(
@@ -1127,6 +1245,8 @@ impl RenderFeature for VfxFeature {
             params: None,
             dummy_depth,
             dummy_normal,
+            fused: BTreeMap::new(),
+            fused_failed: Default::default(),
         });
         Ok(())
     }
@@ -1198,6 +1318,46 @@ impl RenderFeature for VfxFeature {
                 device.destroy_buffer(old);
             }
         }
+        if state.fused_kernels {
+            for system in 0..state.world.system_count() {
+                if gpu.fused.contains_key(&system) || gpu.fused_failed.contains(&system) {
+                    continue;
+                }
+                let id = VfxSystemId(system);
+                let built = match state.world.kernel(id) {
+                    Some(Ok(kernel)) => {
+                        let source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{}", kernel.wgsl);
+                        let pipeline = |entry: &str| {
+                            ready_pipeline(
+                                device,
+                                ctx.shaders,
+                                PipelineDesc::Compute(ComputePipelineDesc {
+                                    label: format!("vfx.fused{system}.{entry}"),
+                                    shader: ctx.shaders.stage(&source, entry),
+                                    layouts: vec![gpu.view_layout, gpu.sim_layout],
+                                    push_constant_bytes: 0,
+                                }),
+                            )
+                        };
+                        pipeline("update")
+                            .and_then(|update| Ok((update, pipeline("spawn")?)))
+                            .map_err(|e| e.to_string())
+                    }
+                    Some(Err(e)) => Err(e.to_string()),
+                    None => continue,
+                };
+                match built {
+                    Ok((update, spawn)) => {
+                        gpu.fused.insert(system, FusedPipelines { update, spawn });
+                    }
+                    Err(why) => {
+                        gpu.fused_failed.insert(system);
+                        state.kernel_stats.errors.push((id, why));
+                    }
+                }
+            }
+            state.kernel_stats.fused_systems = gpu.fused.len() as u32;
+        }
         Ok(())
     }
 
@@ -1245,6 +1405,11 @@ impl RenderFeature for VfxFeature {
             let (sim_layout, jobs_buffer, steps_buffer, draw_jobs) =
                 (gpu.sim_layout, gpu.jobs, gpu.steps, gpu.draw_jobs);
             let (reset, update, reserve, spawn) = (gpu.reset, gpu.update, gpu.reserve, gpu.spawn);
+            let fused = if self.lock().fused_kernels {
+                gpu.fused.clone()
+            } else {
+                BTreeMap::new()
+            };
             let (dummy_depth, dummy_normal) = (gpu.dummy_depth, gpu.dummy_normal);
             let timings = timings.clone();
             graph.add_pass(
@@ -1292,17 +1457,41 @@ impl RenderFeature for VfxFeature {
                         let mut plans = Vec::new();
                         for s in 0..steps {
                             let jobs = state.world.plan_step();
-                            let (bytes, update_total, spawn_total) = encode_jobs(&jobs, origin);
-                            let count = jobs.len() as u32;
-                            if count > 0 {
-                                let _ = device.write_buffer(jobs_buffer, s * JOB_REGION, &bytes);
-                            }
                             let shift = if s == 0 { shift } else { Vec3::ZERO };
-                            let mut uniform =
-                                bytes_of(&[count, update_total, spawn_total, collide as u32]);
-                            uniform.extend(float_bytes(&[shift.x, shift.y, shift.z, dt]));
-                            let _ = device.write_buffer(steps_buffer, s * UNIFORM_REGION, &uniform);
-                            plans.push((count, update_total, spawn_total));
+                            let mut groups = Vec::new();
+                            let mut offset = 0;
+                            for (g, (pipelines, group)) in
+                                sim_groups(&jobs, &fused).into_iter().enumerate()
+                            {
+                                let (bytes, update_total, spawn_total) =
+                                    encode_jobs(&group, origin);
+                                let count = group.len() as u32;
+                                let at = s * STEP_JOB_REGION + offset;
+                                let _ = device.write_buffer(jobs_buffer, at, &bytes);
+                                let uniform_at =
+                                    (s * MAX_SIM_GROUPS as u64 + g as u64) * UNIFORM_REGION;
+                                let mut uniform =
+                                    bytes_of(&[count, update_total, spawn_total, collide as u32]);
+                                uniform.extend(float_bytes(&[shift.x, shift.y, shift.z, dt]));
+                                let _ = device.write_buffer(steps_buffer, uniform_at, &uniform);
+                                groups.push(GroupPlan {
+                                    jobs_offset: at,
+                                    jobs_bytes: bytes.len() as u64,
+                                    uniform: uniform_at,
+                                    count,
+                                    update_total,
+                                    spawn_total,
+                                    fused: pipelines,
+                                });
+                                if pipelines.is_some() {
+                                    state.kernel_stats.fused_groups += 1;
+                                } else {
+                                    state.kernel_stats.shared_groups += 1;
+                                }
+                                offset =
+                                    (offset + bytes.len() as u64).next_multiple_of(UNIFORM_REGION);
+                            }
+                            plans.push(groups);
                         }
                         // What the views draw: the last step's emitters, and each heap page's
                         // parameter block.
@@ -1336,24 +1525,24 @@ impl RenderFeature for VfxFeature {
                         let encoder = &mut *ctx.encoder;
                         encoder.begin_compute_pass(&desc);
                         encoder.bind_transient(0, &view_group(view_layout, view_buffer));
-                        for (s, (count, update_total, spawn_total)) in plans.into_iter().enumerate()
-                        {
-                            if count == 0 {
+                        // Groups touch disjoint records and slots, so each runs its four
+                        // dispatches in turn.
+                        for g in plans.into_iter().flatten() {
+                            if g.count == 0 {
                                 continue;
                             }
-                            let s = s as u64;
                             encoder.bind_transient(
                                 1,
                                 &BindGroupDesc::sequential(
                                     "vfx.simulate",
                                     sim_layout,
                                     vec![
-                                        range(jobs_buffer, s * JOB_REGION, JOB_REGION),
+                                        range(jobs_buffer, g.jobs_offset, g.jobs_bytes),
                                         BindingResource::buffer(params),
                                         BindingResource::buffer(particles),
                                         BindingResource::buffer(dead),
                                         BindingResource::buffer(counters),
-                                        range(steps_buffer, s * UNIFORM_REGION, UNIFORM_REGION),
+                                        range(steps_buffer, g.uniform, UNIFORM_REGION),
                                         BindingResource::Texture(depth_tex.unwrap_or(dummy_depth)),
                                         BindingResource::Texture(
                                             normal_tex.unwrap_or(dummy_normal),
@@ -1361,10 +1550,12 @@ impl RenderFeature for VfxFeature {
                                     ],
                                 ),
                             );
-                            dispatch(encoder, reset, count);
-                            dispatch(encoder, update, update_total);
-                            dispatch(encoder, reserve, count);
-                            dispatch(encoder, spawn, spawn_total);
+                            let (update, spawn) =
+                                g.fused.map_or((update, spawn), |f| (f.update, f.spawn));
+                            dispatch(encoder, reset, g.count);
+                            dispatch(encoder, update, g.update_total);
+                            dispatch(encoder, reserve, g.count);
+                            dispatch(encoder, spawn, g.spawn_total);
                         }
                         encoder.end_compute_pass();
                         timings.resolve(encoder, SIM_PASS);

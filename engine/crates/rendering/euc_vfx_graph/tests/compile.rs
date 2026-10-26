@@ -1,0 +1,305 @@
+//! The graph compiler (VFX-04): every module compiles, a kernel fuses an effect's emitters with
+//! their inputs as constants, and errors name the emitter, module and input.
+
+use std::sync::Arc;
+
+use euc_vfx_graph::*;
+
+/// A one-emitter graph with `nodes` (RON node entries), and a `Lifetime`, which every emitter
+/// needs, unless `nodes` has one, and a burst unless it spawns.
+fn graph(nodes: &str) -> VfxGraph {
+    let mut g = VfxGraph::from_ron(&format!(
+        r#"(
+    version: 2,
+    name: "probe",
+    category: Ambient,
+    bounds_m: 2.0,
+    emitters: [(name: "e", max_particles: 64, nodes: [{nodes}])],
+)"#
+    ))
+    .unwrap();
+    let nodes = &mut g.emitters[0].nodes;
+    if !nodes.iter().any(|n| n.module == "Lifetime") {
+        let at = nodes.iter().filter(|n| n.stage == Stage::Spawn).count();
+        nodes.insert(
+            at,
+            Node {
+                module: "Lifetime".into(),
+                stage: Stage::Init,
+                inputs: [("max_s".to_string(), Input::Value(ParamValue::Float(1.0)))].into(),
+            },
+        );
+    }
+    if !nodes
+        .iter()
+        .any(|n| matches!(n.module.as_str(), "SpawnBurst" | "SpawnRate"))
+    {
+        nodes.insert(
+            0,
+            Node {
+                module: "SpawnBurst".into(),
+                stage: Stage::Spawn,
+                inputs: [("count".to_string(), Input::Value(ParamValue::Int(8)))].into(),
+            },
+        );
+    }
+    g
+}
+
+fn compile(nodes: &str) -> Result<FusedKernel, VfxCompileError> {
+    compile_kernel(&graph(nodes), &ModuleRegistry::builtin())
+}
+
+/// What each built-in module puts in the kernel, given one module of it.
+#[test]
+fn every_builtin_module_compiles() {
+    let cases: &[(&str, &str)] = &[
+        (
+            r#"(module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(10.0))})"#,
+            "",
+        ),
+        (
+            r#"(module: "SpawnBurst", stage: Spawn, inputs: {"count": Value(Int(4))})"#,
+            "",
+        ),
+        (r#"(module: "SpawnDuration", stage: Spawn)"#, ""),
+        (
+            r#"(module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(0.5)), "max_s": Value(Float(2.0))})"#,
+            "life = max(mix(0.5f, 2.0f, rand(key, serial, 8u)), 0.001);",
+        ),
+        (
+            r#"(module: "ShapeSphere", stage: Init, inputs: {"radius_m": Value(Float(0.25))})"#,
+            "pos = unit(key, serial, 0u) * 0.25f",
+        ),
+        (
+            r#"(module: "ShapeBox", stage: Init, inputs: {"half_extents_m": Value(Vec3((1.0, 2.0, 3.0)))})"#,
+            "pos = (u * 2.0 - 1.0) * vec3<f32>(1.0f, 2.0f, 3.0f);",
+        ),
+        (
+            r#"(module: "VelocityCone", stage: Init, inputs: {"direction": Value(Vec3((0.0, 2.0, 0.0))), "angle_deg": Value(Float(0.0)), "max_mps": Value(Float(3.0))})"#,
+            "let d = vec3<f32>(0.0f, 1.0f, 0.0f);",
+        ),
+        (
+            r#"(module: "VelocityRadial", stage: Init, inputs: {"min_mps": Value(Float(1.0)), "max_mps": Value(Float(2.0))})"#,
+            "vel = d * speed;",
+        ),
+        (
+            r#"(module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.2)), "max_m": Value(Float(0.3))})"#,
+            "size = mix(0.2f, 0.3f, rand(key, serial, 9u));",
+        ),
+        (
+            r#"(module: "Gravity", stage: Update)"#,
+            "*v = *v + vec3<f32>(0.0f, -9.81f, 0.0f) * dt;",
+        ),
+        (
+            r#"(module: "Drag", stage: Update, inputs: {"per_second": Value(Float(1.5))})"#,
+            "*v = *v * max(0.0, 1.0 - 1.5f * dt);",
+        ),
+        (
+            r#"(module: "CollideDepth", stage: Update, inputs: {"bounce": Value(Float(0.5))})"#,
+            "collide(x, v, 0.5f, 0.0f, dt);",
+        ),
+        (r#"(module: "ColorOverLife", stage: Update)"#, ""),
+        (r#"(module: "SizeOverLife", stage: Update)"#, ""),
+        (r#"(module: "Sprite", stage: Render)"#, ""),
+        (
+            r#"(module: "Flipbook", stage: Render, inputs: {"columns": Value(Int(2)), "rows": Value(Int(2))})"#,
+            "",
+        ),
+    ];
+    let registry = ModuleRegistry::builtin();
+    assert_eq!(cases.len(), registry.iter().count());
+    for desc in registry.iter() {
+        assert!(
+            registry.module(desc.name).is_some(),
+            "{} has no code",
+            desc.name
+        );
+    }
+    let bare = compile("").unwrap().wgsl;
+    for (node, snippet) in cases {
+        let kernel = compile(node).unwrap_or_else(|e| panic!("{node}: {e}"));
+        assert_eq!(kernel.emitters.len(), 1);
+        if snippet.is_empty() {
+            // Spawn and Render modules leave the simulation as it is.
+            assert_eq!(kernel.wgsl, bare, "{node}");
+        } else {
+            assert!(kernel.wgsl.contains(snippet), "{node}:\n{}", kernel.wgsl);
+        }
+    }
+    // With no Init modules, the slots take the shared kernel's defaults.
+    assert!(bare.contains("pos = vec3<f32>(0.0);"));
+    assert!(bare.contains("size = mix(0.1f, 0.1f, rand(key, serial, 9u));"));
+    assert!(bare.contains("*x = *x + *v * dt;"));
+}
+
+#[test]
+fn a_kernel_fuses_every_emitter_and_switches_on_its_index() {
+    let registry = ModuleRegistry::builtin();
+    let g = load_mvfx(EXAMPLE_EFFECT, &registry).unwrap();
+    let kernel = compile_kernel(&g, &registry).unwrap();
+    assert_eq!(kernel.emitters.len(), g.emitters.len());
+    for k in 0..g.emitters.len() {
+        assert!(kernel.wgsl.contains(&format!("fn vfx_init_e{k}(")));
+        assert!(kernel.wgsl.contains(&format!("fn vfx_update_e{k}(")));
+    }
+    assert!(kernel
+        .wgsl
+        .contains("fn vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit"));
+    assert!(kernel.wgsl.contains("switch job.c.w"));
+    // The same graph always gives the same kernel.
+    assert_eq!(compile_kernel(&g, &registry).unwrap(), kernel);
+
+    // Drag written before gravity still runs after it, as the shared kernel applies them.
+    let k = compile(
+        r#"(module: "Drag", stage: Update, inputs: {"per_second": Value(Float(1.0))}),
+           (module: "Gravity", stage: Update)"#,
+    )
+    .unwrap();
+    let (gravity, drag) = (
+        k.wgsl.find("-9.81f").unwrap(),
+        k.wgsl.find("max(0.0, 1.0 -").unwrap(),
+    );
+    assert!(gravity < drag);
+    let (step, collide) = (
+        k.wgsl.find("*x = *x + *v * dt;").unwrap(),
+        compile(r#"(module: "CollideDepth", stage: Update)"#)
+            .unwrap()
+            .wgsl
+            .find("collide(")
+            .unwrap(),
+    );
+    assert!(step > 0 && collide > 0);
+}
+
+#[test]
+fn user_parameters_compile_at_their_defaults() {
+    let text = r#"(
+    version: 2,
+    name: "param",
+    category: Ambient,
+    bounds_m: 2.0,
+    user_params: [(name: "pull", default: Vec3((0.0, -2.0, 0.0)))],
+    emitters: [(name: "e", max_particles: 64, nodes: [
+        (module: "SpawnBurst", stage: Spawn, inputs: {"count": Value(Int(8))}),
+        (module: "Lifetime", stage: Init),
+        (module: "Gravity", stage: Update, inputs: {"acceleration": User("pull")}),
+    ])],
+)"#;
+    let kernel = compile_kernel(
+        &VfxGraph::from_ron(text).unwrap(),
+        &ModuleRegistry::builtin(),
+    )
+    .unwrap();
+    assert!(kernel.wgsl.contains("vec3<f32>(0.0f, -2.0f, 0.0f) * dt"));
+}
+
+struct Wobble;
+
+impl VfxModule for Wobble {
+    fn desc(&self) -> ModuleDesc {
+        ModuleDesc {
+            name: "Wobble",
+            stage: Stage::Update,
+            inputs: vec![InputDesc {
+                name: "amount",
+                default: ParamValue::Float(1.0),
+                choices: &[],
+            }],
+        }
+    }
+
+    fn emit_gpu(&self, ctx: &mut GpuEmitContext<'_>) -> Result<(), VfxCompileError> {
+        let amount = ctx.float("amount")?;
+        if amount < 0.0 {
+            return Err(ctx.bad_input("amount", "must not be negative"));
+        }
+        ctx.force(
+            force_order::ACCELERATION,
+            format!("*v = *v + vec3<f32>(sin(*x.y) * {}) * dt;", lit(amount)),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn registered_modules_emit_their_own_code_and_errors_name_where() {
+    let mut registry = ModuleRegistry::builtin();
+    registry.register_module(Arc::new(Wobble));
+    let g = graph(r#"(module: "Wobble", stage: Update, inputs: {"amount": Value(Float(0.5))})"#);
+    let kernel = compile_kernel(&g, &registry).unwrap();
+    assert!(kernel.wgsl.contains("sin(*x.y) * 0.5f"));
+
+    let g = graph(r#"(module: "Wobble", stage: Update, inputs: {"amount": Value(Float(-1.0))})"#);
+    let err = compile_kernel(&g, &registry).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("emitter e") && text.contains("Wobble.amount"),
+        "{text}"
+    );
+
+    // A module registered by its description alone has no code.
+    let mut registry = ModuleRegistry::builtin();
+    registry.register(&Wobble.desc());
+    let g = graph(r#"(module: "Wobble", stage: Update)"#);
+    let err = compile_kernel(&g, &registry).unwrap_err();
+    assert!(
+        matches!(err, VfxCompileError::NoGpuCode { ref module, .. } if module == "Wobble"),
+        "{err}"
+    );
+
+    // A built-in input out of range is refused, naming the module.
+    let err =
+        compile(r#"(module: "Drag", stage: Update, inputs: {"per_second": Value(Float(-1.0))})"#)
+            .unwrap_err();
+    assert!(err.to_string().contains("Drag"), "{err}");
+
+    // The CPU target is not built.
+    let mut g = graph(r#"(module: "Gravity", stage: Update)"#);
+    g.emitters[0].sim = SimTarget::Cpu;
+    assert!(matches!(
+        compile_kernel(&g, &ModuleRegistry::builtin()),
+        Err(VfxCompileError::CpuTarget { .. })
+    ));
+
+    // Two modules setting one slot.
+    let mut registry = ModuleRegistry::builtin();
+    struct Point;
+    impl VfxModule for Point {
+        fn desc(&self) -> ModuleDesc {
+            ModuleDesc {
+                name: "Point",
+                stage: Stage::Init,
+                inputs: vec![],
+            }
+        }
+        fn emit_gpu(&self, ctx: &mut GpuEmitContext<'_>) -> Result<(), VfxCompileError> {
+            ctx.set_init(InitSlot::Position, "pos = vec3<f32>(1.0);".into())
+        }
+    }
+    registry.register_module(Arc::new(Point));
+    let g = graph(
+        r#"(module: "ShapeSphere", stage: Init, inputs: {"radius_m": Value(Float(1.0))}),
+           (module: "Point", stage: Init)"#,
+    );
+    let err = compile_kernel(&g, &registry).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VfxCompileError::SlotTaken {
+                slot: "position",
+                ..
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn floats_are_written_exactly() {
+    for v in [0.1f32, -9.81, 1.0 / 3.0, 1e-7, 3.4e38, 0.0, -0.0, 123456.79] {
+        let text = lit(v);
+        let back: f32 = text.trim_end_matches('f').parse().unwrap();
+        assert_eq!(back.to_bits(), v.to_bits(), "{text}");
+    }
+}
