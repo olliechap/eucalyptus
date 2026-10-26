@@ -1,9 +1,11 @@
-//! `bench_bot_act` (VER-11): one `PlaytestBot::act` for the scripted and the explorer bot, the
+//! `bench_bot_act` (VER-11): `PlaytestBot::act` for the scripted and the explorer bot, the
 //! verification spec's budget row (50 µs target and hard limit, `verify.bot_act_budget_us`).
-//! The perf gate (`gate.perf`) judges the samples this records under `euc_verify::bench_bot_act`;
-//! run it optimised by hand with
-//! `cargo test --release -p euc_verify_bots --test bench_bot_act -- --ignored --nocapture`.
-//! A median over the project's budget is a hard-limit finding, and the bench fails with it.
+//! The limit is per call, so the bench times every `act` on a map of over 2,000 cells, after the
+//! explorer has archived most of it, and records each batch's 99.9th percentile; the perf gate
+//! (`gate.perf`) judges those samples under `euc_verify::bench_bot_act`. Run it optimised by hand
+//! with `cargo test --release -p euc_verify_bots --test bench_bot_act -- --ignored --nocapture`.
+//! A batch whose 99.9th percentile is over the project's budget is a hard-limit finding, and the
+//! bench fails with it.
 
 use std::time::Instant;
 
@@ -13,42 +15,61 @@ use euc_verify_bots::{
     ScriptedBot, Waypoint,
 };
 
-/// Acts timed per sample, so one sample is long enough to time.
-const ACTS: u32 = 2_000;
+/// Acts per sample; each sample is the batch's 99.9th percentile.
+const ACTS: usize = 2_000;
+/// Ticks played before timing, so the explorer's archive is full.
+const WARM_TICKS: u64 = 60_000;
+/// The open room's inside, in cells.
+const WIDTH: usize = 60;
+const DEPTH: usize = 40;
 
-const ROOM: &str = "
-    ############
-    #S.........#
-    #..........#
-    #..........#
-    ############
-";
-
-/// Microseconds per `act`, one sample per batch of [`ACTS`], with the world stepping between.
-#[allow(clippy::disallowed_methods)]
-fn per_act_us(bot: &mut dyn PlaytestBot) -> Vec<f64> {
-    let mut world = FixtureMap::parse(ROOM);
-    bot.reset(1, &world.setup());
-    (0..euc_verify_harness::bench::sample_count())
-        .map(|_| {
-            let mut spent = 0.0;
-            for _ in 0..ACTS {
-                let obs = world.observe(0);
-                let tick = world.tick();
-                let started = Instant::now();
-                let frame = std::hint::black_box(bot.act(&obs, tick));
-                spent += started.elapsed().as_secs_f64();
-                world.step(&[(0, frame)]).unwrap();
-            }
-            spent * 1e6 / f64::from(ACTS)
-        })
-        .collect()
+fn open_room() -> String {
+    let wall = "#".repeat(WIDTH + 2);
+    let mut rows = vec![wall.clone()];
+    for z in 0..DEPTH {
+        let start = if z == 0 { "S" } else { "." };
+        rows.push(format!("#{start}{}#", ".".repeat(WIDTH - 1)));
+    }
+    rows.push(wall);
+    rows.join("\n")
 }
 
-fn median(samples: &[f64]) -> f64 {
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    sorted[sorted.len() / 2]
+fn tick(world: &mut FixtureMap, bot: &mut dyn PlaytestBot) -> f64 {
+    let obs = world.observe(0);
+    let tick = world.tick();
+    // Wall time measures act; it never steers play.
+    #[allow(clippy::disallowed_methods)]
+    let started = Instant::now();
+    let frame = std::hint::black_box(bot.act(&obs, tick));
+    let us = started.elapsed().as_secs_f64() * 1e6;
+    if bot.wants_snapshot()
+        && let Some(id) = world.snapshot()
+    {
+        bot.snapshot_taken(id);
+    }
+    world.step(&[(0, frame)]).unwrap();
+    if let Some(id) = bot.wants_restore()
+        && !world.restore(id)
+    {
+        bot.restore_failed(id);
+    }
+    us
+}
+
+/// The 99.9th percentile of each batch of [`ACTS`] acts, in microseconds.
+fn tail_us(bot: &mut dyn PlaytestBot) -> Vec<f64> {
+    let mut world = FixtureMap::parse(&open_room());
+    bot.reset(1, &world.setup());
+    for _ in 0..WARM_TICKS {
+        tick(&mut world, bot);
+    }
+    (0..euc_verify_harness::bench::sample_count())
+        .map(|_| {
+            let mut batch: Vec<f64> = (0..ACTS).map(|_| tick(&mut world, bot)).collect();
+            batch.sort_by(f64::total_cmp);
+            batch[(ACTS * 999 / 1000).min(ACTS - 1)]
+        })
+        .collect()
 }
 
 #[test]
@@ -57,7 +78,7 @@ fn bench_bot_act() {
     let budget_us = BotSettings::default().bot_act_budget_us as f64;
     let lap = BotScript {
         name: "lap".into(),
-        waypoints: [[10.5, 1.5], [10.5, 3.5], [1.5, 3.5], [1.5, 1.5]]
+        waypoints: [[58.5, 1.5], [58.5, 38.5], [1.5, 38.5], [1.5, 1.5]]
             .into_iter()
             .map(|[x, z]| Waypoint {
                 at: [x, 0.0, z],
@@ -76,13 +97,13 @@ fn bench_bot_act() {
         ),
         ("explorer", Box::new(ExplorerBot::new())),
     ] {
-        let samples = per_act_us(bot.as_mut());
-        let m = median(&samples);
-        println!("{kind}: median {m:.3} µs per act");
-        if m > budget_us {
+        let samples = tail_us(bot.as_mut());
+        let worst = samples.iter().copied().fold(0.0, f64::max);
+        println!("{kind}: 99.9th percentile per act up to {worst:.3} µs");
+        if worst > budget_us {
             findings.push(FindingDraft::new(
                 FindingKind::PerfRegression,
-                format!("{kind} bot's act takes {m:.1} µs, over the {budget_us} µs hard limit"),
+                format!("{kind} bot's act takes {worst:.1} µs at the 99.9th percentile, over the {budget_us} µs hard limit"),
                 vec!["bench_bot_act".into(), kind.into()],
             ));
         }
