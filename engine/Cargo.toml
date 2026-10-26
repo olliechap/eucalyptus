@@ -57,6 +57,7 @@ members = [
     "crates/ai-tooling/euc_agent_surface_macros",
     "crates/ai-tooling/euc_agents",
     "crates/ai-tooling/euc_engine_mcp",
+    "crates/ai-tooling/euc_engine_mcp_client",
     "crates/ai-tooling/euc_knowledge",
     "crates/ai-tooling/euc_verify",
     "crates/ai-tooling/euc_verify_harness",
@@ -126,6 +127,7 @@ euc_agent_surface = { path = "crates/ai-tooling/euc_agent_surface" }
 euc_agent_surface_macros = { path = "crates/ai-tooling/euc_agent_surface_macros" }
 euc_agents = { path = "crates/ai-tooling/euc_agents" }
 euc_engine_mcp = { path = "crates/ai-tooling/euc_engine_mcp" }
+euc_engine_mcp_client = { path = "crates/ai-tooling/euc_engine_mcp_client" }
 euc_knowledge = { path = "crates/ai-tooling/euc_knowledge" }
 euc_verify = { path = "crates/ai-tooling/euc_verify" }
 euc_verify_harness = { path = "crates/ai-tooling/euc_verify_harness" }

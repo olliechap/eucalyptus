@@ -254,7 +254,7 @@ impl AgentSurface for ScriptSurface {
                 "Type-checks a graph and lowers it. Returns every error and warning with the node, pin or variable it is about (graph-level problems name none), and the entry and block counts when it compiles. Host items a game binds are not known here.",
                 Permission::AssetRead,
             )
-.example("Compile a graph", serde_json::json!({"graph": "content/scripts/door.mgraph"}))
+            .example("Compile a graph", serde_json::json!({"graph": "content/scripts/door.mgraph"}))
             .input(graph.clone()),
             ToolDesc::new(
                 "script_errors",
@@ -273,7 +273,7 @@ impl AgentSurface for ScriptSurface {
                 "Compiles a graph and loads it into the server's script host, or swaps the running copy, keeping variables whose names and types match. Returns what carried over and the back end graphs run on.",
                 Permission::WorldWrite,
             )
-.example("Reload a graph", serde_json::json!({"graph": "content/scripts/door.mgraph"}))
+            .example("Reload a graph", serde_json::json!({"graph": "content/scripts/door.mgraph"}))
             .input(graph),
         ]
     }

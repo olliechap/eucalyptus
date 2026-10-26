@@ -229,7 +229,7 @@ impl AgentSurface for LightSurface {
                 "The light entities in a session's world in entity order: kind (point, spot, directional, sky), intensity and its unit (lumens, lux, or the sky's scale), mobility, whether it casts shadows, and its position when it has a WorldTransform.",
                 Permission::WorldRead,
             )
-.example("Lights in a session", serde_json::json!({"session": "s1"}))
+            .example("Lights in a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
                 "properties": {
