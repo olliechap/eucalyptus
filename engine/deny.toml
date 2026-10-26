@@ -36,6 +36,8 @@ deny = [
     { crate = "opusic-sys", wrappers = ["opus", "euc_audio_codec"], reason = "APIPE-08: libopus is used only through euc_audio_codec" },
     { crate = "symphonia", wrappers = ["euc_asset_pipeline"], reason = "APIPE-08: MPL-2.0 source importer, wrapped by the asset pipeline only" },
     { crate = "symphonia-codec-aac", reason = "APIPE-08: AAC is not imported" },
+    { crate = "parry3d", wrappers = ["rapier3d", "euc_physics_cook"], reason = "PHYS-04: parry3d is used directly only by euc_physics_cook; euc_physics reaches it through rapier3d" },
+    { crate = "rapier3d", wrappers = ["euc_physics"], reason = "PHYS-D9: rapier3d is wrapped by euc_physics only" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
@@ -52,6 +54,12 @@ deny = ["legacy", "zstdmt", "pkg-config", "bindgen"]
 crate = "opusic-sys"
 allow = ["default", "bundled", "no-simd", "no-runtime-feature-detection"]
 exact = true
+
+# parry3d (PHYS-04 decision): rayon in hulls and decomposition, and 8-lane SIMD, break cook and
+# replay determinism.
+[[bans.features]]
+crate = "parry3d"
+deny = ["parallel", "simd8"]
 
 [sources]
 unknown-registry = "deny"

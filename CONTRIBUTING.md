@@ -45,6 +45,9 @@ Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and
 - Keep the engine generic: no game's names, rules or content in an `euc_*` crate.
 - A new third-party crate needs a licence `engine/deny.toml` allows and a
   `[workspace.dependencies]` entry.
+- Third-party notices a crate's own files miss go in `engine/licence_texts/<crate>.txt`. Package
+  a game with `euc-package ... --licence-texts engine/licence_texts`, so they ship: parry3d's,
+  for one, carries the V-HACD BSD-3-Clause notice its crate leaves out.
 
 ## Checks
 

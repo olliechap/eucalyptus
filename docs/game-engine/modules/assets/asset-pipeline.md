@@ -263,6 +263,7 @@ audio or animation crates. Example registrations:
 | [destruction](../simulation/destruction.md) | Voronoi fracture | `MeshIr` | `FractureAsset` |
 | [world-partition](../world/world-partition.md) | cell cooker, HLOD builder | cell IR | Cell data, HLOD meshes, cell manifests |
 | [terrain-foliage](../world/terrain-foliage.md) | heightfield tiler, scatter baker | terrain IR | Tiles, VT pages, instance data |
+| physics | collider step (built in, over `euc_physics_cook`) | `MeshIr` | `.mphys` colliders |
 
 ### Threading and memory
 
@@ -650,7 +651,7 @@ in-house cache service, processors for ML-based steps with per-GPU-class determi
 3. **Cache keys and local DDC** (`euc_ddc` local CAS). Gate: key unit tests, DDC benches, corruption tests.
 4. **Cook graph builder and local scheduler** with admission control. Gate: incremental-equals-clean property test.
 5. **Built-in importers**, one agent per format (glTF, OBJ, images, EXR, KTX2, audio; then FBX/USD/Alembic in subprocesses). Gate: fixtures, goldens, fuzz job per importer.
-6. **Built-in processors**: texture (mips, BC/ASTC), mesh optimisation, audio encode, collision cook, data tables, entity templates. Gate: goldens, benches.
+6. **Built-in processors**: texture (mips, BC/ASTC), mesh optimisation, audio encode, collision cook (built in, over `euc_physics_cook`), data tables, entity templates. Gate: goldens, benches.
 7. **Determinism harness**: `CookCtx` restrictions, lints, double-cook job. Gate: deliberately non-deterministic test processor is caught.
 8. **Hot reload service and DDC mount** (needs the io-streaming peer edge). Gate: end-to-end hot reload tests within budget.
 9. **Asset-database integration**: references, cooked hashes, validation and budget results. Gate: P2 corpus incremental cook test.

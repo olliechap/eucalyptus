@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [simulation/physics.md](../../modules/simulation/physics.md) |
-| Crates | `euc_physics` (L2, over rapier3d 0.36); `euc_physics_cook` and `euc_physics_simd` are specified, not built |
+| Crates | `euc_physics` (L2, over rapier3d 0.36); `euc_physics_format` and `euc_physics_cook` (L0, PHYS-04); `euc_physics_simd` is specified, not built |
 | Level now | v1 |
 | Next level | v1 gaps (M1), projectiles, cooking and ragdolls for the 3D slice (P3a), rewind for netcode (P3b), in-house v2 (P4 to P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -86,17 +86,42 @@ with `Projectile { from: WorldPos, velocity: Vec3, radius: f32, dt: f32 }`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | APIPE-04 | todo |
+| P3a | L | — | review |
 
-**Goal.** `euc_physics_cook` cooks convex decompositions, trimesh BVHs and height fields as
-asset-pipeline processors with budgets (hull count, triangle count, mass ratios) that reject bad
-colliders.
+**Goal.** Two new L0 crates: `euc_physics_format` owns the `.mphys` cooked collider format and
+`euc_physics_cook` cooks convex hulls, V-HACD decompositions, triangle meshes and height fields
+into it, with budgets (hull count, hull vertices, triangle count, part volume ratios) that reject
+bad colliders.
 
-**Tests.** Deterministic cook hash; random-bytes robustness on the loader; budget rejection tests.
+**Decision.** `reviews/phys04-collider-cooking-decision.md` (delegated review, 2026-10-26): layers,
+manifests, `deny.toml`, the parry3d pin, the merge and vertex-limit steps, the format, the API and
+the determinism classes. Its sections 3 to 6 are binding.
 
-**Done when.** `cargo test -p euc_physics -p euc_physics_cook`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+**Read first.** The decision record; this module spec's "Data formats and schemas" and
+"Determinism"; `euc_physics/src/convert.rs` (how shapes reach rapier);
+`euc_audio_codec` (the L0 codec pattern and `host_math_fingerprint`).
 
-**Review.** New crate in `LAYERS`; cooked data loads without rapier types in the format.
+**Steps.**
+1. `layers.ron`, `engine/Cargo.toml`, `deny.toml` exactly as the record's 3.5 to 3.7 say.
+2. `euc_physics_format`: header, payloads, `encode`/`decode`/`read_header`, canonical form, limits.
+3. `euc_physics_cook`: inputs, validity checks, `cook_trimesh` and `cook_heightfield` (Strict),
+   `cook_convex` with `ConvexMode::Hull` and `ConvexMode::Decompose` over parry's V-HACD, then the
+   merge, sliver absorption and vertex limit (record 4.3), budgets, fingerprints.
+4. `engine/licence_texts/parry3d.txt` with the Apache-2.0 text and the V-HACD BSD-3 notice.
+5. The cook settings rows (record section 8), not live.
+6. Spec, build spec and `progress.md` edits from the record's section 9.
+
+**Tests.** The record's section 10, format and cook groups.
+
+**Settings.** Seven `physics.cook_*` rows, no `live` (record section 8).
+
+**Done when.** `cargo test -p euc_physics_format -p euc_physics_cook`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- check-settings`; `cargo deny check` if installed; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_physics_format` has no parry or rapier dependency (`cargo tree -p euc_physics_format`);
+no parry type in either crate's public API; `parry3d` pinned `=0.31.1` with `enhanced-determinism`
+and without `parallel`/`simd8`; the merge holds the hull budget where parry alone exceeds it; the
+notice file carries Mamou's text verbatim.
 
 ### PHYS-05 Ragdoll builder
 
@@ -113,6 +138,35 @@ from a pose with the pose's velocities, for deaths and knockdowns.
 
 **Review.** Ragdolls are cosmetic or authoritative per game choice; the builder does not decide.
 
+
+### PHYS-16 Load cooked colliders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | PHYS-04 | todo |
+
+**Goal.** `ShapeRef::Cooked` puts `.mphys` shapes in a world without rebuilding hulls, and colliders
+that use one cooked shape share one backend shape.
+
+**API.** `pub struct CookedShapeRef` (holds the decoded `CookedShape` and its bytes behind an `Arc`,
+equality and hash by content hash; serde writes and reads the `.mphys` bytes);
+`CookedShapeRef::decode(bytes: &[u8]) -> Result<CookedShapeRef, PhysicsError>`;
+`CookedShapeRef::hash(&self) -> [u8; 32]`; `ShapeRef::Cooked(CookedShapeRef)`.
+
+**Steps.** Convex → `SharedShape::convex_mesh` (no quickhull at load); Compound → a compound of those
+at identity; TriMesh → `trimesh` with cooked triangle materials when the collider gives none
+(PHYS-02); HeightField → dequantised heights, holes as removed cells. `PhysicsWorld` keeps one
+backend shape per content hash (`BTreeMap`), shared by every collider using it.
+
+**Tests.** `cooked_convex_loads_without_hull_recompute`, `cooked_compound_ray_hits_each_part`,
+`cooked_trimesh_reports_cooked_materials`, `cooked_heightfield_matches_source_within_half_step`,
+`identical_cooked_shapes_share_one_backend_shape`, `hostile_cooked_bytes_are_an_error`; the
+determinism tests also run one scene of cooked shapes across 0, 1, 2 and 4 workers.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_physics` depends on `euc_physics_format`, never on `euc_physics_cook`; no
+allocation added to the step.
 ### PHYS-07 Binary snapshots and snapshot filters
 
 | Milestone | Size | Depends on | Status |
@@ -240,3 +294,4 @@ module's spec.
 2. rapier types never appear in the public API or in cooked formats.
 3. Queries run on snapshots and never block the step.
 4. `unsafe` only in `euc_physics_simd`.
+5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.

@@ -21,6 +21,16 @@
         // Audio media codecs and the EAM container (PCM16, IMA ADPCM, Opus via libopus) for the
         // cook and the mixer. Depends on no euc_* crate; owned by the audio spec (APIPE-08 decision).
         "euc_audio_codec": 0,
+        // The cooked collider format (`.mphys`, `CookedShape`): header, payloads, encode, decode
+        // and checks, with no parry or rapier types (physics module rule 2). The physics runtime
+        // reads it; the cook writes it. Depends on no euc_* crate; owned by the physics spec
+        // (PHYS-04 decision).
+        "euc_physics_format": 0,
+        // Collider cooking over parry3d: convex hulls, V-HACD decomposition, triangle meshes and
+        // height fields, for the asset pipeline, tools and run-time cooking. Depends on no euc_*
+        // crate but euc_physics_format; owned by the physics spec (PHYS-04 decision). The physics
+        // runtime never depends on it.
+        "euc_physics_cook": 0,
         // At L0 by EMCP-D1 so any module may implement the agent surface; an L0 crate still needs a
         // peer edge, optional under its `tools` feature. It depends on no euc_* crate but
         // euc_reflect and its macros.
@@ -106,6 +116,8 @@
         // (engine-mcp build spec, MCP-01).
         ("euc_agent_surface", "euc_agent_surface_macros"),
         ("euc_agent_surface", "euc_reflect"),
+        // The cook writes the cooked collider format it does not own (PHYS-04 decision).
+        ("euc_physics_cook", "euc_physics_format"),
         // The ecs_* agent surface, behind ECS's `tools` feature (ECS-15, EMCP-D1, MCP-15).
         ("euc_ecs", "euc_agent_surface"),
         ("euc_ecs", "euc_kernel"),
