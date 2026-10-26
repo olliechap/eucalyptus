@@ -284,6 +284,35 @@ needs an eviction call the RHI's pipeline cache does not have.
 
 **Spec.** Character spec, Skin; `reviews/char02-pr208-review.md`.
 
+### CHAR-15 Eye and teeth follow-ups from the CHAR-03 review
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | CHAR-03 | todo |
+
+**Scope.** The non-blocking items of `reviews/char03-pr216-review.md`:
+- One Fresnel for the eye: the wet highlight uses f0 0.04 while the iris transmission uses the
+  cornea's 0.025; share one `EYE_F0` (a tear film's is about 0.021) through
+  `brdf_cos(n, v, l, vec3(EYE_F0), roughness, 1.0)` (N1).
+- A parallax test that tells refraction from a straight ray: predict the pupil's centroid shift
+  on the CPU (trace, refract with `CORNEA_IOR`, walk the dome) and assert it within ±25 % or
+  ±1 px, and check a few pixels' albedo against the same twin (N3).
+- Optionally, measure the device's decode of all 256 sRGB bytes once and use it in the face
+  twin, so eye pixels take the skin bound unchanged (N4).
+- The chamber depth is in world metres: note it under Limits or scale it by the instance's
+  scale (N5).
+- Material graphs naming model 2 or 3 get the lighting but no iris, parallax or translucency:
+  document it, or refuse them in compile until a graph can supply the data (N6).
+- Every character draw now pays for the eye (the `world` varying, four derivatives, two loads);
+  revisit if character fragment cost shows in the budgets (N7).
+- Say "over the hemisphere" wherever the docs call the teeth wrap or the iris energy-normalised
+  (N8).
+- The spec can say `r.char.debug_view` `profile` shows eyes and teeth grey; ECS characters get
+  eyes and teeth only through the handle; the shadow pass's vertex stage emits the eye outputs
+  harmlessly (N9).
+
+**Spec.** Character spec, Eyes and teeth; `reviews/char03-pr216-review.md`.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.
