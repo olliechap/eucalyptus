@@ -13,9 +13,9 @@
 //! and [`SKIN_LUT_FAMILIES`] layers. Column `i` is `n·l = 2 (i + 0.5) / SIZE − 1`; row `j` is the
 //! slot value `(j + 0.5) / SIZE`, so curvature `slot × SKIN_CURVATURE_MAX_INV_M`. Each texel is
 //! Penner's ring integral of the clamped cosine under a diffusion profile, normalised by the
-//! profile's own integral, so it never adds energy ([`skin_lut_layer`]). The profile is
-//! Burley's normalised diffusion shape, `exp(−d/s) + exp(−d/3s)` along the ring, with `s` the
-//! family's mean free path per channel.
+//! profile's own integral, so it never adds energy ([`skin_lut_layer`]). The weight along the
+//! ring is `exp(−d/s) + exp(−d/3s)`, `r·R(r)` of a Burley-shaped profile, with `s` the family's
+//! mean free path per channel and no albedo scaling; CHAR-14 aligns it with CHAR-09's kernel.
 
 use euc_renderer::{ShadingModelDesc, ShadingModelResource};
 
