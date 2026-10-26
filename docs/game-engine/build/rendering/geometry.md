@@ -70,7 +70,7 @@ with indirect draws that write instance and triangle ids for REND-06.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GEOM-02 | todo |
+| P3a | M | GEOM-02 | review |
 
 **Goal.** Objects that leave cover appear the same frame: draw last frame's visible set, build the
 HZB, then test the rest against it.

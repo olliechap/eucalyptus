@@ -17,7 +17,7 @@ mod timing;
 
 pub use culling::{
     CullStats, CullStatsReader, CullingFeature, DEBUG_DRAW_BINS, ERROR_THRESHOLD_PX,
-    FREEZE_CULLING, HZB,
+    FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use meshlet::{
