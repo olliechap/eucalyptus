@@ -81,6 +81,7 @@
             unit: "bytes",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Large payloads and context economy",
         ),
         (
@@ -107,6 +108,7 @@
             unit: "MB",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "What to build",
         ),
         (

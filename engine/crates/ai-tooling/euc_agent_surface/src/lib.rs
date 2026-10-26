@@ -31,6 +31,8 @@ mod contract;
 mod reflect;
 #[cfg(feature = "host")]
 mod registry;
+#[cfg(feature = "host")]
+pub mod resources;
 mod schema;
 pub mod session;
 #[cfg(feature = "host")]
@@ -51,6 +53,8 @@ pub use euc_agent_surface_macros::agent_tool;
 pub use reflect::{args_from_json, input_schema, unsupported_fields};
 #[cfg(feature = "host")]
 pub use registry::{CallRouter, NamespaceInfo, Registry, RegistryError};
+#[cfg(feature = "host")]
+pub use resources::{ResourceError, ResourceInfo, Resources, RESOURCE_SCHEME};
 
 /// `#[agent_tool]` mistakes, each a compile error (MCP-01). The macro's own tests check that
 /// each message names the problem.

@@ -186,7 +186,7 @@ warm pool for fast starts, `run_until` and input injection, and call-log replay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MCP-06 | todo |
+| P3a | M | MCP-06 | review |
 
 **Goal.** Large results (captures, traces, dumps) go to an `euc://` resource store with paging, and
 inline results never exceed `mcp.inline_result_max_bytes`.
