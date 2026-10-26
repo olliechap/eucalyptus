@@ -23,7 +23,8 @@
   gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
 - `tracks`: animation, sound, music, subtitle and gameplay-effect tracks, spline camera rails,
   and skips that land on the played-through state (NARR-05, review).
-- **Missing:** the mission plugin, game-defined tracks, the agent surface. Settings: 9 keys, 2 live.
+- `runner::MissionRunner` and the `narrative_*` agent surface behind `tools` (NARR-06, review).
+- **Missing:** the mission plugin, game-defined tracks. Settings: 9 keys, 2 live.
 
 ## Work packages
 
@@ -117,7 +118,7 @@ the slice's ending beat.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | todo |
+| P3a | M | NARR-02 | review |
 
 **Goal.** `narrative.*` tools (read the journal, set flags, skip to a checkpoint) and a mission runner
 that plays a sample mission headless with bots.

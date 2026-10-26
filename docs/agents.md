@@ -87,6 +87,11 @@ from another machine through a tunnel you set up.
 | | `asset_record_write`: record an agent provenance entry for a file the agent wrote, with its run and task; never approves | `asset.write` |
 | `gameplay` | `gameplay_validate_assets`: check `.move.ron` and `.scenario.ron` files under `content/` | `asset.read` |
 | | `gameplay_run_scenario`: run a movement scenario headless on the standard course; pass or fail per expectation and a trace hash | `session.manage` |
+| `narrative` | `narrative_validate_missions`: cook every `.mquest` under `content/`; a finding per broken mission | `asset.read` |
+| | `narrative_run_mission`: play a mission headless with a bot that does what the journal waits for, branch answers from `choices`; steps, effects, how it ended, the journal | `session.manage` |
+| | `narrative_read_journal`: a run's mission state, objectives, choices, checkpoints, armed and latched nodes, journal hash | `world.read` |
+| | `narrative_skip_to_checkpoint`: restore a checkpoint the run reached, or play on to the next one | `world.write` |
+| | `narrative_set_flag`: debug builds only; raise one quest event in a run by hand | `world.write` |
 | `audio` | `audio_list`, `audio_stats`: banks, events, buses, voices and voice counts of the server's headless audio engine | `world.read` |
 | | `audio_load_bank`, `audio_post`, `audio_mix`: load a bank with its WAVs, post an event, advance the mix | `world.write` |
 | | `audio_capture`: record the mix to WAV in `.eucalyptus/captures/audio/` | `capture` |

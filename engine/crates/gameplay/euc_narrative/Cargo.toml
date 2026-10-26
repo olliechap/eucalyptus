@@ -9,7 +9,13 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `narrative_*` agent surface (NARR-06): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 # Mission ids are asset ids (NARR-02).
 euc_asset_db = { workspace = true }
 # Voice lines as sound event ids; no mixer (NARR-04).
@@ -28,6 +34,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # bench_sequence (NARR-05).
 euc_verify_harness = { workspace = true }
+euc_agent_surface = { workspace = true, features = ["host"] }
 
 [lints.rust]
 unsafe_code = "forbid"
