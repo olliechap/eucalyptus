@@ -39,6 +39,7 @@
             unit: "s",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -51,6 +52,7 @@
             unit: "s",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

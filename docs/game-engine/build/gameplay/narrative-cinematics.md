@@ -13,8 +13,10 @@
 - Camera `Sequence` (shots, blends, cuts, checkpoints) and `Sequencer`; `CameraBeat`.
 - `dialogue`: `Dialogue` lines with breaks and ends, `{PLAYER}`-style fills, `TextBox` that types,
   scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, review).
+- `conversation`: `DialogueGraph` lines, choices and events, `DialogueRunner` with subtitles, voice
+  ids and barks with cooldowns (NARR-04, review).
 - **Missing:** missions, objectives, the journal, other sequencer tracks, spline
-  cameras, triggers, speakers and voice, subtitles, the agent surface. Settings: 9 keys, none live.
+  cameras, triggers, the agent surface. Settings: 9 keys, 2 live.
 
 ## Work packages
 
@@ -78,7 +80,7 @@ dirty queue that evaluates gates and emits effects as events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-01 | todo |
+| P3a | M | NARR-01 | review |
 
 **Goal.** Spoken lines with speakers, barks with cooldowns, and `SubtitleLine` events the UI shows,
 with sound events posted through ids (no mixer dependency).
