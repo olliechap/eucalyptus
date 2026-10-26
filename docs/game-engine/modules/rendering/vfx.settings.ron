@@ -68,6 +68,7 @@
             unit: "decals",
             scope: Game,
             cost: [Vram],
+            live: true,
             restart: true,
             phase: 2,
             spec: "Data formats and schemas",

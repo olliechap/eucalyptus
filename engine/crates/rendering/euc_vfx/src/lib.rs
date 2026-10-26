@@ -16,6 +16,7 @@
 mod agent_surface;
 mod attach;
 mod debug;
+pub mod decal;
 pub mod draw;
 mod feature;
 mod settings;
@@ -27,6 +28,9 @@ mod world;
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
+pub use decal::{
+    DecalPool, DecalPoolStats, DecalSet, DecalVariant, DECAL_FADE_S, DEFAULT_DECAL_POOL,
+};
 pub use draw::{plan_runs, sort_key, DrawKey, RunInput, RunPlan, MAX_DRAW_RUNS, NO_SLOT};
 pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
 pub use euc_vfx_graph::{

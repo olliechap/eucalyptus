@@ -40,6 +40,7 @@ impl VfxTier {
 pub const SETTING_KEYS: &[&str] = &[
     "vfx.tier",
     "vfx.heap_mb",
+    "vfx.decal_pool",
     "vfx.budget.weapons.particles",
     "vfx.budget.impacts.particles",
     "vfx.budget.explosions.particles",
@@ -56,6 +57,8 @@ pub struct VfxSettings {
     pub heap_mb: u32,
     /// Most live particles per category, by [`VfxCategory::index`]. `None` has no cap.
     pub budgets: [Option<u32>; 7],
+    /// Most impact decals alive at once ([`crate::DecalPool`]).
+    pub decal_pool: u32,
 }
 
 impl Default for VfxSettings {
@@ -72,6 +75,7 @@ impl Default for VfxSettings {
                 Some(200_000),
                 None,
             ],
+            decal_pool: crate::DEFAULT_DECAL_POOL,
         }
     }
 }
@@ -92,6 +96,10 @@ impl VfxSettings {
             return false;
         };
         let number = number.min(u32::MAX as f64) as u32;
+        if key == "vfx.decal_pool" {
+            self.decal_pool = number.clamp(1024, 16384);
+            return true;
+        }
         if key == "vfx.heap_mb" {
             self.heap_mb = number.max(1);
             return true;
@@ -126,7 +134,10 @@ mod tests {
         assert_eq!(s.heap_pages(), 39);
         assert!(s.apply("vfx.budget.weather.particles", &SettingValue::Int(10)));
         assert_eq!(s.budgets[VfxCategory::Weather.index()], Some(10));
-        assert!(!s.apply("vfx.decal_pool", &SettingValue::Int(10)));
+        assert!(s.apply("vfx.decal_pool", &SettingValue::Int(10)));
+        assert_eq!(s.decal_pool, 1024, "clamped to the setting's range");
+        assert!(s.apply("vfx.decal_pool", &SettingValue::Int(4096)));
+        assert_eq!(s.decal_pool, 4096);
         // The default heap holds the spec's High budget of about 2M live particles twice over.
         assert!(VfxSettings::default().heap_pages() * PAGE_PARTICLES > 4_000_000);
     }

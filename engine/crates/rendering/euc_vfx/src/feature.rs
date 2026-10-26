@@ -80,6 +80,7 @@ pub const MAX_STEPS_PER_FRAME: u64 = 8;
 const FEATURE_SETTINGS: &[&str] = &[
     "vfx.tier",
     "vfx.heap_mb",
+    "vfx.decal_pool",
     "vfx.budget.weapons.particles",
     "vfx.budget.impacts.particles",
     "vfx.budget.explosions.particles",
