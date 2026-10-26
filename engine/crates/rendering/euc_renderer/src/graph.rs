@@ -1243,6 +1243,21 @@ impl PassBuilder<'_> {
         self.graph.buffer(name)
     }
 
+    /// `texture` at its newest version, after the writes of the passes set up before this one:
+    /// for a handle captured at build time, such as a history texture's `current`, that another
+    /// pass writes first.
+    pub fn latest(&self, texture: GraphTexture) -> GraphTexture {
+        let version = self
+            .graph
+            .resources
+            .get(texture.id as usize)
+            .map_or(texture.version, |r| r.version);
+        GraphTexture {
+            id: texture.id,
+            version,
+        }
+    }
+
     /// True once some earlier pass (or the importer) has given the texture contents.
     pub fn has_contents(&self, texture: GraphTexture) -> bool {
         self.graph

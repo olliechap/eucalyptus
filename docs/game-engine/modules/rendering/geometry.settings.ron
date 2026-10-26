@@ -81,6 +81,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

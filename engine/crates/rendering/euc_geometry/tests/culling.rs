@@ -16,9 +16,12 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn setup() -> Option<(Renderer, CullStatsReader)> {
+    setup_with(CullingFeature::new())
+}
+
+fn setup_with(culling: CullingFeature) -> Option<(Renderer, CullStatsReader)> {
     let device = Device::headless().ok()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-    let culling = CullingFeature::new();
     let stats = culling.stats();
     r.add_feature(Box::new(culling)).unwrap();
     // The CPU path is replaced, and culling runs before the deferred passes.
@@ -130,7 +133,7 @@ fn hzb_culls_a_hidden_instance_and_keeps_the_visible_ones() {
         .passes
         .iter()
         .any(|p| p == "view0/geometry.hzb"));
-    // Moved out from behind the wall, it is drawn again (from the next frame's test on).
+    // Moved out from behind the wall, it is drawn again (the same frame with two passes).
     r.scene_mut()
         .set_transform(hidden, at(-3.5, 0.0, -8.0), Quat::IDENTITY, Vec3::ONE)
         .unwrap();
@@ -144,6 +147,59 @@ fn hzb_culls_a_hidden_instance_and_keeps_the_visible_ones() {
     let right = (SIZE as f32 * (0.5 + 0.5 * (3.5 / 8.0) / 0.5f32.tan())) as u32;
     assert_ne!(pixel(&r, view.id, right, SIZE / 2)[..3], [0, 0, 0]);
     assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+/// A cube hidden behind a wall, then a camera step sideways that shows it. Returns the stats of
+/// the frame after the step and whether the cube's pixel showed an instance id that frame.
+fn step_out_from_behind_a_wall(two_pass: bool) -> Option<(CullStats, bool)> {
+    let mut culling = CullingFeature::new();
+    culling.two_pass = two_pass;
+    let (mut r, stats) = setup_with(culling)?;
+    let small = cube(&mut r, 0.3);
+    let wall = cube(&mut r, 1.0);
+    let scene = r.scene_mut();
+    scene
+        .spawn(InstanceDesc::new(wall, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    scene
+        .spawn(InstanceDesc::new(small, at(0.0, 0.0, -8.0)))
+        .unwrap();
+    r.set_debug_view(DebugView::InstanceIds);
+    let view = camera(WorldPos::ORIGIN);
+    frame(&mut r, &stats, &view);
+    let s = frame(&mut r, &stats, &view);
+    assert_eq!((s.visible, s.occlusion_culled, s.late), (1, 1, 0), "{s:?}");
+    // Three metres right the cube is clear of the wall, 3 m left of the view axis at 8 m.
+    let view = camera(at(3.0, 0.0, 0.0));
+    let s = frame(&mut r, &stats, &view);
+    let x = (SIZE as f32 * (0.5 - 0.5 * (3.0 / 8.0) / 0.5f32.tan())) as u32;
+    let drawn = pixel(&r, view.id, x, SIZE / 2)[..3] != [0, 0, 0];
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+    Some((s, drawn))
+}
+
+#[test]
+fn disoccluded_instance_drawn_same_frame() {
+    let Some((s, drawn)) = step_out_from_behind_a_wall(true) else {
+        return;
+    };
+    // Last frame's depth hid the cube; this frame's does not, so the second pass draws it.
+    assert!(drawn, "{s:?}");
+    assert_eq!(
+        (s.tested, s.visible, s.occlusion_culled, s.late),
+        (2, 2, 0, 1),
+        "{s:?}"
+    );
+    // No double draws: every tested instance is counted once, and the late draw is one of the
+    // visible ones rather than an extra.
+    assert_eq!(s.frustum_culled + s.occlusion_culled + s.visible, s.tested);
+    assert_eq!(s.lods.iter().sum::<u32>(), s.visible);
+    // With one pass the cube appears a frame late.
+    let Some((s, drawn)) = step_out_from_behind_a_wall(false) else {
+        return;
+    };
+    assert!(!drawn, "{s:?}");
+    assert_eq!((s.visible, s.occlusion_culled, s.late), (1, 1, 0), "{s:?}");
 }
 
 #[test]

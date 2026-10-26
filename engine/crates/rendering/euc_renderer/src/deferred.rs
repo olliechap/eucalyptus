@@ -165,6 +165,13 @@ pub const SHADOW_DEPTH: &str = "shadow.depth";
 pub const DRAW_ARGS: &str = "geometry.draw_args";
 pub const DRAW_COUNTS: &str = "geometry.draw_counts";
 pub const DRAW_VISIBLE: &str = "geometry.visible";
+/// The second occlusion pass's draw lists, laid out like [`DRAW_ARGS`], [`DRAW_COUNTS`] and
+/// [`DRAW_VISIBLE`]: instances last frame's depth hid that this frame's does not. When culling
+/// creates them, the G-buffer pass draws them again at [`InsertionPoint::MaterialResolve`],
+/// over what it drew first and before material features draw.
+pub const LATE_DRAW_ARGS: &str = "geometry.late.draw_args";
+pub const LATE_DRAW_COUNTS: &str = "geometry.late.draw_counts";
+pub const LATE_DRAW_VISIBLE: &str = "geometry.late.visible";
 /// Draw bins: static, skinned, mirrored static and mirrored skinned ([`bin_of`]).
 pub const DRAW_BINS: u32 = 4;
 
@@ -1260,6 +1267,33 @@ impl RenderFeature for DeferredFeature {
             },
         );
 
+        // Two-pass occlusion: what this frame's depth shows that last frame's hid, drawn over
+        // the first pass once culling has re-tested it. Nothing is declared without the lists.
+        graph.add_pass(
+            "renderer.gbuffer_late",
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            move |pass| {
+                let Some(draw) = draw_template.declare_late(pass) else {
+                    return Box::new(|_| {});
+                };
+                for (slot, (name, _)) in targets.iter().enumerate() {
+                    if let Some(t) = pass.texture(name) {
+                        pass.color_target(slot as u8, t, LoadOp::Load, StoreOp::Store);
+                    }
+                }
+                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    if ctx.begin_render_pass() {
+                        draw.record(ctx, pipelines.gbuffer);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
+
         let (lighting, lighting_layout, light_buffer) =
             (gpu.lighting, gpu.lighting_layout, gpu.light_buffer);
         let view_layout = ctx.view_layout;
@@ -1530,12 +1564,23 @@ impl DrawTemplate {
 
     /// Declares the draw buffers as reads of the pass being set up.
     pub fn declare(self, pass: &mut PassBuilder<'_>) -> SceneDraw {
+        self.declare_lists(pass, [DRAW_ARGS, DRAW_COUNTS, DRAW_VISIBLE])
+    }
+
+    /// Declares the second occlusion pass's lists ([`LATE_DRAW_ARGS`]) as reads, or `None` when
+    /// culling did not create them this frame.
+    pub fn declare_late(self, pass: &mut PassBuilder<'_>) -> Option<SceneDraw> {
+        pass.buffer(LATE_DRAW_ARGS)?;
+        Some(self.declare_lists(pass, [LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE]))
+    }
+
+    fn declare_lists(self, pass: &mut PassBuilder<'_>, names: [&str; 3]) -> SceneDraw {
         let mut read =
             |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
         SceneDraw {
-            args: read(DRAW_ARGS, BufferRead::Indirect),
-            counts: read(DRAW_COUNTS, BufferRead::Indirect),
-            visible: read(DRAW_VISIBLE, BufferRead::Storage),
+            args: read(names[0], BufferRead::Indirect),
+            counts: read(names[1], BufferRead::Indirect),
+            visible: read(names[2], BufferRead::Storage),
             capacity: self.capacity,
             vertices: self.vertices,
             indices: self.indices,

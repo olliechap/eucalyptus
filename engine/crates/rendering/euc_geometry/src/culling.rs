@@ -4,9 +4,18 @@
 //! ([`euc_renderer::DRAW_ARGS`], [`euc_renderer::DRAW_COUNTS`], [`euc_renderer::DRAW_VISIBLE`]).
 //! It then builds this frame's HZB from the G-buffer depth for the next frame.
 //!
-//! Occlusion uses only the previous frame's HZB, tested with the previous view-projection, so an
-//! instance that comes out from behind an occluder can appear one frame late. The two-pass
-//! scheme (`geo.two_pass_occlusion`) is not built.
+//! The first pass tests against the previous frame's HZB with the previous view-projection.
+//! With `geo.two_pass_occlusion` (on by default) the instances it occlusion culls go on a
+//! candidate list instead of being dropped: after the G-buffer pass, at
+//! [`InsertionPoint::MaterialClassify`], the HZB is built from this frame's depth and the
+//! candidates are tested against it with this frame's view-projection. Those it does not hide go
+//! into the late draw lists ([`euc_renderer::LATE_DRAW_ARGS`]), which the renderer draws over
+//! the G-buffer at [`InsertionPoint::MaterialResolve`], so an instance that comes out from behind
+//! an occluder draws the frame it is visible. Every instance is in at most one of the two lists:
+//! the late pass sees only what the first culled. The HZB is built again at
+//! [`InsertionPoint::PostOpaque`] with the late draws in it, for the next frame. Without the
+//! setting, and in shadow views and frozen views, there is one pass and a disoccluded instance
+//! can appear a frame late. The meshlet cull ([`crate::meshlet`]) has one pass.
 //!
 //! `geo.freeze_culling` keeps each main view's draw lists from the frame it was turned on and
 //! replays them, so the camera can move and show what was culled from where it stood. Shadow
@@ -23,10 +32,11 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferWrite, BuildContext, GraphBufferDesc, GraphTextureDesc, InsertionPoint, PassKind,
-    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
-    TextureWrite, UseKind, View, ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
-    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH, VIS_CLUSTERS, VIS_IDS,
+    BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc, InsertionPoint,
+    PassContext, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse,
+    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE,
+    DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH, LATE_DRAW_ARGS, LATE_DRAW_COUNTS,
+    LATE_DRAW_VISIBLE, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -44,6 +54,13 @@ pub const FREEZE_CULLING: &str = "geo.freeze_culling";
 pub const DEBUG_DRAW_BINS: u32 = 2 * DRAW_BINS;
 /// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
 pub const HZB: &str = "geometry.hzb";
+/// The setting that re-tests occlusion-culled instances against this frame's depth.
+pub const TWO_PASS_OCCLUSION: &str = "geo.two_pass_occlusion";
+/// The first pass's occlusion-culled instances, per view: a count, three words of padding,
+/// then one `slot | lod << 28` word each.
+const LATE_CANDIDATES: &str = "geometry.late.candidates";
+/// `u32` counters in a view's stats buffer ([`CullStats`]).
+const STATS_WORDS: u64 = 12;
 
 const CULL_WGSL: &str = r#"
 struct CullParams {
@@ -69,11 +86,15 @@ struct DrawArgs {
 @group(2) @binding(3) var<storage, read_write> visible_out: array<u32>;
 @group(2) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
 @group(2) @binding(5) var hzb: texture_2d<f32>;
+// The occlusion-culled instances for the second pass: a count at 0, entries from 4.
+@group(2) @binding(6) var<storage, read_write> candidates: array<atomic<u32>>;
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
 // List occlusion-culled instances in bins 4 to 7, with 4 added to their LOD.
 const FLAG_LIST_CULLED: u32 = 4u;
+// Put occlusion-culled instances on the candidate list for the second pass.
+const FLAG_TWO_PASS: u32 = 8u;
 // The renderer's draw bins: skinned adds 1, mirrored (`INSTANCE_MIRRORED`) adds 2.
 const DRAW_BINS: u32 = 4u;
 const INSTANCE_CAST_SHADOW: u32 = 1u;
@@ -94,21 +115,27 @@ fn corner(c: vec3<f32>, r: f32, i: u32) -> vec3<f32> {
 
 // True when the sphere is behind last frame's depth everywhere it covered.
 fn occluded(c: vec3<f32>, r: f32) -> bool {
+    return occluded_in(c, r, u_view.prev_view_proj);
+}
+
+// True when the sphere, projected with `view_proj`, is behind the bound HZB everywhere it
+// covers.
+fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>) -> bool {
     let to_cam = u_view.camera_pos.xyz - c;
     let dist = length(to_cam);
     var unsure = dist <= r;
     var lo = vec2<f32>(1e9);
     var hi = vec2<f32>(-1e9);
     for (var i = 0u; i < 8u; i = i + 1u) {
-        let clip = u_view.prev_view_proj * vec4<f32>(corner(c, r, i), 1.0);
+        let clip = view_proj * vec4<f32>(corner(c, r, i), 1.0);
         unsure = unsure || clip.w <= 1e-4;
         let ndc = clip.xy / max(clip.w, 1e-4);
         lo = min(lo, ndc);
         hi = max(hi, ndc);
     }
-    let near_clip = u_view.prev_view_proj * vec4<f32>(c + to_cam / max(dist, 1e-6) * r, 1.0);
+    let near_clip = view_proj * vec4<f32>(c + to_cam / max(dist, 1e-6) * r, 1.0);
     unsure = unsure || near_clip.w <= 1e-4;
-    // Partly outside last frame's screen there is no depth to test against.
+    // Partly outside the HZB's screen there is no depth to test against.
     unsure = unsure || lo.x < -1.0 || lo.y < -1.0 || hi.x > 1.0 || hi.y > 1.0;
     let size = vec2<f32>(params.hzb_width, params.hzb_height);
     let px_lo = clamp(vec2<f32>(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0)) * size;
@@ -178,6 +205,10 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     var bin = min(geometries[info.x].header.y, 1u) + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u);
     if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
+        if ((params.flags & FLAG_TWO_PASS) != 0u) {
+            let n = atomicAdd(&candidates[0], 1u);
+            atomicStore(&candidates[4u + n], slot | (lod << 28u));
+        }
         if ((params.flags & FLAG_LIST_CULLED) == 0u) {
             return;
         }
@@ -191,6 +222,34 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
+    let index = atomicAdd(&counts[bin], 1u);
+    let at = bin * params.capacity + index;
+    let range = geometries[info.x].lods[lod];
+    args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
+    visible_out[at] = slot | (lod << 28u);
+}
+
+// The second pass: each candidate the first pass occlusion culled, tested against the HZB of
+// this frame's depth with this frame's view-projection. The visible ones move from occlusion
+// culled to visible in the stats and go into the late lists, in the first pass's bins.
+@compute @workgroup_size(64)
+fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= atomicLoad(&candidates[0])) {
+        return;
+    }
+    let word = atomicLoad(&candidates[4u + gid.x]);
+    let slot = word & 0x0fffffffu;
+    let lod = word >> 28u;
+    let sphere = bounds[slot];
+    if (occluded_in(sphere.xyz, sphere.w, u_view.view_proj)) {
+        return;
+    }
+    let info = instance_info[slot];
+    atomicSub(&stats[2], 1u);
+    atomicAdd(&stats[3], 1u);
+    atomicAdd(&stats[4u + lod], 1u);
+    atomicAdd(&stats[8], 1u);
+    let bin = min(geometries[info.x].header.y, 1u) + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u);
     let index = atomicAdd(&counts[bin], 1u);
     let at = bin * params.capacity + index;
     let range = geometries[info.x].lods[lod];
@@ -251,10 +310,15 @@ pub struct CullStats {
     /// Instances considered (not hidden, and casting shadows for shadow views).
     pub tested: u32,
     pub frustum_culled: u32,
+    /// Hidden by occlusion after both passes.
     pub occlusion_culled: u32,
+    /// Drawn, by either pass; each visible instance is drawn once.
     pub visible: u32,
     /// Visible instances per LOD.
     pub lods: [u32; 4],
+    /// Of [`Self::visible`], those the first pass culled and the second pass found visible
+    /// (`geo.two_pass_occlusion`) and drew from the late lists.
+    pub late: u32,
 }
 
 /// A shared handle to read culling results after a frame.
@@ -265,7 +329,7 @@ impl CullStatsReader {
     /// Reads `view`'s counters back, waiting for the GPU. For tests and tools.
     pub fn read(&self, device: &Device, view: ViewId) -> Option<CullStats> {
         let buffer = *self.0.lock().ok()?.get(&view)?;
-        let bytes = device.read_buffer(buffer, 0, 32).ok()?;
+        let bytes = device.read_buffer(buffer, 0, STATS_WORDS * 4).ok()?;
         let (words, _) = bytes.as_chunks::<4>();
         let w: Vec<u32> = words.iter().map(|b| u32::from_le_bytes(*b)).collect();
         Some(CullStats {
@@ -274,6 +338,7 @@ impl CullStatsReader {
             occlusion_culled: w[2],
             visible: w[3],
             lods: [w[4], w[5], w[6], w[7]],
+            late: w[8],
         })
     }
 }
@@ -319,6 +384,7 @@ impl Snapshot {
 
 struct CullGpu {
     cull: PipelineHandle,
+    cull_late: PipelineHandle,
     hzb_copy: PipelineHandle,
     hzb_reduce: PipelineHandle,
     cull_layout: BindGroupLayout,
@@ -326,6 +392,91 @@ struct CullGpu {
     hzb_layout_reduce: BindGroupLayout,
     /// Bound in place of the HZB where there is none.
     dummy_hzb: Texture,
+    /// Bound in place of the candidate list with one pass.
+    dummy_candidates: Buffer,
+}
+
+/// One build of a view's HZB from the G-buffer depth: a copy into mip 0, then min-reductions.
+#[derive(Clone, Copy)]
+struct HzbBuild {
+    copy: PipelineHandle,
+    reduce: PipelineHandle,
+    copy_layout: BindGroupLayout,
+    reduce_layout: BindGroupLayout,
+    target: GraphTexture,
+    width: u32,
+    height: u32,
+    mips: u32,
+}
+
+impl HzbBuild {
+    fn add(self, graph: &mut RenderGraph, name: &str, point: InsertionPoint) {
+        graph.add_pass(
+            name,
+            point,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|d| pass.read_texture(d, TextureRead::Sampled));
+                let current = pass.write_texture(pass.latest(self.target), TextureWrite::Storage);
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(target)) =
+                        (depth.and_then(|d| ctx.texture(d)), ctx.texture(current))
+                    else {
+                        return;
+                    };
+                    self.record(ctx, depth, target);
+                })
+            },
+        );
+    }
+
+    fn record(&self, ctx: &mut PassContext<'_>, depth: Texture, target: Texture) {
+        let (width, height) = (self.width, self.height);
+        ctx.encoder
+            .begin_compute_pass(&ComputePassDesc::new("geometry.hzb"));
+        ctx.encoder.set_pipeline(self.copy);
+        ctx.encoder.bind_transient(
+            0,
+            &BindGroupDesc::sequential(
+                "geometry.hzb.copy",
+                self.copy_layout,
+                vec![
+                    BindingResource::Texture(depth),
+                    BindingResource::TextureMip {
+                        texture: target,
+                        mip: 0,
+                    },
+                ],
+            ),
+        );
+        ctx.encoder
+            .dispatch(width.div_ceil(8), height.div_ceil(8), 1);
+        ctx.encoder.set_pipeline(self.reduce);
+        for mip in 1..self.mips {
+            let (w, h) = ((width >> mip).max(1), (height >> mip).max(1));
+            ctx.encoder.bind_transient(
+                0,
+                &BindGroupDesc::sequential(
+                    "geometry.hzb.reduce",
+                    self.reduce_layout,
+                    vec![
+                        BindingResource::TextureMip {
+                            texture: target,
+                            mip: mip - 1,
+                        },
+                        BindingResource::TextureMip {
+                            texture: target,
+                            mip,
+                        },
+                    ],
+                ),
+            );
+            ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        ctx.encoder.end_compute_pass();
+    }
 }
 
 /// GPU frustum and HZB occlusion culling with discrete LOD selection. Replaces the renderer's
@@ -336,6 +487,8 @@ pub struct CullingFeature {
     pub threshold_px: f32,
     /// Whether to test against the HZB at all.
     pub occlusion: bool,
+    /// Re-test what the HZB culled against this frame's depth (`geo.two_pass_occlusion`).
+    pub two_pass: bool,
     /// Keep main views' draw lists from the frame this turned on (`geo.freeze_culling`).
     pub freeze: bool,
     views: HashMap<ViewId, Buffer>,
@@ -353,6 +506,7 @@ impl Default for CullingFeature {
             gpu: None,
             threshold_px: 1.0,
             occlusion: true,
+            two_pass: true,
             freeze: false,
             views: HashMap::new(),
             frozen: HashMap::new(),
@@ -407,7 +561,7 @@ impl CullingFeature {
         let stats = device
             .create_buffer(&BufferDesc::new(
                 "geometry.cull.stats",
-                32,
+                STATS_WORDS * 4,
                 BufferUsage::STORAGE | BufferUsage::COPY_SRC,
             ))
             .ok()?;
@@ -475,6 +629,7 @@ impl RenderFeature for CullingFeature {
                 BindingType::STORAGE_RW,
                 BindingType::STORAGE_RW,
                 BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::STORAGE_RW,
             ],
         )?;
         let hzb_layout_copy = layout(
@@ -495,6 +650,13 @@ impl RenderFeature for CullingFeature {
                 "geometry.cull",
                 &cull_source,
                 "cull",
+                vec![ctx.view_layout, ctx.scene.layout(), cull_layout],
+            )?,
+            cull_late: compute(
+                ctx,
+                "geometry.cull_late",
+                &cull_source,
+                "cull_late",
                 vec![ctx.view_layout, ctx.scene.layout(), cull_layout],
             )?,
             hzb_copy: compute(
@@ -520,6 +682,11 @@ impl RenderFeature for CullingFeature {
                 1,
                 Format::R32Float,
                 TextureUsage::SAMPLED,
+            ))?,
+            dummy_candidates: device.create_buffer(&BufferDesc::new(
+                "geometry.late.none",
+                16,
+                BufferUsage::STORAGE,
             ))?,
         };
         self.gpu = Some(gpu);
@@ -555,6 +722,23 @@ impl RenderFeature for CullingFeature {
             },
         );
         graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
+        if two_pass {
+            let late = DRAW_BINS as u64 * capacity as u64;
+            let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
+            for (name, size) in [LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE]
+                .into_iter()
+                .zip(late_sizes)
+            {
+                graph.create_buffer(name, GraphBufferDesc { size: size.max(16) });
+            }
+            graph.create_buffer(
+                LATE_CANDIDATES,
+                GraphBufferDesc {
+                    size: (4 + capacity as u64) * 4,
+                },
+            );
+        }
         // Frozen: replay this view's lists, or capture them this frame when there are none
         // that fit the scene.
         let key = (capacity, instance_count, bin_count);
@@ -584,6 +768,7 @@ impl RenderFeature for CullingFeature {
             )
         });
         let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
+        let dummy_candidates = gpu.dummy_candidates;
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let threshold = self.threshold_px;
         let (width, height) = (view.width, view.height);
@@ -599,6 +784,7 @@ impl RenderFeature for CullingFeature {
                 };
                 let mut write = |name: &str| pass.buffer(name).map(|b| pass.write_buffer(b, usage));
                 let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
+                let candidates = write(LATE_CANDIDATES);
                 let previous = hzb
                     .filter(|_| replay.is_none())
                     .map(|h| pass.read_texture(h.previous, TextureRead::Sampled));
@@ -623,9 +809,11 @@ impl RenderFeature for CullingFeature {
                     let hzb_texture = previous.and_then(|t| ctx.texture(t));
                     let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
                         && hzb_texture.is_some();
+                    let candidates = candidates.and_then(|b| ctx.buffer(b));
                     let flags = u32::from(hzb_valid)
                         | if shadow { 2 } else { 0 }
-                        | if list_culled { 4 } else { 0 };
+                        | if list_culled { 4 } else { 0 }
+                        | if candidates.is_some() { 8 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
                     for word in [instance_count, capacity, flags, mips as u32] {
                         bytes.extend(word.to_le_bytes());
@@ -637,6 +825,9 @@ impl RenderFeature for CullingFeature {
                     ctx.encoder.clear_buffer(args, 0, None);
                     ctx.encoder.clear_buffer(counts, 0, None);
                     ctx.encoder.clear_buffer(stats_buffer, 0, None);
+                    if let Some(candidates) = candidates {
+                        ctx.encoder.clear_buffer(candidates, 0, Some(16));
+                    }
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.cull"));
                     ctx.encoder.set_pipeline(cull);
@@ -661,6 +852,7 @@ impl RenderFeature for CullingFeature {
                                 BindingResource::buffer(visible),
                                 BindingResource::buffer(stats_buffer),
                                 BindingResource::Texture(hzb_texture.unwrap_or(dummy)),
+                                BindingResource::buffer(candidates.unwrap_or(dummy_candidates)),
                             ],
                         ),
                     );
@@ -681,68 +873,98 @@ impl RenderFeature for CullingFeature {
         }
         let Some(gpu) = &self.gpu else { return };
         let Some(hzb) = hzb else { return };
-        let (copy, reduce) = (gpu.hzb_copy, gpu.hzb_reduce);
-        let (copy_layout, reduce_layout) = (gpu.hzb_layout_copy, gpu.hzb_layout_reduce);
-        graph.add_pass(
-            "geometry.hzb",
-            InsertionPoint::PostOpaque,
-            PassKind::Compute { async_ok: true },
-            move |pass| {
-                let depth = pass
-                    .texture(GBUFFER_DEPTH)
-                    .map(|d| pass.read_texture(d, TextureRead::Sampled));
-                let current = pass.write_texture(hzb.current, TextureWrite::Storage);
-                Box::new(move |ctx| {
-                    let (Some(depth), Some(target)) =
-                        (depth.and_then(|d| ctx.texture(d)), ctx.texture(current))
-                    else {
-                        return;
+        let hzb_build = HzbBuild {
+            copy: gpu.hzb_copy,
+            reduce: gpu.hzb_reduce,
+            copy_layout: gpu.hzb_layout_copy,
+            reduce_layout: gpu.hzb_layout_reduce,
+            target: hzb.current,
+            width,
+            height,
+            mips: mips as u32,
+        };
+        if two_pass {
+            hzb_build.add(
+                graph,
+                "geometry.hzb_early",
+                InsertionPoint::MaterialClassify,
+            );
+            let cull_late = gpu.cull_late;
+            graph.add_pass(
+                "geometry.cull_late",
+                InsertionPoint::MaterialClassify,
+                PassKind::Compute { async_ok: true },
+                move |pass| {
+                    let mut write = |name: &str| {
+                        pass.buffer(name)
+                            .map(|b| pass.write_buffer(b, BufferWrite::Storage))
                     };
-                    ctx.encoder
-                        .begin_compute_pass(&ComputePassDesc::new("geometry.hzb"));
-                    ctx.encoder.set_pipeline(copy);
-                    ctx.encoder.bind_transient(
-                        0,
-                        &BindGroupDesc::sequential(
-                            "geometry.hzb.copy",
-                            copy_layout,
-                            vec![
-                                BindingResource::Texture(depth),
-                                BindingResource::TextureMip {
-                                    texture: target,
-                                    mip: 0,
-                                },
-                            ],
-                        ),
+                    let candidates = write(LATE_CANDIDATES);
+                    let outputs = (
+                        write(LATE_DRAW_ARGS),
+                        write(LATE_DRAW_COUNTS),
+                        write(LATE_DRAW_VISIBLE),
                     );
-                    ctx.encoder
-                        .dispatch(width.div_ceil(8), height.div_ceil(8), 1);
-                    ctx.encoder.set_pipeline(reduce);
-                    for mip in 1..mips as u32 {
-                        let (w, h) = ((width >> mip).max(1), (height >> mip).max(1));
+                    let current = pass.read_texture(pass.latest(hzb.current), TextureRead::Sampled);
+                    pass.side_effect();
+                    Box::new(move |ctx| {
+                        let (
+                            Some(candidates),
+                            Some(args),
+                            Some(counts),
+                            Some(visible),
+                            Some(hzb),
+                            Some(view_buffer),
+                        ) = (
+                            candidates.and_then(|b| ctx.buffer(b)),
+                            outputs.0.and_then(|b| ctx.buffer(b)),
+                            outputs.1.and_then(|b| ctx.buffer(b)),
+                            outputs.2.and_then(|b| ctx.buffer(b)),
+                            ctx.texture(current),
+                            ctx.view_uniforms(),
+                        )
+                        else {
+                            return;
+                        };
+                        ctx.encoder.clear_buffer(args, 0, None);
+                        ctx.encoder.clear_buffer(counts, 0, None);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new("geometry.cull_late"));
+                        ctx.encoder.set_pipeline(cull_late);
                         ctx.encoder.bind_transient(
                             0,
                             &BindGroupDesc::sequential(
-                                "geometry.hzb.reduce",
-                                reduce_layout,
+                                "geometry.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_buffer)],
+                            ),
+                        );
+                        ctx.encoder.set_bind_group(1, scene_group);
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "geometry.cull_late",
+                                cull_layout,
                                 vec![
-                                    BindingResource::TextureMip {
-                                        texture: target,
-                                        mip: mip - 1,
-                                    },
-                                    BindingResource::TextureMip {
-                                        texture: target,
-                                        mip,
-                                    },
+                                    BindingResource::buffer(params_buffer),
+                                    BindingResource::buffer(args),
+                                    BindingResource::buffer(counts),
+                                    BindingResource::buffer(visible),
+                                    BindingResource::buffer(stats_buffer),
+                                    BindingResource::Texture(hzb),
+                                    BindingResource::buffer(candidates),
                                 ],
                             ),
                         );
-                        ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
-                    }
-                    ctx.encoder.end_compute_pass();
-                })
-            },
-        );
+                        // One thread per instance: the candidates are at most that many.
+                        ctx.encoder
+                            .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
+                        ctx.encoder.end_compute_pass();
+                    })
+                },
+            );
+        }
+        hzb_build.add(graph, "geometry.hzb", InsertionPoint::PostOpaque);
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -773,7 +995,7 @@ impl RenderFeature for CullingFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[ERROR_THRESHOLD_PX, FREEZE_CULLING]
+        &[ERROR_THRESHOLD_PX, FREEZE_CULLING, TWO_PASS_OCCLUSION]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
@@ -787,6 +1009,12 @@ impl RenderFeature for CullingFeature {
             FREEZE_CULLING => {
                 if let Some(on) = value.as_bool() {
                     self.freeze = on;
+                    return true;
+                }
+            }
+            TWO_PASS_OCCLUSION => {
+                if let Some(on) = value.as_bool() {
+                    self.two_pass = on;
                     return true;
                 }
             }
