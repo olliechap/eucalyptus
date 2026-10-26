@@ -200,7 +200,7 @@ returns early without one.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MAT-07 | todo |
+| P3a | L | MAT-07 | review |
 
 **Goal.** Projected deferred decals (bullet holes, scorch, blood if the game wants it) with a pool
 that recycles the oldest within a budget.
