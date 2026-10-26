@@ -135,13 +135,20 @@ where
         let Some((client, game)) = self.running.as_mut() else {
             return;
         };
-        if let Some(raw) = raw_from_window_event(&event, now_ns()) {
+        // While the raw input thread owns the mouse, its buttons and wheel come from there.
+        let raw_mouse = client.input.raw.raw_mouse_owns_mouse()
+            && matches!(
+                event,
+                WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+            );
+        if !raw_mouse && let Some(raw) = raw_from_window_event(&event, now_ns()) {
             client.push_input(raw);
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
             WindowEvent::Focused(focused) => {
+                client.input.raw.set_window_focused(focused);
                 if let Some(audio) = &mut client.audio {
                     audio.engine.set_focused(focused);
                 }
@@ -163,8 +170,10 @@ where
         let Some((client, _)) = self.running.as_mut() else {
             return;
         };
-        // Raw mouse motion is for mouse look, so it counts only while the cursor is captured.
+        // Raw mouse motion is for mouse look, so it counts only while the cursor is captured,
+        // and only when the raw input thread is not reading it already.
         if client.cursor_captured()
+            && !client.input.raw.raw_mouse_owns_mouse()
             && let Some(raw) = raw_from_device_event(&event, now_ns())
         {
             client.input.push(raw);

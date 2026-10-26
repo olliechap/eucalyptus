@@ -12,10 +12,14 @@ use std::time::Instant;
 use euc_reflect::settings::SettingValue;
 
 use crate::gamepad::NativePads;
+use crate::raw_mouse::{MouseBackend, RawMouseThread};
 use crate::{KeyCode, MouseButton, PlatformError};
 
 /// The setting that sizes the event ring.
 pub const INPUT_RING_KEY: &str = "plat.input_ring";
+
+/// The setting that turns the raw input thread on (PLAT-05).
+pub const MOUSE_RAW_KEY: &str = "plat.mouse_raw";
 
 /// Nanoseconds on the engine's one monotonic timeline. Input timestamps use it.
 pub fn now_ns() -> u64 {
@@ -320,6 +324,9 @@ pub struct RawInputDesc {
     /// Events held between the device side and the game ([`INPUT_RING_KEY`]).
     pub ring: usize,
     pub gamepads: GamepadBackend,
+    /// Read the mouse on the raw input thread ([`MOUSE_RAW_KEY`]); off by default, so headless
+    /// sessions and tests start no thread.
+    pub raw_mouse: bool,
 }
 
 impl Default for RawInputDesc {
@@ -327,12 +334,14 @@ impl Default for RawInputDesc {
         Self {
             ring: 16384,
             gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
         }
     }
 }
 
 impl RawInputDesc {
-    /// Reads the ring size from resolved settings by key; anything missing keeps the default.
+    /// Reads the ring size and the raw mouse from resolved settings by key; a missing ring
+    /// keeps the default, and a missing raw mouse means on, the setting's default.
     pub fn from_settings(
         gamepads: GamepadBackend,
         get: impl Fn(&str) -> Option<SettingValue>,
@@ -342,7 +351,14 @@ impl RawInputDesc {
             .filter(|ring| *ring >= 1.0)
             .map(|ring| ring as usize)
             .unwrap_or(16384);
-        Self { ring, gamepads }
+        let raw_mouse = get(MOUSE_RAW_KEY)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        Self {
+            ring,
+            gamepads,
+            raw_mouse,
+        }
     }
 }
 
@@ -369,6 +385,10 @@ pub struct RawInput {
     native_error: Option<String>,
     ime: VecDeque<ImeText>,
     next_ime: u32,
+    raw_mouse: Option<RawMouseThread>,
+    raw_mouse_error: Option<String>,
+    mouse_captured: bool,
+    window_focused: bool,
 }
 
 impl RawInput {
@@ -382,6 +402,12 @@ impl RawInput {
                 Err(err) => input.native_error = Some(err.to_string()),
             }
             input.pump();
+        }
+        if desc.raw_mouse {
+            match RawMouseThread::spawn(desc.ring) {
+                Ok(thread) => input.raw_mouse = Some(thread),
+                Err(err) => input.raw_mouse_error = Some(err),
+            }
         }
         input
     }
@@ -421,6 +447,10 @@ impl RawInput {
             native_error: None,
             ime: VecDeque::new(),
             next_ime: 0,
+            raw_mouse: None,
+            raw_mouse_error: None,
+            mouse_captured: false,
+            window_focused: true,
         }
     }
 
@@ -434,8 +464,66 @@ impl RawInput {
         self.native_error.as_deref()
     }
 
-    /// Reads the native gamepad backend into the ring. Call once per frame, before draining.
+    /// Where mouse input comes from: the raw input thread's backend, or the window.
+    pub fn mouse_backend(&self) -> MouseBackend {
+        self.raw_mouse
+            .as_ref()
+            .map_or(MouseBackend::Window, RawMouseThread::backend)
+    }
+
+    /// Why the raw input thread did not start, if it was asked for and failed.
+    pub fn raw_mouse_error(&self) -> Option<&str> {
+        self.raw_mouse_error.as_deref()
+    }
+
+    /// Runs `thread` as the raw input thread (tests and other backends).
+    pub fn set_raw_mouse(&mut self, thread: RawMouseThread) {
+        thread.set_active(self.owns_mouse());
+        self.raw_mouse = Some(thread);
+        self.raw_mouse_error = None;
+    }
+
+    /// Whether the cursor is captured for mouse look. The game owns the mouse while it is and
+    /// the window has focus; the raw input thread counts events only then, and otherwise the
+    /// window's events drive the UI.
+    pub fn set_mouse_captured(&mut self, captured: bool) {
+        self.mouse_captured = captured;
+        self.update_raw_mouse();
+    }
+
+    /// Whether the window has focus (on from the start). The raw input thread reads devices
+    /// whatever has focus, so while the window has none its events are dropped: clicks in
+    /// another app never reach the game, even with the cursor still captured.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.update_raw_mouse();
+    }
+
+    fn owns_mouse(&self) -> bool {
+        self.mouse_captured && self.window_focused
+    }
+
+    fn update_raw_mouse(&self) {
+        if let Some(thread) = &self.raw_mouse {
+            thread.set_active(self.owns_mouse());
+        }
+    }
+
+    /// True while the raw input thread delivers the mouse's motion, buttons and wheel: the
+    /// app then skips winit's mouse motion, button and wheel events so none counts twice.
+    pub fn raw_mouse_owns_mouse(&self) -> bool {
+        self.owns_mouse() && self.raw_mouse.is_some()
+    }
+
+    /// Moves what the raw input thread read and the native gamepad backend into the ring. Call
+    /// once per frame, before draining.
     pub fn pump(&mut self) {
+        if let Some(mut thread) = self.raw_mouse.take() {
+            while let Some(event) = thread.pop() {
+                self.push(event);
+            }
+            self.raw_mouse = Some(thread);
+        }
         let Some(mut native) = self.native.take() else {
             return;
         };
@@ -595,8 +683,15 @@ impl RawInput {
         self.ring.len()
     }
 
+    /// The ring's counters, with the raw input thread's backlog counters added.
     pub fn stats(&self) -> RingStats {
-        self.stats
+        let mut stats = self.stats;
+        if let Some(thread) = &self.raw_mouse {
+            let (coalesced, dropped) = thread.backlog_stats();
+            stats.coalesced += coalesced;
+            stats.dropped += dropped;
+        }
+        stats
     }
 
     pub fn capacity(&self) -> usize {
@@ -688,7 +783,7 @@ impl RawInput {
     }
 }
 
-fn same_motion(a: &RawInputEvent, b: &RawInputEvent) -> bool {
+pub(crate) fn same_motion(a: &RawInputEvent, b: &RawInputEvent) -> bool {
     if a.device != b.device {
         return false;
     }
@@ -702,7 +797,7 @@ fn same_motion(a: &RawInputEvent, b: &RawInputEvent) -> bool {
 }
 
 /// Folds `older` into `later`: deltas add, absolute values keep the later one.
-fn merge_motion(older: &RawInputEvent, later: &mut RawInputEvent) {
+pub(crate) fn merge_motion(older: &RawInputEvent, later: &mut RawInputEvent) {
     match (older.kind, &mut later.kind) {
         (RawInputKind::MouseMove { dx, dy }, RawInputKind::MouseMove { dx: lx, dy: ly })
         | (RawInputKind::MouseWheel { dx, dy }, RawInputKind::MouseWheel { dx: lx, dy: ly }) => {
@@ -783,6 +878,7 @@ mod tests {
         let mut input = RawInput::new(RawInputDesc {
             ring: 4,
             gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
         });
         let mouse = DeviceId::MOUSE;
         let click = |t, pressed| {
@@ -860,6 +956,7 @@ mod tests {
         let mut input = RawInput::new(RawInputDesc {
             ring: 64,
             gamepads: GamepadBackend::Native,
+            raw_mouse: false,
         });
         input.pump();
         assert!(input.native() || input.backend_error().is_some());
@@ -952,5 +1049,106 @@ mod tests {
         );
         assert_eq!(input.ime_text(id), Some("日本"));
         assert_eq!(input.stats().dropped, 0);
+    }
+
+    #[test]
+    fn raw_mouse_thread_feeds_the_ring_only_while_captured_and_focused() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::raw_mouse::tests::Script;
+        use crate::raw_mouse::{MouseBackend, RawMouseThread, RawSource};
+
+        let mut input = RawInput::headless();
+        assert_eq!(input.mouse_backend(), MouseBackend::Window);
+        assert!(!input.raw_mouse_owns_mouse());
+        let script = Arc::new(Mutex::new(VecDeque::new()));
+        let source = Script(script.clone());
+        let thread = RawMouseThread::spawn_with(
+            MouseBackend::Test,
+            64,
+            Box::new(move || Ok(Box::new(source) as Box<dyn RawSource>)),
+        )
+        .unwrap();
+        input.set_raw_mouse(thread);
+        assert_eq!(input.mouse_backend(), MouseBackend::Test);
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        let wait_read = |input: &RawInput, n: u64| {
+            for _ in 0..2000 {
+                if input.raw_mouse.as_ref().unwrap().read_count() >= n {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the raw input thread did not read {n} events");
+        };
+        // Not captured: read and dropped, so the window's events drive the cursor.
+        script.lock().unwrap().push_back(mv(1));
+        wait_read(&input, 1);
+        input.pump();
+        assert_eq!(input.pending(), 0);
+        // Captured: they reach the ring, and the app skips winit's mouse events.
+        input.set_mouse_captured(true);
+        assert!(input.raw_mouse_owns_mouse());
+        script.lock().unwrap().extend([mv(2), mv(3)]);
+        wait_read(&input, 3);
+        let mut out = Vec::new();
+        for _ in 0..2000 {
+            input.pump();
+            if input.pending() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, [mv(2), mv(3)]);
+        // Focus lost with the cursor still captured: read and dropped, so input meant for
+        // another app never reaches the game.
+        input.set_window_focused(false);
+        assert!(!input.raw_mouse_owns_mouse());
+        script.lock().unwrap().push_back(mv(4));
+        wait_read(&input, 4);
+        input.pump();
+        assert_eq!(input.pending(), 0);
+        // Focus back: the thread owns the mouse again.
+        input.set_window_focused(true);
+        assert!(input.raw_mouse_owns_mouse());
+        script.lock().unwrap().push_back(mv(5));
+        wait_read(&input, 5);
+        out.clear();
+        for _ in 0..2000 {
+            input.pump();
+            if input.pending() == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, [mv(5)]);
+        input.set_mouse_captured(false);
+        assert!(!input.raw_mouse_owns_mouse());
+    }
+
+    #[test]
+    fn raw_mouse_reads_its_setting_and_reports_why_it_did_not_start() {
+        let off = RawInputDesc::from_settings(GamepadBackend::Headless, |key| {
+            (key == MOUSE_RAW_KEY).then_some(SettingValue::Bool(false))
+        });
+        assert!(!off.raw_mouse);
+        assert!(RawInputDesc::from_settings(GamepadBackend::Headless, |_| None).raw_mouse);
+        let input = RawInput::new(RawInputDesc {
+            raw_mouse: true,
+            ..RawInputDesc::default()
+        });
+        // Either a backend runs, or the window feeds the mouse and the error says why.
+        match input.mouse_backend() {
+            crate::raw_mouse::MouseBackend::Window => assert!(input.raw_mouse_error().is_some()),
+            _ => assert!(input.raw_mouse_error().is_none()),
+        }
     }
 }

@@ -3,7 +3,8 @@
 use euc_input::{
     ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRuntime, PlayerSlot,
 };
-use euc_platform::{now_ns, GamepadBackend, RawInput, RawInputDesc, RawInputEvent};
+use euc_platform::{now_ns, GamepadBackend, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY};
+use euc_reflect::settings::SettingValue;
 use euc_ui::{ui_actions, UiFrameInput, UiInputBridge};
 
 /// The local player the client reads.
@@ -20,7 +21,9 @@ pub struct InputDesc {
 
 /// Raw devices, the action map with the game's actions, and the bridge that hands the menus
 /// their navigation. The client pushes the window's keyboard and mouse events into `raw`, and
-/// raw mouse motion while the cursor is captured; gamepads arrive from the native backend.
+/// raw mouse motion while the cursor is captured; gamepads arrive from the native backend. With
+/// `plat.mouse_raw` on, the raw input thread reads the mouse while the cursor is captured, and
+/// the client then skips the window's mouse motion, buttons and wheel.
 pub struct Input {
     pub raw: RawInput,
     pub runtime: InputRuntime,
@@ -32,7 +35,14 @@ pub struct Input {
 impl Input {
     /// Input for `desc`, with native gamepads or, with `native_pads` false, a headless backend
     /// (screenshot runs and tests).
-    pub fn new(desc: InputDesc, native_pads: bool) -> Self {
+    ///
+    /// `setting` reads the player's resolved settings: `plat.mouse_raw` (on unless set off)
+    /// starts the raw input thread when `native_pads` is true too, so headless runs start none.
+    pub fn new(
+        desc: InputDesc,
+        native_pads: bool,
+        setting: impl Fn(&str) -> Option<SettingValue>,
+    ) -> Self {
         let ids = desc.actions.iter().map(|a| a.id).collect();
         let mut actions = desc.actions;
         actions.extend(ui_actions());
@@ -45,8 +55,13 @@ impl Input {
         } else {
             GamepadBackend::Headless
         };
+        let raw_mouse = native_pads
+            && setting(MOUSE_RAW_KEY)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true);
         let raw = RawInput::new(RawInputDesc {
             gamepads,
+            raw_mouse,
             ..RawInputDesc::default()
         });
         Self {
@@ -60,6 +75,11 @@ impl Input {
     /// Why gamepads are not available, when they are not.
     pub fn pad_error(&self) -> Option<&str> {
         self.raw.backend_error()
+    }
+
+    /// Why the raw input thread is not reading the mouse, when it was asked to.
+    pub fn raw_mouse_error(&self) -> Option<&str> {
+        self.raw.raw_mouse_error()
     }
 
     pub fn push(&mut self, event: RawInputEvent) {

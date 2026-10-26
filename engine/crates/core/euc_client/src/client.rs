@@ -339,9 +339,17 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
-        let input = Input::new(desc.input, !desc.offscreen);
+        let input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
         if let Some(e) = input.pad_error() {
             eprintln!("{program}: gamepads are off ({e})");
+        }
+        if let Some(e) = input.raw_mouse_error() {
+            eprintln!("{program}: raw mouse is off ({e})");
+        } else if input.raw.mouse_backend() != euc_platform::MouseBackend::Window {
+            eprintln!(
+                "{program}: raw mouse on the raw input thread ({})",
+                input.raw.mouse_backend().name()
+            );
         }
         let content = match desc.content {
             Some(source) => Content::open(source.clone()).map_err(|e| format!("{source}: {e}"))?,
@@ -746,6 +754,7 @@ impl Client {
             return;
         };
         self.captured = grab;
+        self.input.raw.set_mouse_captured(grab);
         let window = &parts.window;
         if grab {
             let _ = window
