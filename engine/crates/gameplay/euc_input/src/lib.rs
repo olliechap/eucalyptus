@@ -28,8 +28,10 @@
 //!   with edges past three spilling into the next frame; [`InputRuntime::assemble_frames`] and
 //!   [`InputFrameComponent`] carry it to gameplay.
 //!
-//! Not built yet: late-latched look, aim assist,
-//! gyro, chords and combos, smoothing, and the agent surface.
+//! - [`GyroLook`] turns pad motion into look: stationary calibration, local, player and world
+//!   space, real-world sensitivity, and [`FlickStick`], off by default.
+//!
+//! Not built yet: chords and combos, smoothing, and late latch for gyro still in the ring.
 
 #![forbid(unsafe_code)]
 
@@ -45,6 +47,7 @@ mod error;
 mod frame;
 mod frame_record;
 mod glyphs;
+mod gyro;
 mod haptic_asset;
 mod haptics;
 mod inject;
@@ -83,6 +86,12 @@ pub use frame_record::{
     MREC_FRAMES_VERSION,
 };
 pub use glyphs::{glyph_label, Glyph, GlyphSet, InputGlyphs};
+pub use gyro::{
+    space_rates, FlickStick, GyroCalibration, GyroLook, GyroMode, GyroSettings, GyroSpace,
+    CALIBRATION_RESET_SECS, CALIBRATION_STILL_SECS, FLICK_THRESHOLD, GYRO_AIM_ONLY_KEY,
+    GYRO_AUTO_CALIBRATE_KEY, GYRO_FLICK_STICK_KEY, GYRO_FLICK_TIME_KEY, GYRO_KEYS, GYRO_MODE_KEY,
+    GYRO_SENSITIVITY_KEY, GYRO_SPACE_KEY,
+};
 pub use haptic_asset::{HapticAsset, HapticCaps, MotorTrack, TriggerEffect, TwoMotorFallback};
 pub use haptics::{
     HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,

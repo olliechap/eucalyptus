@@ -446,7 +446,7 @@
             // The spec names the toggle with no default; off is the chosen default.
             key: "input.gyro.aim_only",
             name: "Gyro only while aiming",
-            help: "Uses the gyro only while the aim action is held.",
+            help: "Uses the gyro only while aiming (the game tells input when the player aims).",
             section: "Gyro",
             kind: Toggle,
             default: false,
@@ -492,6 +492,7 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             key: "input.gyro.flick_time_ms",
@@ -504,6 +505,7 @@
             scope: Game,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
             key: "input.bindings.preset",
