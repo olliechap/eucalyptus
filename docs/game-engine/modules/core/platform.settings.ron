@@ -113,12 +113,13 @@
         (
             key: "plat.mouse_raw",
             name: "Raw mouse",
-            help: "Reads mouse movement as raw counts with OS acceleration off. Input's own raw-mouse setting does not replace this.",
+            help: "Reads the mouse as raw counts with OS acceleration off, on the raw input thread at the device's rate with the device's own timestamps, while the cursor is captured. Where the thread cannot start, window events are used. Input's own raw-mouse setting does not replace this.",
             section: "Input",
             kind: Toggle,
             default: true,
             scope: Game,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

@@ -20,8 +20,9 @@
   §7.1 rule 5 forbids this; nothing checks it yet (BUILD-02 adds the check).
 - PLAT-04 (review): `Char`, `ImePreedit` and `ImeCommit` raw input with an IME string side ring,
   `push_text_from_window_event` and `set_text_input`.
-- **Missing:** clipboard, file dialogs, a raw input
-  thread, raw mouse on every OS, batched datagrams, power and thermal events, VFS mounts, consoles.
+- PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
+  (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
+- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, batched datagrams, power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 5 live.
 
 ## Work packages
@@ -147,7 +148,7 @@ event points into by id.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | PLAT-01 | todo |
+| P3a | L | PLAT-01 | review |
 
 **Goal.** A dedicated input thread reads raw mouse and keyboard at device rate (up to 8 kHz) with
 timestamps on the same clock as `now_ns`, so aim feels the same at any frame rate.
@@ -163,6 +164,23 @@ Ollie's Windows machine that a 1 kHz mouse fills the ring at about 1,000 events 
 **Done when.** `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Review.** The input thread takes no lock the main thread holds.
+
+**Built.** `RawMouseThread` (`raw_mouse.rs`) runs `euc-raw-input`. It hands events over through
+`event_ring`, a lock-free single-producer single-consumer ring, so the thread takes no lock the
+main thread holds. It keeps a backlog of its own while the ring is full; motion coalesces there
+and presses never do. Backends:
+- Linux evdev, with the kernel's `CLOCK_MONOTONIC` event times mapped onto `now_ns`.
+- Windows Raw Input on a message-only window, stamped at read with `now_ns`, in MMCSS "Games".
+  It compiles for `x86_64-pc-windows-msvc` but has not been run.
+- Elsewhere, and wherever a backend cannot open, the client stays on winit device events, and
+  `RawInput::mouse_backend` and `raw_mouse_error` report it.
+
+`plat.mouse_raw` is now live. The thread counts only while the cursor is captured, and the
+client then skips winit's mouse events. Still open:
+- the manual 1 kHz check on Ollie's Windows machine;
+- macOS IOHID;
+- raw keyboard;
+- gamepads on the thread.
 
 ### PLAT-06 Batched UDP and socket options
 
