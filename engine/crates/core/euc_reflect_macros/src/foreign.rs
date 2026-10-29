@@ -8,17 +8,20 @@
 //!
 //! ```text
 //! value   := string | number | bool | word | range
-//! string  := a string literal               -> its contents, without quotes
+//! string  := a string literal, no suffix    -> its contents, without quotes
 //! number  := ["-"] int | ["-"] float        -> base-10 digits, no underscores, no suffix
+//!                                              (a Rust number suffix is allowed and dropped)
 //! bool    := true | false
-//! word    := identifier ("::" identifier)*  -> joined with "::"
-//! range   := [number] (".." | "..=") [number], at least one end, no spaces
+//! word    := identifier ("::" identifier)*  -> joined with "::", raw identifiers without `r#`
+//! range   := [number] (".." | "..=") [number], at least one end, `..=` always with one,
+//!            no spaces
 //! ```
 //!
 //! `derive(Reflect)` declares `net` as a helper but not `replicated`: replication's
 //! `derive(Replicated)` declares that one, so `#[replicated]` without it does not compile.
 
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::{Attribute, Error, Lit, Result, Token};
 
@@ -44,7 +47,8 @@ impl Place<'_> {
 }
 
 /// The foreign namespaces reflection stores, and where each may be written.
-const NAMESPACES: &[(&str, &str)] = &[("replicated", "a struct or enum"), ("net", "a field")];
+pub(crate) const NAMESPACES: &[(&str, &str)] =
+    &[("replicated", "a struct or enum"), ("net", "a field")];
 
 /// The namespace `attr` belongs to, if it is a foreign one.
 fn namespace(attr: &Attribute) -> Option<&'static str> {
@@ -120,6 +124,12 @@ impl<'a> Reader<'a> {
             syn::Meta::List(list) => {
                 let args =
                     (|input: ParseStream| parse_args(input, ns)).parse2(list.tokens.clone())?;
+                if args.is_empty() && ns == "replicated" {
+                    return Err(Error::new_spanned(
+                        attr,
+                        "`#[replicated()]` is empty; write `#[replicated]` for no keys",
+                    ));
+                }
                 if args.is_empty() && ns == "net" {
                     return Err(Error::new_spanned(
                         attr,
@@ -156,7 +166,7 @@ impl<'a> Reader<'a> {
 }
 
 /// The foreign entries of `attrs` at `place`, in source order. Other attributes are ignored.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn read_all(attrs: &[Attribute], place: Place) -> Result<Vec<Entry>> {
     let mut reader = Reader::new(place);
     let mut out = Vec::new();
@@ -232,7 +242,7 @@ fn parse_value(input: ParseStream, ns: &str, key: &str) -> Result<String> {
         format!("{op}{end}")
     } else if input.peek(Lit) && !input.peek(syn::LitInt) && !input.peek(syn::LitFloat) {
         match input.parse::<Lit>()? {
-            Lit::Str(s) => s.value(),
+            Lit::Str(s) if s.suffix().is_empty() => s.value(),
             Lit::Bool(b) => b.value.to_string(),
             _ => return Err(grammar_error(start, ns, key)),
         }
@@ -240,7 +250,17 @@ fn parse_value(input: ParseStream, ns: &str, key: &str) -> Result<String> {
         let number = parse_number(input, ns, key)?.ok_or_else(|| grammar_error(start, ns, key))?;
         if input.peek(Token![..=]) || input.peek(Token![..]) {
             let op = parse_range_op(input)?;
-            let end = parse_number(input, ns, key)?.unwrap_or_default();
+            let end = match parse_number(input, ns, key)? {
+                Some(end) => end,
+                // `5..` is open above; `5..=` is not a range at all.
+                None if op == ".." => String::new(),
+                None => {
+                    return Err(Error::new(
+                        start,
+                        format!("the range of `{key}` needs an end after `..=`"),
+                    ))
+                }
+            };
             format!("{number}{op}{end}")
         } else {
             number
@@ -252,7 +272,7 @@ fn parse_value(input: ParseStream, ns: &str, key: &str) -> Result<String> {
         }
         path.segments
             .iter()
-            .map(|s| s.ident.to_string())
+            .map(|s| s.ident.unraw().to_string())
             .collect::<Vec<_>>()
             .join("::")
     } else {
@@ -274,6 +294,12 @@ fn parse_range_op(input: ParseStream) -> Result<&'static str> {
     }
 }
 
+/// The suffixes Rust gives number literals; the stored text drops them.
+const NUMERIC_SUFFIXES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32",
+    "f64",
+];
+
 /// An optional number: `None` when the next token cannot start one.
 fn parse_number(input: ParseStream, ns: &str, key: &str) -> Result<Option<String>> {
     let start = input.span();
@@ -281,15 +307,33 @@ fn parse_number(input: ParseStream, ns: &str, key: &str) -> Result<Option<String
     if negative {
         input.parse::<Token![-]>()?;
     }
-    let digits = if input.peek(syn::LitInt) {
-        input.parse::<syn::LitInt>()?.base10_digits().to_string()
+    let (digits, suffix, span) = if input.peek(syn::LitInt) {
+        let lit = input.parse::<syn::LitInt>()?;
+        (
+            lit.base10_digits().to_string(),
+            lit.suffix().to_string(),
+            lit.span(),
+        )
     } else if input.peek(syn::LitFloat) {
-        input.parse::<syn::LitFloat>()?.base10_digits().to_string()
+        let lit = input.parse::<syn::LitFloat>()?;
+        (
+            lit.base10_digits().to_string(),
+            lit.suffix().to_string(),
+            lit.span(),
+        )
     } else if negative {
         return Err(grammar_error(start, ns, key));
     } else {
         return Ok(None);
     };
+    if !suffix.is_empty() && !NUMERIC_SUFFIXES.contains(&suffix.as_str()) {
+        return Err(Error::new(
+            span,
+            format!(
+                "`{ns}` value of `{key}` has suffix `{suffix}`, which is not a Rust number type"
+            ),
+        ));
+    }
     Ok(Some(if negative {
         format!("-{digits}")
     } else {
@@ -382,7 +426,8 @@ mod tests {
     fn values_are_canonical_text() {
         let attrs: Vec<Attribute> = vec![parse_quote!(
             #[net(a = 0 ..= 200, b = 200u16, c = 1_000, d = 0x10, e = -1.0f32..=1.0,
-                f = ..=10, g = 5.., h = a::b, i = true, j = 1e3, k = -3, l = "x y", m)]
+                f = ..=10, g = 5.., h = a::b, i = true, j = 1e3, k = -3, l = "x y", m,
+                n = r#type, o = r#mod::r#fn, p = 7usize, q = 2.5f64)]
         )];
         assert_eq!(
             read_all(&attrs, Place::Field("x")).unwrap(),
@@ -400,6 +445,10 @@ mod tests {
                 ("net.k", Some("-3")),
                 ("net.l", Some("x y")),
                 ("net.m", None),
+                ("net.n", Some("type")),
+                ("net.o", Some("mod::fn")),
+                ("net.p", Some("7")),
+                ("net.q", Some("2.5")),
             ])
         );
     }
@@ -424,6 +473,21 @@ mod tests {
                 "attribute value grammar",
             ),
             (parse_quote!(#[net(range = ..)]), "needs an end"),
+            (
+                parse_quote!(#[net(range = 5..=)]),
+                "needs an end after `..=`",
+            ),
+            (
+                parse_quote!(#[net(range = -5..=)]),
+                "needs an end after `..=`",
+            ),
+            (parse_quote!(#[net(bits = 8u7)]), "suffix `u7`"),
+            (parse_quote!(#[net(precision = 1.0px)]), "suffix `px`"),
+            (parse_quote!(#[net(range = 0..=10abc)]), "suffix `abc`"),
+            (
+                parse_quote!(#[net(label = "x"y)]),
+                "attribute value grammar",
+            ),
             (parse_quote!(#[net(range(min = 0))]), "not a nested list"),
             (parse_quote!(#[net()]), "is empty"),
             (parse_quote!(#[net]), "write `#[net(key = value, ...)]`"),
@@ -448,6 +512,8 @@ mod tests {
             message.contains("key `bits` appears twice on field `x`"),
             "{message}"
         );
+        let empty: Vec<Attribute> = vec![parse_quote!(#[replicated()])];
+        assert!(error(&empty, Place::Type("T")).contains("write `#[replicated]` for no keys"));
         let same_attr: Vec<Attribute> = vec![parse_quote!(#[net(bits = 8, bits = 8)])];
         assert!(error(&same_attr, Place::Field("x")).contains("appears twice"));
     }

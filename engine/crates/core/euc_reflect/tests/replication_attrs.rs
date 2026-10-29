@@ -191,7 +191,6 @@ fn no_key_collision() {
 
 /// `Pawn` without its `#[net]` attributes.
 #[derive(Debug, PartialEq, Reflect)]
-#[reflect(attr(plain))]
 struct PlainPawn {
     health: u16,
     x: f32,
@@ -235,8 +234,11 @@ fn value_shape_unchanged() {
         Pawn::from_value(&from_binary(&bytes).unwrap()).unwrap(),
         pawn
     );
-    assert_eq!(
-        Pawn::type_info().json_schema()["properties"],
-        PlainPawn::type_info().json_schema()["properties"]
-    );
+    // The whole schema but the title, which names the type.
+    let schema = |info: &euc_reflect::TypeInfo| {
+        let mut schema = info.json_schema();
+        schema.as_object_mut().unwrap().remove("title");
+        schema
+    };
+    assert_eq!(schema(Pawn::type_info()), schema(PlainPawn::type_info()));
 }

@@ -33,7 +33,9 @@
 **Goal.** `#[derive(NetCodec)]` writes and reads structs and enums with field quantisation from
 reflection attributes, with a delta form against a baseline.
 
-**Read first.** Module spec bit packing section; REFL-02's attribute syntax; `euc_math` `BitWriter`.
+**Read first.** Module spec bit packing section; REFL-02's attribute syntax; REFL-04's `#[net(..)]`
+storage and the attribute value grammar in the reflection spec (`derive(NetCodec)` declares `net`
+and owns the `net` key set); `euc_math` `BitWriter`.
 
 **Tests.** Round-trip property tests per shape; random-bytes robustness on decode; `bench_bitpack`.
 

@@ -71,11 +71,18 @@ fn attr_tokens(attrs: &[AttrArg]) -> TokenStream {
 /// Reads `attr(...)`'s contents: keys, each with an optional literal value.
 fn parse_attr_list(meta: &syn::meta::ParseNestedMeta, out: &mut Vec<AttrArg>) -> Result<()> {
     meta.parse_nested_meta(|inner| {
-        let key = inner
+        let ident = inner
             .path
             .get_ident()
-            .ok_or_else(|| inner.error("an attr key is one word, such as `save` or `unit`"))?
-            .to_string();
+            .ok_or_else(|| inner.error("an attr key is one word, such as `save` or `unit`"))?;
+        let key = ident.to_string();
+        // The foreign namespaces own their keys: `attr(replicated)` would pass for a marker.
+        if let Some((ns, _)) = foreign::NAMESPACES.iter().find(|(ns, _)| *ns == key) {
+            return Err(Error::new_spanned(
+                ident,
+                format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it"),
+            ));
+        }
         let value = if inner.input.peek(syn::Token![=]) {
             let lit: Lit = inner.value()?.parse()?;
             Some(match lit {
@@ -592,4 +599,74 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn keys(attrs: &[AttrArg]) -> Vec<(&str, Option<&str>)> {
+        attrs
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn type_attrs_keep_source_order_across_reflect_and_replicated() {
+        let attrs: Vec<Attribute> = vec![
+            parse_quote!(#[reflect(attr(a))]),
+            parse_quote!(#[replicated(channel = snapshot)]),
+            parse_quote!(#[reflect(attr(b = "x"))]),
+        ];
+        let out = type_attrs(&attrs, "Health").unwrap();
+        assert_eq!(
+            keys(&out),
+            vec![
+                ("a", None),
+                ("replicated", None),
+                ("replicated.channel", Some("snapshot")),
+                ("b", Some("x")),
+            ]
+        );
+    }
+
+    #[test]
+    fn reflect_attr_keys_cannot_take_a_foreign_namespace() {
+        for (ns, attr) in [
+            ("replicated", parse_quote!(#[reflect(attr(replicated))])),
+            ("net", parse_quote!(#[reflect(attr(net = "x"))])),
+        ] {
+            let attr: Attribute = attr;
+            let message = type_attrs(&[attr], "Health")
+                .err()
+                .expect("reserved key accepted")
+                .to_string();
+            assert_eq!(
+                message,
+                format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it")
+            );
+        }
+    }
+
+    #[test]
+    fn an_enum_carries_its_replicated_attrs() {
+        let input: DeriveInput = parse_quote! {
+            #[replicated(channel = event)]
+            enum Stance {
+                Idle,
+                Moving { #[net(bits = 4)] speed: u8 },
+            }
+        };
+        let out = expand(input).unwrap().to_string();
+        for key in [
+            "\"replicated\"",
+            "\"replicated.channel\"",
+            "\"event\"",
+            "\"net.bits\"",
+        ] {
+            assert!(out.contains(key), "{key} missing from {out}");
+        }
+    }
 }

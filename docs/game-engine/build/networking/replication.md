@@ -23,6 +23,8 @@ Nothing is built. Under option C, replication is the core of P3b: it puts the si
 
 **Goal.** `euc_replication` (L3) and `euc_replication_macros` with the module spec's public types as
 stubs, in the workspace and `LAYERS`, with a client and server plugin that do nothing yet.
+`euc_replication_macros` provides `#[derive(Replicated)]` (helpers `replicated`, `net`) and
+`#[rpc]`.
 
 **Done when.** `cargo build -p euc_replication`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
@@ -32,7 +34,7 @@ stubs, in the workspace and `LAYERS`, with a client and server plugin that do no
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-01, REFL-02 | todo |
+| P3b | M | REPL-01, REFL-04 | todo |
 
 **Goal.** Components marked `#[replicated]` (with quantisation, priority and owner-only attributes)
 register from reflection, with a schema hash for the handshake and codec binding through `NetCodec`.

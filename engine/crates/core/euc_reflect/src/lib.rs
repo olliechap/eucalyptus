@@ -156,6 +156,14 @@ pub mod settings;
 /// #[replicated(condition = All)]
 /// struct S;
 /// ```
+///
+/// `replicated` and `net` are reserved: a reflect `attr` key cannot take either name.
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(attr(replicated))]
+/// struct S;
+/// ```
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};

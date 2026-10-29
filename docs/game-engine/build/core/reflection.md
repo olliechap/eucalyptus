@@ -148,12 +148,17 @@ values are canonical text in the reflection spec's attribute value grammar.
 `whitespace_does_not_change_attrs`, `net_on_tuple_and_variant_fields`, `reflection_stays_ignorant`,
 `no_key_collision`, `value_shape_unchanged`. Unit tests in `euc_reflect_macros` for the
 `replicated` keys and marker and the placement and grammar errors. `compile_fail` doctests on
-`euc_reflect::Reflect` for each rejected form, and for `#[replicated]` without
-`derive(Replicated)`. The compiled fixture with `replicated.*` keys moves to REPL-02.
+`euc_reflect::Reflect` for each rejected form, for `#[replicated]` without
+`derive(Replicated)`, and for a reflect `attr` key named `replicated`. The compiled fixture with
+`replicated.*` keys moves to REPL-02.
 
 **Done when.** `cargo test -p euc_reflect -p euc_reflect_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** Reflection stays ignorant of what the keys mean.
+
+**Built.** `euc_reflect_macros/src/foreign.rs` reads `#[replicated]` and `#[net]` in one pass with
+`#[reflect(attr(..))]`, in source order, and stores canonical text values; `replicated` and `net`
+are reserved as reflect `attr` keys. Provisional on: REFL-02 (review).
 
 ### REFL-05 Migrations
 
