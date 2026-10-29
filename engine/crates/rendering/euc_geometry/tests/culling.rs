@@ -5,7 +5,7 @@ use euc_geometry::{frustum_cull, select_lod, CullStats, CullStatsReader, Culling
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
     DebugView, FrameInput, GeometryId, InstanceDesc, Mat4, Mat4Ext, MaterialParams, MeshData,
-    Renderer, RendererDesc, View, ViewId,
+    Renderer, RendererDesc, View, ViewId, MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::Device;
 
@@ -325,4 +325,32 @@ fn skinned_and_static_instances_draw_through_culling() {
         SIZE / 2 + (SIZE as f32 * 0.5 * (0.3 / 4.0) / 0.5f32.tan()) as u32,
     );
     assert_eq!(below[..3], [0, 0, 0]);
+}
+
+#[test]
+fn two_sided_materials_draw_their_back_faces_through_culling() {
+    let Some((mut r, stats)) = setup() else {
+        return;
+    };
+    // The camera sits inside a cube, so it sees only back faces.
+    let geometry = cube(&mut r, 1.0);
+    let red = r.scene_mut().add_material(MaterialParams {
+        base_color: [1.0, 0.0, 0.0, 1.0],
+        ..MaterialParams::default()
+    });
+    let mut desc = InstanceDesc::new(geometry, at(0.0, 0.0, 0.0));
+    desc.material = red;
+    r.scene_mut().spawn(desc).unwrap();
+    r.set_debug_view(DebugView::Albedo);
+    let view = camera(at(0.0, 0.0, 0.0));
+    let s = frame(&mut r, &stats, &view);
+    assert_eq!(s.visible, 1);
+    assert_eq!(pixel(&r, view.id, SIZE / 2, SIZE / 2)[..3], [0, 0, 0]);
+    // Two-sided, the cull pass puts it in a bin whose pipeline does not cull (REND-16).
+    r.scene_mut()
+        .set_material_flags(red, MATERIAL_FLAG_TWO_SIDED)
+        .unwrap();
+    frame(&mut r, &stats, &view);
+    let inside = pixel(&r, view.id, SIZE / 2, SIZE / 2);
+    assert!(inside[0] > 200 && inside[1] < 30, "{inside:?}");
 }

@@ -35,8 +35,9 @@
   carries the ring's stats (RHI-06).
 - The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
-- **Missing:** culled and meshlet clusters in the `visbuffer` id raster (GEOM-13), two-sided
-  default materials on the deferred raster (REND-16), `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
+- Two-sided default materials (REND-16, review): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
+  and default translucent two-sided materials draw their back faces first.
+- **Missing:** culled and meshlet clusters in the `visbuffer` id raster (GEOM-13), `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
@@ -341,7 +342,7 @@ Follow-up WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | REND-13 | todo |
+| P3a | S | REND-13 | review |
 
 **Scope.** The deferred G-buffer pipelines and the default translucent pipelines honour
 `MATERIAL_FLAG_TWO_SIDED` on default materials, as the visibility buffer's id raster and
@@ -350,6 +351,19 @@ geometry's meshlet raster already do: two-sided default bins or pipeline variant
 viewer. Test: deferred equals visbuffer on the shared scene with the sign two-sided.
 
 **Spec.** `reviews/rend06-pr222-review.md`, ruling 2.
+
+**Built.** `DRAW_BINS` is 8: bins 4 to 7 are the two-sided copies of the four winding bins
+(`bin_of(skinned, mirrored, two_sided)`, `bin_is_two_sided`), and their G-buffer and geometry debug
+pipelines cull nothing (`bin_cull`); depth, shadow and overdraw pipelines already culled nothing.
+`renderer.direct_draws` and geometry's cull (`draw_bin` in the culling WGSL) bin by the material's
+uploaded `MATERIAL_FLAG_TWO_SIDED`, and `draws.two_sided` counts the direct draws. Materials and
+translucency reuse their winding pipelines for the two-sided bins (`either_side`, `WINDING_BINS`),
+so `PsoCook` keeps the same list. A default translucent two-sided material draws its back faces
+first with front-face-culled pipelines (`renderer.translucent.*.back`). Tests:
+`two_sided_default_materials_draw_both_faces` (deferred equals visbuffer on the shared scene with the
+sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct draws),
+`two_sided_materials_draw_their_back_faces_through_culling` (geometry) and
+`two_sided_default_translucent_boxes_draw_their_far_faces_first` (a thick box seen across a corner against the CPU twin, each far face lit by its own normal).
 
 ## Module rules for implementers
 

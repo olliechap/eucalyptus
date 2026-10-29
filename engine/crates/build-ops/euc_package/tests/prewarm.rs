@@ -95,7 +95,7 @@ fn an_installed_package_warms_its_pipelines_once_per_driver() {
 
     let first = warm_install(&root, &device, &record).unwrap().unwrap();
     assert_eq!(first.outcome, WarmupOutcome::Finished);
-    // The standard payload: the opaque material, one- and two-sided, in all four draw bins.
+    // The standard payload: the opaque material, one- and two-sided, in all four winding bins.
     assert_eq!((first.total, first.prewarmed), (8, 8));
     assert!(first.failed.is_empty(), "{:?}", first.failed);
     let text = std::fs::read_to_string(&record).unwrap();

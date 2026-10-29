@@ -40,15 +40,15 @@ pub use canvas::{
     CanvasTexture,
 };
 pub use deferred::{
-    any_winding, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, decode_model_word,
-    gbuffer_uses, model_word, BinPipelines, DebugView, DeferredFeature, DirectDrawFeature,
-    DirectionalLight, DrawTemplate, SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue,
-    DEBUG_SCENE, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO,
-    GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_METALLIC_WGSL,
-    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, LATE_DRAW_ARGS, LATE_DRAW_COUNTS,
-    LATE_DRAW_VISIBLE, MAX_TIMING_BARS, MIP_REFERENCE_SIZE, MODEL_PARAM_BITS, MODEL_WORD_MAX,
-    OUTPUT, OVERDRAW, SCENE_HDR, SHADING_MODEL_EXTENDED, SHADING_MODEL_STANDARD,
-    SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,
+    bin_of, decode_model_word, either_side, gbuffer_uses, model_word, BinPipelines, DebugView,
+    DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate, SceneDraw, ScenePipelines,
+    SpriteFeature, SpriteQueue, DEBUG_SCENE, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS,
+    DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    GBUFFER_METALLIC_WGSL, GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, LATE_DRAW_ARGS,
+    LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, MAX_TIMING_BARS, MIP_REFERENCE_SIZE, MODEL_PARAM_BITS,
+    MODEL_WORD_MAX, OUTPUT, OVERDRAW, SCENE_HDR, SHADING_MODEL_EXTENDED, SHADING_MODEL_STANDARD,
+    SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS, WINDING_BINS,
 };
 pub use feature::{
     order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,

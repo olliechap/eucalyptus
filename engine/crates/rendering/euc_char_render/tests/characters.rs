@@ -249,7 +249,8 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
         vec![
             ("draws.static", 0),
             ("draws.skinned", 0),
-            ("draws.mirrored", 0)
+            ("draws.mirrored", 0),
+            ("draws.two_sided", 0)
         ]
     );
     assert_eq!(

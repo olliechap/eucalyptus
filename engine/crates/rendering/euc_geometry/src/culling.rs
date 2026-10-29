@@ -21,7 +21,7 @@
 //! replays them, so the camera can move and show what was culled from where it stood. Shadow
 //! views always cull. A frozen view culls again when the scene's instance count or capacity
 //! changes, since its lists name instance slots. With [`crate::debug::GeometryDebugFeature`]
-//! showing occlusion, the cull also lists occlusion-culled instances in draw bins 4 to 7.
+//! showing occlusion, the cull also lists occlusion-culled instances in draw bins 8 to 15.
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
@@ -49,8 +49,8 @@ use euc_rhi::{
 pub const ERROR_THRESHOLD_PX: &str = "geo.error_threshold_px";
 /// The setting that keeps the current cull results while the camera moves.
 pub const FREEZE_CULLING: &str = "geo.freeze_culling";
-/// Draw bins with the occlusion-culled lists: the renderer's four, then the instances that
-/// occlusion culled in the same four bins, at `bin + DRAW_BINS`.
+/// Draw bins with the occlusion-culled lists: the renderer's eight, then the instances that
+/// occlusion culled in the same eight bins, at `bin + DRAW_BINS`.
 pub const DEBUG_DRAW_BINS: u32 = 2 * DRAW_BINS;
 /// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
 pub const HZB: &str = "geometry.hzb";
@@ -91,12 +91,19 @@ struct DrawArgs {
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
-// List occlusion-culled instances in bins 4 to 7, with 4 added to their LOD.
+// List occlusion-culled instances in bins 8 to 15, with 4 added to their LOD.
 const FLAG_LIST_CULLED: u32 = 4u;
 // Put occlusion-culled instances on the candidate list for the second pass.
 const FLAG_TWO_PASS: u32 = 8u;
-// The renderer's draw bins: skinned adds 1, mirrored (`INSTANCE_MIRRORED`) adds 2.
-const DRAW_BINS: u32 = 4u;
+// The renderer's draw bins (`euc_renderer::bin_of`): skinned adds 1, mirrored
+// (`INSTANCE_MIRRORED`) adds 2, a two-sided material (`MATERIAL_TWO_SIDED`) adds 4.
+const DRAW_BINS: u32 = 8u;
+
+fn draw_bin(info: vec4<u32>) -> u32 {
+    return min(geometries[info.x].header.y, 1u)
+        + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u)
+        + select(0u, 4u, (material_flags(info.y) & MATERIAL_TWO_SIDED) != 0u);
+}
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
 
@@ -202,7 +209,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             lod = i;
         }
     }
-    var bin = min(geometries[info.x].header.y, 1u) + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u);
+    var bin = draw_bin(info);
     if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
         if ((params.flags & FLAG_TWO_PASS) != 0u) {
@@ -249,7 +256,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
     atomicAdd(&stats[8], 1u);
-    let bin = min(geometries[info.x].header.y, 1u) + select(0u, 2u, (info.z & INSTANCE_MIRRORED) != 0u);
+    let bin = draw_bin(info);
     let index = atomicAdd(&counts[bin], 1u);
     let at = bin * params.capacity + index;
     let range = geometries[info.x].lods[lod];

@@ -1106,7 +1106,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
             .unwrap();
         rt.add_material(standard_material(MaterialDomain::Masked))
             .unwrap();
-        // Translucent has its forward pipelines in all four draw bins.
+        // Translucent has its forward pipelines in all four winding bins.
         rt.add_material(standard_material(MaterialDomain::Translucent))
             .unwrap();
         let instance = MaterialInstance::new("two", STANDARD_OPAQUE);
@@ -1118,7 +1118,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
         rt.cook(&dir).unwrap()
     };
     // Opaque: one-sided and two-sided; masked: one-sided and its shadow depth pipeline. The
-    // G-buffer pipelines come in all four draw bins (both vertex paths, mirrored or not); the
+    // G-buffer pipelines come in all four winding bins (both vertex paths, mirrored or not); the
     // shadow pipeline in both vertex paths, as it culls nothing. It is the masked module's,
     // not another permutation. Translucent adds its four forward pipelines.
     let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
