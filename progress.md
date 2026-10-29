@@ -1063,7 +1063,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Review links: `TaskLinks` lists a task's assets and golden proposals with their review state, golden proposals through a `LinkSource` that `euc_verify` implements (AGENT-06, review).
 
 **To do**
-- **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review (the studio's); `tasks_get` showing a task's links.
+- **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review (the studio's); `tasks_get` showing a task's links (AGENT-14).
 - **P4:** content agents for terrain, foliage, splines and procgen; **v2:** harness plans and test-first by default, merge-queue bisect.
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.

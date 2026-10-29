@@ -199,7 +199,7 @@ set with no decision) and its current bytes are generated or third party: the sa
 `approve_task_assets` approves. A file the person turned down on the task shows as rejected.
 `euc_verify::FsGoldenStore` implements `LinkSource` for proposals whose `task` names the task.
 Tested in `tests/links.rs` and `golden.rs`. `tasks_get` does not list links yet: that changes the
-MCP tool's output, so it waits for its own WP.
+MCP tool's output, so it waits for AGENT-14.
 
 **Studio half.** Collaboration changelists that carry a task id, and the task page that draws
 `TaskLinks`, are the studio's (`euc_collab` and its task board page, in the studio's repository),
@@ -298,6 +298,21 @@ verification findings, deduped by signature, with triage of kind and risk.
 playtest findings.
 
 **Spec.** [Evolution path](../../modules/ai-tooling/agent-orchestration.md#evolution-path) v3.
+
+### AGENT-14 `tasks_get` lists a task's links
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | AGENT-06 | todo |
+
+**Scope.** `tasks_get` returns the task's `TaskLinks` (kind, id, summary, state), sorted as
+`task_links` sorts them, with `FsGoldenStore` as a source. Update the tool's output schema in the
+catalogue and keep the MCP-08 drift check green. A read must not write: open the asset databases
+read-only, or without writing the index cache or rewriting duplicate-id `.meta` files.
+
+**Tests.** A task with a pending asset, an approved asset and a rejected golden proposal lists all
+three in order; an unknown task id is an error, not an empty list; a `tasks_get` call leaves the
+project's files unchanged.
 
 ## Module rules for implementers
 
