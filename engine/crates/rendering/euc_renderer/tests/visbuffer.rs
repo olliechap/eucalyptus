@@ -164,8 +164,6 @@ fn visbuffer_matches_the_deferred_raster_on_the_shared_scene() {
     if !device.caps().gpu_driven() {
         return;
     }
-    // No default material of this scene is two-sided: deferred does not honour the flag yet
-    // (REND-16), so `two_sided_default_materials_draw_both_faces` covers it on its own.
     let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::Plain);
     let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::Plain);
     assert_eq!(device.take_validation_errors(), Vec::new());
@@ -225,9 +223,12 @@ fn two_sided_default_materials_draw_both_faces() {
     if !device.caps().gpu_driven() {
         return;
     }
+    // The deferred raster draws two-sided default materials unculled too (REND-16).
+    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::TwoSidedSign);
     let (vis, r, shared, _) = shared_frame(&device, PipelineKind::VisBuffer, Setup::TwoSidedSign);
     assert_eq!(device.take_validation_errors(), Vec::new());
     assert!(counter(&r, "clusters.two_sided") > 0);
+    assert_matches(&raster, &vis);
     let sign = r.scene().slot(shared.instance(SceneRole::Sign)).unwrap();
     let ids = vis.ids();
     let normals = f16s(&vis.textures[GBUFFER_NORMAL]);

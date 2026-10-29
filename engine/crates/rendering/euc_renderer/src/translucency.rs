@@ -26,8 +26,8 @@ use euc_rhi::{
 };
 
 use crate::deferred::{
-    bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, ready_pipeline, vertex_layout,
-    BinPipelines, DRAW_BINS, GBUFFER_DEPTH, SCENE_HDR,
+    bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, either_side, ready_pipeline,
+    vertex_layout, BinPipelines, GBUFFER_DEPTH, SCENE_HDR, WINDING_BINS,
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
 use crate::forward_light::{forward_light_layout_entries, ForwardLightReads};
@@ -35,6 +35,7 @@ use crate::graph::{BufferRead, InsertionPoint, PassKind, RenderGraph};
 use crate::math::Mat4Ext;
 use crate::scene::{
     GpuScene, InstanceId, MaterialId, FLAG_HIDDEN, FLAG_MIRRORED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED,
 };
 use crate::shaders::{
     FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_DEFAULT_WGSL, TRANSLUCENT_WGSL,
@@ -235,6 +236,8 @@ pub mod twin {
 
 struct TranslucentGpu {
     fallback: BinPipelines,
+    /// The default pipelines' back faces, drawn first for two-sided materials (REND-16).
+    fallback_back: BinPipelines,
     layout: BindGroupLayout,
 }
 
@@ -293,7 +296,7 @@ impl RenderFeature for TranslucencyFeature {
             "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{TRANSLUCENT_WGSL}{TRANSLUCENT_DEFAULT_WGSL}"
         );
         let layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
-        let make = |bin: u32| {
+        let make = |bin: u32, cull: CullMode| {
             let skinned = bin_is_skinned(bin);
             let vertex = if skinned { "vs_skinned" } else { "vs_static" };
             let mirrored = if bin_is_mirrored(bin) {
@@ -302,14 +305,15 @@ impl RenderFeature for TranslucencyFeature {
                 ""
             };
             let path = if skinned { "skinned" } else { "static" };
+            let back = if cull == CullMode::Front { ".back" } else { "" };
             let mut desc = GraphicsPipelineDesc::new(
-                format!("renderer.translucent.{path}{mirrored}"),
+                format!("renderer.translucent.{path}{mirrored}{back}"),
                 ctx.shaders.stage(&source, vertex),
             );
             desc.fragment = Some(ctx.shaders.stage(&source, "fs_translucent_default"));
             desc.vertex_buffers = vec![vertex_layout(skinned)];
             desc.raster = RasterState {
-                cull: CullMode::Back,
+                cull,
                 front_face: bin_front_face(bin),
                 ..RasterState::default()
             };
@@ -321,8 +325,23 @@ impl RenderFeature for TranslucencyFeature {
             desc.layouts = layouts.clone();
             ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let fallback = [make(0)?, make(1)?, make(2)?, make(3)?];
-        self.gpu = Some(TranslucentGpu { fallback, layout });
+        // Two-sided instances draw their back faces, then their front faces, in the winding
+        // bins: translucency sorts by instance and never draws without culling.
+        let winding = |cull: CullMode| -> Result<BinPipelines, RenderError> {
+            Ok(either_side([
+                make(0, cull)?,
+                make(1, cull)?,
+                make(2, cull)?,
+                make(3, cull)?,
+            ]))
+        };
+        let fallback = winding(CullMode::Back)?;
+        let fallback_back = winding(CullMode::Front)?;
+        self.gpu = Some(TranslucentGpu {
+            fallback,
+            fallback_back,
+            layout,
+        });
         Ok(())
     }
 
@@ -374,7 +393,7 @@ impl RenderFeature for TranslucencyFeature {
             else {
                 continue;
             };
-            let bin = bin_of(range.skinned, flags & FLAG_MIRRORED != 0);
+            let bin = bin_of(range.skinned, flags & FLAG_MIRRORED != 0, false);
             let mesh = (range.first_index, range.index_count, range.base_vertex);
             info.insert(slot, (material, bin, mesh));
             items.push(SortItem {
@@ -393,9 +412,14 @@ impl RenderFeature for TranslucencyFeature {
             .map(|item| {
                 let (material, bin, mesh) = info[&item.slot];
                 let draw = scene.translucent_draw(material);
+                // A default material's flag; a registered draw says it with its back faces.
+                let two_sided = match draw {
+                    Some(d) => d.back_faces.is_some(),
+                    None => scene.uploaded_material_flags(material) & MATERIAL_FLAG_TWO_SIDED != 0,
+                };
                 DrawKey {
                     source: draw.map(|_| material),
-                    two_sided: draw.is_some_and(|d| d.back_faces.is_some()),
+                    two_sided,
                     bin,
                     mesh,
                 }
@@ -408,7 +432,10 @@ impl RenderFeature for TranslucencyFeature {
                 let draw = key.source.and_then(|m| scene.translucent_draw(m));
                 Run {
                     pipelines: draw.map_or(gpu.fallback, |d| d.pipelines),
-                    back_faces: draw.and_then(|d| d.back_faces),
+                    back_faces: match draw {
+                        Some(d) => d.back_faces,
+                        None => key.two_sided.then_some(gpu.fallback_back),
+                    },
                     group: draw.map(|d| d.bind_group),
                     bin: key.bin,
                     mesh: key.mesh,
@@ -560,8 +587,8 @@ impl RenderFeature for TranslucencyFeature {
     }
 }
 
-// Every bin has a pipeline.
-const _: () = assert!(DRAW_BINS == 4);
+// Translucency draws in the winding bins only.
+const _: () = assert!(WINDING_BINS == 4);
 
 #[cfg(test)]
 mod tests {

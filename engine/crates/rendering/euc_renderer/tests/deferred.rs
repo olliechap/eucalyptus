@@ -5,6 +5,7 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
     DebugView, FrameInput, InstanceDesc, InstanceId, Mat4, MaterialParams, MeshData, PipelineKind,
     Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId, ViewKind,
+    MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::{Device, Format, SpriteDraw, SpriteVertex};
 
@@ -254,7 +255,8 @@ fn skinned_meshes_follow_their_joint_palette() {
         vec![
             ("draws.static", 0),
             ("draws.skinned", 1),
-            ("draws.mirrored", 0)
+            ("draws.mirrored", 0),
+            ("draws.two_sided", 0)
         ]
     );
 }
@@ -297,7 +299,8 @@ fn mirrored_instances_show_their_outer_faces() {
         vec![
             ("draws.static", 2),
             ("draws.skinned", 0),
-            ("draws.mirrored", 1)
+            ("draws.mirrored", 1),
+            ("draws.two_sided", 0)
         ]
     );
 
@@ -591,5 +594,33 @@ fn pass_timing_does_not_block_and_lands_later() {
     let (_, passes) = r.wait_pass_timings().expect("timings");
     let names: Vec<&str> = passes.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(names, report.passes, "every executed pass, in order");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn two_sided_default_materials_draw_their_back_faces() {
+    let Some(mut r) = renderer() else { return };
+    // The camera sits inside the cube, so it sees only back faces.
+    let id = add_cube(
+        &mut r,
+        MaterialParams {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            ..MaterialParams::default()
+        },
+        WorldPos::ORIGIN,
+    );
+    r.set_debug_view(DebugView::Albedo);
+    let view = camera(at(0.0, 0.0, 0.1), at(0.0, 0.0, -1.0));
+    let image = capture(&mut r, std::slice::from_ref(&view));
+    assert_eq!(pixel(&image, SIZE / 2, SIZE / 2)[..3], [0, 0, 0]);
+    let material = r.scene().material_of(id).unwrap();
+    r.scene_mut()
+        .set_material_flags(material, MATERIAL_FLAG_TWO_SIDED)
+        .unwrap();
+    let image = capture(&mut r, std::slice::from_ref(&view));
+    let inside = pixel(&image, SIZE / 2, SIZE / 2);
+    assert!(inside[0] > 200 && inside[1] < 30, "{inside:?}");
+    let counters = r.feature_counters("renderer.direct_draws");
+    assert!(counters.contains(&("draws.two_sided", 1)), "{counters:?}");
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }

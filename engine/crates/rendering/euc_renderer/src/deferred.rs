@@ -30,12 +30,14 @@
 //! `capacity` is [`crate::GpuScene::capacity`]. Bin 0 draws static meshes, bin 1 skinned meshes,
 //! and bins 2 and 3 the same for mirrored instances ([`crate::FLAG_MIRRORED`]), whose winding a
 //! negative-determinant transform reverses: pipelines that cull or read `front_facing` draw them
-//! with clockwise front faces (REND-13).
+//! with clockwise front faces (REND-13). Bins 4 to 7 repeat the four for instances of two-sided
+//! materials ([`crate::MATERIAL_FLAG_TWO_SIDED`]), which pipelines that cull draw without culling
+//! (REND-16).
 //! [`DirectDrawFeature`] fills them on the CPU with no culling, one instanced draw per mesh;
 //! `euc_geometry` replaces it with GPU culling and LOD selection.
 //!
-//! This is the deferred path. The visibility buffer's contract is in [`crate::vis`]; its id
-//! raster and classification are not built.
+//! This is the deferred path. The visibility buffer's contract is in [`crate::vis`], and its
+//! pipeline in [`crate::visbuffer`].
 //!
 //! Instances whose material has [`crate::MATERIAL_FLAG_FEATURE_DRAWN`] are left out of the
 //! G-buffer pass (shadow depth and overdraw still draw them): a material feature such as
@@ -62,7 +64,7 @@ use crate::graph::{
 use crate::mesh::{
     SKINNED_STRIDE, SKINNED_UV1_OFFSET, STATIC_STRIDE, STATIC_TANGENT_OFFSET, STATIC_UV1_OFFSET,
 };
-use crate::scene::{GpuScene, FLAG_HIDDEN, FLAG_MIRRORED};
+use crate::scene::{GpuScene, FLAG_HIDDEN, FLAG_MIRRORED, MATERIAL_FLAG_TWO_SIDED};
 use crate::shaders::{
     DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TIMINGS_WGSL,
     TONEMAP_WGSL, VIEW_WGSL,
@@ -172,15 +174,20 @@ pub const DRAW_VISIBLE: &str = "geometry.visible";
 pub const LATE_DRAW_ARGS: &str = "geometry.late.draw_args";
 pub const LATE_DRAW_COUNTS: &str = "geometry.late.draw_counts";
 pub const LATE_DRAW_VISIBLE: &str = "geometry.late.visible";
-/// Draw bins: static, skinned, mirrored static and mirrored skinned ([`bin_of`]).
-pub const DRAW_BINS: u32 = 4;
+/// Draw bins: static, skinned, mirrored static and mirrored skinned, then the same four for
+/// two-sided materials ([`bin_of`]).
+pub const DRAW_BINS: u32 = 8;
+/// The bins that differ in winding only, `0..WINDING_BINS`: static and skinned, upright and
+/// mirrored. Bin `b + WINDING_BINS` is bin `b` for two-sided materials.
+pub const WINDING_BINS: u32 = 4;
 
 /// One pipeline per draw bin, in bin order.
 pub type BinPipelines = [PipelineHandle; DRAW_BINS as usize];
 
-/// The draw bin of a mesh: skinned adds 1, a mirrored instance adds 2.
-pub const fn bin_of(skinned: bool, mirrored: bool) -> u32 {
-    skinned as u32 + 2 * mirrored as u32
+/// The draw bin of a mesh: skinned adds 1, a mirrored instance adds 2, a two-sided material
+/// ([`crate::MATERIAL_FLAG_TWO_SIDED`]) adds 4.
+pub const fn bin_of(skinned: bool, mirrored: bool, two_sided: bool) -> u32 {
+    skinned as u32 + 2 * mirrored as u32 + WINDING_BINS * two_sided as u32
 }
 
 /// True when draw bin `bin` holds skinned meshes.
@@ -190,13 +197,37 @@ pub const fn bin_is_skinned(bin: u32) -> bool {
 
 /// True when draw bin `bin` holds mirrored instances, drawn with clockwise front faces.
 pub const fn bin_is_mirrored(bin: u32) -> bool {
-    bin >= 2
+    bin % WINDING_BINS >= 2
+}
+
+/// True when draw bin `bin` holds instances of two-sided materials, drawn without culling.
+pub const fn bin_is_two_sided(bin: u32) -> bool {
+    bin >= WINDING_BINS
+}
+
+/// How a pipeline that culls back faces culls draw bin `bin`: not at all for two-sided
+/// materials.
+pub const fn bin_cull(bin: u32) -> CullMode {
+    if bin_is_two_sided(bin) {
+        CullMode::None
+    } else {
+        CullMode::Back
+    }
 }
 
 /// `[static, skinned]` pipelines for every bin, for pipelines that neither cull nor read
-/// `front_facing`, which mirroring does not change.
+/// `front_facing`, which mirroring and two-sidedness do not change.
 pub const fn any_winding(pipelines: [PipelineHandle; 2]) -> BinPipelines {
-    [pipelines[0], pipelines[1], pipelines[0], pipelines[1]]
+    let [s, k] = pipelines;
+    [s, k, s, k, s, k, s, k]
+}
+
+/// The four winding bins' pipelines for both sides as well, for pipelines whose culling does
+/// not follow the material's flag (a material graph's own cull state, or a pass that draws
+/// back faces itself).
+pub const fn either_side(pipelines: [PipelineHandle; WINDING_BINS as usize]) -> BinPipelines {
+    let [a, b, c, d] = pipelines;
+    [a, b, c, d, a, b, c, d]
 }
 
 /// The front face of a draw bin's pipelines.
@@ -555,9 +586,14 @@ impl ScenePipelines {
             } else {
                 ""
             };
+            let sides = if bin_is_two_sided(bin) {
+                ".two_sided"
+            } else {
+                ""
+            };
             let mut desc = GraphicsPipelineDesc::new(
                 format!(
-                    "{label}.{}{mirrored}",
+                    "{label}.{}{mirrored}{sides}",
                     if skinned { "skinned" } else { "static" }
                 ),
                 shaders.stage(&source, &vertex),
@@ -589,7 +625,7 @@ impl ScenePipelines {
                 Some("fs_gbuffer"),
                 gbuffer_targets.clone(),
                 depth,
-                CullMode::Back,
+                bin_cull(bin),
             )
         };
         let gbuffer = [
@@ -597,6 +633,10 @@ impl ScenePipelines {
             gbuffer_bin(1)?,
             gbuffer_bin(2)?,
             gbuffer_bin(3)?,
+            gbuffer_bin(4)?,
+            gbuffer_bin(5)?,
+            gbuffer_bin(6)?,
+            gbuffer_bin(7)?,
         ];
         let depth_only = any_winding([
             make("renderer.depth", 0, None, Vec::new(), depth, CullMode::None)?,
@@ -761,7 +801,11 @@ impl RenderFeature for DirectDrawFeature {
                     bins * DRAW_ARGS_STRIDE,
                     usage,
                 ))?,
-                device.create_buffer(&BufferDesc::new("renderer.direct.counts", 16, usage))?,
+                device.create_buffer(&BufferDesc::new(
+                    "renderer.direct.counts",
+                    u64::from(DRAW_BINS) * 4,
+                    usage,
+                ))?,
                 device.create_buffer(&BufferDesc::new(
                     "renderer.direct.visible",
                     bins * 4,
@@ -780,8 +824,11 @@ impl RenderFeature for DirectDrawFeature {
             .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
             .filter_map(|(slot, geometry, flags)| {
                 let range = scene.meshes().lod_range(geometry, 0)?;
+                let two_sided = scene.slot_material(slot).is_some_and(|m| {
+                    scene.uploaded_material_flags(m) & MATERIAL_FLAG_TWO_SIDED != 0
+                });
                 Some((
-                    bin_of(range.skinned, flags & FLAG_MIRRORED != 0),
+                    bin_of(range.skinned, flags & FLAG_MIRRORED != 0, two_sided),
                     range.first_index,
                     range.base_vertex,
                     range.index_count,
@@ -842,11 +889,19 @@ impl RenderFeature for DirectDrawFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
-        // Static and skinned count mirrored draws too; `draws.mirrored` counts them alone.
+        // Static and skinned count mirrored and two-sided draws too; `draws.mirrored` and
+        // `draws.two_sided` count them alone.
+        let sum = |keep: fn(u32) -> bool| {
+            (0..DRAW_BINS)
+                .filter(|&b| keep(b))
+                .map(|b| u64::from(self.draws[b as usize]))
+                .sum::<u64>()
+        };
         vec![
-            ("draws.static", (self.draws[0] + self.draws[2]) as u64),
-            ("draws.skinned", (self.draws[1] + self.draws[3]) as u64),
-            ("draws.mirrored", (self.draws[2] + self.draws[3]) as u64),
+            ("draws.static", sum(|b| !bin_is_skinned(b))),
+            ("draws.skinned", sum(bin_is_skinned)),
+            ("draws.mirrored", sum(bin_is_mirrored)),
+            ("draws.two_sided", sum(bin_is_two_sided)),
         ]
     }
 }

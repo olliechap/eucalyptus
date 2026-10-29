@@ -32,10 +32,10 @@ use std::time::{Duration, SystemTime};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    bin_is_mirrored, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId, MaterialParams,
-    ShadingModelDesc, TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
+    bin_is_mirrored, either_side, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId,
+    MaterialParams, ShadingModelDesc, TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
     MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
-    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
+    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, WINDING_BINS,
 };
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
@@ -875,23 +875,25 @@ impl MaterialRuntime {
             return Ok(*pipes);
         }
         let blocking = !self.settings.uber_fallback;
-        let mut pipes = Vec::with_capacity(DRAW_BINS as usize);
-        for bin in 0..DRAW_BINS {
+        // The graph's cull state decides both sides, so the two-sided bins reuse the winding
+        // bins' pipelines.
+        let mut pipes = Vec::with_capacity(WINDING_BINS as usize);
+        for bin in 0..WINDING_BINS {
             let record = self.record(material, &module.compiled, bin, two_sided);
             pipes.push(self.pso.get(&self.device, &self.store, &record, blocking)?);
         }
-        let pipes = [pipes[0], pipes[1], pipes[2], pipes[3]];
+        let pipes = either_side([pipes[0], pipes[1], pipes[2], pipes[3]]);
         module.pipes.insert(two_sided, pipes);
         if two_sided
             && module.back.is_none()
             && module.compiled.domain == MaterialDomain::Translucent
         {
-            let mut back = Vec::with_capacity(DRAW_BINS as usize);
-            for bin in 0..DRAW_BINS {
+            let mut back = Vec::with_capacity(WINDING_BINS as usize);
+            for bin in 0..WINDING_BINS {
                 let record = forward_back_record(material, &module.compiled, bin, &self.layouts);
                 back.push(self.pso.get(&self.device, &self.store, &record, blocking)?);
             }
-            module.back = Some([back[0], back[1], back[2], back[3]]);
+            module.back = Some(either_side([back[0], back[1], back[2], back[3]]));
         }
         Ok(pipes)
     }
@@ -2993,11 +2995,11 @@ fn manifest_for<'a>(
                 _ => {}
             }
             for two_sided in &culls {
-                for bin in 0..DRAW_BINS {
+                for bin in 0..WINDING_BINS {
                     manifest.add(record(&material.name, &compiled, bin, *two_sided, layouts));
                 }
                 if *two_sided && compiled.domain == MaterialDomain::Translucent {
-                    for bin in 0..DRAW_BINS {
+                    for bin in 0..WINDING_BINS {
                         manifest.add(forward_back_record(&material.name, &compiled, bin, layouts));
                     }
                 }

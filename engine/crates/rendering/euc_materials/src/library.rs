@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(weather.count, 8);
         assert_eq!(weather.switches, ["rain", "snow"]);
         // Its switches change no code, so its four permutations share one module, drawn in
-        // each of the four draw bins.
+        // each of the four winding bins.
         assert_eq!(weather.pipelines, Some(4));
         // The standard opaque material is drawn in both cull states.
         assert_eq!(row(STANDARD_OPAQUE).pipelines, Some(8));

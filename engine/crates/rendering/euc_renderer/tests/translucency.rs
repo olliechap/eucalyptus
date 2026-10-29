@@ -12,7 +12,8 @@ use euc_renderer::translucency::{SortItem, DEFAULT_OPTIONS};
 use euc_renderer::{
     ForwardLight, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams, MeshData,
     RenderFeature, Renderer, RendererDesc, ResourceUse, UseKind, View, ViewId, FLAG_CAST_SHADOW,
-    FLAG_HIDDEN, GBUFFER_DEPTH, MATERIAL_FLAG_TRANSLUCENT, SCENE_HDR, SHADOW_DEPTH,
+    FLAG_HIDDEN, GBUFFER_DEPTH, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR,
+    SHADOW_DEPTH,
 };
 use euc_rhi::Device;
 
@@ -66,6 +67,8 @@ struct Placed {
     id: InstanceId,
     params: MaterialParams,
     shape: OrientedBox,
+    /// Two-sided: the far face draws first, facing the camera (REND-16).
+    two_sided: bool,
 }
 
 fn add_box(
@@ -123,6 +126,7 @@ fn add_mesh(
             rotation,
             scale: Vec3::new(scale.x.abs(), scale.y.abs(), scale.z.abs()),
         },
+        two_sided: false,
     }
 }
 
@@ -207,7 +211,7 @@ fn twin_frame(
                     ),
                     ..pane.shape
                 };
-                let Some((entry, _)) = pane.shape.cast(eye, dir) else {
+                let Some((entry, exit)) = pane.shape.cast(eye, dir) else {
                     if let Some((g, _)) = grown.cast(eye, dir)
                         && depth_of(view, origin, g.point) >= depth[i] - 1e-4
                     {
@@ -224,16 +228,32 @@ fn twin_frame(
                     continue;
                 }
                 let p = pane.params;
-                let s = Surface {
+                let surface = |normal: Vec3| Surface {
                     base_color: [p.base_color[0], p.base_color[1], p.base_color[2]],
                     roughness: p.roughness,
                     metallic: p.metallic,
                     emissive: p.emissive,
                     opacity: p.base_color[3],
-                    normal: entry.normal,
+                    normal,
                     view_dir: Vec3::new(-dir.x, -dir.y, -dir.z),
                 };
-                dst = twin::over(dst, twin::shade(light, &s, DEFAULT_OPTIONS));
+                if pane.two_sided {
+                    // The far face, its normal turned to the camera, under the near one.
+                    if exit.axis != 2
+                        || exit.local.x.abs() >= 0.47
+                        || exit.local.y.abs() >= 0.47
+                        || depth_of(view, origin, exit.point) < depth[i]
+                    {
+                        near_edge = true;
+                        continue;
+                    }
+                    let back = surface(exit.normal * -1.0);
+                    dst = twin::over(dst, twin::shade(light, &back, DEFAULT_OPTIONS));
+                }
+                dst = twin::over(
+                    dst,
+                    twin::shade(light, &surface(entry.normal), DEFAULT_OPTIONS),
+                );
                 mask |= 1 << k;
             }
             if near_edge {
@@ -622,5 +642,31 @@ fn mirrored_and_skinned_translucent_instances_draw() {
         .set_skin(skinned.id, &[Mat4::IDENTITY])
         .unwrap();
     reference(&mut rig, skinned);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn two_sided_default_translucent_panes_draw_their_far_face_first() {
+    let view = glass_view();
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, true);
+    let mut pane = pane_a(&mut rig, 1.6);
+    let material = rig.r.scene().material_of(pane.id).unwrap();
+    rig.r
+        .scene_mut()
+        .set_material_flags(
+            material,
+            MATERIAL_FLAG_TRANSLUCENT | MATERIAL_FLAG_TWO_SIDED,
+        )
+        .unwrap();
+    pane.two_sided = true;
+    let (pre, post) = pre_post(&mut rig, &[pane], std::slice::from_ref(&view));
+    let light = rig.r.scene().forward_light().clone();
+    let expect = twin_frame(&view, &pre[0], &[pane], &light);
+    let masks = check(&expect, &pre[0], &post[0]);
+    assert!(covered(&masks, 1) >= 250, "{masks:?}");
+    // One draw for the far faces and one for the near ones, both from the default pipelines.
+    assert_eq!(rig.counter("translucent.draws"), 2);
+    assert_eq!(rig.counter("translucent.fallback"), 1);
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

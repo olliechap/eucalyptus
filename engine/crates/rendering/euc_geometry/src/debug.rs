@@ -2,7 +2,7 @@
 //! decided. `lod` tints every drawn instance by the LOD it was drawn at (green, yellow, orange,
 //! red from finest); `occlusion` tints drawn instances green and draws the occlusion-culled ones
 //! red through everything in front of them, from the lists [`crate::CullingFeature`] writes to
-//! draw bins 4 to 7. With `geo.freeze_culling` on, both show the frozen lists. The other values
+//! draw bins 8 to 15. With `geo.freeze_culling` on, both show the frozen lists. The other values
 //! (`clusters`, `density`, `overdraw`, `raster`, `residency`) are not built and draw nothing.
 //! Make the feature with [`crate::CullingFeature::debug_feature`] so the two share the setting.
 
@@ -13,7 +13,10 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::mesh::{SKINNED_STRIDE, STATIC_STRIDE};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
-use euc_renderer::{bin_front_face, bin_is_mirrored, bin_is_skinned, BinPipelines, DRAW_BINS};
+use euc_renderer::{
+    bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided, BinPipelines,
+    DRAW_BINS,
+};
 use euc_renderer::{
     BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
     RenderGraph, ResourceUse, UseKind, View, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_COUNTS,
@@ -21,9 +24,9 @@ use euc_renderer::{
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, ColorTarget, CompareFunction, CullMode, DepthState, Format,
-    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindingType, BlendMode, ColorTarget, CompareFunction, DepthState, Format, GraphicsPipelineDesc,
+    IndexFormat, LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 /// The setting that picks the geometry debug view.
@@ -187,14 +190,19 @@ impl RenderFeature for GeometryDebugFeature {
                 } else {
                     ""
                 };
+                let sides = if bin_is_two_sided(bin) {
+                    ".two_sided"
+                } else {
+                    ""
+                };
                 let mut desc = GraphicsPipelineDesc::new(
-                    format!("geometry.debug.{fragment}.{vertex}{mirrored}"),
+                    format!("geometry.debug.{fragment}.{vertex}{mirrored}{sides}"),
                     ctx.shaders.stage(&source, vertex),
                 );
                 desc.fragment = Some(ctx.shaders.stage(&source, fragment));
                 desc.vertex_buffers = vec![vertex_layout(skinned)];
                 desc.raster = RasterState {
-                    cull: CullMode::Back,
+                    cull: bin_cull(bin),
                     front_face: bin_front_face(bin),
                     ..RasterState::default()
                 };
@@ -214,7 +222,7 @@ impl RenderFeature for GeometryDebugFeature {
                     PipelineDesc::Graphics(desc),
                 )?);
             }
-            Ok::<_, RenderError>([out[0], out[1], out[2], out[3]])
+            Ok::<_, RenderError>(std::array::from_fn(|i| out[i]))
         };
         self.gpu = Some(DebugGpu {
             lod: make("fs_geo_lod", CompareFunction::GreaterEqual)?,
