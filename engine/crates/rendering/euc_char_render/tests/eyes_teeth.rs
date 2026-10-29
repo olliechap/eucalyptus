@@ -495,9 +495,9 @@ fn pupil_centroid(size: u32, pupil: impl Fn(usize) -> bool) -> f32 {
 
 /// Seen from the side, the iris behind the cornea shifts towards the viewer, by as much as the
 /// refracted ray through the chamber predicts (within 10 % or half a pixel; lavapipe is within
-/// 0.12 px, and a straight ray shifts 30 % further). Away from the rings, each pixel's mask and
-/// albedo are the twin's, which a chamber without the dome's falloff misses. Away from the rings, each pixel's mask and albedo
-/// are the twin's.
+/// 0.12 px, and a straight ray shifts a third further: 6.96 px against 5.29). Away from the
+/// rings, each pixel's mask and albedo are the twin's, which a chamber without the dome's
+/// falloff misses.
 #[test]
 fn the_iris_shifts_as_the_refracted_ray_predicts() {
     let profile = eye_profile(2.5);

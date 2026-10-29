@@ -276,6 +276,9 @@ mod tests {
         assert!(EYE_WGSL.contains(&format!("EYE_IRIS_NORM: f32 = {EYE_IRIS_NORM:?};")));
         assert!(EYE_WGSL.contains(&format!("EYE_IOR: f32 = {CORNEA_IOR:?};")));
         assert!(EYE_WGSL.contains(&format!("EYE_F0: f32 = {EYE_F0:?};")));
+        // The iris lobe's Fresnel is the tear film's, not one of its own.
+        assert!(EYE_WGSL
+            .contains("return EYE_F0 + (1.0 - EYE_F0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);"));
     }
 
     #[test]

@@ -318,7 +318,7 @@ needs an eviction call the RHI's pipeline cache does not have.
 `EYE_IRIS_NORM` is 1.3368 for it (N1). `the_iris_shifts_as_the_refracted_ray_predicts` replaces
 `the_iris_shifts_towards_the_viewer`: a CPU twin traces the eyeball, refracts with `CORNEA_IOR` and
 walks the dome's depth; the pupil's shift must be within 10 % or 0.5 px of it (tighter than the
-review's 25 %, as lavapipe lands within 0.12 px and a straight ray only 30 % off), and every pixel
+review's 25 %, as lavapipe lands within 0.12 px and a straight ray only a third off), and every pixel
 away from the rings must match its mask and albedo, which a chamber without the falloff fails
 (N3). N5, N6, N7 and N9 are documented under the spec's Limits, and the teeth wrap and the iris lobe
 say "over the hemisphere" (N8). N4 (a per-device sRGB table) is not done: the portable interval
