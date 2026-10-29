@@ -368,6 +368,24 @@ sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct dra
 `two_sided_materials_draw_their_back_faces_through_culling` (geometry) and
 `two_sided_default_translucent_boxes_draw_their_far_faces_first` (a thick box seen across a corner against the CPU twin, each far face lit by its own normal).
 
+### REND-17 Render interpolation of ticked transforms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | KERN-07 | todo |
+
+**Scope.** Extraction draws moving render instances between their last two tick transforms at
+`TickClock::alpha()` (the spec's `FrameContext::tick_alpha`): position lerped, rotation slerped,
+and a teleport flag that skips the blend for one tick. The alpha and each entity's previous-tick
+transform are published to the frame (for example a `TickAlpha` resource and a cosmetic
+`PreviousTransform` that is not in state hashes), so gameplay's frame presentation (GAME-28) frames
+exactly what is drawn. Simulation never reads either. Headless runs skip the work. Tests: at a
+60 Hz tick and 240 Hz frames, a body moving at constant speed is drawn at evenly spaced positions;
+alpha 0 and 1 give the previous and current transforms bit for bit; a teleport draws no in-between
+frame; the determinism double run is unchanged.
+
+**Spec.** Renderer spec (`FrameContext`, Kernel integration point); runtime-kernel `TickClock`.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

@@ -214,7 +214,10 @@ impl CameraRig {
         }
     }
 
-    /// Moves the rig to frame `pose`.
+    /// Moves the rig `dt` seconds toward framing `pose`. A `dt` of 0 (or NaN, or negative) holds
+    /// the rotation lag where it is; position, collision and, with no `rotation_lag`, the look still
+    /// update. Set `started` to false for a cut (a teleport, a respawn, a new pawn): the next update
+    /// snaps to the pose.
     pub fn update(
         &mut self,
         query: &SceneQuery,
@@ -226,11 +229,11 @@ impl CameraRig {
         let pitch = pose
             .pitch
             .clamp(p.min_pitch_deg.to_radians(), p.max_pitch_deg.to_radians());
-        if !self.started || p.rotation_lag <= 0.0 || dt <= 0.0 {
+        if !self.started || p.rotation_lag <= 0.0 {
             self.yaw = pose.yaw;
             self.pitch = pitch;
             self.started = true;
-        } else {
+        } else if dt > 0.0 {
             let a = 1.0 - (-dt / p.rotation_lag).exp();
             self.yaw = wrap(self.yaw + wrap(pose.yaw - self.yaw) * a);
             self.pitch += (pitch - self.pitch) * a;

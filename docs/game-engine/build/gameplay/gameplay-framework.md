@@ -20,6 +20,8 @@
   (`AttributeSet`, `aggregate`).
 - GAME-12 (review): `src/aim.rs` (`AimRig`, `AimStance`, `solve_aim`, `look_angles_to`), the converging
   over-the-shoulder aim weapons and bots use, and the rigs in `euc_gameplay_camera`.
+- GAME-24 (review): `src/present.rs` (`present_cameras`, `CameraPresentation`), per-frame camera
+  presentation.
 - GAME-11 (review): missions in the game live in `euc_narrative::mission` (narrative depends on
   gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
@@ -275,21 +277,28 @@ latch (input spec item 11) instead of on the fixed tick.
 
 **Built.** `euc_gameplay::present_cameras(world, frame_dt, latched)` moves every `CameraRig` by one
 rendered frame and writes its `CameraView`, in entity order; the rig `latched` names looks along the
-`LatchedView` input returned at `LateLatch` (`InputRuntime::late_latch`), and every other rig along
-its pawn's tick view. The shoulder point is recomputed with the latched yaw, so a third-person camera
-turns about the right shoulder within the frame. Rotation lag and the collision sweep run at the
-frame's `dt` (lag is exponential, so four 1/240 s frames land where one 1/60 s frame does). A game
-opts in by putting the resource `CameraPresentation::Frame` in the world; `gameplay.camera` then does
-nothing, and with the default `CameraPresentation::Tick` it runs the rigs on the tick as before.
+view input latched this frame, and every other rig along its pawn's tick view. The shoulder point is
+recomputed with the latched yaw, so a third-person camera turns about the right shoulder within the
+frame. Rotation lag and the collision sweep run at the frame's `dt` (lag is exponential, so four
+1/240 s frames land where one 1/60 s frame does). A game opts in by putting the resource
+`CameraPresentation::Frame` in the world; `gameplay.camera` then does nothing, `present_cameras` does
+nothing without it, and the default `CameraPresentation::Tick` runs the rigs on the tick as before.
 Both paths share one function (`frame_rig`), which reads the pawn, its aim rig and the physics query
 snapshot and writes only `CameraRig` and `CameraView`, neither of which any simulation system reads.
-Tests (`tests/present.rs`): 120 ticks with four latched presents a tick give bit-identical movement
-traces and `PawnInput` to the tick-presented run; the latched yaw reaches the view and the shoulder
-but not `PawnInput`; lag at 60 and 240 frames a second agrees to 1e-5; the default stays tick
-presentation; NaN, infinite and negative frame times keep the view finite. Not built: camera shake
-(no shake exists yet in the engine), and interpolating the pawn's position between ticks, so between
-ticks the camera turns at the frame rate but follows the pawn at the tick rate. Provisional on:
-GAME-12 (review), INPUT-02 (review).
+To call it, a game registers a `FramePhase::LateLatch` callback with an order above 0 (after
+`input.late_latch`, before `Extract`), reads the view with `runtime.look.as_ref().map(LookLatch::latched)`,
+names the rig of the controller `LookLatch::player` drives, and passes the unscaled `ctx.frame.dt`.
+One GAME-12 rule changed: `CameraRig::update` with a `dt` of 0 (or NaN, or negative) now holds the
+rotation lag instead of snapping it, so a paused or repeated frame does not pop; `started = false`
+stays the explicit cut, and the tick path, whose `dt` is always positive, is unchanged. Tests
+(`tests/present.rs`, `euc_gameplay_camera/tests/rig.rs`): 120 ticks with four latched presents a tick
+give bit-identical movement traces and `PawnInput` to the tick-presented run; the latched yaw reaches
+the view and the shoulder but not `PawnInput`; a second rig on the same pawn keeps the tick's view;
+lag at 60 and 240 frames a second agrees to 1e-5; `present_cameras` does nothing in `Tick` mode; a
+frame time of 0, NaN, infinity or -1 holds the lag; a cut still snaps. Not built: camera shake
+(GAME-30), and interpolating the pawn between ticks (GAME-28, on REND-17), so between ticks the camera
+turns at the frame rate but follows the pawn at the tick rate; the engine calling `present_cameras`
+for windowed clients is GAME-29. Provisional on: GAME-12 (review), INPUT-02 (review).
 
 ### GAME-13 Prediction declarations and keys
 
@@ -422,6 +431,67 @@ read one value per pawn, and add a test that the crosshair's world point and the
 coincide. Found while building VER-04, whose cases set `AimOrigin` to 1.6 m explicitly.
 
 **Spec.** This module's spec, camera and weapons sections.
+
+### GAME-28 Interpolated follow target for frame presentation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | GAME-24, REND-17 | todo |
+
+**Scope.** With `CameraPresentation::Frame`, the rigs frame the pawn where the renderer draws it:
+`frame_rig` takes the pawn's position, crouch eye drop and `AimStance` blends (aim fraction and
+shoulder side) between the last two ticks at the tick alpha REND-17 publishes, from the same
+previous-tick state the pawn mesh uses, so camera and pawn move together at the frame rate and the
+zoom and shoulder swap no longer step at tick rate. A discontinuity (teleport, respawn, possession
+change) does not interpolate. The tick path, `PawnInput` and every authoritative read are
+unchanged. The cosmetic third-person reticle is projected from `solve_aim` on the latched look, so
+it stays on the screen centre between ticks. Tests: at a 60 Hz tick and 240 Hz presents, a
+sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; alpha
+0 gives today's view bit for bit; a respawn does not sweep the camera across the map;
+`presentation_never_feeds_back_into_simulation` still passes.
+
+**Spec.** This module's spec (camera, the Decided aim item); renderer spec `FrameContext::tick_alpha`;
+runtime-kernel `TickClock::alpha`.
+
+### GAME-29 Engine-driven frame presentation for windowed clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-24, GAME-28, KERN-07 | todo |
+
+**Scope.** The engine, not each game, calls `present_cameras`. A driver registered by the windowed
+client (in `euc_client`, L5, which may depend on `euc_gameplay`; or a client feature of
+`euc_gameplay`; the expansion chooses) runs in `FramePhase::LateLatch` after `input.late_latch`,
+reads `LookLatch::latched` for the look player, maps its `PlayerSlot` to that controller's rig, and
+calls `present_cameras` with the unscaled frame `dt`. Installing the driver sets
+`CameraPresentation::Frame`, so the mode follows from whether a frame driver exists: windowed
+clients present per frame, while headless, server, bot, scenario and determinism runs stay on
+`Tick` with nothing to forget. A dev warning fires when `Frame` is set and no present has run for a
+second. The expansion also settles N5 of the GAME-24 review: either presentation state is left out
+of `snapshot_ron` state hashes, or determinism runs are documented as `Tick`-only. Tests: a
+headless client run gets per-frame views without game code; a headless world without the driver
+still gets tick views; the determinism double run is unchanged.
+
+**Spec.** This module's spec; input spec item 11 and "Late-latch look"; runtime-kernel "Game client".
+
+### GAME-30 Camera shake as a frame-rate cosmetic layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-24 | todo |
+
+**Scope.** `euc_gameplay_camera` gains additive shake (rotation, plus translation kept inside the
+collision sweep), as data on the rig: amplitude, frequency and decay per shake. Gameplay's
+`Output` events start shakes through a mapping the game registers; the engine names no game event.
+Each shake is a seeded continuous function of the time since it started, evaluated in `frame_rig`,
+so 60 Hz and 240 Hz presents show the same offset at the same moment and replays match. Shake never
+reaches aim or `PawnInput`. A player scale (a new `gameplay.camera.shake_scale` row in
+`gameplay-framework.settings.ron`, `live: true` only once the rig reads it) and the reduced-motion
+profile turn it down or off. Tests: offsets agree within 1e-5 at 60 and 240 Hz presents at the same
+times; movement traces and `PawnInput` are bit-identical with and without shake; scale 0 gives none.
+
+**Spec.** This module's spec (camera cosmetic layers, the Decided aim item); post-upscaling's
+reduced-motion profile; player-settings.
 
 ## Module rules for implementers
 

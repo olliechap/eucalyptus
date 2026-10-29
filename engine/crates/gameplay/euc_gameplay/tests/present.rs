@@ -97,10 +97,55 @@ fn the_latched_look_reaches_the_view_and_not_the_pawn() {
     assert!((rel.x - expect.x).abs() < 1e-3, "{rel:?} {expect:?}");
     assert!((rel.z - expect.z).abs() < 1e-3, "{rel:?} {expect:?}");
     assert_eq!(h.world.get::<PawnInput>(h.pawn).unwrap().0.look_yaw, 0.0);
-    // A rig the latch does not name follows its pawn's tick view.
-    present_cameras(&mut h.world, TICK, None);
-    let v = view(&h);
-    assert!((yaw_of(v.rotation).y).abs() < 1e-6, "{:?}", v.rotation);
+}
+
+#[test]
+fn a_rig_the_latch_does_not_name_follows_the_tick() {
+    let mut h = harness(CameraRig::default(), true);
+    // A second rig on the same pawn, such as a spectator's or a kill cam.
+    let other = h.world.spawn();
+    let pawn = h.pawn;
+    h.world
+        .insert(
+            other,
+            CameraRig {
+                target: Some(pawn),
+                ..CameraRig::default()
+            },
+        )
+        .unwrap();
+    h.step(MoveIntent::idle_at(0.0));
+    let controller = h.controller;
+    present_cameras(&mut h.world, TICK, Some((controller, &latched(0.5, 0.0))));
+    let latched_view = view(&h);
+    let other_view = *h.world.get::<CameraView>(other).unwrap();
+    let want = Quat::from_axis_angle(Vec3::UP, 0.5);
+    assert!((latched_view.rotation.y - want.y).abs() < 1e-6);
+    assert!(
+        yaw_of(other_view.rotation).y.abs() < 1e-6,
+        "{:?}",
+        other_view.rotation
+    );
+}
+
+#[test]
+fn present_does_nothing_in_tick_mode() {
+    let lagged = CameraRig {
+        params: camera::CameraParams {
+            rotation_lag: 0.1,
+            ..camera::CameraParams::default()
+        },
+        ..CameraRig::default()
+    };
+    let mut h = harness(lagged, false);
+    h.step(MoveIntent::idle_at(0.0));
+    h.step(MoveIntent::idle_at(1.0));
+    let rig = h.world.get::<CameraRig>(h.controller).unwrap().clone();
+    let before = view(&h);
+    let controller = h.controller;
+    present_cameras(&mut h.world, TICK, Some((controller, &latched(2.0, 0.0))));
+    assert_eq!(*h.world.get::<CameraRig>(h.controller).unwrap(), rig);
+    assert_eq!(view(&h), before);
 }
 
 #[test]
@@ -146,7 +191,7 @@ fn tick_presentation_is_the_default() {
 }
 
 #[test]
-fn bad_frame_times_keep_the_view_finite() {
+fn zero_frame_time_holds_the_lag() {
     let lagged = CameraRig {
         params: camera::CameraParams {
             rotation_lag: 0.1,
@@ -158,8 +203,16 @@ fn bad_frame_times_keep_the_view_finite() {
     h.step(MoveIntent::idle_at(0.0));
     present_cameras(&mut h.world, TICK, None);
     h.step(MoveIntent::idle_at(1.0));
-    for dt in [f32::NAN, f32::INFINITY, -1.0] {
+    present_cameras(&mut h.world, TICK, None);
+    let yaw = h.world.get::<CameraRig>(h.controller).unwrap().yaw;
+    assert!(yaw > 0.0 && yaw < 1.0, "{yaw}");
+    for dt in [0.0, f32::NAN, f32::INFINITY, -1.0] {
         present_cameras(&mut h.world, dt, None);
+        assert_eq!(
+            h.world.get::<CameraRig>(h.controller).unwrap().yaw,
+            yaw,
+            "dt {dt}"
+        );
         let v = view(&h);
         assert!(v.position.0.x.is_finite() && v.rotation.w.is_finite());
     }
