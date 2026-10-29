@@ -1052,6 +1052,9 @@ impl Device {
     }
 
     /// Destroys the buffer once the GPU has finished the work submitted so far.
+    ///
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_buffer(&self, buffer: Buffer) {
         if self.resources_mut().buffers.retire(buffer.raw()) {
             self.retire(Retired::Buffer(buffer.raw()));
@@ -1273,6 +1276,9 @@ impl Device {
     }
 
     /// Destroys the texture once the GPU has finished the work submitted so far.
+    ///
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_texture(&self, texture: Texture) {
         if self.resources_mut().textures.retire(texture.raw()) {
             self.retire(Retired::Texture(texture.raw()));
@@ -1334,9 +1340,16 @@ impl Device {
         Ok(TextureView(handle))
     }
 
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_texture_view(&self, view: TextureView) {
         if self.resources_mut().views.retire(view.raw()) {
             self.retire(Retired::View(view.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture_view on stale handle {view:?}"),
+            );
         }
     }
 
@@ -1429,9 +1442,16 @@ impl Device {
         ))
     }
 
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_sampler(&self, sampler: Sampler) {
         if self.resources_mut().samplers.retire(sampler.raw()) {
             self.retire(Retired::Sampler(sampler.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_sampler on stale handle {sampler:?}"),
+            );
         }
     }
 
@@ -1488,9 +1508,16 @@ impl Device {
         Ok(BindGroup(self.resources_mut().bind_groups.insert(raw)))
     }
 
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_bind_group(&self, group: BindGroup) {
         if self.resources_mut().bind_groups.retire(group.raw()) {
             self.retire(Retired::BindGroup(group.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_bind_group on stale handle {group:?}"),
+            );
         }
     }
 
@@ -1682,9 +1709,16 @@ impl Device {
         )))
     }
 
+    /// A stale or already destroyed handle logs one `InvalidHandle` and is otherwise ignored, in
+    /// every build and whatever `rhi.validate` says.
     pub fn destroy_timestamp_pool(&self, pool: TimestampPool) {
         if self.resources_mut().timestamps.retire(pool.raw()) {
             self.retire(Retired::Timestamps(pool.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_timestamp_pool on stale handle {pool:?}"),
+            );
         }
     }
 

@@ -621,14 +621,109 @@ that owner's approval.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | RHI-09 | todo |
+| P3b | S | RHI-09 | review |
 
-**Scope.** A second destroy of any handle kind (sampler, view, bind group, bind group layout,
-timestamp pool, pipeline, as well as buffer and texture) logs one `InvalidHandle` and does nothing
-else, as buffers and textures do now. The seeded use-after-destroy suite in the module spec relies
-on it.
+**Goal.** Destroying a stale handle of any kind the RHI can destroy (buffer, texture, texture view,
+sampler, bind group, timestamp pool), whether a second destroy or a destroy after the slot was
+reused, logs exactly one `ValidationKind::InvalidHandle` and changes nothing else, in every build.
+Today buffers and textures do; `destroy_texture_view`, `destroy_sampler`, `destroy_bind_group` and
+`destroy_timestamp_pool` return silently.
 
-**Tests.** In `tests/cts/lifetime.rs`: `every_handle_kind_reports_a_second_destroy`.
+**Read first.** Module spec: Resource model, Implementation status, Testing (the seeded-bug row).
+`src/device.rs` (the six `destroy_*` calls, `report`, `set_validation`), `src/handle.rs`
+(`Pool::retire`), `src/validation.rs` (`ErrorLog`); `tests/cts/lifetime.rs`
+(`destroying_twice_is_not_fatal`, `a_stale_handle_never_reaches_the_new_resource`); RHI-09's Built
+paragraph above.
+
+**Change.**
+- `src/device.rs`: the four calls get `destroy_buffer`'s `else` branch, with the messages
+  `"destroy_texture_view on stale handle {view:?}"`, `"destroy_sampler on stale handle {sampler:?}"`,
+  `"destroy_bind_group on stale handle {group:?}"` and `"destroy_timestamp_pool on stale handle {pool:?}"`.
+  Each of the six destroy calls gets the doc line: "A stale or already destroyed handle logs one
+  `InvalidHandle` and is otherwise ignored, in every build and whatever `rhi.validate` says."
+- `tests/cts/lifetime.rs`: the tests below. `destroying_twice_is_not_fatal` stays.
+- Nothing else: `Pool`, `ErrorLog`, `Retired`, pipelines and layouts are untouched.
+
+**What is reported, where, and when.**
+- What: one `RhiValidationError` (code 1, `InvalidHandle`) per stale destroy, its message starting
+  with the call's name and naming the handle.
+- Where: the device's validation log, read with `Device::take_validation_errors`, counted by
+  `validation_error_count` and kept among the newest errors a device-lost report carries. No
+  panic, no log line, no `Result`.
+- When: debug and release builds, `rhi.validate` on or off. Handle checks are not part of
+  `rhi.validate` (`Device::set_validation`: "Handle checks stay on"), as for buffers and textures.
+- Cost: a correct program pays nothing new. `Pool::retire` already checks the generation; the
+  report runs only on its `false` branch (one `String`, two short locks), never on the recording
+  path. It is not compiled out in release, so a device-lost report from the field still shows it.
+
+**API.** None. No signature changes.
+
+**Steps.**
+1. The four `else` branches.
+2. The doc lines.
+3. The tests.
+4. Docs.
+
+Decision made: bind group layouts and pipelines are left out. Neither has a destroy call, and
+neither is owned by its caller: layouts are interned by description and shared by every caller
+that asks for the same one, and pipelines belong to `PipelineCache`, keyed by content. Releasing
+superseded pipelines is RHI-25's.
+
+**Tests.** In `tests/cts/lifetime.rs`:
+- `every_handle_kind_reports_a_second_destroy`: create one of each of the six kinds and take the
+  log. Destroy each once: no errors. Destroy each again: exactly six errors, all `InvalidHandle`, in
+  call order, each message starting with its call's name. `validation_error_count` rises by
+  exactly six. `memory_report().pending_destroy` is the same after the second round as after the
+  first. No panic. The device then submits a frame and reads back a fresh buffer.
+- `stale_destroys_report_with_validation_off`: after `device.set_validation(false)`, the same second
+  destroys still log six `InvalidHandle`.
+- `stale_destroy_after_reuse_spares_the_new_resource`: for a view, a sampler, a bind group and a
+  timestamp pool, destroy one, wait idle and collect garbage, create another of the same kind, then
+  destroy the old handle again. There is exactly one `InvalidHandle`, and the new object still works
+  (a call that uses it succeeds without an error). Do not assert that the slot was reused; on this
+  backend it is, and on a native backend the test still holds.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_rhi --test cts`; `cargo run -p xtask -- ci`.
+- No other crate's test newly logs `InvalidHandle`. If one does, it has found a real double
+  destroy: list it in the PR and stop and ask; do not silence it or loosen that test.
+- Module spec, Implementation status: one sentence for the promise, and one saying bind group
+  layouts and pipelines have no destroy call and why. This build spec gets a Built paragraph, and
+  `progress.md`'s RHI row is updated. Status `review`.
+
+**Review.**
+- Protected area (`engine/crates/*/euc_rhi*/**`): the architect signs off before merge.
+- Misuse is a validation error, never a panic (module rule 1). The success path is unchanged and
+  nothing is behind `cfg(debug_assertions)`.
+- No behaviour changes beyond the four reports.
+
+**Built.** `destroy_texture_view`, `destroy_sampler`, `destroy_bind_group` and `destroy_timestamp_pool`
+log `"destroy_<kind> on stale handle <handle>"` as one `InvalidHandle` on `Pool::retire`'s `false`
+branch, as buffers and textures already did; all six carry the doc line. Tests in
+`tests/cts/lifetime.rs`: `every_handle_kind_reports_a_second_destroy`,
+`stale_destroys_report_with_validation_off` and `stale_destroy_after_reuse_spares_the_new_resource`
+(the new view clears, the new sampler binds, the new bind group dispatches and writes, the new pool
+resolves and reads back, each with no error). Dropping any one of the four reports fails all three.
+No other crate's test newly logs `InvalidHandle` (`xtask ci`). Provisional on: RHI-09 (review).
+
+### RHI-25 Release superseded pipelines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | RHI-05 | todo |
+
+**Scope.** Pipelines stay in `PipelineCache` for the device's lifetime, so hot reload
+([materials-shaders](../../modules/rendering/materials-shaders.md), Hot reload) and long sessions
+grow it without bound. Add a release path that the cache owns, not its callers: either a
+superseded pipeline released once the frames that used it complete (deferred like every destroy),
+or eviction of entries unused for a number of frames. Binding a released handle is a validation
+error, never a panic, and the on-disk key index is unaffected. Bind group layouts stay interned
+(bounded by distinct descriptions) unless the soak shows growth. Tests: 100 hot-reload swaps leave
+`memory_report().pipelines` flat; binding a released handle logs one error.
+
+**Spec.** Pipelines and the pipeline cache; Testing, the soak row.
 
 ## Module rules for implementers
 
