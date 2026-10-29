@@ -132,7 +132,7 @@ and `impl FieldInfo { pub fn hints(&self) -> impl Iterator<Item = EditorHint> + 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REFL-02 | todo |
+| P3b | S | REFL-02 | review |
 
 **Goal.** Confirm the opaque `Attr` path carries `#[replicated]` and per-field quantiser profiles to
 the replication registry without a second parser.
@@ -140,10 +140,18 @@ the replication registry without a second parser.
 **Read first.** Module spec [Evolution path](../../modules/core/reflection.md#evolution-path) v1.x;
 replication spec's `#[replicated]` section; REPL-02.
 
-**Tests.** A fixture type with replication attributes appears in `TypeInfo` with the exact keys
-REPL-02 reads.
+Chosen by a design review on 2026-10-29: `#[replicated]` is a helper of replication's
+`#[derive(Replicated)]`, which Reflect reads but does not declare; `#[net]` is declared by Reflect;
+values are canonical text in the reflection spec's attribute value grammar.
 
-**Done when.** `cargo test -p euc_reflect -p euc_replication`; `cargo run -p xtask -- ci`.
+**Tests.** `tests/replication_attrs.rs`: `net_attrs_reach_field_info`, `values_are_canonical`,
+`whitespace_does_not_change_attrs`, `net_on_tuple_and_variant_fields`, `reflection_stays_ignorant`,
+`no_key_collision`, `value_shape_unchanged`. Unit tests in `euc_reflect_macros` for the
+`replicated` keys and marker and the placement and grammar errors. `compile_fail` doctests on
+`euc_reflect::Reflect` for each rejected form, and for `#[replicated]` without
+`derive(Replicated)`. The compiled fixture with `replicated.*` keys moves to REPL-02.
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** Reflection stays ignorant of what the keys mean.
 

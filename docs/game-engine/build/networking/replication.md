@@ -37,7 +37,9 @@ stubs, in the workspace and `LAYERS`, with a client and server plugin that do no
 **Goal.** Components marked `#[replicated]` (with quantisation, priority and owner-only attributes)
 register from reflection, with a schema hash for the handshake and codec binding through `NetCodec`.
 
-**Tests.** Unit tests; a schema golden.
+**Tests.** Unit tests; a schema golden; a fixture component's `TypeInfo` carries `replicated`,
+`replicated.*` and `net.*` (the REFL-04 keys), and `T::DESC` equals the runtime parse of those attrs;
+`#[replicated]` without the derive and an unknown key are compile errors (`compile_fail` doctests).
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 

@@ -22,9 +22,17 @@
 //! (`0`, `1`... for a tuple struct). An enum becomes a `Value::Enum` whose payload is `Unit` for
 //! a unit variant and a `Value::Struct` named after the variant otherwise. Every type parameter
 //! gets a `Reflect` bound.
+//!
+//! Two foreign attributes are stored for the modules that own them, without interpretation
+//! (REFL-04): `#[net(k = v, ...)]` on a field becomes `net.<k>` attrs, and `#[replicated(...)]` on
+//! a type becomes a `replicated` marker and `replicated.<k>` attrs, all in source order with
+//! values as canonical text. See `foreign.rs` for the grammar.
 
 #![forbid(unsafe_code)]
 
+mod foreign;
+
+use foreign::Place;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -34,7 +42,7 @@ use syn::{
 };
 
 /// Implements `euc_reflect::Reflect` and its `TypeInfo`. See the crate docs.
-#[proc_macro_derive(Reflect, attributes(reflect))]
+#[proc_macro_derive(Reflect, attributes(reflect, net))]
 pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(input)
@@ -188,10 +196,27 @@ fn parse_hints(
     })
 }
 
-/// The `#[reflect(...)]` on the type itself.
-fn type_attrs(attrs: &[Attribute]) -> Result<Vec<AttrArg>> {
+/// Moves foreign entries into `out` as attrs.
+fn push_foreign(entries: Vec<foreign::Entry>, out: &mut Vec<AttrArg>) {
+    out.extend(
+        entries
+            .into_iter()
+            .map(|(key, value)| AttrArg { key, value }),
+    );
+}
+
+/// The `#[reflect(...)]` and `#[replicated(...)]` on the type itself, in source order.
+fn type_attrs(attrs: &[Attribute], type_name: &str) -> Result<Vec<AttrArg>> {
     let mut out = Vec::new();
-    for attr in attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+    let mut foreign = foreign::Reader::new(Place::Type(type_name));
+    for attr in attrs {
+        if let Some(entries) = foreign.read(attr)? {
+            push_foreign(entries, &mut out);
+            continue;
+        }
+        if !attr.path().is_ident("reflect") {
+            continue;
+        }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("attr") {
                 parse_attr_list(&meta, &mut out)
@@ -263,7 +288,15 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
             hints: Vec::new(),
             doc: doc_text(&field.attrs),
         };
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+        let mut foreign = foreign::Reader::new(Place::Field(&field_name));
+        for attr in &field.attrs {
+            if let Some(entries) = foreign.read(attr)? {
+                push_foreign(entries, &mut parsed.attrs);
+                continue;
+            }
+            if !attr.path().is_ident("reflect") {
+                continue;
+            }
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("skip") {
                     parsed.skip = true;
@@ -288,7 +321,9 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
         if parsed.skip && (parsed.default || !parsed.attrs.is_empty() || !parsed.hints.is_empty()) {
             return Err(Error::new_spanned(
                 field,
-                format!("field `{field_name}` is `skip`, so it takes no other reflect attribute"),
+                format!(
+                    "field `{field_name}` is `skip`, so it takes no other reflect or net attribute"
+                ),
             ));
         }
         parsed.name = name;
@@ -363,6 +398,7 @@ fn from_fields(shape: &Fields, fields: &[Field]) -> TokenStream {
 }
 
 fn variant_name(variant: &syn::Variant) -> Result<String> {
+    foreign::reject_all(&variant.attrs, Place::Variant(&variant.ident.to_string()))?;
     let mut name = variant.ident.to_string();
     for attr in variant
         .attrs
@@ -389,7 +425,7 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
 fn expand(input: DeriveInput) -> Result<TokenStream> {
     let ident = &input.ident;
     let type_name = ident.to_string();
-    let attrs = attr_tokens(&type_attrs(&input.attrs)?);
+    let attrs = attr_tokens(&type_attrs(&input.attrs, &type_name)?);
 
     let mut generics = input.generics.clone();
     for param in &mut generics.params {
