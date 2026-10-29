@@ -27,8 +27,8 @@ pub use graph::{
 };
 pub use modules::{InputDesc, ModuleDesc, ModuleRegistry, VfxModule};
 pub use v1::{
-    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
-    VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, DEFAULT_NORMAL_BEND,
-    EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT, MAX_EMITTER_PARTICLES, MAX_KEYS, MAX_MATERIAL_NAME,
-    STEP_HZ,
+    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, MeshShape, SpriteBlend,
+    VfxAssetError, VfxCategory, VfxDeterminism, VfxRenderer, VfxSystem, ASSET_VERSION,
+    DEFAULT_BEAM_LENGTH_S, DEFAULT_NORMAL_BEND, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
+    MAX_EMITTER_PARTICLES, MAX_KEYS, MAX_MATERIAL_NAME, STEP_HZ,
 };

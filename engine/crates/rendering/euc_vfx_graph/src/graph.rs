@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::flipbook::{FlipbookEnd, FlipbookMode};
 use crate::v1::{
-    material_name_ok, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
-    VfxCategory, VfxDeterminism, VfxSystem,
+    material_name_ok, CompiledSystem, EmitterDesc, EmitterModule, MeshShape, SpriteBlend,
+    VfxAssetError, VfxCategory, VfxDeterminism, VfxSystem,
 };
 use crate::{ModuleDesc, ModuleRegistry};
 
@@ -263,6 +263,17 @@ fn v3(v: [f32; 3]) -> ParamValue {
     ParamValue::Vec3((v[0], v[1], v[2]))
 }
 
+fn blend_choice(blend: SpriteBlend) -> ParamValue {
+    ParamValue::Choice(
+        match blend {
+            SpriteBlend::Alpha => "Alpha",
+            SpriteBlend::Additive => "Additive",
+            SpriteBlend::Premultiplied => "Premultiplied",
+        }
+        .into(),
+    )
+}
+
 fn node(module: &str, stage: Stage, inputs: Vec<(&str, ParamValue)>) -> Node {
     Node {
         module: module.into(),
@@ -369,23 +380,67 @@ fn node_of(m: &EmitterModule) -> Node {
             name,
             Stage::Render,
             vec![
-                (
-                    "blend",
-                    ParamValue::Choice(
-                        match blend {
-                            SpriteBlend::Alpha => "Alpha",
-                            SpriteBlend::Additive => "Additive",
-                            SpriteBlend::Premultiplied => "Premultiplied",
-                        }
-                        .into(),
-                    ),
-                ),
+                ("blend", blend_choice(*blend)),
                 ("soft_m", Float(*soft_m)),
                 (
                     "material",
                     ParamValue::Material(material.clone().unwrap_or_default()),
                 ),
                 ("normal_bend", Float(*normal_bend)),
+            ],
+        ),
+        EmitterModule::Ribbon { blend, material } => node(
+            name,
+            Stage::Render,
+            vec![
+                ("blend", blend_choice(*blend)),
+                (
+                    "material",
+                    ParamValue::Material(material.clone().unwrap_or_default()),
+                ),
+            ],
+        ),
+        EmitterModule::Beam {
+            blend,
+            material,
+            length_s,
+        } => node(
+            name,
+            Stage::Render,
+            vec![
+                ("blend", blend_choice(*blend)),
+                (
+                    "material",
+                    ParamValue::Material(material.clone().unwrap_or_default()),
+                ),
+                ("length_s", Float(*length_s)),
+            ],
+        ),
+        EmitterModule::Mesh {
+            shape,
+            material,
+            stretch,
+            spin_rps,
+        } => node(
+            name,
+            Stage::Render,
+            vec![
+                (
+                    "shape",
+                    ParamValue::Choice(
+                        match shape {
+                            MeshShape::Box => "Box",
+                            MeshShape::Prism => "Prism",
+                        }
+                        .into(),
+                    ),
+                ),
+                (
+                    "material",
+                    ParamValue::Material(material.clone().unwrap_or_default()),
+                ),
+                ("stretch", Float(*stretch)),
+                ("spin_rps", Float(*spin_rps)),
             ],
         ),
         EmitterModule::Flipbook {
@@ -761,6 +816,40 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
                 soft_m: f("soft_m"),
                 material: (!material.is_empty()).then(|| material.clone()),
                 normal_bend: f("normal_bend"),
+            }
+        }
+        "Ribbon" | "Beam" => {
+            let ParamValue::Material(material) = r.get("material") else {
+                unreachable!("validated")
+            };
+            let blend = match r.choice("blend") {
+                "Additive" => SpriteBlend::Additive,
+                "Premultiplied" => SpriteBlend::Premultiplied,
+                _ => SpriteBlend::Alpha,
+            };
+            let material = (!material.is_empty()).then(|| material.clone());
+            if r.desc.name == "Ribbon" {
+                EmitterModule::Ribbon { blend, material }
+            } else {
+                EmitterModule::Beam {
+                    blend,
+                    material,
+                    length_s: f("length_s"),
+                }
+            }
+        }
+        "Mesh" => {
+            let ParamValue::Material(material) = r.get("material") else {
+                unreachable!("validated")
+            };
+            EmitterModule::Mesh {
+                shape: match r.choice("shape") {
+                    "Prism" => MeshShape::Prism,
+                    _ => MeshShape::Box,
+                },
+                material: (!material.is_empty()).then(|| material.clone()),
+                stretch: f("stretch"),
+                spin_rps: f("spin_rps"),
             }
         }
         "Flipbook" => {

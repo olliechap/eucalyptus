@@ -224,3 +224,33 @@ fn the_cook_matches_the_runtime_for_the_sprite_stage() {
         .iter()
         .any(|l| l == "materials.vfx.sprite.alpha.particle.vfx_sprite"));
 }
+
+#[test]
+fn the_cook_takes_every_renderer_stage() {
+    let mut cook = PsoCook::new(euc_materials::MaterialSettings::default());
+    for material in default_sprite_materials() {
+        cook.add_material(material).unwrap();
+    }
+    for renderer in euc_vfx::VfxRenderer::ALL {
+        for material in euc_vfx::renderers::default_materials(renderer) {
+            cook.add_material(material).unwrap();
+        }
+    }
+    for stage in euc_vfx::particle_stages() {
+        cook.add_particle_stage(stage).unwrap();
+    }
+    let labels: Vec<String> = cook
+        .manifest()
+        .unwrap()
+        .records
+        .iter()
+        .map(|r| r.label.clone())
+        .collect();
+    for label in [
+        "materials.vfx.sprite.alpha.particle.vfx_beam",
+        "materials.vfx.ribbon.additive.particle.vfx_ribbon",
+        "materials.vfx.mesh.solid.particle.vfx_mesh",
+    ] {
+        assert!(labels.iter().any(|l| l == label), "{label}: {labels:?}");
+    }
+}

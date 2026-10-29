@@ -37,7 +37,8 @@ use crate::modules::ModuleRegistry;
 pub const KERNEL_CONTRACT: &str =
     "vfx_init(job, key, serial) -> VfxInit; vfx_update(job, x, v, dt)";
 
-/// The particle layout kernels read and write: three `vec4<f32>`, 48 bytes.
+/// The particle layout kernels read and write: three `vec4<f32>`, 48 bytes. `serial` is the
+/// spawn number as an `f32` (exact to 2^24), which the spawn writes and ribbons order by.
 pub const PARTICLE_LAYOUT: &[(&str, u32)] = &[
     ("position", 0),
     ("age", 12),
@@ -45,6 +46,7 @@ pub const PARTICLE_LAYOUT: &[(&str, u32)] = &[
     ("life", 28),
     ("size", 32),
     ("seed", 36),
+    ("serial", 40),
 ];
 
 /// Errors from compiling a graph. Each names where it is.
@@ -415,7 +417,7 @@ pub(crate) fn emit_builtin(
     match name {
         // The CPU spawn schedule and the draw's parameter block hold these.
         "SpawnRate" | "SpawnBurst" | "SpawnDuration" | "ColorOverLife" | "SizeOverLife"
-        | "Sprite" | "Flipbook" => Ok(()),
+        | "Sprite" | "Ribbon" | "Beam" | "Mesh" | "Flipbook" => Ok(()),
         "Lifetime" => {
             let (min, max) = (ctx.float("min_s")?, ctx.float("max_s")?);
             ctx.set_init(

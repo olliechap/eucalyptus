@@ -185,6 +185,45 @@ impl ModuleRegistry {
                 ],
             ),
             module(
+                "Ribbon",
+                Render,
+                vec![
+                    InputDesc {
+                        name: "blend",
+                        default: ParamValue::Choice("Alpha".into()),
+                        choices: &["Alpha", "Additive", "Premultiplied"],
+                    },
+                    input("material", ParamValue::Material(String::new())),
+                ],
+            ),
+            module(
+                "Beam",
+                Render,
+                vec![
+                    InputDesc {
+                        name: "blend",
+                        default: ParamValue::Choice("Alpha".into()),
+                        choices: &["Alpha", "Additive", "Premultiplied"],
+                    },
+                    input("material", ParamValue::Material(String::new())),
+                    float("length_s", crate::DEFAULT_BEAM_LENGTH_S),
+                ],
+            ),
+            module(
+                "Mesh",
+                Render,
+                vec![
+                    InputDesc {
+                        name: "shape",
+                        default: ParamValue::Choice("Box".into()),
+                        choices: &["Box", "Prism"],
+                    },
+                    input("material", ParamValue::Material(String::new())),
+                    float("stretch", 1.0),
+                    float("spin_rps", 0.0),
+                ],
+            ),
+            module(
                 "Flipbook",
                 Render,
                 vec![

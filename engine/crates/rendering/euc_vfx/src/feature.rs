@@ -28,7 +28,7 @@
 //! [`FrameInput::time`]: euc_renderer::FrameInput
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_materials::{
@@ -59,11 +59,15 @@ use crate::debug::{
     bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
     VERTEX_FLOATS,
 };
+use crate::draw::RIBBON_SLOT;
 use crate::draw::{plan_runs, DrawKey, RunInput, MAX_DRAW_RUNS, NO_SLOT};
+use crate::renderers::{
+    default_instance_name, default_materials, mesh_tables_wgsl, renderer_stage, unlit_entry,
+    BEAM_STAGE_WGSL, MESH_STAGE_WGSL, RIBBON_STAGE_WGSL, VERTICES,
+};
 use crate::settings::VfxTier;
 use crate::sprite::{
-    default_sprite_instance_name, default_sprite_materials, sprite_stage, SPRITE_STAGE,
-    SPRITE_STAGE_WGSL,
+    default_sprite_materials, stage_layout, SPRITE_STAGE_WGSL, STAGE_PRELUDE_WGSL,
 };
 use crate::timing::PassTimings;
 use crate::world::{
@@ -71,7 +75,7 @@ use crate::world::{
     VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 use crate::{VfxError, VfxSettings};
-use euc_vfx_graph::{SpriteBlend, VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
+use euc_vfx_graph::{SpriteBlend, VfxRenderer, VfxSystem, EMITTER_PARAMS_BYTES, STEP_HZ};
 
 /// Most fixed steps one frame simulates. A frame further behind skips the rest of the time.
 pub const MAX_STEPS_PER_FRAME: u64 = 8;
@@ -139,6 +143,7 @@ struct Emitter {
     render: vec4<f32>,
     flipbook: vec4<f32>,
     sprite: vec4<f32>,
+    renderer: vec4<f32>,
 };
 fn linear_id(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
@@ -317,7 +322,7 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     particles[job.a.y + local] = Particle(
         vec4<f32>(job.origin.xyz + rotate(job.rot, pos), 0.0),
         vec4<f32>(rotate(job.rot, vel), life),
-        vec4<f32>(size, rand(key, serial, 10u), 0.0, 0.0),
+        vec4<f32>(size, rand(key, serial, 10u), f32(serial & 0xffffffu), 0.0),
     );
     atomicAdd(&counters[r], 1);
     atomicAdd(&counters[r + 2u], 1);
@@ -382,10 +387,12 @@ struct Gather {
 // instance count holding the run's particle count until `runs`.
 @group(1) @binding(3) var<storage, read_write> run_args: array<atomic<u32>>;
 @group(1) @binding(4) var<uniform> gather_u: Gather;
-// Each drawn job's run, or NO_SLOT.
+// Each drawn job's run (RIBBON_SLOT set for a ribbon's), or NO_SLOT; then each run's vertices
+// per particle.
 @group(1) @binding(5) var<storage, read> job_slots: array<u32>;
 
 const NO_SLOT: u32 = 0xffffffffu;
+const RIBBON_SLOT: u32 = 0x80000000u;
 
 fn find_job(i: u32) -> u32 {
     var lo = 0u;
@@ -417,15 +424,22 @@ fn gather(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     let g = linear_id(id, groups);
     if (g >= gather_u.counts.y) { return; }
     let j = find_job(g);
-    let slot = job_slots[j];
-    if (slot == NO_SLOT) { return; }
+    let marked = job_slots[j];
+    if (marked == NO_SLOT) { return; }
+    let slot = marked & ~RIBBON_SLOT;
     let job = jobs[j];
     let i = job.a.y + (g - job.b.x);
     let p = particles[i];
     if (p.p1.w <= 0.0) { return; }
     let d = distance(p.p0.xyz, u_view.camera_pos.xyz);
-    // draw::sort_key: the run, then the distance's top bits.
-    let key = ((1023u - slot) << 22u) | ((bitcast<u32>(max(d, 1e-6)) >> 9u) & 0x3fffffu);
+    // draw::sort_key: the run, then the distance's top bits; draw::ribbon_key: the run, then
+    // the age in spawns, oldest first. p2.z is the serial mod 2^24, and 2^22 divides 2^24, so
+    // the age survives the counter wrapping.
+    var low = (bitcast<u32>(max(d, 1e-6)) >> 9u) & 0x3fffffu;
+    if ((marked & RIBBON_SLOT) != 0u) {
+        low = (job.c.z + job.b.z - u32(p.p2.z)) & 0x3fffffu;
+    }
+    let key = ((1023u - slot) << 22u) | low;
     let at = atomicAdd(&run_args[0], 1u);
     entries[at] = vec2<u32>(key, i);
     atomicAdd(&run_args[4u + 4u * slot + 1u], 1u);
@@ -450,16 +464,18 @@ fn sort(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     }
 }
 
-// The runs' indirect draws: six vertices per particle from the run's first sorted entry.
+// The runs' indirect draws: the run's vertices per particle for each, from its first sorted
+// entry.
 @compute @workgroup_size(1)
 fn runs() {
     var start = 0u;
     for (var i = 0u; i < gather_u.counts.w; i = i + 1u) {
         let base = 4u + 4u * i;
         let count = atomicLoad(&run_args[base + 1u]);
-        atomicStore(&run_args[base], 6u * count);
+        let per = job_slots[gather_u.counts.x + i];
+        atomicStore(&run_args[base], per * count);
         atomicStore(&run_args[base + 1u], 1u);
-        atomicStore(&run_args[base + 2u], 6u * start);
+        atomicStore(&run_args[base + 2u], per * start);
         atomicStore(&run_args[base + 3u], 0u);
         start = start + count;
     }
@@ -477,6 +493,9 @@ pub struct ParticleSample {
     pub size: f32,
     /// The particle's seeded random value in [0, 1), which picks a flipbook's start frame.
     pub random: f32,
+    /// Its spawn number within its effect's emitter, below 2^24: ribbons join particles in
+    /// this order.
+    pub serial: u32,
 }
 
 /// Where a sprite draws `since` seconds after the step that left its particle at `position`
@@ -728,6 +747,7 @@ impl Vfx {
                         lifetime: f[7],
                         size: f[8],
                         random: f[9],
+                        serial: f[10] as u32,
                     });
                 }
             }
@@ -753,7 +773,8 @@ struct Gpu {
     gather: PipelineHandle,
     sort: PipelineHandle,
     runs: PipelineHandle,
-    overdraw: PipelineHandle,
+    /// The overdraw view's pipeline per renderer.
+    overdraw: [PipelineHandle; 4],
     debug_layout: BindGroupLayout,
     debug_lines: PipelineHandle,
     debug_quads: PipelineHandle,
@@ -774,8 +795,11 @@ struct Gpu {
 pub struct VfxFeature {
     shared: Arc<Mutex<Shared>>,
     runtime: SharedRuntime,
-    /// The sprite stage, once registered.
-    stage: Option<ParticleStageId>,
+    /// Each renderer's stage, once registered: the sprite's when the feature is, the others
+    /// when an effect first draws with them.
+    stages: [Option<ParticleStageId>; 4],
+    /// Effects loaded when the stages were last looked at.
+    systems_seen: u32,
     timings: PassTimings,
     gpu: Option<Gpu>,
     simulated_frame: Option<u64>,
@@ -816,7 +840,8 @@ impl VfxFeature {
                 kernel_stats: VfxKernelStats::default(),
             })),
             runtime,
-            stage: None,
+            stages: [None; 4],
+            systems_seen: 0,
             timings: PassTimings::default(),
             gpu: None,
             simulated_frame: None,
@@ -847,17 +872,29 @@ impl VfxFeature {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Registers the sprite stage and the default sprite materials, unless they are there.
-    fn register_materials(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    /// Registers `renderer`'s stage and default materials, unless they are there: the sprite's
+    /// when the feature is registered, the others when an effect that draws with them is
+    /// loaded, so scenes that load no ribbons, beams or meshes compile none of their pipelines
+    /// and the first spawn compiles nothing.
+    fn register_renderer(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+        renderer: VfxRenderer,
+    ) -> Result<(), RenderError> {
         let error = |e: euc_materials::MaterialError| {
             RenderError::Rhi(RhiError::Device(format!("vfx: {e}")))
         };
         let mut runtime = self.runtime();
-        let stage = match runtime.particle_stage(SPRITE_STAGE) {
+        let desc = renderer_stage(renderer);
+        let stage = match runtime.particle_stage(&desc.name) {
             Some(stage) => stage,
-            None => runtime.add_particle_stage(sprite_stage()).map_err(error)?,
+            None => runtime.add_particle_stage(desc).map_err(error)?,
         };
-        for material in default_sprite_materials() {
+        let materials = match renderer {
+            VfxRenderer::Sprite => default_sprite_materials().to_vec(),
+            other => default_materials(other),
+        };
+        for material in materials {
             let name = material.name.clone();
             if runtime.material(&name).is_none() {
                 runtime.add_material(material).map_err(error)?;
@@ -870,34 +907,70 @@ impl VfxFeature {
             }
         }
         drop(runtime);
-        self.stage = Some(stage);
+        self.stages[renderer.index()] = Some(stage);
+        Ok(())
+    }
+
+    /// Registers the renderers loaded effects draw with that are not registered yet.
+    fn register_loaded_renderers(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<(), RenderError> {
+        if self.stages.iter().all(Option::is_some) {
+            return Ok(());
+        }
+        let (count, wanted): (u32, BTreeSet<VfxRenderer>) = {
+            let state = self.lock();
+            let count = state.world.system_count();
+            if count == self.systems_seen {
+                return Ok(());
+            }
+            let wanted = state
+                .world
+                .loaded_renderers()
+                .into_iter()
+                .filter(|r| self.stages[r.index()].is_none())
+                .collect();
+            (count, wanted)
+        };
+        self.systems_seen = count;
+        for renderer in wanted {
+            self.register_renderer(ctx, renderer)?;
+        }
         Ok(())
     }
 
     /// Each live emitter's draw for this frame, from the material runtime. Takes the `Shared`
     /// lock and the runtime lock in turn, never both.
     fn resolve_draws(&mut self) {
-        let Some(stage) = self.stage else { return };
-        let emitters: Vec<(u32, Option<String>, SpriteBlend)> = {
+        type Live = (u32, Option<String>, SpriteBlend, VfxRenderer);
+        let emitters: Vec<Live> = {
             let mut state = self.lock();
             let live: Vec<_> = state
                 .world
                 .live_emitters()
                 .into_iter()
-                .map(|(i, e)| (i, e.material.clone(), e.blend, e.local_bounds()))
+                .map(|(i, e)| {
+                    let draw = (i, e.material.clone(), e.blend, e.renderer);
+                    (draw, e.local_bounds())
+                })
                 .collect();
-            let len = live.last().map_or(0, |(i, ..)| *i as usize + 1);
+            let len = live.last().map_or(0, |((i, ..), _)| *i as usize + 1);
             state.emitter_local_bounds = vec![([0.0; 3], [0.0; 3]); len];
-            for (i, _, _, bounds) in &live {
+            for ((i, ..), bounds) in &live {
                 state.emitter_local_bounds[*i as usize] = *bounds;
             }
-            live.into_iter().map(|(i, m, b, _)| (i, m, b)).collect()
+            live.into_iter().map(|(draw, _)| draw).collect()
         };
         let mut draws = vec![None; emitters.last().map_or(0, |(i, ..)| *i as usize + 1)];
         let mut missing = 0;
         {
             let mut runtime = self.runtime();
-            for (index, material, blend) in &emitters {
+            for (index, material, blend, renderer) in &emitters {
+                // A renderer registers in the prepare after its effect loads.
+                let Some(stage) = self.stages[renderer.index()] else {
+                    continue;
+                };
                 let named = material
                     .as_deref()
                     .filter(|name| is_particle_instance(&runtime, name))
@@ -905,14 +978,16 @@ impl VfxFeature {
                 if material.is_some() && named.is_none() {
                     missing += 1;
                 }
-                let id =
-                    named.or_else(|| runtime.material_id(&default_sprite_instance_name(*blend)));
+                let id = named
+                    .or_else(|| runtime.material_id(&default_instance_name(*renderer, *blend)));
                 draws[*index as usize] =
                     id.and_then(|id| runtime.particle_draw(id, stage))
                         .map(|d| DrawKey {
                             pipeline: d.pipeline,
                             group: d.bind_group,
                             inputs: d.inputs,
+                            renderer: *renderer,
+                            chain: 0,
                         });
             }
         }
@@ -1124,7 +1199,7 @@ impl RenderFeature for VfxFeature {
         ))?;
         let vertex = ShaderStages::VERTEX;
         // Equal descs give compatible layouts, so these bind with the runtime's pipelines.
-        let sprite_layout = device.create_bind_group_layout(&sprite_stage().layout)?;
+        let sprite_layout = device.create_bind_group_layout(&stage_layout())?;
         let inputs_layout = device.create_bind_group_layout(&particle_inputs_layout_desc())?;
         let lit_inputs_layout =
             device.create_bind_group_layout(&particle_lit_inputs_layout_desc())?;
@@ -1133,7 +1208,9 @@ impl RenderFeature for VfxFeature {
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
         let draw_source = format!(
             "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_WGSL}{PARTICLE_VARYING_WGSL}\
-             {SPRITE_STAGE_WGSL}{OVERDRAW_WGSL}"
+             {STAGE_PRELUDE_WGSL}{SPRITE_STAGE_WGSL}{RIBBON_STAGE_WGSL}{BEAM_STAGE_WGSL}{}\
+             {MESH_STAGE_WGSL}{OVERDRAW_WGSL}",
+            mesh_tables_wgsl()
         );
         let debug_source = format!("{VIEW_WGSL}{DEBUG_WGSL}");
         let compute_pipeline = |source: &str, entry: &str, layout: BindGroupLayout| {
@@ -1156,20 +1233,34 @@ impl RenderFeature for VfxFeature {
         let gather = compute_pipeline(&gather_source, "gather", gather_layout)?;
         let sort = compute_pipeline(&gather_source, "sort", gather_layout)?;
         let runs = compute_pipeline(&gather_source, "runs", gather_layout)?;
-        let mut desc = GraphicsPipelineDesc::new(
-            "vfx.overdraw",
-            ctx.shaders.stage(&draw_source, "vs_vfx_sprite"),
-        );
-        desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_overdraw"));
-        desc.layouts = vec![view_layout, sprite_layout, inputs_layout];
-        let mut target = ColorTarget::new(Format::Rgba16Float);
-        target.blend = Some(BlendMode::Premultiplied);
-        desc.color_targets = vec![target];
-        desc.raster = RasterState {
-            cull: CullMode::None,
-            ..RasterState::default()
+        let overdraw_pipeline = |renderer: VfxRenderer| {
+            let mut desc = GraphicsPipelineDesc::new(
+                "vfx.overdraw",
+                ctx.shaders.stage(&draw_source, unlit_entry(renderer)),
+            );
+            // The sprite keeps its disc; the others count every pixel they cover.
+            let fragment = if renderer == VfxRenderer::Sprite {
+                "fs_overdraw"
+            } else {
+                "fs_overdraw_solid"
+            };
+            desc.fragment = Some(ctx.shaders.stage(&draw_source, fragment));
+            desc.layouts = vec![view_layout, sprite_layout, inputs_layout];
+            let mut target = ColorTarget::new(Format::Rgba16Float);
+            target.blend = Some(BlendMode::Premultiplied);
+            desc.color_targets = vec![target];
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let overdraw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let overdraw = [
+            overdraw_pipeline(VfxRenderer::Sprite)?,
+            overdraw_pipeline(VfxRenderer::Ribbon)?,
+            overdraw_pipeline(VfxRenderer::Beam)?,
+            overdraw_pipeline(VfxRenderer::Mesh)?,
+        ];
         let debug_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "vfx.debug",
             vec![entry(0, vertex, BindingType::STORAGE_READ)],
@@ -1220,7 +1311,7 @@ impl RenderFeature for VfxFeature {
         let caps = device.caps();
         let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
         self.lock().world.set_page_limit(limit);
-        self.register_materials(ctx)?;
+        self.register_renderer(ctx, VfxRenderer::Sprite)?;
         self.gpu = Some(Gpu {
             view_layout,
             sim_layout,
@@ -1253,6 +1344,10 @@ impl RenderFeature for VfxFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if self.gpu.is_none() {
+            return Ok(());
+        }
+        self.register_loaded_renderers(ctx)?;
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(());
         };
@@ -1642,8 +1737,20 @@ impl RenderFeature for VfxFeature {
                                 return;
                             };
                             let r = plan.runs.len() as u32;
-                            let _ =
-                                device.write_buffer(bufs.job_slots, 0, &bytes_of(&plan.job_slots));
+                            // Each job's run, ribbons marked; then each run's vertices per
+                            // particle.
+                            let mut slots: Vec<u32> = plan
+                                .job_slots
+                                .iter()
+                                .map(|&slot| match plan.runs.get(slot as usize) {
+                                    Some(k) if k.renderer == VfxRenderer::Ribbon => {
+                                        slot | RIBBON_SLOT
+                                    }
+                                    _ => slot,
+                                })
+                                .collect();
+                            slots.extend(plan.runs.iter().map(|k| VERTICES[k.renderer.index()]));
+                            let _ = device.write_buffer(bufs.job_slots, 0, &bytes_of(&slots));
                             let stages = sort_stages(n);
                             let count = plan.job_slots.len() as u32;
                             let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
@@ -1754,7 +1861,7 @@ impl RenderFeature for VfxFeature {
                         let (mut pipeline, mut group2, mut group3) = (None, None, None);
                         for (i, key) in plan.runs.iter().enumerate() {
                             let (p, g2) = if over {
-                                (overdraw, d.depth_group)
+                                (overdraw[key.renderer.index()], d.depth_group)
                             } else {
                                 let g2 = match key.inputs {
                                     ParticleInputs::ForwardLit => {
@@ -1919,9 +2026,13 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
     let mut inputs = Vec::new();
     for (j, job) in state.drawn.iter().enumerate() {
         let index = job.params as usize;
-        let Some(key) = state.emitter_draws.get(index).copied().flatten() else {
+        let Some(mut key) = state.emitter_draws.get(index).copied().flatten() else {
             continue;
         };
+        if key.renderer == VfxRenderer::Ribbon {
+            // A ribbon joins its own particles only: a run of its own.
+            key.chain = job.record + 1;
+        }
         let (min, max) = state
             .emitter_local_bounds
             .get(index)
@@ -1968,7 +2079,7 @@ fn view_buffers<'a>(
             let job_slots = device
                 .create_buffer(&BufferDesc::new(
                     "vfx.job_slots",
-                    MAX_RECORDS as u64 * 4,
+                    (MAX_RECORDS as u64 + MAX_DRAW_RUNS as u64) * 4,
                     storage,
                 ))
                 .ok()?;

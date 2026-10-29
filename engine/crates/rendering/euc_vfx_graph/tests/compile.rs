@@ -102,6 +102,9 @@ fn every_builtin_module_compiles() {
         (r#"(module: "ColorOverLife", stage: Update)"#, ""),
         (r#"(module: "SizeOverLife", stage: Update)"#, ""),
         (r#"(module: "Sprite", stage: Render)"#, ""),
+        (r#"(module: "Ribbon", stage: Render)"#, ""),
+        (r#"(module: "Beam", stage: Render)"#, ""),
+        (r#"(module: "Mesh", stage: Render)"#, ""),
         (
             r#"(module: "Flipbook", stage: Render, inputs: {"columns": Value(Int(2)), "rows": Value(Int(2))})"#,
             "",

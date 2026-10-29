@@ -395,6 +395,14 @@ impl VfxWorld {
         Ok(VfxSystemId(self.systems.len() as u32 - 1))
     }
 
+    /// The renderers the loaded effects' emitters draw with.
+    pub fn loaded_renderers(&self) -> std::collections::BTreeSet<euc_vfx_graph::VfxRenderer> {
+        self.systems
+            .iter()
+            .flat_map(|s| s.emitters.iter().map(|e| e.renderer))
+            .collect()
+    }
+
     /// How many effects are loaded; their ids run from 0.
     pub fn system_count(&self) -> u32 {
         self.systems.len() as u32
