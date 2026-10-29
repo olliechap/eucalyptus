@@ -526,7 +526,9 @@ pub struct World {
     /// `EntityGuid → Entity` for the guids this world's entities carry (ECS-09), kept by the
     /// `EntityGuid` hooks.
     guids: BTreeMap<u64, Entity>,
-    hooks: BTreeMap<TypeId, ComponentHooks>,
+    /// The component hook table, in registration order. A short `Vec`, so an unhooked insert or
+    /// remove pays a scan of a few `TypeId`s and no map lookup.
+    hooks: Vec<(TypeId, ComponentHooks)>,
 }
 
 impl World {
@@ -560,12 +562,12 @@ impl World {
             tag: MemTag::Ecs,
             archetype_epoch: 0,
             guids: BTreeMap::new(),
-            hooks: BTreeMap::new(),
+            hooks: Vec::new(),
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world
             .hooks
-            .insert(TypeId::of::<EntityGuid>(), guid::GUID_HOOKS);
+            .push((TypeId::of::<EntityGuid>(), guid::GUID_HOOKS));
         world.archetypes.push(Archetype::empty());
         world.by_sig.insert(Vec::new(), 0);
         world
@@ -761,7 +763,7 @@ impl World {
         let parent = (&component as &dyn Any)
             .downcast_ref::<ChildOf>()
             .map(|child| child.0);
-        let Some(hook) = self.hooks.get(&TypeId::of::<T>()).copied() else {
+        let Some(hook) = self.hook_for(TypeId::of::<T>()) else {
             self.insert_inner(entity, component)?;
             if let Some(parent) = parent {
                 self.link_child(parent, entity);
@@ -794,7 +796,7 @@ impl World {
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let ty = TypeId::of::<T>();
-        if let Some(on_remove) = self.hooks.get(&ty).and_then(|hook| hook.on_remove)
+        if let Some(on_remove) = self.hook_for(ty).and_then(|hook| hook.on_remove)
             && self.get::<T>(entity).is_some()
         {
             on_remove(self, entity);
@@ -2193,10 +2195,10 @@ impl World {
         }
         *self.reserved.get_mut() = 0;
         // Every hook forgets its state; the restore's own inserts rebuild it.
-        let resets: Vec<fn(&mut World)> =
-            self.hooks.values().filter_map(|hook| hook.reset).collect();
-        for reset in resets {
-            reset(self);
+        for at in 0..self.hooks.len() {
+            if let Some(reset) = self.hooks[at].1.reset {
+                reset(self);
+            }
         }
         self.generations = generations;
         self.alive = alive;

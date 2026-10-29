@@ -44,7 +44,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Runtime kernel | v1: job pool, tick clock, plugins, frame loop, Play protocol, game client (3D, 2D, 2D over 3D) | ✅ ↑ net receive/send phases, `TickTime`, latency priorities | v2: work-stealing deques, pipelined frames, late input sampling, server tick loop | ↑ | ↑ | v3: console topologies, job-graph caching, critical-path reports |
 | Memory | v1 (partial): arena, pools, frame arena, tagged budgets | ↑ | v2: per-subsystem budgets, VM bump allocator, per-cell arenas | ↑ console page providers | ↑ | v3: predictive pressure, per-crate budgets in CI |
 | Math | v1: vectors, quaternions, transforms, AABBs, `f64` world, PCG | ✅ ↑ quantisers, bit packing, determinism helpers, fixed point, unbiased RNG | v2: `f64` world, SoA kernels, correctly rounded trig | ↑ | ↑ | v3: cross-platform determinism matrix |
-| ECS | v1: archetypes, sparse sets, schedules, events, snapshots, `EntityGuid` | ↑ rollback snapshots, `EntityGuid`, parallel waves | v2: in-house deterministic scheduler, column snapshots | ↑ | ↑ | v3: relations, GPU-mirrored columns, shard handoff |
+| ECS | v1: archetypes, sparse sets, schedules, events, snapshots, `EntityGuid` (ECS-09, review) | ↑ rollback snapshots, `EntityGuid`, parallel waves | v2: in-house deterministic scheduler, column snapshots | ↑ | ↑ | v3: relations, GPU-mirrored columns, shard handoff |
 | Platform | v1: windows, keyboard, mouse, pads, raw input ring, display modes | 🔨 ↑ raw input thread (evdev, Raw Input) in review; macOS raw mouse, adaptive triggers | ↑ | ↑ first console backend | ↑ | v3: every platform |
 | Reflection | v1: RON, binary codec, cvars, schema, patches | ↑ replication attributes, `#[script_api]` | v2: migrations, in-house codecs, `LocKey` | ↑ | ↑ | v3: schema packages for mods |
 | Diagnostics | v1: tracing, metrics, budgets, Tracy, crash report | ✅ ↑ net metrics registry | v2: overlay pages, capture artifacts in CI | ↑ | ↑ | v3: rolling capture ring |
@@ -300,10 +300,11 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Reflected components (ECS-07): `register_reflect`, `get_value` and `set_value` by name; snapshots and the MCP `ecs_set`/`ecs_query` carry them.
 - Benchmarks (ECS-08): the budget table's `bench_*` rows as ignored perf-gate tests in `tests/bench.rs`, with the standard fixtures smoke-tested at 10,000 entities.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
+- `EntityGuid` (ECS-09, review): immutable persistent identity, a per-world index kept by a crate-private hook table, and a built-in snapshot column.
 
 **To do**
 - **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
-- **P3:** rollback-grade snapshots, with compression through `euc_compress`; `EntityGuid` and its index.
+- **P3:** rollback-grade snapshots, with compression through `euc_compress`; `ChildOf` on the hook table (ECS-16); guid minting and derivation (ECS-18).
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.
 

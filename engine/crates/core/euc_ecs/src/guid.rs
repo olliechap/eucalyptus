@@ -33,7 +33,26 @@ use crate::{decode_hex, ColumnSnap, Component, EcsError, Entity, ReflectReg, Wor
 /// # Ok::<(), euc_ecs::EcsError>(())
 /// ```
 ///
-/// Writing one in place does not build:
+/// Writing one in place does not build. Each `compile_fail` below is the same code as a line of
+/// this example, which builds, with the mutable `Plain` swapped for `EntityGuid`; stable rustdoc
+/// does not check a `compile_fail`'s error code, so this pairing is what keeps each one failing
+/// for the immutability check and nothing else:
+///
+/// ```
+/// # use euc_ecs::{Component, Query, World, WorldDesc};
+/// #[derive(Clone)]
+/// struct Plain(u64);
+/// impl Component for Plain {}
+/// fn rename(mut guids: Query<&mut Plain>) {}
+/// let mut world = World::new(WorldDesc::default());
+/// let e = world.spawn();
+/// world.get_mut::<Plain>(e);
+/// let _ = world.query::<&mut Plain>();
+/// let _ = world.query::<Option<&mut Plain>>();
+/// let jobs = euc_kernel::JobSystem::new(1);
+/// world.map_parallel::<Plain, _>(&jobs, true, |guid| guid);
+/// world.add_fn_system(rename).unwrap();
+/// ```
 ///
 /// ```compile_fail
 /// # use euc_ecs::{EntityGuid, World, WorldDesc};
@@ -116,7 +135,11 @@ impl euc_reflect::Reflect for EntityGuid {
     }
     /// Exactly the text form: 16 lowercase hex digits. Assignment then refuses 0.
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
-        let bad = || euc_reflect::ReflectError::Binary("expected a guid as 16 hex digits".into());
+        let bad = || euc_reflect::ReflectError::Type {
+            name: GUID_COLUMN.to_string(),
+            expected: "16 lowercase hex digits".to_string(),
+            found: format!("{value:?}"),
+        };
         match value {
             euc_reflect::Value::Str(text)
                 if text.len() == 16
@@ -258,12 +281,39 @@ impl World {
     /// Runs every `on_remove` hook for an entity about to be despawned, while it is alive and
     /// holds its components. Each hook does nothing where its component is absent.
     pub(crate) fn run_remove_hooks(&mut self, entity: Entity) {
-        // By position, so a despawn allocates nothing; hooks never add or drop table entries.
+        // By position, in registration order, so a despawn allocates nothing; hooks never add or
+        // drop table entries. A hook runs only where the entity holds its component.
         for at in 0..self.hooks.len() {
-            if let Some(on_remove) = self.hooks.values().nth(at).and_then(|hook| hook.on_remove) {
+            let (ty, hook) = self.hooks[at];
+            if let Some(on_remove) = hook.on_remove
+                && self.holds(entity, ty)
+            {
                 on_remove(self, entity);
             }
         }
+    }
+
+    /// The hooks for component type `ty`, if it has any.
+    #[inline]
+    pub(crate) fn hook_for(&self, ty: std::any::TypeId) -> Option<ComponentHooks> {
+        self.hooks
+            .iter()
+            .find(|(hooked, _)| *hooked == ty)
+            .map(|(_, hook)| *hook)
+    }
+
+    /// Whether live `entity` holds a component of type `ty`, in table or sparse storage.
+    fn holds(&self, entity: Entity, ty: std::any::TypeId) -> bool {
+        if let Some(set) = self.sparse.get(&ty)
+            && set.stamp(entity.index).is_some()
+        {
+            return true;
+        }
+        self.location
+            .get(entity.index as usize)
+            .copied()
+            .flatten()
+            .is_some_and(|loc| self.archetypes[loc.archetype as usize].contains(ty))
     }
 
     /// The built-in snapshot column, present only while a live entity holds a guid. Rows use the
