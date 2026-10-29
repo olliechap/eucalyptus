@@ -13,6 +13,8 @@
 //! - [`perf`]: perf baselines under `verify/baselines/` and [`perf::compare_perf`] (hard limit,
 //!   then a Mann-Whitney U test); [`budgets`] keeps the baselines in line with every landed
 //!   module's "Performance budgets" table (`cargo run -p xtask -- budgets-sync`).
+//! - [`hitreg`]: hit-registration scenarios: scripted shots and swings at moving targets with
+//!   outcomes stated by hand.
 //! - [`scenario`]: headless scenarios run through a [`scenario::HeadlessSession`], such as an
 //!   engine-mcp session on a tool registry ([`scenario::McpSession`]).
 //! - [`shots`]: a gate's screenshots (`{shots}`) compared with per-test image goldens on this
@@ -34,6 +36,7 @@ pub mod finding;
 pub mod gate;
 pub mod golden;
 pub mod graph;
+pub mod hitreg;
 pub mod image;
 pub mod perf;
 pub mod quarantine;
