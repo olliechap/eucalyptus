@@ -264,7 +264,7 @@ its own `layers.ron` review when it is proposed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-12, INPUT-02 | todo |
+| P3b | M | GAME-12, INPUT-02 | review |
 
 **Goal.** Camera presentation (lag, shake, collision pull-in) runs each frame with input's late
 latch (input spec item 11) instead of on the fixed tick.
@@ -272,6 +272,24 @@ latch (input spec item 11) instead of on the fixed tick.
 **Done when.** `cargo test -p euc_gameplay_camera -p euc_input`; `cargo run -p xtask -- ci`.
 
 **Review.** Presentation never feeds back into simulation.
+
+**Built.** `euc_gameplay::present_cameras(world, frame_dt, latched)` moves every `CameraRig` by one
+rendered frame and writes its `CameraView`, in entity order; the rig `latched` names looks along the
+`LatchedView` input returned at `LateLatch` (`InputRuntime::late_latch`), and every other rig along
+its pawn's tick view. The shoulder point is recomputed with the latched yaw, so a third-person camera
+turns about the right shoulder within the frame. Rotation lag and the collision sweep run at the
+frame's `dt` (lag is exponential, so four 1/240 s frames land where one 1/60 s frame does). A game
+opts in by putting the resource `CameraPresentation::Frame` in the world; `gameplay.camera` then does
+nothing, and with the default `CameraPresentation::Tick` it runs the rigs on the tick as before.
+Both paths share one function (`frame_rig`), which reads the pawn, its aim rig and the physics query
+snapshot and writes only `CameraRig` and `CameraView`, neither of which any simulation system reads.
+Tests (`tests/present.rs`): 120 ticks with four latched presents a tick give bit-identical movement
+traces and `PawnInput` to the tick-presented run; the latched yaw reaches the view and the shoulder
+but not `PawnInput`; lag at 60 and 240 frames a second agrees to 1e-5; the default stays tick
+presentation; NaN, infinite and negative frame times keep the view finite. Not built: camera shake
+(no shake exists yet in the engine), and interpolating the pawn's position between ticks, so between
+ticks the camera turns at the frame rate but follows the pawn at the tick rate. Provisional on:
+GAME-12 (review), INPUT-02 (review).
 
 ### GAME-13 Prediction declarations and keys
 

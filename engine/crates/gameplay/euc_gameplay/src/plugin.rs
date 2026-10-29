@@ -17,6 +17,7 @@ use euc_physics::{
 
 use crate::anim;
 use crate::camera::{CameraPose, CameraRig, CameraView};
+use crate::present::CameraPresentation;
 use crate::{
     pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError,
@@ -327,65 +328,76 @@ fn respawn(world: &mut World) {
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn camera(world: &mut World) {
+    // With per-frame presentation the game runs the rigs in `present_cameras` instead.
+    if world
+        .resource::<CameraPresentation>()
+        .copied()
+        .unwrap_or_default()
+        == CameraPresentation::Frame
+    {
+        return;
+    }
+    let dt = tick_dt(world);
+    for e in sorted(world.entities_with::<CameraRig>()) {
+        frame_rig(world, e, None, dt);
+    }
+}
+
+/// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the
+/// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state; writes only the
+/// rig and the view, both cosmetic.
+pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, dt: f32) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
     };
     let query = physics.query();
-    let dt = physics.desc().tick_dt();
-    for e in sorted(world.entities_with::<CameraRig>()) {
-        let Some(mut rig) = world.get::<CameraRig>(e).cloned() else {
-            continue;
-        };
-        let target = rig
-            .target
-            .or_else(|| world.get::<PlayerController>(e).and_then(|c| c.pawn))
-            .unwrap_or(e);
-        let Some(t) = world.get::<WorldTransform>(target) else {
-            continue;
-        };
-        let intent = world
-            .get::<PawnInput>(target)
-            .map(|i| i.0)
-            .unwrap_or_default();
-        let crouched = world
-            .get::<CharacterMovement>(target)
-            .is_some_and(|m| m.crouched);
-        let mut filter = QueryFilter::default();
-        if let Some(body) = world
-            .resource::<PhysicsWorld>()
-            .and_then(|p| p.body_of(target))
-        {
-            filter = filter.exclude_body(body);
-        }
-        // The camera frames the authoritative shoulder point; a pawn without an aim rig gets
-        // the default one, which never aims in.
-        let aim_rig = world.get::<AimRig>(target).copied().unwrap_or_default();
-        let stance = world.get::<AimStance>(target).copied().unwrap_or_default();
-        let pose = shoulder_pose(
-            &query,
-            &filter,
-            &aim_rig,
-            &stance,
-            t.position,
-            intent.look_yaw,
-            crouched,
-        );
-        let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
-        let pose = CameraPose {
-            shoulder: pose.shoulder,
-            eye: t.position.offset(Vec3::UP * (rig.params.eye_height - drop)),
-            yaw: intent.look_yaw,
-            pitch: intent.look_pitch,
-            aim: if aim_rig.aim.is_some() {
-                stance.aim_t()
-            } else {
-                0.0
-            },
-        };
-        let view = rig.update(&query, &filter, &pose, dt);
-        let _ = world.insert(e, rig);
-        let _ = world.insert(e, view);
+    let Some(mut rig) = world.get::<CameraRig>(e).cloned() else {
+        return;
+    };
+    let target = rig
+        .target
+        .or_else(|| world.get::<PlayerController>(e).and_then(|c| c.pawn))
+        .unwrap_or(e);
+    let Some(t) = world.get::<WorldTransform>(target) else {
+        return;
+    };
+    let intent = world
+        .get::<PawnInput>(target)
+        .map(|i| i.0)
+        .unwrap_or_default();
+    let (yaw, pitch) = look.unwrap_or((intent.look_yaw, intent.look_pitch));
+    let crouched = world
+        .get::<CharacterMovement>(target)
+        .is_some_and(|m| m.crouched);
+    let mut filter = QueryFilter::default();
+    if let Some(body) = world
+        .resource::<PhysicsWorld>()
+        .and_then(|p| p.body_of(target))
+    {
+        filter = filter.exclude_body(body);
     }
+    // The camera frames the authoritative shoulder point; a pawn without an aim rig gets
+    // the default one, which never aims in.
+    let aim_rig = world.get::<AimRig>(target).copied().unwrap_or_default();
+    let stance = world.get::<AimStance>(target).copied().unwrap_or_default();
+    let pose = shoulder_pose(
+        &query, &filter, &aim_rig, &stance, t.position, yaw, crouched,
+    );
+    let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
+    let pose = CameraPose {
+        shoulder: pose.shoulder,
+        eye: t.position.offset(Vec3::UP * (rig.params.eye_height - drop)),
+        yaw,
+        pitch,
+        aim: if aim_rig.aim.is_some() {
+            stance.aim_t()
+        } else {
+            0.0
+        },
+    };
+    let view = rig.update(&query, &filter, &pose, dt);
+    let _ = world.insert(e, rig);
+    let _ = world.insert(e, view);
 }
 
 fn saves(world: &mut World) {
