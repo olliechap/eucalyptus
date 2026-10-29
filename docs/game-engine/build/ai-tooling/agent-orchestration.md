@@ -15,7 +15,8 @@
   `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
   `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
   `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
-  the board has no `code` kind). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
+  the board has no `code` kind); `--allow-review` counts dependencies merged at `review`, and
+  `--accept-order` lists the `review` WPs to mark `done` (AGENT-15 review). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
   from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
   create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
   review). `plan_review.rs` (`plan_view`, `edit_plan`, `accept_plan`; AGENT-07 review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
@@ -331,6 +332,55 @@ writes neither the index cache nor a `.meta`. `euc_engine_mcp` depends on `euc_v
 approved `layers.ron` peer edge. Tested in `euc_engine_mcp/tests/tasks_links.rs` (five tests:
 order, unknown task, nothing written, a failing source, a host's source) and
 `euc_asset_db`'s `read_only_open_writes_nothing`.
+
+### AGENT-15 Provisional dependencies in the build plan
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | AGENT-04 | review |
+
+**Scope.** From the ruling in `reviews/p3b-review-deps-decision.md`:
+
+- **`plan --ready --allow-review`.** Lists `todo` WPs whose dependencies are each `done`, or `review`
+  on `origin/main`. Statuses are read from the ref through `git show <ref>:<path>`, with `--ref`
+  defaulting to `origin/main`, so a `review` that exists only on an unmerged branch never counts. A
+  missing ref fails with "run `git fetch origin main`". Each listed WP names its provisional
+  dependencies and flags any whose `Still open:` list names a person-only check. Plain `--ready`
+  keeps its meaning.
+- **`plan --file <ID> --allow-review`.** Files the board task under the same rule, and writes the
+  provisional dependencies into the brief.
+- **`plan --accept-order`.** The `review` WPs in dependency order, each with its count of dependents
+  and its open person checks, starting with the WPs that unblock the most work.
+- **`check-plan` error.** A WP that is `done` while a dependency is not `done`.
+
+**Tests.** `allow_review_counts_merged_review_only` (a fixture ref in which one WP is `review` on the
+branch but `todo` on the ref), `done_needs_done_dependencies`, `accept_order_is_topological`.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- ci`.
+
+**Built (review).** In `xtask/src/plan.rs`: `load_at_ref` reads every build spec at a ref with `git
+ls-tree` and `git show` (with `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_WORK_TREE` cleared) into a
+`Merged` that also holds the ref's short id and date, and fails on a ref that is not a commit with
+"run `git fetch origin <branch>`". Under `--allow-review` every status comes from the ref:
+`provisional_ready` lets a WP start when it is `todo` on the ref (and `todo` in the working tree if
+it is there), and each dependency is `done` or `review` on the ref; otherwise it says which
+dependency waits and its status on the ref. `ready_provisional` lists those WPs, and `file_task`
+uses the same function. Each listed WP names its `review` dependencies and the person checks still
+open on them or on any of their ancestors not `done`. Outline WPs are marked "expand first". A
+person-only check is a `Still open:` bullet starting `Person check:` (`WorkPackage::person_checks`);
+PLAT-05's 1 kHz check and PLAT-06's IPv6 and cut-datagram checks now carry it, with no status
+changed. `accept_order` holds back a `review` WP with a dependency that is neither `done` nor
+`review`, or that depends on a held one, and prints why; the rest go in dependency order, the one
+with the most transitive dependents not yet `done` first. `check` reports a `done` WP with a
+dependency that is not `done`. The brief for `--file --allow-review` gains a "Provisional
+dependencies" section naming the ref and its id, the dependencies and their person checks. `--ref`
+without `--allow-review`, or `--allow-review` without `--ready` or `--file`, is a usage error.
+Tested by the three named tests (the first also covers a dependency `done` only on the branch, a
+WP merged at `review` with a stale `todo` checkout, a reopened dependency, and a check two levels
+up), `accept_order_holds_reopened_dependencies`, `still_open_person_checks`, and filing's
+`allow_review_files_with_provisional_dependencies`.
+
+Provisional on: AGENT-04 (review).
 
 ## Module rules for implementers
 
