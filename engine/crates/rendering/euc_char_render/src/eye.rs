@@ -30,8 +30,14 @@
 //! - the **wet highlight**, the tear film's GGX specular, over both, at the material's
 //!   roughness.
 //!
+//! One Fresnel serves both: the tear film's [`EYE_F0`] (CHAR-15), so the highlight reflects
+//! what the iris lobe does not transmit.
+//!
 //! Transmission through the sclera, caustics on the iris and the eye's ambient occlusion are
-//! not modelled.
+//! not modelled. The chamber's depth is in world metres, so a scaled eyeball keeps the
+//! profile's millimetres. A material graph that names the eye model gets its lighting with the
+//! graph's metallic as the iris mask, but no iris, pupil or parallax: only this crate's draw
+//! makes those, from the profile.
 
 use euc_renderer::{MaterialParams, ShadingModelDesc};
 
@@ -39,24 +45,28 @@ use euc_renderer::{MaterialParams, ShadingModelDesc};
 pub const EYE_MODEL_ID: u8 = 2;
 /// Parameter bits the eye uses: none, everything per pixel is in the G-buffer.
 pub const EYE_PARAM_BITS: u8 = 0;
-/// The cornea's index of refraction.
+/// The cornea's index of refraction: the refraction of the view ray and of the light.
 pub const CORNEA_IOR: f32 = 1.376;
+/// The tear film's (n ≈ 1.336) reflectance at normal incidence: the Fresnel of the wet highlight
+/// and of the iris lobe's transmission alike.
+pub const EYE_F0: f32 = 0.0207;
 /// The deepest iris [`EyeProfile::iris_depth_mm`] encodes.
 pub const IRIS_DEPTH_MAX_MM: f32 = 5.0;
-/// `2 ∫₀¹ cos_t(μ)(1 − F(μ)) dμ` for [`CORNEA_IOR`]: the iris lobe's hemisphere integral over
-/// Lambert's. Lighting divides the lobe by it, so the iris adds no energy over the hemisphere.
-pub const EYE_IRIS_NORM: f32 = 1.3309;
+/// `2 ∫₀¹ cos_t(μ)(1 − F(μ)) dμ`, refracted by [`CORNEA_IOR`] with [`EYE_F0`]'s Fresnel: the iris
+/// lobe's hemisphere integral over Lambert's. Lighting divides the lobe by it, so the iris adds
+/// no energy over the hemisphere.
+pub const EYE_IRIS_NORM: f32 = 1.3368;
 
 /// The eye model's evaluation in the lighting resolve (see `euc_renderer::shading_model`).
 pub const EYE_WGSL: &str = r#"
 const EYE_PI: f32 = 3.14159265;
 const EYE_IOR: f32 = 1.376;
-const EYE_IRIS_NORM: f32 = 1.3309;
+const EYE_F0: f32 = 0.0207;
+const EYE_IRIS_NORM: f32 = 1.3368;
 
-// Schlick's Fresnel reflectance of the cornea at cosine `c`.
+// Schlick's Fresnel reflectance of the tear film at cosine `c`.
 fn eye_fresnel(c: f32) -> f32 {
-    let f0 = pow((EYE_IOR - 1.0) / (EYE_IOR + 1.0), 2.0);
-    return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+    return EYE_F0 + (1.0 - EYE_F0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
 }
 
 fn eye_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness: f32, slot: f32, param: u32) -> vec3<f32> {
@@ -69,7 +79,8 @@ fn eye_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughne
         iris = cos_t * (1.0 - eye_fresnel(nl)) * (1.0 - eye_fresnel(dot(n, v))) / EYE_IRIS_NORM;
     }
     let diffuse = base / EYE_PI * mix(sclera, iris, clamp(slot, 0.0, 1.0));
-    return diffuse + brdf_cos(n, v, l, vec3<f32>(0.0), roughness, 0.0);
+    // Metallic 1 with base EYE_F0: the lobe's Fresnel is the tear film's, with no diffuse.
+    return diffuse + brdf_cos(n, v, l, vec3<f32>(EYE_F0), roughness, 1.0);
 }
 "#;
 
@@ -242,7 +253,7 @@ mod tests {
 
     #[test]
     fn iris_lobe_adds_no_energy() {
-        let f0 = ((CORNEA_IOR - 1.0) / (CORNEA_IOR + 1.0)).powi(2) as f64;
+        let f0 = f64::from(EYE_F0);
         let ior = f64::from(CORNEA_IOR);
         let steps = 10_000;
         let integral: f64 = (0..steps)
@@ -264,6 +275,14 @@ mod tests {
         // The shader's copies of the constants match.
         assert!(EYE_WGSL.contains(&format!("EYE_IRIS_NORM: f32 = {EYE_IRIS_NORM:?};")));
         assert!(EYE_WGSL.contains(&format!("EYE_IOR: f32 = {CORNEA_IOR:?};")));
+        assert!(EYE_WGSL.contains(&format!("EYE_F0: f32 = {EYE_F0:?};")));
+    }
+
+    #[test]
+    fn the_eye_f0_is_the_tear_films() {
+        let tear_film: f32 = 1.336;
+        let f0 = ((tear_film - 1.0) / (tear_film + 1.0)).powi(2);
+        assert!((EYE_F0 - f0).abs() < 1e-4, "{f0}");
     }
 
     #[test]

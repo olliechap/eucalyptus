@@ -288,7 +288,7 @@ needs an eviction call the RHI's pipeline cache does not have.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | CHAR-03 | todo |
+| P3a | S | CHAR-03 | review |
 
 **Scope.** The non-blocking items of `reviews/char03-pr216-review.md`:
 - One Fresnel for the eye: the wet highlight uses f0 0.04 while the iris transmission uses the
@@ -312,6 +312,17 @@ needs an eviction call the RHI's pipeline cache does not have.
   harmlessly (N9).
 
 **Spec.** Character spec, Eyes and teeth; `reviews/char03-pr216-review.md`.
+
+**Built.** `EYE_F0` (0.0207, the tear film's) is the Fresnel of the wet highlight
+(`brdf_cos(n, v, l, vec3(EYE_F0), roughness, 1.0)`) and of the iris lobe's transmission, and
+`EYE_IRIS_NORM` is 1.3368 for it (N1). `the_iris_shifts_as_the_refracted_ray_predicts` replaces
+`the_iris_shifts_towards_the_viewer`: a CPU twin traces the eyeball, refracts with `CORNEA_IOR` and
+walks the dome's depth; the pupil's shift must be within 10 % or 0.5 px of it (tighter than the
+review's 25 %, as lavapipe lands within 0.12 px and a straight ray only 30 % off), and every pixel
+away from the rings must match its mask and albedo, which a chamber without the falloff fails
+(N3). N5, N6, N7 and N9 are documented under the spec's Limits, and the teeth wrap and the iris lobe
+say "over the hemisphere" (N8). N4 (a per-device sRGB table) is not done: the portable interval
+stays.
 
 ## Module rules for implementers
 
