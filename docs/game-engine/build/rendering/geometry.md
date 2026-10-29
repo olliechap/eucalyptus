@@ -24,9 +24,12 @@
   `CullingFeature::with_meshlets` culls them per main view (frustum, normal cone, previous-frame
   HZB) and rasterises survivors into `vis.ids` with indirect draws, records in `vis.clusters`;
   `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, review). Skinned
-  meshes stay on the instance path, and meshlet instances still draw there into the G-buffer
-  until REND-06's resolve takes over.
-- **Missing:** two-pass occlusion, the cluster builder and `ClusterMesh`, mesh shading, software
+  meshes stay on the instance path.
+- The visibility buffer under `visbuffer` (GEOM-13, review): both instance-cull passes and the
+  meshlet cull write every kept instance's records at its LOD into one record space, drawn into
+  `vis.ids` once per instance at `MaterialClassify`; the renderer classifies them. Per-instance
+  CPU work runs only when the scene's slots change (`bench_geometry_cpu`).
+- **Missing:** two-pass occlusion for meshlets, the cluster builder and `ClusterMesh`, mesh shading, software
   raster, streamed pages, impostors, the other `geo.debug_view` values, the
   agent surface. Settings: 15 keys, 2 live, 2 more read.
 
@@ -189,7 +192,11 @@ ones for destruction.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REND-06, GEOM-02, GEOM-03, GEOM-04 | todo |
+| P3a | L | REND-06, GEOM-02, GEOM-03, GEOM-04 | review |
+
+**Goal.** Under the `visbuffer` pipeline the id raster draws what culling keeps, at the LOD it
+picked, once per instance, instead of every instance at LOD 0, so the pipeline's GPU and CPU cost
+follow what is on screen.
 
 **Scope.** When `CullingFeature` runs, it writes `vis.clusters` and `vis.ids` for every opaque
 instance an id raster draws (`euc_renderer::visbuffer::id_raster_draws`), not only meshlet meshes:
@@ -206,7 +213,59 @@ deferred within REND-06's bounds; a meshlet plus non-meshlet scene draws every i
 once from one producer; culled and drawn cluster counters; an `euc_verify` budget showing CPU time
 per frame no longer grows with instance count.
 
-**Spec.** `reviews/rend06-pr222-review.md`, ruling 1.
+**Done when.** `cargo test -p euc_geometry -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** With REND: the producer contract in `euc_renderer::visbuffer` (who makes `vis.ids`,
+when the renderer's raster stands down), and that no instance is drawn twice or dropped.
+
+**Spec.** Geometry spec, Implementation status (GEOM-13); renderer spec, the visibility buffer
+(REND-06); `reviews/rend06-pr222-review.md`, ruling 1.
+
+**Built.** `euc_geometry::visbuffer`. Under `visbuffer` (`visbuffer_active`) `CullingFeature`
+produces `vis.ids` and `vis.clusters` in every view but shadows. Both instance-cull passes write,
+for each instance they keep that `id_raster_draws`, the records of the LOD they chose (runs of 128
+triangles of its range, as `clusters_of` cuts them) into one of three group regions (one-sided,
+mirrored, two-sided), counted atomically into indirect draws (`geometry.vis.draws`); the draw
+lists are still written, for shadows, translucency, feature-drawn materials and the debug views.
+The meshlet cull writes its survivors into the same record space and skips materials an id raster
+does not draw; instances with meshlets leave the instance cull's records through a per-slot bit
+mask, so each instance's records come from one place. `geometry.vis_raster` draws the first
+pass's records at `MaterialClassify` before `geometry.hzb_early`; `geometry.vis_late_begin` starts
+each group's late records after its first-pass ones, and `geometry.vis_raster_late` draws what
+`geometry.cull_late` finds before the renderer classifies. `VisBufferFeature` builds after any feature that
+declares it creates `vis.ids` (`CullingFeature` always does); when the view's graph then holds the
+ids and records it skips its own records and `renderer.vis_raster` and classifies and resolves the
+producer's ids (counter `produced`), and otherwise its raster draws as without culling. Frozen views keep their records with their draw lists. The
+record capacity per group is the meshlet items plus each instance's largest LOD's record count,
+and it and the meshlet items are worked out again only when `GpuScene::draw_revision` (new: it
+moves on spawn, despawn and `set_geometry`), `MeshPool::geometry_revision` (new: an added geometry
+can reuse a removed one's id) or the meshlet table change (counters `vis.instance_scans`,
+`meshlet.item_scans`); `geometry.vis_clamp` keeps each indirect draw inside its region before each
+raster. `CullStats::clusters` and `late_clusters`
+count the instance cull's records; `VisReader` reads a view's `VisFrame` back, and
+`MeshletFrame::groups` are the shared records. Under `deferred` the meshlet ids are drawn at
+`VisibilityBuffer` as before. Tests (`euc_geometry/tests/visbuffer.rs`): the shared scene through
+culling matches deferred through culling (ids but at edges, depth, albedo, normals) with each
+drawable instance holding exactly `clusters_of` its LOD; a row of three LOD'd spheres, one behind
+the camera and one cube behind a wall have records at LODs 0, 1 and 2 and none for the culled two,
+and match deferred; a disoccluded cube gets one late record and its ids the same frame; a meshlet
+sphere and a plain cube are each drawn once, the sphere's records exactly its visible meshlets;
+the scans run once over unchanged slots and again after a spawn; a frozen view keeps its records;
+a geometry id reused for another mesh gets that mesh's records and matches deferred. The
+comparisons check motion and the shading-model word too. A feature that declares `vis.ids` and
+makes nothing leaves the renderer's raster on (`euc_renderer/tests/visbuffer.rs`).
+Five mutations (no late records, no meshlet mask, no late begin, no late raster, 256-triangle
+records) each fail a test. `bench_geometry_cpu` (10,000 instances) records the feature's CPU per
+frame: 0.043 ms at 1,000 instances, 0.075 ms at 10,000 and 0.090 ms at 40,000 in this container,
+against a 0.15 ms target. Limits: the cull's `visbuffer` variant binds 17 storage buffers per stage
+(`VIS_CULL_STORAGE_BUFFERS`) and is built only where the adapter allows them; the plain cull keeps
+14, so adapters with 16 (D3D12 binding tiers 1 and 2) still cull and the renderer's raster draws
+the visibility buffer; meshlets then draw no ids under `visbuffer` either
+(`without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer`, through
+`CullingFeature::without_vis_cull`). `draws_stay_inside_their_regions_when_the_records_overflow`
+caps the regions (`with_record_cap`) and checks the clamped draws. Meshlet instances have one cull pass, so under `visbuffer` a disoccluded
+one appears a frame late until two-pass occlusion for meshlets. The bench times `prepare` and
+`build`, not the passes' recording.
 
 ## Module rules for implementers
 

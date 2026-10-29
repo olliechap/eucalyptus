@@ -1,12 +1,22 @@
 //! The crowd skinning benchmark (GEOM-04): about 64 LOD0 characters skinned in one dispatch,
-//! the `bench_crowd_skinning` row of the module's budgets. `bench_*` tests are ignored; the perf
+//! the `bench_crowd_skinning` row of the module's budgets; and the CPU cost of the culling
+//! feature per frame over 10,000 instances under the `visbuffer` pipeline (GEOM-13), the
+//! `bench_geometry_cpu` row. `bench_*` tests are ignored; the perf
 //! gate runs them with `--ignored bench_` and judges what they record against
 //! `verify/baselines/`. On a software rasteriser or an adapter without timestamps they record
 //! nothing, so a CPU's timings never pass or fail a GPU budget.
 
-use euc_geometry::{SkinSource, SkinningFeature, SKIN_PASS};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use euc_geometry::{CullingFeature, SkinSource, SkinningFeature, SKIN_PASS};
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
-use euc_renderer::{FrameInput, InstanceDesc, MeshData, Renderer, RendererDesc, View, ViewId};
+use euc_reflect::settings::SettingValue;
+use euc_renderer::{
+    BuildContext, FrameInput, InstanceDesc, MeshData, PipelineKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, Renderer, RendererDesc, RendererSettings, ResourceUse, View,
+    ViewId,
+};
 use euc_rhi::Device;
 
 /// Characters in the crowd, as the budget row names.
@@ -158,4 +168,120 @@ fn the_crowd_skins_headless() {
         "lavapipe geo.skin over {} vertices: {samples:?} ms",
         CROWD * RINGS * SIDES
     );
+}
+
+/// Instances in the CPU benchmark's scene, as the budget row names.
+const INSTANCES: usize = 10_000;
+
+/// [`CullingFeature`], timing the CPU it spends in `prepare` and `build` each frame.
+struct Timed {
+    inner: CullingFeature,
+    spent: Arc<Mutex<f64>>,
+}
+
+impl Timed {
+    fn time<T>(&mut self, f: impl FnOnce(&mut CullingFeature) -> T) -> T {
+        let started = Instant::now();
+        let out = f(&mut self.inner);
+        *self.spent.lock().unwrap() += started.elapsed().as_secs_f64() * 1000.0;
+        out
+    }
+}
+
+impl RenderFeature for Timed {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn replaces(&self) -> &'static [&'static str] {
+        self.inner.replaces()
+    }
+    fn uses(&self) -> Vec<ResourceUse> {
+        self.inner.uses()
+    }
+    fn settings(&self) -> &'static [&'static str] {
+        self.inner.settings()
+    }
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.inner.apply_setting(key, value)
+    }
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.inner.register(ctx)
+    }
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.time(|inner| inner.prepare(ctx))
+    }
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        self.time(|inner| inner.build(view, graph, ctx));
+    }
+}
+
+/// Milliseconds of CPU the culling feature spends per frame over `frames` frames of
+/// [`INSTANCES`] small cubes,, one of them moved each frame.
+fn geometry_cpu(device: &Device, frames: usize) -> Vec<f64> {
+    let desc = RendererDesc {
+        settings: RendererSettings {
+            pipeline: PipelineKind::VisBuffer,
+            ..RendererSettings::default()
+        },
+        ..RendererDesc::default()
+    };
+    let mut r = Renderer::new(device, desc).expect("renderer");
+    let spent = Arc::new(Mutex::new(0.0));
+    r.add_feature(Box::new(Timed {
+        inner: CullingFeature::new(),
+        spent: spent.clone(),
+    }))
+    .unwrap();
+    let scene = r.scene_mut();
+    let mesh = scene
+        .meshes_mut()
+        .upload(device, &MeshData::cube(0.05))
+        .unwrap();
+    let cube = scene.meshes_mut().single(mesh).unwrap();
+    let mut instances = Vec::with_capacity(INSTANCES);
+    for k in 0..INSTANCES {
+        let (x, y, z) = ((k % 100) as f64, ((k / 100) % 10) as f64, (k / 1000) as f64);
+        let p = at(x * 0.2 - 10.0, y * 0.2 - 1.0, -z * 0.5 - 4.0);
+        instances.push(scene.spawn(InstanceDesc::new(cube, p)).unwrap());
+    }
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 320, 180);
+    let mut samples = Vec::new();
+    for f in 0..WARMUP_FRAMES as usize + frames {
+        // Instances move every frame; the slots stay put.
+        let k = f % INSTANCES;
+        r.scene_mut()
+            .set_transform(
+                instances[k],
+                at(0.0, f as f64 * 1e-3, -4.0),
+                Quat::IDENTITY,
+                Vec3::ONE,
+            )
+            .unwrap();
+        *spent.lock().unwrap() = 0.0;
+        r.render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: f as f32 / 60.0,
+        })
+        .expect("frame");
+        if f >= WARMUP_FRAMES as usize {
+            samples.push(*spent.lock().unwrap());
+        }
+    }
+    samples
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_geometry_cpu() {
+    // CPU time: any adapter that runs the `visbuffer` pipeline measures it.
+    let Ok(device) = Device::headless() else {
+        println!("euc_geometry::bench_geometry_cpu: not measured: no GPU adapter");
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        println!("euc_geometry::bench_geometry_cpu: not measured: no GPU-driven draws");
+        return;
+    }
+    let samples = geometry_cpu(&device, euc_verify_harness::bench::sample_count());
+    euc_verify_harness::bench::record("euc_geometry::bench_geometry_cpu", "ms", &samples);
 }

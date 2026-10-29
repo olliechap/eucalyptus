@@ -353,6 +353,8 @@ pub struct MeshPool {
     geometries: Vec<Option<Geometry>>,
     geometry_capacity: u32,
     geometry_dirty: bool,
+    /// Bumped whenever a geometry or a mesh one names changes ([`Self::geometry_revision`]).
+    geometry_revision: u64,
     /// Bumped whenever a buffer handle changes, so bind groups can be rebuilt.
     pub(crate) epoch: u64,
 }
@@ -397,6 +399,7 @@ impl MeshPool {
             geometries: Vec::new(),
             geometry_capacity: INITIAL_GEOMETRIES,
             geometry_dirty: false,
+            geometry_revision: 0,
             epoch: 0,
         })
     }
@@ -475,6 +478,7 @@ impl MeshPool {
             self.index_alloc.free(range.first_index, range.index_count);
             self.free_meshes.push(handle.index);
             self.geometry_dirty = true;
+            self.geometry_revision += 1;
         }
     }
 
@@ -531,6 +535,7 @@ impl MeshPool {
             }
         };
         self.geometry_dirty = true;
+        self.geometry_revision += 1;
         Ok(GeometryId(slot as u32))
     }
 
@@ -543,6 +548,7 @@ impl MeshPool {
         if let Some(slot) = self.geometries.get_mut(id.0 as usize) {
             *slot = None;
             self.geometry_dirty = true;
+            self.geometry_revision += 1;
         }
     }
 
@@ -622,6 +628,12 @@ impl MeshPool {
     /// The geometry table ([`GEOMETRY_STRIDE`] bytes per [`GeometryId`]).
     pub fn geometry_table(&self) -> Buffer {
         self.geometry_table
+    }
+
+    /// Moves whenever a geometry is added or removed, or a mesh is freed, so what a
+    /// [`GeometryId`] draws may have changed: an added geometry can reuse a removed one's id.
+    pub fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
     }
 
     /// Geometry slots, including freed ones.

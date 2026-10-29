@@ -7,11 +7,14 @@
 //! [`MeshletBounds`] field for field once their triangles are written in meshlet order.
 //!
 //! Per main view, [`crate::CullingFeature`] tests every meshlet of every such instance against
-//! the frustum, its normal cone and last frame's HZB, writes a [`VisCluster`] record for each
-//! survivor into `vis.clusters`, and rasterises those records into `vis.ids` with indirect
-//! draws, as REND-06's material binning reads them. Meshes without meshlets, and skinned
-//! meshes (whose meshlet bounds would not follow the pose), keep the instance path; meshlet
-//! instances still draw there too, into the G-buffer, until REND-06's resolve takes them over.
+//! the frustum, its normal cone and last frame's HZB, and writes a [`VisCluster`] record for
+//! each survivor into the view's shared record space ([`crate::visbuffer`]), which the id raster
+//! draws into `vis.ids` as REND-06's material binning reads them. Materials an id raster does not
+//! draw (translucent ones, and ones a feature still raster-draws) are skipped. Meshes without
+//! meshlets, and skinned meshes (whose meshlet bounds would not follow the pose), keep the
+//! instance path. Under the `visbuffer` pipeline meshlet instances write no records there, so
+//! each instance is drawn once (GEOM-13); under `deferred` they still draw into the G-buffer
+//! from the instance lists, and the meshlet ids are drawn at `VisibilityBuffer`.
 //! [`meshlet_test`] is the CPU twin of the GPU test. The id raster needs indirect draws with a
 //! first instance (`indirect_first_instance`); without it no meshlet is culled or drawn.
 
@@ -20,23 +23,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_math::Vec3;
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL, VIS_FETCH_WGSL};
-use euc_renderer::vis::{
-    vis_fetch_layout_desc, VertexSource, VisCluster, VIS_CLUSTER_STRIDE, VIS_CLUSTER_TRIANGLES,
-};
+use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::vis::{VertexSource, VisCluster, VIS_CLUSTER_TRIANGLES};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GeometryId, GraphTextureDesc, HistoryTexture,
-    InsertionPoint, MeshData, PassKind, PrepareContext, RenderError, RenderGraph, TextureRead,
-    View, ViewId, ViewKind, GBUFFER_DEPTH, VIS_CLUSTERS, VIS_IDS,
+    BufferWrite, BuildContext, GeometryId, HistoryTexture, InsertionPoint, MeshData, PassKind,
+    PrepareContext, RenderError, RenderGraph, TextureRead, View, ViewId, ViewKind, VIS_CLUSTERS,
 };
 use euc_rhi::{
-    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
-    ComputePipelineDesc, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
-    LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture, TextureDesc,
+    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
+    PipelineDesc, PipelineHandle, ShaderStages, Texture, TextureDesc,
 };
 
 use crate::culling::OCCLUSION_WGSL;
+use crate::visbuffer::{initial_draws, VisReader, ID_RASTER_WGSL, VIS_DRAWS, VIS_GROUPS};
 
 /// Most triangles in one meshlet, as the asset pipeline cooks them.
 pub const MESHLET_MAX_TRIANGLES: u32 = 124;
@@ -46,11 +46,10 @@ pub const MESHLET_MAX_VERTICES: usize = 64;
 /// triangle count.
 pub const MESHLET_STRIDE: u64 = 48;
 /// Draw groups of the id raster: one-sided, one-sided mirrored, two-sided.
-pub const MESHLET_GROUPS: u32 = 3;
-/// The graph buffer with the id raster's three indirect draws, `[384, clusters, 0, first]`.
-pub const MESHLET_DRAWS: &str = "geometry.meshlet.draws";
-/// Corners drawn per record: [`VIS_CLUSTER_TRIANGLES`] × 3.
-const CORNERS: u32 = VIS_CLUSTER_TRIANGLES * 3;
+pub const MESHLET_GROUPS: u32 = VIS_GROUPS;
+/// The graph buffer with the id raster's indirect draws ([`crate::visbuffer::VIS_DRAWS`]),
+/// which the meshlet cull shares with the instance cull.
+pub const MESHLET_DRAWS: &str = VIS_DRAWS;
 
 /// One meshlet of a mesh's finest LOD.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -391,7 +390,8 @@ impl Meshlets {
 }
 
 /// The GPU test's bindings: one invocation per (instance, meshlet) work item. It follows the
-/// view and scene preludes; the shared occlusion test and [`MESHLET_CULL_WGSL`] follow it.
+/// view and scene preludes; the shared occlusion test, the id raster filter and
+/// [`MESHLET_CULL_WGSL`] follow it.
 pub(crate) const MESHLET_HEADER_WGSL: &str = r#"
 struct CullParams {
     items: u32,
@@ -408,7 +408,7 @@ struct CullParams {
 @group(2) @binding(1) var<storage, read> items: array<vec4<u32>>;
 @group(2) @binding(2) var<storage, read> meshlets: array<vec4<u32>>;
 @group(2) @binding(3) var<storage, read_write> clusters: array<vec4<u32>>;
-// Three draws [384, clusters, 0, first cluster]: one-sided, mirrored, two-sided.
+// The shared draws (`crate::visbuffer::VIS_DRAWS`): [384, records, 0, first record] per group.
 @group(2) @binding(4) var<storage, read_write> draws: array<atomic<u32>>;
 // Tested, frustum culled, cone culled, occlusion culled, visible.
 @group(2) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
@@ -427,7 +427,8 @@ fn meshlet_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let item = items[gid.x];
     let slot = item.x;
     let info = instance_info[slot];
-    if ((info.z & INSTANCE_HIDDEN) != 0u) {
+    // Materials an id raster does not draw stay with their features.
+    if ((info.z & INSTANCE_HIDDEN) != 0u || !id_raster_draws(info.y)) {
         return;
     }
     atomicAdd(&stats[0], 1u);
@@ -463,43 +464,20 @@ fn meshlet_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     atomicAdd(&stats[4], 1u);
-    var group = 0u;
-    if (two_sided) {
-        group = 2u;
-    } else if (instance_mirrored(slot)) {
-        group = 1u;
-    }
+    let group = vis_group(slot, info.y);
     let k = atomicAdd(&draws[group * 4u + 1u], 1u);
+    if (k >= params.capacity) {
+        return;
+    }
     // LOD 0, static vertices.
     clusters[group * params.capacity + k] = vec4<u32>(slot, item.z + m2.x, item.w, m2.y & 0xffu);
-}
-"#;
-
-/// The id raster: `draw(384, n, 0, first)` per group, as `euc_renderer::vis` lays ids out.
-pub(crate) const MESHLET_RASTER_WGSL: &str = r#"
-struct VisOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) @interpolate(flat) id: u32,
-};
-
-@vertex
-fn vs_meshlet(@builtin(vertex_index) corner: u32, @builtin(instance_index) cluster: u32) -> VisOut {
-    var out: VisOut;
-    out.clip = vis_cluster_clip(cluster, corner);
-    out.id = ((cluster + 1u) << VIS_TRIANGLE_BITS) | (corner / 3u);
-    return out;
-}
-
-@fragment
-fn fs_meshlet(in: VisOut) -> @location(0) vec4<u32> {
-    return vec4<u32>(in.id, 0u, 0u, 0u);
 }
 "#;
 
 /// One main view's meshlet counts from the last frame that culled it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MeshletStats {
-    /// Meshlets of instances that are not hidden.
+    /// Meshlets of instances that are not hidden and that an id raster draws.
     pub tested: u32,
     pub frustum_culled: u32,
     /// Culled because every triangle faces away.
@@ -512,8 +490,11 @@ pub struct MeshletStats {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshletFrame {
     pub stats: MeshletStats,
-    /// The visible records per draw group (one-sided, mirrored, two-sided), in the order the
-    /// GPU wrote them. Record `k` of group `g` is cluster `g * capacity + k` of `vis.clusters`.
+    /// The view's records per draw group (one-sided, mirrored, two-sided), in the order the GPU
+    /// wrote them. Record `k` of group `g` is cluster `g * capacity + k` of `vis.clusters`.
+    /// Under the `visbuffer` pipeline these are every record of the view
+    /// ([`crate::VisFrame::groups`]), the instance cull's among them; under `deferred` only
+    /// the meshlets' are.
     pub groups: [Vec<VisCluster>; 3],
     pub capacity: u32,
 }
@@ -527,60 +508,36 @@ impl MeshletFrame {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ViewBuffers {
     params: Buffer,
     stats: Buffer,
-    draws: Buffer,
-    clusters: Buffer,
-    /// Records each group's region holds.
-    capacity: u32,
 }
 
 /// A shared handle to read meshlet results after a frame
 /// ([`crate::CullingFeature::meshlet_reader`]).
 #[derive(Clone, Default)]
-pub struct MeshletReader(Arc<Mutex<HashMap<ViewId, ViewBuffers>>>);
+pub struct MeshletReader {
+    views: Arc<Mutex<HashMap<ViewId, ViewBuffers>>>,
+    records: VisReader,
+}
 
 impl MeshletReader {
-    fn words(device: &Device, buffer: Buffer, size: u64) -> Option<Vec<u32>> {
-        let bytes = device.read_buffer(buffer, 0, size).ok()?;
-        Some(
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| u32::from_le_bytes(*b))
-                .collect(),
-        )
-    }
-
     /// Reads `view`'s counters and records back, waiting for the GPU. For tests and tools.
     pub fn read(&self, device: &Device, view: ViewId) -> Option<MeshletFrame> {
-        let views = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let buffers = views.get(&view)?;
-        let s = Self::words(device, buffers.stats, 32)?;
-        let draws = Self::words(device, buffers.draws, 16 * MESHLET_GROUPS as u64)?;
-        let capacity = buffers.capacity;
-        let mut groups: [Vec<VisCluster>; 3] = Default::default();
-        for (g, group) in groups.iter_mut().enumerate() {
-            let count = draws[g * 4 + 1].min(capacity);
-            if count == 0 {
-                continue;
-            }
-            let offset = g as u64 * capacity as u64 * VIS_CLUSTER_STRIDE;
-            let bytes = device
-                .read_buffer(buffers.clusters, offset, count as u64 * VIS_CLUSTER_STRIDE)
-                .ok()?;
-            *group = bytes
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|r| {
-                    let w = |k: usize| u32::from_le_bytes([r[k], r[k + 1], r[k + 2], r[k + 3]]);
-                    VisCluster::from_words([w(0), w(4), w(8), w(12)])
-                })
-                .collect();
-        }
+        let buffers = *self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&view)?;
+        let bytes = device.read_buffer(buffers.stats, 0, 32).ok()?;
+        let s: Vec<u32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect();
+        let records = self.records.read(device, view)?;
         Some(MeshletFrame {
             stats: MeshletStats {
                 tested: s[0],
@@ -589,18 +546,15 @@ impl MeshletReader {
                 occlusion_culled: s[3],
                 visible: s[4],
             },
-            groups,
-            capacity,
+            groups: records.groups,
+            capacity: records.capacity,
         })
     }
 }
 
 struct MeshletGpu {
     cull: PipelineHandle,
-    /// One-sided, one-sided mirrored (clockwise front faces), two-sided.
-    raster: [PipelineHandle; 3],
     cull_layout: BindGroupLayout,
-    fetch_layout: BindGroupLayout,
 }
 
 /// A buffer that keeps its size until a frame needs more.
@@ -634,28 +588,62 @@ pub(crate) struct MeshletPath {
     meshlets: Meshlets,
     gpu: Option<MeshletGpu>,
     table: Grown,
+    /// Bumped whenever the GPU table is written again.
+    table_epoch: u64,
     /// Each registered geometry's first meshlet and count in the GPU table.
     ranges: BTreeMap<GeometryId, (u32, u32)>,
     items: Grown,
     item_count: u32,
+    /// One bit per scene slot: set when the slot's meshlets are work items.
+    slots: Grown,
+    /// What the items were built from: the scene's draw revision, the mesh pool's geometry
+    /// revision and the table epoch.
+    built: Option<(u64, u64, u64)>,
+    /// Times the items were built.
+    item_scans: u64,
+    views: HashMap<ViewId, ViewBuffers>,
     reader: MeshletReader,
 }
 
 impl MeshletPath {
-    pub(crate) fn new(meshlets: Meshlets) -> Self {
+    pub(crate) fn new(meshlets: Meshlets, records: VisReader) -> Self {
         Self {
             meshlets,
             gpu: None,
             table: Grown::default(),
+            table_epoch: 0,
             ranges: BTreeMap::new(),
             items: Grown::default(),
             item_count: 0,
-            reader: MeshletReader::default(),
+            slots: Grown::default(),
+            built: None,
+            item_scans: 0,
+            views: HashMap::new(),
+            reader: MeshletReader {
+                views: Arc::default(),
+                records,
+            },
         }
     }
 
     pub(crate) fn reader(&self) -> MeshletReader {
         self.reader.clone()
+    }
+
+    /// This frame's work items: one per meshlet of every instance that culls by meshlet.
+    pub(crate) fn item_count(&self) -> u32 {
+        self.item_count
+    }
+
+    pub(crate) fn item_scans(&self) -> u64 {
+        self.item_scans
+    }
+
+    /// The slot bits of the instances that cull by meshlet, when any do.
+    pub(crate) fn slot_bits(&self) -> Option<Buffer> {
+        (self.item_count > 0)
+            .then(|| self.slots.0.map(|(b, _)| b))
+            .flatten()
     }
 
     pub(crate) fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -680,9 +668,8 @@ impl MeshletPath {
             "geometry.meshlet_cull",
             entries,
         ))?;
-        let fetch_layout = device.create_bind_group_layout(&vis_fetch_layout_desc())?;
         let source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{OCCLUSION_WGSL}{MESHLET_CULL_WGSL}"
+            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{OCCLUSION_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
         );
         let cull = ready_pipeline(
             device,
@@ -694,39 +681,16 @@ impl MeshletPath {
                 push_constant_bytes: 0,
             }),
         )?;
-        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{VIS_FETCH_WGSL}{MESHLET_RASTER_WGSL}");
-        let raster = |cull: CullMode, front_face: FrontFace| {
-            let mut desc = GraphicsPipelineDesc::new(
-                "geometry.meshlet_raster",
-                ctx.shaders.stage(&source, "vs_meshlet"),
-            );
-            desc.fragment = Some(ctx.shaders.stage(&source, "fs_meshlet"));
-            desc.color_targets = vec![ColorTarget::new(Format::R32Uint)];
-            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-            desc.raster.cull = cull;
-            desc.raster.front_face = front_face;
-            desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), fetch_layout];
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
-        };
-        let raster = [
-            raster(CullMode::Back, FrontFace::Ccw)?,
-            raster(CullMode::Back, FrontFace::Cw)?,
-            raster(CullMode::None, FrontFace::Ccw)?,
-        ];
-        self.gpu = Some(MeshletGpu {
-            cull,
-            raster,
-            cull_layout,
-            fetch_layout,
-        });
+        self.gpu = Some(MeshletGpu { cull, cull_layout });
         Ok(())
     }
 
-    /// Uploads the meshlet table when it changed and this frame's work items: one per meshlet
-    /// of every static instance whose geometry has meshlets that fit its finest LOD.
+    /// Uploads the meshlet table when it changed, and the work items and slot bits when the
+    /// table or the scene's slots or geometries did: one item per meshlet of every static
+    /// instance whose geometry has meshlets that fit its finest LOD.
     pub(crate) fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        self.item_count = 0;
         if self.gpu.is_none() {
+            self.item_count = 0;
             return Ok(());
         }
         let device = ctx.device;
@@ -743,11 +707,25 @@ impl MeshletPath {
                     device.write_buffer(buffer, 0, &bytes)?;
                 }
                 self.ranges = ranges;
+                self.table_epoch += 1;
                 table.dirty = false;
             }
         }
         let scene = &*ctx.scene;
+        let key = (
+            scene.draw_revision(),
+            scene.meshes().geometry_revision(),
+            self.table_epoch,
+        );
+        if self.built == Some(key) {
+            return Ok(());
+        }
+        self.built = Some(key);
+        self.item_scans += 1;
+        self.item_count = 0;
         let mut words: Vec<u32> = Vec::new();
+        let mut bits = vec![0u32; (scene.capacity() as usize).div_ceil(32).max(4)];
+        let table = self.meshlets.lock();
         for (slot, geometry, _) in scene.draw_items() {
             let Some(&(first, count)) = self.ranges.get(&geometry) else {
                 continue;
@@ -759,19 +737,19 @@ impl MeshletPath {
                 continue;
             }
             // Meshlets that run past the mesh were registered for another one.
-            let table = self.meshlets.lock();
             let fits = table.by_geometry.get(&geometry).is_some_and(|m| {
                 m.iter()
                     .all(|m| m.first_index + 3 * m.triangles <= range.index_count)
             });
-            drop(table);
             if !fits {
                 continue;
             }
             for k in 0..count {
                 words.extend([slot, first + k, range.first_index, range.base_vertex as u32]);
             }
+            bits[slot as usize / 32] |= 1 << (slot % 32);
         }
+        drop(table);
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         if let Some(buffer) =
             self.items
@@ -781,18 +759,56 @@ impl MeshletPath {
             device.write_buffer(buffer, 0, &bytes)?;
             self.item_count = (words.len() / 4) as u32;
         }
+        let bits: Vec<u8> = bits.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let Some(buffer) =
+            self.slots
+                .ensure(device, "geometry.meshlet.slots", bits.len() as u64, usage)
+        {
+            device.write_buffer(buffer, 0, &bits)?;
+        }
         Ok(())
     }
 
-    /// Main views: the meshlet cull at `PreDepth`, and the id raster into `vis.ids` at
-    /// `VisibilityBuffer` after the G-buffer's depth.
+    fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<ViewBuffers> {
+        if let Some(buffers) = self.views.get(&view) {
+            return Some(*buffers);
+        }
+        let params = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.meshlet.params",
+                32,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        let stats = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.meshlet.stats",
+                32,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        let buffers = ViewBuffers { params, stats };
+        self.views.insert(view, buffers);
+        self.reader
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(view, buffers);
+        Some(buffers)
+    }
+
+    /// Main views: the meshlet cull at `PreDepth` against last frame's HZB (or the stand-in
+    /// bound without one), into [`VIS_CLUSTERS`] and [`VIS_DRAWS`], which the caller made with
+    /// room for `capacity` records per group. `first` is true when
+    /// this pass is the first to write them this frame, so it sets the draws up.
     pub(crate) fn build(
         &mut self,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
-        hzb: Option<HistoryTexture>,
-        dummy_hzb: Texture,
+        (hzb, dummy_hzb): (Option<HistoryTexture>, Texture),
+        capacity: u32,
+        first: bool,
     ) {
         if view.kind == ViewKind::Shadow || self.item_count == 0 {
             return;
@@ -804,71 +820,10 @@ impl MeshletPath {
         ) else {
             return;
         };
-        let Some((width, height)) = graph
-            .texture(GBUFFER_DEPTH)
-            .and_then(|t| graph.texture_desc(t))
-            .map(|d| (d.width, d.height))
-        else {
+        let (cull, cull_layout) = (gpu.cull, gpu.cull_layout);
+        let Some(ViewBuffers { params, stats }) = self.view_buffers(ctx.device, view.id) else {
             return;
         };
-        let device = ctx.device;
-        let capacity = self.item_count;
-        let mut views = self.reader.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let clusters_size = MESHLET_GROUPS as u64 * capacity as u64 * VIS_CLUSTER_STRIDE;
-        let fits = views.get(&view.id).is_some_and(|b| b.capacity >= capacity);
-        if !fits {
-            if let Some(old) = views.remove(&view.id) {
-                for buffer in [old.params, old.stats, old.draws, old.clusters] {
-                    device.destroy_buffer(buffer);
-                }
-            }
-            let make = |label: &str, size: u64, usage: BufferUsage| {
-                device
-                    .create_buffer(&BufferDesc::new(label, size, usage))
-                    .ok()
-            };
-            let readable = BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
-            let (Some(params), Some(stats), Some(draws), Some(clusters)) = (
-                make(
-                    "geometry.meshlet.params",
-                    32,
-                    BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-                ),
-                make("geometry.meshlet.stats", 32, readable),
-                make(
-                    "geometry.meshlet.draws",
-                    16 * MESHLET_GROUPS as u64,
-                    readable | BufferUsage::INDIRECT,
-                ),
-                make("geometry.meshlet.clusters", clusters_size, readable),
-            ) else {
-                return;
-            };
-            views.insert(
-                view.id,
-                ViewBuffers {
-                    params,
-                    stats,
-                    draws,
-                    clusters,
-                    capacity,
-                },
-            );
-        }
-        let buffers = &views[&view.id];
-        // A larger buffer from an earlier frame keeps its own region size.
-        let capacity = buffers.capacity;
-        let (params, stats) = (buffers.params, buffers.stats);
-        graph.import_buffer(VIS_CLUSTERS, buffers.clusters, AccessScope::SHADER_READ);
-        graph.import_buffer(MESHLET_DRAWS, buffers.draws, AccessScope::SHADER_READ);
-        drop(views);
-        graph.create_texture(
-            VIS_IDS,
-            GraphTextureDesc::new(width, height, Format::R32Uint),
-        );
-
-        let (cull, cull_layout, fetch_layout, raster) =
-            (gpu.cull, gpu.cull_layout, gpu.fetch_layout, gpu.raster);
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let item_count = self.item_count;
         let mips = TextureDesc::full_mip_count(view.width, view.height) as u32;
@@ -882,7 +837,7 @@ impl MeshletPath {
                     .buffer(VIS_CLUSTERS)
                     .map(|b| pass.write_buffer(b, BufferWrite::Storage));
                 let draws = pass
-                    .buffer(MESHLET_DRAWS)
+                    .buffer(VIS_DRAWS)
                     .map(|b| pass.write_buffer(b, BufferWrite::Storage));
                 let previous = hzb.map(|h| pass.read_texture(h.previous, TextureRead::Sampled));
                 pass.side_effect();
@@ -905,11 +860,10 @@ impl MeshletPath {
                         bytes.extend(value.to_le_bytes());
                     }
                     ctx.encoder.update_buffer(params, 0, &bytes);
-                    let args: Vec<u8> = (0..MESHLET_GROUPS)
-                        .flat_map(|g| [CORNERS, 0, 0, g * capacity])
-                        .flat_map(u32::to_le_bytes)
-                        .collect();
-                    ctx.encoder.update_buffer(draws, 0, &args);
+                    if first {
+                        ctx.encoder
+                            .update_buffer(draws, 0, &initial_draws(capacity));
+                    }
                     ctx.encoder.clear_buffer(stats, 0, None);
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.meshlet_cull"));
@@ -941,71 +895,6 @@ impl MeshletPath {
                     );
                     ctx.encoder.dispatch(item_count.div_ceil(64), 1, 1);
                     ctx.encoder.end_compute_pass();
-                })
-            },
-        );
-
-        let meshes = ctx.scene.meshes();
-        let mesh_buffers = [
-            meshes.static_vertices(),
-            meshes.skinned_vertices(),
-            meshes.indices(),
-        ];
-        graph.add_pass(
-            "geometry.meshlet_raster",
-            InsertionPoint::VisibilityBuffer,
-            PassKind::Raster,
-            move |pass| {
-                if let Some(ids) = pass.texture(VIS_IDS) {
-                    pass.color_target(0, ids, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-                }
-                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
-                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
-                }
-                let clusters = pass
-                    .buffer(VIS_CLUSTERS)
-                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
-                let draws = pass
-                    .buffer(MESHLET_DRAWS)
-                    .map(|b| pass.read_buffer(b, BufferRead::Indirect));
-                Box::new(move |ctx| {
-                    let (Some(clusters), Some(draws), Some(view)) = (
-                        clusters.and_then(|b| ctx.buffer(b)),
-                        draws.and_then(|b| ctx.buffer(b)),
-                        ctx.view_uniforms(),
-                    ) else {
-                        return;
-                    };
-                    if !ctx.begin_render_pass() {
-                        return;
-                    }
-                    for (group, pipeline) in raster.into_iter().enumerate() {
-                        ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
-                            0,
-                            &BindGroupDesc::sequential(
-                                "geometry.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view)],
-                            ),
-                        );
-                        ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.bind_transient(
-                            2,
-                            &BindGroupDesc::sequential(
-                                "geometry.meshlet_fetch",
-                                fetch_layout,
-                                vec![
-                                    BindingResource::buffer(clusters),
-                                    BindingResource::buffer(mesh_buffers[0]),
-                                    BindingResource::buffer(mesh_buffers[1]),
-                                    BindingResource::buffer(mesh_buffers[2]),
-                                ],
-                            ),
-                        );
-                        ctx.encoder.draw_indirect(draws, group as u64 * 16);
-                    }
-                    ctx.end_render_pass();
                 })
             },
         );
