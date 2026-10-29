@@ -40,11 +40,16 @@ in a reviewed PR), not silently into code.
    otherwise. `cargo run -p xtask -- plan --ready` lists the WPs whose dependencies are all `done`.
 
    This is an interim rule from the ruling in `reviews/p3b-review-deps-decision.md` (AGENT-15),
-   which Ollie confirmed on 2026-10-29. A person-only check is an item of a WP's `Still open:` list
-   that says `person` or `manual`. `cargo run -p xtask -- plan --accept-order` lists the `review`
-   WPs in the order to mark them `done`, starting with those that unblock the most work.
+   which Ollie confirmed on 2026-10-29.
+
+   A person-only check (a run on a person's hardware, a manual check, a protected-area, golden or
+   threshold approval) is written in the WP's `Still open:` list as a bullet starting `Person
+   check:`. That is what `xtask plan` flags. `cargo run -p xtask -- plan --accept-order` lists the
+   `review` WPs in the order to mark them `done`, starting with those that unblock the most work,
+   and holds back any whose dependency was reopened.
 2. **Hand it over.** Give the implementing model the prompt in [Handing a WP to a model](#handing-a-wp-to-a-model),
-   or file it as a board task with that prompt as its brief: `cargo run -p xtask -- plan --file <ID>`.
+   or file it as a board task with that prompt as its brief: `cargo run -p xtask -- plan --file <ID>`
+   (with `--allow-review` for a WP on provisional dependencies).
    It works on a branch named `wp/<id>-<slug>` (for example `wp/ECS-03-typed-queries`), sets the WP's
    status to `doing` in its first commit, and to `review` in its last.
 3. **Check locally.** GitHub Actions is off for this repository, so every WP is verified on a

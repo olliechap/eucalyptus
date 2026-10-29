@@ -359,18 +359,28 @@ branch but `todo` on the ref), `done_needs_done_dependencies`, `accept_order_is_
 **Done when.** `cargo test -p xtask`; `cargo run -p xtask -- ci`.
 
 **Built (review).** In `xtask/src/plan.rs`: `load_at_ref` reads every build spec at a ref with `git
-ls-tree` and `git show` (with `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_WORK_TREE` cleared), and fails on
-a ref that is not a commit with "run `git fetch origin <branch>`". `ready_provisional` lists `todo`
-WPs whose every dependency is `done` in the working tree or on the ref, or `review` on the ref, and
-names the `review` ones. `accept_order` places each `review` WP after the `review` WPs it depends on
-and, among those free to go next, puts the one with the most transitive dependents not yet `done`
-first. `WorkPackage::person_checks` holds the items of a WP's `Still open:` list (the text after the
-colon, or `- ` bullets with their indented continuations) that say `person` or `manual`; that is
-the fixed marker. `check` reports a `done` WP with a dependency that is not `done`. `file_task` takes
-the plan at the ref for `--allow-review` and appends a "Provisional dependencies" section to the
-brief (`provisional_brief`), with each dependency's open person checks. `--ref <ref>` works with
-both flags. Tested by the three named tests, `still_open_person_checks`, and filing's
+ls-tree` and `git show` (with `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_WORK_TREE` cleared) into a
+`Merged` that also holds the ref's short id and date, and fails on a ref that is not a commit with
+"run `git fetch origin <branch>`". Under `--allow-review` every status comes from the ref:
+`provisional_ready` lets a WP start when it is `todo` on the ref (and `todo` in the working tree if
+it is there), and each dependency is `done` or `review` on the ref; otherwise it says which
+dependency waits and its status on the ref. `ready_provisional` lists those WPs, and `file_task`
+uses the same function. Each listed WP names its `review` dependencies and the person checks still
+open on them or on any of their ancestors not `done`. Outline WPs are marked "expand first". A
+person-only check is a `Still open:` bullet starting `Person check:` (`WorkPackage::person_checks`);
+PLAT-05's 1 kHz check and PLAT-06's IPv6 and cut-datagram checks now carry it, with no status
+changed. `accept_order` holds back a `review` WP with a dependency that is neither `done` nor
+`review`, or that depends on a held one, and prints why; the rest go in dependency order, the one
+with the most transitive dependents not yet `done` first. `check` reports a `done` WP with a
+dependency that is not `done`. The brief for `--file --allow-review` gains a "Provisional
+dependencies" section naming the ref and its id, the dependencies and their person checks. `--ref`
+without `--allow-review`, or `--allow-review` without `--ready` or `--file`, is a usage error.
+Tested by the three named tests (the first also covers a dependency `done` only on the branch, a
+WP merged at `review` with a stale `todo` checkout, a reopened dependency, and a check two levels
+up), `accept_order_holds_reopened_dependencies`, `still_open_person_checks`, and filing's
 `allow_review_files_with_provisional_dependencies`.
+
+Provisional on: AGENT-04 (review).
 
 ## Module rules for implementers
 

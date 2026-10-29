@@ -4,7 +4,7 @@
 
 use euc_agents::{Task, TaskKind, TaskMeta, TaskStore};
 
-use crate::plan::{self, WorkPackage, BUILD_DIR};
+use crate::plan::{self, Merged, ProvisionalReady, WorkPackage, BUILD_DIR};
 
 /// The label every filed task carries; `wp:<ID>` names the package.
 pub const WP_LABEL: &str = "wp";
@@ -35,49 +35,47 @@ pub fn handoff_prompt(readme: &str, wp: &WorkPackage) -> Result<String, String> 
 }
 
 /// Files the task for package `id`: refused unless the package is ready and has no open task.
-/// With `merged` (the plan on `origin/main`, for `--allow-review`), a dependency at `review` there
-/// counts, and the brief lists it under "Provisional dependencies" with its open person checks.
+/// With `merged` (the plan at `origin/main`, for `--allow-review`), readiness is
+/// `plan::provisional_ready`, and the brief lists the provisional dependencies with the person
+/// checks they carry.
 pub fn file_task(
     store: &TaskStore,
     packages: &[WorkPackage],
-    merged: Option<&[WorkPackage]>,
+    merged: Option<&Merged>,
     readme: &str,
     id: &str,
     author: &str,
 ) -> Result<Task, String> {
-    let wp = packages
-        .iter()
-        .find(|wp| wp.id == id)
-        .ok_or_else(|| format!("{id} is not a work package"))?;
-    let provisional = match merged {
-        None => plan::ready(packages)
-            .iter()
-            .any(|r| r.id == wp.id)
-            .then(Vec::new),
-        Some(merged) => plan::ready_provisional(packages, merged)
-            .into_iter()
-            .find(|r| r.wp.id == wp.id)
-            .map(|r| r.provisional),
-    };
-    let Some(provisional) = provisional else {
-        let counts = |d: &str| {
-            packages.iter().any(|p| p.id == d && p.is_done())
-                || merged.is_some_and(|m| {
-                    m.iter()
-                        .any(|p| p.id == d && (p.is_done() || p.status == "review"))
-                })
-        };
-        let waiting: Vec<&str> = wp
-            .depends
-            .iter()
-            .filter(|d| !counts(d))
-            .map(String::as_str)
-            .collect();
-        return Err(if wp.status != "todo" {
-            format!("{id} is `{}`, not ready to start", wp.status)
-        } else {
-            format!("{id} waits on {}", waiting.join(", "))
-        });
+    let (wp, extra) = match merged {
+        Some(merged) => {
+            let ready = plan::provisional_ready(packages, merged, id)?;
+            let extra = if ready.provisional.is_empty() {
+                String::new()
+            } else {
+                provisional_brief(&ready, merged)
+            };
+            (ready.wp, extra)
+        }
+        None => {
+            let wp = packages
+                .iter()
+                .find(|wp| wp.id == id)
+                .ok_or_else(|| format!("{id} is not a work package"))?;
+            if !plan::ready(packages).iter().any(|r| r.id == wp.id) {
+                let waiting: Vec<&str> = wp
+                    .depends
+                    .iter()
+                    .filter(|d| !packages.iter().any(|p| &p.id == *d && p.is_done()))
+                    .map(String::as_str)
+                    .collect();
+                return Err(if wp.status != "todo" {
+                    format!("{id} is `{}`, not ready to start", wp.status)
+                } else {
+                    format!("{id} waits on {}", waiting.join(", "))
+                });
+            }
+            (wp, String::new())
+        }
     };
     let label = format!("{WP_LABEL}:{id}");
     let tasks = store
@@ -97,9 +95,7 @@ pub fn file_task(
         ..TaskMeta::default()
     };
     let mut brief = handoff_prompt(readme, wp)?;
-    if !provisional.is_empty() {
-        brief.push_str(&provisional_brief(&provisional));
-    }
+    brief.push_str(&extra);
     store
         .create_with(
             &format!("{} {}", wp.id, wp.title),
@@ -112,16 +108,23 @@ pub fn file_task(
 }
 
 /// The brief's "Provisional dependencies" section (build README, "How to use a build spec").
-pub fn provisional_brief(provisional: &[&WorkPackage]) -> String {
-    let mut out = String::from(
-        "\n\nProvisional dependencies: these are merged to main at `review`, not `done`. List them \
-         under \"Provisional dependencies\" in the PR and as `Provisional on:` in the Built \
-         paragraph, and carry forward each person-only check they still have.",
+pub fn provisional_brief(ready: &ProvisionalReady, merged: &Merged) -> String {
+    let mut out = format!(
+        "\n\nProvisional dependencies: these are merged at `review`, not `done`, on {}. \
+         Follow step 1 of \"How to use a build spec\" in the build README: list them under \
+         \"Provisional dependencies\" in the PR and as `Provisional on:` in the Built paragraph.",
+        merged.describe()
     );
-    for dep in provisional {
+    for dep in &ready.provisional {
         out.push_str(&format!("\n- {} {}", dep.id, dep.title));
-        for check in &dep.person_checks {
-            out.push_str(&format!("\n  - still open (person): {check}"));
+    }
+    if !ready.checks.is_empty() {
+        out.push_str(
+            "\n\nPerson checks still open on them, to carry forward next to your own. Keep \
+             your tests off the unverified path and make no claim about it:",
+        );
+        for (id, check) in &ready.checks {
+            out.push_str(&format!("\n- {id}: {check}"));
         }
     }
     out
@@ -211,34 +214,46 @@ mod tests {
         assert!(store.list().unwrap_or_default().is_empty());
     }
 
+    fn merged(packages: Vec<WorkPackage>) -> Merged {
+        Merged {
+            git_ref: "origin/main".into(),
+            sha: "40d59d1f".into(),
+            date: "2026-10-29".into(),
+            packages,
+        }
+    }
+
     #[test]
     fn allow_review_files_with_provisional_dependencies() {
         let first = store("provisional");
-        let mut merged = plan();
-        merged[3].person_checks = vec!["the manual check on Windows".into()];
         let mut packages = plan();
         packages.push(wp("ECS-05", "todo", &["ECS-04", "ECS-01"]));
+        let mut on_main = packages.clone();
+        on_main[3].person_checks = vec!["the 1 kHz check on Windows".into()];
+        let on_main = merged(on_main);
         // Without the merged plan, ECS-05 waits on ECS-04.
         let waiting = file_task(&first, &packages, None, README, "ECS-05", "Ollie").unwrap_err();
         assert_eq!(waiting, "ECS-05 waits on ECS-04");
-        let task = file_task(&first, &packages, Some(&merged), README, "ECS-05", "Ollie").unwrap();
+        let task = file_task(&first, &packages, Some(&on_main), README, "ECS-05", "Ollie").unwrap();
         assert!(
-            task.intent.contains("Provisional dependencies"),
+            task.intent
+                .contains("Provisional dependencies: these are merged at `review`, not `done`, on origin/main at 40d59d1f (2026-10-29)."),
             "{}",
             task.intent
         );
         assert!(task.intent.contains("\n- ECS-04 ECS-04 work"));
         assert!(task
             .intent
-            .contains("still open (person): the manual check on Windows"));
+            .contains("\n- ECS-04: the 1 kHz check on Windows"));
         // A dependency at review only on the branch does not count.
         let second = store("branch_only");
         let mut branch = plan();
         branch.push(wp("ECS-05", "todo", &["ECS-02"]));
+        let on_main = merged(branch.clone());
         branch[1].status = "review".into();
         let refused =
-            file_task(&second, &branch, Some(&plan()), README, "ECS-05", "Ollie").unwrap_err();
-        assert_eq!(refused, "ECS-05 waits on ECS-02");
+            file_task(&second, &branch, Some(&on_main), README, "ECS-05", "Ollie").unwrap_err();
+        assert_eq!(refused, "ECS-05 waits on ECS-02 (`todo` on origin/main)");
         let _ = std::fs::remove_dir_all(first.dir());
         let _ = std::fs::remove_dir_all(second.dir());
     }
