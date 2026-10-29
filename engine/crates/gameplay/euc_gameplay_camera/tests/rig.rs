@@ -195,3 +195,29 @@ fn rigs_round_trip_and_old_rigs_load() {
         CameraRig::default()
     );
 }
+
+#[test]
+fn no_time_holds_the_lag_and_a_cut_snaps() {
+    let (_physics, query) = scene(None);
+    let filter = QueryFilter::default();
+    let mut rig = CameraRig::default();
+    rig.params.rotation_lag = 0.1;
+    rig.update(&query, &filter, &pose(0.0), DT);
+    let turned = CameraPose {
+        yaw: 1.0,
+        pitch: 0.3,
+        ..pose(0.0)
+    };
+    rig.update(&query, &filter, &turned, DT);
+    let (yaw, pitch) = (rig.yaw, rig.pitch);
+    assert!(yaw > 0.0 && yaw < 1.0, "{yaw}");
+    for dt in [0.0, f32::NAN, -1.0] {
+        let view = rig.update(&query, &filter, &turned, dt);
+        assert_eq!((rig.yaw, rig.pitch), (yaw, pitch), "dt {dt}");
+        assert!(view.rotation.w.is_finite() && view.position.0.x.is_finite());
+    }
+    // A cut snaps whatever the time.
+    rig.started = false;
+    rig.update(&query, &filter, &turned, 0.0);
+    assert_eq!((rig.yaw, rig.pitch), (1.0, 0.3));
+}
