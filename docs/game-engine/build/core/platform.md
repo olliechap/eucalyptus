@@ -22,7 +22,11 @@
   `push_text_from_window_event` and `set_text_input`.
 - PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
-- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, batched datagrams, power and thermal events, VFS mounts, consoles.
+- PLAT-06 (review): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
+  one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
+  `socket2`.
+- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
+  `SO_REUSEPORT`, power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
 
 ## Work packages
@@ -188,7 +192,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** Servers send and receive many datagrams per call (`sendmmsg`/`recvmmsg` on Linux), with
 dual-stack sockets, buffer sizes and DSCP in `UdpOptions`.

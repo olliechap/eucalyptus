@@ -1,34 +1,133 @@
-//! Portable non-blocking UDP sockets over `std::net`.
+//! Non-blocking UDP sockets: the platform's `NetSubmit` datagram primitive.
 //!
-//! This is the portable backend of the platform's `NetSubmit`: one datagram per call, no
-//! batching. Transport builds its connections on top and never calls OS socket APIs itself.
-//! Batched backends (`recvmmsg`/`sendmmsg`, GSO/GRO, `io_uring`, Windows RIO) and socket options
-//! that `std` cannot set (buffer sizes, DSCP, `SO_REUSEPORT`) are still to do.
+//! Transport builds its connections on top and never calls OS socket APIs itself. A socket
+//! sends and receives one datagram per call ([`PlatformUdp::send_to`], [`PlatformUdp::recv_from`])
+//! or many ([`PlatformUdp::submit_datagrams`], [`PlatformUdp::poll_datagrams`]). The batched calls
+//! use `sendmmsg`/`recvmmsg` on Linux and fall back to one call per datagram elsewhere, with the
+//! same results. GSO/GRO, `io_uring`, Windows RIO and `SO_REUSEPORT` are still to do.
+//!
+//! An IPv6 socket opened with [`UdpOptions::dual_stack`] also carries IPv4. Its peers are always
+//! reported and addressed as plain IPv4 addresses: received IPv4-mapped addresses
+//! (`::ffff:a.b.c.d`) come back as IPv4, and IPv4 destinations are mapped before sending.
 
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, SocketAddrV6, UdpSocket};
+
+use socket2::{Domain, Protocol, Socket, Type};
 
 /// Options for [`open_udp`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UdpOptions {
     /// Time to live for outgoing datagrams; `None` keeps the OS default.
     pub ttl: Option<u32>,
+    /// An IPv6 socket that also sends and receives IPv4. Only for IPv6 binds; an IPv6 bind
+    /// without it carries IPv6 only, whatever the OS default.
+    pub dual_stack: bool,
+    /// Send buffer size in bytes; `None` keeps the OS default. The OS may round or cap it
+    /// (Linux doubles it and caps it at `net.core.wmem_max`).
+    pub send_buffer: Option<usize>,
+    /// Receive buffer size in bytes; `None` keeps the OS default. The OS may round or cap it.
+    pub recv_buffer: Option<usize>,
+    /// DSCP code point (0 to 63) for outgoing datagrams, such as EF (46) for game traffic.
+    /// Applied where the platform allows: IPv4 everywhere `IP_TOS` exists, IPv6 on Linux,
+    /// Android, macOS and FreeBSD. Windows accepts `IP_TOS` but may not honour it.
+    pub dscp: Option<u8>,
+}
+
+/// One receive slot for [`PlatformUdp::poll_datagrams`]: a buffer of fixed capacity, filled
+/// with one datagram and its sender. Datagrams longer than the capacity are truncated.
+#[derive(Clone, Debug)]
+pub struct DatagramBuf {
+    data: Box<[u8]>,
+    len: usize,
+    from: SocketAddr,
+}
+
+impl DatagramBuf {
+    /// A slot that holds datagrams of up to `capacity` bytes.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            data: vec![0; capacity].into_boxed_slice(),
+            len: 0,
+            from: SocketAddr::from(([0, 0, 0, 0], 0)),
+        }
+    }
+
+    /// The bytes of the datagram last received into this slot.
+    pub fn data(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+
+    /// Who sent the datagram last received into this slot.
+    pub fn from(&self) -> SocketAddr {
+        self.from
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.data.len()
+    }
 }
 
 /// A bound, non-blocking UDP socket.
 #[derive(Debug)]
 pub struct PlatformUdp {
     socket: UdpSocket,
+    /// An IPv6 socket, so IPv4 destinations are sent as IPv4-mapped addresses.
+    v6: bool,
 }
 
 /// Binds a non-blocking UDP socket. Port 0 picks a free port.
 pub fn open_udp(bind: SocketAddr, options: UdpOptions) -> io::Result<PlatformUdp> {
-    let socket = UdpSocket::bind(bind)?;
+    if options.dual_stack && !bind.is_ipv6() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a dual-stack socket needs an IPv6 bind address",
+        ));
+    }
+    if options.dscp.is_some_and(|dscp| dscp > 63) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a DSCP code point is 0 to 63",
+        ));
+    }
+    let socket = Socket::new(Domain::for_address(bind), Type::DGRAM, Some(Protocol::UDP))?;
+    if bind.is_ipv6() {
+        socket.set_only_v6(!options.dual_stack)?;
+    }
+    if let Some(bytes) = options.send_buffer {
+        socket.set_send_buffer_size(bytes)?;
+    }
+    if let Some(bytes) = options.recv_buffer {
+        socket.set_recv_buffer_size(bytes)?;
+    }
+    if let Some(dscp) = options.dscp {
+        set_dscp(&socket, bind.is_ipv6(), u32::from(dscp) << 2)?;
+    }
     socket.set_nonblocking(true)?;
+    socket.bind(&bind.into())?;
+    let socket: UdpSocket = socket.into();
     if let Some(ttl) = options.ttl {
         socket.set_ttl(ttl)?;
     }
-    Ok(PlatformUdp { socket })
+    Ok(PlatformUdp {
+        socket,
+        v6: bind.is_ipv6(),
+    })
+}
+
+/// Sets the traffic class byte (DSCP in its top six bits) where the platform has the option.
+fn set_dscp(socket: &Socket, v6: bool, tos: u32) -> io::Result<()> {
+    if !v6 {
+        return socket.set_tos_v4(tos);
+    }
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "freebsd"
+    ))]
+    socket.set_tclass_v6(tos)?;
+    Ok(())
 }
 
 impl PlatformUdp {
@@ -38,7 +137,7 @@ impl PlatformUdp {
 
     /// Sends one datagram. `Ok(false)` means the OS buffer was full and nothing was sent.
     pub fn send_to(&self, data: &[u8], to: SocketAddr) -> io::Result<bool> {
-        match self.socket.send_to(data, to) {
+        match self.socket.send_to(data, self.destination(to)) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
             Err(e) => Err(e),
@@ -51,11 +150,302 @@ impl PlatformUdp {
     pub fn recv_from(&self, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>> {
         loop {
             match self.socket.recv_from(buf) {
-                Ok((n, from)) => return Ok(Some((n, from))),
+                Ok((n, from)) => return Ok(Some((n, canonical(from)))),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if skip_recv_error(&e) => continue,
                 Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Sends the datagrams in `out` in order, as few OS calls as the platform allows, and
+    /// returns how many from the front were sent. Fewer than `out.len()` means the OS send
+    /// buffer filled at `out[n]`; resubmit the rest later. An error means `out[0]` could not
+    /// be sent and nothing was: drop it (UDP would) and resubmit the rest.
+    pub fn submit_datagrams(&self, out: &[(SocketAddr, &[u8])]) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        return mmsg::submit(self, out);
+        #[cfg(not(target_os = "linux"))]
+        return self.submit_one_by_one(out);
+    }
+
+    /// Receives waiting datagrams into `bufs`, one per slot from the front, without blocking,
+    /// and returns how many slots were filled. 0 means nothing was waiting. Errors that only
+    /// report an earlier send's ICMP reply are skipped, as in [`Self::recv_from`].
+    pub fn poll_datagrams(&self, bufs: &mut [DatagramBuf]) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        return mmsg::poll(self, bufs);
+        #[cfg(not(target_os = "linux"))]
+        return self.poll_one_by_one(bufs);
+    }
+
+    /// The portable form of [`Self::submit_datagrams`]: one `send_to` per datagram.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    fn submit_one_by_one(&self, out: &[(SocketAddr, &[u8])]) -> io::Result<usize> {
+        for (sent, (to, data)) in out.iter().enumerate() {
+            match self.send_to(data, *to) {
+                Ok(true) => {}
+                Ok(false) => return Ok(sent),
+                Err(_) if sent > 0 => return Ok(sent),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out.len())
+    }
+
+    /// The portable form of [`Self::poll_datagrams`]: one `recv_from` per slot.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    fn poll_one_by_one(&self, bufs: &mut [DatagramBuf]) -> io::Result<usize> {
+        for (filled, slot) in bufs.iter_mut().enumerate() {
+            match self.recv_from(&mut slot.data) {
+                Ok(Some((len, from))) => {
+                    slot.len = len.min(slot.data.len());
+                    slot.from = from;
+                }
+                Ok(None) => return Ok(filled),
+                Err(_) if filled > 0 => return Ok(filled),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(bufs.len())
+    }
+
+    /// Where a datagram for `to` goes on this socket: IPv4 peers of an IPv6 socket are mapped.
+    fn destination(&self, to: SocketAddr) -> SocketAddr {
+        match to {
+            SocketAddr::V4(v4) if self.v6 => {
+                SocketAddr::V6(SocketAddrV6::new(v4.ip().to_ipv6_mapped(), v4.port(), 0, 0))
+            }
+            other => other,
+        }
+    }
+}
+
+/// A received address as callers see it: IPv4-mapped IPv6 addresses become IPv4.
+fn canonical(from: SocketAddr) -> SocketAddr {
+    match from {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::from((v4, v6.port())),
+            None => from,
+        },
+        v4 => v4,
+    }
+}
+
+/// Receive errors that report an earlier send's ICMP reply or an interrupted call, not a
+/// broken socket.
+fn skip_recv_error(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted
+    )
+}
+
+/// `sendmmsg`/`recvmmsg` on Linux, in batches of [`mmsg::BATCH`] kept on the stack, so a call
+/// allocates nothing.
+#[cfg(target_os = "linux")]
+mod mmsg {
+    use std::io;
+    use std::mem::{size_of, zeroed};
+    use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
+    use std::os::fd::AsRawFd;
+
+    use super::{canonical, skip_recv_error, DatagramBuf, PlatformUdp};
+
+    /// Datagrams per OS call.
+    pub(super) const BATCH: usize = 64;
+
+    pub(super) fn submit(udp: &PlatformUdp, out: &[(SocketAddr, &[u8])]) -> io::Result<usize> {
+        let fd = udp.socket.as_raw_fd();
+        let mut sent = 0;
+        while sent < out.len() {
+            let chunk = &out[sent..out.len().min(sent + BATCH)];
+            // SAFETY: all-zero bytes are a valid `sockaddr_storage`, `iovec` and `mmsghdr`
+            // (integers and null pointers).
+            let mut names: [libc::sockaddr_storage; BATCH] = unsafe { zeroed() };
+            let mut iovs: [libc::iovec; BATCH] = unsafe { zeroed() };
+            let mut msgs: [libc::mmsghdr; BATCH] = unsafe { zeroed() };
+            for (i, (to, data)) in chunk.iter().enumerate() {
+                let name_len = write_sockaddr(udp.destination(*to), &mut names[i]);
+                iovs[i] = libc::iovec {
+                    iov_base: data.as_ptr() as *mut libc::c_void,
+                    iov_len: data.len(),
+                };
+                msgs[i].msg_hdr.msg_name = (&mut names[i] as *mut libc::sockaddr_storage).cast();
+                msgs[i].msg_hdr.msg_namelen = name_len;
+                msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+                msgs[i].msg_hdr.msg_iovlen = 1;
+            }
+            // SAFETY: `fd` is this socket's open descriptor. `msgs[..chunk.len()]` point at
+            // `names`, `iovs` and the callers' datagram bytes, all alive for the call; the
+            // kernel only reads through `iov_base` when sending.
+            let r =
+                unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), chunk.len() as libc::c_uint, 0) };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                match e.kind() {
+                    io::ErrorKind::Interrupted => continue,
+                    io::ErrorKind::WouldBlock => return Ok(sent),
+                    _ if sent > 0 => return Ok(sent),
+                    _ => return Err(e),
+                }
+            }
+            let r = r as usize;
+            sent += r;
+            if r < chunk.len() {
+                // The kernel stopped early: a full buffer or an error on the next datagram,
+                // which the next call reports.
+                return Ok(sent);
+            }
+        }
+        Ok(sent)
+    }
+
+    pub(super) fn poll(udp: &PlatformUdp, bufs: &mut [DatagramBuf]) -> io::Result<usize> {
+        let fd = udp.socket.as_raw_fd();
+        let mut filled = 0;
+        let total = bufs.len();
+        while filled < total {
+            let chunk = &mut bufs[filled..(filled + BATCH).min(total)];
+            // SAFETY: as in `submit`, all-zero bytes are valid for these C structs.
+            let mut names: [libc::sockaddr_storage; BATCH] = unsafe { zeroed() };
+            let mut iovs: [libc::iovec; BATCH] = unsafe { zeroed() };
+            let mut msgs: [libc::mmsghdr; BATCH] = unsafe { zeroed() };
+            for (i, slot) in chunk.iter_mut().enumerate() {
+                iovs[i] = libc::iovec {
+                    iov_base: slot.data.as_mut_ptr().cast(),
+                    iov_len: slot.data.len(),
+                };
+                msgs[i].msg_hdr.msg_name = (&mut names[i] as *mut libc::sockaddr_storage).cast();
+                msgs[i].msg_hdr.msg_namelen = size_of::<libc::sockaddr_storage>() as u32;
+                msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+                msgs[i].msg_hdr.msg_iovlen = 1;
+            }
+            // SAFETY: `fd` is this socket's open descriptor. Each `iov_base` points at a slot's
+            // buffer of `iov_len` bytes and each `msg_name` at a `sockaddr_storage` of
+            // `msg_namelen` bytes, all exclusively borrowed for the call. The socket is
+            // non-blocking, so the null timeout never waits.
+            let r = unsafe {
+                libc::recvmmsg(
+                    fd,
+                    msgs.as_mut_ptr(),
+                    chunk.len() as libc::c_uint,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                match e.kind() {
+                    io::ErrorKind::WouldBlock => return Ok(filled),
+                    _ if skip_recv_error(&e) => continue,
+                    _ if filled > 0 => return Ok(filled),
+                    _ => return Err(e),
+                }
+            }
+            let r = r as usize;
+            for (i, slot) in chunk.iter_mut().take(r).enumerate() {
+                slot.len = (msgs[i].msg_len as usize).min(slot.data.len());
+                slot.from = canonical(read_sockaddr(&names[i])?);
+            }
+            filled += r;
+            if r < chunk.len() {
+                return Ok(filled);
+            }
+        }
+        Ok(filled)
+    }
+
+    /// Writes `addr` into `storage` and returns its length.
+    fn write_sockaddr(addr: SocketAddr, storage: &mut libc::sockaddr_storage) -> libc::socklen_t {
+        match addr {
+            SocketAddr::V4(v4) => {
+                let sin = libc::sockaddr_in {
+                    sin_family: libc::AF_INET as libc::sa_family_t,
+                    sin_port: v4.port().to_be(),
+                    sin_addr: libc::in_addr {
+                        s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                    },
+                    sin_zero: [0; 8],
+                };
+                // SAFETY: `sockaddr_storage` is larger than and aligned for every sockaddr.
+                unsafe { std::ptr::write((storage as *mut libc::sockaddr_storage).cast(), sin) };
+                size_of::<libc::sockaddr_in>() as libc::socklen_t
+            }
+            SocketAddr::V6(v6) => {
+                let sin6 = libc::sockaddr_in6 {
+                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                    sin6_port: v6.port().to_be(),
+                    sin6_flowinfo: v6.flowinfo().to_be(),
+                    sin6_addr: libc::in6_addr {
+                        s6_addr: v6.ip().octets(),
+                    },
+                    sin6_scope_id: v6.scope_id(),
+                };
+                // SAFETY: as above.
+                unsafe { std::ptr::write((storage as *mut libc::sockaddr_storage).cast(), sin6) };
+                size_of::<libc::sockaddr_in6>() as libc::socklen_t
+            }
+        }
+    }
+
+    /// Reads the address the kernel wrote into `storage`.
+    fn read_sockaddr(storage: &libc::sockaddr_storage) -> io::Result<SocketAddr> {
+        match i32::from(storage.ss_family) {
+            libc::AF_INET => {
+                // SAFETY: the family says the kernel wrote a `sockaddr_in`; storage is large
+                // enough and aligned for it.
+                let sin: libc::sockaddr_in =
+                    unsafe { std::ptr::read((storage as *const libc::sockaddr_storage).cast()) };
+                Ok(SocketAddr::V4(SocketAddrV4::new(
+                    sin.sin_addr.s_addr.to_ne_bytes().into(),
+                    u16::from_be(sin.sin_port),
+                )))
+            }
+            libc::AF_INET6 => {
+                // SAFETY: as above, for a `sockaddr_in6`.
+                let sin6: libc::sockaddr_in6 =
+                    unsafe { std::ptr::read((storage as *const libc::sockaddr_storage).cast()) };
+                Ok(SocketAddr::V6(SocketAddrV6::new(
+                    sin6.sin6_addr.s6_addr.into(),
+                    u16::from_be(sin6.sin6_port),
+                    u32::from_be(sin6.sin6_flowinfo),
+                    sin6.sin6_scope_id,
+                )))
+            }
+            family => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("datagram from an unknown address family {family}"),
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn sockaddrs_round_trip_through_storage() {
+            for addr in [
+                SocketAddr::from(([127, 0, 0, 1], 7777)),
+                SocketAddr::from(([10, 1, 2, 3], 1)),
+                SocketAddr::V6(SocketAddrV6::new(
+                    "fe80::1:2:3".parse().unwrap(),
+                    65535,
+                    0x12345,
+                    7,
+                )),
+            ] {
+                // SAFETY: all-zero bytes are a valid `sockaddr_storage`.
+                let mut storage: libc::sockaddr_storage = unsafe { zeroed() };
+                let len = write_sockaddr(addr, &mut storage) as usize;
+                let expected = if addr.is_ipv4() {
+                    size_of::<libc::sockaddr_in>()
+                } else {
+                    size_of::<libc::sockaddr_in6>()
+                };
+                assert_eq!(len, expected);
+                assert_eq!(read_sockaddr(&storage).unwrap(), addr);
             }
         }
     }
@@ -64,24 +454,285 @@ impl PlatformUdp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv6Addr;
 
-    #[test]
-    fn datagrams_cross_localhost_without_blocking() {
-        let any = SocketAddr::from(([127, 0, 0, 1], 0));
-        let a = open_udp(any, UdpOptions::default()).unwrap();
-        let b = open_udp(any, UdpOptions { ttl: Some(16) }).unwrap();
-        let mut buf = [0u8; 64];
-        assert_eq!(a.recv_from(&mut buf).unwrap(), None);
-        assert!(a.send_to(b"ping", b.local_addr().unwrap()).unwrap());
+    const LOCAL: ([u8; 4], u16) = ([127, 0, 0, 1], 0);
+
+    fn wait_for(udp: &PlatformUdp, buf: &mut [u8]) -> (usize, SocketAddr) {
         let start = std::time::Instant::now();
-        let got = loop {
-            if let Some(got) = b.recv_from(&mut buf).unwrap() {
-                break got;
+        loop {
+            if let Some(got) = udp.recv_from(buf).unwrap() {
+                return got;
             }
             assert!(start.elapsed().as_secs() < 5, "datagram never arrived");
             std::thread::yield_now();
-        };
+        }
+    }
+
+    /// Polls `udp` until `want` datagrams have arrived, with either batched or portable calls.
+    fn poll_all(udp: &PlatformUdp, want: usize, batched: bool) -> Vec<(Vec<u8>, SocketAddr)> {
+        let mut bufs: Vec<DatagramBuf> = (0..want).map(|_| DatagramBuf::new(64)).collect();
+        let mut got = Vec::new();
+        let start = std::time::Instant::now();
+        while got.len() < want {
+            let rest = &mut bufs[..want - got.len()];
+            let n = if batched {
+                udp.poll_datagrams(rest).unwrap()
+            } else {
+                udp.poll_one_by_one(rest).unwrap()
+            };
+            got.extend(rest[..n].iter().map(|b| (b.data().to_vec(), b.from())));
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "only {} datagrams arrived",
+                got.len()
+            );
+            std::thread::yield_now();
+        }
+        got
+    }
+
+    fn numbered(count: usize) -> Vec<Vec<u8>> {
+        (0..count)
+            .map(|i| format!("datagram {i:03}").into_bytes())
+            .collect()
+    }
+
+    fn ipv6_loopback() -> Option<PlatformUdp> {
+        open_udp(
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            UdpOptions::default(),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn datagrams_cross_localhost_without_blocking() {
+        let any = SocketAddr::from(LOCAL);
+        let a = open_udp(any, UdpOptions::default()).unwrap();
+        let b = open_udp(
+            any,
+            UdpOptions {
+                ttl: Some(16),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(a.recv_from(&mut buf).unwrap(), None);
+        assert!(a.send_to(b"ping", b.local_addr().unwrap()).unwrap());
+        let got = wait_for(&b, &mut buf);
         assert_eq!(&buf[..got.0], b"ping");
         assert_eq!(got.1, a.local_addr().unwrap());
+    }
+
+    #[test]
+    fn batched_round_trip_loopback() {
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let mut empty = [DatagramBuf::new(64), DatagramBuf::new(64)];
+        assert_eq!(b.poll_datagrams(&mut empty).unwrap(), 0);
+        let to = b.local_addr().unwrap();
+        let payloads = numbered(64);
+        let out: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (to, p.as_slice())).collect();
+        assert_eq!(a.submit_datagrams(&out).unwrap(), 64);
+        let got = poll_all(&b, 64, true);
+        for (i, (data, from)) in got.iter().enumerate() {
+            assert_eq!(data, &payloads[i], "datagram {i} out of order or changed");
+            assert_eq!(*from, a.local_addr().unwrap());
+        }
+    }
+
+    #[test]
+    fn batches_longer_than_one_os_call_arrive_whole() {
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(
+            SocketAddr::from(LOCAL),
+            UdpOptions {
+                recv_buffer: Some(1 << 20),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let to = b.local_addr().unwrap();
+        // 150 crosses the Linux batch of 64 twice.
+        let payloads = numbered(150);
+        let out: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (to, p.as_slice())).collect();
+        let mut sent = 0;
+        while sent < out.len() {
+            sent += a.submit_datagrams(&out[sent..]).unwrap();
+        }
+        let got = poll_all(&b, 150, true);
+        let data: Vec<Vec<u8>> = got.into_iter().map(|(d, _)| d).collect();
+        assert_eq!(data, payloads);
+    }
+
+    #[test]
+    fn falls_back_to_single_calls() {
+        // The portable path that every OS but Linux uses, run here on any OS.
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let mut empty = [DatagramBuf::new(64)];
+        assert_eq!(b.poll_one_by_one(&mut empty).unwrap(), 0);
+        let to = b.local_addr().unwrap();
+        let payloads = numbered(64);
+        let out: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (to, p.as_slice())).collect();
+        assert_eq!(a.submit_one_by_one(&out).unwrap(), 64);
+        let got = poll_all(&b, 64, false);
+        let data: Vec<Vec<u8>> = got.into_iter().map(|(d, _)| d).collect();
+        assert_eq!(data, payloads);
+    }
+
+    #[test]
+    fn an_unsendable_datagram_stops_the_batch_at_its_index() {
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let to = b.local_addr().unwrap();
+        // Larger than any UDP datagram can be.
+        let huge = vec![0u8; 70_000];
+        let out: [(SocketAddr, &[u8]); 4] =
+            [(to, b"zero"), (to, b"one"), (to, &huge), (to, b"three")];
+        for batched in [true, false] {
+            let submit = |out: &[(SocketAddr, &[u8])]| {
+                if batched {
+                    a.submit_datagrams(out)
+                } else {
+                    a.submit_one_by_one(out)
+                }
+            };
+            assert_eq!(submit(&out).unwrap(), 2, "batched {batched}");
+            assert!(submit(&out[2..]).is_err(), "batched {batched}");
+            assert_eq!(submit(&out[3..]).unwrap(), 1, "batched {batched}");
+            let got = poll_all(&b, 3, batched);
+            let data: Vec<&[u8]> = got.iter().map(|(d, _)| d.as_slice()).collect();
+            assert_eq!(data, [&b"zero"[..], b"one", b"three"]);
+        }
+    }
+
+    #[test]
+    fn long_datagrams_are_truncated_to_the_slot() {
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let to = b.local_addr().unwrap();
+        assert_eq!(a.submit_datagrams(&[(to, &[7u8; 100])]).unwrap(), 1);
+        let mut bufs = [DatagramBuf::new(10)];
+        let start = std::time::Instant::now();
+        while b.poll_datagrams(&mut bufs).unwrap() == 0 {
+            assert!(start.elapsed().as_secs() < 5, "datagram never arrived");
+            std::thread::yield_now();
+        }
+        assert_eq!(bufs[0].data(), &[7u8; 10]);
+        assert_eq!(bufs[0].capacity(), 10);
+    }
+
+    #[test]
+    fn options_reach_the_socket() {
+        let udp = open_udp(
+            SocketAddr::from(LOCAL),
+            UdpOptions {
+                send_buffer: Some(256 * 1024),
+                recv_buffer: Some(256 * 1024),
+                dscp: Some(46),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let sock = socket2::SockRef::from(&udp.socket);
+        // The OS may round sizes up or cap them; it never ignores them entirely.
+        assert!(sock.send_buffer_size().unwrap() > 0);
+        assert!(sock.recv_buffer_size().unwrap() > 0);
+        #[cfg(target_os = "linux")]
+        {
+            // Linux reports double the request, up to `net.core.rmem_max`.
+            let default = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+            let default = socket2::SockRef::from(&default.socket);
+            let small = open_udp(
+                SocketAddr::from(LOCAL),
+                UdpOptions {
+                    recv_buffer: Some(4096),
+                    ..UdpOptions::default()
+                },
+            )
+            .unwrap();
+            let small = socket2::SockRef::from(&small.socket);
+            assert_eq!(small.recv_buffer_size().unwrap(), 8192);
+            assert_ne!(
+                small.recv_buffer_size().unwrap(),
+                default.recv_buffer_size().unwrap()
+            );
+            assert_eq!(sock.tos_v4().unwrap(), 46 << 2);
+        }
+    }
+
+    #[test]
+    fn bad_options_are_refused() {
+        let v4 = SocketAddr::from(LOCAL);
+        let dual = UdpOptions {
+            dual_stack: true,
+            ..UdpOptions::default()
+        };
+        let err = open_udp(v4, dual).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let dscp = UdpOptions {
+            dscp: Some(64),
+            ..UdpOptions::default()
+        };
+        assert_eq!(
+            open_udp(v4, dscp).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn dual_stack_sockets_talk_to_ipv4_peers_by_ipv4_address() {
+        let Some(probe) = ipv6_loopback() else {
+            eprintln!("skipped: this machine has no IPv6 loopback");
+            return;
+        };
+        drop(probe);
+        let server = open_udp(
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+            UdpOptions {
+                dual_stack: true,
+                dscp: Some(46),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let port = server.local_addr().unwrap().port();
+        let client = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        assert_eq!(
+            client
+                .submit_datagrams(&[(SocketAddr::from(([127, 0, 0, 1], port)), b"hello")])
+                .unwrap(),
+            1
+        );
+        let got = poll_all(&server, 1, true);
+        assert_eq!(got[0].0, b"hello");
+        // Reported as the IPv4 address, not `::ffff:127.0.0.1`.
+        assert_eq!(got[0].1, client.local_addr().unwrap());
+        // And answered at that IPv4 address, batched and single.
+        assert_eq!(
+            server.submit_datagrams(&[(got[0].1, b"batched")]).unwrap(),
+            1
+        );
+        assert!(server.send_to(b"single", got[0].1).unwrap());
+        let replies = poll_all(&client, 2, true);
+        assert_eq!(replies[0].0, b"batched");
+        assert_eq!(replies[1].0, b"single");
+        assert_eq!(replies[0].1.port(), port);
+    }
+
+    #[test]
+    fn ipv6_only_sockets_refuse_ipv4_peers() {
+        let Some(v6) = ipv6_loopback() else {
+            eprintln!("skipped: this machine has no IPv6 loopback");
+            return;
+        };
+        let v4 = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        // Without dual stack an IPv4 destination cannot leave an IPv6 socket, on every OS.
+        assert!(v6
+            .submit_datagrams(&[(v4.local_addr().unwrap(), b"x")])
+            .is_err());
     }
 }

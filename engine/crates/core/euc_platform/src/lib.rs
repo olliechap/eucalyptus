@@ -55,7 +55,7 @@ pub use input::{
     RawInputKind, RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY, MOUSE_RAW_KEY,
 };
 pub use keys::KeyCode;
-pub use net::{open_udp, PlatformUdp, UdpOptions};
+pub use net::{open_udp, DatagramBuf, PlatformUdp, UdpOptions};
 pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
