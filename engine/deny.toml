@@ -38,6 +38,7 @@ deny = [
     { crate = "symphonia-codec-aac", reason = "APIPE-08: AAC is not imported" },
     { crate = "parry3d", wrappers = ["rapier3d", "euc_physics_cook"], reason = "PHYS-04: parry3d is used directly only by euc_physics_cook; euc_physics reaches it through rapier3d" },
     { crate = "rapier3d", wrappers = ["euc_physics"], reason = "PHYS-D9: rapier3d is wrapped by euc_physics only" },
+    { crate = "socket2", wrappers = ["euc_platform"], reason = "PLAT-06: socket options only, inside euc_platform's open_udp" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,

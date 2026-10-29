@@ -213,6 +213,22 @@ pub struct UdpOptions { /* existing */ pub dual_stack: bool, pub send_buffer: Op
 
 **Review.** Transport still makes no socket calls itself.
 
+**Built.** `submit_datagrams` and `poll_datagrams` in `net.rs`: `sendmmsg`/`recvmmsg` on Linux in
+stack batches of 64, one call per datagram elsewhere (`recvmsg`/`WSARecvFrom` through `socket2`, so
+truncation is reported the same way). `DatagramBuf::truncated` says a datagram was cut to the slot.
+`UdpOptions` adds `dual_stack`, `send_buffer`, `recv_buffer` and `dscp`; a dual-stack socket on
+Linux and Android also sets `IP_TOS`, so its IPv4 traffic carries the mark. `socket2` is wrapped by
+`euc_platform` only (`deny.toml`). The IPv6 tests skip on a machine without IPv6, and
+`EUC_REQUIRE_IPV6=1` makes them fail instead.
+
+Still open:
+- A person runs `EUC_REQUIRE_IPV6=1 cargo test -p euc_platform net::` on a machine with IPv6, on
+  Windows and on macOS. The build machine has no IPv6, so the dual-stack mapping and the IPv6
+  address path have not run against a real kernel, and the Windows and macOS fallback has only been
+  compiled.
+- For TRAN-02: the OS may round or cap buffer sizes (Linux doubles and clamps them), so making
+  `net.socket_buffer_kb` live may need the effective sizes read back.
+
 ### PLAT-07 Clipboard, file dialogs, power and thermal events
 
 | Milestone | Size | Depends on | Status |
