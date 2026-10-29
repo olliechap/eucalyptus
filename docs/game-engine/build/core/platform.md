@@ -22,7 +22,11 @@
   `push_text_from_window_event` and `set_text_input`.
 - PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
-- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, batched datagrams, power and thermal events, VFS mounts, consoles.
+- PLAT-06 (review): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
+  one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
+  `socket2`.
+- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
+  `SO_REUSEPORT`, power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
 
 ## Work packages
@@ -188,7 +192,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** Servers send and receive many datagrams per call (`sendmmsg`/`recvmmsg` on Linux), with
 dual-stack sockets, buffer sizes and DSCP in `UdpOptions`.
@@ -208,6 +212,24 @@ pub struct UdpOptions { /* existing */ pub dual_stack: bool, pub send_buffer: Op
 **Done when.** `cargo test -p euc_platform -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** Transport still makes no socket calls itself.
+
+**Built.** `submit_datagrams` and `poll_datagrams` in `net.rs`: `sendmmsg`/`recvmmsg` on Linux in
+stack batches of 64, one call per datagram elsewhere (`recvmsg`/`WSARecvFrom` through `socket2`, so
+truncation is reported the same way). `DatagramBuf::truncated` says a datagram was cut to the slot.
+`UdpOptions` adds `dual_stack`, `send_buffer`, `recv_buffer` and `dscp`; a dual-stack socket on
+Linux and Android also sets `IP_TOS`, so its IPv4 traffic carries the mark. `socket2` is wrapped by
+`euc_platform` only (`deny.toml`). The IPv6 tests skip on a machine without IPv6, and
+`EUC_REQUIRE_IPV6=1` makes them fail instead.
+
+Still open:
+- A person runs `EUC_REQUIRE_IPV6=1 cargo test -p euc_platform net::` on a machine with IPv6, on
+  Windows and on macOS. The build machine has no IPv6, so the dual-stack mapping and the IPv6
+  address path have not run against a real kernel, and the Windows and macOS fallback has only been
+  compiled.
+- The Windows check also confirms the length reported for a cut datagram, which relies on
+  `WSARecvFrom` filling in the byte count when it fails with `WSAEMSGSIZE`.
+- For TRAN-02: the OS may round or cap buffer sizes (Linux doubles and clamps them), so making
+  `net.socket_buffer_kb` live may need the effective sizes read back.
 
 ### PLAT-07 Clipboard, file dialogs, power and thermal events
 

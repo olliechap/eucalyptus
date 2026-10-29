@@ -19,6 +19,7 @@ gamepads = ["dep:gilrs"]
 [dependencies]
 gilrs = { workspace = true, optional = true }
 libloading = { workspace = true }
+socket2 = { workspace = true }
 euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 winit = { workspace = true, optional = true }

@@ -147,6 +147,8 @@ tracing-subscriber = "0.3"
 libloading = "0.9"
 # Unix signal handlers for the crash handler (MIT OR Apache-2.0).
 libc = "0.2"
+# UDP socket options for euc_platform's open_udp: dual stack, buffer sizes, DSCP (MIT OR Apache-2.0).
+socket2 = { version = "0.6", features = ["all"] }
 # The global allocator's backend (MIT).
 mimalloc = { version = "0.1", default-features = false }
 # Virtual memory on Windows for euc_memory (MIT OR Apache-2.0).
