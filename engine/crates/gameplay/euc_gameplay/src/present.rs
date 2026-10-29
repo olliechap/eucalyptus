@@ -11,7 +11,8 @@
 //! registers its own `FramePhase::LateLatch` callback with an order above 0 (it then runs after
 //! `input.late_latch` and before `Extract`), reaches its world the way its tick callback does,
 //! reads the view with `runtime.look.as_ref().map(LookLatch::latched)`, names the rig of the
-//! controller that `LookLatch::player` drives, and passes the frame's unscaled `ctx.frame.dt`.
+//! controller that `LookLatch::player` drives, and passes the frame's unscaled
+//! `ctx.frame.dt as f32` (it is an `f64`).
 //!
 //! Presentation is cosmetic. It reads the pawns, their aim rigs and the physics query snapshot,
 //! and writes only [`CameraRig`] and [`CameraView`](crate::camera::CameraView), which no

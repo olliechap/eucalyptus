@@ -126,10 +126,9 @@ pub fn run_bot_controllers(world: &mut World) {
         let Some(pos) = world.get::<WorldTransform>(pawn).map(|t| t.position) else {
             continue;
         };
-        let eye_h = world
-            .get::<Perception>(pawn)
-            .map_or(1.6, |p| p.eye_height_m);
-        let eye = pos.offset(Vec3::new(0.0, eye_h, 0.0));
+        // Aim from the pawn's one eye, the one its shots leave (GAME-26). Perception's sight eye
+        // is its own (GAME-27).
+        let eye = crate::eye_of(world, pawn).unwrap_or(pos);
         let mut steer = world.get::<BotSteering>(pawn).copied().unwrap_or_default();
         let mut move_dir = Vec3::ZERO;
         if let Some(goal) = actions.move_to {

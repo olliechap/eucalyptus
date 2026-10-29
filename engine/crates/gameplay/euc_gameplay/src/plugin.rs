@@ -19,9 +19,9 @@ use crate::anim;
 use crate::camera::{CameraPose, CameraRig, CameraView};
 use crate::present::CameraPresentation;
 use crate::{
-    pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
+    eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError,
-    MovementMode, MovementParams, Pawn, PawnInput, PawnStep, Persistent, PlayerController,
+    MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent, PlayerController,
     RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
 };
 
@@ -69,6 +69,7 @@ impl GameplayPlugin {
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
         world.register_reflected::<CameraView>("euc_gameplay::CameraView");
         world.register_reflected::<AimRig>("euc_gameplay::AimRig");
+        world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");
         world.register_reflected::<AimStance>("euc_gameplay::AimStance");
         world.register_reflected::<Persistent>("euc_gameplay::Persistent");
         let desc = |name| SystemDesc {
@@ -383,10 +384,19 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     let pose = shoulder_pose(
         &query, &filter, &aim_rig, &stance, t.position, yaw, crouched,
     );
-    let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
+    // A pawn looks from its one eye, the one its shots leave; anything else from the rig's.
+    let eye = if world.get::<Pawn>(target).is_some() {
+        eye_of(world, target)
+    } else {
+        None
+    };
+    let eye = eye.unwrap_or_else(|| {
+        let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
+        t.position.offset(Vec3::UP * (rig.params.eye_height - drop))
+    });
     let pose = CameraPose {
         shoulder: pose.shoulder,
-        eye: t.position.offset(Vec3::UP * (rig.params.eye_height - drop)),
+        eye,
         yaw,
         pitch,
         aim: if aim_rig.aim.is_some() {

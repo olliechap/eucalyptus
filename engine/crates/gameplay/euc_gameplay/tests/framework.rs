@@ -388,7 +388,11 @@ fn camera_sits_behind_the_shoulder_with_no_lag() {
     h.step(MoveIntent::idle_at(0.0));
     let view = *h.world.get::<CameraView>(controller).unwrap();
     let rel = view.position.relative_to(h.position());
-    assert!(rel.x.abs() < 1e-5 && (rel.y - 1.65).abs() < 1e-5 && rel.z.abs() < 1e-5);
+    assert!(
+        rel.x.abs() < 1e-5
+            && (rel.y - PawnEye::default().eye_height_m).abs() < 1e-5
+            && rel.z.abs() < 1e-5
+    );
     let _ = course;
 }
 

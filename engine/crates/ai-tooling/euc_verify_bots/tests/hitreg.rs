@@ -1,5 +1,6 @@
-//! Hit-registration scenarios (VER-04): 22 scripted shots and swings, each with its outcome
-//! worked out by hand from the scene in `euc_verify_bots::hitreg` (eye at (0, 1.6, 0); body box
+//! Hit-registration scenarios (VER-04): 23 scripted shots and swings, each with its outcome
+//! worked out by hand from the scene in `euc_verify_bots::hitreg` (eye at (0, 1.6, 0), or
+//! (0, 0.9, 0) crouched; body box
 //! ±0.3 × 0..1.8 × ±0.3 m about the target's feet; head box ±0.15 m at 1.8..2.1 m; the head
 //! doubles damage). The geometry is chosen so every outcome has at least 2 cm to spare.
 //!
@@ -50,6 +51,7 @@ fn case(
         fire_tick,
         target: TargetPath { start, velocity },
         ticks: 90,
+        crouched: false,
     }
 }
 
@@ -354,6 +356,20 @@ fn cases() -> Vec<(HitCase, Expect)> {
     );
     far.falloff = falloff;
     out.push((far, Hit(60, Body, 12.5)));
+    // Crouched (GAME-26), the eye is at 0.9: aimed at (9.85, 1.95, 0), the slope is
+    // 1.05 / 9.85 = 0.1066, so the ray is at 1.934 at the body's face (x = 9.7, over its 1.8 top)
+    // and at 1.95 at the head's face. From a standing eye the same look would pass 2.63 at the
+    // body's face and miss everything.
+    let mut low = case(
+        "crouched_head",
+        RIFLE,
+        [9.85, 1.95, 0.0],
+        10,
+        [10.0, 0.0, 0.0],
+        still,
+    );
+    low.crouched = true;
+    out.push((low, Hit(10, Head, 50.0)));
     out
 }
 
@@ -390,6 +406,14 @@ fn hit_registration_scenarios() {
     let mut first = Vec::new();
     for (case, expect) in &cases {
         let run = run_case(case).expect("case world");
+        // The pawn's one eye (GAME-26) is where the scene says, standing or crouched.
+        let eye_y = if case.crouched { 0.9 } else { 1.6 };
+        assert!(
+            run.eye[0].abs() < 1e-5 && (run.eye[1] - eye_y).abs() < 1e-5 && run.eye[2].abs() < 1e-5,
+            "{}: eye {:?}",
+            case.id,
+            run.eye
+        );
         check(case, *expect, &run.hits);
         let taken: f32 = run.hits.iter().map(|h| h.amount).sum();
         assert_eq!(

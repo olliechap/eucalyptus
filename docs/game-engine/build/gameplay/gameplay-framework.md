@@ -22,6 +22,8 @@
   over-the-shoulder aim weapons and bots use, and the rigs in `euc_gameplay_camera`.
 - GAME-24 (review): `src/present.rs` (`present_cameras`, `CameraPresentation`), per-frame camera
   presentation.
+- GAME-26 (review): `PawnEye` and `eye_of` in `src/aim.rs`, the one eye the camera, weapons and bots'
+  aim read.
 - GAME-11 (review): missions in the game live in `euc_narrative::mission` (narrative depends on
   gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
@@ -287,7 +289,7 @@ Both paths share one function (`frame_rig`), which reads the pawn, its aim rig a
 snapshot and writes only `CameraRig` and `CameraView`, neither of which any simulation system reads.
 To call it, a game registers a `FramePhase::LateLatch` callback with an order above 0 (after
 `input.late_latch`, before `Extract`), reads the view with `runtime.look.as_ref().map(LookLatch::latched)`,
-names the rig of the controller `LookLatch::player` drives, and passes the unscaled `ctx.frame.dt`.
+names the rig of the controller `LookLatch::player` drives, and passes the unscaled `ctx.frame.dt as f32` (it is an `f64`).
 One GAME-12 rule changed: `CameraRig::update` with a `dt` of 0 (or NaN, or negative) now holds the
 rotation lag instead of snapping it, so a paused or repeated frame does not pop; `started = false`
 stays the explicit cut, and the tick path, whose `dt` is always positive, is unchanged. Tests
@@ -418,19 +420,168 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
-### GAME-26 One eye height for the camera and aim
+### GAME-26 One eye for the camera, the shot and bots' aim
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-07 | todo |
+| P3b | M | GAME-07, GAME-12, VER-04 | review |
 
-**Scope.** The first-person camera and the weapon aim start from different heights: the camera
-rig's `CameraParams::default().eye_height` is 1.65 m (`euc_gameplay_camera`), while weapons'
-`AimOrigin` defaults to 1.6 m, so a first-person shot lands 5 cm under the crosshair. Make both
-read one value per pawn, and add a test that the crosshair's world point and the shot's impact
-coincide. Found while building VER-04, whose cases set `AimOrigin` to 1.6 m explicitly.
+**Goal.** A pawn has one eye, a pure function of its replicated state, and the first-person camera,
+every weapon delivery and bots' aim start from it, standing or crouched. Today the camera's eye is
+`feet + CameraParams::eye_height (1.65) − AimRig::crouch_drop` when crouched (`gameplay.camera`),
+weapons' `look_from_eye` uses `feet + AimOrigin::eye_height_m (1.6)` with no crouch drop, and bots
+aim from `Perception::eye_height_m` (`bots.rs`). Standing, a first-person shot lands 5 cm under the
+crosshair; crouched, it leaves 65 cm above the camera and can clear cover that hides the pawn.
 
-**Spec.** This module's spec, camera and weapons sections.
+**Read first.** This module's spec: Implementation status (the GAME-07, GAME-09 and GAME-12
+paragraphs) and the Decided aim item under Risks and open questions. `euc_gameplay/src/aim.rs`,
+`src/plugin.rs` (`gameplay.camera`), `src/bots.rs`; `euc_gameplay_weapons/src/weapon.rs`
+(`AimOrigin`, `look_from_eye`, `aim_of`); `euc_gameplay_camera/src/lib.rs` (`CameraParams`,
+`CameraPose`); `euc_verify_bots/src/hitreg.rs` and `tests/hitreg.rs`; the `peers` in
+`engine/layers.ron` (`euc_gameplay_weapons → euc_gameplay`, `euc_gameplay → euc_gameplay_camera`);
+prediction-lag-compensation spec, What to build item 15 (the server reruns the aim solve).
+
+**Change.**
+- `euc_gameplay/src/aim.rs`: `PawnEye` and `eye_of`, re-exported at the crate root; the module doc
+  names `PawnEye` where it names `AimOrigin`. `GameplayPlugin` registers `PawnEye` reflected as
+  `euc_gameplay::PawnEye`, beside `AimRig`.
+- `euc_gameplay/src/plugin.rs`: `frame_rig` (which `gameplay.camera` and GAME-24's `present_cameras`
+  share) takes `CameraPose::eye` from `eye_of(target)`
+  when the target has a `Pawn`; `CameraParams::eye_height` only for a target that is not a pawn.
+- `euc_gameplay/src/bots.rs`: the eye passed to `look_angles_to` is `eye_of(pawn)`. Perception's
+  sight eye is unchanged (GAME-27).
+- `euc_gameplay_camera/src/lib.rs`: the doc comment of `CameraParams::eye_height` says it applies
+  only to targets that are not pawns, whose eye is `euc_gameplay::PawnEye`. Its default stays 1.65.
+- `euc_gameplay_weapons/src/weapon.rs`, `src/lib.rs`: `look_from_eye` takes its eye from `eye_of`;
+  the `AimOrigin` struct becomes the deprecated alias below and stays exported.
+- `euc_verify_bots/src/hitreg.rs`, `tests/hitreg.rs`: the eye override inserts `PawnEye` instead of
+  `AimOrigin`; `run_case` computes the look from `eye_of`, not from the `EYE` constant; `HitCase`
+  gains `crouched: bool` (`#[serde(default)]`, so existing RON cases load); one new case.
+- `euc_gameplay/tests/framework.rs`: the first-person camera assertion expects
+  `PawnEye::default().eye_height_m` (1.6) instead of 1.65. This is the one intended behaviour
+  change: a pawn's first-person view drops 5 cm by default.
+
+**API.**
+
+```rust
+// euc_gameplay (src/aim.rs, re-exported at the root)
+/// On a pawn: its standing eye height above the feet. The camera, every weapon delivery and
+/// bots' aim read it through `eye_of`. A pawn without one has the default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PawnEye {
+    pub eye_height_m: f32, // Default: 1.6
+}
+impl Default for PawnEye { /* 1.6 */ }
+impl Component for PawnEye {}
+
+/// `pawn`'s eye: its feet plus `PawnEye` (or the default), less `AimRig::crouch_drop` (or the
+/// default rig's) while `CharacterMovement::crouched`. `None` without a `WorldTransform`.
+pub fn eye_of(world: &World, pawn: Entity) -> Option<WorldPos>;
+
+// euc_gameplay_weapons
+#[deprecated(note = "use euc_gameplay::PawnEye, which the camera reads too")]
+pub type AimOrigin = euc_gameplay::PawnEye;
+```
+
+`look_from_eye`, `aim_of` and `solve_aim` keep their signatures.
+
+**Steps.**
+1. `PawnEye` and `eye_of`. The crouch drop is the one the camera uses today (`AimRig::crouch_drop`,
+   the default rig's when absent), so the eye, the shoulder pivot and the 0.7 m the capsule loses
+   drop together.
+2. `gameplay.camera` reads `eye_of` for pawns.
+3. Weapons: `look_from_eye` reads `eye_of`; `AimOrigin` becomes the alias. Because it is the same
+   type, a game that inserts `AimOrigin { eye_height_m }` sets the eye the camera reads too, with a
+   deprecation warning. There is no fallback path and no second component. Engine crates stop
+   naming `AimOrigin`, so `clippy -D warnings` stays clean.
+4. `bots.rs` reads `eye_of`.
+5. `hitreg`: the override goes through `PawnEye`, so `EYE` (0, 1.6, 0) and every hand derivation
+   stay as they are; add the crouched case.
+6. Docs (under Done when).
+
+Decisions made: the default is 1.6 m (as `AimRig::pivot_height`, `Perception`, `Interactor` and the
+old `AimOrigin`; only the camera's 1.65 moves). The camera stays cosmetic: it reads `eye_of` and
+writes nothing. The eye is per-pawn data a game sets on its pawn, like `AimRig`, not a setting.
+`Interactor` and `Perception` keep their own heights here (GAME-27).
+
+**Tests.**
+- `first_person_shot_lands_on_the_crosshair` (`euc_gameplay_weapons`, harness world; a weapon with
+  no recoil or spread; a pawn without `AimRig`; a first-person `CameraRig` on its controller): a
+  wall at 10 m, pitches −30°, 0° and +30°, standing and crouched, with the default eye and with
+  `PawnEye { eye_height_m: 1.75 }`. The camera view's centre-ray hit and the hitscan `ShotHit`
+  position agree within 1 mm. Today they are 5 cm apart standing and about 65 cm crouched.
+- `crouched_third_person_shot_leaves_the_crouched_eye` (`euc_gameplay_weapons`): a pawn with an
+  `AimRig`, crouched, fires at a wall 10 m away. `WeaponFired::origin` equals `eye_of` (feet + 0.9)
+  within 1e-5, and the hit is within 1 mm of the aim solve's target point.
+- `eye_of_follows_crouch_and_pawn_eye` (`euc_gameplay/tests/aim.rs`): the default is 1.6; a
+  `PawnEye` overrides it; crouched drops `AimRig::crouch_drop`, or 0.7 without a rig; two worlds
+  built from the same pawn state give bit-equal eyes (the rewound server gets the same origin).
+- `crouched_bot_hits_what_it_looks_at` (`euc_gameplay_weapons`): a crouched bot without `AimRig`
+  with `look_at` on a target box's chest 5 m away; its hitscan hit is within 1 cm of that point.
+  This guards `bots.rs`: it fails if bots still aim from `Perception`'s 1.6 m.
+- `aim_origin_alias_is_the_pawn_eye` (`euc_gameplay_weapons`, `#[allow(deprecated)]`): inserting
+  `AimOrigin { eye_height_m: 1.75 }` moves both the first-person `CameraView` and the shot origin
+  to 1.75 m above the feet.
+- Existing: the third-person convergence tests in `euc_gameplay/tests/aim.rs` and the camera rig
+  goldens pass unchanged; the first-person assertion in `framework.rs` changes as listed in Change.
+- VER-04 (`euc_verify_bots/tests/hitreg.rs`): every existing case passes with its expected outcome
+  unchanged, bit-equal over two runs. After settling, `eye_of(pawn)` equals `EYE` within 1e-5. New
+  case `crouched_head`: the shooter crouched (eye at 0.9 m), the target still as in `still_head`,
+  aimed at (9.85, 1.95, 0). The slope is 1.05 / 9.85 = 0.1066, so the ray is at 1.934 at the body
+  face (13 cm over the 1.8 top) and at 1.95 at the head face: tick 10, Head, 50. From today's
+  standing eye the same line is at 2.63 at the body face and misses, so the case fails without
+  the change.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_gameplay -p euc_gameplay_camera -p euc_gameplay_weapons -p euc_verify_bots`;
+  `cargo run -p xtask -- check-deps` (no new edge; `layers.ron` untouched); `cargo run -p xtask -- ci`.
+- `git grep AimOrigin engine/crates` finds only the alias, its re-export and the alias test.
+- Module spec: Implementation status gains "Done (one pawn eye, GAME-26, review)", and the GAME-07
+  paragraph's `AimOrigin` reads `PawnEye`. In the Decided aim item, both mentions of `AimOrigin` read
+  "the pawn's eye (`PawnEye`)". This is a rename only; the decision does not change.
+- Verification spec, VER-04 paragraph: the eye is set through `PawnEye`; the crouched case; the case
+  count. `progress.md`'s gameplay row; this build spec's "Where the code stands"; status `review`.
+
+**Review.**
+- One eye reaches the camera, hitscan, projectiles, melee and bots' aim; nothing on the shot path
+  adds its own eye height.
+- `eye_of` reads only replicated pawn state (transform, `crouched`, `PawnEye`, `AimRig`), never
+  `CameraView`, `CameraRig` or a setting, so the rewound server's hit registration (NETC-06) gets
+  the client's origin.
+- The camera reads the eye and never writes it. `AimOrigin` is the same type, not a fallback.
+- No game numbers in the engine.
+
+**Built.** `PawnEye` and `eye_of` in `euc_gameplay/src/aim.rs`, registered reflected. `frame_rig`
+(shared by `gameplay.camera` and GAME-24's `present_cameras`, so both presentations get the one
+eye) takes the eye from `eye_of` for a pawn, `CameraParams::eye_height` otherwise. `look_from_eye`
+and bots' `look_at` read `eye_of`; `AimOrigin` is the deprecated alias, still exported. VER-04's
+runner sets the eye through `PawnEye`, looks from `eye_of`, reports the eye (`CaseRun::eye`) and has a
+`crouched` flag; `crouched_head` is the 23rd case. Tests: `euc_gameplay_weapons/tests/eye.rs`
+(`first_person_shot_lands_on_the_crosshair` in Tick presentation over 12 combinations,
+`crouched_third_person_shot_leaves_the_crouched_eye`, `crouched_bot_hits_what_it_looks_at`,
+`aim_origin_alias_is_the_pawn_eye`), `eye_of_follows_crouch_and_pawn_eye` in `euc_gameplay/tests/aim.rs`,
+and VER-04 checking every case's eye. Mutations caught: `eye_of` without the crouch drop, bots
+aiming from a fixed 1.6 m, the camera ignoring `PawnEye`, and shots from a fixed 1.6 m. Provisional
+on: GAME-07 (review), GAME-12 (review), VER-04 (review).
+
+### GAME-27 Interaction and bots' sight from the pawn's eye
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-26 | todo |
+
+**Scope.** `Interactor::eye_height_m` (focus) and bots' `Perception::eye_height_m` (sight) keep
+their own standing heights after GAME-26, so a crouched pawn focuses, and a crouched bot sees, from
+1.6 m. Interaction focus starts at `eye_of`, and `Interactor::eye_height_m` is deprecated.
+`euc_behavior` sits below gameplay and cannot read `PawnEye`, so gameplay keeps each bot pawn's
+perception eye in step with `eye_of` before `ai.perceive`, or passes the eye in. Tests: a crouched
+pawn focuses the interactable under its crosshair; a crouched bot behind a 1.2 m wall does not see
+a target beyond it.
+
+**Spec.** This module's spec, interaction; [behavior](../../modules/game-ai/behavior.md), perception.
 
 ### GAME-28 Interpolated follow target for frame presentation
 

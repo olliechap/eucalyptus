@@ -6,7 +6,7 @@ use euc_gameplay::{
     PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, WorldTransform};
+use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray};
 
 use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
@@ -79,19 +79,9 @@ pub struct ActiveWeapon(pub Entity);
 
 impl Component for ActiveWeapon {}
 
-/// On a pawn: where its shots start, above its feet. A pawn without one aims from 1.6 m.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AimOrigin {
-    pub eye_height_m: f32,
-}
-
-impl Default for AimOrigin {
-    fn default() -> Self {
-        Self { eye_height_m: 1.6 }
-    }
-}
-
-impl Component for AimOrigin {}
+/// The pawn's eye height, now one component the camera reads too (GAME-26).
+#[deprecated(note = "use euc_gameplay::PawnEye, which the camera reads too")]
+pub type AimOrigin = euc_gameplay::PawnEye;
 
 /// What a shot hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,13 +119,9 @@ impl Event for WeaponEvent {}
 
 /// The eye and the look of `owner`, before recoil and spread. Melee swings along it.
 pub fn look_from_eye(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
-    let t = world.get::<WorldTransform>(owner)?;
-    let eye = world.get::<AimOrigin>(owner).copied().unwrap_or_default();
+    let eye = euc_gameplay::eye_of(world, owner)?;
     let look = euc_gameplay::look_of(world, owner)?;
-    Some((
-        t.position.offset(Vec3::new(0.0, eye.eye_height_m, 0.0)),
-        look,
-    ))
+    Some((eye, look))
 }
 
 /// The origin and direction a shot from `owner` starts with, before recoil and spread: from the
