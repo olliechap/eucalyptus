@@ -62,6 +62,7 @@
 #![forbid(unsafe_code)]
 
 mod channel;
+pub mod codec_plan;
 mod config;
 mod connection;
 mod crypto;
@@ -79,6 +80,10 @@ pub use channel::{
     Channel, ChannelDesc, ChannelId, ChannelLayout, ChannelLayoutBuilder, MAX_CHANNELS,
     MAX_MESSAGE_BYTES,
 };
+pub use codec_plan::{
+    check_net_plan, net_field_codec, net_plan, CodecError, FieldCodec, KeyError, NetPlan,
+    OwnedNetPlan,
+};
 pub use config::{IoBackend, TransportConfig};
 pub use connection::{
     AckState, Connection, ConnectionId, ConnectionState, DisconnectReason, MessageId, Packet,
@@ -91,6 +96,331 @@ pub use endpoint::{
 };
 pub use euc_math::bits::{bits_for, unzigzag, zigzag};
 pub use euc_math::{BitError, BitReader, BitWriter, QuantizedQuat, QuatBits};
+/// `#[derive(NetCodec)]`: a bit-packed codec for a struct or enum, with field quantisation from
+/// `#[net(..)]` keys. See [`NetCodec`] and `euc_transport_macros`.
+///
+/// ```
+/// use euc_transport::NetCodec;
+///
+/// #[derive(Clone, PartialEq, NetCodec)]
+/// struct Pawn {
+///     #[net(range = 0..=150)]
+///     health: u8,
+///     #[net(range = -512.0..=512.0, precision = 0.01)]
+///     x: f32,
+///     #[net(bits = 17)]
+///     score: u32,
+///     alive: bool,
+/// }
+/// ```
+///
+/// Each of these is rejected, with one thing wrong (the comment names the error):
+///
+/// ```compile_fail
+/// // an unknown key
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(anything = 1)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `delta`, reserved for replication
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(delta)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `bits` takes a whole number
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 10.0)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // an open range
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0..)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a half-open range (write `0..=199`)
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0..200)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a range that starts above its end
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 5..=1)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a range that holds one value
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 3..=3)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a range outside `u8`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0..=300)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a negative range on `u32`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = -1..=5)]
+///     a: u32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // float range ends on an integer
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `bits = 0`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 0)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `bits` wider than `u8`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 9)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `bits` on a signed integer
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 8)]
+///     a: i32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `range` with `bits` on an integer
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0..=10, bits = 4)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `precision` on an integer
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0..=10, precision = 0.1)]
+///     a: u16,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `precision` without `range`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(precision = 0.1)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `precision` with `bits`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0, precision = 0.1, bits = 8)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // an `f32` with `range` alone
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // an `f32` with `bits` alone
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 8)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `precision = 0.0`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0, precision = 0.0)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a negative `precision`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0, precision = -0.1)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // an `f32` needing more than 32 bits
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=100000.0, precision = 0.00000001)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `bits = 33` on an `f32`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(range = 0.0..=1.0, bits = 33)]
+///     a: f32,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // keys on an alias
+/// type Hp = u16;
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 8)]
+///     a: Hp,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // keys on `bool`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 1)]
+///     a: bool,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // keys on a nested derived type
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 8)]
+///     a: Inner,
+/// }
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct Inner(u8);
+/// ```
+///
+/// ```compile_fail
+/// // keys on a generic `T`
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S<T> {
+///     #[net(bits = 8)]
+///     a: T,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `#[net]` on the type
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// #[net(bits = 8)]
+/// struct S {
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // `#[net]` on a variant
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// enum S {
+///     #[net(bits = 8)]
+///     A(u8),
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a key given twice
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = 8, bits = 8)]
+///     a: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // a `Vec<u8>` field (`max_len` is not supported yet)
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     a: Vec<u8>,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // an enum with no variants
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// enum S {}
+/// ```
+pub use euc_transport_macros::NetCodec;
+
+// The derive names `::euc_transport`, which this lets this crate's own types use too.
+extern crate self as euc_transport;
+
+/// What `#[derive(NetCodec)]`'s generated code calls. Not part of the API.
+#[doc(hidden)]
+pub mod __derive {
+    pub use euc_math::quant::quantize_f32;
+
+    /// The larger of two bit counts, in a const context.
+    pub const fn max(a: u32, b: u32) -> u32 {
+        if a > b {
+            a
+        } else {
+            b
+        }
+    }
+}
 pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, UdpIo};
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
 pub use sim::{
@@ -137,9 +467,19 @@ pub enum SendError {
 
 /// A type with a bit-exact wire encoding. Replication and netcode implement it for their
 /// messages; `decode(encode(x))` must equal `x` after the type's own quantisation.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no `NetCodec`",
+    note = "collections need `max_len`, which is not supported yet; give the field a fixed-size type"
+)]
 pub trait NetCodec: Sized + PartialEq + Clone {
     /// The most bits [`NetCodec::encode`] writes, for sizing buffers.
     const MAX_BITS: u32;
+    /// The most bits [`NetCodec::encode_delta`] writes. The default covers the default delta's
+    /// changed bit; `#[derive(NetCodec)]` computes its own.
+    const MAX_DELTA_BITS: u32 = Self::MAX_BITS + 1;
+    /// The derived codec plan, for [`check_net_plan`]; `None` for hand-written impls.
+    #[doc(hidden)]
+    const NET_PLAN: Option<&'static NetPlan> = None;
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError>;
     fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError>;
     /// Delta against a baseline. The default writes one "changed" bit, then the full value.
@@ -185,6 +525,23 @@ impl NetCodec for bool {
         r.read_bool()
     }
 }
+
+macro_rules! small_int_codec {
+    ($($t:ty => $u:ty),*) => {$(
+        /// Full-width two's complement: smaller than a varint at this size.
+        impl NetCodec for $t {
+            const MAX_BITS: u32 = <$t>::BITS;
+            fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
+                w.write_bits(u64::from(*self as $u), <$t>::BITS)
+            }
+            fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError> {
+                Ok(r.read_bits(<$t>::BITS)? as $u as $t)
+            }
+        }
+    )*};
+}
+
+small_int_codec!(i8 => u8, i16 => u16);
 
 impl NetCodec for i64 {
     /// A zig-zag varint: ten groups of eight bits at most.

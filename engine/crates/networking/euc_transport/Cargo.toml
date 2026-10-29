@@ -20,6 +20,8 @@ euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
+euc_transport_attrs = { workspace = true }
+euc_transport_macros = { workspace = true }
 blake3 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 getrandom = { workspace = true }
@@ -28,6 +30,9 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 euc_input = { workspace = true }
+# tests/net_codec_alloc.rs counts allocations; tests/bench.rs records through the perf gate.
+euc_memory = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
