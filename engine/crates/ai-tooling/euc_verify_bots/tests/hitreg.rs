@@ -1,5 +1,5 @@
-//! Hit-registration scenarios (VER-04): 21 scripted shots and swings, each with its outcome
-//! worked out by hand from the scene in `euc_verify::hitreg` (eye at (0, 1.6, 0); body box
+//! Hit-registration scenarios (VER-04): 22 scripted shots and swings, each with its outcome
+//! worked out by hand from the scene in `euc_verify_bots::hitreg` (eye at (0, 1.6, 0); body box
 //! ±0.3 × 0..1.8 × ±0.3 m about the target's feet; head box ±0.15 m at 1.8..2.1 m; the head
 //! doubles damage). The geometry is chosen so every outcome has at least 2 cm to spare.
 //!
@@ -9,7 +9,7 @@
 //! open on ticks `f+12 ..= f+23` (0.2 to 0.4 s) and hits a target once.
 
 use euc_gameplay::HitZone;
-use euc_verify::hitreg::{run_case, CaseWeapon, HitCase, RegisteredHit, TargetPath};
+use euc_verify_bots::hitreg::{run_case, CaseWeapon, HitCase, RegisteredHit, TargetPath};
 
 const RIFLE: CaseWeapon = CaseWeapon::Hitscan { range_m: 100.0 };
 const BOLT: CaseWeapon = CaseWeapon::Projectile {
@@ -383,7 +383,7 @@ fn hit_registration_scenarios() {
     // The scene's stated head multiplier is the damage pipeline's.
     assert_eq!(
         euc_gameplay::DamageTaker::default().zone_multiplier(Head),
-        euc_verify::hitreg::HEAD_MULTIPLIER
+        euc_verify_bots::hitreg::HEAD_MULTIPLIER
     );
     let cases = cases();
     assert!(cases.len() >= 20);
@@ -394,7 +394,7 @@ fn hit_registration_scenarios() {
         let taken: f32 = run.hits.iter().map(|h| h.amount).sum();
         assert_eq!(
             run.health,
-            euc_verify::hitreg::TARGET_HEALTH - taken,
+            euc_verify_bots::hitreg::TARGET_HEALTH - taken,
             "{}",
             case.id
         );
@@ -403,7 +403,7 @@ fn hit_registration_scenarios() {
     // Run twice: the same hits on the same ticks, to the bit.
     for ((case, _), before) in cases.iter().zip(&first) {
         let again = run_case(case).unwrap();
-        let bits = |r: &euc_verify::hitreg::CaseRun| {
+        let bits = |r: &euc_verify_bots::hitreg::CaseRun| {
             r.hits
                 .iter()
                 .map(|h| (h.tick, h.zone, h.amount.to_bits()))

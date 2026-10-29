@@ -17,12 +17,16 @@
 //! Worlds: [`SessionWorld`] plays an engine-mcp headless session through `euc_verify`'s
 //! [`euc_verify::scenario::HeadlessSession`]: frames go in with `input_inject`, views come from
 //! `session_observe` (VER-11). [`fixture::FixtureMap`] is a small grid world for tests.
+//!
+//! [`hitreg`]: hit-registration scenarios, scripted shots and swings at moving targets played
+//! through gameplay's weapons, with outcomes a test states by hand (VER-04).
 
 #![forbid(unsafe_code)]
 
 mod detect;
 mod explorer;
 pub mod fixture;
+pub mod hitreg;
 mod run;
 mod scripted;
 mod session;

@@ -96,7 +96,7 @@ pub fn task_ref(reference: &str) -> Option<u64> {
 }
 
 /// True when a generated entry's task names task `id`.
-fn names_task(task: &str, id: u64) -> bool {
+pub(crate) fn names_task(task: &str, id: u64) -> bool {
     task_ref(task) == Some(id)
 }
 

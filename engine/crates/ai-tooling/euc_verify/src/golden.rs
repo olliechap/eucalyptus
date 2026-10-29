@@ -668,6 +668,33 @@ impl FsGoldenStore {
     }
 }
 
+/// Golden proposals as review links on their task (agent orchestration's AGENT-06): a
+/// proposal names its task (`T-12`), and the task page lists it with its state. The link
+/// approves nothing; a person still approves the proposal once the task is done.
+impl euc_agents::LinkSource for FsGoldenStore {
+    fn links(&self, task: u64) -> Result<Vec<euc_agents::TaskLink>, String> {
+        use euc_agents::{LinkKind, LinkState, TaskLink};
+        Ok(self
+            .proposals()
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .filter(|p| euc_agents::task_ref(&p.task) == Some(task))
+            .map(|p| TaskLink {
+                kind: LinkKind::GoldenProposal,
+                summary: p.key.label(),
+                state: match p.status {
+                    ProposalStatus::Pending => LinkState::Pending,
+                    ProposalStatus::Approved { by, .. } => LinkState::Approved { by },
+                    ProposalStatus::Rejected { by, reason, .. } => {
+                        LinkState::Rejected { by, reason }
+                    }
+                },
+                id: p.id,
+            })
+            .collect())
+    }
+}
+
 /// `GP-` and 16 hex digits.
 fn valid_proposal_id(id: &str) -> bool {
     id.len() == 19
@@ -918,6 +945,40 @@ mod tests {
             key.variant = bad.into();
             assert!(key.validate().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn golden_proposal_links_to_task() {
+        use euc_agents::{LinkKind, LinkSource, LinkState};
+        let root = temp("links");
+        let store = FsGoldenStore::at(&root.join("goldens"), &root.join("proposals"), NoTasksDone);
+        let image = Artefact::Image(Image::filled(8, 8, [10, 20, 30, 255]));
+        let agent = Principal::Agent("render-agent".into());
+        let mine = store.propose(&key(), &image, &agent, "T-7").unwrap();
+        let mut other_key = key();
+        other_key.variant = "tier2".into();
+        let gone = store.propose(&other_key, &image, &agent, "#7").unwrap();
+        store.propose(&key(), &image, &agent, "T-8").unwrap();
+        store.reject(&gone, &agent, "superseded").unwrap();
+        let mut links = store.links(7).unwrap();
+        links.sort();
+        assert_eq!(links.len(), 2);
+        assert!(links.iter().all(|l| l.kind == LinkKind::GoldenProposal));
+        let of = |id: &str| links.iter().find(|l| l.id == id).unwrap();
+        assert_eq!(of(&mine).state, LinkState::Pending);
+        assert_eq!(of(&mine).summary, key().label());
+        assert_eq!(
+            of(&gone).state,
+            LinkState::Rejected {
+                by: "render-agent".into(),
+                reason: "superseded".into()
+            }
+        );
+        // Listing changes nothing: the proposal still waits for a person.
+        assert!(store.proposal(&mine).unwrap().unwrap().is_pending());
+        assert!(store.get(&key()).unwrap().is_none());
+        assert!(store.links(9).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
