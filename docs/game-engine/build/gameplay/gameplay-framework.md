@@ -222,7 +222,7 @@ swap, collision) for the slice.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-12 | todo |
+| P3b | S | GAME-12 | review |
 
 **Goal.** Before the first public release, the root re-exports of the camera types in
 `euc_gameplay` are deprecated, so `euc_gameplay_camera` (or `euc_gameplay::camera` as a module) is
@@ -231,6 +231,15 @@ the one path to them.
 **Done when.** `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- ci`.
 
 **Review.** No game breaks without a deprecation warning first.
+
+**Built.** `#[deprecated]` has no effect on a `pub use`, so the six root paths in `euc_gameplay`
+(`AimParams`, `CameraMode`, `CameraParams`, `CameraPose`, `CameraRig`, `CameraView`) are now
+deprecated type aliases of `camera::*`: old code still builds struct literals, enum variants and
+patterns through them and gets a warning naming the new path. `euc_gameplay` itself, and its tests,
+use `camera::*`. `tests/camera_paths.rs` builds through the old paths; a `compile_fail` doctest on
+`CameraRig` checks that the old path warns. The reflected names (`euc_gameplay::CameraRig`,
+`euc_gameplay::CameraView`) stay as they are, so saved scenes still load. No crate in the engine or
+the studio used the root paths. Provisional on: GAME-12 (review).
 
 ### GAME-23 Active view arbiter and blending
 
