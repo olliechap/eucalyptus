@@ -193,6 +193,24 @@ fn duplicate_ids_get_a_new_id_and_a_warning() {
 }
 
 #[test]
+fn read_only_open_writes_nothing() {
+    let dir = Scratch::new("read_only");
+    dir.file("one.png", b"1");
+    dir.file("two.png", b"2");
+    let id = AssetId::new_v7();
+    let meta = MetaFile::new(id, types::TEXTURE, importer("png"));
+    meta.write(&dir.0.join("one.png.meta")).unwrap();
+    meta.write(&dir.0.join("two.png.meta")).unwrap();
+    let before = std::fs::read(dir.0.join("two.png.meta")).unwrap();
+    let db = AssetDb::open_read_only(&dir.0, DbSettings::default()).unwrap();
+    assert_eq!(db.by_path("one.png"), Some(id));
+    assert_ne!(db.by_path("two.png"), Some(id), "a fresh id in memory");
+    assert_eq!(db.problems().len(), 1, "{:?}", db.problems());
+    assert_eq!(std::fs::read(dir.0.join("two.png.meta")).unwrap(), before);
+    assert!(!dir.0.join(CACHE_PATH).exists());
+}
+
+#[test]
 fn unapproved_generated_content_blocks_release_until_approved() {
     let dir = Scratch::new("approve");
     let bytes = b"generated mesh bytes";

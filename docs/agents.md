@@ -125,7 +125,7 @@ from another machine through a tunnel you set up.
 | `vfx` | `vfx_list_effects`, `vfx_spawn`, `vfx_stop`, `vfx_list_active`, `vfx_get_budgets`, `vfx_capture`: effects and their emitters' bounds, effects admitted in a session against the budgets, and a PNG of an effect with a `vfx.debug_view` overlay | `asset.read`, `world.read`, `world.write`, `capture` |
 | `post` | `post_get_stack`, `post_pass_timings`, `post_capture`: a profile's post stack, and post's GPU pass timings, exposure and a stage as a PNG from a built-in scene on this machine | `world.read`, `capture` |
 | `resource` | `resource_list`, `resource_read`: results too large to return inline, by their `euc://` URIs, read in pages | `catalogue.read` |
-| `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
+| `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged, and a task's review links | `catalogue.read` |
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
 | | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |

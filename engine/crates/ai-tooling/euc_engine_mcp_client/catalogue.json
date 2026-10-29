@@ -5220,9 +5220,9 @@
           },
           "name": "tasks_get",
           "permission": "catalogue.read",
-          "summary": "Returns one task: title, intent (what done looks like), kind, state, and its history of notes.",
+          "summary": "Returns one task: title, intent (what done looks like), kind, state, its history of notes, and its review links (assets and golden proposals) with their state.",
           "title": "Read a task",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [

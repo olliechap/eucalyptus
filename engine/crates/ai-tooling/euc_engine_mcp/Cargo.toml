@@ -22,6 +22,8 @@ path = "src/bin/eucalyptus-session.rs"
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }
 euc_knowledge = { workspace = true }
+# tasks_get lists a task's golden proposals through FsGoldenStore (AGENT-14).
+euc_verify = { workspace = true }
 euc_reflect = { workspace = true }
 # ECS hosts the ecs_* surface (ECS-15); this crate registers it.
 euc_ecs = { workspace = true, features = ["tools"] }

@@ -194,6 +194,10 @@
         ("euc_client", "euc_telemetry"),
         ("euc_engine_mcp", "euc_agents"),
         ("euc_engine_mcp", "euc_knowledge"),
+        // tasks_get lists a task's golden proposals through FsGoldenStore, verification's
+        // LinkSource (AGENT-14); verification's own surface registers here too (verification
+        // spec, Agent surface). euc_verify takes this crate only as a dev-dependency.
+        ("euc_engine_mcp", "euc_verify"),
         // Verification reads specs and settings through the engine MCP module's knowledge crate.
         ("euc_verify", "euc_knowledge"),
         // Flake quarantine files its follow-up task on the board (VER-02).

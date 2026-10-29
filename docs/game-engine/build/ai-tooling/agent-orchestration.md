@@ -199,7 +199,7 @@ set with no decision) and its current bytes are generated or third party: the sa
 `approve_task_assets` approves. A file the person turned down on the task shows as rejected.
 `euc_verify::FsGoldenStore` implements `LinkSource` for proposals whose `task` names the task.
 Tested in `tests/links.rs` and `golden.rs`. `tasks_get` does not list links yet: that changes the
-MCP tool's output, so it waits for AGENT-14.
+MCP tool's output, so AGENT-14 does it.
 
 **Studio half.** Collaboration changelists that carry a task id, and the task page that draws
 `TaskLinks`, are the studio's (`euc_collab` and its task board page, in the studio's repository),
@@ -303,16 +303,34 @@ playtest findings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | AGENT-06 | todo |
+| P3a | S | AGENT-06 | review |
 
 **Scope.** `tasks_get` returns the task's `TaskLinks` (kind, id, summary, state), sorted as
-`task_links` sorts them, with `FsGoldenStore` as a source. Update the tool's output schema in the
-catalogue and keep the MCP-08 drift check green. A read must not write: open the asset databases
+`task_links` sorts them, with `FsGoldenStore` as a source. Describe `links` in the tool's summary,
+bump `tasks_get` to version 2 (engine-mcp invariant 5; `ToolDesc` has no output schema yet),
+refresh `catalogue.json` and keep the MCP-08 drift check green. `euc_engine_mcp` takes
+`euc_verify` as a normal dependency (peer edge approved in `reviews/agent14-dependency-decision.md`).
+`TaskSurface` holds its sources as `LinkSource` trait objects; `TaskSurface::new` adds
+`FsGoldenStore`, and `with_link_source` adds a host's own. A read must not write: open the asset databases
 read-only, or without writing the index cache or rewriting duplicate-id `.meta` files.
 
 **Tests.** A task with a pending asset, an approved asset and a rejected golden proposal lists all
 three in order; an unknown task id is an error, not an empty list; a `tasks_get` call leaves the
 project's files unchanged.
+
+**Done when.** `cargo test -p euc_engine_mcp -p euc_engine_mcp_client -p euc_agents -p euc_verify
+-p euc_asset_db`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `tasks_get` (version 2) returns the task with `links`: each `{kind, id,
+summary, state, by, reason}`, sorted as `task_links` sorts them, read from the assets and from
+`TaskSurface`'s sources. `TaskSurface::new` adds `FsGoldenStore` (with `NoTasksDone`, so the
+server's store can never approve), `without_link_sources` starts with none, and
+`with_link_source` adds one. A source that fails leaves the task readable, with `links: []` and
+`links_error`. `asset_links` opens the content folders with `AssetDb::open_read_only`, which
+writes neither the index cache nor a `.meta`. `euc_engine_mcp` depends on `euc_verify`, with the
+approved `layers.ron` peer edge. Tested in `euc_engine_mcp/tests/tasks_links.rs` (five tests:
+order, unknown task, nothing written, a failing source, a host's source) and
+`euc_asset_db`'s `read_only_open_writes_nothing`.
 
 ## Module rules for implementers
 
