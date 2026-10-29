@@ -55,6 +55,11 @@ layout. A person reviews the wire layout (transport spec, Human review required)
 Resolution (delegated review, 2026-10-29): crates, layers, key semantics and the baseline as in
 `reviews/tran01-design-decision.md`.
 
+**Built.** `#[derive(NetCodec)]` in `euc_transport_macros`, the `net` key table, canonical-text
+parser and codec plan in `euc_transport_attrs`, and the runtime parser and `check_net_plan` in
+`euc_transport`, as `reviews/tran01-design-decision.md` sets out; wire goldens pin the full and
+delta layouts. Provisional on: REFL-04 (review), REFL-02 (review).
+
 ### TRAN-02 Batched server IO
 
 | Milestone | Size | Depends on | Status |

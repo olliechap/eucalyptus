@@ -50,6 +50,8 @@ impl std::error::Error for CodecError {}
 
 /// The codec a reflected field's `net.*` attrs give. Other attrs (reflection's own one-word
 /// keys, `replicated.*`) are ignored; a field without `net.*` attrs is [`FieldCodec::Inner`].
+/// A [`CodecError::Key`] from here has an empty `type_name`, since a `FieldInfo` does not name
+/// its type; [`net_plan`] fills it in.
 pub fn net_field_codec(field: &FieldInfo) -> Result<FieldCodec, CodecError> {
     let keys = field
         .attrs

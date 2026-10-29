@@ -362,6 +362,28 @@ fn parse_number<'a>(key: &'static str, text: &'a str) -> Result<Number<'a>, KeyE
     }
 }
 
+/// The error for a `net` value written as a string, bool or word: each key takes a number or a
+/// range of numbers, written as one, so a codec has one spelling. The derive sees the tokens and
+/// calls this; data-defined attrs carry only text, so the runtime parser never needs it.
+pub fn token_kind_error(key: &str) -> KeyError {
+    match key {
+        "range" => KeyError::WrongValueKind {
+            key: "range",
+            expected: "a range such as `0..=200`",
+        },
+        "bits" => KeyError::WrongValueKind {
+            key: "bits",
+            expected: "a whole number such as `10`",
+        },
+        "precision" => KeyError::WrongValueKind {
+            key: "precision",
+            expected: "a number such as `0.01`",
+        },
+        "delta" => KeyError::ReservedDelta,
+        other => KeyError::UnknownKey(other.to_string()),
+    }
+}
+
 /// Reads one `key = value` (or bare `key`) into `spec`. `value` is REFL-04's canonical text.
 pub fn parse_key<'a>(
     key: &str,

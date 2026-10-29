@@ -220,6 +220,8 @@ struct Golden {
     d: bool,
     e: GoldenInner,
     f: GoldenEnum,
+    #[net(range = 0.0..=8.0, precision = 0.01)]
+    g: f32,
 }
 
 #[test]
@@ -231,14 +233,94 @@ fn wire_golden() {
         d: true,
         e: GoldenInner { x: -1 },
         f: GoldenEnum::B(2),
+        g: 2.5,
     };
     // Least significant bit first: a = 100 in 8 bits (0x64); b = 9 and c = 11 (0.5 over -1..=1
     // in 15 steps) in 4 bits each (0xB9); d = 1, x = -1 - -2 = 1 in 2 bits, the variant index 1
-    // in 2 bits and its payload 2 in 2 bits (0b0100_1011).
+    // in 2 bits and its payload 2 in 2 bits (bits 16..=22, 0b100_1011); then g: precision 0.01
+    // over 0..=8 takes 10 bits (1,023 steps of 0.0078), and 2.5 is step round(2.5 / 8 * 1023) =
+    // 320 = 0b01_0100_0000, so bit 23 is 0, bits 24..=31 are 320 >> 1 = 0xA0 and bit 32 is 0.
     let (bytes, bits) = encode(&value);
-    assert_eq!(bits, 23);
-    assert_eq!(bytes, [0x64, 0xB9, 0x4B]);
-    assert_eq!(Golden::MAX_BITS, 8 + 4 + 4 + 1 + 2 + 2 + 2);
+    assert_eq!(bits, 33);
+    assert_eq!(bytes, [0x64, 0xB9, 0x4B, 0xA0, 0x00]);
+    assert_eq!(Golden::MAX_BITS, 8 + 4 + 4 + 1 + 2 + 2 + 2 + 10);
+    // Decoding gives the quantised value, which encodes to the same bytes.
+    assert_eq!(encode(&round_trip(&value)), (bytes, bits));
+}
+
+#[test]
+fn wire_golden_delta() {
+    let base = Golden {
+        a: 100,
+        b: 9,
+        c: 0.5,
+        d: true,
+        e: GoldenInner { x: -1 },
+        f: GoldenEnum::B(2),
+        g: 2.5,
+    };
+    // a and the nested e change. The changed mask comes first, one bit per field in declaration
+    // order: a, b, c, d, e, f, g = 1, 0, 0, 0, 1, 0, 0 (bits 0..=6, 0x11). Then each changed field
+    // in full: a = 101 in 8 bits (bits 7..=14) and e = x 0 - -2 = 2 in 2 bits (bits 15..=16).
+    // Byte 0: 0x11 | (101 & 1) << 7 = 0x91; byte 1: 101 >> 1 = 0x32 with bit 15 = 2 & 1 = 0;
+    // byte 2: bit 16 = 2 >> 1 = 1.
+    let value = Golden {
+        a: 101,
+        e: GoldenInner { x: 0 },
+        ..base.clone()
+    };
+    let (bytes, bits) = encode_delta(&value, &base);
+    assert_eq!(bits, 17);
+    assert_eq!(bytes, [0x91, 0x32, 0x01]);
+    let back = delta_trip(&value, &base, &base);
+    assert_eq!((back.a, back.e), (101, GoldenInner { x: 0 }));
+    // Nothing changed: the mask alone.
+    assert_eq!(encode_delta(&base, &base), (vec![0x00], 7));
+
+    // An enum writes the same-variant bit first. Same variant B: 1, then B's delta, which for
+    // its one keyed field is a changed bit (1) and the code 3 in 2 bits (1, 1): 0b1111.
+    let (bytes, bits) = encode_delta(&GoldenEnum::B(3), &GoldenEnum::B(2));
+    assert_eq!((bytes, bits), (vec![0x0F], 4));
+    // Same variant B, unchanged: 1, then the unchanged bit 0.
+    assert_eq!(
+        encode_delta(&GoldenEnum::B(2), &GoldenEnum::B(2)),
+        (vec![0x01], 2)
+    );
+    // Same unit variant: the bit alone.
+    assert_eq!(
+        encode_delta(&GoldenEnum::A, &GoldenEnum::A),
+        (vec![0x01], 1)
+    );
+    // A different variant: 0, then the full value, index 1 in 2 bits (1, 0) and payload 1 in 2
+    // bits (1, 0): 0, 1, 0, 1, 0 = 0b0_1010.
+    let (bytes, bits) = encode_delta(&GoldenEnum::B(1), &GoldenEnum::C);
+    assert_eq!((bytes, bits), (vec![0x0A], 5));
+    // To C (index 2): 0, then 0, 1.
+    assert_eq!(
+        encode_delta(&GoldenEnum::C, &GoldenEnum::B(1)),
+        (vec![0x04], 3)
+    );
+}
+
+/// A type whose name starts like a collection's, with a derived codec of its own.
+#[derive(Clone, Debug, PartialEq, NetCodec)]
+struct StringId(#[net(bits = 20)] u32);
+
+#[derive(Clone, Debug, PartialEq, NetCodec)]
+struct Labelled {
+    id: StringId,
+    #[net(range = 0..=3)]
+    kind: u8,
+}
+
+#[test]
+fn a_type_named_like_a_collection_is_not_one() {
+    let value = Labelled {
+        id: StringId(70_000),
+        kind: 2,
+    };
+    assert_eq!(round_trip(&value), value);
+    assert_eq!(Labelled::MAX_BITS, 20 + 2);
 }
 
 // ---------- 8. Round trips per shape ----------
@@ -523,6 +605,25 @@ fn random_bytes_never_panic() {
         d: 4,
     };
     hostile(&extremes, &extremes, "extremes");
+    hostile(&Marker, &Marker, "marker");
+    let skip = WithSkip {
+        sent: 4,
+        cache: 0,
+        other: 9,
+    };
+    hostile(&skip, &skip, "with_skip");
+    hostile(&One { v: 0.25 }, &One { v: -0.5 }, "one");
+    hostile(&OneInner { v: 1 }, &OneInner { v: 2 }, "one_inner");
+    let golden = Golden {
+        a: 100,
+        b: 9,
+        c: 0.5,
+        d: true,
+        e: GoldenInner { x: -1 },
+        f: GoldenEnum::B(2),
+        g: 2.5,
+    };
+    hostile(&golden, &golden, "golden");
     hostile(
         &Wrapper {
             inner: Act::Idle,

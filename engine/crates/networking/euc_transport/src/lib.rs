@@ -62,7 +62,7 @@
 #![forbid(unsafe_code)]
 
 mod channel;
-pub mod codec_plan;
+mod codec_plan;
 mod config;
 mod connection;
 mod crypto;
@@ -82,7 +82,7 @@ pub use channel::{
 };
 pub use codec_plan::{
     check_net_plan, net_field_codec, net_plan, CodecError, FieldCodec, KeyError, NetPlan,
-    OwnedNetPlan,
+    OwnedNetPlan, ScalarKind,
 };
 pub use config::{IoBackend, TransportConfig};
 pub use connection::{
@@ -115,6 +115,15 @@ pub use euc_math::{BitError, BitReader, BitWriter, QuantizedQuat, QuatBits};
 /// ```
 ///
 /// Each of these is rejected, with one thing wrong (the comment names the error):
+///
+/// ```compile_fail
+/// // `bits` takes a whole number, not a string: one spelling per codec
+/// #[derive(Clone, PartialEq, euc_transport::NetCodec)]
+/// struct S {
+///     #[net(bits = "10")]
+///     a: u16,
+/// }
+/// ```
 ///
 /// ```compile_fail
 /// // an unknown key

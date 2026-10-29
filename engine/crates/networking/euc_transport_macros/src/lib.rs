@@ -36,6 +36,20 @@ struct NetArg {
     key_span: Span,
     value: Option<String>,
     value_span: Span,
+    /// How the value was written: `net` values must be numbers or ranges of them.
+    written: Written,
+}
+
+/// The token kind of a `net` value. The stored text cannot tell `10` from `"10"`, so the derive
+/// keeps this to refuse the second spelling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// A number or a range of numbers, none with a float suffix.
+    Number,
+    /// A number or range where some literal has an `f32` or `f64` suffix.
+    FloatSuffixed,
+    /// A string, bool or word.
+    Other,
 }
 
 /// One field and how it goes on the wire.
@@ -98,7 +112,7 @@ const NUMERIC_SUFFIXES: &[&str] = &[
 ];
 
 /// An optional number as canonical text: `None` when the next token cannot start one.
-fn parse_number(input: ParseStream, key: &str) -> Result<Option<String>> {
+fn parse_number(input: ParseStream, key: &str) -> Result<Option<(String, bool)>> {
     let start = input.span();
     let negative = input.peek(Token![-]);
     if negative {
@@ -131,11 +145,12 @@ fn parse_number(input: ParseStream, key: &str) -> Result<Option<String>> {
             ),
         ));
     }
-    Ok(Some(if negative {
+    let text = if negative {
         format!("-{digits}")
     } else {
         digits
-    }))
+    };
+    Ok(Some((text, suffix.starts_with('f'))))
 }
 
 fn parse_range_op(input: ParseStream) -> Result<&'static str> {
@@ -149,26 +164,34 @@ fn parse_range_op(input: ParseStream) -> Result<&'static str> {
 }
 
 /// A value as REFL-04 canonical text: the same forms and spellings reflection stores.
-fn parse_value(input: ParseStream, key: &str) -> Result<String> {
+fn parse_value(input: ParseStream, key: &str) -> Result<(String, Written)> {
     let start = input.span();
-    let text = if input.peek(Token![..=]) || input.peek(Token![..]) {
+    let number_kind = |float: bool| {
+        if float {
+            Written::FloatSuffixed
+        } else {
+            Written::Number
+        }
+    };
+    let (text, written) = if input.peek(Token![..=]) || input.peek(Token![..]) {
         let op = parse_range_op(input)?;
-        let end = parse_number(input, key)?
+        let (end, float) = parse_number(input, key)?
             .ok_or_else(|| Error::new(start, format!("the range of `{key}` needs an end")))?;
-        format!("{op}{end}")
+        (format!("{op}{end}"), number_kind(float))
     } else if input.peek(Lit) && !input.peek(syn::LitInt) && !input.peek(syn::LitFloat) {
-        match input.parse::<Lit>()? {
+        let text = match input.parse::<Lit>()? {
             Lit::Str(s) if s.suffix().is_empty() => s.value(),
             Lit::Bool(b) => b.value.to_string(),
             _ => return Err(grammar_error(start, key)),
-        }
+        };
+        (text, Written::Other)
     } else if input.peek(Token![-]) || input.peek(syn::LitInt) || input.peek(syn::LitFloat) {
-        let number = parse_number(input, key)?.ok_or_else(|| grammar_error(start, key))?;
+        let (number, float) = parse_number(input, key)?.ok_or_else(|| grammar_error(start, key))?;
         if input.peek(Token![..=]) || input.peek(Token![..]) {
             let op = parse_range_op(input)?;
-            let end = match parse_number(input, key)? {
+            let (end, end_float) = match parse_number(input, key)? {
                 Some(end) => end,
-                None if op == ".." => String::new(),
+                None if op == ".." => (String::new(), false),
                 None => {
                     return Err(Error::new(
                         start,
@@ -176,27 +199,32 @@ fn parse_value(input: ParseStream, key: &str) -> Result<String> {
                     ))
                 }
             };
-            format!("{number}{op}{end}")
+            (
+                format!("{number}{op}{end}"),
+                number_kind(float || end_float),
+            )
         } else {
-            number
+            (number, number_kind(float))
         }
     } else if input.peek(syn::Ident) && !input.peek(Token![_]) {
         let path: syn::Path = input.call(syn::Path::parse_mod_style)?;
         if path.leading_colon.is_some() {
             return Err(grammar_error(start, key));
         }
-        path.segments
+        let text = path
+            .segments
             .iter()
             .map(|s| s.ident.unraw().to_string())
             .collect::<Vec<_>>()
-            .join("::")
+            .join("::");
+        (text, Written::Other)
     } else {
         return Err(grammar_error(start, key));
     };
     if !input.is_empty() && !input.peek(Token![,]) {
         return Err(grammar_error(input.span(), key));
     }
-    Ok(text)
+    Ok((text, written))
 }
 
 fn parse_args(input: ParseStream) -> Result<Vec<NetArg>> {
@@ -213,23 +241,25 @@ fn parse_args(input: ParseStream) -> Result<Vec<NetArg>> {
             }
         };
         let key = ident.to_string();
-        let (value, value_span) = if input.peek(Token![=]) {
+        let (value, value_span, written) = if input.peek(Token![=]) {
             input.parse::<Token![=]>()?;
             let span = input.span();
-            (Some(parse_value(input, &key)?), span)
+            let (text, written) = parse_value(input, &key)?;
+            (Some(text), span, written)
         } else if input.peek(syn::token::Paren) {
             return Err(Error::new(
                 input.span(),
                 format!("`net` key `{key}` takes `{key} = value`, not a nested list"),
             ));
         } else {
-            (None, ident.span())
+            (None, ident.span(), Written::Number)
         };
         out.push(NetArg {
             key,
             key_span: ident.span(),
             value,
             value_span,
+            written,
         });
         if input.is_empty() {
             break;
@@ -239,20 +269,28 @@ fn parse_args(input: ParseStream) -> Result<Vec<NetArg>> {
     Ok(out)
 }
 
-/// Collection types `NetCodec` has no impl for, named so the error can say why.
-fn collection(type_name: &str) -> bool {
-    [
-        "Vec<",
-        "String",
-        "Box<[",
-        "HashMap<",
-        "BTreeMap<",
-        "HashSet<",
-        "BTreeSet<",
-        "VecDeque<",
-    ]
-    .iter()
-    .any(|prefix| type_name.starts_with(prefix))
+/// Whether `ty` is written as a collection `NetCodec` has no impl for, so the error can say why:
+/// a one-segment path whose name is exactly `String`, `Vec`, `VecDeque`, `HashMap`, `BTreeMap`,
+/// `HashSet` or `BTreeSet`, or `Box<[T]>`. Best effort only: the missing impl and its
+/// `on_unimplemented` note are the real guarantee, so this must never match a type that has one
+/// (`StringId`).
+fn collection(ty: &syn::Type) -> bool {
+    const NAMES: &[&str] = &[
+        "String", "Vec", "VecDeque", "HashMap", "BTreeMap", "HashSet", "BTreeSet",
+    ];
+    let syn::Type::Path(path) = ty else {
+        return false;
+    };
+    if path.qself.is_some() || path.path.leading_colon.is_some() || path.path.segments.len() != 1 {
+        return false;
+    }
+    let segment = &path.path.segments[0];
+    if NAMES.iter().any(|name| segment.ident == name) {
+        return true;
+    }
+    segment.ident == "Box"
+        && matches!(&segment.arguments, syn::PathArguments::AngleBracketed(args)
+            if matches!(args.args.first(), Some(syn::GenericArgument::Type(syn::Type::Slice(_)))))
 }
 
 fn key_error(error: &KeyError, args: &[NetArg], fallback: Span, field: &str) -> Error {
@@ -288,6 +326,22 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                 _ => return Err(Error::new_spanned(attr, "write `#[net(key = value, ...)]`")),
             };
             let parsed = parse_args.parse2(list.tokens.clone())?;
+            for arg in &parsed {
+                let refused = match arg.written {
+                    Written::Number => false,
+                    Written::FloatSuffixed => arg.key == "bits",
+                    Written::Other => true,
+                };
+                if refused {
+                    let error = euc_transport_attrs::token_kind_error(&arg.key);
+                    let span = if error.blames_value() {
+                        arg.value_span
+                    } else {
+                        arg.key_span
+                    };
+                    return Err(Error::new(span, format!("field `{name}`: {error}")));
+                }
+            }
             if parsed.is_empty() {
                 return Err(Error::new_spanned(
                     attr,
@@ -304,7 +358,7 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                 format!("field `{name}` is `skip`, so it takes no net attribute"),
             ));
         }
-        if args.is_empty() && !skip && collection(&type_name) {
+        if args.is_empty() && !skip && collection(ty) {
             return Err(Error::new_spanned(
                 ty,
                 format!(
@@ -863,7 +917,7 @@ mod tests {
     fn canonical_text_matches_reflection() {
         let got = texts(parse_quote!(
             #[net(a = 0 ..= 200, b = 200u16, c = 1_000, d = 0x10, e = -1.0f32..=1.0, f = 1e3,
-                g = -3, h = "x", i = true, j = a::b, k, l = r#type, m = 7usize, n = 5..)]
+                g = -3, k, l = r#type, m = 7usize, n = 5..)]
         ))
         .unwrap();
         let expected = [
@@ -874,9 +928,6 @@ mod tests {
             ("e", Some("-1.0..=1.0")),
             ("f", Some("1e3")),
             ("g", Some("-3")),
-            ("h", Some("x")),
-            ("i", Some("true")),
-            ("j", Some("a::b")),
             ("k", None),
             ("l", Some("type")),
             ("m", Some("7")),
@@ -894,6 +945,167 @@ mod tests {
             Ok(_) => panic!("expected an error"),
             Err(e) => e.to_string(),
         }
+    }
+
+    #[test]
+    fn net_values_are_numbers_not_strings_bools_or_words() {
+        let bits = "field `a`: `bits` takes a whole number such as `10`";
+        let range = "field `a`: `range` takes a range such as `0..=200`";
+        let precision = "field `a`: `precision` takes a number such as `0.01`";
+        let cases: Vec<(DeriveInput, &str)> = vec![
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(bits = "10")]
+                        a: u16,
+                    }
+                ),
+                bits,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(range = "0..=5")]
+                        a: u8,
+                    }
+                ),
+                range,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(range = -1.0..=1.0, precision = "0.01")]
+                        a: f32,
+                    }
+                ),
+                precision,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(bits = true)]
+                        a: u16,
+                    }
+                ),
+                bits,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(range = wide)]
+                        a: u16,
+                    }
+                ),
+                range,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(bits = a::b)]
+                        a: u16,
+                    }
+                ),
+                bits,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(bits = 8f32)]
+                        a: u16,
+                    }
+                ),
+                bits,
+            ),
+            (
+                parse_quote!(
+                    struct S {
+                        #[net(other = "x")]
+                        a: u16,
+                    }
+                ),
+                "field `a`: unknown `net` key `other`",
+            ),
+        ];
+        for (input, expected) in cases {
+            let message = derive_error(input);
+            assert!(message.starts_with(expected), "{message}");
+        }
+        // A float suffix stays fine where the key takes a float.
+        let ok: DeriveInput = parse_quote!(
+            struct S {
+                #[net(range = -1.0f32..=1.0, precision = 0.01f64)]
+                a: f32,
+            }
+        );
+        assert!(expand(ok).is_ok());
+    }
+
+    #[test]
+    fn collections_empty_enums_and_unions_have_their_own_messages() {
+        let message = derive_error(parse_quote!(
+            struct S {
+                a: Vec<u8>,
+            }
+        ));
+        assert_eq!(
+            message,
+            "field `a`: `Vec<u8>` has no `NetCodec`; collections need `max_len`, which is not \
+             supported yet; give the field a fixed-size type"
+        );
+        for input in [
+            parse_quote!(
+                struct S {
+                    a: String,
+                }
+            ),
+            parse_quote!(
+                struct S {
+                    a: Box<[u8]>,
+                }
+            ),
+            parse_quote!(
+                struct S {
+                    a: HashMap<u8, u8>,
+                }
+            ),
+            parse_quote!(
+                struct S {
+                    a: VecDeque<u8>,
+                }
+            ),
+        ] {
+            let input: DeriveInput = input;
+            assert!(derive_error(input).contains("collections need `max_len`"));
+        }
+        // Names that only start like a collection are ordinary types.
+        for input in [
+            parse_quote!(
+                struct S {
+                    a: StringId,
+                }
+            ),
+            parse_quote!(
+                struct S {
+                    a: VecPos,
+                }
+            ),
+            parse_quote!(
+                struct S {
+                    a: Box<u8>,
+                }
+            ),
+        ] {
+            let input: DeriveInput = input;
+            assert!(expand(input).is_ok());
+        }
+        assert_eq!(
+            derive_error(parse_quote!(
+                enum S {}
+            )),
+            "enum `S` has no variants, so no value exists to send"
+        );
+        let message = derive_error(parse_quote!(union S { a: u8 }));
+        assert!(message.contains("`S` is a union"), "{message}");
     }
 
     #[test]
