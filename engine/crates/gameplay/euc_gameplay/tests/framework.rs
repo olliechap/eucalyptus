@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use euc_ecs::World;
+use euc_gameplay::camera::{CameraMode, CameraParams, CameraRig, CameraView};
 use euc_gameplay::harness::{Script, TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
 use euc_math::{Quat, Vec3};

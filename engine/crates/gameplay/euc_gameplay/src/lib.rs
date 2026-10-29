@@ -78,7 +78,6 @@ pub use bots::{
     pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
     BOT_CONTROLLERS,
 };
-pub use camera::{AimParams, CameraMode, CameraParams, CameraPose, CameraRig, CameraView};
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
@@ -125,3 +124,46 @@ pub use scenario::{
     ScenarioStep,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
+
+// GAME-22: the camera types used to be re-exported here. `#[deprecated]` has no effect on a
+// `pub use`, so the old root paths are deprecated type aliases, which still build struct
+// literals, enum variants and patterns. Three old uses fail without a warning, since an alias
+// cannot be imported through or shadow a glob: `use euc_gameplay::CameraMode::ThirdPerson` (E0432),
+// and `use euc_gameplay::*` beside `use euc_gameplay::camera::*` or `use euc_gameplay_camera::*`
+// (E0659). Import from `euc_gameplay::camera` instead. Remove the aliases in a later release.
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::AimParams` or `euc_gameplay_camera::AimParams`"
+)]
+pub type AimParams = camera::AimParams;
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::CameraMode` or `euc_gameplay_camera::CameraMode`"
+)]
+pub type CameraMode = camera::CameraMode;
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::CameraParams` or `euc_gameplay_camera::CameraParams`"
+)]
+pub type CameraParams = camera::CameraParams;
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::CameraPose` or `euc_gameplay_camera::CameraPose`"
+)]
+pub type CameraPose = camera::CameraPose;
+/// Deprecated root path of [`camera::CameraRig`]; the old path warns:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// let _ = euc_gameplay::CameraRig::default();
+/// ```
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::CameraRig` or `euc_gameplay_camera::CameraRig`"
+)]
+pub type CameraRig = camera::CameraRig;
+#[deprecated(
+    since = "0.1.0",
+    note = "use `euc_gameplay::camera::CameraView` or `euc_gameplay_camera::CameraView`"
+)]
+pub type CameraView = camera::CameraView;

@@ -3,6 +3,7 @@
 //! corner between the pawn and the target takes the hit, and the solve is the same on every
 //! machine.
 
+use euc_gameplay::camera::{CameraPose, CameraRig, CameraView};
 use euc_gameplay::harness::{wp, GreyboxBuilder, TraversalHarness};
 use euc_gameplay::*;
 use euc_math::{Vec3, WorldPos};

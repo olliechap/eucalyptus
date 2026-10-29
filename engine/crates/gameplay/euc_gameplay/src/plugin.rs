@@ -16,11 +16,12 @@ use euc_physics::{
 };
 
 use crate::anim;
+use crate::camera::{CameraPose, CameraRig, CameraView};
 use crate::{
-    pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance, CameraPose,
-    CameraRig, CameraView, CharacterMovement, Checkpoint, CheckpointReached, ControllerInput,
-    FreeRoam, GameplayError, MovementMode, MovementParams, Pawn, PawnInput, PawnStep, Persistent,
-    PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
+    pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
+    CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError,
+    MovementMode, MovementParams, Pawn, PawnInput, PawnStep, Persistent, PlayerController,
+    RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
