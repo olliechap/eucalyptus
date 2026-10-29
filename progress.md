@@ -511,6 +511,7 @@ Roadmap: P1 **v1** `wgpu` · P2 ↑ · P3 ↑ low-latency present · P4 v2 nativ
 - Low-latency fallback: `FallbackLatency`, the kernel's `FramePacingHook`, holds each frame before input sampling until at most one frame is on the GPU and that frame is about to finish, from `rhi.low_latency` (live), and reports GPU-done markers (RHI-07, review).
 - Device loss: per-submit pass breadcrumbs, `Device::lost_info` and a `DeviceLost` crash report with the `rhi.gpu_crash` attachment, `RhiError::DeviceLost` instead of panics after a loss, and the client recreating the device and renderer (RHI-08, review).
 - Conformance suite: 417 tests in `tests/cts/` on the public API only, the native backends' target; it fixed bad buffer copies losing the submit, timestamp resolves from unaligned slots, same-buffer copies, `Readback`-memory reads and `R16Uint` `to_u32` (RHI-09, review).
+- A stale destroy of any destroyable handle kind logs one `InvalidHandle` in every build (RHI-24, review).
 
 **To do**
 - **P3b:** the readback ring (RHI-22).

@@ -417,3 +417,153 @@ fn gpu_resources_open_headless() {
         Err(err) => panic!("{err}"),
     }
 }
+
+/// One of each kind the RHI can destroy (RHI-24), and the destroy call's name for each.
+struct Six {
+    buffer: Buffer,
+    texture: Texture,
+    view: TextureView,
+    sampler: Sampler,
+    group: BindGroup,
+    pool: TimestampPool,
+}
+
+const SIX_CALLS: [&str; 6] = [
+    "destroy_buffer",
+    "destroy_texture",
+    "destroy_texture_view",
+    "destroy_sampler",
+    "destroy_bind_group",
+    "destroy_timestamp_pool",
+];
+
+fn six(device: &Device) -> Six {
+    let buffer = storage(device, 64);
+    let texture = target(device, 2, 2, Format::Rgba8Unorm);
+    let view = device
+        .create_texture_view(texture, &TextureViewDesc::default())
+        .unwrap();
+    let sampler = device.create_sampler(&SamplerDesc::linear("cts")).unwrap();
+    let layout = layout(device, &[BindingType::STORAGE_RW]);
+    let group = group(device, layout, vec![BindingResource::buffer(buffer)]);
+    let pool = device.create_timestamp_pool(2).unwrap();
+    Six {
+        buffer,
+        texture,
+        view,
+        sampler,
+        group,
+        pool,
+    }
+}
+
+fn destroy_six(device: &Device, s: &Six) {
+    device.destroy_buffer(s.buffer);
+    device.destroy_texture(s.texture);
+    device.destroy_texture_view(s.view);
+    device.destroy_sampler(s.sampler);
+    device.destroy_bind_group(s.group);
+    device.destroy_timestamp_pool(s.pool);
+}
+
+/// The second destroys log exactly six `InvalidHandle`s, in call order, and change nothing else.
+fn second_destroys_report(device: &Device) {
+    let s = six(device);
+    no_errors(device);
+    let count = device.validation_error_count();
+    destroy_six(device, &s);
+    no_errors(device);
+    assert_eq!(device.validation_error_count(), count);
+    let pending = device.memory_report().pending_destroy;
+    destroy_six(device, &s);
+    let errors = device.take_validation_errors();
+    assert_eq!(errors.len(), 6, "{errors:?}");
+    for (error, call) in errors.iter().zip(SIX_CALLS) {
+        assert_eq!(error.kind, ValidationKind::InvalidHandle);
+        assert!(error.message.starts_with(call), "{}", error.message);
+    }
+    assert_eq!(device.validation_error_count(), count + 6);
+    assert_eq!(device.memory_report().pending_destroy, pending);
+    let fresh = init(device, RW, &[5u8; 16]);
+    assert_eq!(device.read_buffer(fresh, 0, 16).unwrap(), vec![5u8; 16]);
+}
+
+#[test]
+fn every_handle_kind_reports_a_second_destroy() {
+    let Some(device) = device() else { return };
+    second_destroys_report(&device);
+}
+
+#[test]
+fn stale_destroys_report_with_validation_off() {
+    let Some(device) = device() else { return };
+    device.set_validation(false);
+    second_destroys_report(&device);
+}
+
+#[test]
+fn stale_destroy_after_reuse_spares_the_new_resource() {
+    let Some(device) = device() else { return };
+    let settle = |device: &Device| {
+        device.wait_idle().unwrap();
+        device.collect_garbage();
+    };
+    let texture = target(&device, 2, 2, Format::Rgba8Unorm);
+    let layout = layout(&device, &[BindingType::STORAGE_RW]);
+    let buffer = storage(&device, 64);
+
+    let old = device
+        .create_texture_view(texture, &TextureViewDesc::default())
+        .unwrap();
+    device.destroy_texture_view(old);
+    settle(&device);
+    let new = device
+        .create_texture_view(texture, &TextureViewDesc::default())
+        .unwrap();
+    device.destroy_texture_view(old);
+    assert_eq!(error_kinds(&device), [ValidationKind::InvalidHandle]);
+    clear(&device, new, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(device.view_texture(new), Some(texture));
+    no_errors(&device);
+
+    let old = device.create_sampler(&SamplerDesc::linear("cts")).unwrap();
+    device.destroy_sampler(old);
+    settle(&device);
+    let new = device.create_sampler(&SamplerDesc::linear("cts")).unwrap();
+    device.destroy_sampler(old);
+    assert_eq!(error_kinds(&device), [ValidationKind::InvalidHandle]);
+    let sampled = layout_for(
+        &device,
+        ShaderStages::COMPUTE,
+        &[BindingType::Sampler(SamplerKind::Filtering)],
+    );
+    group(&device, sampled, vec![BindingResource::Sampler(new)]);
+    no_errors(&device);
+
+    let old = group(&device, layout, vec![BindingResource::buffer(buffer)]);
+    device.destroy_bind_group(old);
+    settle(&device);
+    let new = group(&device, layout, vec![BindingResource::buffer(buffer)]);
+    device.destroy_bind_group(old);
+    assert_eq!(error_kinds(&device), [ValidationKind::InvalidHandle]);
+    let library = ShaderLibrary::new();
+    let pipeline = compute(&device, &library, WRITE_SEVEN, vec![layout]);
+    dispatch(&device, pipeline, &[new], [1, 1, 1]);
+    assert_eq!(read_words(&device, buffer, 1), [7]);
+    no_errors(&device);
+
+    let old = device.create_timestamp_pool(2).unwrap();
+    device.destroy_timestamp_pool(old);
+    settle(&device);
+    let new = device.create_timestamp_pool(2).unwrap();
+    device.destroy_timestamp_pool(old);
+    assert_eq!(error_kinds(&device), [ValidationKind::InvalidHandle]);
+    submit(&device, |encoder| encoder.resolve_timestamps(new, 0, 2));
+    assert!(device.read_timestamps(new, 0, 2).is_ok());
+    no_errors(&device);
+}
+
+const WRITE_SEVEN: &str = r#"
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1) fn main() { out[0] = 7u; }
+"#;
