@@ -281,3 +281,111 @@ fn a_dropped_readback_leaves_the_buffer_usable() {
     assert_eq!(read_words(&device, readback, 4), [9, 8, 7, 6]);
     no_errors(&device);
 }
+
+/// Counts its wakes.
+struct WakeCount(std::sync::atomic::AtomicU32);
+
+impl std::task::Wake for WakeCount {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn readbacks_reuse_chunks() {
+    let Some(device) = device() else { return };
+    let values: Vec<u32> = (0..1024).collect();
+    let buffer = init(&device, RW, &u32_bytes(&values));
+    let pool = device
+        .caps()
+        .timestamps
+        .then(|| device.create_timestamp_pool(2).unwrap());
+    let buffers = device.memory_report().buffers;
+    let mut held: Vec<(u64, u64, Readback)> = Vec::new();
+    let mut times: Option<TimestampReadback> = None;
+    let mut grows_at_10 = None;
+    for frame in 0..2_000u64 {
+        // Last frame's reads, taken one frame later.
+        for (offset, size, mut readback) in held.drain(..) {
+            let want: Vec<u32> = (offset as u32 / 4..(offset + size) as u32 / 4).collect();
+            assert_eq!(words(&take(&device, &mut readback)), want, "frame {frame}");
+        }
+        if let Some(mut read) = times.take() {
+            loop {
+                device.poll();
+                if let Some(result) = read.try_take() {
+                    assert_eq!(result.unwrap().len(), 2);
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        }
+        for k in 0..4u64 {
+            let size = 64 << ((frame + k) % 7);
+            let offset = (frame * 4 + k) * 64 % (4096 - size + 4) / 4 * 4;
+            held.push((
+                offset,
+                size,
+                device.read_buffer_async(buffer, offset, size).unwrap(),
+            ));
+        }
+        if let Some(pool) = pool {
+            submit(&device, |encoder| {
+                encoder.write_timestamp(pool.at(0));
+                encoder.write_timestamp(pool.at(1));
+                encoder.resolve_timestamps(pool, 0, 2);
+            });
+            times = Some(device.read_timestamps_async(pool, 0, 2).unwrap());
+        }
+        device.end_frame(frame);
+        if frame == 10 {
+            grows_at_10 = Some(device.readback_stats().grows);
+        }
+        if frame > 10 {
+            assert_eq!(
+                Some(device.readback_stats().grows),
+                grows_at_10,
+                "frame {frame}"
+            );
+        }
+        assert_eq!(device.memory_report().buffers, buffers, "frame {frame}");
+    }
+    let stats = device.readback_stats();
+    assert!(
+        stats.pooled_chunks > 0 && stats.dedicated_chunks == 0,
+        "{stats:?}"
+    );
+    no_errors(&device);
+}
+
+#[test]
+fn readback_future_wakes_on_poll() {
+    use std::future::Future;
+    use std::sync::atomic::Ordering;
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[7; 32]);
+    let count = std::sync::Arc::new(WakeCount(Default::default()));
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&count));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut read = device.read_buffer_async(buffer, 0, 32).unwrap();
+    // No poll has run the map callback yet.
+    assert!(std::pin::Pin::new(&mut read).poll(&mut cx).is_pending());
+    assert_eq!(count.0.load(Ordering::Relaxed), 0);
+    device.wait_idle().unwrap();
+    device.poll();
+    assert!(
+        count.0.load(Ordering::Relaxed) >= 1,
+        "the map callback woke it"
+    );
+    match std::pin::Pin::new(&mut read).poll(&mut cx) {
+        std::task::Poll::Ready(bytes) => assert_eq!(bytes.unwrap(), vec![7; 32]),
+        std::task::Poll::Pending => panic!("still pending after its serial completed"),
+    }
+    // Taken once: a later poll is an error, and try_take has nothing.
+    assert!(matches!(
+        std::pin::Pin::new(&mut read).poll(&mut cx),
+        std::task::Poll::Ready(Err(RhiError::Readback(_)))
+    ));
+    assert!(read.try_take().is_none());
+    no_errors(&device);
+}

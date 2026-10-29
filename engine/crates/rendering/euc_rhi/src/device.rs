@@ -18,6 +18,7 @@ use crate::lost::{DeviceLostInfo, LossState};
 use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
 use crate::queue::{Fence, Queue, QueueKind, Timeline};
+use crate::readback::{self, ReadbackRing, ReadbackStats, RingSlice};
 use crate::staging::{self, StagingDesc, StagingRing};
 use crate::types::{
     AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
@@ -333,6 +334,10 @@ pub struct RhiMemoryReport {
     pub staging_bytes: u64,
     /// Upload staging the GPU has not finished reading.
     pub staging_in_flight_bytes: u64,
+    /// Readback chunks alive (pooled plus dedicated; not in `buffers`).
+    pub readback_bytes: u64,
+    /// Readback chunks closed and not yet retired.
+    pub readback_in_flight_bytes: u64,
 }
 
 /// A texture read back to the CPU, rows tightly packed.
@@ -465,42 +470,98 @@ impl TextureData {
     }
 }
 
-/// A buffer copy the GPU fills later; take it with [`Readback::try_take`]. Dropping it untaken
-/// cancels the read.
+/// A buffer copy the GPU fills later; take it with [`Readback::try_take`], or await it: it is a
+/// [`std::future::Future`] that resolves once its serial has completed and the device has been
+/// polled ([`Device::poll`], `end_frame`, `wait_idle` or a wait). Dropping it untaken releases its
+/// slice of the readback ring, or cancels the map of a buffer read in place.
 pub struct Readback {
-    staging: wgpu::Buffer,
-    /// The mapped range of `staging`: from 0 for a copy; for a readback buffer mapped in place,
-    /// the read rounded out to `wgpu`'s 8-byte map alignment.
+    source: ReadSource,
+    /// The read's range in its buffer: its ring slice, or, for a readback buffer mapped in
+    /// place, the read rounded out to `wgpu`'s 8-byte map alignment.
     offset: u64,
     size: u64,
-    /// Bytes at the front of the mapped range that are not the caller's.
+    /// Bytes at the front of the range that are not the caller's.
     skip: usize,
     serial: u64,
-    state: Arc<Mutex<Option<Result<(), String>>>>,
     done: bool,
+    /// Its waker's key, while it has one.
+    key: Option<u64>,
+    loss: Arc<LossState>,
+}
+
+enum ReadSource {
+    /// A slice of the readback ring.
+    Ring {
+        ring: Arc<ReadbackRing>,
+        slice: RingSlice,
+    },
+    /// A `MemoryLocation::Readback` buffer mapped in place; its callback fills `state`.
+    InPlace {
+        buffer: wgpu::Buffer,
+        state: Arc<Mutex<Option<Result<(), String>>>>,
+        key: u64,
+    },
 }
 
 impl Readback {
-    /// The bytes, once the GPU has finished; `None` while it has not. Call
-    /// [`Device::poll`] (or [`Device::end_frame`]) between tries.
+    /// The bytes, once the GPU has finished; `None` while it has not, and after the first
+    /// `Some`. Call [`Device::poll`] (or [`Device::end_frame`]) between tries. Once the device
+    /// is lost, a read not yet taken gives `Err(RhiError::DeviceLost)`.
     pub fn try_take(&mut self) -> Option<Result<Vec<u8>, RhiError>> {
         if self.done {
             return None;
         }
-        let state = self.state.lock().ok()?.take()?;
-        self.done = true;
-        Some(match state {
-            Ok(()) => {
-                let range = self.offset..self.offset + self.size;
-                let bytes = match self.staging.slice(range).get_mapped_range() {
-                    Ok(view) => Ok(view[self.skip..].to_vec()),
-                    Err(err) => Err(RhiError::Readback(err.to_string())),
-                };
-                self.staging.unmap();
-                bytes
+        // From the loss on, a read not yet taken has nothing trustworthy to give.
+        if self.loss.is_lost() {
+            if let ReadSource::InPlace { buffer, .. } = &self.source {
+                buffer.unmap();
             }
-            Err(err) => Err(RhiError::Readback(err)),
-        })
+            self.finish();
+            return Some(Err(RhiError::DeviceLost(self.loss.reason())));
+        }
+        let result = match &self.source {
+            ReadSource::Ring { slice, .. } => match slice.gpu.map.load(Ordering::Acquire) {
+                readback::MAP_OK => {
+                    let range = self.offset..self.offset + self.size;
+                    match slice.gpu.buffer.slice(range).get_mapped_range() {
+                        Ok(view) => Ok(view[self.skip..].to_vec()),
+                        Err(err) => Err(RhiError::Readback(err.to_string())),
+                    }
+                }
+                readback::MAP_FAILED => Err(RhiError::Readback("the map failed".into())),
+                _ => return None,
+            },
+            ReadSource::InPlace { buffer, state, .. } => {
+                let landed = state.lock().ok().and_then(|mut s| s.take());
+                match landed {
+                    Some(Ok(())) => {
+                        let range = self.offset..self.offset + self.size;
+                        let bytes = match buffer.slice(range).get_mapped_range() {
+                            Ok(view) => Ok(view[self.skip..].to_vec()),
+                            Err(err) => Err(RhiError::Readback(err.to_string())),
+                        };
+                        buffer.unmap();
+                        bytes
+                    }
+                    Some(Err(err)) => Err(RhiError::Readback(err)),
+                    None => return None,
+                }
+            }
+        };
+        self.finish();
+        Some(result)
+    }
+
+    /// Marks the read taken: releases its ring slice (the last one unmaps the chunk) and its
+    /// waker.
+    fn finish(&mut self) {
+        self.done = true;
+        if let Some(key) = self.key.take() {
+            self.loss.wakers.remove(key);
+        }
+        if let ReadSource::Ring { ring, slice } = &self.source {
+            ring.release(slice.chunk, slice.generation);
+        }
     }
 
     /// The timeline serial the copy was submitted with.
@@ -523,7 +584,37 @@ impl Readback {
     }
 }
 
-/// Resolved timestamps on their way to the CPU ([`Device::read_timestamps_async`]).
+impl std::future::Future for Readback {
+    type Output = Result<Vec<u8>, RhiError>;
+
+    /// `Pending` until [`Readback::try_take`] would give `Some`; the chunk's map callback (or a
+    /// device loss) wakes the newest waker. A poll after `Ready` gives an error.
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        if this.done {
+            return std::task::Poll::Ready(Err(RhiError::Readback("already taken".into())));
+        }
+        let (key, chunk) = match &this.source {
+            ReadSource::Ring { slice, .. } => (
+                *this.key.get_or_insert_with(|| this.loss.wakers.key()),
+                slice.chunk,
+            ),
+            ReadSource::InPlace { key, .. } => (*this.key.insert(*key), readback::IN_PLACE),
+        };
+        // Registered before the check, so a callback between the two still wakes it.
+        this.loss.wakers.register(key, chunk, cx.waker());
+        match this.try_take() {
+            Some(result) => std::task::Poll::Ready(result),
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
+/// Resolved timestamps on their way to the CPU ([`Device::read_timestamps_async`]). Like
+/// [`Readback`], it is a future.
 pub struct TimestampReadback {
     readback: Readback,
     period_ns: f64,
@@ -555,6 +646,21 @@ impl TimestampReadback {
     }
 }
 
+impl std::future::Future for TimestampReadback {
+    type Output = Result<Vec<f64>, RhiError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        let period_ns = this.period_ns;
+        std::pin::Pin::new(&mut this.readback)
+            .poll(cx)
+            .map(|result| result.map(|bytes| ticks_to_ns(&bytes, period_ns)))
+    }
+}
+
 /// Resolved timestamp bytes (little-endian `u64` ticks) as nanoseconds.
 pub(crate) fn ticks_to_ns(bytes: &[u8], period_ns: f64) -> Vec<f64> {
     bytes
@@ -566,12 +672,16 @@ pub(crate) fn ticks_to_ns(bytes: &[u8], period_ns: f64) -> Vec<f64> {
 }
 
 impl Drop for Readback {
-    /// An untaken read unmaps (or cancels its pending map), so a readback buffer read in place
-    /// can be written again.
+    /// An untaken read releases its ring slice, or unmaps (cancels the pending map of) a
+    /// readback buffer read in place, so it can be written again.
     fn drop(&mut self) {
-        if !self.done {
-            self.staging.unmap();
+        if self.done {
+            return;
         }
+        if let ReadSource::InPlace { buffer, .. } = &self.source {
+            buffer.unmap();
+        }
+        self.finish();
     }
 }
 
@@ -681,11 +791,13 @@ impl Device {
             Arc::clone(&completed),
             Arc::clone(&loss),
         ));
+        let readback = Arc::new(ReadbackRing::new(device.clone(), Arc::clone(&loss.wakers)));
         let timeline = Arc::new(Timeline::new(
             device.clone(),
             queue.clone(),
             Arc::clone(&errors),
             staging,
+            readback,
             completed,
             loss,
         ));
@@ -1761,7 +1873,8 @@ impl Device {
     /// from `first` to the CPU, after all work submitted before this call. Resolve the slots
     /// with `CommandEncoder::resolve_timestamps` and submit first; take the nanoseconds with
     /// [`TimestampReadback::try_take`], calling [`Device::poll`] between tries. The read copies
-    /// into its own staging buffer, so the pool can be written and resolved again at once.
+    /// into its own slice of the readback ring, so the pool can be written and resolved again
+    /// at once.
     pub fn read_timestamps_async(
         &self,
         pool: TimestampPool,
@@ -1780,17 +1893,6 @@ impl Device {
             readback,
             period_ns: f64::from(self.shared.caps.timestamp_period_ns),
         })
-    }
-
-    /// Starts copying a whole pool's resolved ticks to the CPU.
-    pub(crate) fn read_timestamp_pool_async(
-        &self,
-        pool: TimestampPool,
-    ) -> Result<Readback, RhiError> {
-        let (_, resolve, size) = self
-            .query_resolve(pool)
-            .ok_or(RhiError::InvalidHandle(pool.raw()))?;
-        self.start_readback(&resolve, 0, u64::from(size) * 8)
     }
 
     pub(crate) fn pass_timer(&self) -> std::sync::MutexGuard<'_, crate::pass_timer::PassTimer> {
@@ -1859,49 +1961,72 @@ impl Device {
             // A `MemoryLocation::Readback` buffer is mapped in place once the work before it,
             // and any upload into it still waiting in the staging ring, has run.
             let serial = self.flush_uploads().max(self.shared.timeline.submitted());
-            return Ok(self.map_staging(raw.clone(), offset, size, serial));
+            return Ok(self.map_in_place(raw.clone(), offset, size, serial));
         }
         if !raw.usage().contains(wgpu::BufferUsages::COPY_SRC) {
             return Err(validation("readback needs a COPY_SRC buffer".to_string()));
         }
-        let staging = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.readback"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder =
-            self.shared
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("euc_rhi.readback"),
-                });
-        encoder.copy_buffer_to_buffer(raw, offset, &staging, 0, size);
-        let serial = self.shared.timeline.submit_raw(vec![encoder.finish()]);
-        Ok(self.map_staging(staging, 0, size, serial))
+        let slice = self.readback_ring().alloc(size, None, |encoder, dst, at| {
+            encoder.copy_buffer_to_buffer(raw, offset, dst, at, size);
+        })?;
+        // The copy runs right after the uploads queued before this call, in this submit or an
+        // earlier one another thread made.
+        let serial = self.shared.timeline.submit_raw(Vec::new());
+        Ok(self.ring_readback(slice, size, serial))
     }
 
-    fn map_staging(&self, staging: wgpu::Buffer, offset: u64, size: u64, serial: u64) -> Readback {
+    /// A read of `size` bytes from a ring slice its copy was submitted with by `serial`.
+    pub(crate) fn ring_readback(&self, slice: RingSlice, size: u64, serial: u64) -> Readback {
+        Readback {
+            offset: slice.offset,
+            size,
+            skip: 0,
+            serial,
+            done: false,
+            key: None,
+            loss: Arc::clone(&self.shared.timeline.loss),
+            source: ReadSource::Ring {
+                ring: Arc::clone(self.readback_ring()),
+                slice,
+            },
+        }
+    }
+
+    fn map_in_place(&self, buffer: wgpu::Buffer, offset: u64, size: u64, serial: u64) -> Readback {
         let start = offset - offset % wgpu::MAP_ALIGNMENT;
         let (skip, offset, size) = ((offset - start) as usize, start, size + (offset - start));
+        let loss = Arc::clone(&self.shared.timeline.loss);
+        let key = loss.wakers.key();
         let state = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&state);
-        staging
+        let wakers = Arc::clone(&loss.wakers);
+        buffer
             .slice(offset..offset + size)
             .map_async(wgpu::MapMode::Read, move |result| {
                 if let Ok(mut slot) = sink.lock() {
                     *slot = Some(result.map_err(|err| err.to_string()));
                 }
+                wakers.wake_key(key);
             });
         Readback {
-            staging,
             offset,
             size,
             skip,
             serial,
-            state,
             done: false,
+            key: None,
+            loss,
+            source: ReadSource::InPlace { buffer, state, key },
         }
+    }
+
+    pub(crate) fn readback_ring(&self) -> &Arc<ReadbackRing> {
+        &self.shared.timeline.readback
+    }
+
+    /// The readback ring's chunks and traffic (RHI-22).
+    pub fn readback_stats(&self) -> ReadbackStats {
+        self.readback_ring().stats()
     }
 
     /// Reads one mip and layer of a texture to the CPU. Blocks.
@@ -1942,49 +2067,40 @@ impl Device {
         let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let size = u64::from(padded) * u64::from(height);
-        let staging = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.readback.texture"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder =
-            self.shared
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("euc_rhi.readback.texture"),
-                });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &raw,
-                mip_level: mip,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
+        let aspect = if desc.format.is_depth() {
+            wgpu::TextureAspect::DepthOnly
+        } else {
+            wgpu::TextureAspect::All
+        };
+        let slice = self.readback_ring().alloc(size, None, |encoder, dst, at| {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &raw,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect,
                 },
-                aspect: if desc.format.is_depth() {
-                    wgpu::TextureAspect::DepthOnly
-                } else {
-                    wgpu::TextureAspect::All
+                wgpu::TexelCopyBufferInfo {
+                    buffer: dst,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: at,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(height),
+                    },
                 },
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(height),
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let serial = self.scoped(|| self.shared.timeline.submit_raw(vec![encoder.finish()]))?;
-        let mapped = self.map_staging(staging, 0, size, serial).wait(self)?;
+            );
+        })?;
+        let serial = self.scoped(|| self.shared.timeline.submit_raw(Vec::new()))?;
+        let mapped = self.ring_readback(slice, size, serial).wait(self)?;
         let mut bytes = Vec::with_capacity((unpadded * height) as usize);
         for row in 0..height {
             let start = (row * padded) as usize;
@@ -2030,6 +2146,7 @@ impl Device {
         self.shared.timeline.poll();
         let done = self.shared.timeline.completed();
         self.staging().retire(done);
+        self.readback_ring().retire(done);
         let ready: Vec<Retired> = match self.shared.retired.lock() {
             Ok(mut retired) => {
                 let (ready, waiting): (Vec<_>, Vec<_>) =
@@ -2138,6 +2255,7 @@ impl Device {
         let resources = self.resources();
         let pending = self.shared.retired.lock().map(|r| r.len()).unwrap_or(0);
         let staging = self.staging().stats();
+        let readback = self.readback_stats();
         RhiMemoryReport {
             buffers: resources.buffers.live() as u32,
             buffer_bytes: resources.buffers.iter().map(|e| e.desc.size).sum(),
@@ -2156,6 +2274,8 @@ impl Device {
             pending_destroy: pending as u32,
             staging_bytes: staging.pooled_bytes + staging.dedicated_bytes,
             staging_in_flight_bytes: staging.in_flight_bytes,
+            readback_bytes: readback.pooled_bytes + readback.dedicated_bytes,
+            readback_in_flight_bytes: readback.in_flight_bytes,
         }
     }
 

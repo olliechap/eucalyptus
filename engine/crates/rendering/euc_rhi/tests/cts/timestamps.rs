@@ -393,3 +393,44 @@ fn async_timestamp_reads_match_the_blocking_read() {
     ));
     no_errors(&device);
 }
+
+#[test]
+fn pass_timer_makes_no_buffers() {
+    let Some(device) = timestamp_device() else {
+        return;
+    };
+    let mut after_first = None;
+    let mut resolved = 0;
+    for frame in 0..300u64 {
+        let before = device.submitted_serial();
+        submit(&device, |encoder| {
+            for name in ["cts.first", "cts.second"] {
+                encoder.begin_compute_pass(&ComputePassDesc {
+                    label: name.into(),
+                    timestamps: device.timed_pass(name, frame),
+                });
+                encoder.end_compute_pass();
+            }
+        });
+        device.end_frame(frame);
+        // The test's own submit plus one for the frame's resolve and its readback copy.
+        assert_eq!(device.submitted_serial(), before + 2, "frame {frame}");
+        resolved += device.take_resolved_passes().len();
+        // The frame pacing wait lands every frame but the newest `max_frames_in_flight`, so
+        // the ring holds at most that many frames' chunks plus the one being filled.
+        let grows = device.readback_stats().grows;
+        let most = u32::from(device.max_frames_in_flight()) + 2;
+        assert!(
+            grows <= most,
+            "frame {frame}: {grows} chunks, at most {most}"
+        );
+        let buffers = device.memory_report().buffers;
+        assert_eq!(
+            *after_first.get_or_insert(buffers),
+            buffers,
+            "frame {frame}"
+        );
+    }
+    assert!(resolved > 0, "the timings landed");
+    no_errors(&device);
+}

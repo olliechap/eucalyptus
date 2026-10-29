@@ -28,7 +28,11 @@
   `write_texture`, `create_buffer_init`, `create_texture_with_levels`, `update_buffer`) goes
   through `Device::staging`, mapped chunks on native and write-through on the web, retired by
   submission serial; in-stream slices copy between passes (`copy_from_staging`).
-- The conformance suite (RHI-09, review): 417 tests in `tests/cts/` against the public API only,
+- The readback ring (RHI-22, review): every copy to the CPU that is not a readback buffer read in
+  place takes a slice of pooled 256 KiB `MAP_READ` chunks, retired by the staging ring's rule with
+  the mapping reversed; `Readback` and `TimestampReadback` are futures; the pass timer's copy rides
+  in its resolve submit.
+- The conformance suite (RHI-09, review): 421 tests in `tests/cts/` against the public API only,
   on the software driver.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
@@ -596,13 +600,260 @@ in a benchmark; on the native backends, a real copy queue with timeline waits. B
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | RHI-06 | todo |
+| P3b | M | RHI-06 | review |
 
-**Scope.** Pooled `MAP_READ | COPY_DST` chunks for `read_buffer_async`, `read_texture` and the
-pass timer's per-frame resolve readback (today each makes a buffer), retired by the same serial
-rule, with fence-gated futures (module spec item 11).
+**Goal.** Reading GPU data back stops creating a GPU buffer for each read, and nothing a caller
+can observe about a read changes. Today `start_readback` (behind `read_buffer_async`, `read_buffer`
+on a buffer that is not `MemoryLocation::Readback`, `read_timestamps_async` and the pass timer's
+`read_timestamp_pool_async`) and `read_texture` each create a `MAP_READ | COPY_DST` buffer and
+submit the copy alone; the pass timer makes one buffer and two submits a frame. Afterwards reads
+take slices of pooled chunks retired by the staging ring's rule with the mapping reversed, the
+pass timer's copy rides in its own resolve submit, and `Readback` and `TimestampReadback` are
+`std::future::Future`s gated on their serial (module spec item 11).
 
-**Tests.** `readbacks_reuse_chunks`, `async_readback_never_blocks`.
+**Read first.** Module spec: What to build item 11, Threading ("No RHI call blocks on the GPU
+except …"), Upload staging ring (the diagram and rules 1 to 11), Invariants.
+`reviews/rhi06-staging-ring.md` (Q4, chunk life). `src/device.rs` (`Readback`,
+`TimestampReadback`, `start_readback`, `map_staging`, `read_texture`, `read_timestamps_async`,
+`read_timestamp_pool_async`, `poll`, `end_frame`, `wait_idle`, `collect_garbage`,
+`memory_report`); `src/queue.rs` (`Timeline::submit_marked`); `src/staging.rs` (`StagingCore`,
+`StagingRing::before_submit`, `after_submit`, `end_frame`, `retire`, `STAGING_METRICS`);
+`src/pass_timer.rs` (`resolve_timed_passes`); `src/lost.rs`; `tests/cts/readback.rs`,
+`tests/cts/timestamps.rs`, `tests/gpu.rs`, `tests/lost.rs`; `euc_renderer/src/graph.rs` (its
+per-frame `read_timestamps_async`).
+
+**Change.**
+- `src/readback.rs` (new): `ReadbackCore`, the bookkeeping without `wgpu` (unit-tested as
+  `StagingCore` is), and `ReadbackRing`, which applies it to `wgpu` buffers; `ReadbackStats`,
+  `READBACK_METRICS`, `publish_readback`.
+- `src/queue.rs`: the timeline owns the ring beside staging. `submit_marked` puts the ring's
+  pending copies right after staging's pending uploads, and calls the ring's
+  `after_submit(serial)` after `queue.submit`.
+- `src/device.rs`: `start_readback` and `read_texture` take a slice instead of creating a
+  buffer; `Readback` holds a slice; `end_frame`, `wait_idle` and `collect_garbage` drive the ring
+  as they drive staging; `memory_report` gains the readback rows; `Device::readback_stats`.
+- `src/pass_timer.rs`: the frame's copy is recorded in the resolve encoder as an in-stream slice,
+  not through `read_timestamp_pool_async`.
+- `src/lib.rs`: exports. The tests below.
+
+**API.**
+
+```rust
+// euc_rhi
+/// Size of a pooled readback chunk. A larger read gets a dedicated chunk.
+pub const READBACK_CHUNK_BYTES: u64 = 256 << 10;
+/// Frames a free pooled chunk may sit unused before `end_frame` destroys it (one a frame).
+pub const READBACK_TRIM_FRAMES: u64 = 300;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadbackStats {
+    pub pooled_chunks: u32,
+    pub pooled_bytes: u64,
+    pub dedicated_chunks: u32,
+    pub dedicated_bytes: u64,
+    pub free_chunks: u32,
+    /// Closed chunks not yet retired: the GPU may still write them or a slice is untaken.
+    pub in_flight_bytes: u64,
+    /// The most `pooled_bytes + dedicated_bytes` ever held.
+    pub peak_bytes: u64,
+    /// Reads and bytes of the frame that last ended.
+    pub frame_reads: u32,
+    pub frame_bytes: u64,
+    pub grows: u32,
+    pub trims: u32,
+    pub lost: u32,
+}
+
+/// The `euc.rhi.readback.*` gauges.
+pub const READBACK_METRICS: &[euc_diagnostics::MetricDesc];
+pub fn publish_readback(metrics: &euc_diagnostics::Metrics, stats: &ReadbackStats);
+
+impl Device {
+    pub fn readback_stats(&self) -> ReadbackStats;
+}
+
+pub struct RhiMemoryReport {
+    // … existing fields …
+    /// Readback chunks alive (pooled plus dedicated; not in `buffers`).
+    pub readback_bytes: u64,
+    /// Readback chunks closed and not yet retired.
+    pub readback_in_flight_bytes: u64,
+}
+
+impl std::future::Future for Readback {
+    type Output = Result<Vec<u8>, RhiError>;
+}
+impl std::future::Future for TimestampReadback {
+    type Output = Result<Vec<f64>, RhiError>;
+}
+```
+
+`read_buffer`, `read_buffer_async`, `read_texture`, `read_texture_rgba8`, `read_texture_f32`,
+`read_timestamps`, `read_timestamps_async`, and `try_take`, `wait` and `serial` on `Readback` and
+`TimestampReadback` keep their signatures and documented behaviour. `Readback` stays `Send` and
+`Unpin`.
+
+**Steps.**
+1. `ReadbackCore`: pooled chunks of `READBACK_CHUNK_BYTES`; a dedicated chunk (rounded up to
+   64 KiB) for a larger read, destroyed at retire; a LIFO free list; slices bumped at 256-byte
+   alignment from the open chunk; per chunk a count of unreleased slices and a pin flag; one
+   idle pooled chunk trimmed per `end_frame` after `READBACK_TRIM_FRAMES`. When no chunk is free
+   it grows; it never waits for the GPU. No cap and no setting: every byte is held by a
+   `Readback` a caller owns or by a copy in flight, so callers bound it, and `peak_bytes` and
+   the gauges show it.
+2. Device-path reads (`start_readback`, `read_texture`): the copy goes into the ring's pending
+   list, which the next submit runs right after staging's pending uploads; the read then
+   submits, as today, so its copy is submitted before the call returns, it sees exactly the
+   work submitted before the call, and `serial()` is the serial of the submit that carried it.
+   Every submit closes the open unpinned chunks; `after_submit(serial)` tags them and calls
+   `map_async` once on each chunk's used range.
+3. In-stream slices (crate-private; only the pass timer uses one here): the copy is recorded in
+   the caller's encoder and the slice pins its chunk; `end_frame` and `wait_idle` give pinned
+   chunks the newest submitted serial and map them, as staging does with in-stream slices.
+4. Retire: a chunk returns to the free list only when its serial has completed, every slice in
+   it has been taken or dropped, and it has been unmapped. A mapping that fails destroys the
+   chunk and counts `lost`.
+5. `Readback` holds its chunk (index and generation), its range, its serial and the device's
+   loss state. `try_take` returns `None` until the chunk's mapping is back, then copies its
+   range out, drops the view and releases its slice; the last release unmaps the chunk.
+   Dropping an untaken `Readback` releases its slice and no longer cancels a mapping other
+   slices share. A `MemoryLocation::Readback` buffer is still mapped in place, and dropping its
+   read still cancels the map.
+6. `Future`: `poll` stores the task's waker with the slice (the newest waker wins) and returns
+   `Pending` until `try_take` would return `Some`; the chunk's map callback wakes every stored
+   waker. Callbacks run inside `Device::poll`, `end_frame`, `wait_idle` and `wait`, so a future
+   resolves only when the device is polled, and nothing spawns a thread or blocks. A poll after
+   `Ready` returns `Ready(Err(RhiError::Readback("already taken")))`.
+7. Device loss: from the loss on, `try_take` and `poll` of a read whose bytes have not landed
+   return `Err(RhiError::DeviceLost(..))` instead of `None` forever, and every stored waker is
+   woken once.
+8. The pass timer records its copy into a pinned in-stream slice inside its
+   `submit_with("euc_rhi.pass_timings", ..)`, so a frame's timings take one submit, not two, and
+   make no buffer after the first frame.
+9. `read_texture` copies rows at a 256-byte pitch into a slice, waits and strips the rows, as
+   today.
+10. Stats, gauges and the `memory_report` rows. The client does not publish them yet (RHI-23).
+
+**Tests.**
+- In `src/readback.rs` (CPU model):
+  - `readback_chunks_retire_only_when_complete_released_and_unmapped`: each of the three
+    conditions withheld in turn keeps the chunk off the free list.
+  - `readback_alloc_and_retire_hold_their_invariants`: 2,000 seeds of random reads, takes,
+    drops, submits, frame ends and completions; no live slice is handed out twice, no chunk is
+    reused before all three conditions, and the stats balance.
+  - `large_reads_get_a_dedicated_chunk`, `pinned_readback_chunks_wait_for_the_frame_end`,
+    `idle_readback_chunks_trim_after_300_frames`, `lost_readback_mappings_drop_the_chunk`,
+    `shared_chunk_frees_after_its_last_slice` (one slice taken and one dropped: free only after
+    both and the unmap), `async_reads_never_wait` (no `ReadbackCore` call waits: an uncompleted
+    serial gives `None` and an unchanged state), `readback_metrics_publish_every_gauge`.
+- In `tests/cts/readback.rs`:
+  - `readbacks_reuse_chunks`: 2,000 frames, each with four `read_buffer_async` calls of 64 to
+    4,096 bytes and one `read_timestamps_async` (where the adapter has timestamps), each taken
+    one frame later, `end_frame` every frame. Every byte matches what was written;
+    `readback_stats().grows` does not rise after frame 10; `memory_report().buffers` does not
+    change during the run.
+  - `readback_future_wakes_on_poll`: a future polled with a counting waker returns `Pending`, is
+    woken by `Device::poll` after its serial completes, and resolves to the bytes. Values only,
+    never a duration.
+- In `tests/cts/timestamps.rs`: `pass_timer_makes_no_buffers`: 300 frames of two timed passes;
+  after the first frame `readback_stats().grows` and `memory_report().buffers` do not change,
+  and each frame's `submitted_serial` rises by the test's own submit plus one.
+- In `tests/lost.rs`: `a_pending_read_fails_when_the_device_is_lost`: start an async read,
+  `simulate_loss`, then `try_take` gives `Some(Err(RhiError::DeviceLost(_)))` and the future
+  resolves to the same.
+- Unchanged and passing, files not edited: every test in `tests/cts/readback.rs` (including
+  `an_async_read_carries_its_submit_serial`, `an_async_read_does_not_see_later_work` and
+  `dropping_an_unfinished_read_is_harmless`), `tests/cts/timestamps.rs`, `tests/gpu.rs`,
+  `tests/lost.rs` and `tests/staging.rs`.
+
+**Settings.** None (Steps 1 says why there is no cap).
+
+**Done when.**
+- `cargo test -p euc_rhi`; `cargo test -p euc_renderer`; `cargo run -p xtask -- ci`.
+- No `create_buffer` call in `src/device.rs` makes a readback buffer.
+- Module spec: Implementation status replaces "Each frame's readback makes one staging buffer"
+  with the ring, Still to do drops "a readback ring (RHI-22)", and the Upload staging ring
+  section gains the readback ring's rules beside staging's. This build spec's Where the code
+  stands and a Built paragraph; `progress.md`'s RHI row; status `review`.
+
+**Review.**
+- Protected area (`engine/crates/*/euc_rhi*/**`): the architect signs off before merge. Check
+  that no chunk is used in a submit while mapped or map-pending; the three-part retire rule; no
+  mapped view outlives `try_take`; the ring's lock is never held across `queue.submit`,
+  `map_async`, `unmap` or `poll`, and map callbacks take no timeline lock; no `unsafe` and no
+  `wgpu` type in the public API.
+- What a read sees, its serial, drop, the fill-closure refusal and `MemoryLocation::Readback`
+  in place are unchanged, and the existing tests are not edited.
+- The upload and readback rings follow one retire rule; no new blocking call; `Readback`'s
+  public API only gains the `Future` impls.
+
+Still open:
+- Person check: run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and `tests/lost.rs` on one
+  real GPU backend (Vulkan, D3D12 or Metal) before `done`.
+
+**Built.** `src/readback.rs`: `ReadbackCore` keeps the bookkeeping without `wgpu`:
+- pooled 256 KiB chunks, and a dedicated chunk (64 KiB rounded) for a larger read;
+- a LIFO free list and 256-byte slices;
+- per chunk, a count of unreleased slices and a pin flag;
+- one idle chunk trimmed per frame after 300 frames.
+
+`ReadbackRing` applies it with `MAP_READ | COPY_DST` buffers.
+- **Device-path reads.** `start_readback` and `read_texture` record their copy in the ring's
+  pending list and then submit. The timeline runs that list right after staging's pending uploads
+  in whichever submit comes first, so `serial()` is still the read's own submit.
+- **Submits.** Every submit closes the open chunks. `after_submit` maps the unpinned ones whole,
+  outside the ring lock.
+- **Pass timer.** Its copy goes into a pinned slice inside its resolve submit, so a frame's
+  timings take one submit. `end_frame` (through `end_staging_frame`) maps the pinned chunks at the
+  newest serial.
+- **Taking and releasing.** A `Readback` holds its slice. `try_take` reads the chunk's map flag
+  (set by the map callback), copies the range out, drops the view and releases the slice. The
+  last release unmaps the chunk outside the lock, and a slice dropped before its mapping lands
+  unmaps it when it lands.
+- **Retire rule.** `retire` (from `collect_garbage`) frees a chunk only when its serial has
+  completed, it has no slices and it is unmapped. A failed mapping destroys the chunk.
+- **Futures.** `Readback` and `TimestampReadback` are `Future`s. Wakers live in one `Wakers`
+  table owned by the device's `LossState`: a chunk's map callback wakes its reads, and a loss
+  wakes every read.
+- **Device loss.** From the loss on, a read not yet taken gives `RhiError::DeviceLost`. A read
+  whose map landed during the loss is refused too, since `simulate_loss`'s `destroy` completes
+  the maps.
+- **In place.** `MemoryLocation::Readback` buffers are still mapped in place, and dropping such a
+  read still cancels its map.
+- **Reporting.** `read_timestamp_pool_async` is gone. `ReadbackStats`, `READBACK_METRICS`,
+  `publish_readback`, `Device::readback_stats` and the two `memory_report` rows are new.
+
+Tests:
+- 11 CPU-model tests in `src/readback.rs`;
+- `readbacks_reuse_chunks` and `readback_future_wakes_on_poll` in `cts/readback.rs`;
+- `pass_timer_makes_no_buffers` in `cts/timestamps.rs`;
+- `a_pending_read_fails_when_the_device_is_lost` in `tests/lost.rs`.
+
+Every earlier test in those files passes with nothing in it edited.
+
+One deviation from the Tests line. `pass_timer_makes_no_buffers` asserts `grows` stays at most
+`max_frames_in_flight + 2`, not that it is flat after the first frame. How many frames' chunks
+are held depends on when the map callbacks land, and in a full parallel run that varied over the
+first frames. The bound is what frame pacing guarantees: `end_frame`'s wait lands every frame but
+the newest `max_frames_in_flight`.
+
+Mutations:
+
+| Mutation | Fails |
+|---|---|
+| Retire ignores slices | `lost_readback_mappings_drop_the_chunk` |
+| Release never unmaps | 4 model tests, `readbacks_reuse_chunks`, `pass_timer_makes_no_buffers` |
+| Retire ignores the serial | 2 model tests |
+| Pinned chunks mapped at submit | `pinned_readback_chunks_wait_for_the_frame_end` |
+| 4-byte slice alignment | `shared_chunk_frees_after_its_last_slice` |
+
+The `readback::` and `staging::` CTS tests and `tests/staging.rs` ran 5 times under `--release`
+with no failure.
+
+Provisional on: RHI-06 (review).
+
+Person check (carried forward): run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and
+`tests/lost.rs` on one real GPU backend (Vulkan, D3D12 or Metal) before `done`.
 
 ### RHI-23 Staging telemetry and trim on pressure
 
@@ -610,8 +861,8 @@ rule, with fence-gated futures (module spec item 11).
 |---|---|---|---|
 | P4 | S | RHI-06 | todo |
 
-**Scope.** The client calls `publish_staging` each frame, and the `rhi.memory_report` agent command
-gains the staging rows. GPU memory pressure calls `StagingRing::trim()`; how the pressure signal
+**Scope.** The client calls `publish_staging` and `publish_readback` (RHI-22) each frame, and the
+`rhi.memory_report` agent command gains the staging and readback rows. GPU memory pressure calls `StagingRing::trim()`; how the pressure signal
 reaches the client is decided with the memory module's owner, and `euc_memory` changes only with
 that owner's approval.
 
@@ -724,6 +975,21 @@ error, never a panic, and the on-disk key index is unaffected. Bind group layout
 `memory_report().pipelines` flat; binding a released handle logs one error.
 
 **Spec.** Pipelines and the pipeline cache; Testing, the soak row.
+
+### RHI-26 In-stream readback from command encoders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | RHI-22 | todo |
+
+**Scope.** `CommandEncoder::read_buffer(buffer, offset, size)` and
+`CommandEncoder::read_timestamps(pool, first, count)` record the copy at that point in the
+encoder's stream into a pinned slice of the readback ring (RHI-22's in-stream path), returning a
+`Readback` or `TimestampReadback` that lands after the frame ends, so per-frame reads add no
+submits. The renderer graph's per-frame `read_timestamps_async` moves to it. Tests: an in-stream
+read sees the work recorded before it and not after; a frame's GPU timings add no submit.
+
+**Spec.** What to build item 11; Upload staging ring (in-stream slices).
 
 ## Module rules for implementers
 

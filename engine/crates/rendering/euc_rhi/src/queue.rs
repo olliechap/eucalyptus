@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use crate::command::{CommandList, PassMark};
 use crate::lost::LossState;
+use crate::readback::ReadbackRing;
 use crate::staging::{self, StagingRing};
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
 use crate::RhiError;
@@ -31,6 +32,9 @@ pub(crate) struct Timeline {
     /// Every upload's staging; each submit closes its open chunks and runs its pending copies
     /// first.
     pub(crate) staging: Arc<StagingRing>,
+    /// Every readback's chunks; each submit closes its open chunks and runs its pending copies
+    /// right after staging's.
+    pub(crate) readback: Arc<ReadbackRing>,
     /// Serial of the newest submit; 0 before any.
     submitted: Mutex<u64>,
     completed: Arc<AtomicU64>,
@@ -62,6 +66,7 @@ impl Timeline {
         queue: wgpu::Queue,
         errors: Arc<ErrorLog>,
         staging: Arc<StagingRing>,
+        readback: Arc<ReadbackRing>,
         completed: Arc<AtomicU64>,
         loss: Arc<LossState>,
     ) -> Self {
@@ -70,6 +75,7 @@ impl Timeline {
             queue,
             errors,
             staging,
+            readback,
             submitted: Mutex::new(0),
             completed,
             indices: Mutex::new(VecDeque::new()),
@@ -172,13 +178,15 @@ impl Timeline {
         if self.is_lost() {
             return 0;
         }
-        let index = match self.staging.before_submit() {
-            Some(uploads) => self.queue.submit(std::iter::once(uploads).chain(buffers)),
-            None => self.queue.submit(buffers),
-        };
+        let uploads = self.staging.before_submit();
+        let reads = self.readback.before_submit();
+        let index = self
+            .queue
+            .submit(uploads.into_iter().chain(reads).chain(buffers));
         *submitted += 1;
         let serial = *submitted;
         self.staging.after_submit(serial);
+        self.readback.after_submit(serial);
         let completed = Arc::clone(&self.completed);
         let loss = Arc::clone(&self.loss);
         self.queue.on_submitted_work_done(move || {
@@ -202,13 +210,14 @@ impl Timeline {
         serial
     }
 
-    /// Ends the staging ring's frame at the newest serial, inside the submit lock so no submit
-    /// can use a pinned chunk once its map is issued.
+    /// Ends the staging and readback rings' frames at the newest serial, inside the submit lock
+    /// so no submit can use a pinned chunk once its map is issued.
     pub(crate) fn end_staging_frame(&self) {
         let Ok(submitted) = self.submitted.lock() else {
             return;
         };
         self.staging.end_frame(*submitted);
+        self.readback.end_frame(*submitted);
     }
 
     /// Checks for finished work without blocking.

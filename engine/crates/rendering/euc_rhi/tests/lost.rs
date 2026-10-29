@@ -160,3 +160,22 @@ fn a_new_device_after_loss_works() {
     assert_eq!(device.read_buffer(target, 0, 16).unwrap(), [7; 16]);
     assert!(device.lost_info().is_none());
 }
+
+#[test]
+fn a_pending_read_fails_when_the_device_is_lost() {
+    use std::future::Future;
+    let Some(device) = device() else { return };
+    let target = buffer(&device, "target");
+    let mut read = device.read_buffer_async(target, 0, 16).expect("read");
+    let mut awaited = device.read_buffer_async(target, 16, 16).expect("read");
+    device.simulate_loss("driver reset (test)");
+    let got = read.try_take();
+    assert!(matches!(got, Some(Err(RhiError::DeviceLost(_)))), "{got:?}");
+    assert!(read.try_take().is_none(), "taken once");
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(matches!(
+        std::pin::Pin::new(&mut awaited).poll(&mut cx),
+        std::task::Poll::Ready(Err(RhiError::DeviceLost(_)))
+    ));
+}

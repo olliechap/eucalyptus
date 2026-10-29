@@ -163,8 +163,16 @@ impl Device {
             (pool, passes, clock, calibrate)
         };
         let slots = passes.len() as u32 * 2;
+        let Some((_, resolve, size)) = self.query_resolve(pool) else {
+            passes.clear();
+            self.pass_timer().spare.push(passes);
+            return;
+        };
+        let bytes = u64::from(size) * 8;
         let mut calibrated_at = None;
-        self.submit_with("euc_rhi.pass_timings", |encoder| {
+        let mut slice = None;
+        // The copy rides in the resolve's own submit, in a slice pinned to the frame's end.
+        let serial = self.submit_with("euc_rhi.pass_timings", |encoder| {
             if calibrate {
                 // An empty pass is the one timestamp every adapter with timestamps can write.
                 encoder.begin_compute_pass(&ComputePassDesc {
@@ -178,10 +186,17 @@ impl Device {
                 encoder.resolve_timestamps(pool, CALIBRATION_SLOT, 1);
             }
             encoder.resolve_timestamps(pool, 0, slots);
+            slice = self
+                .readback_ring()
+                .alloc(bytes, Some(encoder.wgpu_encoder_mut()), |raw, dst, at| {
+                    raw.copy_buffer_to_buffer(&resolve, 0, dst, at, bytes);
+                })
+                .ok();
             calibrated_at = calibrate.then(|| clock());
         });
-        match self.read_timestamp_pool_async(pool) {
-            Ok(readback) => {
+        match slice {
+            Some(slice) if serial != 0 => {
+                let readback = self.ring_readback(slice, bytes, serial);
                 let mut timer = self.pass_timer();
                 if calibrate {
                     timer.last_calibration = calibrated_at;
@@ -192,7 +207,10 @@ impl Device {
                     calibrated_at,
                 });
             }
-            Err(_) => {
+            unsent => {
+                if let Some(slice) = unsent {
+                    self.readback_ring().release(slice.chunk, slice.generation);
+                }
                 passes.clear();
                 self.pass_timer().spare.push(passes);
             }
