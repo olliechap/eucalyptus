@@ -35,9 +35,12 @@ pub fn handoff_prompt(readme: &str, wp: &WorkPackage) -> Result<String, String> 
 }
 
 /// Files the task for package `id`: refused unless the package is ready and has no open task.
+/// With `merged` (the plan on `origin/main`, for `--allow-review`), a dependency at `review` there
+/// counts, and the brief lists it under "Provisional dependencies" with its open person checks.
 pub fn file_task(
     store: &TaskStore,
     packages: &[WorkPackage],
+    merged: Option<&[WorkPackage]>,
     readme: &str,
     id: &str,
     author: &str,
@@ -46,11 +49,28 @@ pub fn file_task(
         .iter()
         .find(|wp| wp.id == id)
         .ok_or_else(|| format!("{id} is not a work package"))?;
-    if !plan::ready(packages).iter().any(|r| r.id == wp.id) {
+    let provisional = match merged {
+        None => plan::ready(packages)
+            .iter()
+            .any(|r| r.id == wp.id)
+            .then(Vec::new),
+        Some(merged) => plan::ready_provisional(packages, merged)
+            .into_iter()
+            .find(|r| r.wp.id == wp.id)
+            .map(|r| r.provisional),
+    };
+    let Some(provisional) = provisional else {
+        let counts = |d: &str| {
+            packages.iter().any(|p| p.id == d && p.is_done())
+                || merged.is_some_and(|m| {
+                    m.iter()
+                        .any(|p| p.id == d && (p.is_done() || p.status == "review"))
+                })
+        };
         let waiting: Vec<&str> = wp
             .depends
             .iter()
-            .filter(|d| !packages.iter().any(|p| &p.id == *d && p.is_done()))
+            .filter(|d| !counts(d))
             .map(String::as_str)
             .collect();
         return Err(if wp.status != "todo" {
@@ -58,7 +78,7 @@ pub fn file_task(
         } else {
             format!("{id} waits on {}", waiting.join(", "))
         });
-    }
+    };
     let label = format!("{WP_LABEL}:{id}");
     let tasks = store
         .list()
@@ -76,15 +96,35 @@ pub fn file_task(
         spec_refs: vec![format!("{BUILD_DIR}/{}", wp.spec)],
         ..TaskMeta::default()
     };
+    let mut brief = handoff_prompt(readme, wp)?;
+    if !provisional.is_empty() {
+        brief.push_str(&provisional_brief(&provisional));
+    }
     store
         .create_with(
             &format!("{} {}", wp.id, wp.title),
-            &handoff_prompt(readme, wp)?,
+            &brief,
             TaskKind::Feature,
             author,
             meta,
         )
         .map_err(|e| format!("{}: {e}", store.dir().display()))
+}
+
+/// The brief's "Provisional dependencies" section (build README, "How to use a build spec").
+pub fn provisional_brief(provisional: &[&WorkPackage]) -> String {
+    let mut out = String::from(
+        "\n\nProvisional dependencies: these are merged to main at `review`, not `done`. List them \
+         under \"Provisional dependencies\" in the PR and as `Provisional on:` in the Built \
+         paragraph, and carry forward each person-only check they still have.",
+    );
+    for dep in provisional {
+        out.push_str(&format!("\n- {} {}", dep.id, dep.title));
+        for check in &dep.person_checks {
+            out.push_str(&format!("\n  - still open (person): {check}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -104,6 +144,7 @@ mod tests {
             depends: depends.iter().map(|d| d.to_string()).collect(),
             status: status.into(),
             outline: false,
+            person_checks: Vec::new(),
         }
     }
 
@@ -125,7 +166,7 @@ mod tests {
     #[test]
     fn filing_ready_wp_creates_task() {
         let store = store("ready");
-        let task = file_task(&store, &plan(), README, "ECS-02", "Ollie").unwrap();
+        let task = file_task(&store, &plan(), None, README, "ECS-02", "Ollie").unwrap();
         assert_eq!(task.title, "ECS-02 ECS-02 work");
         assert_eq!(
             task.intent,
@@ -141,8 +182,8 @@ mod tests {
     #[test]
     fn filing_twice_is_refused() {
         let store = store("twice");
-        let first = file_task(&store, &plan(), README, "ECS-02", "Ollie").unwrap();
-        let again = file_task(&store, &plan(), README, "ECS-02", "Ollie").unwrap_err();
+        let first = file_task(&store, &plan(), None, README, "ECS-02", "Ollie").unwrap();
+        let again = file_task(&store, &plan(), None, README, "ECS-02", "Ollie").unwrap_err();
         assert!(again.contains(&format!("T-{}", first.id)), "{again}");
         // Once the task is closed, the package can be filed again.
         store
@@ -155,19 +196,51 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(file_task(&store, &plan(), README, "ECS-02", "Ollie").is_ok());
+        assert!(file_task(&store, &plan(), None, README, "ECS-02", "Ollie").is_ok());
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]
     fn blocked_wp_is_refused() {
         let store = store("blocked");
-        let waiting = file_task(&store, &plan(), README, "ECS-03", "Ollie").unwrap_err();
+        let waiting = file_task(&store, &plan(), None, README, "ECS-03", "Ollie").unwrap_err();
         assert_eq!(waiting, "ECS-03 waits on ECS-02");
-        let started = file_task(&store, &plan(), README, "ECS-04", "Ollie").unwrap_err();
+        let started = file_task(&store, &plan(), None, README, "ECS-04", "Ollie").unwrap_err();
         assert!(started.contains("`review`"), "{started}");
-        assert!(file_task(&store, &plan(), README, "NOPE-1", "Ollie").is_err());
+        assert!(file_task(&store, &plan(), None, README, "NOPE-1", "Ollie").is_err());
         assert!(store.list().unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn allow_review_files_with_provisional_dependencies() {
+        let first = store("provisional");
+        let mut merged = plan();
+        merged[3].person_checks = vec!["the manual check on Windows".into()];
+        let mut packages = plan();
+        packages.push(wp("ECS-05", "todo", &["ECS-04", "ECS-01"]));
+        // Without the merged plan, ECS-05 waits on ECS-04.
+        let waiting = file_task(&first, &packages, None, README, "ECS-05", "Ollie").unwrap_err();
+        assert_eq!(waiting, "ECS-05 waits on ECS-04");
+        let task = file_task(&first, &packages, Some(&merged), README, "ECS-05", "Ollie").unwrap();
+        assert!(
+            task.intent.contains("Provisional dependencies"),
+            "{}",
+            task.intent
+        );
+        assert!(task.intent.contains("\n- ECS-04 ECS-04 work"));
+        assert!(task
+            .intent
+            .contains("still open (person): the manual check on Windows"));
+        // A dependency at review only on the branch does not count.
+        let second = store("branch_only");
+        let mut branch = plan();
+        branch.push(wp("ECS-05", "todo", &["ECS-02"]));
+        branch[1].status = "review".into();
+        let refused =
+            file_task(&second, &branch, Some(&plan()), README, "ECS-05", "Ollie").unwrap_err();
+        assert_eq!(refused, "ECS-05 waits on ECS-02");
+        let _ = std::fs::remove_dir_all(first.dir());
+        let _ = std::fs::remove_dir_all(second.dir());
     }
 
     #[test]

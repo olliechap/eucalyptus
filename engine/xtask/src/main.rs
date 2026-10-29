@@ -45,7 +45,9 @@ fn main() {
                 "       cargo run -p xtask -- hot-build -p <plugin crate> [--with <crate>]..."
             );
             eprintln!("       cargo run -p xtask -- schema");
-            eprintln!("       cargo run -p xtask -- plan [--ready | --json | --file <ID>]");
+            eprintln!(
+                "       cargo run -p xtask -- plan [--ready | --json | --file <ID> | --accept-order] [--allow-review [--ref <ref>]]"
+            );
             eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
@@ -397,32 +399,94 @@ fn check_plan() {
     }
 }
 
-/// Prints the build plan: a summary by milestone, the packages ready to start (`--ready`), or the
-/// whole plan as JSON for the Gantt chart (`--json`); or files a board task for a ready package
-/// (`--file <ID>`).
+/// Prints the build plan: a summary by milestone, the packages ready to start (`--ready`), the
+/// whole plan as JSON for the Gantt chart (`--json`), or the `review` packages in the order to mark
+/// them `done` (`--accept-order`); or files a board task for a ready package (`--file <ID>`).
+/// `--allow-review` makes `--ready` and `--file` also count a dependency at `review` on
+/// `origin/main` (or `--ref <ref>`), and names it as provisional.
 fn show_plan(args: Vec<String>) {
     let packages = load_plan();
-    match args.first().map(String::as_str) {
+    let mut rest: Vec<&str> = Vec::new();
+    let mut allow_review = false;
+    let mut git_ref = "origin/main".to_string();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--allow-review" => allow_review = true,
+            "--ref" => match args.next() {
+                Some(r) => git_ref = r.clone(),
+                None => {
+                    eprintln!("--ref needs a git ref, such as origin/main");
+                    std::process::exit(2);
+                }
+            },
+            other => rest.push(other),
+        }
+    }
+    let root = workspace_root().join("..");
+    let merged = allow_review.then(|| match plan::load_at_ref(&root, &git_ref) {
+        Ok(merged) => merged,
+        Err(err) => {
+            eprintln!("could not read the build plan at {git_ref}: {err}");
+            std::process::exit(1);
+        }
+    });
+    match rest.first().copied() {
         None => print!("{}", plan::summary(&packages)),
-        Some("--ready") => {
-            for wp in plan::ready(&packages) {
+        Some("--ready") => match &merged {
+            None => {
+                for wp in plan::ready(&packages) {
+                    println!(
+                        "{:<10} {:<4} {:<3} {}  ({})",
+                        wp.id, wp.milestone, wp.size, wp.title, wp.spec
+                    );
+                }
+            }
+            Some(merged) => {
+                for ready in plan::ready_provisional(&packages, merged) {
+                    let wp = ready.wp;
+                    println!(
+                        "{:<10} {:<4} {:<3} {}  ({})",
+                        wp.id, wp.milestone, wp.size, wp.title, wp.spec
+                    );
+                    for dep in &ready.provisional {
+                        println!("           provisional on {} (review on {git_ref})", dep.id);
+                        for check in &dep.person_checks {
+                            println!("             still open (person): {check}");
+                        }
+                    }
+                }
+            }
+        },
+        Some("--json") => println!("{}", plan::to_json(&packages)),
+        Some("--accept-order") => {
+            for accept in plan::accept_order(&packages) {
+                let wp = accept.wp;
                 println!(
-                    "{:<10} {:<4} {:<3} {}  ({})",
-                    wp.id, wp.milestone, wp.size, wp.title, wp.spec
+                    "{:<10} {:<4} {:>3} dependents  {}  ({})",
+                    wp.id, wp.milestone, accept.dependents, wp.title, wp.spec
                 );
+                for check in &wp.person_checks {
+                    println!("           still open (person): {check}");
+                }
             }
         }
-        Some("--json") => println!("{}", plan::to_json(&packages)),
         Some("--file") => {
-            let Some(id) = args.get(1) else {
-                eprintln!("usage: cargo run -p xtask -- plan --file <ID>");
+            let Some(id) = rest.get(1) else {
+                eprintln!("usage: cargo run -p xtask -- plan --file <ID> [--allow-review]");
                 std::process::exit(2);
             };
-            let root = workspace_root().join("..");
             let readme = std::fs::read_to_string(root.join(plan::BUILD_DIR).join("README.md"))
                 .unwrap_or_default();
             let store = euc_agents::TaskStore::for_project(&root);
-            match filing::file_task(&store, &packages, &readme, id, "xtask plan --file") {
+            match filing::file_task(
+                &store,
+                &packages,
+                merged.as_deref(),
+                &readme,
+                id,
+                "xtask plan --file",
+            ) {
                 Ok(task) => println!("filed T-{}: {}", task.id, task.title),
                 Err(err) => {
                     eprintln!("{err}");
@@ -431,7 +495,9 @@ fn show_plan(args: Vec<String>) {
             }
         }
         Some(other) => {
-            eprintln!("unknown option {other}; use --ready, --json or --file <ID>");
+            eprintln!(
+                "unknown option {other}; use --ready, --json, --accept-order or --file <ID>, with --allow-review"
+            );
             std::process::exit(2);
         }
     }

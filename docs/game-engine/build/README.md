@@ -30,9 +30,19 @@ in a reviewed PR), not silently into code.
 
 ## How to use a build spec
 
-1. **Pick a WP.** Any WP whose status is `todo` and whose every `Depends on` WP is `done`. Within a
-   milestone, lower numbers first unless the dependencies say otherwise. `cargo run -p xtask --
-   plan --ready` lists them.
+1. **Pick a WP.** Any WP whose status is `todo` and whose every `Depends on` WP is `done`, or, for
+   agents, merged to main at `review` and not reopened (`cargo run -p xtask -- plan --ready
+   --allow-review`). A WP built on a dependency that is not `done` lists it under "Provisional
+   dependencies" in its PR and as `Provisional on:` in its `Built` paragraph, carries forward any
+   person-only check the dependency still has, and is marked `done` only after every dependency
+   is `done`. If a dependency is reopened, it stops counting, and the work that relied on it is
+   rechecked against the fix. Within a milestone, lower numbers first unless the dependencies say
+   otherwise. `cargo run -p xtask -- plan --ready` lists the WPs whose dependencies are all `done`.
+
+   This is an interim rule from the ruling in `reviews/p3b-review-deps-decision.md` (AGENT-15),
+   which Ollie confirmed on 2026-10-29. A person-only check is an item of a WP's `Still open:` list
+   that says `person` or `manual`. `cargo run -p xtask -- plan --accept-order` lists the `review`
+   WPs in the order to mark them `done`, starting with those that unblock the most work.
 2. **Hand it over.** Give the implementing model the prompt in [Handing a WP to a model](#handing-a-wp-to-a-model),
    or file it as a board task with that prompt as its brief: `cargo run -p xtask -- plan --file <ID>`.
    It works on a branch named `wp/<id>-<slug>` (for example `wp/ECS-03-typed-queries`), sets the WP's

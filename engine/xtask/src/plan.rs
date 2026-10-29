@@ -2,12 +2,15 @@
 //! its heading (format: `docs/game-engine/build/README.md`, "Work package format").
 //!
 //! `check` refuses duplicate ids, unknown milestones, sizes or statuses, dependencies that do not
-//! exist or sit in a later milestone, and cycles. `ready` lists the `todo` packages whose
-//! dependencies are all `done`. `json` writes the plan for the Gantt chart.
+//! exist or sit in a later milestone, cycles, and a `done` package with a dependency that is not
+//! `done`. `ready` lists the `todo` packages whose dependencies are all `done`; `ready_provisional`
+//! also counts a dependency at `review` on `origin/main` (AGENT-15), and `accept_order` lists the
+//! `review` packages for a person to mark `done`. `json` writes the plan for the Gantt chart.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The build specs, relative to the project root.
 pub const BUILD_DIR: &str = "docs/game-engine/build";
@@ -30,6 +33,9 @@ pub struct WorkPackage {
     pub status: String,
     /// True when the package has only Scope and Spec (an outline to expand later).
     pub outline: bool,
+    /// The person-only checks in the package's `Still open:` list: the items that say `person` or
+    /// `manual`.
+    pub person_checks: Vec<String>,
 }
 
 impl WorkPackage {
@@ -130,9 +136,8 @@ pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
         let next_heading = (header + 3..lines.len())
             .find(|&j| lines[j].starts_with("#"))
             .unwrap_or(lines.len());
-        let outline = lines[header + 3..next_heading]
-            .iter()
-            .any(|line| line.starts_with("**Scope.**"));
+        let body = &lines[header + 3..next_heading];
+        let outline = body.iter().any(|line| line.starts_with("**Scope.**"));
         packages.push(WorkPackage {
             id: id.to_string(),
             title: title.trim().to_string(),
@@ -142,8 +147,87 @@ pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
             depends,
             status: cells[3].to_string(),
             outline,
+            person_checks: person_checks(body),
         });
         i = header + 3;
+    }
+    Ok(packages)
+}
+
+/// The items of a `Still open:` list that name a person-only check. An item is the text after the
+/// colon or a `- ` bullet below it, with its indented continuation lines; it counts when it says
+/// `person` or `manual`.
+fn person_checks(body: &[&str]) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    let mut in_list = false;
+    for line in body {
+        if let Some(rest) = line.strip_prefix("Still open:") {
+            in_list = true;
+            if !rest.trim().is_empty() {
+                items.push(rest.trim().to_string());
+            }
+        } else if in_list {
+            if let Some(item) = line.strip_prefix("- ") {
+                items.push(item.trim().to_string());
+            } else if let Some(last) = items.last_mut().filter(|_| line.starts_with("  ")) {
+                last.push(' ');
+                last.push_str(line.trim());
+            } else {
+                in_list = false;
+            }
+        }
+    }
+    items
+        .into_iter()
+        .filter(|item| {
+            let lower = item.to_lowercase();
+            lower.contains("person") || lower.contains("manual")
+        })
+        .collect()
+}
+
+/// Reads every build spec as it stands at `git_ref` (such as `origin/main`) in the repository at
+/// `root`, through `git show`, so a status that exists only on an unmerged branch never counts.
+pub fn load_at_ref(root: &Path, git_ref: &str) -> Result<Vec<WorkPackage>, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .map_err(|err| format!("could not run git: {err}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    };
+    let commit = format!("{git_ref}^{{commit}}");
+    if git(&["rev-parse", "--verify", "--quiet", &commit]).is_err() {
+        let fetch = git_ref
+            .strip_prefix("origin/")
+            .map_or_else(String::new, |branch| {
+                format!("; run `git fetch origin {branch}`")
+            });
+        return Err(format!("{git_ref} is not a commit here{fetch}"));
+    }
+    let listing = git(&["ls-tree", "-r", "--name-only", git_ref, "--", BUILD_DIR])?;
+    let mut files: Vec<&str> = listing
+        .lines()
+        .filter(|path| path.ends_with(".md") && !path.ends_with("/README.md"))
+        .collect();
+    files.sort();
+    let mut packages = Vec::new();
+    for file in files {
+        let text = git(&["show", &format!("{git_ref}:{file}")])?;
+        let spec = file
+            .strip_prefix(BUILD_DIR)
+            .unwrap_or(file)
+            .trim_start_matches('/');
+        packages.extend(parse(spec, &text)?);
     }
     Ok(packages)
 }
@@ -207,6 +291,15 @@ pub fn check(packages: &[WorkPackage]) -> Vec<String> {
     }
     for wp in packages {
         for dep in &wp.depends {
+            if wp.is_done()
+                && let Some(other) = by_id.get(dep.as_str())
+                && !other.is_done()
+            {
+                problems.push(format!(
+                    "{} ({}) is done but depends on {dep}, which is `{}`",
+                    wp.id, wp.spec, other.status
+                ));
+            }
             match by_id.get(dep.as_str()) {
                 None => problems.push(format!(
                     "{} ({}) depends on {dep}, which no build spec defines",
@@ -290,6 +383,118 @@ pub fn ready(packages: &[WorkPackage]) -> Vec<&WorkPackage> {
         .filter(|wp| wp.status == "todo" && wp.depends.iter().all(|d| done.contains(d.as_str())))
         .collect();
     out.sort_by(|a, b| (a.milestone_rank(), &a.id).cmp(&(b.milestone_rank(), &b.id)));
+    out
+}
+
+/// A package that can start on dependencies some of which are only at `review` on the ref.
+#[derive(Clone, Debug)]
+pub struct ProvisionalReady<'a> {
+    pub wp: &'a WorkPackage,
+    /// The dependencies that are at `review` on the ref and not `done`.
+    pub provisional: Vec<&'a WorkPackage>,
+}
+
+/// The `todo` packages whose every dependency is `done`, or at `review` on the ref (`merged`, the
+/// plan read with `load_at_ref`) and so merged and not reopened. A dependency at `review` only in
+/// `packages` (an unmerged branch) does not count. In milestone then id order.
+pub fn ready_provisional<'a>(
+    packages: &'a [WorkPackage],
+    merged: &'a [WorkPackage],
+) -> Vec<ProvisionalReady<'a>> {
+    let here: BTreeMap<&str, &WorkPackage> =
+        packages.iter().map(|wp| (wp.id.as_str(), wp)).collect();
+    let there: BTreeMap<&str, &WorkPackage> =
+        merged.iter().map(|wp| (wp.id.as_str(), wp)).collect();
+    let mut out: Vec<ProvisionalReady> = Vec::new();
+    'wps: for wp in packages.iter().filter(|wp| wp.status == "todo") {
+        let mut provisional = Vec::new();
+        for dep in &wp.depends {
+            let done_here = here.get(dep.as_str()).is_some_and(|d| d.is_done());
+            match there.get(dep.as_str()) {
+                _ if done_here => {}
+                Some(d) if d.is_done() => {}
+                Some(d) if d.status == "review" => provisional.push(*d),
+                _ => continue 'wps,
+            }
+        }
+        out.push(ProvisionalReady { wp, provisional });
+    }
+    out.sort_by(|a, b| (a.wp.milestone_rank(), &a.wp.id).cmp(&(b.wp.milestone_rank(), &b.wp.id)));
+    out
+}
+
+/// A `review` package in the order a person should mark them `done`.
+#[derive(Clone, Debug)]
+pub struct Acceptance<'a> {
+    pub wp: &'a WorkPackage,
+    /// Packages not yet `done` that wait on this one, directly or through others.
+    pub dependents: usize,
+}
+
+/// The `review` packages in dependency order: a package comes after every `review` package it
+/// depends on, and among those free to go next, the one with the most dependents first, then
+/// milestone and id.
+pub fn accept_order(packages: &[WorkPackage]) -> Vec<Acceptance<'_>> {
+    let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for wp in packages.iter().filter(|wp| !wp.is_done()) {
+        for dep in &wp.depends {
+            users.entry(dep.as_str()).or_default().push(&wp.id);
+        }
+    }
+    let dependents = |id: &str| {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack = vec![id];
+        while let Some(next) = stack.pop() {
+            for user in users.get(next).into_iter().flatten() {
+                if seen.insert(user) {
+                    stack.push(user);
+                }
+            }
+        }
+        seen.len()
+    };
+    let review: BTreeMap<&str, &WorkPackage> = packages
+        .iter()
+        .filter(|wp| wp.status == "review")
+        .map(|wp| (wp.id.as_str(), wp))
+        .collect();
+    let mut left: Vec<Acceptance> = review
+        .values()
+        .map(|wp| Acceptance {
+            wp,
+            dependents: dependents(&wp.id),
+        })
+        .collect();
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let free = |a: &Acceptance| {
+            a.wp.depends
+                .iter()
+                .all(|d| !review.contains_key(d.as_str()) || placed.contains(d.as_str()))
+        };
+        // A cycle (which `check` reports) leaves nothing free; take the rest as they are.
+        let pick = left
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| free(a))
+            .min_by(|(_, a), (_, b)| {
+                (
+                    std::cmp::Reverse(a.dependents),
+                    a.wp.milestone_rank(),
+                    &a.wp.id,
+                )
+                    .cmp(&(
+                        std::cmp::Reverse(b.dependents),
+                        b.wp.milestone_rank(),
+                        &b.wp.id,
+                    ))
+            })
+            .map_or(0, |(i, _)| i);
+        let next = left.remove(pick);
+        placed.insert(&next.wp.id);
+        out.push(next);
+    }
     out
 }
 
@@ -419,6 +624,167 @@ mod tests {
         assert!(json.starts_with("[\n  {\"id\":\"ECS-01\""));
         assert!(json.contains("\"depends\":[\"ECS-02\",\"ECS-01\"]"));
         assert_eq!(json_str("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    fn wp(id: &str, status: &str, depends: &[&str]) -> WorkPackage {
+        WorkPackage {
+            id: id.into(),
+            title: format!("{id} work"),
+            spec: "core/ecs.md".into(),
+            milestone: "M1".into(),
+            size: "S".into(),
+            depends: depends.iter().map(|d| d.to_string()).collect(),
+            status: status.into(),
+            outline: false,
+            person_checks: Vec::new(),
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=xtask",
+                "-c",
+                "user.email=xtask@example.invalid",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn row(id: &str, depends: &str, status: &str) -> String {
+        format!(
+            "### {id} Thing\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| M1 | S | {depends} | {status} |\n\n"
+        )
+    }
+
+    #[test]
+    fn allow_review_counts_merged_review_only() {
+        let dir = std::env::temp_dir().join(format!("xtask_plan_ref_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let build = dir.join(BUILD_DIR).join("core");
+        fs::create_dir_all(&build).unwrap();
+        // On the ref: ECS-01 is merged at review, ECS-02 is still todo.
+        let merged = [
+            row("ECS-01", "—", "review"),
+            row("ECS-02", "—", "todo"),
+            row("ECS-03", "ECS-01", "todo"),
+            row("ECS-04", "ECS-02", "todo"),
+            row("ECS-05", "ECS-01, ECS-06", "todo"),
+            row("ECS-06", "—", "done"),
+        ]
+        .concat();
+        fs::write(build.join("ecs.md"), &merged).unwrap();
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "fixture"]);
+        git(&dir, &["tag", "fixture"]);
+        // On the branch, ECS-02 has moved to review without being merged.
+        fs::write(
+            build.join("ecs.md"),
+            merged.replace("| M1 | S | — | todo |", "| M1 | S | — | review |"),
+        )
+        .unwrap();
+
+        let here = load(&dir).unwrap();
+        let there = load_at_ref(&dir, "fixture").unwrap();
+        assert_eq!(
+            here.iter().find(|wp| wp.id == "ECS-02").unwrap().status,
+            "review"
+        );
+        assert_eq!(
+            there.iter().find(|wp| wp.id == "ECS-02").unwrap().status,
+            "todo"
+        );
+        let provisional = ready_provisional(&here, &there);
+        let listed: Vec<(&str, Vec<&str>)> = provisional
+            .iter()
+            .map(|r| {
+                (
+                    r.wp.id.as_str(),
+                    r.provisional.iter().map(|d| d.id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![("ECS-03", vec!["ECS-01"]), ("ECS-05", vec!["ECS-01"])]
+        );
+        // Plain --ready still needs every dependency done.
+        assert!(ready(&here).iter().all(|wp| wp.id != "ECS-03"));
+
+        let missing = load_at_ref(&dir, "origin/main").unwrap_err();
+        assert!(missing.contains("run `git fetch origin main`"), "{missing}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn done_needs_done_dependencies() {
+        let wps = vec![
+            wp("ECS-01", "review", &[]),
+            wp("ECS-02", "done", &["ECS-01"]),
+        ];
+        let problems = check(&wps);
+        assert_eq!(
+            problems,
+            vec!["ECS-02 (core/ecs.md) is done but depends on ECS-01, which is `review`"]
+        );
+        let wps = vec![wp("ECS-01", "done", &[]), wp("ECS-02", "done", &["ECS-01"])];
+        assert!(check(&wps).is_empty());
+    }
+
+    #[test]
+    fn accept_order_is_topological() {
+        // ECS-02 unblocks the most, but waits on ECS-01; ECS-05 is review with no dependents.
+        let wps = vec![
+            wp("ECS-01", "review", &[]),
+            wp("ECS-02", "review", &["ECS-01"]),
+            wp("ECS-03", "todo", &["ECS-02"]),
+            wp("ECS-04", "todo", &["ECS-02"]),
+            wp("ECS-05", "review", &[]),
+            wp("ECS-06", "done", &[]),
+            wp("ECS-07", "review", &["ECS-06"]),
+            wp("ECS-08", "todo", &["ECS-07"]),
+        ];
+        let order: Vec<(&str, usize)> = accept_order(&wps)
+            .iter()
+            .map(|a| (a.wp.id.as_str(), a.dependents))
+            .collect();
+        assert_eq!(
+            order,
+            vec![("ECS-01", 3), ("ECS-02", 2), ("ECS-07", 1), ("ECS-05", 0)]
+        );
+    }
+
+    #[test]
+    fn still_open_person_checks() {
+        let text = "### PLAT-05 Mouse\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n**Built.** Things.\nStill open:\n- the manual 1 kHz check on a\n  Windows machine;\n- macOS IOHID;\n- A person runs the IPv6 tests.\n\nMore text.\n\n### PLAT-06 Other\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\nStill open: macOS only.\n";
+        let wps = parse("core/platform.md", text).unwrap();
+        assert_eq!(
+            wps[0].person_checks,
+            vec![
+                "the manual 1 kHz check on a Windows machine;",
+                "A person runs the IPv6 tests."
+            ]
+        );
+        assert!(wps[1].person_checks.is_empty());
     }
 
     #[test]
