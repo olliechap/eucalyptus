@@ -6,7 +6,7 @@
 use euc_char_render::{
     iris_mask, shading_models, skin_lut_layer, skin_lut_sample, skin_shading_model, CharacterDesc,
     CharacterFeature, CharacterId, Characters, EyeProfile, SkinProfile, TeethProfile, CORNEA_IOR,
-    EYE_IRIS_NORM, EYE_MODEL_ID, SKIN_MODEL_ID, TEETH_MODEL_ID,
+    EYE_F0, EYE_IRIS_NORM, EYE_MODEL_ID, IRIS_DEPTH_MAX_MM, SKIN_MODEL_ID, TEETH_MODEL_ID,
 };
 use euc_lighting::units::{brdf_cos, SurfaceParams};
 use euc_lighting::{
@@ -281,8 +281,7 @@ fn eye_profile(depth_mm: f32) -> EyeProfile {
 
 /// The eye model's CPU twin: per unit of light, times the cosine.
 fn eye_twin(n: Vec3, v: Vec3, l: Vec3, base: [f32; 3], roughness: f32, slot: f32) -> [f32; 3] {
-    let f0 = ((CORNEA_IOR - 1.0) / (CORNEA_IOR + 1.0)).powi(2);
-    let fresnel = |c: f32| f0 + (1.0 - f0) * (1.0 - c.clamp(0.0, 1.0)).powi(5);
+    let fresnel = |c: f32| EYE_F0 + (1.0 - EYE_F0) * (1.0 - c.clamp(0.0, 1.0)).powi(5);
     let nl = n.dot(l);
     let sclera = nl.max(0.0);
     let iris = if nl > 0.0 {
@@ -294,7 +293,17 @@ fn eye_twin(n: Vec3, v: Vec3, l: Vec3, base: [f32; 3], roughness: f32, slot: f32
         0.0
     };
     let k = sclera + (iris - sclera) * slot.clamp(0.0, 1.0);
-    let specular = dielectric_specular(n, v, l, roughness);
+    // The tear film's lobe: base EYE_F0, metallic 1, so no diffuse.
+    let specular = brdf_cos(
+        n,
+        v,
+        l,
+        &SurfaceParams {
+            base_color: [EYE_F0; 3],
+            roughness,
+            metallic: 1.0,
+        },
+    );
     std::array::from_fn(|c| base[c] / std::f32::consts::PI * k + specular[c])
 }
 
@@ -399,11 +408,9 @@ fn an_eye_writes_its_iris_pupil_and_mask() {
     );
 }
 
-/// The screen centroid (x) of the pupil (black pixels inside the iris mask) of an eye seen
-/// from `side` metres to its right. The limbus itself stays put: the chamber's depth is 0
-/// there.
-fn iris_centroid(depth_mm: f32, side: f64) -> Option<f32> {
-    let mut rig = Rig::new(96, Vec3::new(0.0, 0.0, -1.0))?;
+/// The eye of the parallax tests, seen from `side` metres to its right.
+fn side_shot(depth_mm: f32, side: f64) -> Option<(View, Shot, u32)> {
+    let mut rig = Rig::new(PARALLAX_SIZE, Vec3::new(0.0, 0.0, -1.0))?;
     rig.r.scene_mut().set_shading_models(shading_models());
     rig.spawn(
         &sphere(EYE_RADIUS, Vec3::ZERO, 1.0, true),
@@ -411,36 +418,143 @@ fn iris_centroid(depth_mm: f32, side: f64) -> Option<f32> {
     );
     let view = rig.camera(at(side, 0.0, 0.16), WorldPos::ORIGIN, 0.2);
     let shot = rig.shoot(&view);
+    Some((view, shot, rig.size))
+}
+
+/// Large enough that the parallax is about five pixels.
+const PARALLAX_SIZE: u32 = 256;
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The draw's iris on the CPU, from the profile as the draw words carry it: the albedo and mask
+/// at pixel `(x, y)` of an eye at the origin facing +Z, and the iris radius `r` after
+/// parallax. The view ray meets the eyeball, refracts by `CORNEA_IOR` and walks the chamber's
+/// depth, which falls from the profile's at the centre to 0 at the limbus; the walk's tangent
+/// offset moves the lookup by the planar UV's gradient, `(x, −y) / 2R`.
+fn eye_lookup(view: &View, x: u32, y: u32, profile: &EyeProfile) -> Option<([f32; 3], f32, f32)> {
+    let [w0, w1] = profile.draw_words();
+    let unit = |w: u32, k: u32| ((w >> (8 * k)) & 255) as f32 / 255.0;
+    let colour = [unit(w0, 0), unit(w0, 1), unit(w0, 2)];
+    let pupil_size = unit(w0, 3);
+    let radius = (unit(w1, 0) * 0.5).max(1e-4);
+    let depth = unit(w1, 1) * IRIS_DEPTH_MAX_MM * 1e-3;
+    let limbus = unit(w1, 2).max(1e-3);
+    let v = to_eye(view, x, y);
+    let o = Vec3::new(
+        view.position.0.x as f32,
+        view.position.0.y as f32,
+        view.position.0.z as f32,
+    );
+    let d = v * -1.0;
+    let b = o.dot(d);
+    let disc = b * b - (o.dot(o) - EYE_RADIUS * EYE_RADIUS);
+    if disc < 0.0 {
+        return None;
+    }
+    let p = o + d * (-b - disc.sqrt());
+    let n = p * (1.0 / EYE_RADIUS);
+    let (mut cx, mut cy) = (p.x / (2.0 * EYE_RADIUS), -p.y / (2.0 * EYE_RADIUS));
+    let r0 = (cx * cx + cy * cy).sqrt() / radius;
+    if depth > 0.0 && r0 < 1.0 + limbus {
+        let nv = n.dot(v).clamp(0.0, 1.0);
+        let cos_t = (1.0 - (1.0 - nv * nv) / (CORNEA_IOR * CORNEA_IOR))
+            .max(0.0)
+            .sqrt();
+        let refracted = v * (-1.0 / CORNEA_IOR) + n * (nv / CORNEA_IOR - cos_t);
+        let h = depth * (1.0 - r0 * r0).max(0.0);
+        let offset = refracted * (h / cos_t.max(0.1));
+        let tangent = offset + n * -offset.dot(n);
+        cx += tangent.x / (2.0 * EYE_RADIUS);
+        cy -= tangent.y / (2.0 * EYE_RADIUS);
+    }
+    let r = (cx * cx + cy * cy).sqrt() / radius;
+    let mask = 1.0 - smoothstep(1.0 - limbus, 1.0 + limbus, r);
+    let pupil = 1.0 - smoothstep(pupil_size - limbus, pupil_size + limbus, r);
+    let albedo = std::array::from_fn(|c| {
+        let iris = colour[c] * colour[c] * (1.0 - pupil);
+        profile.sclera[c] + (iris - profile.sclera[c]) * mask
+    });
+    Some((albedo, mask, r))
+}
+
+/// The screen centroid (x) of the pupil: black pixels inside the iris mask.
+fn pupil_centroid(size: u32, pupil: impl Fn(usize) -> bool) -> f32 {
     let (mut sum, mut weight) = (0.0, 0.0);
-    for y in 0..rig.size {
-        for x in 0..rig.size {
-            let i = (y * rig.size + x) as usize;
-            let dark = shot.albedo(i).iter().sum::<f32>() < 0.01;
-            if shot.model(i).0 == EYE_MODEL_ID && shot.normal[i][3] > 0.99 && dark {
-                sum += x as f32 + 0.5;
-                weight += 1.0;
-            }
+    for i in 0..(size * size) as usize {
+        if pupil(i) {
+            sum += (i as u32 % size) as f32 + 0.5;
+            weight += 1.0;
         }
     }
     assert!(weight > 10.0, "{weight} pupil pixels");
-    Some(sum / weight)
+    sum / weight
 }
 
-/// Seen from the side, the iris behind the cornea shifts towards the viewer: towards the
-/// eyeball's middle on screen, on either side, by a few pixels.
+/// Seen from the side, the iris behind the cornea shifts towards the viewer, by as much as the
+/// refracted ray through the chamber predicts (within 10 % or half a pixel; lavapipe is within
+/// 0.12 px, and a straight ray shifts a third further: 6.96 px against 5.29). Away from the
+/// rings, each pixel's mask and albedo are the twin's, which a chamber without the dome's
+/// falloff misses.
 #[test]
-fn the_iris_shifts_towards_the_viewer() {
+fn the_iris_shifts_as_the_refracted_ray_predicts() {
+    let profile = eye_profile(2.5);
     for side in [0.1, -0.1] {
-        let (Some(flat), Some(deep)) = (iris_centroid(0.0, side), iris_centroid(2.5, side)) else {
+        let (Some((view, flat, size)), Some((_, deep, _))) =
+            (side_shot(0.0, side), side_shot(2.5, side))
+        else {
             return;
+        };
+        let measured = |shot: &Shot| {
+            pupil_centroid(size, |i| {
+                shot.model(i).0 == EYE_MODEL_ID
+                    && shot.normal[i][3] > 0.99
+                    && shot.albedo(i).iter().sum::<f32>() < 0.01
+            })
+        };
+        let twin = |depth_mm: f32| {
+            let profile = eye_profile(depth_mm);
+            pupil_centroid(size, |i| {
+                eye_lookup(&view, i as u32 % size, i as u32 / size, &profile).is_some_and(
+                    |(albedo, mask, _)| mask > 0.99 && albedo.iter().sum::<f32>() < 0.01,
+                )
+            })
         };
         // The camera's right is (c, 0, -s): the iris centre (0, 0, R) sits on the side away
         // from the camera, and parallax brings it back towards the middle.
-        let shift = (deep - flat) * side.signum() as f32;
+        let got = (measured(&deep) - measured(&flat)) * side.signum() as f32;
+        let expected = (twin(2.5) - twin(0.0)) * side.signum() as f32;
+        assert!(expected > 5.0, "side {side}: the twin's shift {expected}");
         assert!(
-            (0.5..8.0).contains(&shift),
-            "side {side}: centroid {flat} without parallax, {deep} with"
+            (got - expected).abs() <= (0.1 * expected).max(0.5),
+            "side {side}: shifted {got} px, the refracted ray {expected}"
         );
+        let (mut compared, pupil, iris, sclera) = (0, 0.35, 1.0, 0.08);
+        let close = |a: [f32; 3], b: [f32; 3], tol: f32| (0..3).all(|c| (a[c] - b[c]).abs() <= tol);
+        for i in 0..(size * size) as usize {
+            let (x, y) = (i as u32 % size, i as u32 / size);
+            let Some((albedo, mask, r)) = eye_lookup(&view, x, y, &profile) else {
+                continue;
+            };
+            let ring = |edge: f32| (r - edge).abs() < sclera + 0.06;
+            if deep.model(i).0 != EYE_MODEL_ID || ring(pupil) || ring(iris) {
+                continue;
+            }
+            assert!(
+                (deep.normal[i][3] - mask).abs() < 0.02,
+                "side {side}: mask {} at {x},{y}, twin {mask} (r {r})",
+                deep.normal[i][3]
+            );
+            assert!(
+                close(deep.albedo(i), albedo, 0.02),
+                "side {side}: albedo {:?} at {x},{y}, twin {albedo:?} (r {r})",
+                deep.albedo(i)
+            );
+            compared += 1;
+        }
+        assert!(compared > 3000, "{compared} pixels compared");
     }
 }
 

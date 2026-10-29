@@ -7,7 +7,8 @@
 //!
 //! Lighting ([`TEETH_WGSL`]) evaluates a wrapped diffuse, `max((n·l + w) / (1 + w)², 0)` with
 //! `w = translucency / 2`, so light reaches a little past the terminator the way it scatters
-//! through enamel and dentine, normalised so the wrap adds no energy; and the standard GGX
+//! through enamel and dentine, normalised so the wrap adds no energy over the hemisphere (near the terminator a single
+//! direction can return more than it receives); and the standard GGX
 //! specular of a dielectric over it. The mouth's own darkening comes from the scene's shadows
 //! and ambient occlusion, not from the model.
 
