@@ -239,7 +239,12 @@ patterns through them and gets a warning naming the new path. `euc_gameplay` its
 use `camera::*`. `tests/camera_paths.rs` builds through the old paths; a `compile_fail` doctest on
 `CameraRig` checks that the old path warns. The reflected names (`euc_gameplay::CameraRig`,
 `euc_gameplay::CameraView`) stay as they are, so saved scenes still load. No crate in the engine or
-the studio used the root paths. Provisional on: GAME-12 (review).
+the studio used the root paths. Stable Rust cannot deprecate every use of an alias, so three
+patterns that built before now fail without a warning, and the fix for each is to import from
+`euc_gameplay::camera` instead: a `use` through the alias into the enum
+(`use euc_gameplay::CameraMode::ThirdPerson`, E0432), and a glob of `euc_gameplay::*` together with a
+glob of `euc_gameplay::camera::*` or `euc_gameplay_camera::*` (E0659, the name is ambiguous).
+Provisional on: GAME-12 (review).
 
 ### GAME-23 Active view arbiter and blending
 

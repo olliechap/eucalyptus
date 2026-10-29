@@ -127,7 +127,10 @@ pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_T
 
 // GAME-22: the camera types used to be re-exported here. `#[deprecated]` has no effect on a
 // `pub use`, so the old root paths are deprecated type aliases, which still build struct
-// literals, enum variants and patterns. Remove them in a later release.
+// literals, enum variants and patterns. Three old uses fail without a warning, since an alias
+// cannot be imported through or shadow a glob: `use euc_gameplay::CameraMode::ThirdPerson` (E0432),
+// and `use euc_gameplay::*` beside `use euc_gameplay::camera::*` or `use euc_gameplay_camera::*`
+// (E0659). Import from `euc_gameplay::camera` instead. Remove the aliases in a later release.
 #[deprecated(
     since = "0.1.0",
     note = "use `euc_gameplay::camera::AimParams` or `euc_gameplay_camera::AimParams`"
