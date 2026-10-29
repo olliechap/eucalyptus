@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{depth_of, neighbourhood_edge, pixel_ray, within, Capture, OrientedBox};
+use common::{depth_of, neighbourhood_edge, pixel_ray, within, Capture, Hit, OrientedBox};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::translucency::twin::{self, Surface};
 use euc_renderer::translucency::{SortItem, DEFAULT_OPTIONS};
@@ -223,7 +223,12 @@ fn twin_frame(
                     // Behind the opaque surface.
                     continue;
                 }
-                if entry.axis != 2 || entry.local.x.abs() >= 0.47 || entry.local.y.abs() >= 0.47 {
+                // Away from the face's edges; a one-sided pane only through its broad faces.
+                let inside = |h: &Hit| {
+                    let l = [h.local.x, h.local.y, h.local.z];
+                    (0..3).all(|j| j == h.axis || l[j].abs() < 0.47)
+                };
+                if !inside(&entry) || (!pane.two_sided && entry.axis != 2) {
                     near_edge = true;
                     continue;
                 }
@@ -238,12 +243,8 @@ fn twin_frame(
                     view_dir: Vec3::new(-dir.x, -dir.y, -dir.z),
                 };
                 if pane.two_sided {
-                    // The far face, its normal turned to the camera, under the near one.
-                    if exit.axis != 2
-                        || exit.local.x.abs() >= 0.47
-                        || exit.local.y.abs() >= 0.47
-                        || depth_of(view, origin, exit.point) < depth[i]
-                    {
+                    // The far face, its own normal turned to the camera, under the near one.
+                    if !inside(&exit) || depth_of(view, origin, exit.point) < depth[i] {
                         near_edge = true;
                         continue;
                     }
@@ -646,12 +647,20 @@ fn mirrored_and_skinned_translucent_instances_draw() {
 }
 
 #[test]
-fn two_sided_default_translucent_panes_draw_their_far_face_first() {
+fn two_sided_default_translucent_boxes_draw_their_far_faces_first() {
     let view = glass_view();
     let Some(mut rig) = Rig::new() else { return };
     opaque_scene(&mut rig, true);
-    let mut pane = pane_a(&mut rig, 1.6);
-    let material = rig.r.scene().material_of(pane.id).unwrap();
+    // A thick box seen across a corner, so its far faces light differently from its near ones.
+    let mut cube = add_box(
+        &mut rig,
+        glass([0.2, 0.5, 0.9, 0.3], 0.35, [0.0; 3]),
+        Vec3::new(-0.2, 0.75, -0.6),
+        Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0).normalize_or_zero(), degrees(40.0)),
+        Vec3::new(0.9, 0.9, 0.9),
+        true,
+    );
+    let material = rig.r.scene().material_of(cube.id).unwrap();
     rig.r
         .scene_mut()
         .set_material_flags(
@@ -659,12 +668,21 @@ fn two_sided_default_translucent_panes_draw_their_far_face_first() {
             MATERIAL_FLAG_TRANSLUCENT | MATERIAL_FLAG_TWO_SIDED,
         )
         .unwrap();
-    pane.two_sided = true;
-    let (pre, post) = pre_post(&mut rig, &[pane], std::slice::from_ref(&view));
+    cube.two_sided = true;
+    let (pre, post) = pre_post(&mut rig, &[cube], std::slice::from_ref(&view));
     let light = rig.r.scene().forward_light().clone();
-    let expect = twin_frame(&view, &pre[0], &[pane], &light);
+    let expect = twin_frame(&view, &pre[0], &[cube], &light);
     let masks = check(&expect, &pre[0], &post[0]);
     assert!(covered(&masks, 1) >= 250, "{masks:?}");
+    // The covered pixels see more than one far face, each lit by its own normal.
+    let faces: std::collections::BTreeSet<usize> = (0..(SIZE * SIZE) as usize)
+        .filter(|&i| matches!(expect[i], Expect::Covered(..)))
+        .filter_map(|i| {
+            let (eye, dir) = pixel_ray(&view, WorldPos::ORIGIN, i as u32 % SIZE, i as u32 / SIZE);
+            cube.shape.cast(eye, dir).map(|(_, exit)| exit.axis)
+        })
+        .collect();
+    assert!(faces.len() >= 2, "{faces:?}");
     // One draw for the far faces and one for the near ones, both from the default pipelines.
     assert_eq!(rig.counter("translucent.draws"), 2);
     assert_eq!(rig.counter("translucent.fallback"), 1);

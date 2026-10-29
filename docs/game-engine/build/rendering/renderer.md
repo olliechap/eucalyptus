@@ -363,7 +363,7 @@ first with front-face-culled pipelines (`renderer.translucent.*.back`). Tests:
 `two_sided_default_materials_draw_both_faces` (deferred equals visbuffer on the shared scene with the
 sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct draws),
 `two_sided_materials_draw_their_back_faces_through_culling` (geometry) and
-`two_sided_default_translucent_panes_draw_their_far_face_first` (CPU twin with the far face).
+`two_sided_default_translucent_boxes_draw_their_far_faces_first` (a thick box seen across a corner against the CPU twin, each far face lit by its own normal).
 
 ## Module rules for implementers
 
