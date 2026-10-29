@@ -43,7 +43,7 @@ fn example() -> ImpactTableSource {
 }
 
 fn issues(source: &ImpactTableSource, surfaces: &[SurfaceType]) -> Vec<ImpactTableIssue> {
-    ImpactTable::validate(source, surfaces)
+    ImpactTable::validate(source, surfaces, &[])
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn impact_table_covers_every_surface() {
     // The example covers the physics surfaces it names, every pair answered.
     let surfaces = physics_surfaces(&materials(&[1, 2, 2]));
     assert_eq!(surfaces, [DEFAULT, HARD, SOFT]);
-    let table = ImpactTable::cook(&example(), &surfaces).expect("example cooks");
+    let table = ImpactTable::cook(&example(), &surfaces, &[]).expect("example cooks");
     for (kind, _) in table.kinds() {
         for (surface, _) in table.surfaces() {
             let hit = table.lookup(kind, surface, 0.0);
@@ -70,7 +70,7 @@ fn impact_table_covers_every_surface() {
         issues(&with_default, &surfaces),
         [ImpactTableIssue::MissingSurface(SurfaceType(7))]
     );
-    match ImpactTable::cook(&with_default, &surfaces) {
+    match ImpactTable::cook(&with_default, &surfaces, &[]) {
         Err(ImpactTableError::Invalid(found)) => {
             assert_eq!(found, [ImpactTableIssue::MissingSurface(SurfaceType(7))])
         }
@@ -133,26 +133,60 @@ fn the_cook_refuses_a_broken_table() {
         assert!(found.contains(&want), "missing {want:?} in {found:?}");
     }
     assert!(matches!(
-        ImpactTable::from_ron("(version: ", &[]),
+        ImpactTable::from_ron("(version: ", &[], &[]),
         Err(ImpactTableError::Parse(_))
     ));
 }
 
 #[test]
-fn lookups_fall_back_kind_first_then_surface() {
-    let table = ImpactTable::cook(&example(), &[]).unwrap();
+fn impact_table_covers_every_kind() {
+    // Kinds gameplay sends must be named, with or without a default.
+    let sent = [SMALL, LARGE, ImpactKind::from_name("huge")];
+    let missing = [ImpactTableIssue::MissingKind(ImpactKind::from_name("huge"))];
+    assert_eq!(ImpactTable::validate(&example(), &[], &sent), missing);
+    let mut with_default = example();
+    with_default.default = Some(Default::default());
+    assert_eq!(ImpactTable::validate(&with_default, &[], &sent), missing);
+    assert!(ImpactTable::validate(&example(), &[HARD], &sent[..2]).is_empty());
+    assert!(matches!(
+        ImpactTable::from_ron(EXAMPLE_IMPACT_TABLE, &[], &sent),
+        Err(ImpactTableError::Invalid(_))
+    ));
+}
+
+#[test]
+fn lookups_keep_the_surface_and_relax_the_kind_first() {
+    let table = ImpactTable::cook(&example(), &[], &[]).unwrap();
     // Exact entries.
     assert_eq!(table.lookup(SMALL, HARD, 0.0).vfx, Some("impact.sparks"));
     assert_eq!(table.lookup(SMALL, SOFT, 0.0).decals, None);
-    // `large` on `hard`: the large chain's surfaces first, so (large, default) wins over
-    // (small, hard).
+    // `large` on `hard`: the surface is kept and the kind relaxed, so (small, hard) wins over
+    // (large, default).
     let hit = table.lookup(LARGE, HARD, 0.0);
-    assert_eq!(hit.decals, Some("impact.scorch"));
-    assert_eq!(hit.sound, Some(SoundEventId::from_name("impact.large")));
+    assert_eq!(hit.vfx, Some("impact.sparks"));
+    assert_eq!(hit.sound, Some(SoundEventId::from_name("impact.hard")));
+    // `large` on `soft` likewise takes (small, soft); on `default` its own entry.
+    assert_eq!(
+        table.lookup(LARGE, SOFT, 0.0).sound,
+        Some(SoundEventId::from_name("impact.soft"))
+    );
+    let own = table.lookup(LARGE, DEFAULT, 0.0);
+    assert_eq!(own.decals, Some("impact.scorch"));
+    assert_eq!(own.sound, Some(SoundEventId::from_name("impact.large")));
+    // The kind's own entry on the parent surface comes only after every kind on the surface:
+    // with (small, hard) gone, (large, hard) falls to (large, default).
+    let mut thin = example();
+    thin.entries
+        .retain(|e| !(e.kind == "small" && e.surface == "hard"));
+    let table_thin = ImpactTable::cook(&thin, &[], &[]).unwrap();
+    assert_eq!(
+        table_thin.lookup(LARGE, HARD, 0.0).decals,
+        Some("impact.scorch")
+    );
     // The energy curve scales it; entries without one stay at 1.
-    assert_eq!(table.lookup(LARGE, HARD, 100.0).scale, 0.5);
-    assert!((table.lookup(LARGE, HARD, 1050.0).scale - 1.0).abs() < 1e-6);
-    assert_eq!(table.lookup(LARGE, HARD, 1e6).scale, 1.5);
+    assert_eq!(table.lookup(LARGE, DEFAULT, 100.0).scale, 0.5);
+    assert!((table.lookup(LARGE, DEFAULT, 1050.0).scale - 1.0).abs() < 1e-6);
+    assert_eq!(table.lookup(LARGE, DEFAULT, 1e6).scale, 1.5);
     assert_eq!(table.lookup(SMALL, HARD, 1e6).scale, 1.0);
     // A kind or surface the table does not name gets the default, here nothing.
     let unknown = table.lookup(ImpactKind::from_name("other"), HARD, 0.0);
@@ -162,7 +196,7 @@ fn lookups_fall_back_kind_first_then_surface() {
         sound: Some("impact.fallback".into()),
         ..Default::default()
     });
-    let table = ImpactTable::cook(&with_default, &[]).unwrap();
+    let table = ImpactTable::cook(&with_default, &[], &[]).unwrap();
     assert_eq!(
         table.lookup(SMALL, SurfaceType(99), 0.0).sound,
         Some(SoundEventId::from_name("impact.fallback"))
@@ -187,7 +221,7 @@ fn lookups_fall_back_kind_first_then_surface() {
 
 #[test]
 fn binding_names_every_unresolved_asset() {
-    let table = ImpactTable::cook(&example(), &[]).unwrap();
+    let table = ImpactTable::cook(&example(), &[], &[]).unwrap();
     assert_eq!(
         table.effect_names(),
         ["impact.dust", "impact.sparks"].map(String::from)
@@ -245,7 +279,7 @@ fn impact_spawns_in_the_hit_frame() {
     };
     let vfx = feature.vfx();
     let system = vfx.load(&effect()).unwrap();
-    let table = ImpactTable::cook(&example(), &[DEFAULT, HARD, SOFT]).unwrap();
+    let table = ImpactTable::cook(&example(), &[DEFAULT, HARD, SOFT], &[SMALL, LARGE]).unwrap();
     let impacts = Impacts::bind(table, |_| Some(system), |_| Some(marks())).unwrap();
     let handle = ImpactHandle::new(impacts, Some(DecalPool::new(Decals::new(), 64)));
     let mut world = World::new(WorldDesc::default());
@@ -325,7 +359,7 @@ fn a_failed_part_does_not_stop_the_burst() {
     };
     let vfx = feature.vfx();
     let system = vfx.load(&effect()).unwrap();
-    let table = ImpactTable::cook(&example(), &[]).unwrap();
+    let table = ImpactTable::cook(&example(), &[], &[]).unwrap();
     let mut impacts = Impacts::bind(table, |_| Some(system), |_| Some(marks())).unwrap();
     let mut pool = DecalPool::new(Decals::new(), 64);
     // A zero normal: no decal, the effect still spawns facing +Z and the cue still returns.

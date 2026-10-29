@@ -3,16 +3,17 @@
 //! An [`ImpactTableSource`] is a RON asset of (impact kind, surface) entries, each naming an
 //! effect, a decal set and a sound cue, with fallback chains for kinds and surfaces and an
 //! optional default. [`ImpactTable::cook`] checks it against the surfaces the game's physics
-//! materials use ([`physics_surfaces`]) and refuses a table that leaves any surface or any
-//! (kind, surface) pair without an answer, then resolves every pair once, so a lookup is two
+//! materials use ([`physics_surfaces`]) and the impact kinds its gameplay sends, and refuses a
+//! table that leaves any of them or any (kind, surface) pair without an answer, then resolves every pair once, so a lookup is two
 //! binary searches and an index. The engine ships only the neutral [`EXAMPLE_IMPACT_TABLE`]; a
 //! game's weapons, surfaces and effects are its own content.
 //!
-//! Lookups fall back kind first, surface second: for each kind in the kind's chain (the kind,
-//! then its parent, and on), each surface in the surface's chain is tried in turn, so a
-//! 9 mm hit on wet concrete with no entry of its own takes the 9 mm concrete entry before the
-//! generic bullet's wet concrete one. A kind or surface the table does not name gets the
-//! default.
+//! Lookups keep the surface and relax the kind first: for each surface in the surface's chain
+//! (the surface, then its parent, and on), each kind in the kind's chain is tried in turn, so a
+//! 9 mm hit on wet concrete with no entry of its own takes the generic bullet's wet concrete
+//! entry before the 9 mm concrete one. The surface decides how an impact looks and sounds; the
+//! kind mostly decides its size, which the energy curve also scales. A kind or surface the
+//! table does not name gets the default at run time.
 //!
 //! [`Impacts`] binds a cooked table's names to loaded effects ([`VfxSystemId`]) and
 //! [`DecalSet`]s, and [`Impacts::fire`] turns one [`ImpactEvent`] into an effect spawn, a pooled
@@ -147,6 +148,8 @@ pub enum ImpactTableIssue {
     },
     /// A surface the physics materials use that the table does not name.
     MissingSurface(SurfaceType),
+    /// An impact kind gameplay sends that the table does not name.
+    MissingKind(ImpactKind),
     /// A pair that no entry, fallback or default answers.
     MissingEntry {
         kind: String,
@@ -184,6 +187,7 @@ impl std::fmt::Display for ImpactTableIssue {
             Self::MissingSurface(s) => {
                 write!(f, "physics surface {} is not in the table", s.0)
             }
+            Self::MissingKind(k) => write!(f, "impact kind {:#010x} is not in the table", k.0),
             Self::MissingEntry { kind, surface } => {
                 write!(
                     f,
@@ -261,15 +265,23 @@ impl ImpactResult<'_> {
 }
 
 impl ImpactTable {
-    /// Parses and cooks a table, checking it covers `surfaces`.
-    pub fn from_ron(text: &str, surfaces: &[SurfaceType]) -> Result<Self, ImpactTableError> {
-        Self::cook(&ImpactTableSource::from_ron(text)?, surfaces)
+    /// Parses and cooks a table, checking it covers `surfaces` and `kinds`.
+    pub fn from_ron(
+        text: &str,
+        surfaces: &[SurfaceType],
+        kinds: &[ImpactKind],
+    ) -> Result<Self, ImpactTableError> {
+        Self::cook(&ImpactTableSource::from_ron(text)?, surfaces, kinds)
     }
 
-    /// Every issue with `source` against the physics `surfaces` it must cover; empty when it
-    /// cooks.
-    pub fn validate(source: &ImpactTableSource, surfaces: &[SurfaceType]) -> Vec<ImpactTableIssue> {
-        match Self::cook(source, surfaces) {
+    /// Every issue with `source` against the physics `surfaces` and gameplay `kinds` it must
+    /// cover; empty when it cooks.
+    pub fn validate(
+        source: &ImpactTableSource,
+        surfaces: &[SurfaceType],
+        kinds: &[ImpactKind],
+    ) -> Vec<ImpactTableIssue> {
+        match Self::cook(source, surfaces, kinds) {
             Ok(_) => Vec::new(),
             Err(ImpactTableError::Invalid(issues)) => issues,
             Err(ImpactTableError::Parse(_)) => unreachable!("cook does not parse"),
@@ -277,10 +289,13 @@ impl ImpactTable {
     }
 
     /// Checks `source` and resolves every pair. Refuses a table with any issue, so a cooked
-    /// table answers every kind and surface it names and every surface in `surfaces`.
+    /// table answers every kind and surface it names, every surface in `surfaces` (the
+    /// physics materials') and every kind in `kinds` (what gameplay sends), even when it has
+    /// a default. A caller that does not know its kinds yet passes `&[]`.
     pub fn cook(
         source: &ImpactTableSource,
         surfaces: &[SurfaceType],
+        kinds_sent: &[ImpactKind],
     ) -> Result<Self, ImpactTableError> {
         let mut issues = BTreeSet::new();
         if source.version != IMPACT_TABLE_VERSION {
@@ -314,6 +329,11 @@ impl ImpactTable {
                 let mut names = [other.to_string(), name.clone()];
                 names.sort();
                 issues.insert(ImpactTableIssue::KindHashCollision(names));
+            }
+        }
+        for k in kinds_sent {
+            if !kinds.contains_key(k) {
+                issues.insert(ImpactTableIssue::MissingKind(*k));
             }
         }
 
@@ -408,7 +428,7 @@ impl ImpactTable {
             cook_cue(cue)
         });
 
-        // Resolve every pair: kind chain outside, surface chain inside, then the default.
+        // Resolve every pair: surface chain outside, kind chain inside, then the default.
         let mut kinds_sorted: Vec<(ImpactKind, String)> =
             kinds.iter().map(|(k, n)| (*k, n.to_string())).collect();
         kinds_sorted.sort();
@@ -422,10 +442,10 @@ impl ImpactTable {
             let kind_chain = chain(kind, &source.kind_fallbacks).unwrap_or_default();
             for (_, surface) in &surfaces_sorted {
                 let surface_chain = chain(surface, &source.surface_fallbacks).unwrap_or_default();
-                let found = kind_chain.iter().find_map(|k| {
-                    surface_chain
+                let found = surface_chain.iter().find_map(|s| {
+                    kind_chain
                         .iter()
-                        .find_map(|s| pairs.get(&(k.as_str(), s.as_str())).copied())
+                        .find_map(|k| pairs.get(&(k.as_str(), s.as_str())).copied())
                 });
                 match found.or(default) {
                     Some(cue) => cells.push(cue),
@@ -688,7 +708,7 @@ impl Impacts {
     /// Spawns the hit's effect through `vfx` with +Z along the normal, leaves its decal in
     /// `decals` (scaled by the energy curve) and returns the sound cue for the caller to play.
     /// A failed spawn or decal is counted and skipped, so one bad hit never stops a burst.
-    /// The energy scale sizes decals only: effects take no per-instance parameters yet.
+    /// The energy scale sizes decals only until effects take spawn parameters (VFX-18).
     pub fn fire(
         &mut self,
         event: &ImpactEvent,

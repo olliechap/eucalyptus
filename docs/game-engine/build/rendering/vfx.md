@@ -31,7 +31,7 @@
 - **Missing:** module output links and per-effect layouts, CPU target, user parameters on
   running effects, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
-  VFX lights, impact energy scale on effects, physics collision, smoke rules, async compute, a page-use view, the
+  VFX lights, spawn parameters (VFX-18), physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
 ## Work packages
@@ -252,16 +252,16 @@ slice's weapons are game content that uses it.
 **Review.** The engine ships only neutral example entries.
 
 **Built.** `euc_vfx::impact`: `ImpactTableSource` (RON), `ImpactTable::cook` and `validate`
-against `physics_surfaces(&MaterialTable)`, `lookup` and `lookup_batch` (kind chain outside,
-surface chain inside, then the default), `Impacts::bind` and `fire`, and `ImpactPlugin` with
+against `physics_surfaces(&MaterialTable)` and the kinds gameplay sends, `lookup` and
+`lookup_batch` (surface chain outside, kind chain inside, then the default), `Impacts::bind` and `fire`, and `ImpactPlugin` with
 `ImpactHandle`, `ImpactEvent` and `ImpactSound`. `DecalPool::spawn_scaled` sizes marks by the
-energy curve. Tests: `impact_table_covers_every_surface`, `the_cook_refuses_a_broken_table`,
-`lookups_fall_back_kind_first_then_surface`, `binding_names_every_unresolved_asset`,
+energy curve. Tests: `impact_table_covers_every_surface`, `impact_table_covers_every_kind`,
+`the_cook_refuses_a_broken_table`, `lookups_keep_the_surface_and_relax_the_kind_first`, `binding_names_every_unresolved_asset`,
 `impact_spawns_in_the_hit_frame` (a hit sent in `Tick` is fired, its effect spawns in that
 frame's first step at the hit with +Z along the normal, its decal is placed and its cue heard)
 and `a_failed_part_does_not_stop_the_burst`. Only `EXAMPLE_IMPACT_TABLE`'s neutral entries
 ship; muzzle flashes and tracers are game content built on `SpawnVfx` and the beam and ribbon
-renderers. Not built: the energy scale on effects (they take no per-instance parameters yet),
+renderers. Not built: the energy scale on effects (VFX-18),
 a `bench_impact_lookup` budget, the `vfx.*` impact validation tool and lookup log, and cooking
 tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: the stale
 `stages` comment, and a failed renderer registration is retried on the next prepare.
@@ -371,6 +371,20 @@ pixels under VFX-13. Low tier falls back to per-vertex. A per-material opt-in fo
 particles: fireballs and hero smoke.
 
 **Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+
+### VFX-18 Spawn parameters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | VFX-04 | todo |
+
+**Scope.** User parameters set per `SpawnVfx` and on running instances and `Emitter`s, folded
+into the parameter block or a per-instance block the fused kernel reads; the impact table's
+energy scale reaching effects through it (VFX-09 sizes only decals); the smoke volume shape as a
+spawn parameter. The milestone is a placeholder for a person to set.
+
+**Spec.** Public API sketch (`set_param`); Impact system; gameplay-framework row of Integration
+points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
 ## Module rules for implementers
 
