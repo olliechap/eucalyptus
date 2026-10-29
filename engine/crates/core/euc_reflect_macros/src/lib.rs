@@ -22,9 +22,17 @@
 //! (`0`, `1`... for a tuple struct). An enum becomes a `Value::Enum` whose payload is `Unit` for
 //! a unit variant and a `Value::Struct` named after the variant otherwise. Every type parameter
 //! gets a `Reflect` bound.
+//!
+//! Two foreign attributes are stored for the modules that own them, without interpretation
+//! (REFL-04): `#[net(k = v, ...)]` on a field becomes `net.<k>` attrs, and `#[replicated(...)]` on
+//! a type becomes a `replicated` marker and `replicated.<k>` attrs, all in source order with
+//! values as canonical text. See `foreign.rs` for the grammar.
 
 #![forbid(unsafe_code)]
 
+mod foreign;
+
+use foreign::Place;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -34,7 +42,7 @@ use syn::{
 };
 
 /// Implements `euc_reflect::Reflect` and its `TypeInfo`. See the crate docs.
-#[proc_macro_derive(Reflect, attributes(reflect))]
+#[proc_macro_derive(Reflect, attributes(reflect, net))]
 pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(input)
@@ -63,11 +71,18 @@ fn attr_tokens(attrs: &[AttrArg]) -> TokenStream {
 /// Reads `attr(...)`'s contents: keys, each with an optional literal value.
 fn parse_attr_list(meta: &syn::meta::ParseNestedMeta, out: &mut Vec<AttrArg>) -> Result<()> {
     meta.parse_nested_meta(|inner| {
-        let key = inner
+        let ident = inner
             .path
             .get_ident()
-            .ok_or_else(|| inner.error("an attr key is one word, such as `save` or `unit`"))?
-            .to_string();
+            .ok_or_else(|| inner.error("an attr key is one word, such as `save` or `unit`"))?;
+        let key = ident.to_string();
+        // The foreign namespaces own their keys: `attr(replicated)` would pass for a marker.
+        if let Some((ns, _)) = foreign::NAMESPACES.iter().find(|(ns, _)| *ns == key) {
+            return Err(Error::new_spanned(
+                ident,
+                format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it"),
+            ));
+        }
         let value = if inner.input.peek(syn::Token![=]) {
             let lit: Lit = inner.value()?.parse()?;
             Some(match lit {
@@ -188,10 +203,27 @@ fn parse_hints(
     })
 }
 
-/// The `#[reflect(...)]` on the type itself.
-fn type_attrs(attrs: &[Attribute]) -> Result<Vec<AttrArg>> {
+/// Moves foreign entries into `out` as attrs.
+fn push_foreign(entries: Vec<foreign::Entry>, out: &mut Vec<AttrArg>) {
+    out.extend(
+        entries
+            .into_iter()
+            .map(|(key, value)| AttrArg { key, value }),
+    );
+}
+
+/// The `#[reflect(...)]` and `#[replicated(...)]` on the type itself, in source order.
+fn type_attrs(attrs: &[Attribute], type_name: &str) -> Result<Vec<AttrArg>> {
     let mut out = Vec::new();
-    for attr in attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+    let mut foreign = foreign::Reader::new(Place::Type(type_name));
+    for attr in attrs {
+        if let Some(entries) = foreign.read(attr)? {
+            push_foreign(entries, &mut out);
+            continue;
+        }
+        if !attr.path().is_ident("reflect") {
+            continue;
+        }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("attr") {
                 parse_attr_list(&meta, &mut out)
@@ -263,7 +295,15 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
             hints: Vec::new(),
             doc: doc_text(&field.attrs),
         };
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+        let mut foreign = foreign::Reader::new(Place::Field(&field_name));
+        for attr in &field.attrs {
+            if let Some(entries) = foreign.read(attr)? {
+                push_foreign(entries, &mut parsed.attrs);
+                continue;
+            }
+            if !attr.path().is_ident("reflect") {
+                continue;
+            }
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("skip") {
                     parsed.skip = true;
@@ -288,7 +328,9 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
         if parsed.skip && (parsed.default || !parsed.attrs.is_empty() || !parsed.hints.is_empty()) {
             return Err(Error::new_spanned(
                 field,
-                format!("field `{field_name}` is `skip`, so it takes no other reflect attribute"),
+                format!(
+                    "field `{field_name}` is `skip`, so it takes no other reflect or net attribute"
+                ),
             ));
         }
         parsed.name = name;
@@ -363,6 +405,7 @@ fn from_fields(shape: &Fields, fields: &[Field]) -> TokenStream {
 }
 
 fn variant_name(variant: &syn::Variant) -> Result<String> {
+    foreign::reject_all(&variant.attrs, Place::Variant(&variant.ident.to_string()))?;
     let mut name = variant.ident.to_string();
     for attr in variant
         .attrs
@@ -389,7 +432,7 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
 fn expand(input: DeriveInput) -> Result<TokenStream> {
     let ident = &input.ident;
     let type_name = ident.to_string();
-    let attrs = attr_tokens(&type_attrs(&input.attrs)?);
+    let attrs = attr_tokens(&type_attrs(&input.attrs, &type_name)?);
 
     let mut generics = input.generics.clone();
     for param in &mut generics.params {
@@ -556,4 +599,74 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn keys(attrs: &[AttrArg]) -> Vec<(&str, Option<&str>)> {
+        attrs
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn type_attrs_keep_source_order_across_reflect_and_replicated() {
+        let attrs: Vec<Attribute> = vec![
+            parse_quote!(#[reflect(attr(a))]),
+            parse_quote!(#[replicated(channel = snapshot)]),
+            parse_quote!(#[reflect(attr(b = "x"))]),
+        ];
+        let out = type_attrs(&attrs, "Health").unwrap();
+        assert_eq!(
+            keys(&out),
+            vec![
+                ("a", None),
+                ("replicated", None),
+                ("replicated.channel", Some("snapshot")),
+                ("b", Some("x")),
+            ]
+        );
+    }
+
+    #[test]
+    fn reflect_attr_keys_cannot_take_a_foreign_namespace() {
+        for (ns, attr) in [
+            ("replicated", parse_quote!(#[reflect(attr(replicated))])),
+            ("net", parse_quote!(#[reflect(attr(net = "x"))])),
+        ] {
+            let attr: Attribute = attr;
+            let message = type_attrs(&[attr], "Health")
+                .err()
+                .expect("reserved key accepted")
+                .to_string();
+            assert_eq!(
+                message,
+                format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it")
+            );
+        }
+    }
+
+    #[test]
+    fn an_enum_carries_its_replicated_attrs() {
+        let input: DeriveInput = parse_quote! {
+            #[replicated(channel = event)]
+            enum Stance {
+                Idle,
+                Moving { #[net(bits = 4)] speed: u8 },
+            }
+        };
+        let out = expand(input).unwrap().to_string();
+        for key in [
+            "\"replicated\"",
+            "\"replicated.channel\"",
+            "\"event\"",
+            "\"net.bits\"",
+        ] {
+            assert!(out.contains(key), "{key} missing from {out}");
+        }
+    }
 }

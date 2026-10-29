@@ -24,6 +24,8 @@
 
 **Done.** `#[derive(Reflect)]` in `euc_reflect_macros` (named, tuple and unit structs and enums; `skip`, `default`, `rename`, opaque `attr(...)` and typed `hint(...)` field attributes; `Reflect` bounds on type parameters), with `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` from REFL-01 and a `TypeRegistry` in name order. `EditorHint` covers range, step, unit, tooltip, hidden and read-only, and `TypeInfo::json_schema` writes the range as `minimum` and `maximum`. A range may give one end (`range(min = 0)`); the open end is infinite and the schema leaves it out. `u8`, `u16` and `u32` are stored as `I64`; `Vec<T>` is a list, a fixed-size array `[T; N]` a list of exactly `N` items, and `Option<T>` an enum of `Some` and `None`. The older `derive_reflect!` is a deprecated alias. RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches. `FieldInfo::optional` says whether a field has `#[reflect(default)]`, so a migration knows which new fields load without a value (SCRIPT-02). `FieldInfo::doc` holds the field's doc comment, lines joined by spaces, which agent tool schemas use as the field's description (MCP-01); a type that does not implement `Reflect` where one is needed gets the error "`T` is not a reflected type" with a note to derive it.
 
+**Done (replication attributes, REFL-04, review).** `#[net(k = v, ..)]` on fields (named, tuple and enum variant fields) and `#[replicated(..)]` on types are stored as `net.<k>` and `replicated`/`replicated.<k>` attrs with canonical text values, in one pass in source order alongside `#[reflect(attr(..))]`. `derive(Reflect)` declares only `net`; `#[replicated]` resolves once replication's `derive(Replicated)` declares it (REPL-01), so its end-to-end fixture moves to REPL-02 and the reading is unit-tested in `euc_reflect_macros`. Misplaced attributes, empty `#[net()]`, duplicate keys, non-word keys and values outside the grammar are compile errors with spans (`compile_fail` doctests on `euc_reflect::Reflect`); key names and meanings are left to the owners.
+
 **Done (settings files reader, REFL-09).** `settings::files`, behind the non-default `project-files` feature, finds every `<module>.settings.ron` under `docs/game-engine/modules/` (`load_catalogue`), reads and writes saved values in a `config/` folder (`load_values`, `save_value`, `config_dir`) and lists the games (`games`). It is for tools: a packaged game has no `docs/` folder. `euc_knowledge` re-exports it under its old paths and keeps the project check, which needs the module specs.
 
 **Still to do.** The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
@@ -72,6 +74,19 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 3. **`TypeRegistry`**: process-wide map from stable type name (`euc_physics::RigidBody`) to `TypeInfo`. `seal()` after plugin startup makes reads lock-free. Hot reload builds a new registry, runs migrations, then swaps.
 4. **`TypeInfo`**: struct, tuple struct, enum, list, map, primitive, opaque. Each field has a stable `field_id: u16` assigned by declaration order in v1 and never reused after removal (the id is stored in the derive, not recomputed from the live order).
 5. **`FieldAttr`**: `range`, `unit` (`"m"`, `"s"`, `"rad"`, `"kg"`), `EditorHint` (slider, colour, euler degrees, asset picker, multiline), default literal. Unknown attributes are kept as `Attr { name, value }` so `#[replicated(...)]` and `#[net(...)]` round-trip without this crate parsing them.
+
+   > **Resolution (delegated review, 2026-10-29, REFL-04; project review record
+   > `reviews/refl04-replication-attrs-decision.md`):** Foreign attributes are stored as
+   > `Attr { key, value: Option<&'static str> }` in `TypeInfo::attrs` and `FieldInfo::attrs` (the
+   > built names; the sketch's `FieldAttr::extra` and `Attr { name, value }` are superseded). A
+   > type's `#[replicated(k = v, ..)]` becomes `replicated` (marker, no value) followed by
+   > `replicated.<k>` entries. A field's `#[net(k = v, ..)]` becomes `net.<k>` entries. Entries keep
+   > source order. Values are canonical text in the attribute value grammar below. `derive(Reflect)`
+   > declares `net` as a helper. It reads `replicated` but does not declare it: replication's
+   > `derive(Replicated)` does, so `#[replicated]` without that derive is a compile error. The derive
+   > rejects misplaced attributes, empty `#[net()]` and `#[replicated()]`, duplicate keys, non-word
+   > keys and values outside the grammar. `replicated` and `net` are reserved: a
+   > `#[reflect(attr(..))]` key cannot take either name. It never checks key names or meanings.
 6. **Binary format (`MERF`)**: little-endian, packed, versioned, prefixed by the type's schema hash. POD structs marked `#[reflect(plain)]` memcpy. Others write a presence bitset keyed by `field_id`.
 7. **Text adapters**: RON for assets and golden files (diff-friendly), JSON for agents and MCP. Both go through `Value`, not through a second derive. `Serializer` and `Deserializer` are the traits those adapters implement.
 8. **`Migration`**: a function from version N to N+1 on `Value`. Loading version N applies the chain up to current. A missing step is a hard error. Adding a field with a default needs no migration; removing or renaming does.
@@ -381,6 +396,7 @@ specifies. `Entity` and `AssetId` stay opaque: the impls live next to those type
 - **RON**: human-editable assets and golden files. Structs are named maps (`(field: value)`), enums are `Variant(payload)`, floats print with enough digits to round-trip (`f64` via the math doc's 17 significant digits for `WorldPos`).
 - **JSON**: agent and MCP payloads. Field names, not field ids. Enums are `{"variant": "...", "payload": ...}`. Numbers that do not fit `i64`/`u64` exactly are strings (`"u128"` for `AssetId`).
 - **JSON Schema 2020-12**: `$schema` set, `$id` = `euc://schema/<type_name>/<version>`, `additionalProperties: false` on structs. Ranges become `minimum`/`maximum`. Units become `x-euc-unit`. Hints become `x-euc-hint`. Opaque handles become `{type: string, x-euc-hint: entity|asset}`.
+- **Attribute value grammar** (Resolution, delegated review, 2026-10-29, REFL-04): a string literal without a suffix is stored as its contents; an integer as base-10 digits without underscores or suffix; a float as written without underscores or suffix; a number's suffix must be one of Rust's (`i8`..`i128`, `isize`, `u8`..`u128`, `usize`, `f32`, `f64`); either may have a leading `-`; `true`/`false`; a word or `::` path without spaces, raw identifiers stored without `r#`; a range `[number](..|..=)[number]` with at least one end and no spaces, where `..=` always has an end. A bare key has no value. Anything else is a compile error. The owner of a namespace parses the text; reflection does not.
 - **Patch JSON**: `{type, ops: [{op, path, value?}]}` where `path` is `/field_name/0/...` (names, not ids) so agents can write patches without the binary field table. Apply resolves names through `TypeInfo`.
 - **Migration modules**: a `migrations/<type_name>.rs` file per historical step, registered at startup. They are code, not data, and they are human-reviewed.
 - **Cvar file** (`cvars.ron`, user config, written by the editor): `{name: value}` for non-default cvars only. Restart-pending values are stored but not applied until the next boot; the file records `"pending": true` beside them.
@@ -425,7 +441,7 @@ Kernel, ECS and every higher crate register their own `#[cvar]` statics. Memory'
 - **Kernel → reflect**: [runtime-kernel](runtime-kernel.md) asks to depend on us for `#[cvar]`. Accepted from this side. We will not take a dependency back.
 - **Memory cvars stay in diagnostics**: [memory](memory.md) explicitly assigns mirrors to diagnostics and rejects a memory → reflection edge. We do not also register `mem.*`. If both crates did, the second registration would fail.
 - **Schema shape**: [engine-mcp](../ai-tooling/engine-mcp.md) requires JSON Schema 2020-12, stable `$id`, `x-euc-unit`, `minimum`/`maximum`. `SchemaExport` does that.
-- **Replication attributes**: [replication](../networking/replication.md) says field-level `#[net]` is read through us, while the `#[replicated]` macro stays in `euc_replication_macros`. We store opaque `Attr`s. We do not define `Replicated`, `ReplicationRegistry`, or `#[rpc]`.
+- **Replication attributes**: [replication](../networking/replication.md) says field-level `#[net]` is read through us, while the `#[replicated]` macro stays in `euc_replication_macros`. We store opaque `Attr`s. We do not define `Replicated`, `ReplicationRegistry`, or `#[rpc]`. Resolution (delegated review, 2026-10-29, REFL-04): replication declares replicated state with `#[derive(Replicated)]` instead of an attribute macro. An attribute macro after `#[derive(Reflect)]` cannot add to reflection's output, and a derive helper of the same name silently shadows it. Reflection stores `replicated` and `net` and declares only `net`.
 - **`AgentSurface` for a crate below L6**: same `euc_agent_surface` + `tools` exception engine-mcp requested. No dependency on `euc_engine_mcp`.
 - **Settings files reader**: [materials-shaders](../rendering/materials-shaders.md), [player-settings](../gameplay/player-settings.md) and [navigation](../game-ai/navigation.md) need to read the settings catalogue and saved values from their agent surfaces, below `euc_knowledge`'s layer. Accepted (REFL-09): the reader lives in `settings::files` behind `project-files`; `euc_knowledge` re-exports it.
 - **`LocKey`**: [ui-runtime](../gameplay/ui-runtime.md), [gameplay-framework](../gameplay/gameplay-framework.md), [player-settings](../gameplay/player-settings.md) and [narrative-cinematics](../gameplay/narrative-cinematics.md) asked for the newtype and its `const` hash to live here. Accepted. Gameplay uses `LocKey` directly, with no wrapper type; string tables and lookup stay in ui-runtime.
@@ -539,7 +555,7 @@ parse `#[replicated]` here.
 3. `#[reflect(plain)]` is only legal when a `const` assert says the bytes match the Rust layout.
 4. No `serde` type in the public API.
 5. `as_value` is not for per-tick code.
-6. Do not interpret `#[replicated]` or `#[net]`. Store them as `Attr`.
+6. Do not interpret `#[replicated]` or `#[net]`. Store them as `Attr` (`replicated`, `replicated.<k>`, `net.<k>`) with canonical text values; check syntax and placement only.
 7. `#![forbid(unsafe_code)]`.
 
 ### Known traps for agents
@@ -594,6 +610,7 @@ attributes at P3 (opaque `Attr`s, not a second parser), v2 at P4, v3 at P7.
 - **Linker registration on consoles.** `inventory`/`linkme` may not see the slice. Mitigation: explicit registration list as a tested fallback before P6 console work.
 - **Hash stability vs rustfmt.** The canonical description is generated, not hand-formatted. Mitigation: the golden `registry.json` is what CI diffs, and the hash input is a single function with a unit test.
 - **`f64` in JSON.** Agents and JSON both mishandle large integer ids. Mitigation: `AssetId` and `Entity` are strings in JSON, documented in the schema `x-euc-hint`.
+- **Note (REFL-04):** the canonical type description for the schema hash includes `attr_name=value`. When the schema hash is built, a person should decide whether dotted (foreign) keys are part of it. Lean: exclude them, so a quantisation change does not alter save or snapshot hashes; replication hashes its own parsed registry.
 - **Open question**: should `#[reflect(plain)]` types skip the per-field presence bitset forever, or only in v1? Current lean: plain means "no migration other than a version bump that rejects old bytes". Anything that needs a defaulted new field cannot be plain.
 
 ## Design decisions

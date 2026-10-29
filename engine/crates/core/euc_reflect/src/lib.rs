@@ -60,6 +60,110 @@ pub mod settings;
 ///     handle: Handle,
 /// }
 /// ```
+///
+/// Foreign attributes (REFL-04) are checked for syntax and placement only. Each case below has
+/// one thing wrong, named with the expected error.
+///
+/// `#[net]` goes on fields only, not on the type ("`#[net]` is not allowed on type `S`"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[net(bits = 8)]
+/// struct S {
+///     x: u8,
+/// }
+/// ```
+///
+/// nor on an enum variant ("`#[net]` is not allowed on variant `A`"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// enum E {
+///     #[net(bits = 8)]
+///     A,
+/// }
+/// ```
+///
+/// A `#[net]` value is a literal, a name or a range, not a call ("not a literal, a name or a
+/// range"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[net(range = foo(1))]
+///     x: u8,
+/// }
+/// ```
+///
+/// nor a nested list ("not a nested list"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[net(range(min = 0))]
+///     x: u8,
+/// }
+/// ```
+///
+/// A key appears once per field ("key `bits` appears twice"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[net(bits = 8)]
+///     #[net(bits = 9)]
+///     x: u8,
+/// }
+/// ```
+///
+/// An empty `#[net()]` is refused ("is empty"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[net()]
+///     x: u8,
+/// }
+/// ```
+///
+/// A skipped field takes no `#[net]` ("takes no other reflect or net attribute"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[reflect(skip)]
+///     #[net(bits = 8)]
+///     x: u8,
+/// }
+/// ```
+///
+/// A `#[net]` key is one plain word ("one plain word"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct S {
+///     #[net(a::b = 1)]
+///     x: u8,
+/// }
+/// ```
+///
+/// Reflect reads `#[replicated]` on a type but does not declare it: replication's
+/// `derive(Replicated)` does, so without that derive the attribute does not resolve ("cannot find
+/// attribute `replicated`"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[replicated(condition = All)]
+/// struct S;
+/// ```
+///
+/// `replicated` and `net` are reserved: a reflect `attr` key cannot take either name.
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(attr(replicated))]
+/// struct S;
+/// ```
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
