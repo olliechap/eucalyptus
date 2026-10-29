@@ -19,6 +19,11 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }
 euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
+# Hit-registration scenarios (VER-04) play shots through gameplay's weapons and damage.
+euc_gameplay = { workspace = true }
+euc_gameplay_weapons = { workspace = true }
+euc_math = { workspace = true }
+euc_physics = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }
 euc_rhi = { workspace = true }
@@ -30,7 +35,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_engine_mcp = { workspace = true }
-euc_math = { workspace = true }
 euc_renderer = { workspace = true }
 euc_verify_harness = { workspace = true }
 
