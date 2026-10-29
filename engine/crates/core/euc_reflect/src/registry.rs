@@ -19,8 +19,12 @@ pub enum TypeKind {
     Opaque,
 }
 
-/// An attribute from `#[reflect(attr(key))]` or `#[reflect(attr(key = "value"))]`. Reflection
-/// does not interpret it: each module reads its own keys.
+/// An attribute from `#[reflect(attr(key))]` or `#[reflect(attr(key = "value"))]`, or one
+/// reflection stores for another module: `replicated` (a marker with no value) and
+/// `replicated.<k>` from a type's `#[replicated(..)]`, and `net.<k>` from a field's `#[net(..)]`,
+/// with values as canonical text in the attribute value grammar. `replicated` and `net` are
+/// reserved, so no reflect `attr` key takes either name. Reflection does not interpret any of
+/// them: each module reads its own keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
     pub key: &'static str,
