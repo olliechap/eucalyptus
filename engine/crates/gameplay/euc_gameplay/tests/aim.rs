@@ -249,3 +249,67 @@ fn bots_look_so_the_aim_line_meets_the_point() {
     let want = look_angles(p.relative_to(eye(&plain)));
     assert!((yaw - want.0).abs() < 1e-6 && (pitch - want.1).abs() < 1e-6);
 }
+
+#[test]
+fn eye_of_follows_crouch_and_pawn_eye() {
+    // The default eye, standing.
+    let mut h = scene(&[], None);
+    let at = |h: &TraversalHarness| eye_of(&h.world, h.pawn).unwrap().relative_to(h.position());
+    assert!((at(&h).y - 1.6).abs() < 1e-6 && at(&h).x == 0.0 && at(&h).z == 0.0);
+    // A `PawnEye` overrides it.
+    h.world
+        .insert(h.pawn, PawnEye { eye_height_m: 1.75 })
+        .unwrap();
+    assert!((at(&h).y - 1.75).abs() < 1e-6);
+    // Crouched, it drops the default rig's 0.7 m without an aim rig...
+    for _ in 0..3 {
+        h.step(MoveIntent::idle_at(0.0).with_crouch());
+    }
+    assert!(h.world.get::<CharacterMovement>(h.pawn).unwrap().crouched);
+    assert!((at(&h).y - 1.05).abs() < 1e-6, "{:?}", at(&h));
+    // ...and the rig's own drop with one.
+    let rig = AimRig {
+        crouch_drop: 0.5,
+        ..AimRig::default()
+    };
+    h.world.insert(h.pawn, rig).unwrap();
+    assert!((at(&h).y - 1.25).abs() < 1e-6);
+}
+
+#[test]
+fn eye_of_reads_only_pawn_state() {
+    // World 1: a crouched pawn with an eye and an aim rig, and a first-person camera whose own eye
+    // height is something else.
+    let mut h = scene(&[], None);
+    h.world
+        .insert(h.pawn, PawnEye { eye_height_m: 1.75 })
+        .unwrap();
+    let rig = AimRig {
+        crouch_drop: 0.5,
+        ..AimRig::default()
+    };
+    h.world.insert(h.pawn, rig).unwrap();
+    let mut camera = CameraRig::first_person();
+    camera.params.eye_height = 1.9;
+    let controller = h.controller;
+    h.world.insert(controller, camera).unwrap();
+    for _ in 0..3 {
+        h.step(MoveIntent::idle_at(0.0).with_crouch());
+    }
+    // World 2: a bare world holding only the pawn's replicated components.
+    let mut bare = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    let pawn = bare.spawn();
+    let t = *h.world.get::<euc_physics::WorldTransform>(h.pawn).unwrap();
+    let m = h.world.get::<CharacterMovement>(h.pawn).unwrap().clone();
+    bare.insert(pawn, t).unwrap();
+    bare.insert(pawn, m).unwrap();
+    bare.insert(pawn, PawnEye { eye_height_m: 1.75 }).unwrap();
+    bare.insert(pawn, rig).unwrap();
+    let a = eye_of(&h.world, h.pawn).unwrap();
+    let b = eye_of(&bare, pawn).unwrap();
+    assert_eq!(
+        (a.0.x.to_bits(), a.0.y.to_bits(), a.0.z.to_bits()),
+        (b.0.x.to_bits(), b.0.y.to_bits(), b.0.z.to_bits())
+    );
+    assert!((a.relative_to(h.position()).y - 1.25).abs() < 1e-6);
+}

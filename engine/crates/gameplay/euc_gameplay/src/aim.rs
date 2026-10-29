@@ -3,7 +3,7 @@
 //!
 //! Over-the-shoulder aim converges: the aim line runs from the shoulder point along the pawn's
 //! look, the target point is the first thing on that line (or the point at `target_range_m`),
-//! and the shot leaves the eye (the weapons crate's `AimOrigin`) toward the target point.
+//! and the shot leaves the pawn's eye ([`eye_of`], from [`PawnEye`]) toward the target point.
 //! What the reticle covers is what the shot hits, unless something stands between the pawn and
 //! the target, which then takes the hit.
 //!
@@ -21,6 +21,49 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::{look_angles, resolve_hit, CharacterMovement, PawnInput};
+
+/// On a pawn: its standing eye height above the feet. The camera, every weapon delivery and
+/// bots' aim read it through [`eye_of`]. A pawn without one has the default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PawnEye {
+    pub eye_height_m: f32,
+}
+
+impl Default for PawnEye {
+    fn default() -> Self {
+        Self { eye_height_m: 1.6 }
+    }
+}
+
+impl Component for PawnEye {}
+
+/// `pawn`'s eye: its feet plus [`PawnEye`] (or the default), less [`AimRig::crouch_drop`] (or the
+/// default rig's) while [`CharacterMovement::crouched`]. `None` without a `WorldTransform`.
+///
+/// It reads only replicated pawn state, never the camera or a setting, so a rewound server gets
+/// the same eye the client shot from.
+pub fn eye_of(world: &World, pawn: Entity) -> Option<WorldPos> {
+    let feet = world.get::<WorldTransform>(pawn)?.position;
+    let height = world
+        .get::<PawnEye>(pawn)
+        .copied()
+        .unwrap_or_default()
+        .eye_height_m;
+    let crouched = world
+        .get::<CharacterMovement>(pawn)
+        .is_some_and(|m| m.crouched);
+    let drop = if crouched {
+        world
+            .get::<AimRig>(pawn)
+            .copied()
+            .unwrap_or_default()
+            .crouch_drop
+    } else {
+        0.0
+    };
+    Some(feet.offset(Vec3::UP * (height - drop)))
+}
 
 /// Which shoulder the aim line (and the camera) sits over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

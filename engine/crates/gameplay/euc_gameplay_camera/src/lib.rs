@@ -61,7 +61,8 @@ pub struct CameraParams {
     /// Seconds for the view to catch up with the look input. 0 is no lag.
     pub rotation_lag: f32,
     pub fov_deg: f32,
-    /// First-person eye height above the feet, metres.
+    /// First-person eye height above the feet, metres, for a target that is not a pawn. A
+    /// pawn's eye is `euc_gameplay::PawnEye`, the one its shots leave.
     pub eye_height: f32,
     /// Radius of the sweep that keeps the camera out of walls.
     pub collision_radius: f32,

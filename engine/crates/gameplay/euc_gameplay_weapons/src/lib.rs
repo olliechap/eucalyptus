@@ -25,7 +25,9 @@ pub use ballistics::{
 pub use def::{DamageProfile, Delivery, FireMode, WeaponDef, WeaponId, WeaponLibrary};
 pub use plugin::{WeaponsPlugin, WEAPONS};
 pub use recoil::{shot_direction, shot_rng, RecoilPattern, RecoilState, SpreadModel};
+#[allow(deprecated)]
+pub use weapon::AimOrigin;
 pub use weapon::{
-    aim_of, look_from_eye, run_weapons, trace_hitscan, ActiveWeapon, AimOrigin, ShotHit, Weapon,
-    WeaponEvent, WeaponFired, WeaponState,
+    aim_of, look_from_eye, run_weapons, trace_hitscan, ActiveWeapon, ShotHit, Weapon, WeaponEvent,
+    WeaponFired, WeaponState,
 };

@@ -886,6 +886,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Cameras in `euc_gameplay_camera`, a peer of `euc_gameplay` that re-exports it; converging over-the-shoulder aim (`AimRig`, `AimStance`, `solve_aim`) so third-person shots land on the reticle, with weapons and bots on the aim solve and the camera cosmetic (GAME-12, review).
 - The root camera paths (`euc_gameplay::CameraRig` and five more) are deprecated aliases; `euc_gameplay::camera` and `euc_gameplay_camera` are the paths (GAME-22, review).
 - Per-frame camera presentation: `present_cameras` runs the rigs each frame with input's late-latched look, opted into with `CameraPresentation::Frame`; simulation never sees it (GAME-24, review).
+- One pawn eye (`PawnEye`, `eye_of`) for the first-person camera, every weapon delivery and bots' aim, standing and crouched; `AimOrigin` deprecated (GAME-26, review).
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - The `gameplay_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (GAME-25, review).
@@ -1115,7 +1116,7 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - No game has gates now: the P2 game's bot and screenshot gates went with it in October 2026.
 - `euc_verify_bots`: `PlaytestBot` and `Detector`, scripted (waypoint scripts) and explorer (Go-Explore with snapshots, scored on coverage) bots that act only through `InputFrame`s on a `BotWorld`, `BotRun`, stuck, fall-through, out-of-bounds, physics-explosion and hitch detectors from `verify.detect.*`, and a fixture grid map (VER-03, review).
 - `SessionWorld`: bots on engine-mcp sessions through `input_inject` and the new `session_observe`, the soft-lock detector, one restoring bot per run, per-world hitch, and `bench_bot_act` against the 50 µs limit (VER-11, review).
-- Hit-registration scenarios: `euc_verify_bots::hitreg` plays `HitCase`s (hitscan, projectile or melee at a target on a constant path) through the player path in a fixed scene, with 22 cases whose hit, miss, zone and damage are worked out by hand, run twice for determinism (VER-04, review).
+- Hit-registration scenarios: `euc_verify_bots::hitreg` plays `HitCase`s (hitscan, projectile or melee at a target on a constant path) through the player path in a fixed scene, with 23 cases (one crouched, GAME-26) whose hit, miss, zone and damage are worked out by hand, run twice for determinism (VER-04, review).
 
 **To do**
 - **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; gates opting into quarantine; goldens per extra GPU class.

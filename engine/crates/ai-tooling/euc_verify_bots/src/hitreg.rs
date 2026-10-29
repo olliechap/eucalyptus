@@ -10,8 +10,9 @@
 //! registered. P3b runs the same cases over the network.
 //!
 //! The scene is fixed so outcomes can be worked out by hand:
-//! - the shooter's eye is at [`EYE`] (the runner sets its eye height once the pawn has settled on
-//!   the floor, so to within 1e-6 m); aim points and target positions are world positions;
+//! - the shooter's eye is at [`EYE`] (the runner sets its `PawnEye` once the pawn has settled on
+//!   the floor, so to within 1e-6 m), or 0.7 m lower for a crouched case; aim points and target
+//!   positions are world positions;
 //! - the target's feet start at [`TargetPath::start`] and move by `velocity × tick / 60` at the
 //!   start of each tick, before the tick runs, so a shot fired on tick `t` meets the target at
 //!   `start + velocity × t / 60` (projectiles meet it where it is on the tick they reach it);
@@ -25,11 +26,11 @@ use euc_ecs::{Entity, World};
 use euc_gameplay::harness::{wp, GreyboxBuilder, TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::{
     AttributeSet, AttributeSetDef, CombatPlugin, DamageTaker, Damaged, HitZone, HitZoneCollider,
-    MoveIntent, MovementParams, PawnActions, RespawnRules, TagRegistry, TagTable,
+    MoveIntent, MovementParams, PawnActions, PawnEye, RespawnRules, TagRegistry, TagTable,
 };
 use euc_gameplay_weapons::{
-    ActiveWeapon, AimOrigin, DamageProfile, Delivery, FireMode, RecoilPattern, SpreadModel, Weapon,
-    WeaponDef, WeaponLibrary, WeaponsPlugin,
+    ActiveWeapon, DamageProfile, Delivery, FireMode, RecoilPattern, SpreadModel, Weapon, WeaponDef,
+    WeaponLibrary, WeaponsPlugin,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{Collider, RigidBody, ShapeRef, WorldTransform};
@@ -98,6 +99,9 @@ pub struct HitCase {
     pub target: TargetPath,
     /// Ticks to run.
     pub ticks: u32,
+    /// The shooter crouches from the start, so its eye is `AimRig::crouch_drop` (0.7 m) lower.
+    #[serde(default)]
+    pub crouched: bool,
 }
 
 /// One hit the damage pipeline registered on the target.
@@ -114,6 +118,8 @@ pub struct CaseRun {
     pub hits: Vec<RegisteredHit>,
     /// The target's health at the end.
     pub health: f32,
+    /// The shooter's eye the case looked from (`euc_gameplay::eye_of` after settling).
+    pub eye: [f64; 3],
 }
 
 /// A failure to build a case's world.
@@ -179,7 +185,12 @@ fn at(a: [f64; 3]) -> WorldPos {
 
 /// The yaw and pitch that look from [`EYE`] at `point`.
 pub fn aim_angles(point: [f64; 3]) -> (f32, f32) {
-    let d = [point[0] - EYE[0], point[1] - EYE[1], point[2] - EYE[2]];
+    aim_angles_from(EYE, point)
+}
+
+/// The yaw and pitch that look from `eye` at `point`.
+pub fn aim_angles_from(eye: [f64; 3], point: [f64; 3]) -> (f32, f32) {
+    let d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
     let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
     // `look_dir(yaw, pitch)` is (-sin yaw cos pitch, sin pitch, -cos yaw cos pitch).
     let yaw = (-d[0]).atan2(-d[2]);
@@ -240,18 +251,16 @@ fn scene(case: &HitCase) -> Result<Scene, String> {
         .map_err(|e| e.to_string())?;
 
     // Let the pawn come to rest on the floor (its capsule settles a skin's width above it),
-    // then set its eye height so the eye is at `EYE`.
+    // crouched if the case says so, then set its standing eye height so the standing eye is at
+    // `EYE`.
     for _ in 0..SETTLE_TICKS {
-        h.step(MoveIntent {
-            look_yaw: FACE_PLUS_X,
-            ..MoveIntent::default()
-        });
+        h.step(intent(case, FACE_PLUS_X, 0.0, false));
     }
     let rest = h.position();
     h.world
         .insert(
             h.pawn,
-            AimOrigin {
+            PawnEye {
                 eye_height_m: (EYE[1] - rest.0.y) as f32,
             },
         )
@@ -291,6 +300,23 @@ fn scene(case: &HitCase) -> Result<Scene, String> {
     Ok(Scene { h, body, head })
 }
 
+fn intent(case: &HitCase, yaw: f32, pitch: f32, fire: bool) -> MoveIntent {
+    let intent = MoveIntent {
+        look_yaw: yaw,
+        look_pitch: pitch,
+        actions: PawnActions {
+            fire,
+            ..PawnActions::default()
+        },
+        ..MoveIntent::default()
+    };
+    if case.crouched {
+        intent.with_crouch()
+    } else {
+        intent
+    }
+}
+
 /// The target's feet at `tick`.
 pub fn target_feet(path: &TargetPath, tick: u32) -> [f64; 3] {
     let t = f64::from(tick) / f64::from(TICK_HZ);
@@ -308,7 +334,10 @@ pub fn run_case(case: &HitCase) -> Result<CaseRun, HitCaseError> {
         message,
     };
     let Scene { mut h, body, head } = scene(case).map_err(err)?;
-    let (yaw, pitch) = aim_angles(case.aim_at);
+    // Look from the pawn's own eye, standing or crouched (GAME-26).
+    let eye = euc_gameplay::eye_of(&h.world, h.pawn)
+        .ok_or_else(|| err("the shooter has no transform".into()))?;
+    let (yaw, pitch) = aim_angles_from([eye.0.x, eye.0.y, eye.0.z], case.aim_at);
     let mut hits = Vec::new();
     for tick in 0..case.ticks {
         let feet = at(target_feet(&case.target, tick));
@@ -318,16 +347,7 @@ pub fn run_case(case: &HitCase) -> Result<CaseRun, HitCaseError> {
                 WorldTransform::at(feet.offset(Vec3::new(0.0, y as f32, 0.0))),
             );
         }
-        let intent = MoveIntent {
-            look_yaw: yaw,
-            look_pitch: pitch,
-            actions: PawnActions {
-                fire: tick == case.fire_tick,
-                ..PawnActions::default()
-            },
-            ..MoveIntent::default()
-        };
-        h.step(intent);
+        h.step(intent(case, yaw, pitch, tick == case.fire_tick));
         hits.extend(
             h.world
                 .read_events::<Damaged>()
@@ -345,5 +365,9 @@ pub fn run_case(case: &HitCase) -> Result<CaseRun, HitCaseError> {
         .get::<AttributeSet>(body)
         .and_then(|a| a.current("health"))
         .unwrap_or(f32::NAN);
-    Ok(CaseRun { hits, health })
+    Ok(CaseRun {
+        hits,
+        health,
+        eye: [eye.0.x, eye.0.y, eye.0.z],
+    })
 }

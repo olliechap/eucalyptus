@@ -107,7 +107,8 @@ counter.
 
 **Done when.** `cargo test -p euc_netcode -p euc_physics -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
-**Review.** A person reviews: the client never decides a hit.
+**Review.** A person reviews: the client never decides a hit. The server takes each shot's origin and direction from gameplay's `aim_of` (eye from
+`eye_of`) on the shooter's state at the fire tick; a claim's `origin` is compared with it, never used.
 
 ### NETC-07 Projectiles, favour cap and cover rule
 
