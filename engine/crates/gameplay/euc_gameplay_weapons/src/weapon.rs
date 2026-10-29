@@ -79,8 +79,24 @@ pub struct ActiveWeapon(pub Entity);
 
 impl Component for ActiveWeapon {}
 
+// GAME-26: `AimOrigin` is now the pawn's one eye, `euc_gameplay::PawnEye`, under its old name.
+// Every old use (import, struct literal, `get`, `insert`) builds and warns; nothing fails to
+// compile. What it does changes without a warning, so a game that set it should check:
+// - it now moves the first-person camera too, and drops by `AimRig::crouch_drop` when crouched;
+// - `CameraParams::eye_height` no longer applies to pawns: set `PawnEye` instead;
+// - bots aim from `PawnEye`, not `Perception::eye_height_m`;
+// - `PawnEye` is reflected, so it is in snapshots and state hashes.
+// Remove the alias in a later release.
 /// The pawn's eye height, now one component the camera reads too (GAME-26).
-#[deprecated(note = "use euc_gameplay::PawnEye, which the camera reads too")]
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// let _ = euc_gameplay_weapons::AimOrigin { eye_height_m: 1.6 };
+/// ```
+#[deprecated(
+    since = "0.1.0",
+    note = "use euc_gameplay::PawnEye, which the camera reads too"
+)]
 pub type AimOrigin = euc_gameplay::PawnEye;
 
 /// What a shot hit.

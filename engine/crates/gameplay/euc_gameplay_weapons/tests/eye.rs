@@ -126,6 +126,35 @@ fn first_person_shot_lands_on_the_crosshair() {
 }
 
 #[test]
+fn frame_presentation_looks_from_the_pawn_eye() {
+    let mut h = shooter(&scene());
+    let (controller, pawn) = (h.controller, h.pawn);
+    h.world.insert_resource(CameraPresentation::Frame);
+    h.world
+        .insert(controller, CameraRig::first_person())
+        .unwrap();
+    h.world
+        .insert(pawn, PawnEye { eye_height_m: 1.75 })
+        .unwrap();
+    for _ in 0..6 {
+        h.step(look(0.0, true, false));
+    }
+    assert!(h.world.get::<CharacterMovement>(pawn).unwrap().crouched);
+    let latched = euc_input::LatchedView {
+        view: euc_input::ViewAngles {
+            yaw: FACE_PLUS_X + 0.2,
+            pitch: 0.1,
+        },
+        ..euc_input::LatchedView::default()
+    };
+    present_cameras(&mut h.world, 1.0 / 240.0, Some((controller, &latched)));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let eye = eye_of(&h.world, pawn).unwrap();
+    assert!(dist(view.position, eye) < 1e-5, "{view:?} {eye:?}");
+    assert!((eye.0.y - (h.position().0.y + 1.05)).abs() < 1e-5);
+}
+
+#[test]
 fn crouched_third_person_shot_leaves_the_crouched_eye() {
     let mut h = shooter(&scene());
     let pawn = h.pawn;
@@ -157,6 +186,7 @@ fn crouched_bot_hits_what_it_looks_at() {
         .add_player(2, MovementParams::default(), wp(0.0, 0.0, 5.0), FACE_PLUS_X)
         .unwrap();
     give_rifle(&mut h, bot);
+    h.world.insert(bot, PawnEye { eye_height_m: 1.75 }).unwrap();
     // A target box 5 m in front of the bot; aim at its chest.
     let target = h.world.spawn();
     h.world

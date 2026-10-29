@@ -309,7 +309,8 @@ for windowed clients is GAME-29. Provisional on: GAME-12 (review), INPUT-02 (rev
 | P3b | L | NETC-03 | todo |
 
 **Goal.** Movement, weapons and effects declare what they predict; prediction keys tie a client's
-predicted fire and effects to the server's confirmation or rejection.
+predicted fire and effects to the server's confirmation or rejection. `PawnEye`, `AimRig` and `AimStance` are
+replicated with the pawn, so the server's eye and aim match the client's.
 
 **Tests.** The prediction-consistency test; rejected fire rolls back ammo and effects.
 
@@ -428,8 +429,8 @@ module's spec.
 
 **Goal.** A pawn has one eye, a pure function of its replicated state, and the first-person camera,
 every weapon delivery and bots' aim start from it, standing or crouched. Today the camera's eye is
-`feet + CameraParams::eye_height (1.65) − AimRig::crouch_drop` when crouched (`gameplay.camera`),
-weapons' `look_from_eye` uses `feet + AimOrigin::eye_height_m (1.6)` with no crouch drop, and bots
+`feet + CameraParams::eye_height (1.65) − AimRig::crouch_drop` when crouched (`frame_rig`, then
+`gameplay.camera`), weapons' `look_from_eye` uses `feet + AimOrigin::eye_height_m (1.6)` with no crouch drop, and bots
 aim from `Perception::eye_height_m` (`bots.rs`). Standing, a first-person shot lands 5 cm under the
 crosshair; crouched, it leaves 65 cm above the camera and can clear cover that hides the pawn.
 
@@ -490,7 +491,7 @@ pub type AimOrigin = euc_gameplay::PawnEye;
 1. `PawnEye` and `eye_of`. The crouch drop is the one the camera uses today (`AimRig::crouch_drop`,
    the default rig's when absent), so the eye, the shoulder pivot and the 0.7 m the capsule loses
    drop together.
-2. `gameplay.camera` reads `eye_of` for pawns.
+2. `frame_rig` (so both `gameplay.camera` and `present_cameras`) reads `eye_of` for pawns.
 3. Weapons: `look_from_eye` reads `eye_of`; `AimOrigin` becomes the alias. Because it is the same
    type, a game that inserts `AimOrigin { eye_height_m }` sets the eye the camera reads too, with a
    deprecation warning. There is no fallback path and no second component. Engine crates stop
@@ -557,15 +558,24 @@ writes nothing. The eye is per-pawn data a game sets on its pawn, like `AimRig`,
 **Built.** `PawnEye` and `eye_of` in `euc_gameplay/src/aim.rs`, registered reflected. `frame_rig`
 (shared by `gameplay.camera` and GAME-24's `present_cameras`, so both presentations get the one
 eye) takes the eye from `eye_of` for a pawn, `CameraParams::eye_height` otherwise. `look_from_eye`
-and bots' `look_at` read `eye_of`; `AimOrigin` is the deprecated alias, still exported. VER-04's
-runner sets the eye through `PawnEye`, looks from `eye_of`, reports the eye (`CaseRun::eye`) and has a
-`crouched` flag; `crouched_head` is the 23rd case. Tests: `euc_gameplay_weapons/tests/eye.rs`
+and bots' `look_at` read `eye_of`. `AimOrigin` is `#[deprecated(since = "0.1.0")]` and still exported;
+every old use of it builds and warns (a `compile_fail` doctest checks from outside the crate), so
+nothing breaks at compile time. Its behaviour changes without a warning, so a game that used it or
+the camera's eye should check: `AimOrigin` now moves the first-person camera too and drops by
+`AimRig::crouch_drop` when crouched; `CameraParams::eye_height` no longer applies to pawns (set
+`PawnEye`); bots aim from `PawnEye`, not `Perception::eye_height_m`; and `PawnEye` is reflected, so it
+is in snapshots and state hashes. The alias goes in a later release. VER-04's runner sets the eye
+through `PawnEye`, looks from `eye_of`, reports the eye (`CaseRun::eye`) and has a `crouched` flag;
+`crouched_head` is the 23rd case. Tests: `euc_gameplay_weapons/tests/eye.rs`
 (`first_person_shot_lands_on_the_crosshair` in Tick presentation over 12 combinations,
-`crouched_third_person_shot_leaves_the_crouched_eye`, `crouched_bot_hits_what_it_looks_at`,
-`aim_origin_alias_is_the_pawn_eye`), `eye_of_follows_crouch_and_pawn_eye` in `euc_gameplay/tests/aim.rs`,
+`frame_presentation_looks_from_the_pawn_eye`, `crouched_third_person_shot_leaves_the_crouched_eye`,
+`crouched_bot_hits_what_it_looks_at` with a 1.75 m eye, `aim_origin_alias_is_the_pawn_eye`),
+`eye_of_reads_only_pawn_state` and `eye_of_follows_crouch_and_pawn_eye` in `euc_gameplay/tests/aim.rs`,
 and VER-04 checking every case's eye. Mutations caught: `eye_of` without the crouch drop, bots
-aiming from a fixed 1.6 m, the camera ignoring `PawnEye`, and shots from a fixed 1.6 m. Provisional
-on: GAME-07 (review), GAME-12 (review), VER-04 (review).
+aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
+presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
+The NETC-06 Review and GAME-13 Goal now require the server to use `aim_of` on replicated pawn state
+and `PawnEye` to be replicated. Provisional on: GAME-07 (review), GAME-12 (review), VER-04 (review).
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye
 
@@ -590,8 +600,8 @@ a target beyond it.
 | P3b | M | GAME-24, REND-17 | todo |
 
 **Scope.** With `CameraPresentation::Frame`, the rigs frame the pawn where the renderer draws it:
-`frame_rig` takes the pawn's position, crouch eye drop and `AimStance` blends (aim fraction and
-shoulder side) between the last two ticks at the tick alpha REND-17 publishes, from the same
+`frame_rig` takes the pawn's position, its eye (`eye_of` at both ticks) and `AimStance` blends
+(aim fraction and shoulder side) between the last two ticks at the tick alpha REND-17 publishes, from the same
 previous-tick state the pawn mesh uses, so camera and pawn move together at the frame rate and the
 zoom and shoulder swap no longer step at tick rate. A discontinuity (teleport, respawn, possession
 change) does not interpolate. The tick path, `PawnInput` and every authoritative read are
