@@ -14,12 +14,15 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod chunk;
+mod guid;
 mod query;
 mod storage;
 mod system;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{ComponentType, EcsSurface};
+pub use guid::EntityGuid;
+use guid::{ComponentHooks, HookVerdict};
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
@@ -105,7 +108,23 @@ pub struct WorldId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ComponentId(pub u16);
 
-pub trait Component: Send + Sync + 'static {}
+pub trait Component: Send + Sync + 'static {
+    /// False for a component that changes only through insert and remove, so the world sees
+    /// every change (`EntityGuid`). `World::get_mut`, `&mut T` in queries and
+    /// `World::map_parallel` then fail to build for it. The check runs when the code is
+    /// monomorphised, so `cargo build` and `cargo test` report it and `cargo check` does not.
+    const MUTABLE: bool = true;
+}
+
+/// A post-monomorphisation check that `T` may be written in place.
+pub(crate) struct AssertMutable<T>(std::marker::PhantomData<T>);
+
+impl<T: Component> AssertMutable<T> {
+    pub(crate) const OK: () = assert!(
+        T::MUTABLE,
+        "this component is immutable: change it with World::insert or World::remove"
+    );
+}
 pub trait Resource: Send + Sync + 'static {}
 pub trait Event: Send + Sync + 'static {}
 
@@ -183,6 +202,15 @@ pub enum EcsError {
     /// A value that does not fit the component it was given for.
     #[error("{component}: {message}")]
     Reflect { component: String, message: String },
+    /// Another live entity holds this guid. `holder` is its `Entity::to_bits`.
+    #[error("guid {guid:016x} already belongs to entity {holder}")]
+    DuplicateGuid { guid: u64, holder: u64 },
+    /// The entity already holds a different guid. Remove it first to change identity.
+    #[error("entity {entity} already has guid {guid:016x}; remove it before assigning another")]
+    GuidAlreadySet { entity: u64, guid: u64 },
+    /// `EntityGuid(0)` is reserved.
+    #[error("guid {0:016x} is reserved")]
+    ReservedGuid(u64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,7 +270,7 @@ type PullFn = Box<dyn Fn(&World) -> Rows + Send + Sync>;
 type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>;
 
 /// A component registered with [`World::register_reflect`], read and written as a `Value`.
-struct ReflectReg {
+pub(crate) struct ReflectReg {
     name: &'static str,
     info: fn() -> &'static euc_reflect::TypeInfo,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
@@ -495,6 +523,10 @@ pub struct World {
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
     archetype_epoch: u64,
+    /// `EntityGuid → Entity` for the guids this world's entities carry (ECS-09), kept by the
+    /// `EntityGuid` hooks.
+    guids: BTreeMap<u64, Entity>,
+    hooks: BTreeMap<TypeId, ComponentHooks>,
 }
 
 impl World {
@@ -527,7 +559,13 @@ impl World {
             last_waves: Vec::new(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
+            guids: BTreeMap::new(),
+            hooks: BTreeMap::new(),
         };
+        // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
+        world
+            .hooks
+            .insert(TypeId::of::<EntityGuid>(), guid::GUID_HOOKS);
         world.archetypes.push(Archetype::empty());
         world.by_sig.insert(Vec::new(), 0);
         world
@@ -702,6 +740,8 @@ impl World {
             .map(|children| children.0.clone())
             .unwrap_or_default();
         let parent = self.get::<ChildOf>(entity).map(|child| child.0);
+        // While the entity is alive and still holds its components, so a hook can read them.
+        self.run_remove_hooks(entity);
         self.alive[entity.index as usize] = false;
         self.live -= 1;
         for kid in kids {
@@ -721,7 +761,30 @@ impl World {
         let parent = (&component as &dyn Any)
             .downcast_ref::<ChildOf>()
             .map(|child| child.0);
+        let Some(hook) = self.hooks.get(&TypeId::of::<T>()).copied() else {
+            self.insert_inner(entity, component)?;
+            if let Some(parent) = parent {
+                self.link_child(parent, entity);
+            }
+            return Ok(());
+        };
+        // Hooked: check, then on_remove of the old value, store, on_insert of the new one. The
+        // hook's bookkeeping changes only once the store can no longer fail.
+        self.ensure_alive(entity)?;
+        if let Some(check) = hook.check
+            && check(self, entity, &component)? == HookVerdict::Skip
+        {
+            return Ok(());
+        }
+        if let Some(on_remove) = hook.on_remove
+            && self.get::<T>(entity).is_some()
+        {
+            on_remove(self, entity);
+        }
         self.insert_inner(entity, component)?;
+        if let Some(on_insert) = hook.on_insert {
+            on_insert(self, entity);
+        }
         if let Some(parent) = parent {
             self.link_child(parent, entity);
         }
@@ -731,6 +794,11 @@ impl World {
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let ty = TypeId::of::<T>();
+        if let Some(on_remove) = self.hooks.get(&ty).and_then(|hook| hook.on_remove)
+            && self.get::<T>(entity).is_some()
+        {
+            on_remove(self, entity);
+        }
         if self.is_sparse::<T>() {
             if let Some(set) = self.sparse.get_mut(&ty) {
                 set.remove(entity.index);
@@ -780,6 +848,7 @@ impl World {
     }
 
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
+        let () = AssertMutable::<T>::OK;
         if !self.is_alive(entity) || self.get::<T>(entity).is_none() {
             return None;
         }
@@ -1054,6 +1123,7 @@ impl World {
         T: Component + Clone + Send + 'static,
         F: Fn(T) -> T + Send + Sync + 'static,
     {
+        let () = AssertMutable::<T>::OK;
         let values: Vec<(Entity, T)> = self
             .entities_holding::<T>()
             .into_iter()
@@ -1108,6 +1178,10 @@ impl World {
     where
         T: Component + Serialize + DeserializeOwned + Clone,
     {
+        if name == guid::GUID_COLUMN {
+            debug_assert!(false, "the component name `EntityGuid` is reserved");
+            return;
+        }
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.codecs.iter().any(|codec| codec.name == name) {
             return;
@@ -1124,6 +1198,15 @@ impl World {
     /// it by name (ECS-07). Its snapshot rows hold the reflection binary codec as hex.
     pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
         let name = T::type_info().name;
+        // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
+        // column, so registering it changes nothing. Its name is reserved for it.
+        if name == guid::GUID_COLUMN {
+            debug_assert!(
+                TypeId::of::<T>() == TypeId::of::<EntityGuid>(),
+                "the component name `EntityGuid` is reserved"
+            );
+            return;
+        }
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.reflected.iter().any(|reg| reg.name == name) {
             return;
@@ -1158,10 +1241,16 @@ impl World {
 
     /// The type info of the reflected component registered as `name`.
     pub fn reflected_info(&self, name: &str) -> Option<&'static euc_reflect::TypeInfo> {
-        self.reflected
-            .iter()
-            .find(|reg| reg.name == name)
-            .map(|reg| (reg.info)())
+        self.reflected_reg(name).map(|reg| (reg.info)())
+    }
+
+    /// The reflected component registered as `name`, or the built-in `EntityGuid`, which every
+    /// world reads and writes by name without registering it.
+    fn reflected_reg(&self, name: &str) -> Option<&ReflectReg> {
+        if name == guid::GUID_COLUMN {
+            return Some(&guid::GUID_REFLECT);
+        }
+        self.reflected.iter().find(|reg| reg.name == name)
     }
 
     /// Rewrites the reflected rows of a [`Self::snapshot_ron`] snapshot: `f` gets each column
@@ -1213,7 +1302,7 @@ impl World {
         if since > u64::from(u32::MAX) {
             return false;
         }
-        let Some(reg) = self.reflected.iter().find(|reg| reg.name == component) else {
+        let Some(reg) = self.reflected_reg(component) else {
             return false;
         };
         (reg.stamp)(self, entity).is_some_and(|stamp| tick_changed(stamp, since as u32))
@@ -1255,7 +1344,7 @@ impl World {
     /// `entity`'s `component` as a reflected value; `None` when the entity has none or no
     /// reflected component has that name.
     pub fn get_value(&self, entity: Entity, component: &str) -> Option<euc_reflect::Value> {
-        let reg = self.reflected.iter().find(|reg| reg.name == component)?;
+        let reg = self.reflected_reg(component)?;
         (reg.get)(self, entity)
     }
 
@@ -1266,23 +1355,24 @@ impl World {
         component: &str,
         value: &euc_reflect::Value,
     ) -> Result<(), EcsError> {
-        let reg = self
-            .reflected
-            .iter()
-            .find(|reg| reg.name == component)
-            .ok_or_else(|| EcsError::UnknownComponent(component.to_string()))?;
+        let set = self
+            .reflected_reg(component)
+            .ok_or_else(|| EcsError::UnknownComponent(component.to_string()))?
+            .set;
         self.ensure_alive(entity)?;
-        (reg.set)(self, entity, value)
+        set(self, entity, value)
     }
 
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
+        // The built-in guid column comes first, and only while a live entity holds a guid, so
+        // the bytes depend on the world's state and not on when its first guid arrived.
         let columns = self
-            .codecs
-            .iter()
-            .map(|codec| ColumnSnap {
+            .guid_column()
+            .into_iter()
+            .chain(self.codecs.iter().map(|codec| ColumnSnap {
                 type_name: codec.name.to_string(),
                 rows: (codec.pull)(self),
-            })
+            }))
             .collect();
         ron::to_string(&WorldSnap {
             generations: self.generations.clone(),
@@ -1295,8 +1385,15 @@ impl World {
     pub fn restore_ron(&mut self, text: &str) -> Result<(), EcsError> {
         let snap: WorldSnap =
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
+        // The guid column is checked before anything changes, so a bad one leaves the world as
+        // it was.
+        let guids = self.check_guid_column(&snap)?;
         self.restore_entity_state(snap.generations, snap.alive)?;
+        self.restore_guids(guids)?;
         for column in snap.columns {
+            if column.type_name == guid::GUID_COLUMN {
+                continue;
+            }
             let name = column.type_name;
             let rows = column.rows;
             self.push_named(&name, &rows)?;
@@ -1311,9 +1408,18 @@ impl World {
     pub fn restore_ron_known(&mut self, text: &str) -> Result<(usize, Vec<String>), EcsError> {
         let snap: WorldSnap =
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
+        let guids = self.check_guid_column(&snap)?;
         self.restore_entity_state(snap.generations, snap.alive)?;
-        let (mut restored, mut skipped) = (0, Vec::new());
+        let mut restored = 0;
+        if !guids.is_empty() {
+            self.restore_guids(guids)?;
+            restored += 1;
+        }
+        let mut skipped = Vec::new();
         for column in snap.columns {
+            if column.type_name == guid::GUID_COLUMN {
+                continue;
+            }
             match self.codecs.iter().position(|c| c.name == column.type_name) {
                 Some(index) => {
                     self.push_codec(index, &column.rows)?;
@@ -2086,6 +2192,12 @@ impl World {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
         }
         *self.reserved.get_mut() = 0;
+        // Every hook forgets its state; the restore's own inserts rebuild it.
+        let resets: Vec<fn(&mut World)> =
+            self.hooks.values().filter_map(|hook| hook.reset).collect();
+        for reset in resets {
+            reset(self);
+        }
         self.generations = generations;
         self.alive = alive;
         self.live = self.alive.iter().filter(|alive| **alive).count();
@@ -2142,8 +2254,12 @@ impl World {
 
     fn schema_hash(&self) -> u64 {
         let mut hash = 0xcbf29ce484222325u64;
-        for codec in &self.codecs {
-            for byte in codec.name.as_bytes() {
+        let guid_column = (!self.guids.is_empty()).then_some(guid::GUID_COLUMN);
+        for name in guid_column
+            .into_iter()
+            .chain(self.codecs.iter().map(|codec| codec.name))
+        {
+            for byte in name.as_bytes() {
                 hash ^= u64::from(*byte);
                 hash = hash.wrapping_mul(0x100000001b3);
             }

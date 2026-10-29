@@ -202,6 +202,8 @@ manifest as a reference, not a copy: the sub-level's payload is cooked once and 
 activation the instance's entities are spawned with the instance transform applied and overrides
 patched. This is how 3,000 near-identical petrol stations cost one cooked payload.
 
+> **Resolution (delegated review, 2026-10-29).** Entities spawned from a level instance get `EntityGuid::derive(instance guid, sub-level local guid)`, applied again for each level of nesting, never the sub-level's own guids. The cook's uniqueness check runs over the expanded guids. At activation, an `EcsError::DuplicateGuid` means the entity is already live (carried or persistent): skip the authored copy and keep `holder`. Never fail the cell. Source file names use `EntityGuid`'s 16-hex-digit text form.
+
 ### Server partition and cell membership
 
 The server runs the same planner with one source per connected player (no HLOD, no prediction

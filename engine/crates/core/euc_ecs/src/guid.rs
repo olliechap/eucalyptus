@@ -1,0 +1,339 @@
+//! `EntityGuid` and the per-world index from guid to entity (ECS-09), kept by the world's
+//! crate-private component hook table.
+
+use std::any::Any;
+use std::fmt;
+use std::str::FromStr;
+
+use crate::{decode_hex, ColumnSnap, Component, EcsError, Entity, ReflectReg, World, WorldSnap};
+
+/// The persistent identity of a placed or saved entity, stable across sessions, saves and source
+/// files where [`Entity`] is not. Each world indexes the guids its live entities hold, and
+/// [`World::guid_entity`] finds the entity.
+///
+/// Immutable once inserted: give one with [`World::assign_guid`] (or `insert`), and change it
+/// only by removing it first. `get_mut`, `&mut EntityGuid` in queries and `map_parallel` do not
+/// build. 0 is reserved. Bit 63 set marks a runtime-minted guid; clear covers authored and
+/// derived ones. The world never mints or renumbers a guid: callers bring them.
+///
+/// Its text form, and its reflected value, is 16 lowercase hex digits (`00000000000000ff`). It
+/// stays text even if reflection gains an unsigned 64-bit value, so no JSON reader can round it.
+///
+/// ```
+/// use euc_ecs::{EntityGuid, World, WorldDesc};
+///
+/// let mut world = World::new(WorldDesc::default());
+/// let e = world.spawn();
+/// world.assign_guid(e, EntityGuid(7))?;
+/// assert!(world.assign_guid(e, EntityGuid(8)).is_err());
+/// // To change identity, remove the old guid first.
+/// world.remove::<EntityGuid>(e)?;
+/// world.assign_guid(e, EntityGuid(8))?;
+/// assert_eq!(world.guid_entity(EntityGuid(8)), Some(e));
+/// # Ok::<(), euc_ecs::EcsError>(())
+/// ```
+///
+/// Writing one in place does not build:
+///
+/// ```compile_fail
+/// # use euc_ecs::{EntityGuid, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let e = world.spawn();
+/// world.get_mut::<EntityGuid>(e);
+/// ```
+///
+/// ```compile_fail
+/// # use euc_ecs::{EntityGuid, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let _ = world.query::<&mut EntityGuid>();
+/// ```
+///
+/// ```compile_fail
+/// # use euc_ecs::{EntityGuid, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let _ = world.query::<Option<&mut EntityGuid>>();
+/// ```
+///
+/// ```compile_fail
+/// # use euc_ecs::{EntityGuid, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let jobs = euc_kernel::JobSystem::new(1);
+/// world.map_parallel::<EntityGuid, _>(&jobs, true, |guid| guid);
+/// ```
+///
+/// ```compile_fail
+/// # use euc_ecs::{EntityGuid, Query, World, WorldDesc};
+/// fn rename(mut guids: Query<&mut EntityGuid>) {}
+/// let mut world = World::new(WorldDesc::default());
+/// world.add_fn_system(rename).unwrap();
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct EntityGuid(pub u64);
+
+impl Component for EntityGuid {
+    const MUTABLE: bool = false;
+}
+
+impl fmt::Display for EntityGuid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+impl FromStr for EntityGuid {
+    type Err = EcsError;
+
+    /// Exactly 16 hex digits, either case. 0 is refused.
+    fn from_str(text: &str) -> Result<Self, EcsError> {
+        if text.len() != 16 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(EcsError::Reflect {
+                component: GUID_COLUMN.to_string(),
+                message: format!("`{text}` is not 16 hex digits"),
+            });
+        }
+        let guid = u64::from_str_radix(text, 16).map_err(|err| EcsError::Reflect {
+            component: GUID_COLUMN.to_string(),
+            message: err.to_string(),
+        })?;
+        if guid == 0 {
+            return Err(EcsError::ReservedGuid(0));
+        }
+        Ok(Self(guid))
+    }
+}
+
+impl euc_reflect::Reflect for EntityGuid {
+    fn type_name(&self) -> &'static str {
+        GUID_COLUMN
+    }
+    fn type_info() -> &'static euc_reflect::TypeInfo {
+        static INFO: euc_reflect::TypeInfo =
+            euc_reflect::TypeInfo::leaf(GUID_COLUMN, euc_reflect::TypeKind::Primitive);
+        &INFO
+    }
+    fn to_value(&self) -> euc_reflect::Value {
+        euc_reflect::Value::Str(self.to_string())
+    }
+    /// Exactly the text form: 16 lowercase hex digits. Assignment then refuses 0.
+    fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
+        let bad = || euc_reflect::ReflectError::Binary("expected a guid as 16 hex digits".into());
+        match value {
+            euc_reflect::Value::Str(text)
+                if text.len() == 16
+                    && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                u64::from_str_radix(text, 16).map(Self).map_err(|_| bad())
+            }
+            _ => Err(bad()),
+        }
+    }
+}
+
+/// The snapshot column and reflected name of [`EntityGuid`], reserved for it.
+pub(crate) const GUID_COLUMN: &str = "EntityGuid";
+
+/// What the world runs as a hooked component arrives on or leaves an entity, for the types whose
+/// bookkeeping it owns (only `EntityGuid` so far). Keyed by `TypeId`; crate-private, so callers
+/// never touch what the hooks maintain.
+///
+/// A replace runs `check`, then `on_remove` of the old value, the store, then `on_insert`. Hooks
+/// never run hooks and never spawn or despawn.
+#[derive(Clone, Copy)]
+pub(crate) struct ComponentHooks {
+    /// Before anything changes; may refuse. Sees the new value and reads any old one through
+    /// `world.get`. Never mutates the world.
+    pub(crate) check: Option<CheckHook>,
+    /// After the value is stored.
+    pub(crate) on_insert: Option<fn(&mut World, Entity)>,
+    /// While the entity is alive and still holds the value: before a remove, before a despawn
+    /// (each cascaded entity too) and before a replace.
+    pub(crate) on_remove: Option<fn(&mut World, Entity)>,
+    /// In the restore reset, before the restore's inserts rebuild the state.
+    pub(crate) reset: Option<fn(&mut World)>,
+}
+
+/// A `check` hook: may refuse the new value, or say it is already there.
+pub(crate) type CheckHook = fn(&World, Entity, &dyn Any) -> Result<HookVerdict, EcsError>;
+
+/// What a `check` hook decides for a value it allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookVerdict {
+    Store,
+    /// Leave the world as it is: the value is already there.
+    Skip,
+}
+
+pub(crate) const GUID_HOOKS: ComponentHooks = ComponentHooks {
+    check: Some(guid_check),
+    on_insert: Some(guid_on_insert),
+    on_remove: Some(guid_on_remove),
+    reset: Some(guid_reset),
+};
+
+fn guid_check(world: &World, entity: Entity, value: &dyn Any) -> Result<HookVerdict, EcsError> {
+    let guid = *value
+        .downcast_ref::<EntityGuid>()
+        .expect("the EntityGuid hook runs on EntityGuid");
+    if guid.0 == 0 {
+        return Err(EcsError::ReservedGuid(0));
+    }
+    if let Some(held) = world.get::<EntityGuid>(entity) {
+        if *held == guid {
+            // A re-applied source file or patch is not a change: no store, no change tick.
+            return Ok(HookVerdict::Skip);
+        }
+        return Err(EcsError::GuidAlreadySet {
+            entity: entity.to_bits(),
+            guid: held.0,
+        });
+    }
+    if let Some(holder) = world.guids.get(&guid.0) {
+        return Err(EcsError::DuplicateGuid {
+            guid: guid.0,
+            holder: holder.to_bits(),
+        });
+    }
+    Ok(HookVerdict::Store)
+}
+
+fn guid_on_insert(world: &mut World, entity: Entity) {
+    let guid = *world
+        .get::<EntityGuid>(entity)
+        .expect("on_insert runs after the store");
+    world.guids.insert(guid.0, entity);
+}
+
+fn guid_on_remove(world: &mut World, entity: Entity) {
+    if world.guids.is_empty() {
+        return;
+    }
+    if let Some(guid) = world.get::<EntityGuid>(entity).copied() {
+        world.guids.remove(&guid.0);
+    }
+}
+
+fn guid_reset(world: &mut World) {
+    world.guids.clear();
+}
+
+/// `EntityGuid` read and written by name in every world, without registering it.
+pub(crate) static GUID_REFLECT: ReflectReg = ReflectReg {
+    name: GUID_COLUMN,
+    info: <EntityGuid as euc_reflect::Reflect>::type_info,
+    get: |world, entity| {
+        world
+            .get::<EntityGuid>(entity)
+            .map(euc_reflect::Reflect::to_value)
+    },
+    set: |world, entity, value| {
+        let guid = <EntityGuid as euc_reflect::Reflect>::from_value(value).map_err(|err| {
+            EcsError::Reflect {
+                component: GUID_COLUMN.to_string(),
+                message: err.to_string(),
+            }
+        })?;
+        world.insert(entity, guid)
+    },
+    stamp: |world, entity| world.component_stamp::<EntityGuid>(entity),
+};
+
+impl World {
+    /// The live entity holding `guid`, if any.
+    pub fn guid_entity(&self, guid: EntityGuid) -> Option<Entity> {
+        let entity = *self.guids.get(&guid.0)?;
+        debug_assert_eq!(self.get::<EntityGuid>(entity), Some(&guid));
+        Some(entity)
+    }
+
+    /// Gives `entity` the persistent identity `guid`; the same as `insert`. Refused with
+    /// [`EcsError::DuplicateGuid`] when another live entity holds `guid`, with
+    /// [`EcsError::GuidAlreadySet`] when `entity` holds a different one (remove it first), and
+    /// with [`EcsError::ReservedGuid`] for 0. Giving an entity the guid it holds changes nothing,
+    /// not even its change tick. A deferred `Commands::insert` that is refused is dropped like
+    /// every other deferred insert error.
+    pub fn assign_guid(&mut self, entity: Entity, guid: EntityGuid) -> Result<(), EcsError> {
+        self.insert(entity, guid)
+    }
+
+    /// Runs every `on_remove` hook for an entity about to be despawned, while it is alive and
+    /// holds its components. Each hook does nothing where its component is absent.
+    pub(crate) fn run_remove_hooks(&mut self, entity: Entity) {
+        // By position, so a despawn allocates nothing; hooks never add or drop table entries.
+        for at in 0..self.hooks.len() {
+            if let Some(on_remove) = self.hooks.values().nth(at).and_then(|hook| hook.on_remove) {
+                on_remove(self, entity);
+            }
+        }
+    }
+
+    /// The built-in snapshot column, present only while a live entity holds a guid. Rows use the
+    /// reflected binary codec as hex, like other reflected columns.
+    pub(crate) fn guid_column(&self) -> Option<ColumnSnap> {
+        if self.guids.is_empty() {
+            return None;
+        }
+        let mut rows = vec![None; self.generations.len()];
+        for (guid, entity) in &self.guids {
+            let bytes = euc_reflect::to_binary(&euc_reflect::Reflect::to_value(&EntityGuid(*guid)));
+            rows[entity.index as usize] =
+                Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+        }
+        Some(ColumnSnap {
+            type_name: GUID_COLUMN.to_string(),
+            rows,
+        })
+    }
+
+    /// Decodes and checks a snapshot's guid column before the restore changes anything: a
+    /// malformed row, a 0, a duplicate or a row past the entities refuses the whole restore.
+    /// Gives the guids of live entities, in entity order.
+    pub(crate) fn check_guid_column(
+        &self,
+        snap: &WorldSnap,
+    ) -> Result<Vec<(Entity, EntityGuid)>, EcsError> {
+        let Some(column) = snap.columns.iter().find(|c| c.type_name == GUID_COLUMN) else {
+            return Ok(Vec::new());
+        };
+        let bad = |what: String| EcsError::Snapshot(format!("{GUID_COLUMN}: {what}"));
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for (index, row) in column.rows.iter().enumerate() {
+            let Some(hex) = row else { continue };
+            let generation = *snap
+                .generations
+                .get(index)
+                .ok_or_else(|| bad("row past entities".into()))?;
+            let bytes = decode_hex(hex).ok_or_else(|| bad("bad hex".into()))?;
+            let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
+            let guid = <EntityGuid as euc_reflect::Reflect>::from_value(&value)
+                .map_err(|err| bad(err.to_string()))?;
+            if guid.0 == 0 {
+                return Err(EcsError::ReservedGuid(0));
+            }
+            if !seen.insert(guid.0) {
+                return Err(bad(format!("guid {guid} appears twice")));
+            }
+            if snap.alive.get(index) == Some(&true) {
+                out.push((
+                    Entity {
+                        index: index as u32,
+                        generation,
+                    },
+                    guid,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Inserts checked guids after the restore reset, through the hook, rebuilding the index.
+    pub(crate) fn restore_guids(
+        &mut self,
+        guids: Vec<(Entity, EntityGuid)>,
+    ) -> Result<(), EcsError> {
+        for (entity, guid) in guids {
+            self.insert(entity, guid)?;
+        }
+        Ok(())
+    }
+}

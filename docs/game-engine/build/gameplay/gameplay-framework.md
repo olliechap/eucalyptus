@@ -654,6 +654,25 @@ times; movement traces and `PawnInput` are bit-identical with and without shake;
 **Spec.** This module's spec (camera cosmetic layers, the Decided aim item); post-upscaling's
 reduced-motion profile; player-settings.
 
+### GAME-31 Saves key persistent entities by `EntityGuid`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ECS-09, ECS-18 | todo |
+
+**Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
+each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
+instead of building its own map, patching matched entities and spawning missing ones with their
+saved guid. Persistent entities spawned in play get guids from `GuidMinter`, and the save's global
+section stores the minter state. Bump the save version, with a migration that maps an old
+`save_id` to `EntityGuid(save_id)`; a 0 is refused as damaged. Tests:
+`old_save_ids_migrate_to_guids`, `load_patches_live_entity_by_guid`,
+`spawned_persistent_entity_round_trips_with_minted_guid`,
+`minter_resumes_after_load_without_reuse`.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
+and 10.6.
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.

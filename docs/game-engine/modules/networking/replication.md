@@ -73,6 +73,8 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 
 1. **`#[replicated]` attribute and registry**: attribute on components (channel, condition, priority, update rate cap, quantisation profile) feeding `ReplicationRegistry`; field-level `#[net(...)]` attributes are read through `euc_reflect` and codecs come from transport's `NetCodec` derive. Registry hash exchanged at connect to reject mismatched builds.
 2. **`NetEntity` identity**: 32-bit network id (22-bit index + 10-bit generation) assigned by the server; stable precomputed ids for level-placed entities (an index range per `LevelInstance` reserved at cook time, plus the local id; a hash would collide in 22 bits) so they need no spawn message; per-client `NetEntity ↔ Entity` maps.
+
+   > **Resolution (delegated review, 2026-10-29).** `EntityGuid` is not sent per tick. For level-placed entities, `local` in `NetEntity::stable(level, local)` is the entity's index in the level's cooked, sorted guid table. Server and client compute the same `NetEntity`, and the client finds its entity with `World::guid_entity`. This is what REPL-03 needs from ECS-09.
 3. **Replication templates**: spawn messages reference a template (`AssetId` of an entity template/prefab) plus a delta of component values against the template defaults; clients spawn from local templates.
 4. **Change gathering**: per tick, a parallel system collects changed replicated components using ECS `Changed<T>` ticks into a compact per-tick change list; no full-world scan.
 5. **Snapshot ring and state cache**: ring of per-entity encoded component states for the last 128 ticks (1 s at 128 Hz), stored once per change and shared by all clients (not per client).

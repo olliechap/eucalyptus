@@ -556,6 +556,8 @@ pub enum GameplayError {
 }
 ```
 
+> **Resolution (delegated review, 2026-10-29).** A save's entity identity is the entity's `EntityGuid`, not a second id. `Persistent` stays the opt-in marker for "saved", and its `save_id` is retired in GAME-31. Saves match entities with `World::guid_entity`. Persistent entities spawned in play get runtime guids from `GuidMinter`, whose state the save carries.
+
 `LocKey(u64)` and its `const` hash come from [reflection](../core/reflection.md) (`euc_reflect`), so this
 crate stores keys with no [ui-runtime](ui-runtime.md) edge; ui-runtime owns the string tables and lookup. `Replicated` and `Predicted` derive attributes are owned by
 [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md)
