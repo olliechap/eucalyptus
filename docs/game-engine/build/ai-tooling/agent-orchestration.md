@@ -19,9 +19,10 @@
   from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
   create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
   review). `plan_review.rs` (`plan_view`, `edit_plan`, `accept_plan`; AGENT-07 review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
-  a task moved to review with a workspace carries its gates; AGENT-05 review).
+  a task moved to review with a workspace carries its gates; AGENT-05 review). `links.rs`
+  (`TaskLinks`, `LinkSource`, `task_links`; AGENT-06 review).
 - Agents reach the board through the engine MCP `tasks_*` tools and cannot mark a task done.
-- **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, review links, the scheduler, the merge queue and
+- **Missing:** a `WorkspaceProvider` tying workspaces to task state, the orchestrator writing provenance trailers, the scheduler, the merge queue and
   post-merge monitor, metrics, the kill switch, the orchestrator service. Settings: 12 keys, 3 live
   (the plan limits).
 - This crate never calls a model or uses the network; a harness it starts does, in the person's own
@@ -168,23 +169,44 @@ copied from elsewhere): zero missed gates, false positives listed.
 
 **Review.** The engine only reports gates; approving them stays a person's action.
 
-### AGENT-06 Review links
+### AGENT-06 Review links (engine side)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | AGENT-05 | todo |
+| P3a | S | AGENT-05 | review |
 
-**Goal.** Collaboration changelists, verification golden proposals and asset review items carry a
-task id, and the task page lists them.
+**Goal.** Verification golden proposals and asset review items carry a task id, and `euc_agents`
+lists a task's linked items (`TaskLinks`) for the studio's task page and `tasks_get` to show.
 
-**Read first.** Module spec What to build item 10, task slicing step 6; `euc_collab` changelists;
-`euc_verify` golden proposals (already carry a task).
+**Read first.** Module spec What to build item 10, task slicing step 6; `euc_verify`'s golden
+`Proposal` (already carries `task`); `euc_asset_db`'s `Provenance` (`task`) and
+`euc_agents::approve_task_assets`.
 
-**Tests.** `changelist_links_to_task`, `task_lists_linked_items`.
+**Change.** `TaskLinks` in `euc_agents`, built from the asset database and from link sources
+through a trait `euc_agents` defines; `euc_verify` implements it for its golden proposals. No
+`euc_agents` → `euc_verify` edge: `euc_verify` already depends on `euc_agents`, so it would be a
+cycle.
 
-**Done when.** `cargo test -p euc_agents -p euc_collab -p euc_verify`; `cargo run -p xtask -- ci`.
+**Tests.** `golden_proposal_links_to_task`, `asset_review_links_to_task`, `task_lists_linked_items`.
 
-**Review.** A task's `done` stays the one approval record (invariant 7).
+**Done when.** `cargo test -p euc_agents -p euc_verify -p euc_asset_db`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `links.rs`: `LinkKind`, `LinkState` (pending, approved by, rejected by with
+the note), `TaskLink`, `TaskLinks` (`pending`, `of_kind`), the `LinkSource` trait, `asset_links`
+and `task_links`. An asset links to a task when its newest provenance entry naming the task is
+`Generated` or `Agent`, or when the task lists its path (an accepted file decision, or its write
+set with no decision) and its current bytes are generated or third party: the same batch
+`approve_task_assets` approves. A file the person turned down on the task shows as rejected.
+`euc_verify::FsGoldenStore` implements `LinkSource` for proposals whose `task` names the task.
+Tested in `tests/links.rs` and `golden.rs`. `tasks_get` does not list links yet: that changes the
+MCP tool's output, so it waits for its own WP.
+
+**Studio half.** Collaboration changelists that carry a task id, and the task page that draws
+`TaskLinks`, are the studio's (`euc_collab` and its task board page, in the studio's repository),
+filed there as a studio WP; name it here once it exists, as AGENT-11 names WED-07.
+
+**Review.** A task's `done` stays the one approval record (invariant 7); a link never approves
+anything by itself.
 
 ### AGENT-07 Plan review in the studio
 

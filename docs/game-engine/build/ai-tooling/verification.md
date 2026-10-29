@@ -26,8 +26,8 @@
 - VER-11 (review): `SessionWorld` plays engine-mcp sessions through `input_inject` and
   `session_observe`, the soft-lock detector, one restoring bot per run, per-world hitch, and
   `bench_bot_act`.
-- VER-04 (review): `euc_verify::hitreg`, hit-registration cases played offline through the
-  player path, 21 with hand-worked outcomes.
+- VER-04 (review): `euc_verify_bots::hitreg`, hit-registration cases played offline through the
+  player path, 22 with hand-worked outcomes.
 - **Missing:** the HUD in the bot observation, the net soak driver, fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 22 live.
 
@@ -135,11 +135,12 @@ outcomes exactly, offline first (P3a) and later over the network (P3b reuses the
 
 **Review.** Expected outcomes are computed by hand in the test, not recorded from a run.
 
-**Built.** `euc_verify::hitreg`: `HitCase`, `CaseWeapon`, `TargetPath` (serde), `run_case` and
+**Built.** `euc_verify_bots::hitreg`: `HitCase`, `CaseWeapon`, `TargetPath` (serde), `run_case` and
 `CaseRun`, in a fixed scene whose sizes and timing rules are constants (`EYE`, `BODY_HALF`,
-`HEAD_HALF`, `HEAD_MULTIPLIER`, `TICK_HZ`). `euc_verify` now depends on `euc_gameplay`,
-`euc_gameplay_weapons`, `euc_physics` and `euc_math` (all lower layers). `tests/hitreg.rs`:
-`hit_registration_scenarios` (21 cases, each outcome derived in a comment with at least 2 cm to
+`HEAD_HALF`, `HEAD_MULTIPLIER`, `TICK_HZ`). It lives in `euc_verify_bots`, not `euc_verify`, which many crates take as a
+dev-dependency; `euc_verify_bots` now depends on `euc_ecs`, `euc_gameplay`, `euc_gameplay_weapons`
+and `euc_physics` (all lower layers), so its tests run with `cargo test -p euc_verify_bots`. `tests/hitreg.rs`:
+`hit_registration_scenarios` (22 cases, each outcome derived in a comment with at least 2 cm to
 spare, run twice and matched to the bit) and `cases_round_trip_through_ron`. Shots go through
 `PawnInput` actions; the test writes only the target's transforms, as a scripted mover. Not
 built: the cases as files under `verify/scenarios/` and the networked run (P3b, VER-05).

@@ -377,6 +377,20 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### GAME-26 One eye height for the camera and aim
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-07 | todo |
+
+**Scope.** The first-person camera and the weapon aim start from different heights: the camera
+rig's `CameraParams::default().eye_height` is 1.65 m (`euc_gameplay_camera`), while weapons'
+`AimOrigin` defaults to 1.6 m, so a first-person shot lands 5 cm under the crosshair. Make both
+read one value per pawn, and add a test that the crosshair's world point and the shot's impact
+coincide. Found while building VER-04, whose cases set `AimOrigin` to 1.6 m explicitly.
+
+**Spec.** This module's spec, camera and weapons sections.
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.

@@ -8,6 +8,8 @@
 //!   agents read and update them over MCP, and both see the same history. A person marking a
 //!   task done approves its generated and third-party assets ([`approve_task_assets`]), and
 //!   is the record a golden proposal on the task waits for ([`TaskStore::done_by`]).
+//! - [`task_links`]: everything reviewed under a task (its assets, and golden proposals through
+//!   a [`LinkSource`] `euc_verify` implements), for the task page and `tasks_get`.
 //! - [`HARNESSES`]: how to connect Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code.
 //! - [`open_terminal`]: the studio's Run and Launch, which open a terminal at the project with
 //!   a harness running in it.
@@ -38,6 +40,7 @@ mod content;
 mod gates;
 mod harness;
 mod launch;
+mod links;
 mod plan;
 mod plan_review;
 mod provenance;
@@ -58,6 +61,7 @@ pub use harness::{
 pub use launch::{
     open_terminal, open_terminal_in, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS,
 };
+pub use links::{asset_links, task_links, LinkKind, LinkSource, LinkState, TaskLink, TaskLinks};
 pub use plan::{
     patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
     PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,

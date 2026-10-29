@@ -11,13 +11,20 @@ side = "tool"
 ships = false
 
 [dependencies]
+# The ECS, gameplay, weapons and physics crates run the hit-registration scenarios (VER-04),
+# which live here rather than in euc_verify, which many crates take as a dev-dependency.
+euc_ecs = { workspace = true }
+euc_gameplay = { workspace = true }
+euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
+euc_physics = { workspace = true }
 euc_reflect = { workspace = true }
 euc_verify = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_agent_surface = { workspace = true }
