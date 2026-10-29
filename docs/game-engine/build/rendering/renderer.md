@@ -35,9 +35,11 @@
   carries the ring's stats (RHI-06).
 - The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
+  A feature that creates `vis.ids` produces the ids instead, and the renderer classifies them;
+  geometry's culling does, with culled instances and meshlets (GEOM-13, review).
 - Two-sided default materials (REND-16, review): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
-- **Missing:** culled and meshlet clusters in the `visbuffer` id raster (GEOM-13), `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
+- **Missing:** `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
 
@@ -169,7 +171,8 @@ differing ids and FLIP 6e-6) and bins 64 materials exactly as `classify_tiles`;
 against the raster G-buffer, with the shading-model word bit for bit. Bins are indexed up to
 `GpuScene::material_slots`, so removed materials keep the others in place. When another feature
 declares it creates `vis.ids` (geometry's meshlet raster), `visbuffer_active` is false for every
-feature (`BuildContext::creates`) and the deferred raster draws. Follow-ups from the review
+feature (`BuildContext::creates`) and the deferred raster draws; GEOM-13 replaced that with the
+producer contract, where such a feature draws the ids and this one classifies them. Follow-ups from the review
 (`reviews/rend06-pr222-review.md`): GEOM-13 (culled and meshlet clusters into the visibility
 buffer) and REND-16 (two-sided default materials on deferred).
 

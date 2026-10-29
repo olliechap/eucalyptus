@@ -297,6 +297,8 @@ pub struct GpuScene {
     info: Buffer,
     overrides: Buffer,
     material_buffer: Buffer,
+    /// Counts spawns, despawns and geometry changes ([`Self::draw_revision`]).
+    draw_revision: u64,
     palette: Vec<[f32; 12]>,
     prev_palette: Vec<[f32; 12]>,
     palette_alloc: RangeAllocator,
@@ -371,6 +373,7 @@ impl GpuScene {
                 "renderer.scene.materials",
                 INITIAL_MATERIALS as u64 * MATERIAL_STRIDE,
             )?,
+            draw_revision: 0,
             palette: Vec::new(),
             prev_palette: Vec::new(),
             palette_alloc: RangeAllocator::new(INITIAL_JOINTS),
@@ -564,6 +567,7 @@ impl GpuScene {
         });
         self.dirty.push(false);
         self.mark(slot);
+        self.draw_revision += 1;
         Ok(InstanceId {
             index,
             generation: self.ids[index as usize].1,
@@ -589,6 +593,7 @@ impl GpuScene {
         entry.0 = NO_SLOT;
         entry.1 = entry.1.wrapping_add(1);
         self.free_ids.push(id.index);
+        self.draw_revision += 1;
     }
 
     /// The instance's current slot (its index in the GPU arrays).
@@ -662,6 +667,7 @@ impl GpuScene {
         }
         self.instances[slot as usize].geometry = geometry;
         self.mark(slot);
+        self.draw_revision += 1;
         Ok(())
     }
 
@@ -766,6 +772,12 @@ impl GpuScene {
 
     pub fn stats(&self) -> SceneStats {
         self.stats
+    }
+
+    /// Changes whenever [`Self::draw_items`]' slots or geometries do: on every spawn, despawn
+    /// and [`Self::set_geometry`]. A feature can keep what it derives from them until it moves.
+    pub fn draw_revision(&self) -> u64 {
+        self.draw_revision
     }
 
     /// `(slot, geometry, flags)` for every instance, with [`FLAG_MIRRORED`] as uploaded.
@@ -1402,6 +1414,27 @@ mod tests {
         assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 2));
         let prev = read_f32(&device, scene.instance_buffers()[1], 80 * 48, 12);
         assert_eq!(prev[3], 500.0);
+    }
+
+    #[test]
+    fn the_draw_revision_moves_with_slots_and_geometries_only() {
+        let Some((_, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let start = scene.draw_revision();
+        let a = scene.spawn(InstanceDesc::new(geometry, at(0.0))).unwrap();
+        let b = scene.spawn(InstanceDesc::new(geometry, at(1.0))).unwrap();
+        assert_eq!(scene.draw_revision(), start + 2);
+        // Moves and flags leave the slots and geometries as they were.
+        scene
+            .set_transform(a, at(5.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        scene.set_flags(a, FLAG_HIDDEN).unwrap();
+        assert_eq!(scene.draw_revision(), start + 2);
+        scene.set_geometry(b, geometry).unwrap();
+        assert_eq!(scene.draw_revision(), start + 3);
+        scene.despawn(a);
+        assert_eq!(scene.draw_revision(), start + 4);
     }
 
     #[test]

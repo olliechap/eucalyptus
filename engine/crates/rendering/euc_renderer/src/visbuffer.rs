@@ -4,7 +4,7 @@
 //!
 //! Per main view, [`VisBufferFeature`]:
 //!
-//! 1. builds cluster records ([`crate::vis::clusters_of`]) for every instance an id raster draws:
+//! 1. unless another feature produces the ids (below), builds cluster records ([`crate::vis::clusters_of`]) for every instance an id raster draws:
 //!    not hidden, not translucent, and either a default material or one a feature resolves this
 //!    frame ([`crate::MATERIAL_FLAG_RESOLVED`]). Materials a feature still raster-draws stay out,
 //!    so their feature draws them as before. Two-sided materials draw without culling, mirrored
@@ -23,12 +23,18 @@
 //!
 //! Material features resolve their bins themselves (`euc_materials`). The deferred feature still
 //! clears the G-buffer and draws shadow views, lighting and tonemap; it leaves its G-buffer
-//! raster empty while this feature is active ([`visbuffer_active`]). Instances are not culled
-//! here: every one the scene has is drawn at LOD 0. Feeding geometry's culled lists and meshlet
-//! records into the same id raster is follow-up work (GEOM-13). The pipeline needs compute and
-//! indirect draws with a first instance (`DeviceCaps::gpu_driven`), and no other feature may
-//! create [`VIS_IDS`] (geometry's meshlet raster does); otherwise [`visbuffer_active`] is false
-//! for every feature alike, this one adds nothing, and the deferred raster draws the scene.
+//! raster empty while this feature is active ([`visbuffer_active`]).
+//!
+//! **Producers.** A feature that declares it creates [`VIS_IDS`] ([`BuildContext::creates`])
+//! builds before this one and may produce the ids and [`VIS_CLUSTERS`] for every instance an id
+//! raster draws ([`id_raster_draws`]), at `MaterialClassify` before the classification, with
+//! records in any order; geometry's `CullingFeature` does, from its culled lists and meshlets
+//! (GEOM-13). When the view's graph holds both after the producers built, this feature skips
+//! steps 1 and 2 and classifies and resolves the producer's ids. Otherwise, with no producer or
+//! one that made nothing this frame, its own raster draws every instance at LOD 0, unculled, as
+//! the CPU direct draws do for deferred. The pipeline needs compute and indirect draws with a
+//! first instance (`DeviceCaps::gpu_driven`); without them [`visbuffer_active`] is false for
+//! every feature alike, this one adds nothing, and the deferred raster draws the scene.
 
 use std::collections::HashMap;
 
@@ -75,11 +81,12 @@ const VIS_CURSORS: &str = "renderer.vis.cursors";
 const CORNERS: u32 = VIS_CLUSTER_TRIANGLES * 3;
 
 /// True when the `visbuffer` pipeline draws this frame's opaque scene: [`VisBufferFeature`] is
-/// enabled, the device can run it, and no other feature creates [`VIS_IDS`]. Every feature
-/// asks this before it builds, so they agree: the deferred feature leaves its G-buffer raster
-/// empty when it is true and draws as ever when it is false.
+/// enabled and the device can run it. Every feature asks this before it builds, so they agree:
+/// the deferred feature leaves its G-buffer raster empty when it is true and draws as ever when
+/// it is false, and a producer of [`VIS_IDS`] (see the module docs) may draw every instance into
+/// them when it is true.
 pub fn visbuffer_active(ctx: &BuildContext<'_>) -> bool {
-    ctx.has_feature(VISBUFFER_FEATURE) && ctx.device.caps().gpu_driven() && !ctx.creates(VIS_IDS)
+    ctx.has_feature(VISBUFFER_FEATURE) && ctx.device.caps().gpu_driven()
 }
 
 /// The bin of the tiles with any pixel of a default material: one past the highest material
@@ -395,6 +402,8 @@ pub struct VisBufferFeature {
     drawn: [u32; 3],
     /// The pipeline ran for the last main view built.
     active: bool,
+    /// Another feature produced the last main view's ids.
+    produced: bool,
 }
 
 impl VisBufferFeature {
@@ -482,8 +491,8 @@ impl RenderFeature for VisBufferFeature {
     /// G-buffer there, so a surface they draw in front is never overwritten.
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = vec![
-            // Geometry's meshlet raster creates the ids and records when it runs; this feature
-            // builds after it then and stands down (see `build`).
+            // A producer (geometry's culling) creates the ids and records; this feature builds
+            // after it then and classifies what it drew (see `build`).
             ResourceUse::new(InsertionPoint::MaterialClassify, VIS_IDS, UseKind::Fallback),
             ResourceUse::new(
                 InsertionPoint::MaterialClassify,
@@ -604,8 +613,13 @@ impl RenderFeature for VisBufferFeature {
             return;
         }
         self.active = visbuffer_active(ctx);
+        // A producer builds first (its `Create` orders it before this feature's `Fallback`), so
+        // whether it made the ids this frame is in the graph; one that declares them and makes
+        // nothing leaves the raster to this feature.
+        self.produced =
+            self.active && graph.texture(VIS_IDS).is_some() && graph.buffer(VIS_CLUSTERS).is_some();
+        self.drawn = [0; 3];
         if !self.active {
-            self.drawn = [0; 3];
             return;
         }
         let Some(gpu) = &self.gpu else { return };
@@ -620,30 +634,33 @@ impl RenderFeature for VisBufferFeature {
         };
         let (width, height) = (depth_desc.width, depth_desc.height);
         let scene = ctx.scene;
-        let (records, groups) = raster_clusters(scene);
-        self.drawn = groups;
-        let bytes: Vec<u8> = records.iter().flat_map(|c| c.to_bytes()).collect();
         let bins = default_bin(scene.material_slots());
         let capacity = tile_capacity(width, height, scene.material_slots());
         let device = ctx.device;
-        let made = self
-            .write_clusters(device, view.id, &bytes)
-            .and_then(|clusters| {
-                self.write_params(device, view.id, [bins, bins, capacity, 0])
-                    .map(|params| (clusters, params))
-            });
-        let (clusters, params) = match made {
-            Ok(made) => made,
+        let params = match self.write_params(device, view.id, [bins, bins, capacity, 0]) {
+            Ok(params) => params,
             Err(e) => {
                 eprintln!("renderer: the visibility buffer is off this frame: {e}");
                 return;
             }
         };
-        graph.import_buffer(VIS_CLUSTERS, clusters, AccessScope::COPY_DST);
-        graph.create_texture(
-            VIS_IDS,
-            GraphTextureDesc::new(width, height, Format::R32Uint),
-        );
+        if !self.produced {
+            let (records, groups) = raster_clusters(scene);
+            self.drawn = groups;
+            let bytes: Vec<u8> = records.iter().flat_map(|c| c.to_bytes()).collect();
+            let clusters = match self.write_clusters(device, view.id, &bytes) {
+                Ok(clusters) => clusters,
+                Err(e) => {
+                    eprintln!("renderer: the visibility buffer is off this frame: {e}");
+                    return;
+                }
+            };
+            graph.import_buffer(VIS_CLUSTERS, clusters, AccessScope::COPY_DST);
+            graph.create_texture(
+                VIS_IDS,
+                GraphTextureDesc::new(width, height, Format::R32Uint),
+            );
+        }
         graph.create_buffer(
             MATERIAL_BINS,
             GraphBufferDesc {
@@ -671,67 +688,69 @@ impl RenderFeature for VisBufferFeature {
         ];
         let scene_group = ctx.scene_group;
         let view_layout = ctx.view_layout;
-        let [one_sided, mirrored, two_sided] = groups;
-        graph.add_pass(
-            VIS_RASTER_PASS,
-            InsertionPoint::MaterialClassify,
-            PassKind::Raster,
-            move |pass| {
-                if let Some(ids) = pass.texture(VIS_IDS) {
-                    pass.color_target(0, ids, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-                }
-                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
-                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
-                }
-                let clusters = pass
-                    .buffer(VIS_CLUSTERS)
-                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
-                Box::new(move |ctx| {
-                    let (Some(clusters), Some(view)) =
-                        (clusters.and_then(|b| ctx.buffer(b)), ctx.view_uniforms())
-                    else {
-                        return;
-                    };
-                    if !ctx.begin_render_pass() {
-                        return;
+        let [one_sided, mirrored, two_sided] = self.drawn;
+        if !self.produced {
+            graph.add_pass(
+                VIS_RASTER_PASS,
+                InsertionPoint::MaterialClassify,
+                PassKind::Raster,
+                move |pass| {
+                    if let Some(ids) = pass.texture(VIS_IDS) {
+                        pass.color_target(0, ids, LoadOp::Clear([0.0; 4]), StoreOp::Store);
                     }
-                    for (pipeline, count, first) in [
-                        (raster[0], one_sided, 0),
-                        (raster[1], mirrored, one_sided),
-                        (raster[2], two_sided, one_sided + mirrored),
-                    ] {
-                        if count == 0 {
-                            continue;
+                    if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                    }
+                    let clusters = pass
+                        .buffer(VIS_CLUSTERS)
+                        .map(|b| pass.read_buffer(b, BufferRead::Storage));
+                    Box::new(move |ctx| {
+                        let (Some(clusters), Some(view)) =
+                            (clusters.and_then(|b| ctx.buffer(b)), ctx.view_uniforms())
+                        else {
+                            return;
+                        };
+                        if !ctx.begin_render_pass() {
+                            return;
                         }
-                        ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
-                            0,
-                            &BindGroupDesc::sequential(
-                                "renderer.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view)],
-                            ),
-                        );
-                        ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.bind_transient(
-                            2,
-                            &BindGroupDesc::sequential(
-                                "renderer.vis_fetch",
-                                fetch_layout,
-                                vec![
-                                    BindingResource::buffer(clusters),
-                                    BindingResource::buffer(mesh_buffers[0]),
-                                    BindingResource::buffer(mesh_buffers[1]),
-                                    BindingResource::buffer(mesh_buffers[2]),
-                                ],
-                            ),
-                        );
-                        ctx.encoder.draw(CORNERS, count, 0, first);
-                    }
-                    ctx.end_render_pass();
-                })
-            },
-        );
+                        for (pipeline, count, first) in [
+                            (raster[0], one_sided, 0),
+                            (raster[1], mirrored, one_sided),
+                            (raster[2], two_sided, one_sided + mirrored),
+                        ] {
+                            if count == 0 {
+                                continue;
+                            }
+                            ctx.encoder.set_pipeline(pipeline);
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    "renderer.view",
+                                    view_layout,
+                                    vec![BindingResource::buffer(view)],
+                                ),
+                            );
+                            ctx.encoder.set_bind_group(1, scene_group);
+                            ctx.encoder.bind_transient(
+                                2,
+                                &BindGroupDesc::sequential(
+                                    "renderer.vis_fetch",
+                                    fetch_layout,
+                                    vec![
+                                        BindingResource::buffer(clusters),
+                                        BindingResource::buffer(mesh_buffers[0]),
+                                        BindingResource::buffer(mesh_buffers[1]),
+                                        BindingResource::buffer(mesh_buffers[2]),
+                                    ],
+                                ),
+                            );
+                            ctx.encoder.draw(CORNERS, count, 0, first);
+                        }
+                        ctx.end_render_pass();
+                    })
+                },
+            );
+        }
 
         let (tiles_x, tiles_y) = tile_count(width, height);
         let bin_init: Vec<u8> = (0..=bins)
@@ -900,6 +919,7 @@ impl RenderFeature for VisBufferFeature {
         let [one_sided, mirrored, two_sided] = self.drawn.map(u64::from);
         vec![
             ("active", u64::from(self.active)),
+            ("produced", u64::from(self.produced)),
             ("clusters", one_sided + mirrored + two_sided),
             ("clusters.mirrored", mirrored),
             ("clusters.two_sided", two_sided),

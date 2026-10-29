@@ -1,0 +1,608 @@
+//! The visibility buffer geometry produces under the renderer's `visbuffer` pipeline (GEOM-13),
+//! on whatever adapter is present (lavapipe in CI). Each test returns early when there is no
+//! adapter or the adapter cannot run the pipeline.
+
+#[path = "../../euc_renderer/tests/common/mod.rs"]
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{neighbourhood_edge, Capture, Frame};
+use euc_geometry::{
+    build_meshlets, CullStats, CullingFeature, Meshlets, VisFrame, VIS_RASTER_LATE_PASS,
+    VIS_RASTER_PASS,
+};
+use euc_math::{DVec3, WorldPos};
+use euc_renderer::test_scene::{uv_sphere, SharedScene};
+use euc_renderer::vis::{clusters_of, VertexSource, VisCluster};
+use euc_renderer::visbuffer::{
+    id_raster_draws, VIS_CLASSIFY_PASS, VIS_RASTER_PASS as RENDERER_RASTER_PASS,
+};
+use euc_renderer::{
+    FrameInput, GeometryId, GpuScene, InstanceDesc, MeshData, PipelineKind, Renderer, RendererDesc,
+    RendererSettings, View, ViewId, VisBufferFeature, GBUFFER_ALBEDO, GBUFFER_EMISSIVE,
+    GBUFFER_MOTION, GBUFFER_NORMAL,
+};
+use euc_rhi::Device;
+
+const SIZE: u32 = 64;
+
+fn at(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+/// A renderer on `pipeline` with `culling`, a capture of the G-buffer, and culling's readers.
+struct Rig {
+    r: Renderer,
+    capture: Capture,
+    stats: euc_geometry::CullStatsReader,
+    vis: euc_geometry::VisReader,
+}
+
+impl Rig {
+    fn new(device: &Device, pipeline: PipelineKind, culling: CullingFeature) -> Self {
+        let desc = RendererDesc {
+            settings: RendererSettings {
+                pipeline,
+                ..RendererSettings::default()
+            },
+            ..RendererDesc::default()
+        };
+        let mut r = Renderer::new(device, desc).expect("renderer");
+        let capture = Capture::new();
+        let (stats, vis) = (culling.stats(), culling.vis_reader());
+        r.add_feature(Box::new(culling)).unwrap();
+        r.add_feature(Box::new(capture.clone())).unwrap();
+        Self {
+            r,
+            capture,
+            stats,
+            vis,
+        }
+    }
+
+    fn frame(&mut self, view: &View) -> Vec<String> {
+        self.r
+            .render(&FrameInput {
+                views: std::slice::from_ref(view),
+                time: 0.0,
+            })
+            .expect("frame")
+            .passes
+    }
+
+    fn stats(&self) -> CullStats {
+        self.stats.read(self.r.device(), ViewId(0)).expect("stats")
+    }
+
+    fn records(&self) -> VisFrame {
+        self.vis.read(self.r.device(), ViewId(0)).expect("records")
+    }
+
+    fn counter(&self, name: &str) -> u64 {
+        self.r
+            .feature_counters(VisBufferFeature::NAME)
+            .into_iter()
+            .find(|(k, _)| *k == name)
+            .map_or(0, |(_, v)| v)
+    }
+
+    fn cube(&mut self, half: f32) -> GeometryId {
+        let device = self.r.device().clone();
+        let meshes = self.r.scene_mut().meshes_mut();
+        let mesh = meshes.upload(&device, &MeshData::cube(half)).unwrap();
+        meshes.single(mesh).unwrap()
+    }
+}
+
+fn gpu_driven() -> Option<Device> {
+    let device = Device::headless().ok()?;
+    device.caps().gpu_driven().then_some(device)
+}
+
+/// Each slot's records, sorted, from every group.
+fn by_slot(frame: &VisFrame) -> BTreeMap<u32, Vec<VisCluster>> {
+    let mut slots: BTreeMap<u32, Vec<VisCluster>> = BTreeMap::new();
+    for record in frame.records() {
+        slots.entry(record.slot).or_default().push(*record);
+    }
+    for records in slots.values_mut() {
+        records.sort_by_key(|r| r.first_index);
+    }
+    slots
+}
+
+/// What the instance cull writes for `slot` at `lod`: [`clusters_of`] its range.
+fn expected(scene: &GpuScene, slot: u32, lod: u32) -> Vec<VisCluster> {
+    let (_, geometry, _) = scene
+        .draw_items()
+        .find(|(s, _, _)| *s == slot)
+        .expect("drawn slot");
+    let range = scene.meshes().lod_range(geometry, lod as usize).unwrap();
+    let source = if range.skinned {
+        VertexSource::Skinned
+    } else {
+        VertexSource::Static
+    };
+    clusters_of(slot, lod, range, source)
+}
+
+/// The slots an id raster draws.
+fn drawable(scene: &GpuScene) -> Vec<u32> {
+    scene
+        .draw_items()
+        .filter(|(slot, _, flags)| {
+            flags & euc_renderer::FLAG_HIDDEN == 0
+                && scene
+                    .slot_material(*slot)
+                    .is_some_and(|m| id_raster_draws(scene.uploaded_material_flags(m)))
+        })
+        .map(|(slot, _, _)| slot)
+        .collect()
+}
+
+/// The shared scene's frame 1 through culling on `pipeline`.
+fn shared(device: &Device, pipeline: PipelineKind) -> (Frame, Rig, Vec<String>) {
+    let mut rig = Rig::new(device, pipeline, CullingFeature::new());
+    let shared = SharedScene::build(device, rig.r.scene_mut()).expect("shared scene");
+    rig.frame(&SharedScene::view(0));
+    shared.pose(rig.r.scene_mut(), 1).unwrap();
+    let passes = rig.frame(&SharedScene::view(1));
+    (rig.capture.read(device, ViewId(0)), rig, passes)
+}
+
+#[test]
+fn culled_visbuffer_matches_culled_deferred_on_the_shared_scene() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let (raster, _, _) = shared(&device, PipelineKind::Deferred);
+    let (vis, rig, passes) = shared(&device, PipelineKind::VisBuffer);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    // Culling produces the ids; the renderer classifies them and draws none itself.
+    assert_eq!(rig.counter("active"), 1);
+    assert_eq!(rig.counter("produced"), 1);
+    assert_eq!(rig.counter("clusters"), 0);
+    assert!(!passes.contains(&format!("view0/{RENDERER_RASTER_PASS}")));
+    for pass in [VIS_RASTER_PASS, VIS_CLASSIFY_PASS] {
+        assert!(
+            passes.contains(&format!("view0/{pass}")),
+            "{pass}: {passes:?}"
+        );
+    }
+    // Every drawable instance is kept here, and has exactly its LOD's records.
+    let s = rig.stats();
+    assert_eq!((s.frustum_culled, s.occlusion_culled), (0, 0), "{s:?}");
+    let frame = rig.records();
+    let slots = by_slot(&frame);
+    let scene = rig.r.scene();
+    assert_eq!(
+        slots.keys().copied().collect::<Vec<_>>(),
+        drawable(scene),
+        "{frame:?}"
+    );
+    for (slot, records) in &slots {
+        assert_eq!(
+            records,
+            &expected(scene, *slot, records[0].lod),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(s.clusters as usize, frame.records().count());
+    assert_matches(&raster, &vis);
+}
+
+/// A row of LOD'd spheres, one off to the side, and one behind a wall, through culling.
+fn lod_row(rig: &mut Rig) -> ([u32; 3], u32, u32, u32) {
+    let device = rig.r.device().clone();
+    let meshes = rig.r.scene_mut().meshes_mut();
+    // 2048, 512 and 128 triangles: 16, 4 and 1 records.
+    let lods: Vec<_> = [(32, 32), (16, 16), (8, 8)]
+        .into_iter()
+        .map(|(rings, segments)| {
+            meshes
+                .upload(&device, &uv_sphere(0.5, rings, segments))
+                .unwrap()
+        })
+        .collect();
+    let sphere = meshes
+        .add_geometry(&[(lods[0], 0.0), (lods[1], 0.03), (lods[2], 0.1)])
+        .unwrap();
+    let wall = rig.cube(1.5);
+    let small = rig.cube(0.3);
+    let scene = rig.r.scene_mut();
+    let mut spawn = |geometry, p: WorldPos| {
+        let id = scene.spawn(InstanceDesc::new(geometry, p)).unwrap();
+        scene.slot(id).unwrap()
+    };
+    let row = [
+        spawn(sphere, at(-0.9, 0.6, -1.6)),
+        spawn(sphere, at(0.0, 1.1, -3.0)),
+        spawn(sphere, at(1.6, 2.0, -7.0)),
+    ];
+    let aside = spawn(sphere, at(0.0, 0.0, 6.0));
+    let wall = spawn(wall, at(0.0, -1.0, -4.0));
+    let hidden = spawn(small, at(0.0, -1.0, -9.0));
+    (row, aside, wall, hidden)
+}
+
+#[test]
+fn the_records_follow_culling_and_its_lods() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let mut frames = Vec::new();
+    for pipeline in [PipelineKind::Deferred, PipelineKind::VisBuffer] {
+        let mut rig = Rig::new(&device, pipeline, CullingFeature::new());
+        let (row, aside, wall, hidden) = lod_row(&mut rig);
+        rig.frame(&view);
+        rig.frame(&view);
+        let s = rig.stats();
+        assert_eq!(
+            (s.tested, s.frustum_culled, s.occlusion_culled, s.visible),
+            (6, 1, 1, 4),
+            "{s:?}"
+        );
+        // Near, middle and far spheres at LODs 0, 1 and 2.
+        assert_eq!(s.lods, [2, 1, 1, 0], "{s:?}");
+        if pipeline == PipelineKind::VisBuffer {
+            let frame = rig.records();
+            let slots = by_slot(&frame);
+            assert_eq!(
+                slots.keys().copied().collect::<Vec<_>>(),
+                vec![row[0], row[1], row[2], wall]
+            );
+            assert!(!slots.contains_key(&aside) && !slots.contains_key(&hidden));
+            let scene = rig.r.scene();
+            for (slot, lod) in [(row[0], 0), (row[1], 1), (row[2], 2), (wall, 0)] {
+                assert_eq!(slots[&slot], expected(scene, slot, lod), "slot {slot}");
+            }
+            assert_eq!(slots[&row[0]].len(), 16);
+            assert_eq!(s.clusters, 16 + 4 + 1 + 1);
+            assert_eq!(s.late_clusters, 0);
+            let ids = rig.capture.read(&device, ViewId(0)).ids();
+            assert!(ids.iter().any(|&id| id & 0x0fff_ffff == row[2] + 1));
+        }
+        frames.push(rig.capture.read(&device, ViewId(0)));
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert_matches(&frames[0], &frames[1]);
+}
+
+#[test]
+fn a_disoccluded_instance_is_in_the_visibility_buffer_the_same_frame() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, CullingFeature::new());
+    let small = rig.cube(0.3);
+    let wall = rig.cube(1.0);
+    let scene = rig.r.scene_mut();
+    scene
+        .spawn(InstanceDesc::new(wall, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    let id = scene
+        .spawn(InstanceDesc::new(small, at(0.0, 0.0, -8.0)))
+        .unwrap();
+    let cube = scene.slot(id).unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.frame(&view);
+    rig.frame(&view);
+    assert_eq!(rig.stats().occlusion_culled, 1);
+    assert!(!by_slot(&rig.records()).contains_key(&cube));
+    // Three metres right the cube is clear of the wall: the late cull writes its record, and
+    // the late raster draws it over the first pass's ids.
+    let view = View::perspective(ViewId(0), at(3.0, 0.0, 0.0), 1.0, SIZE, SIZE);
+    let passes = rig.frame(&view);
+    assert!(passes.contains(&format!("view0/{VIS_RASTER_LATE_PASS}")));
+    let s = rig.stats();
+    assert_eq!((s.visible, s.late, s.late_clusters), (2, 1, 1), "{s:?}");
+    let frame = rig.records();
+    assert_eq!(frame.late, [1, 0, 0]);
+    let late = *frame.groups[0].last().unwrap();
+    assert_eq!(late.slot, cube);
+    let ids = rig.capture.read(&device, ViewId(0)).ids();
+    assert!(
+        ids.iter().any(|&id| id & 0x0fff_ffff == cube + 1),
+        "the cube is not drawn"
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn meshlet_and_plain_instances_are_each_drawn_once() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let meshlets = Meshlets::new();
+    let culling = CullingFeature::new().with_meshlets(meshlets.clone());
+    let meshlet_reader = culling.meshlet_reader().unwrap();
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let (mesh, bounds) = build_meshlets(uv_sphere(0.5, 16, 32));
+    let r_device = rig.r.device().clone();
+    let meshes = rig.r.scene_mut().meshes_mut();
+    let handle = meshes.upload(&r_device, &mesh).unwrap();
+    let by_meshlet = meshes.single(handle).unwrap();
+    meshlets.register(by_meshlet, &bounds).unwrap();
+    let plain = rig.cube(0.4);
+    let scene = rig.r.scene_mut();
+    let mut spawn = |geometry, x: f64| {
+        let id = scene
+            .spawn(InstanceDesc::new(geometry, at(x, 0.0, -3.0)))
+            .unwrap();
+        scene.slot(id).unwrap()
+    };
+    let (a, b) = (spawn(by_meshlet, -0.7), spawn(plain, 0.7));
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.frame(&view);
+    let s = rig.stats();
+    let m = meshlet_reader.read(&device, ViewId(0)).unwrap();
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    let frame = rig.records();
+    let slots = by_slot(&frame);
+    // The cube's one record is the instance cull's; the sphere's are the meshlets' survivors.
+    assert_eq!(s.clusters, 1, "{s:?}");
+    assert_eq!(slots[&b], expected(rig.r.scene(), b, 0));
+    assert_eq!(slots[&a].len() as u32, m.stats.visible, "{:?}", m.stats);
+    assert!(
+        m.stats.visible > 0 && m.stats.cone_culled > 0,
+        "{:?}",
+        m.stats
+    );
+    let range = rig.r.scene().meshes().lod_range(by_meshlet, 0).unwrap();
+    for record in &slots[&a] {
+        let local = record.first_index - range.first_index;
+        assert!(bounds
+            .iter()
+            .any(|m| m.first_index == local && m.triangles == record.triangles));
+    }
+    assert_eq!(m.groups, frame.groups);
+    // Both are in the ids.
+    let ids = rig.capture.read(&device, ViewId(0)).ids();
+    for slot in [a, b] {
+        assert!(
+            ids.iter().any(|&id| id & 0x0fff_ffff == slot + 1),
+            "slot {slot}"
+        );
+    }
+    // The renderer builds no records of its own.
+    assert_eq!(rig.counter("clusters"), 0);
+    assert_eq!(rig.counter("produced"), 1);
+}
+
+/// The two frames: the same ids but at triangle edges, and the same G-buffer within rounding.
+fn assert_matches(raster: &Frame, vis: &Frame) {
+    let (w, h) = (raster.width, raster.height);
+    assert_eq!((vis.width, vis.height), (w, h));
+    let (ids_r, ids_v) = (raster.ids(), vis.ids());
+    let differ: Vec<usize> = (0..ids_r.len()).filter(|&i| ids_r[i] != ids_v[i]).collect();
+    let inner = differ
+        .iter()
+        .filter(|&&i| !neighbourhood_edge(&ids_r, w, h, i))
+        .count();
+    assert_eq!(
+        inner,
+        0,
+        "{} pixels differ, {inner} away from edges",
+        differ.len()
+    );
+    assert!(
+        differ.len() * 200 <= ids_r.len(),
+        "{} of {} pixels differ",
+        differ.len(),
+        ids_r.len()
+    );
+    let same = |i: usize| ids_r[i] == ids_v[i] && !neighbourhood_edge(&ids_r, w, h, i);
+    let (depth_r, depth_v) = (raster.depth(), vis.depth());
+    let (albedo_r, albedo_v) = (
+        &raster.textures[GBUFFER_ALBEDO],
+        &vis.textures[GBUFFER_ALBEDO],
+    );
+    let (normal_r, normal_v) = (
+        &raster.textures[GBUFFER_NORMAL],
+        &vis.textures[GBUFFER_NORMAL],
+    );
+    for i in (0..ids_r.len()).filter(|&i| same(i)) {
+        assert!((depth_r[i] - depth_v[i]).abs() <= 1e-6, "depth at {i}");
+        for c in 0..4 {
+            assert!(
+                albedo_r[4 * i + c].abs_diff(albedo_v[4 * i + c]) <= 1,
+                "albedo at {i}"
+            );
+        }
+        // Half floats: within a few units in the last place.
+        for c in 0..4 {
+            let at = 8 * i + 2 * c;
+            let r = u16::from_le_bytes([normal_r[at], normal_r[at + 1]]);
+            let v = u16::from_le_bytes([normal_v[at], normal_v[at + 1]]);
+            assert!(
+                r.abs_diff(v) <= 8 || (r & 0x7fff) + (v & 0x7fff) <= 8,
+                "normal at {i}"
+            );
+        }
+    }
+    // Motion within 2e-3, and the emissive alpha's shading-model word bit for bit, as the
+    // renderer's own comparison checks them.
+    let (motion_r, motion_v) = (
+        &raster.textures[GBUFFER_MOTION],
+        &vis.textures[GBUFFER_MOTION],
+    );
+    let (emissive_r, emissive_v) = (
+        &raster.textures[GBUFFER_EMISSIVE],
+        &vis.textures[GBUFFER_EMISSIVE],
+    );
+    let half_at = |bytes: &[u8], at: usize| half(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    for i in (0..ids_r.len()).filter(|&i| same(i)) {
+        for c in 0..2 {
+            let (r, v) = (
+                half_at(motion_r, 4 * i + 2 * c),
+                half_at(motion_v, 4 * i + 2 * c),
+            );
+            assert!((r - v).abs() <= 2e-3, "motion at {i}: {r} against {v}");
+        }
+        assert_eq!(
+            emissive_r[8 * i + 6..8 * i + 8],
+            emissive_v[8 * i + 6..8 * i + 8],
+            "model word at {i}"
+        );
+    }
+}
+
+fn half(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((bits >> 10) & 0x1f) as i32;
+    let man = (bits & 0x3ff) as f32;
+    sign * match exp {
+        0 => man * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+#[test]
+fn a_reused_geometry_id_gets_records_for_its_new_mesh() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let mut frames = Vec::new();
+    for pipeline in [PipelineKind::Deferred, PipelineKind::VisBuffer] {
+        let mut rig = Rig::new(&device, pipeline, CullingFeature::new());
+        let cube = rig.cube(0.2);
+        let id = rig
+            .r
+            .scene_mut()
+            .spawn(InstanceDesc::new(cube, at(0.0, 0.0, -3.0)))
+            .unwrap();
+        let slot = rig.r.scene().slot(id).unwrap();
+        rig.frame(&view);
+        // The cube's geometry goes and a sphere of thousands of triangles takes its id.
+        let r_device = rig.r.device().clone();
+        let meshes = rig.r.scene_mut().meshes_mut();
+        meshes.remove_geometry(cube);
+        let mesh = meshes.upload(&r_device, &uv_sphere(0.8, 32, 64)).unwrap();
+        assert_eq!(meshes.single(mesh).unwrap(), cube);
+        rig.frame(&view);
+        if pipeline == PipelineKind::VisBuffer {
+            let frame = rig.records();
+            assert_eq!(frame.groups[0], expected(rig.r.scene(), slot, 0));
+            assert!(frame.groups[0].len() > 1);
+        }
+        frames.push(rig.capture.read(&device, ViewId(0)));
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    let covered = |f: &Frame| f.ids().iter().filter(|&&id| id != 0).count();
+    assert!(covered(&frames[0]) > 600, "{}", covered(&frames[0]));
+    assert_matches(&frames[0], &frames[1]);
+}
+
+fn culling_counter(rig: &Rig, name: &str) -> u64 {
+    rig.r
+        .feature_counters(CullingFeature::NAME)
+        .into_iter()
+        .find(|(k, _)| *k == name)
+        .map_or(0, |(_, v)| v)
+}
+
+#[test]
+fn per_instance_cpu_work_runs_only_when_the_slots_change() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let meshlets = Meshlets::new();
+    let culling = CullingFeature::new().with_meshlets(meshlets.clone());
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let (mesh, bounds) = build_meshlets(uv_sphere(0.5, 8, 16));
+    let r_device = rig.r.device().clone();
+    let meshes = rig.r.scene_mut().meshes_mut();
+    let handle = meshes.upload(&r_device, &mesh).unwrap();
+    let sphere = meshes.single(handle).unwrap();
+    meshlets.register(sphere, &bounds).unwrap();
+    let cube = rig.cube(0.1);
+    let scene = rig.r.scene_mut();
+    let mut cubes = Vec::new();
+    for k in 0..200 {
+        let p = at(
+            (k % 20) as f64 * 0.3 - 3.0,
+            (k / 20) as f64 * 0.3 - 1.5,
+            -6.0,
+        );
+        cubes.push(scene.spawn(InstanceDesc::new(cube, p)).unwrap());
+    }
+    scene
+        .spawn(InstanceDesc::new(sphere, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let scans = |rig: &Rig| {
+        (
+            culling_counter(rig, "vis.instance_scans"),
+            culling_counter(rig, "meshlet.item_scans"),
+        )
+    };
+    for _ in 0..3 {
+        rig.frame(&view);
+    }
+    assert_eq!(scans(&rig), (1, 1));
+    // Moving instances changes nothing on the CPU side.
+    rig.r
+        .scene_mut()
+        .set_transform(
+            cubes[0],
+            at(0.0, 2.0, -6.0),
+            euc_math::Quat::IDENTITY,
+            euc_math::Vec3::ONE,
+        )
+        .unwrap();
+    rig.frame(&view);
+    assert_eq!(scans(&rig), (1, 1));
+    // A new instance does.
+    rig.r
+        .scene_mut()
+        .spawn(InstanceDesc::new(cube, at(0.0, -1.0, -4.0)))
+        .unwrap();
+    rig.frame(&view);
+    assert_eq!(scans(&rig), (2, 2));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_frozen_view_keeps_its_records() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    for freeze in [true, false] {
+        let mut culling = CullingFeature::new();
+        culling.freeze = freeze;
+        let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+        let cube = rig.cube(0.5);
+        let id = rig
+            .r
+            .scene_mut()
+            .spawn(InstanceDesc::new(cube, at(0.0, 0.0, -3.0)))
+            .unwrap();
+        let slot = rig.r.scene().slot(id).unwrap();
+        rig.frame(&View::perspective(
+            ViewId(0),
+            WorldPos::ORIGIN,
+            1.0,
+            SIZE,
+            SIZE,
+        ));
+        assert_eq!(
+            by_slot(&rig.records())[&slot],
+            expected(rig.r.scene(), slot, 0)
+        );
+        // Past the cube, it is behind the camera: a frozen view still has its record.
+        rig.frame(&View::perspective(
+            ViewId(0),
+            at(0.0, 0.0, -6.0),
+            1.0,
+            SIZE,
+            SIZE,
+        ));
+        let records = rig.records();
+        assert_eq!(by_slot(&records).contains_key(&slot), freeze, "{records:?}");
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

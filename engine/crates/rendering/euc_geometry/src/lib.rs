@@ -1,7 +1,8 @@
 //! Geometry: GPU culling (frustum and HZB occlusion), discrete LOD selection and the indirect
 //! draws the renderer rasterises, as the [`CullingFeature`] render feature; and compute skinning
 //! of skinned instances into one shared buffer with bounds that follow the pose ([`Skinning`]);
-//! and per-meshlet culling into the visibility buffer ([`meshlet`]). Meshes, instances and
+//! and per-meshlet culling into the visibility buffer ([`meshlet`]); and, under the renderer's
+//! `visbuffer` pipeline, every culled instance's records and ids ([`visbuffer`]). Meshes, instances and
 //! the joint palettes of skinned meshes live in the renderer's GPU scene
 //! ([`euc_renderer::GpuScene`]).
 //!
@@ -14,10 +15,11 @@ pub mod debug;
 pub mod meshlet;
 pub mod skinning;
 mod timing;
+pub mod visbuffer;
 
 pub use culling::{
     CullStats, CullStatsReader, CullingFeature, DEBUG_DRAW_BINS, ERROR_THRESHOLD_PX,
-    FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION,
+    FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION, VIS_CULL_STORAGE_BUFFERS,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use meshlet::{
@@ -31,6 +33,7 @@ pub use skinning::{
     MAX_MORPH_TARGETS, SKINNED, SKINNED_STRIDE, SKIN_PASS,
 };
 pub use timing::PassTimings;
+pub use visbuffer::{VisFrame, VisReader, VIS_DRAWS, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS};
 
 use euc_math::Vec3;
 

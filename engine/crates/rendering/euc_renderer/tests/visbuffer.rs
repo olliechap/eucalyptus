@@ -16,14 +16,17 @@ use euc_renderer::visbuffer::{
     VIS_RASTER_PASS, VIS_RESOLVE_PASS,
 };
 use euc_renderer::{
-    BufferRead, BuildContext, FrameInput, GraphTextureDesc, InsertionPoint, InstanceDesc,
-    MaterialParams, PassKind, PipelineKind, RenderFeature, RenderGraph, Renderer, RendererDesc,
-    RendererSettings, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, VisBufferFeature,
-    GBUFFER_ALBEDO, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS,
-    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
-    MATERIAL_FLAG_TWO_SIDED, MATERIAL_TILES, VIS_IDS,
+    BufferRead, BufferWrite, BuildContext, FrameInput, GraphBufferDesc, GraphTextureDesc,
+    InsertionPoint, InstanceDesc, MaterialParams, PassKind, PipelineKind, RenderFeature,
+    RenderGraph, Renderer, RendererDesc, RendererSettings, ResourceUse, TextureRead, UseKind, View,
+    ViewId, ViewKind, VisBufferFeature, GBUFFER_ALBEDO, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
+    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, MATERIAL_TILES,
+    VIS_CLUSTERS, VIS_IDS,
 };
-use euc_rhi::{Buffer, BufferDesc, BufferUsage, Device, Texture, TextureDesc, TextureRegion};
+use euc_rhi::{
+    Buffer, BufferDesc, BufferUsage, Device, LoadOp, StoreOp, Texture, TextureDesc, TextureRegion,
+};
 
 fn renderer(device: &Device, pipeline: PipelineKind) -> Renderer {
     let desc = RendererDesc {
@@ -59,33 +62,78 @@ enum Setup {
     /// A material made before the roles and removed after, so the last role's material id is
     /// past `material_count` (MAT-04 frees entries).
     RemovedMaterial,
-    /// Another feature creates `vis.ids`, as geometry's meshlet raster does.
-    IdsElsewhere,
+    /// Another feature produces `vis.ids` and `vis.clusters`, as geometry's culling does, and
+    /// draws nothing into them.
+    EmptyProducer,
+    /// Another feature declares it creates `vis.ids` and `vis.clusters` but makes neither.
+    Declarer,
     /// The sign's default material is two-sided; the camera sees its back.
     TwoSidedSign,
 }
 
-/// Creates `vis.ids` in every main view and writes nothing to it, standing in for geometry's
-/// meshlet raster.
-struct IdsElsewhere;
+/// Produces `vis.ids` and `vis.clusters` in every main view, standing in for geometry's
+/// culling: it clears the ids at `MaterialClassify` and writes no record.
+struct EmptyProducer;
 
-impl RenderFeature for IdsElsewhere {
+impl RenderFeature for EmptyProducer {
     fn name(&self) -> &'static str {
-        "test.ids_elsewhere"
+        "test.empty_producer"
     }
 
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::creates(VIS_IDS)]
+        vec![
+            ResourceUse::creates(VIS_IDS),
+            ResourceUse::creates(VIS_CLUSTERS),
+        ]
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
-        if view.kind != ViewKind::Shadow {
-            graph.create_texture(
-                VIS_IDS,
-                GraphTextureDesc::new(view.width, view.height, euc_rhi::Format::R32Uint),
-            );
+        if view.kind == ViewKind::Shadow {
+            return;
         }
+        graph.create_texture(
+            VIS_IDS,
+            GraphTextureDesc::new(view.width, view.height, euc_rhi::Format::R32Uint),
+        );
+        graph.create_buffer(VIS_CLUSTERS, GraphBufferDesc { size: 16 });
+        graph.add_pass(
+            "test.empty_producer",
+            InsertionPoint::MaterialClassify,
+            PassKind::Raster,
+            |pass| {
+                if let Some(ids) = pass.texture(VIS_IDS) {
+                    pass.color_target(0, ids, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                }
+                if let Some(clusters) = pass.buffer(VIS_CLUSTERS) {
+                    pass.write_buffer(clusters, BufferWrite::Storage);
+                }
+                Box::new(|ctx| {
+                    if ctx.begin_render_pass() {
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
     }
+}
+
+/// Declares `vis.ids` and `vis.clusters` and makes neither, as a producer whose buffers failed
+/// this frame would.
+struct Declarer;
+
+impl RenderFeature for Declarer {
+    fn name(&self) -> &'static str {
+        "test.declarer"
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![
+            ResourceUse::creates(VIS_IDS),
+            ResourceUse::creates(VIS_CLUSTERS),
+        ]
+    }
+
+    fn build(&mut self, _view: &View, _graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {}
 }
 
 /// The shared scene's frame 1 (after frame 0, for motion) on `pipeline`, and the passes it ran.
@@ -97,8 +145,11 @@ fn shared_frame(
     let mut r = renderer(device, pipeline);
     let capture = Capture::new();
     r.add_feature(Box::new(capture.clone())).unwrap();
-    if setup == Setup::IdsElsewhere {
-        r.add_feature(Box::new(IdsElsewhere)).unwrap();
+    if setup == Setup::EmptyProducer {
+        r.add_feature(Box::new(EmptyProducer)).unwrap();
+    }
+    if setup == Setup::Declarer {
+        r.add_feature(Box::new(Declarer)).unwrap();
     }
     let extra = r.scene_mut().add_material(MaterialParams::default());
     let shared = SharedScene::build(device, r.scene_mut()).expect("shared scene");
@@ -194,25 +245,51 @@ fn a_removed_material_leaves_the_other_bins_in_place() {
 }
 
 #[test]
-fn visbuffer_turns_off_for_every_feature_when_another_makes_the_ids() {
+fn visbuffer_classifies_the_ids_another_feature_produces() {
     let Ok(device) = Device::headless() else {
         return;
     };
     if !device.caps().gpu_driven() {
         return;
     }
-    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::IdsElsewhere);
-    let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::IdsElsewhere);
+    let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::EmptyProducer);
     assert_eq!(device.take_validation_errors(), Vec::new());
-    // The deferred raster draws the scene, and no visbuffer pass runs.
-    assert_eq!(counter(&r, "active"), 0);
-    assert!(names.contains(&"view0/renderer.gbuffer".to_string()));
-    for pass in [VIS_RASTER_PASS, VIS_CLASSIFY_PASS, VIS_RESOLVE_PASS] {
+    // The producer's ids are classified and resolved; the renderer's raster does not run.
+    assert_eq!(counter(&r, "active"), 1);
+    assert_eq!(counter(&r, "produced"), 1);
+    assert_eq!(counter(&r, "clusters"), 0);
+    assert!(!names.contains(&format!("view0/{VIS_RASTER_PASS}")));
+    for pass in [VIS_CLASSIFY_PASS, VIS_RESOLVE_PASS] {
         let name = format!("view0/{pass}");
-        assert!(!names.contains(&name), "{pass} ran: {names:?}");
+        assert!(names.contains(&name), "{pass} missing: {names:?}");
     }
-    assert_matches(&raster, &vis);
-    assert!(vis.ids().iter().filter(|&&id| id != 0).count() > 5000);
+    // It drew nothing, so nothing opaque reaches the G-buffer: the ids are the producer's.
+    assert_eq!(vis.ids().iter().filter(|&&id| id != 0).count(), 0);
+    // Under deferred the producer changes nothing.
+    let (raster, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::EmptyProducer);
+    let (plain, _, _, _) = shared_frame(&device, PipelineKind::Deferred, Setup::Plain);
+    assert_matches(&plain, &raster);
+}
+
+#[test]
+fn a_feature_that_declares_the_ids_but_makes_none_leaves_the_raster_on() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        return;
+    }
+    let (plain, _, _, _) = shared_frame(&device, PipelineKind::VisBuffer, Setup::Plain);
+    let (vis, r, _, names) = shared_frame(&device, PipelineKind::VisBuffer, Setup::Declarer);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert_eq!(counter(&r, "active"), 1);
+    assert_eq!(counter(&r, "produced"), 0);
+    assert!(counter(&r, "clusters") > 0);
+    assert!(
+        names.contains(&format!("view0/{VIS_RASTER_PASS}")),
+        "{names:?}"
+    );
+    assert_eq!(plain.ids(), vis.ids());
 }
 
 #[test]
