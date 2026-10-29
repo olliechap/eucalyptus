@@ -1,24 +1,92 @@
 //! `tasks_*`: the task board people and agents share.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_agents::{Check, CheckOutcome, Task, TaskChange, TaskKind, TaskMeta, TaskState, TaskStore};
+use euc_agents::{
+    task_links, Check, CheckOutcome, LinkSource, LinkState, Task, TaskChange, TaskKind, TaskMeta,
+    TaskState, TaskStore,
+};
+use euc_verify::golden::NoTasksDone;
+use euc_verify::FsGoldenStore;
 use serde_json::{json, Value};
 
 /// The task board in `<project>/.eucalyptus/tasks/`. Agents can move tasks up to `review`;
 /// a person marks them `done` in the studio.
 pub struct TaskSurface {
+    root: PathBuf,
     store: TaskStore,
+    /// What `tasks_get` lists beside the task's assets (`euc_agents::task_links`).
+    sources: Vec<Box<dyn LinkSource + Send + Sync>>,
 }
 
 impl TaskSurface {
+    /// The board under `root`, listing verification's golden proposals as links. The golden
+    /// store answers to no board, so the server's copy can never approve a golden.
     pub fn new(root: &Path) -> Self {
+        Self::without_link_sources(root).with_link_source(FsGoldenStore::new(root, NoTasksDone))
+    }
+
+    /// The board with no link source: `tasks_get` lists the task's assets alone.
+    pub fn without_link_sources(root: &Path) -> Self {
         Self {
+            root: root.to_path_buf(),
             store: TaskStore::for_project(root),
+            sources: Vec::new(),
         }
+    }
+
+    /// Adds a source of links, such as a host's own store (AGENT-14).
+    pub fn with_link_source(mut self, source: impl LinkSource + Send + Sync + 'static) -> Self {
+        self.sources.push(Box::new(source));
+        self
+    }
+
+    /// The task with its `links`: the items reviewed under it, sorted by kind and id. A link
+    /// that cannot be read leaves the task readable, with `links_error` saying why.
+    fn get_with_links(&self, id: u64) -> Result<Value, ToolError> {
+        let task = self.get(id)?;
+        let mut value = task_json(&task);
+        let sources: Vec<&dyn LinkSource> = self
+            .sources
+            .iter()
+            .map(|source| source.as_ref() as &dyn LinkSource)
+            .collect();
+        match task_links(&self.root, &task, &sources) {
+            Ok(links) => {
+                value["links"] = links
+                    .items
+                    .iter()
+                    .map(|link| {
+                        let mut row = json!({
+                            "kind": link.kind.as_str(),
+                            "id": link.id,
+                            "summary": link.summary,
+                        });
+                        match &link.state {
+                            LinkState::Pending => row["state"] = json!("pending"),
+                            LinkState::Approved { by } => {
+                                row["state"] = json!("approved");
+                                row["by"] = json!(by);
+                            }
+                            LinkState::Rejected { by, reason } => {
+                                row["state"] = json!("rejected");
+                                row["by"] = json!(by);
+                                row["reason"] = json!(reason);
+                            }
+                        }
+                        row
+                    })
+                    .collect();
+            }
+            Err(err) => {
+                value["links"] = json!([]);
+                value["links_error"] = json!(err);
+            }
+        }
+        Ok(value)
     }
 
     fn get(&self, id: u64) -> Result<Task, ToolError> {
@@ -180,9 +248,10 @@ impl AgentSurface for TaskSurface {
             ToolDesc::new(
                 "tasks_get",
                 "Read a task",
-                "Returns one task: title, intent (what done looks like), kind, state, and its history of notes.",
+                "Returns one task: title, intent (what done looks like), kind, state, its history of notes, and its review links (assets and golden proposals) with their state.",
                 Permission::CatalogueRead,
             )
+            .version(2)
             .example("Task 12", serde_json::json!({"id": 12}))
             .input(json!({
                 "type": "object",
@@ -318,7 +387,7 @@ impl AgentSurface for TaskSurface {
                 let next = (offset + page.len() < total).then_some(offset + page.len());
                 json!({ "count": page.len(), "total": total, "next_offset": next, "tasks": page })
             }
-            "tasks_get" => task_json(&self.get(args.required_u64("id")?)?),
+            "tasks_get" => self.get_with_links(args.required_u64("id")?)?,
             "tasks_create" => {
                 let kind = args
                     .str("kind")

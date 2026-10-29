@@ -25,7 +25,7 @@
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
 //! | `resource` | list results too large to return inline and read them in pages by their `euc://` URIs | `catalogue.read` |
-//! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
+//! | `tasks` | list, get (with a task's review links), create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
 //! | `editor` | a person's open studio: `editor_status`, and while it serves, its commands, history, selection and staged review | `catalogue.read`, `editor.drive` |

@@ -29,6 +29,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# Scenario tests on real sessions; tests/ only (euc_engine_mcp depends on this crate).
 euc_engine_mcp = { workspace = true }
 euc_math = { workspace = true }
 euc_renderer = { workspace = true }

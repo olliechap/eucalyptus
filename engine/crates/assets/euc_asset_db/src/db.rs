@@ -175,6 +175,21 @@ impl AssetDb {
     /// gets a fresh id, written back to its `.meta`, and a warning. A `.meta` whose source
     /// file is missing is listed in [`AssetDb::problems`] and not indexed.
     pub fn open(content_root: &Path, settings: DbSettings) -> Result<Self, AssetDbError> {
+        Self::open_with(content_root, settings, true)
+    }
+
+    /// [`AssetDb::open`] for a query that must not change the project: it writes neither the
+    /// index cache nor a `.meta`. A sidecar that claims an id another already has gets a fresh
+    /// id in memory only, so it can differ between opens until a writing open settles it.
+    pub fn open_read_only(content_root: &Path, settings: DbSettings) -> Result<Self, AssetDbError> {
+        Self::open_with(content_root, settings, false)
+    }
+
+    fn open_with(
+        content_root: &Path,
+        settings: DbSettings,
+        write: bool,
+    ) -> Result<Self, AssetDbError> {
         let mut db = Self {
             root: Some(content_root.to_path_buf()),
             settings,
@@ -223,8 +238,10 @@ impl AssetDb {
                 let first = existing.source_path.clone().unwrap_or_default();
                 duplicates.push((meta.id, first, rel.clone()));
                 meta.id = AssetId::new_v7();
-                meta.write(&meta_path)?;
-                stamp = Stamp::of(&meta_path);
+                if write {
+                    meta.write(&meta_path)?;
+                    stamp = Stamp::of(&meta_path);
+                }
             }
             if let Some(stamp) = stamp {
                 fresh.insert(
@@ -237,7 +254,9 @@ impl AssetDb {
             }
             db.insert_from_meta(&rel, meta);
         }
-        IndexCache::save(content_root, &fresh);
+        if write {
+            IndexCache::save(content_root, &fresh);
+        }
         db.open_stats = stats;
         for (old, first, second) in duplicates {
             if let Some(id) = db.by_path.get(&second).copied() {

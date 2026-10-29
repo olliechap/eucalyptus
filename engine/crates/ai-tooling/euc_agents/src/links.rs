@@ -6,7 +6,8 @@
 //! a task's [`TaskLinks`]: its assets from the content folders' asset databases, and whatever
 //! each [`LinkSource`] reports. A source is how a crate this one does not depend on adds its
 //! items: `euc_verify` implements it for its golden store, as `euc_verify` depends on this crate
-//! and not the other way round.
+//! and not the other way round. `euc_engine_mcp`'s `tasks_get` lists them, with `FsGoldenStore`
+//! as a source.
 //!
 //! A link never approves anything. Marking the task done stays the one approval record: it
 //! approves the task's asset batch ([`crate::approve_task_assets`]) and is what a golden
@@ -106,7 +107,7 @@ pub fn asset_links(project: &Path, task: &Task) -> Result<Vec<TaskLink>, String>
     let mut found = Vec::new();
     for folder in content_folders(project, &task.meta.game) {
         let root = project.join(&folder);
-        let db = AssetDb::open(&root, DbSettings::default())
+        let db = AssetDb::open_read_only(&root, DbSettings::default())
             .map_err(|err| format!("{folder}: {err}"))?;
         for record in db.records().filter(|r| r.parent.is_none()) {
             let Some(rel) = &record.source_path else {
