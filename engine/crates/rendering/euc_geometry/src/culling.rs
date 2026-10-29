@@ -645,6 +645,10 @@ pub struct CullingFeature {
     vis_capacity: Option<((u64, u64), u32)>,
     /// Times [`Self::instance_records`] walked the scene's instances.
     vis_scans: u64,
+    /// Build no record-writing cull ([`Self::without_vis_cull`]).
+    no_vis_cull: bool,
+    /// At most this many instance records per group ([`Self::with_record_cap`]).
+    record_cap: Option<u32>,
 }
 
 impl Default for CullingFeature {
@@ -664,6 +668,8 @@ impl Default for CullingFeature {
             vis_reader: VisReader::default(),
             vis_capacity: None,
             vis_scans: 0,
+            no_vis_cull: false,
+            record_cap: None,
         }
     }
 }
@@ -679,6 +685,21 @@ impl CullingFeature {
     /// survivors into `vis.ids` ([`crate::meshlet`]).
     pub fn with_meshlets(mut self, meshlets: Meshlets) -> Self {
         self.meshlets = Some(MeshletPath::new(meshlets, self.vis_reader.clone()));
+        self
+    }
+
+    /// Builds no record-writing cull, as on an adapter with fewer than
+    /// [`VIS_CULL_STORAGE_BUFFERS`] storage buffers per stage: under `visbuffer` the renderer's
+    /// own id raster then draws the visibility buffer. For tests and tools.
+    pub fn without_vis_cull(mut self) -> Self {
+        self.no_vis_cull = true;
+        self
+    }
+
+    /// Sizes each group's record region for at most `records` instance records (plus the
+    /// meshlets'), so a frame that needs more drops the rest. For tests and tools.
+    pub fn with_record_cap(mut self, records: u32) -> Self {
+        self.record_cap = Some(records);
         self
     }
 
@@ -834,7 +855,8 @@ impl RenderFeature for CullingFeature {
         )?;
         let base_source = cull_source(false);
         let caps = device.caps();
-        let vis = if caps.indirect_first_instance
+        let vis = if !self.no_vis_cull
+            && caps.indirect_first_instance
             && caps.max_storage_buffers_per_stage >= VIS_CULL_STORAGE_BUFFERS
         {
             cull_entries.extend([
@@ -981,11 +1003,14 @@ impl RenderFeature for CullingFeature {
             .texture(GBUFFER_DEPTH)
             .and_then(|t| graph.texture_desc(t))
             .map(|d| (d.width, d.height));
+        // Under `visbuffer` without the record-writing cull, the meshlet ids alone would hide
+        // every other instance: leave the visibility buffer to the renderer's raster then.
         if let Some((w, h)) = depth_size
-            && (vis_mode || meshlet_items > 0)
+            && (vis_mode || (meshlet_items > 0 && !visbuffer_active(ctx)))
         {
             let records = if vis_mode {
-                self.instance_records(ctx.scene)
+                let records = self.instance_records(ctx.scene);
+                self.record_cap.map_or(records, |cap| records.min(cap))
             } else {
                 0
             };

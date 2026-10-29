@@ -606,3 +606,92 @@ fn a_frozen_view_keeps_its_records() {
     }
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+#[test]
+fn without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let mut frames = Vec::new();
+    for pipeline in [PipelineKind::Deferred, PipelineKind::VisBuffer] {
+        let meshlets = Meshlets::new();
+        let culling = CullingFeature::new()
+            .with_meshlets(meshlets.clone())
+            .without_vis_cull();
+        let mut rig = Rig::new(&device, pipeline, culling);
+        let (mesh, bounds) = build_meshlets(uv_sphere(0.5, 16, 32));
+        let r_device = rig.r.device().clone();
+        let meshes = rig.r.scene_mut().meshes_mut();
+        let handle = meshes.upload(&r_device, &mesh).unwrap();
+        let sphere = meshes.single(handle).unwrap();
+        meshlets.register(sphere, &bounds).unwrap();
+        let cube = rig.cube(0.4);
+        let scene = rig.r.scene_mut();
+        scene
+            .spawn(InstanceDesc::new(sphere, at(-0.7, 0.0, -3.0)))
+            .unwrap();
+        scene
+            .spawn(InstanceDesc::new(cube, at(0.7, 0.0, -3.0)))
+            .unwrap();
+        let passes = rig.frame(&view);
+        if pipeline == PipelineKind::VisBuffer {
+            // Neither the meshlet ids nor any record of culling's: the renderer's raster draws.
+            assert_eq!(rig.counter("produced"), 0);
+            assert!(passes.contains(&format!("view0/{RENDERER_RASTER_PASS}")));
+            assert!(
+                !passes.contains(&format!("view0/{VIS_RASTER_PASS}")),
+                "{passes:?}"
+            );
+        }
+        frames.push(rig.capture.read(&device, ViewId(0)));
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert_matches(&frames[0], &frames[1]);
+}
+
+#[test]
+fn draws_stay_inside_their_regions_when_the_records_overflow() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let culling = CullingFeature::new().with_record_cap(2);
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let r_device = rig.r.device().clone();
+    let meshes = rig.r.scene_mut().meshes_mut();
+    let mesh = meshes.upload(&r_device, &uv_sphere(0.5, 32, 32)).unwrap();
+    let sphere = meshes.single(mesh).unwrap();
+    rig.r
+        .scene_mut()
+        .spawn(InstanceDesc::new(sphere, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.frame(&view);
+    let s = rig.stats();
+    let frame = rig.records();
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    // The cull meant to write more records than fit; the draws were clamped to the region.
+    assert!(s.clusters > 2, "{s:?}");
+    assert_eq!(frame.capacity, 2);
+    assert_eq!(frame.draws[1], 2, "{:?}", frame.draws);
+    for g in 0..3 {
+        assert!(
+            frame.draws[g * 4 + 1] <= frame.capacity,
+            "{:?}",
+            frame.draws
+        );
+        assert!(
+            frame.draws[12 + g * 4 + 1] <= frame.capacity,
+            "{:?}",
+            frame.draws
+        );
+    }
+    // Every id names a record inside the regions.
+    let ids = rig.capture.read(&device, ViewId(0)).ids();
+    assert!(ids.iter().any(|&id| id != 0));
+    for &id in &ids {
+        if let Some((cluster, _)) = euc_renderer::vis::decode_vis_id(id) {
+            assert!(frame.cluster(cluster).is_some(), "cluster {cluster}");
+        }
+    }
+}

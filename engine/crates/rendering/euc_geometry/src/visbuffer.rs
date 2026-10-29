@@ -130,6 +130,9 @@ pub struct VisFrame {
     pub late: [u32; 3],
     /// Records each group's region holds.
     pub capacity: u32,
+    /// The indirect draws as the last raster read them: three `[384, records, 0, first]` for the
+    /// first pass, then three for the late pass.
+    pub draws: Vec<u32>,
 }
 
 impl VisFrame {
@@ -183,6 +186,7 @@ impl VisReader {
         let capacity = targets.capacity;
         let mut frame = VisFrame {
             capacity,
+            draws: draws.clone(),
             ..VisFrame::default()
         };
         for g in 0..VIS_GROUPS as usize {

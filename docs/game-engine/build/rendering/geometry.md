@@ -260,7 +260,10 @@ frame: 0.043 ms at 1,000 instances, 0.075 ms at 10,000 and 0.090 ms at 40,000 in
 against a 0.15 ms target. Limits: the cull's `visbuffer` variant binds 17 storage buffers per stage
 (`VIS_CULL_STORAGE_BUFFERS`) and is built only where the adapter allows them; the plain cull keeps
 14, so adapters with 16 (D3D12 binding tiers 1 and 2) still cull and the renderer's raster draws
-the visibility buffer. Meshlet instances have one cull pass, so under `visbuffer` a disoccluded
+the visibility buffer; meshlets then draw no ids under `visbuffer` either
+(`without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer`, through
+`CullingFeature::without_vis_cull`). `draws_stay_inside_their_regions_when_the_records_overflow`
+caps the regions (`with_record_cap`) and checks the clamped draws. Meshlet instances have one cull pass, so under `visbuffer` a disoccluded
 one appears a frame late until two-pass occlusion for meshlets. The bench times `prepare` and
 `build`, not the passes' recording.
 
