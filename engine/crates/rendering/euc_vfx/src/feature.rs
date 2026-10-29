@@ -796,7 +796,7 @@ pub struct VfxFeature {
     shared: Arc<Mutex<Shared>>,
     runtime: SharedRuntime,
     /// Each renderer's stage, once registered: the sprite's when the feature is, the others
-    /// when an effect first draws with them.
+    /// in the first prepare after an effect that uses them is loaded.
     stages: [Option<ParticleStageId>; 4],
     /// Effects loaded when the stages were last looked at.
     systems_seen: u32,
@@ -933,10 +933,11 @@ impl VfxFeature {
                 .collect();
             (count, wanted)
         };
-        self.systems_seen = count;
         for renderer in wanted {
+            // On a failure `systems_seen` stays behind, so the next prepare tries again.
             self.register_renderer(ctx, renderer)?;
         }
+        self.systems_seen = count;
         Ok(())
     }
 

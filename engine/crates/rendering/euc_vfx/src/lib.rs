@@ -9,6 +9,8 @@
 //! from the renderer's forward lighting, and flipbooks play frames of an atlas. Emitters may
 //! draw as ribbons (trails), beams (tracers) or small solids (casings, debris) instead
 //! ([`renderers`]).
+//! A hit becomes an effect, a pooled decal and a sound cue through the impact table
+//! ([`impact`]).
 //!
 //! The CPU 2D [`Particles`] stay for simple tools. This crate does not author glints.
 
@@ -21,6 +23,7 @@ mod debug;
 pub mod decal;
 pub mod draw;
 mod feature;
+pub mod impact;
 pub mod renderers;
 mod settings;
 pub mod sprite;
@@ -48,6 +51,12 @@ pub use euc_vfx_graph::{
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, VfxKernelStats,
     MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME,
+};
+pub use impact::{
+    physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,
+    ImpactOutcome, ImpactPlugin, ImpactResult, ImpactSound, ImpactStats, ImpactTable,
+    ImpactTableError, ImpactTableIssue, ImpactTableSource, Impacts, EXAMPLE_IMPACT_TABLE,
+    IMPACT_TABLE_VERSION,
 };
 pub use renderers::{
     beam_stage, mesh_stage, particle_stages, renderer_stage, ribbon_stage, BEAM_STAGE, MESH_STAGE,

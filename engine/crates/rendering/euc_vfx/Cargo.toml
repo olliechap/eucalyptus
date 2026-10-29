@@ -18,6 +18,8 @@ euc_agent_surface = { workspace = true, optional = true }
 euc_asset_pipeline = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
+# Impact table sound cues (VFX-09): the id type only; VFX never plays audio.
+euc_audio_types = { workspace = true }
 # Attachment (VFX-05): effects follow entities' `euc_physics::WorldTransform`.
 euc_ecs = { workspace = true }
 # Sprites draw through the particle material domain (VFX-07).
@@ -29,6 +31,8 @@ euc_rhi = { workspace = true }
 # The graph model and the `.mvfx` formats (VFX-03).
 euc_vfx_graph = { workspace = true }
 serde = { workspace = true }
+# The impact table's RON source (VFX-09).
+ron = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

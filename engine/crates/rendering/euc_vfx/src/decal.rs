@@ -139,7 +139,25 @@ impl DecalPool {
         normal: Vec3,
         seed: VfxSeed,
     ) -> Result<DecalId, DecalError> {
-        let desc = place(set, position, normal, seed)?;
+        self.spawn_scaled(set, position, normal, seed, 1.0)
+    }
+
+    /// [`Self::spawn`] with the variant's box scaled by `scale` (an impact's energy).
+    pub fn spawn_scaled(
+        &mut self,
+        set: &DecalSet,
+        position: WorldPos,
+        normal: Vec3,
+        seed: VfxSeed,
+        scale: f32,
+    ) -> Result<DecalId, DecalError> {
+        let mut desc = place(set, position, normal, seed)?;
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(DecalError::Invalid(
+                "the scale is not positive and finite".into(),
+            ));
+        }
+        desc.size_m = desc.size_m * scale;
         let fade_start_s = set.variants[pick(set, seed)].fade_start_s;
         if self.live.len() >= self.capacity
             && let Some(oldest) = self.live.pop_front()
@@ -281,7 +299,7 @@ pub fn place(
 }
 
 /// The shortest rotation taking +Z to the unit vector `n`.
-fn arc_from_z(n: Vec3) -> Quat {
+pub(crate) fn arc_from_z(n: Vec3) -> Quat {
     if n.z < -0.999_999 {
         // Opposite: half a turn about X.
         return Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), std::f32::consts::PI);
