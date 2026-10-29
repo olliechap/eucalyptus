@@ -11,7 +11,8 @@
 //!   `Default` are engine template defaults from the feel spec, not rules.
 //! - The camera rigs (third person with an over-the-shoulder aim, and first person) live in
 //!   `euc_gameplay_camera`, re-exported as [`camera`]; the `gameplay.camera` system runs them on
-//!   each controller's pawn.
+//!   each controller's pawn each tick, or the game runs them each frame with input's late-latched
+//!   look ([`present_cameras`], [`CameraPresentation::Frame`]).
 //! - Root motion is a per-tick displacement on [`RootMotion`], consumed by movement. With
 //!   `euc_animation`, [`anim`] turns the graph's root motion into it and writes movement state
 //!   into the graph's parameters; the capsule stays authoritative.
@@ -60,6 +61,7 @@ mod movement;
 mod params;
 mod player;
 mod plugin;
+mod present;
 mod save;
 pub mod scenario;
 mod tags;
@@ -113,6 +115,7 @@ pub use player::{
 pub use plugin::{
     GameplayPlugin, CAMERA, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, MOVEMENT, RESPAWN, SAVES,
 };
+pub use present::{present_cameras, CameraPresentation};
 pub use save::{
     capture_save, restore_save, CellDelta, DirSaveStorage, GlobalSave, MemorySaveStorage,
     Migration, PawnSave, Persistent, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind,

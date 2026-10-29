@@ -885,6 +885,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Third-person camera rig, checkpoints and respawn, checked saves, greybox traversal harness.
 - Cameras in `euc_gameplay_camera`, a peer of `euc_gameplay` that re-exports it; converging over-the-shoulder aim (`AimRig`, `AimStance`, `solve_aim`) so third-person shots land on the reticle, with weapons and bots on the aim solve and the camera cosmetic (GAME-12, review).
 - The root camera paths (`euc_gameplay::CameraRig` and five more) are deprecated aliases; `euc_gameplay::camera` and `euc_gameplay_camera` are the paths (GAME-22, review).
+- Per-frame camera presentation: `present_cameras` runs the rigs each frame with input's late-latched look, opted into with `CameraPresentation::Frame`; simulation never sees it (GAME-24, review).
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - The `gameplay_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (GAME-25, review).
