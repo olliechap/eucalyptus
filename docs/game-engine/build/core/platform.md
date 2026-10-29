@@ -226,6 +226,8 @@ Still open:
   Windows and on macOS. The build machine has no IPv6, so the dual-stack mapping and the IPv6
   address path have not run against a real kernel, and the Windows and macOS fallback has only been
   compiled.
+- The Windows check also confirms the length reported for a cut datagram, which relies on
+  `WSARecvFrom` filling in the byte count when it fails with `WSAEMSGSIZE`.
 - For TRAN-02: the OS may round or cap buffer sizes (Linux doubles and clamps them), so making
   `net.socket_buffer_kb` live may need the effective sizes read back.
 
