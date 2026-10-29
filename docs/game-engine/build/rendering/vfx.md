@@ -21,9 +21,13 @@
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
   that blend frames (VFX-07, review).
-- **Missing:** the graph and compiler, CPU target, user parameters, entity attachment and owner
-  auto-stop, ECS events, ribbon, mesh and volume renderers, low-res
-  translucency, HZB culling, LOD for running effects, decals,
+- The graph model and a compiler that fuses each effect into one kernel (VFX-03, VFX-04),
+  entity attachment with ECS events and `Emitter`s (VFX-05), LOD for running effects (VFX-10)
+  and pooled impact decals (VFX-08), all in review.
+- Ribbons, beams and built-in mesh particles (VFX-06, review).
+- **Missing:** module output links and per-effect layouts, CPU target, user parameters on
+  running effects, local-space emitters, volume renderers and meshes from the geometry module,
+  mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
   VFX lights, `ImpactTable`, physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
@@ -113,7 +117,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | VFX-04 | todo |
+| P3a | L | VFX-04 | review |
 
 **Goal.** Ribbon and beam renderers (tracers, trails) and mesh particles (shell casings, debris).
 
@@ -124,6 +128,23 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 **Review.** Each renderer within its category budget. A lit renderer's group 1 keeps 4
 vertex-visible storage buffers or fewer, so the lit pipeline stays inside WebGPU's default limit of
 8 (VFX-07's stage budget); otherwise it relies on raised adapter limits.
+
+**Built.** `Ribbon`, `Beam` and `Mesh` render modules (one render module per emitter), packed into a
+new `renderer` slot of the parameter block (272 bytes); the spawn now stores each particle's spawn
+number. Three particle stages beside the sprite's share its group 1 (four storage buffers) and have
+lit entries; each registers with its default materials when an effect that uses it is loaded, so
+the first spawn compiles nothing. A ribbon is a draw run of its own per emitter instance, gathered
+oldest first by age in spawns (safe across the counter wrapping); beams and meshes batch like
+sprites. Mesh particles are built-in convex shapes (box, hexagonal prism), not meshes from the
+geometry module. The overdraw view counts every pixel a ribbon, beam or mesh covers. Goldens,
+drawn with a material that shows the stage's uvs: `beam_golden_matches_the_cpu_twin`,
+`ribbon_golden_matches_the_cpu_twin`, `mesh_golden_matches_the_cpu_twin`; and
+`lit_mesh_matches_the_cpu_twin`, `renderer_registers_when_its_effect_loads`,
+`every_renderer_draws_lit_with_its_default_and_in_the_overdraw_view`. Follow-ups worth a WP:
+opaque, depth-writing debris and casings (P4), and compiling a (material, stage) pipeline on first
+use rather than every Particle material for every stage (an interface request to materials).
+Particles count against their category's budget as sprites do: a renderer changes how particles
+draw, not how many there are.
 
 ### VFX-07 Lit particles and flipbooks
 

@@ -22,7 +22,7 @@ pub const MAX_EMITTER_PARTICLES: u32 = 1 << 20;
 pub const MAX_KEYS: usize = 4;
 
 /// Bytes of one emitter's GPU parameter block.
-pub const EMITTER_PARAMS_BYTES: usize = 256;
+pub const EMITTER_PARAMS_BYTES: usize = 272;
 
 /// Fixed simulation steps per second. Every `Cosmetic` effect steps at this rate whatever the
 /// frame rate, so two clients agree.
@@ -120,7 +120,44 @@ pub enum SpriteBlend {
     Premultiplied,
 }
 
-/// One module of an emitter. Each kind may appear once per emitter, except `SpawnBurst`.
+/// How an emitter's particles draw: the render module it has (`Sprite`, `Ribbon`, `Beam` or
+/// `Mesh`; an emitter with none draws sprites).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VfxRenderer {
+    #[default]
+    Sprite,
+    Ribbon,
+    Beam,
+    Mesh,
+}
+
+impl VfxRenderer {
+    pub const ALL: [VfxRenderer; 4] = [
+        VfxRenderer::Sprite,
+        VfxRenderer::Ribbon,
+        VfxRenderer::Beam,
+        VfxRenderer::Mesh,
+    ];
+
+    /// Its number in the parameter block's `renderer.x`.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The solid a `Mesh` particle is. Both are convex, so each draws its front faces only and
+/// needs no depth of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeshShape {
+    /// A unit cube: debris.
+    #[default]
+    Box,
+    /// A hexagonal prism of diameter 1 and length 1: shell casings.
+    Prism,
+}
+
+/// One module of an emitter. Each kind may appear once per emitter, except `SpawnBurst`; an
+/// emitter has at most one of `Sprite`, `Ribbon`, `Beam` and `Mesh`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub enum EmitterModule {
     /// Particles per second while the emitter spawns.
@@ -169,8 +206,46 @@ pub enum EmitterModule {
         #[serde(default = "default_normal_bend")]
         normal_bend: f32,
     },
+    /// Trail: the emitter's particles joined oldest to newest into one camera-facing strip per
+    /// emitter instance, as wide as each particle. Wants a rate-spawned emitter with a fixed
+    /// lifetime. `u` runs along it by each particle's
+    /// normalised age, `v` across it.
+    Ribbon {
+        blend: SpriteBlend,
+        /// The Particle-domain material instance it draws with. None: VFX's built-in strip,
+        /// soft across its width, in `blend`.
+        #[serde(default)]
+        material: Option<String>,
+    },
+    /// Tracer: each particle a camera-facing strip along its velocity, from where it was
+    /// `length_s` seconds ago to where it is (at least as long as it is wide), as wide as the
+    /// particle. `u` runs from tail to head, `v` across.
+    Beam {
+        blend: SpriteBlend,
+        /// The Particle-domain material instance it draws with. None: VFX's built-in soft dot
+        /// in `blend`, stretched along the beam.
+        #[serde(default)]
+        material: Option<String>,
+        #[serde(default = "default_beam_length")]
+        length_s: f32,
+    },
+    /// Each particle a small solid (shell casings, debris) of the particle's size, its long
+    /// axis `stretch` times that along its velocity, turning `spin_rps` times a second about
+    /// that axis from a seeded start angle.
+    Mesh {
+        #[serde(default)]
+        shape: MeshShape,
+        /// The Particle-domain material instance it draws with. None: VFX's built-in flat
+        /// colour, unlit.
+        #[serde(default)]
+        material: Option<String>,
+        #[serde(default = "one")]
+        stretch: f32,
+        #[serde(default)]
+        spin_rps: f32,
+    },
     /// Sub-UV flipbook: the material's texture is a grid of `columns` × `rows` frames,
-    /// row-major from the top-left. Applies to the emitter's sprites.
+    /// row-major from the top-left. Applies to the emitter's sprites or beams.
     Flipbook {
         columns: u32,
         rows: u32,
@@ -199,11 +274,18 @@ pub enum EmitterModule {
 /// `Sprite.normal_bend` when a file leaves it out.
 pub const DEFAULT_NORMAL_BEND: f32 = 0.5;
 
-/// Longest material instance name a `Sprite` may name, in bytes.
+/// `Beam.length_s` when a file leaves it out.
+pub const DEFAULT_BEAM_LENGTH_S: f32 = 0.02;
+
+/// Longest material instance name a render module may name, in bytes.
 pub const MAX_MATERIAL_NAME: usize = 128;
 
 fn default_normal_bend() -> f32 {
     DEFAULT_NORMAL_BEND
+}
+
+fn default_beam_length() -> f32 {
+    DEFAULT_BEAM_LENGTH_S
 }
 
 fn one() -> f32 {
@@ -240,6 +322,9 @@ impl EmitterModule {
             EmitterModule::ColorOverLife { .. } => "ColorOverLife",
             EmitterModule::SizeOverLife { .. } => "SizeOverLife",
             EmitterModule::Sprite { .. } => "Sprite",
+            EmitterModule::Ribbon { .. } => "Ribbon",
+            EmitterModule::Beam { .. } => "Beam",
+            EmitterModule::Mesh { .. } => "Mesh",
             EmitterModule::Flipbook { .. } => "Flipbook",
         }
     }
@@ -249,6 +334,10 @@ impl EmitterModule {
         match self {
             EmitterModule::ShapeSphere { .. } | EmitterModule::ShapeBox { .. } => "Shape",
             EmitterModule::VelocityCone { .. } | EmitterModule::VelocityRadial { .. } => "Velocity",
+            EmitterModule::Sprite { .. }
+            | EmitterModule::Ribbon { .. }
+            | EmitterModule::Beam { .. }
+            | EmitterModule::Mesh { .. } => "Renderer",
             other => other.name(),
         }
     }
@@ -348,8 +437,10 @@ pub struct CompiledEmitter {
     /// The longest a particle lives, in steps.
     pub max_life_steps: u32,
     pub blend: SpriteBlend,
-    /// The Particle-domain material instance the sprites draw with; None draws VFX's built-in
-    /// soft dot in `blend`.
+    /// How its particles draw.
+    pub renderer: VfxRenderer,
+    /// The Particle-domain material instance its particles draw with; None draws the
+    /// renderer's built-in material in `blend`.
     pub material: Option<String>,
     pub flipbook: Option<Flipbook>,
     pub params: [f32; EMITTER_PARAMS_BYTES / 4],
@@ -378,7 +469,17 @@ impl CompiledEmitter {
             .iter()
             .copied()
             .fold(0.0f32, f32::max);
-        let reach = shape + speed * life + p[LIFE + 3] * grow * 0.5;
+        let size = p[LIFE + 3] * grow;
+        let gravity = (p[FORCES].powi(2) + p[FORCES + 1].powi(2) + p[FORCES + 2].powi(2)).sqrt();
+        // How far a particle's drawing reaches from its centre.
+        let draw = match self.renderer {
+            VfxRenderer::Sprite | VfxRenderer::Ribbon => size * 0.5,
+            // The tail, `length_s` back along the fastest velocity and at least one width.
+            VfxRenderer::Beam => size.max((speed + gravity * life) * p[RENDERER + 1]),
+            // The far corner of a box `stretch` long.
+            VfxRenderer::Mesh => size * 0.5 * (2.0 + p[RENDERER + 1].powi(2)).sqrt(),
+        };
+        let reach = shape + speed * life + draw;
         let mut min = [-reach; 3];
         let mut max = [reach; 3];
         for axis in 0..3 {
@@ -461,6 +562,9 @@ const SIZE_T: usize = 48;
 const RENDER: usize = 52;
 const FLIPBOOK: usize = 56;
 const SPRITE: usize = 60;
+/// x: the renderer (`VfxRenderer::index`), y: a beam's `length_s` or a mesh's `stretch`, z: a
+/// mesh's shape (0 box, 1 prism), w: a mesh's `spin_rps`.
+const RENDERER: usize = 64;
 
 fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     if e.name.trim().is_empty() {
@@ -490,6 +594,15 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     let mut blend = SpriteBlend::Alpha;
     let mut material = None;
     let mut flipbook = None;
+    let mut renderer = VfxRenderer::Sprite;
+    let name_ok = |mat: &Option<String>, m: &EmitterModule| match mat {
+        Some(name) if !material_name_ok(name) => Err(bad(
+            e,
+            m,
+            "material must be a name of 1 to 128 bytes with no spaces",
+        )),
+        _ => Ok(()),
+    };
     for m in &e.modules {
         let group = m.group();
         if !matches!(m, EmitterModule::SpawnBurst { .. }) {
@@ -608,19 +721,54 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                 if !normal_bend.is_finite() || !(0.0..=1.0).contains(normal_bend) {
                     return Err(bad(e, m, "normal_bend must be 0 to 1"));
                 }
-                if let Some(name) = mat
-                    && !material_name_ok(name)
-                {
-                    return Err(bad(
-                        e,
-                        m,
-                        "material must be a name of 1 to 128 bytes with no spaces",
-                    ));
-                }
+                name_ok(mat, m)?;
                 blend = *b;
                 material = mat.clone();
                 p[RENDER + 1] = *soft_m;
                 p[SPRITE + 1] = *normal_bend;
+            }
+            EmitterModule::Ribbon {
+                blend: b,
+                material: mat,
+            } => {
+                name_ok(mat, m)?;
+                blend = *b;
+                material = mat.clone();
+                renderer = VfxRenderer::Ribbon;
+            }
+            EmitterModule::Beam {
+                blend: b,
+                material: mat,
+                length_s,
+            } => {
+                name_ok(mat, m)?;
+                range(e, m, 0.0, *length_s)?;
+                blend = *b;
+                material = mat.clone();
+                renderer = VfxRenderer::Beam;
+                p[RENDERER + 1] = *length_s;
+            }
+            EmitterModule::Mesh {
+                shape,
+                material: mat,
+                stretch,
+                spin_rps,
+            } => {
+                name_ok(mat, m)?;
+                if !stretch.is_finite() || !(0.01..=100.0).contains(stretch) {
+                    return Err(bad(e, m, "stretch must be 0.01 to 100"));
+                }
+                if !spin_rps.is_finite() || spin_rps.abs() > 1000.0 {
+                    return Err(bad(e, m, "spin_rps must be -1000 to 1000"));
+                }
+                material = mat.clone();
+                renderer = VfxRenderer::Mesh;
+                p[RENDERER + 1] = *stretch;
+                p[RENDERER + 2] = match shape {
+                    MeshShape::Box => 0.0,
+                    MeshShape::Prism => 1.0,
+                };
+                p[RENDERER + 3] = *spin_rps;
             }
             EmitterModule::Flipbook {
                 columns,
@@ -670,7 +818,15 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
             emitter: e.name.clone(),
         });
     }
+    if flipbook.is_some() && matches!(renderer, VfxRenderer::Ribbon | VfxRenderer::Mesh) {
+        return Err(VfxAssetError::BadValue {
+            emitter: e.name.clone(),
+            module: "Flipbook",
+            reason: "a flipbook plays on sprites and beams, not ribbons or meshes",
+        });
+    }
     bursts.sort_unstable();
+    p[RENDERER] = renderer.index() as f32;
     p[RENDER] = match blend {
         SpriteBlend::Alpha => 0.0,
         SpriteBlend::Additive => 1.0,
@@ -693,6 +849,7 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
         rate_steps,
         max_life_steps: steps(max_life).max(1),
         blend,
+        renderer,
         material,
         flipbook,
         params: p,

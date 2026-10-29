@@ -9,6 +9,7 @@
 use euc_materials::ParticleInputs;
 use euc_math::Vec3;
 use euc_rhi::{BindGroup, PipelineHandle};
+use euc_vfx_graph::VfxRenderer;
 
 /// Most runs one view draws.
 pub const MAX_DRAW_RUNS: usize = 1024;
@@ -21,12 +22,17 @@ pub(crate) const KEY_SLOT_SHIFT: u32 = 22;
 /// The distance bits' mask in [`sort_key`].
 pub(crate) const KEY_DISTANCE_MASK: u32 = 0x3F_FFFF;
 
-/// What one run binds: the material pipeline, its group 3, and which group 2 it expects.
+/// What one run binds: the material pipeline, its group 3, and which group 2 it expects; and
+/// how it draws: its renderer, and for a ribbon the effect it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawKey {
     pub pipeline: PipelineHandle,
     pub group: BindGroup,
     pub inputs: ParticleInputs,
+    pub renderer: VfxRenderer,
+    /// A ribbon's job record plus one, so each running ribbon is a run of its own (its
+    /// segments join neighbouring entries); 0 for every other renderer.
+    pub chain: u32,
 }
 
 /// One drawn emitter job of this frame. `K` is what a run binds, [`DrawKey`] outside tests.
@@ -121,6 +127,17 @@ pub fn sort_key(slot: u32, distance: f32) -> u32 {
     let run = (MAX_DRAW_RUNS as u32 - 1 - slot) << KEY_SLOT_SHIFT;
     run | ((distance.max(1e-6).to_bits() >> 9) & KEY_DISTANCE_MASK)
 }
+
+/// A ribbon particle's key: the run, then its age in spawns, `(next − serial) & 0x3F_FFFF`,
+/// where `next` is the spawn number after the last step's, so a ribbon's entries run oldest to
+/// newest. Wrapping counters keep the order while fewer than 2^22 particles live.
+pub fn ribbon_key(slot: u32, serial: u32, next: u32) -> u32 {
+    let run = (MAX_DRAW_RUNS as u32 - 1 - slot) << KEY_SLOT_SHIFT;
+    run | (next.wrapping_sub(serial) & KEY_DISTANCE_MASK)
+}
+
+/// The job slot bit that marks a ribbon's job: its gather keys by spawn number.
+pub const RIBBON_SLOT: u32 = 1 << 31;
 
 #[cfg(test)]
 mod tests {
@@ -217,5 +234,30 @@ mod tests {
             gather.contains(&format!("{}u - slot", MAX_DRAW_RUNS - 1)),
             "runs"
         );
+    }
+
+    #[test]
+    fn ribbon_keys_order_a_run_oldest_first() {
+        // Within a run, a lower spawn number sorts first (descending keys draw first).
+        let keys: Vec<u32> = (0..100).map(|serial| ribbon_key(3, serial, 100)).collect();
+        assert!(keys.windows(2).all(|w| w[0] > w[1]));
+        // Across the counter wrapping: the GPU holds serials mod 2^24, and next runs on.
+        let wrap = 1u64 << 24;
+        let next = (wrap + 3) as u32;
+        let keys: Vec<u32> = (wrap - 3..wrap + 3)
+            .map(|serial| ribbon_key(3, (serial % wrap) as u32, next))
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] > w[1]), "{keys:?}");
+        let keys: Vec<u32> = ((1 << 22) - 3..(1 << 22) + 3)
+            .map(|serial| ribbon_key(3, serial, (1 << 22) + 3))
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] > w[1]), "{keys:?}");
+        // Runs stay apart whatever the spawn number.
+        assert!(ribbon_key(2, 0, KEY_DISTANCE_MASK) > ribbon_key(3, 0, 0));
+        assert!(ribbon_key(2, 0, 0) > sort_key(3, 1e6));
+        let gather = crate::feature::GATHER_WGSL;
+        assert!(gather.contains("(job.c.z + job.b.z - u32(p.p2.z)) & 0x3fffffu"));
+        assert_eq!(RIBBON_SLOT, 0x8000_0000);
+        assert!(gather.contains("RIBBON_SLOT: u32 = 0x80000000u"));
     }
 }

@@ -6,7 +6,9 @@
 //! schedule. The feature simulates particles in compute (spawn, update, free list, depth
 //! collision) and draws them as sorted soft sprites in the translucent slot, each emitter
 //! through its Particle-domain material ([`sprite`]): lit materials light each sprite corner
-//! from the renderer's forward lighting, and flipbooks play frames of an atlas.
+//! from the renderer's forward lighting, and flipbooks play frames of an atlas. Emitters may
+//! draw as ribbons (trails), beams (tracers) or small solids (casings, debris) instead
+//! ([`renderers`]).
 //!
 //! The CPU 2D [`Particles`] stay for simple tools. This crate does not author glints.
 
@@ -19,6 +21,7 @@ mod debug;
 pub mod decal;
 pub mod draw;
 mod feature;
+pub mod renderers;
 mod settings;
 pub mod sprite;
 mod timing;
@@ -31,17 +34,24 @@ pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use decal::{
     DecalPool, DecalPoolStats, DecalSet, DecalVariant, DECAL_FADE_S, DEFAULT_DECAL_POOL,
 };
-pub use draw::{plan_runs, sort_key, DrawKey, RunInput, RunPlan, MAX_DRAW_RUNS, NO_SLOT};
+pub use draw::{
+    plan_runs, ribbon_key, sort_key, DrawKey, RunInput, RunPlan, MAX_DRAW_RUNS, NO_SLOT,
+    RIBBON_SLOT,
+};
 pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
 pub use euc_vfx_graph::{
     CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, Flipbook, FlipbookEnd,
-    FlipbookFrame, FlipbookMode, SpriteBlend, VfxAssetError, VfxCategory, VfxDeterminism,
-    VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT, MAX_EMITTER_PARTICLES,
-    MAX_KEYS, STEP_HZ,
+    FlipbookFrame, FlipbookMode, MeshShape, SpriteBlend, VfxAssetError, VfxCategory,
+    VfxDeterminism, VfxRenderer, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
+    MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
 };
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, VfxKernelStats,
     MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME,
+};
+pub use renderers::{
+    beam_stage, mesh_stage, particle_stages, renderer_stage, ribbon_stage, BEAM_STAGE, MESH_STAGE,
+    RIBBON_STAGE,
 };
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
 pub use sprite::{

@@ -197,7 +197,7 @@ fn compile_is_deterministic() {
 #[test]
 fn the_builtin_registry_covers_every_v1_module() {
     let registry = ModuleRegistry::builtin();
-    assert_eq!(registry.iter().count(), 16);
+    assert_eq!(registry.iter().count(), 19);
     for stage in Stage::ALL {
         assert!(registry.iter().any(|m| m.stage == stage), "{stage:?}");
     }
