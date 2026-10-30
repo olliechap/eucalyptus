@@ -13,6 +13,8 @@
 - `euc_nav` (5,557 lines, 13 tests): tiles with BV-trees, `NavMesh` queries (`nearest_poly`,
   `find_path` with funnel, `raycast`, `random_point`, `may_reach`, `area_at`), `PathRequests` with
   priorities and budgets, `Crowd` with ORCA and LOD, links, debug lines, `.mnav` format.
+- Grid paths (NAV-14, review): `grid.rs` has `find_grid_path`, A* over 2D cells with costs from a
+  closure and an expansion budget, and `smooth_grid_path` over the caller's sight test.
 - `euc_nav_build` (3,469 lines, 12 tests): rasterise, regions, contours, poly mesh, detail mesh,
   auto links, `TileCache` with obstacles, test maps.
 - The module spec's status still says the crate split, regions, contours, detail mesh, BV-tree,
@@ -234,7 +236,7 @@ bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | — | todo |
+| P3c | M | — | review |
 
 **Goal.** A 2D game asks for a path across a grid of cells with per-cell costs and gets a
 deterministic, bounded answer it can follow, smoothed by its own line-of-sight test, without a

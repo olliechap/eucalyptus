@@ -1782,3 +1782,216 @@ fn build_id_names_collider_cooker() {
     let math = euc_physics_cook::host_math_fingerprint().to_vec();
     assert!(!fields.contains(&math));
 }
+
+/// 16x16 RGBA8 in which every channel takes every byte value once.
+fn every_byte_image() -> Vec<u8> {
+    (0..=255u8)
+        .flat_map(|i| {
+            [
+                i,
+                255 - i,
+                i.wrapping_mul(7),
+                i.wrapping_mul(13).wrapping_add(5),
+            ]
+        })
+        .collect()
+}
+
+/// Marks `path` a data image with the importer setting `usage: "data"`.
+fn mark_data_image(project: &Project, path: &str) {
+    let name = match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some("exr") => "exr",
+        Some("jpg") => "jpeg",
+        Some("ktx2") => "ktx2",
+        _ => "png",
+    };
+    let mut importer = euc_asset_db::ImporterMeta {
+        name: name.into(),
+        version: 1,
+        ..Default::default()
+    };
+    importer.settings.insert("usage".into(), text("data"));
+    let meta = euc_asset_db::MetaFile::new(AssetId::new_v7(), types::TEXTURE, importer);
+    meta.write(&project.content().join(format!("{path}.meta")))
+        .unwrap();
+}
+
+#[test]
+fn data_image_survives_a_block_cook() {
+    let project = Project::new("data-image-block");
+    let texels = every_byte_image();
+    project.write("maps/cells.png", &encode_png(16, 16, &texels).unwrap());
+    mark_data_image(&project, "maps/cells.png");
+    let target = CookTarget::pc_client();
+    assert_eq!(target.compression, crate::Compression::Block);
+    let report = project
+        .cooker()
+        .cook(&mut project.db(), &target, CookMode::Playtest, None)
+        .unwrap();
+    let cooked = CookedTexture::decode(&artifact(&report, "maps/cells.png").bytes).unwrap();
+    assert_eq!(cooked.format, TextureFormat::Rgba8);
+    assert_eq!(cooked.usage, crate::TextureUsage::Data);
+    assert_eq!(cooked.mips, [texels]);
+}
+
+#[test]
+fn data_image_has_one_level() {
+    let texels = every_byte_image();
+    let texture = crate::TextureIr {
+        name: "cells".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: false,
+    };
+    for compression in [crate::Compression::Uncompressed, crate::Compression::Block] {
+        for mips in [false, true] {
+            let cooked =
+                crate::cook_texture(&texture, crate::TextureUsage::Data, compression, mips)
+                    .unwrap();
+            assert_eq!(cooked.format, TextureFormat::Rgba8);
+            assert_eq!(
+                cooked.mips,
+                std::slice::from_ref(&texels),
+                "{compression:?} mips {mips}"
+            );
+            let back = CookedTexture::decode(&cooked.encode()).unwrap();
+            assert_eq!(back, cooked);
+        }
+    }
+}
+
+#[test]
+fn content_texture_reads_data_exactly() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("data-image-content");
+    let texels = every_byte_image();
+    project.write("maps/cells.png", &encode_png(16, 16, &texels).unwrap());
+    mark_data_image(&project, "maps/cells.png");
+    // A grey PNG expands exactly: each value copied into R, G and B, alpha opaque.
+    let grey: Vec<u8> = (0..=255u8).collect();
+    let mut grey_png = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut grey_png),
+        &grey,
+        16,
+        16,
+        image::ExtendedColorType::L8,
+    )
+    .unwrap();
+    project.write("maps/grey.png", &grey_png);
+    mark_data_image(&project, "maps/grey.png");
+    let grey_rgba: Vec<u8> = grey.iter().flat_map(|&v| [v, v, v, 255]).collect();
+
+    let out = project.0.join("out");
+    project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
+    for content in [&folder, &package] {
+        for (path, expected) in [("maps/cells.png", &texels), ("maps/grey.png", &grey_rgba)] {
+            let texture = content.texture(path).unwrap();
+            assert!(!texture.srgb, "{path}");
+            assert_eq!((texture.width, texture.height), (16, 16));
+            assert_eq!(
+                texture.pixels,
+                crate::Pixels::Rgba8(expected.clone()),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lossy_or_wide_data_sources_are_refused() {
+    let texels = every_byte_image();
+    let exr = crate::encode_exr(2, 2, &[0.5; 16], true).unwrap();
+    let jpeg = crate::encode_jpeg(16, 16, &texels, 100).unwrap();
+    let wide: Vec<u16> = texels.iter().map(|&v| u16::from(v) * 257).collect();
+    let mut png16 = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut png16),
+        ne_bytes(&wide).as_slice(),
+        16,
+        16,
+        image::ExtendedColorType::Rgba16,
+    )
+    .unwrap();
+    // KTX2 is refused whatever it holds: block-compressed levels, or RGBA8.
+    let texture = crate::TextureIr {
+        name: "cells".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: false,
+    };
+    let ktx2_of = |compression| {
+        let cooked =
+            crate::cook_texture(&texture, crate::TextureUsage::Linear, compression, false).unwrap();
+        crate::encode_ktx2(&cooked).unwrap()
+    };
+    let ktx2_bc7 = ktx2_of(crate::Compression::Block);
+    let ktx2_rgba8 = ktx2_of(crate::Compression::Uncompressed);
+    // A 2-bit grey PNG's header: the decoder would scale its values, so it is refused from the
+    // header alone (the image data after it is never read).
+    let mut grey2 = encode_png(16, 16, &texels).unwrap();
+    grey2[24] = 2;
+    grey2[25] = 0;
+    for (name, bytes, what) in [
+        ("cells.exr", &exr, "HDR"),
+        ("cells.jpg", &jpeg, "JPEG"),
+        ("cells.png", &png16, "16-bit"),
+        ("cells_bc7.ktx2", &ktx2_bc7, "KTX2"),
+        ("cells_rgba8.ktx2", &ktx2_rgba8, "KTX2"),
+    ] {
+        let err = crate::decode_data_texture(bytes).unwrap_err().to_string();
+        assert!(err.contains(what), "{name}: {err}");
+        // The cook refuses it too, naming the reason.
+        let project = Project::new(&format!("data-refused-{name}"));
+        let path = format!("maps/{name}");
+        project.write(&path, bytes);
+        mark_data_image(&project, &path);
+        let result = project.cooker().cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            None,
+        );
+        let message = match result {
+            Err(err) => err.to_string(),
+            Ok(report) => report
+                .sources
+                .iter()
+                .filter_map(|s| s.error.clone())
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        assert!(message.contains(what), "{name}: {message}");
+    }
+    let err = crate::decode_data_texture(&grey2).unwrap_err().to_string();
+    assert!(err.contains("below 8 bits"), "{err}");
+    // An 8-bit PNG is accepted.
+    assert!(crate::decode_data_texture(&encode_png(16, 16, &texels).unwrap()).is_ok());
+
+    // A folder read refuses a data JPEG too, rather than decoding it.
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("data-refused-folder");
+    project.write("maps/cells.jpg", &jpeg);
+    mark_data_image(&project, "maps/cells.jpg");
+    let mut folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    folder.set_placeholders(false);
+    let err = folder.texture("maps/cells.jpg").unwrap_err().to_string();
+    assert!(err.contains("JPEG"), "{err}");
+}
+
+/// Native-endian bytes of 16-bit samples, as the PNG encoder takes them.
+fn ne_bytes(samples: &[u16]) -> Vec<u8> {
+    samples.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}

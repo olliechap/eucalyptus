@@ -9,7 +9,7 @@ use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
 
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 2;
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 3;
 
 const MTEX_MAGIC: &[u8; 4] = b"MTEX";
 const MTEX_VERSION: u16 = 1;
@@ -246,6 +246,7 @@ fn decode_blocks(
 /// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
 /// RGBA16F uncompressed and BC6H in block cooks. BC6H has no alpha and no negative values, so
 /// an HDR source that uses either, or a float normal map, stays RGBA16F in a block cook too.
+/// A data image keeps its authored bytes: one level of linear RGBA8 whatever the target asks.
 pub fn cook_texture(
     texture: &TextureIr,
     usage: TextureUsage,
@@ -253,6 +254,22 @@ pub fn cook_texture(
     mips: bool,
 ) -> Result<CookedTexture, AssetError> {
     texture.validate()?;
+    if usage == TextureUsage::Data {
+        let Pixels::Rgba8(texels) = &texture.pixels else {
+            return Err(AssetError::Texture(format!(
+                "{}: a data image must be 8-bit, not HDR",
+                texture.name
+            )));
+        };
+        return Ok(CookedTexture {
+            name: texture.name.clone(),
+            format: TextureFormat::Rgba8,
+            usage,
+            width: texture.width,
+            height: texture.height,
+            mips: vec![texels.clone()],
+        });
+    }
     let hdr = texture.is_hdr();
     // Filter in linear float.
     let mut level: Vec<[f32; 4]> = match &texture.pixels {
@@ -291,6 +308,7 @@ pub fn cook_texture(
         (_, TextureUsage::Linear, Compression::Block) => TextureFormat::Bc7,
         (_, TextureUsage::Normal, Compression::Uncompressed) => TextureFormat::Rgba8,
         (_, TextureUsage::Normal, Compression::Block) => TextureFormat::Bc5,
+        (_, TextureUsage::Data, _) => unreachable!("data images return above"),
     };
     let (mut w, mut h) = (texture.width, texture.height);
     let mut out = CookedTexture {

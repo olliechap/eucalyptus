@@ -51,7 +51,8 @@ pub use fbx_import::{
 pub use gltf_import::{encode_base64, import_gltf_scene, make_glb, GLTF_IMPORTER_VERSION};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
-    decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
+    decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg,
+    encode_ktx2, is_jpeg, is_ktx2,
 };
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
