@@ -702,6 +702,9 @@ golden changed. Provisional on: REND-18 (review).
 The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
 `reviews/rend19-pr260-review.md` (delegated RHI review).
 
+Follow-up (after REND-21): `rotated_stamps_keep_their_corners` pins that a stamp's coverage keeps
+its pivot, flip and turn (the review's R4).
+
 ### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
 
 | Milestone | Size | Depends on | Status |
@@ -931,6 +934,11 @@ insets the UVs inside `src`, which keeps a turned quad on its own texels, as
 premultiplied over a world, equals the same RGBA quad) and `palettes_survive_device_loss`
 (`euc_client`: an updated palette's pixels before the loss, then the same capture after it). No
 golden changed. Provisional on: REND-20 (review).
+
+Follow-up (the review's R1 and R2): `indexed_src_past_the_texture_reads_the_edge` pins the
+shader's clamp, so a `src` reaching past its texture reads the edge texel on both paths;
+`indices_past_the_palette_are_transparent` and `turned_atlas_frames_never_show_their_neighbour`
+(six angles, flips and three sizes) join the suite.
 
 ### REND-22 Sprite sheets and a built-in debug font
 
