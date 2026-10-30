@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path};
 
-use euc_asset_db::{ImporterMeta, SettingValue};
+use euc_asset_db::ImporterMeta;
+use euc_reflect::settings::SettingValue;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 
@@ -136,7 +137,11 @@ impl ClipIr {
         if let Some(total) = total {
             let whole = total / period.len() as u64;
             let rest = (total % period.len() as u64) as usize;
-            let length = whole * cycle + period[..rest].iter().map(|&f| self.duration(f)).sum::<u64>();
+            let length = whole * cycle
+                + period[..rest]
+                    .iter()
+                    .map(|&f| self.duration(f))
+                    .sum::<u64>();
             if elapsed_ms >= length {
                 let last = (total.max(1) - 1) % period.len() as u64;
                 return period[last as usize];
@@ -165,12 +170,9 @@ impl ClipIr {
         }
         let cycle: u64 = period.iter().map(|&f| self.duration(f)).sum();
         // Start at the loop that holds `from_ms`; a loop with no length has one start, at 0.
-        let mut step: u64 = if cycle == 0 {
-            0
-        } else {
-            from_ms / cycle * period.len() as u64
-        };
-        let mut start: u64 = if cycle == 0 { 0 } else { from_ms / cycle * cycle };
+        let loops = from_ms.checked_div(cycle).unwrap_or(0);
+        let mut step: u64 = loops * period.len() as u64;
+        let mut start: u64 = loops * cycle;
         loop {
             if total.is_some_and(|total| step >= total) || start > to_ms {
                 break;
@@ -533,10 +535,7 @@ pub fn import_sprite_sheet(
     if json.len() > MAX_SHEET_JSON_BYTES {
         return Err(sheet_error(
             path,
-            format!(
-                "{} bytes is more than {MAX_SHEET_JSON_BYTES}",
-                json.len()
-            ),
+            format!("{} bytes is more than {MAX_SHEET_JSON_BYTES}", json.len()),
         ));
     }
     let settings = SheetSettings::from_importer(path, importer)?;
@@ -727,7 +726,9 @@ pub fn import_sprite_sheet(
         .max(1);
     let rows = clips.len() as u64 * u64::from(directions);
     let (tw, th) = (columns * u64::from(fw), rows * u64::from(fh));
-    if tw > u64::from(MAX_SHEET_SIDE) || th > u64::from(MAX_SHEET_SIDE) || tw * th > MAX_IMAGE_PIXELS
+    if tw > u64::from(MAX_SHEET_SIDE)
+        || th > u64::from(MAX_SHEET_SIDE)
+        || tw * th > MAX_IMAGE_PIXELS
     {
         return Err(sheet_error(
             path,
@@ -758,7 +759,10 @@ pub fn import_sprite_sheet(
         {
             return Err(sheet_error(
                 path,
-                format!("frame {i} lies outside the {}x{} image", texture.width, texture.height),
+                format!(
+                    "frame {i} lies outside the {}x{} image",
+                    texture.width, texture.height
+                ),
             ));
         }
     }
@@ -799,10 +803,7 @@ pub fn import_sprite_sheet(
         .and_then(|s| s.keys.first())
         .map(|key| {
             let pivot = key.pivot.unwrap_or(Point { x: 0, y: 0 });
-            [
-                key.bounds.x as i32 + pivot.x,
-                key.bounds.y as i32 + pivot.y,
-            ]
+            [key.bounds.x as i32 + pivot.x, key.bounds.y as i32 + pivot.y]
         })
         .or(settings.anchor)
         .unwrap_or([(fw / 2) as i32, fh as i32]);
@@ -882,4 +883,414 @@ fn clip_events(path: &str, tag: &Tag, frames: u32) -> Result<Vec<ClipEvent>, Ass
         });
     }
     Ok(events)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::encode_png;
+
+    /// A frame of Aseprite's export: where it is in the image, where it goes in its source.
+    pub(crate) fn frame(at: [u32; 4], place: [u32; 2], source: [u32; 2], duration: u32) -> Value {
+        json!({
+            "frame": { "x": at[0], "y": at[1], "w": at[2], "h": at[3] },
+            "rotated": false,
+            "trimmed": at[2] != source[0] || at[3] != source[1],
+            "spriteSourceSize": { "x": place[0], "y": place[1], "w": at[2], "h": at[3] },
+            "sourceSize": { "w": source[0], "h": source[1] },
+            "duration": duration
+        })
+    }
+
+    /// An Aseprite description with `frames` as an array, and `meta` merged in.
+    pub(crate) fn aseprite(frames: Vec<Value>, meta: Value) -> Value {
+        let mut doc = json!({
+            "frames": frames,
+            "meta": { "app": "https://www.aseprite.org/", "version": "1.3", "image": "hero.png" }
+        });
+        if let Value::Object(extra) = meta {
+            for (k, v) in extra {
+                doc["meta"][k] = v;
+            }
+        }
+        doc
+    }
+
+    /// `n` 2x2 frames side by side, frame `i` filled with grey `(i + 1) * 40`.
+    pub(crate) fn strip(n: u32) -> (Vec<u8>, Vec<Value>) {
+        let w = 2 * n;
+        let mut rgba = vec![0u8; (w * 2 * 4) as usize];
+        for y in 0..2 {
+            for x in 0..w {
+                let v = ((x / 2 + 1) * 40) as u8;
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let frames = (0..n)
+            .map(|i| frame([i * 2, 0, 2, 2], [0, 0], [2, 2], 100 + i))
+            .collect();
+        (encode_png(w, 2, &rgba).unwrap(), frames)
+    }
+
+    fn import(
+        doc: &Value,
+        files: &BTreeMap<&str, Vec<u8>>,
+        settings: &[(&str, SettingValue)],
+    ) -> Result<(SpriteSheetIr, Vec<String>), AssetError> {
+        let mut importer = ImporterMeta {
+            name: "sprite_sheet".into(),
+            version: SPRITE_SHEET_IMPORTER_VERSION,
+            ..ImporterMeta::default()
+        };
+        for (k, v) in settings {
+            importer.settings.insert((*k).into(), v.clone());
+        }
+        let json = serde_json::to_vec(doc).unwrap();
+        import_sprite_sheet(
+            "chars/hero.sheet.json",
+            &json,
+            Some(&importer),
+            &mut |rel| {
+                files
+                    .get(rel)
+                    .cloned()
+                    .ok_or_else(|| AssetError::Format(format!("{rel}: missing")))
+            },
+        )
+    }
+
+    fn files(png: Vec<u8>) -> BTreeMap<&'static str, Vec<u8>> {
+        BTreeMap::from([("chars/hero.png", png)])
+    }
+
+    /// The grey of texel (x, y) of a sheet, or 0 when transparent.
+    fn grey(sheet: &SpriteSheetIr, x: u32, y: u32) -> u8 {
+        let i = ((y * sheet.texture_size[0] + x) * 4) as usize;
+        if sheet.rgba[i + 3] == 0 {
+            0
+        } else {
+            sheet.rgba[i]
+        }
+    }
+
+    fn tag(name: &str, from: u32, to: u32) -> Value {
+        json!({ "name": name, "from": from, "to": to, "direction": "forward", "color": "#000000ff" })
+    }
+
+    #[test]
+    fn aseprite_array_and_hash_give_the_same_sheet() {
+        let (png, frames) = strip(3);
+        let array = aseprite(frames.clone(), json!({ "frameTags": [tag("idle", 0, 2)] }));
+        // A hash in document order whose keys do not sort in that order.
+        let mut text = serde_json::to_string(&array).unwrap();
+        let listed = serde_json::to_string(&array["frames"]).unwrap();
+        let mut hash = String::from("{");
+        for (i, (name, frame)) in ["c 0", "b 1", "a 2"].iter().zip(&frames).enumerate() {
+            if i > 0 {
+                hash.push(',');
+            }
+            hash.push_str(&format!(
+                "{name:?}:{}",
+                serde_json::to_string(frame).unwrap()
+            ));
+        }
+        hash.push('}');
+        text = text.replace(&listed, &hash);
+        assert!(text.find("c 0").unwrap() < text.find("a 2").unwrap());
+        let (from_array, _) = import(&array, &files(png.clone()), &[]).unwrap();
+        let json = text.into_bytes();
+        let (from_hash, _) = import_sprite_sheet("chars/hero.sheet.json", &json, None, &mut |_| {
+            Ok(png.clone())
+        })
+        .unwrap();
+        assert_eq!(from_array, from_hash);
+        assert_eq!(from_array.texture_size, [6, 2]);
+        assert_eq!([0, 2, 4].map(|x| grey(&from_array, x, 0)), [40, 80, 120]);
+        assert_eq!(from_array.clips[0].durations_ms, [100, 101, 102]);
+    }
+
+    #[test]
+    fn trimmed_frames_return_to_their_place() {
+        // One 2x2 image placed at (1, 1) of a 4x4 frame.
+        let (png, _) = strip(1);
+        let doc = aseprite(vec![frame([0, 0, 2, 2], [1, 1], [4, 4], 100)], json!({}));
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        assert_eq!(sheet.texture_size, [4, 4]);
+        assert_eq!(sheet.frame, [4, 4]);
+        assert_eq!(grey(&sheet, 0, 0), 0);
+        assert_eq!(grey(&sheet, 1, 1), 40);
+        assert_eq!(grey(&sheet, 2, 2), 40);
+        assert_eq!(grey(&sheet, 3, 3), 0);
+        assert_eq!(sheet.clips[0].name, "default");
+    }
+
+    #[test]
+    fn direction_rows_come_from_tag_names() {
+        let (png, frames) = strip(8);
+        let tags: Vec<Value> = (0..4)
+            .map(|d| tag(&format!("walk/{d}"), d * 2, d * 2 + 1))
+            .collect();
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let (sheet, warnings) = import(&doc, &files(png), &[]).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(sheet.directions, 4);
+        assert_eq!(sheet.texture_size, [4, 8]);
+        assert_eq!(sheet.clips.len(), 1);
+        assert_eq!(sheet.clips[0].name, "walk");
+        // Row d holds frames 2d and 2d + 1.
+        for d in 0..4 {
+            assert_eq!(grey(&sheet, 0, d * 2), ((d * 2 + 1) * 40) as u8);
+            assert_eq!(grey(&sheet, 2, d * 2), ((d * 2 + 2) * 40) as u8);
+        }
+        assert_eq!(
+            (sheet.first, sheet.clockwise),
+            (std::f32::consts::FRAC_PI_2, false)
+        );
+        // The setting can turn the rows the other way.
+        let (png, frames) = strip(8);
+        let tags: Vec<Value> = (0..4)
+            .map(|d| tag(&format!("walk/{d}"), d * 2, d * 2 + 1))
+            .collect();
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let (turned, _) = import(
+            &doc,
+            &files(png),
+            &[
+                ("direction_first", SettingValue::Float(0.0)),
+                ("direction_clockwise", SettingValue::Bool(true)),
+            ],
+        )
+        .unwrap();
+        assert_eq!((turned.first, turned.clockwise), (0.0, true));
+    }
+
+    #[test]
+    fn a_clip_missing_a_row_is_refused() {
+        let (png, frames) = strip(3);
+        let tags = vec![tag("walk/0", 0, 0), tag("walk/1", 1, 1), tag("run/0", 2, 2)];
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("\"run\" has no row 1"), "{err}");
+        // Rows of different lengths are refused too.
+        let (png, frames) = strip(3);
+        let tags = vec![tag("walk/0", 0, 1), tag("walk/1", 2, 2)];
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("different frame counts"), "{err}");
+    }
+
+    #[test]
+    fn direction_counts_follow_rend22() {
+        let (png, frames) = strip(3);
+        let tags: Vec<Value> = (0..3).map(|d| tag(&format!("walk/{d}"), d, d)).collect();
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let err = import(&doc, &files(png.clone()), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("3 direction rows"), "{err}");
+        // The setting overrides the count, and must itself be one REND-22 accepts.
+        let err = import(&doc, &files(png), &[("directions", SettingValue::Int(3))])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("setting directions"), "{err}");
+    }
+
+    #[test]
+    fn events_and_modes_come_from_tags() {
+        let (png, frames) = strip(6);
+        let mut a = tag("swing", 0, 2);
+        a["direction"] = json!("pingpong");
+        a["repeat"] = json!(3);
+        a["data"] = json!("event: whoosh@1, hit@2");
+        let mut b = tag("fall", 3, 5);
+        b["direction"] = json!("reverse");
+        b["repeat"] = json!("2");
+        let mut c = tag("spin", 0, 1);
+        c["direction"] = json!("pingpong_reverse");
+        c["repeat"] = json!("");
+        c["data"] = json!("a note, not events");
+        let doc = aseprite(frames, json!({ "frameTags": [a, b, c] }));
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        let [swing, fall, spin] = [&sheet.clips[0], &sheet.clips[1], &sheet.clips[2]];
+        assert_eq!((swing.mode, swing.repeat), (ClipMode::PingPong, Some(3)));
+        assert_eq!(
+            swing.events,
+            [
+                ClipEvent {
+                    name: "whoosh".into(),
+                    frame: 1
+                },
+                ClipEvent {
+                    name: "hit".into(),
+                    frame: 2
+                }
+            ]
+        );
+        assert_eq!((fall.mode, fall.repeat), (ClipMode::Reverse, Some(2)));
+        assert_eq!((spin.mode, spin.repeat), (ClipMode::PingPongReverse, None));
+        assert!(spin.events.is_empty());
+        // An event past its clip is refused.
+        let (png, frames) = strip(2);
+        let mut bad = tag("x", 0, 1);
+        bad["data"] = json!("event: late@2");
+        let doc = aseprite(frames, json!({ "frameTags": [bad] }));
+        assert!(import(&doc, &files(png), &[]).is_err());
+    }
+
+    #[test]
+    fn anchor_from_slice_setting_or_default() {
+        let (png, frames) = strip(1);
+        let plain = aseprite(frames.clone(), json!({}));
+        let (sheet, _) = import(&plain, &files(png.clone()), &[]).unwrap();
+        assert_eq!(sheet.anchor, [1, 2], "bottom centre");
+        let set = [("anchor", SettingValue::Text("0, 1".into()))];
+        let (sheet, _) = import(&plain, &files(png.clone()), &set).unwrap();
+        assert_eq!(sheet.anchor, [0, 1]);
+        let sliced = aseprite(
+            frames,
+            json!({ "slices": [{ "name": "anchor", "keys": [
+                { "frame": 0, "bounds": { "x": 1, "y": 0, "w": 1, "h": 2 }, "pivot": { "x": 0, "y": 2 } }
+            ] }] }),
+        );
+        let (sheet, _) = import(&sliced, &files(png), &set).unwrap();
+        assert_eq!(sheet.anchor, [1, 2], "the slice wins over the setting");
+    }
+
+    #[test]
+    fn non_aseprite_sheet_is_refused() {
+        let (png, frames) = strip(1);
+        let mut doc = aseprite(frames, json!({}));
+        doc["meta"]["app"] = json!("https://example.com/other-tool");
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("chars/hero.sheet.json"), "{err}");
+        assert!(err.contains("other-tool"), "{err}");
+    }
+
+    #[test]
+    fn rotated_frames_are_refused() {
+        let (png, mut frames) = strip(1);
+        frames[0]["rotated"] = json!(true);
+        let doc = aseprite(frames, json!({}));
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("rotated"), "{err}");
+    }
+
+    #[test]
+    fn oversized_sheets_are_refused_before_allocating() {
+        let read_nothing = |doc: &Value| {
+            let json = serde_json::to_vec(doc).unwrap();
+            import_sprite_sheet("a.sheet.json", &json, None, &mut |_| {
+                panic!("the image is read only after the sizes are checked")
+            })
+        };
+        // A side past the limit.
+        let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [8193, 1], 100)], json!({}));
+        assert!(read_nothing(&doc).unwrap_err().to_string().contains("8192"));
+        // Too many frames.
+        let many: Vec<Value> = (0..=MAX_SHEET_FRAMES)
+            .map(|_| frame([0, 0, 1, 1], [0, 0], [1, 1], 1))
+            .collect();
+        assert!(read_nothing(&aseprite(many, json!({}))).is_err());
+        // Too many bytes.
+        let big = vec![b' '; MAX_SHEET_JSON_BYTES + 1];
+        assert!(import_sprite_sheet("a.sheet.json", &big, None, &mut |_| unreachable!()).is_err());
+        // Far larger than its image.
+        let (png, _) = strip(1);
+        let doc = aseprite(
+            vec![frame([0, 0, 2, 2], [0, 0], [2048, 2048], 100)],
+            json!({}),
+        );
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("times its"), "{err}");
+    }
+
+    #[test]
+    fn image_outside_the_folder_is_refused() {
+        for image in ["../hero.png", "/abs/hero.png", "sub/../../hero.png", ""] {
+            let (png, frames) = strip(1);
+            let mut doc = aseprite(frames, json!({}));
+            doc["meta"]["image"] = json!(image);
+            let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+            assert!(err.contains("meta.image"), "{image}: {err}");
+        }
+        // A file below the folder is fine.
+        let (png, frames) = strip(1);
+        let mut doc = aseprite(frames, json!({}));
+        doc["meta"]["image"] = json!("./art/hero.png");
+        let files = BTreeMap::from([("chars/art/hero.png", png)]);
+        assert!(import(&doc, &files, &[]).is_ok());
+    }
+
+    fn names(events: Vec<&ClipEvent>) -> Vec<String> {
+        events.iter().map(|e| e.name.clone()).collect()
+    }
+
+    #[test]
+    fn frame_at_and_events_between() {
+        let clip = |mode, repeat| ClipIr {
+            name: "c".into(),
+            durations_ms: vec![10, 20, 30],
+            mode,
+            repeat,
+            events: vec![
+                ClipEvent {
+                    name: "two".into(),
+                    frame: 2,
+                },
+                ClipEvent {
+                    name: "zero".into(),
+                    frame: 0,
+                },
+            ],
+        };
+        let frames =
+            |c: &ClipIr, times: &[u64]| times.iter().map(|&t| c.frame_at(t)).collect::<Vec<_>>();
+        let forward = clip(ClipMode::Forward, None);
+        assert_eq!(
+            frames(&forward, &[0, 9, 10, 29, 30, 59, 60, 70]),
+            [0, 0, 1, 1, 2, 2, 0, 1]
+        );
+        let reverse = clip(ClipMode::Reverse, None);
+        assert_eq!(frames(&reverse, &[0, 29, 30, 50, 60]), [2, 2, 1, 0, 2]);
+        // Ping-pong turns without repeating its end frames: 0 1 2 1 0 1 2 …
+        let pingpong = clip(ClipMode::PingPong, None);
+        assert_eq!(
+            frames(&pingpong, &[0, 10, 30, 60, 80, 90]),
+            [0, 1, 2, 1, 0, 1]
+        );
+        let back = clip(ClipMode::PingPongReverse, None);
+        assert_eq!(frames(&back, &[0, 30, 50, 60, 80]), [2, 1, 0, 1, 2]);
+        // Repeats: forward twice then holds; ping-pong `repeat: 2` plays 0 1 2 1 0 and holds.
+        let twice = clip(ClipMode::Forward, Some(2));
+        assert_eq!(frames(&twice, &[59, 60, 119, 120, 1000]), [2, 0, 2, 2, 2]);
+        let bounce = clip(ClipMode::PingPong, Some(2));
+        assert_eq!(frames(&bounce, &[60, 80, 89, 90, 1000]), [1, 0, 0, 0, 0]);
+        // Events land when their frame starts, across loops, and not past the repeats.
+        assert_eq!(names(forward.events_between(0, 60)), ["two", "zero"]);
+        assert_eq!(names(forward.events_between(30, 60)), ["zero"]);
+        assert_eq!(
+            names(forward.events_between(25, 150)),
+            ["two", "zero", "two", "zero", "two"]
+        );
+        assert_eq!(names(twice.events_between(0, 1000)), ["two", "zero", "two"]);
+        assert_eq!(names(bounce.events_between(0, 1000)), ["two", "zero"]);
+        assert!(forward.events_between(60, 60).is_empty());
+    }
+
+    #[test]
+    fn sheet_records_round_trip() {
+        let (png, frames) = strip(2);
+        let mut t = tag("idle", 0, 1);
+        t["repeat"] = json!(2);
+        t["data"] = json!("event: blink@1");
+        let doc = aseprite(frames, json!({ "frameTags": [t] }));
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        let bytes = sheet.encode();
+        assert_eq!(&bytes[..4], b"MSPR");
+        assert_eq!(SpriteSheetIr::decode(&bytes).unwrap(), sheet);
+        assert!(SpriteSheetIr::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
 }

@@ -44,8 +44,8 @@ use crate::mesh::{
 use crate::settings::{CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_data_texture, decode_ktx2, decode_texture, decode_wav, gltf_import, is_ktx2,
-    import_sprite_sheet, scan_assets, AssetError, AssetFormat, FbxWorker, FBX_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_texture, decode_wav, gltf_import, import_sprite_sheet,
+    is_ktx2, scan_assets, AssetError, AssetFormat, FbxWorker, FBX_IMPORTER_VERSION,
     GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
 
