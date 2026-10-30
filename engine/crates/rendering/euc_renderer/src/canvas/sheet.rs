@@ -54,6 +54,10 @@ pub const MAX_SHEET_ANCHOR: i32 = 1 << 24;
 /// overlap.
 pub const MAX_BOUNDS_COVERAGE: u64 = 4;
 
+/// The most frames [`SpriteSheet::new`] builds a grid of, checked before it allocates the table,
+/// so a cooked sheet of tiny frames in a huge texture is refused rather than built.
+pub const MAX_GRID_FRAMES: u64 = 1 << 20;
+
 /// Frames in a texture, grouped into clips with one run of frames per facing (REND-24). A grid
 /// of frames of one size ([`SpriteSheet::new`]) and any packed layout
 /// ([`SpriteSheet::from_table`]) draw through the same table.
@@ -193,6 +197,13 @@ impl SpriteSheet {
                 "{rows} rows of frames are not whole clips of {directions} directions"
             ));
         }
+        let cells = u64::from(tw / fw) * u64::from(rows);
+        if cells > MAX_GRID_FRAMES {
+            return Err(format!(
+                "a {fw}x{fh} frame cuts a {tw}x{th} texture into {cells} frames, past \
+                 {MAX_GRID_FRAMES}"
+            ));
+        }
         let (frames, clips) = grid_table(texture_size, frame, directions, anchor);
         check_table(texture_size, &frames, &clips, directions)?;
         Ok(Self {
@@ -257,8 +268,12 @@ impl SpriteSheet {
         for (clip, named) in checked.clips.iter_mut().zip(&ir.clips) {
             clip.name.clone_from(&named.name);
         }
-        let names = checked.clips.clone();
-        check_table(ir.texture_size, &checked.frames, &names, ir.directions)?;
+        check_table(
+            ir.texture_size,
+            &checked.frames,
+            &checked.clips,
+            ir.directions,
+        )?;
         let [w, h] = ir.texture_size;
         let texture = canvas.add_texture(w, h, ir.rgba.clone())?;
         checked
@@ -339,10 +354,10 @@ impl SpriteSheet {
         let mut rects: Vec<[u32; 4]> = self.frames.iter().map(|f| f.rect).collect();
         rects.sort_unstable();
         rects.dedup();
-        let area: u64 = rects
+        let area = rects
             .iter()
             .map(|r| u64::from(r[2]) * u64::from(r[3]))
-            .sum();
+            .fold(0u64, u64::saturating_add);
         if area > MAX_BOUNDS_COVERAGE * texels {
             return Err(format!(
                 "the sprite sheet's distinct frames cover {area} texels, past \
@@ -811,6 +826,8 @@ mod tests {
         assert_eq!(s.opaque_bounds(1, 0, 1), Some([2, 2, 1, 1]));
         assert_eq!(s.opaque_bounds(1, 1, 0), Some([2, 2, 1, 1]));
         assert_eq!(s.opaque_bounds(1, 0, 0), None);
+        // Past the run, `opaque_bounds` is `None` while `quad` clamps.
+        assert_eq!(s.opaque_bounds(1, 1, 5), None);
         assert_eq!(s.opaque_bounds(0, 0, 3), None, "past the run");
     }
 
@@ -948,7 +965,12 @@ mod tests {
         // A repeated rect is scanned once and counts once.
         let repeated = sheet(vec![at(0, 4, 4); 1000]);
         assert!(repeated.with_bounds(&rgba).is_ok());
-        assert!(at_cap.with_bounds(&rgba[4..]).is_err(), "a wrong length");
+        assert!(
+            at_cap.clone().with_bounds(&rgba[4..]).is_err(),
+            "a short buffer"
+        );
+        let long = [rgba.as_slice(), &[0; 4]].concat();
+        assert!(at_cap.with_bounds(&long).is_err(), "a long buffer");
     }
 
     #[test]
@@ -1068,5 +1090,34 @@ mod tests {
             canvas.texture_size(CanvasTexture(sheet.texture().0 + 1)),
             None
         );
+    }
+
+    #[test]
+    fn a_grid_is_bounded_before_it_is_built() {
+        let new = |side: u32| {
+            SpriteSheet::new(
+                CanvasTexture(0),
+                [side, side],
+                [1, 1],
+                1,
+                DirectionOrder::DOWN_CCW,
+                [0, 0],
+            )
+        };
+        // 1024 x 1024 one-texel frames is exactly the cap; one more row is past it.
+        assert!(new(1024).is_ok());
+        let err = SpriteSheet::new(
+            CanvasTexture(0),
+            [1024, 1025],
+            [1, 1],
+            1,
+            DirectionOrder::DOWN_CCW,
+            [0, 0],
+        )
+        .unwrap_err();
+        assert!(err.contains("1049600 frames"), "{err}");
+        // 2^32 frames would overflow a u32 frame index; it is refused without allocating.
+        let err = new(65_536).unwrap_err();
+        assert!(err.contains("4294967296 frames"), "{err}");
     }
 }

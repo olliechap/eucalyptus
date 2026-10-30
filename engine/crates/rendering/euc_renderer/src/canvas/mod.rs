@@ -50,7 +50,8 @@ pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
 pub use light::{light_at, CanvasLight, CanvasLighting};
 pub use palette::{cycle_palette, CanvasPalette, PALETTE_ENTRIES};
 pub use sheet::{
-    DirectionOrder, SheetClip, SheetFrame, SpriteSheet, MAX_BOUNDS_COVERAGE, MAX_SHEET_ANCHOR,
+    DirectionOrder, SheetClip, SheetFrame, SpriteSheet, MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES,
+    MAX_SHEET_ANCHOR,
 };
 use vertices::*;
 

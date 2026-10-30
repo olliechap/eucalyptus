@@ -1185,7 +1185,8 @@ impl SpriteSheet {
 `checked_add`, at least one clip, counts that fit `u32` through `fits_u32`, `directions` runs per
 clip, non-empty and of one length, with in-range indices, unique non-empty names through a
 `BTreeSet`, anchors
-within `MAX_SHEET_ANCHOR` (2²⁴)). `new` keeps REND-22's checks and messages, builds the grid's table
+within `MAX_SHEET_ANCHOR` (2²⁴)). `new` keeps REND-22's checks and messages, refuses a grid of more than `MAX_GRID_FRAMES` (2²⁰)
+frames before allocating, builds the grid's table
 in `grid_table` with unnamed clips and runs the same check. `quad` draws `frames[frame_index(..)]`
 at `at.saturating_sub(anchor)`, pivoted at the anchor, with no allocation. `with_bounds` sorts and
 dedups the rects, refuses past `MAX_BOUNDS_COVERAGE` (4) times the texels, and maps each frame to
@@ -1194,7 +1195,8 @@ its rect's bounds by binary search. `from_ir` builds the grid as `new` does, nam
 `canvas` and the crate root. Tests: REND-22's, `from_ir_matches_new_and_bounds` (its expected sheet
 now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads_through_the_table`,
 `a_packed_sheet_draws_each_frame_from_its_own_rectangle`, `a_frame_table_is_checked`,
-`with_bounds_is_bounded`, `quad_does_not_overflow` and `accessors_and_with_texture`.
+`with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
+`a_grid_is_bounded_before_it_is_built` (review R1).
 
 Provisional on: REND-22, APIPE-17 (while they are at `review`).
 
