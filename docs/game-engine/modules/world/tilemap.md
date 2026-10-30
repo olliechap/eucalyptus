@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-10-19 |
+| Last updated | 2026-10-30 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -15,7 +15,7 @@
 | Group | world |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_tilemap` |
-| Depends on | Nothing in the engine (serde and RON only) |
+| Depends on | `euc_math` |
 | Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first was a 2D game in its own repository |
 | Phase first needed | P1 (v1: 2D games), v2 when a 2D game needs streamed maps |
 | Status | Design |
@@ -24,11 +24,13 @@
 
 **Done.** v1 is built in `euc_tilemap`. `TileSet` cuts an image into equal tiles, gives each tile flags the game defines, and lists `TileAnimation`s (a tile drawn as a cycle of other tiles); it is a versioned RON asset that `validate` checks on load. `Metatiles` group tiles into larger stamps (the 2x2 or 4x4 blocks many 2D games store maps in). `TileLayer` is a rectangle of tiles, built directly or by `from_metatiles`, with `get` and `set`. `TilePattern` repeats a small grid forever, for the border around a map; `Metatiles::pattern` makes one from a block. `TileLayer::visible` and `TilePattern::visible` list the tiles a pixel rectangle sees, with animation applied and their pixel positions, and `TileSet::source_rect` says where each tile is in the image, so a game hands them to the renderer's canvas. A 2D game drew every one of its maps, their connected neighbours and their borders with it. `TileMap` holds named `MapLayer`s kept in draw order (stable for equal orders), each with its own parallax, and `TileMap::visible` lists one `DrawPass`: layers below order 0 and unflagged tiles draw below sprites, layers above 0 and tiles carrying the game's above flag on any layer draw above them (TILE-01, review). `tile.animate` is read: off, every animated tile draws its first frame.
 
-**Still to do.** Object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond flags, a chunked layer for maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
+**Done (collision grid, TILE-06, review).** `collision.rs` holds kinematic queries over cell grids. `CellClass` says what a cell value means (solid, blocks rays, speed multiplier, path cost), and `CellClasses` is the game's table of the 256 values: every value starts `SOLID`, so an unknown value fails closed, and it serialises as a map of only the values that differ. `CellGrid` is a rectangle of values, filled, read from one channel of RGBA8 (`from_channel`, for a data image the asset pipeline cooks exactly) or from a tile layer's flags through the game's function (`from_layer`). `CollisionWorld` keeps grids as chunks in a `BTreeMap` keyed by chunk coordinate, in world metres (x right, y down), with cells of missing chunks reading as the world's `outside` value, beside oriented-box `Blocker`s in generation-checked slots whose axes are made once with `euc_math::det`. It answers `cell_at`, `cell_center`, `value`, `class_at`, `path_cost` (none under a blocker's box), `raycast` (grid DDA over cells that block rays plus ray-versus-box, nearest hit with the crossed face's normal), `line_of_sight`, and `move_circle`, which moves in sub-steps of at most half the radius (at most 64; a longer step is clamped, reported blocked and asserted in debug builds), x then y, pushing out of solid cells and blockers along the least penetration and undoing an axis step it cannot resolve, so a circle slides along walls and never passes through a one-cell wall. Queries use only + − × ÷ and `sqrt`, iterate in a fixed order and do not allocate. What a pawn does on contact is the gameplay framework's.
+
+**Still to do.** Object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
 
 ## Purpose and scope
 
-Tilemaps are the world format of 2D games: a grid of small images from one sheet, often grouped into larger blocks, with a few flags per tile that say what the player can do there. This module owns that data and the questions games ask of it (what is at this cell, what does this view see); it draws nothing and knows nothing of movement or collision response.
+Tilemaps are the world format of 2D games: a grid of small images from one sheet, often grouped into larger blocks, with a few flags per tile that say what the player can do there. This module owns that data and the questions games ask of it (what is at this cell, what does this view see). It also owns cell grids and kinematic queries against them: cell classes the game defines, chunked grids from an image channel or a tile layer, oriented-box blockers, and `class_at`, `path_cost`, `raycast`, `line_of_sight` and `move_circle`. It draws nothing, and what a pawn does on contact is not its concern.
 
 **In scope**
 
@@ -37,11 +39,13 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 - Layers: rectangles of tiles, built from tiles or metatiles, read and written by cell.
 - Patterns: infinitely repeating grids for borders and backgrounds.
 - Visibility: the tiles a pixel rectangle overlaps, with positions and animation frames, for any drawer.
+- Collision grids: cell values from an image channel or a tile layer, their meaning from the game's class table, in chunks, beside oriented-box blockers; circle moves that slide, raycasts, line of sight, speed and path cost queries.
 
 **Out of scope (owned elsewhere)**
 
 - Drawing: the [renderer](../rendering/renderer.md)'s pixel canvas draws the quads a game builds from `TileDraw`s.
-- Grid movement and collision response: [gameplay framework](../gameplay/gameplay-framework.md)'s `grid` module.
+- Grid movement and collision response (speeds, facing, what a pawn does on contact): the [gameplay framework](../gameplay/gameplay-framework.md)'s genre crates.
+- Rigid-body 2D physics: not in scope; a rigid-body 2D module would be a separate decision that consumes these grids.
 - Importing third-party map formats: the [asset pipeline](../assets/asset-pipeline.md).
 - Streaming large worlds: [world partition](world-partition.md), for 3D worlds; a chunked tile layer is v2 here.
 
@@ -54,6 +58,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 5. Tiled and LDtk import into these types, in the asset pipeline.
 6. A chunked layer for streamed maps (v2).
 7. The agent surface and a world-editor paint tool.
+8. Collision grids and kinematic queries: `CellClasses`, `CellGrid`, `CollisionWorld` with chunks and blockers, `move_circle`, `raycast`, `line_of_sight`, `class_at` and `path_cost`. Built (TILE-06, review).
 
 ## Public API sketch
 
