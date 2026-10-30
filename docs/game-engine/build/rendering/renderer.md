@@ -386,6 +386,160 @@ frame; the determinism double run is unchanged.
 
 **Spec.** Renderer spec (`FrameContext`, Kernel integration point); runtime-kernel `TickClock`.
 
+### REND-18 Canvas at its own resolution, quad transforms, sprite sheets and a debug font
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | L | — | todo |
+
+**Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so
+a rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
+pivot; a sprite sheet type picks a facing and a frame and knows each frame's opaque bounds; a game
+maps the cursor to a canvas pixel; and a built-in debug font prints text with no font file.
+
+**Read first.** `euc_renderer/src/canvas.rs` in full; the renderer spec's pixel canvas section;
+`graph.rs` (transient textures, insertion points); `euc_client`'s `render_2d`; KERN-17 (the canvas
+keeps its handle); Loop Run's notes 06, 07 and 10.
+
+**Change.** `euc_renderer/src/canvas.rs` (it may split into `canvas/` with `sheet.rs` and
+`font.rs`); `euc_renderer/Cargo.toml` gains `font8x8` (MIT; the glyph data is public domain) in
+`[workspace.dependencies]`, used only here; `engine/deny.toml` if it needs the licence listed; the
+renderer spec's pixel canvas section and Implementation status; `progress.md` row 16.
+
+**API.**
+
+```rust
+pub struct CanvasQuad {
+    // existing fields: texture, src, dst, size, flip_x, flip_y, tint
+    /// A 2x2 matrix (column-major: x axis, y axis) applied about `pivot`; identity by default.
+    pub transform: [f32; 4],
+    /// The point `transform` turns about, in pixels from the quad's top-left; its centre by
+    /// default.
+    pub pivot: [f32; 2],
+}
+impl CanvasQuad {
+    pub fn rotated(self, radians: f32) -> Self;           // screen angle, counter-clockwise as seen
+    pub fn scaled(self, x: f32, y: f32) -> Self;
+    pub fn transformed(self, matrix: [f32; 4]) -> Self;   // composes with any earlier transform
+    pub fn pivoted(self, pivot: [f32; 2]) -> Self;
+}
+
+/// The cursor (window pixels) as a canvas pixel, or `None` in the borders.
+pub fn window_to_canvas(frame: &CanvasFrame, out_w: u32, out_h: u32, cursor: [f32; 2]) -> Option<[f32; 2]>;
+pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32; 2]) -> [f32; 2];
+
+/// Which row of a sheet faces which way: the screen angle of row 0 (0 is right, counter-clockwise
+/// as seen on screen, so 270 is down) and the way the rows turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionOrder { pub first_deg: f32, pub counter_clockwise: bool }
+impl DirectionOrder {
+    /// Down first, then turning counter-clockwise as seen: S, SE, E, NE, N, NW, W, SW.
+    pub const DOWN_CCW: Self;
+}
+
+/// Frames of one size in a texture: `directions` rows per clip (1, 2, 4, 8 or 16), frames along
+/// each row, clips stacked down the texture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSheet {
+    pub texture: CanvasTexture,
+    pub frame: [u32; 2],
+    pub columns: u32,
+    pub directions: u32,
+    pub order: DirectionOrder,
+    /// The pixel in a frame that sits on the point a quad is placed at (the feet).
+    pub anchor: [i32; 2],
+}
+impl SpriteSheet {
+    pub fn new(texture: CanvasTexture, texture_size: [u32; 2], frame: [u32; 2], directions: u32,
+               order: DirectionOrder, anchor: [i32; 2]) -> Result<Self, String>;
+    /// Opaque bounds of every frame (alpha above 0), from the texture's RGBA.
+    pub fn with_bounds(self, rgba: &[u8]) -> Result<Self, String>;
+    /// The row nearest a screen-space heading (x right, y down).
+    pub fn direction_for(&self, heading: [f32; 2]) -> u32;
+    /// The quad for `clip`, `direction` and `frame`, with its anchor at canvas pixel `at`.
+    pub fn quad(&self, clip: u32, direction: u32, frame: u32, at: [i32; 2]) -> CanvasQuad;
+    /// x, y, width, height of the frame's opaque texels, if computed and not empty.
+    pub fn opaque_bounds(&self, clip: u32, direction: u32, frame: u32) -> Option<[u32; 4]>;
+}
+
+impl BitmapFont {
+    /// The built-in 8x8 ASCII face (space to `~`), uploaded to `canvas`; white ink to tint.
+    pub fn debug(canvas: &Canvas2d) -> Result<BitmapFont, String>;
+}
+```
+
+**Steps.**
+1. Render target: the canvas pass draws into a canvas-sized transient texture (cleared to `clear`,
+   or transparent for an overlay), then a scale pass draws it to the output by `CanvasScale` with
+   nearest sampling, clearing the borders (not for an overlay, which blends over the world).
+   `canvas_viewport` stays the CPU reference for the scale pass and for `window_to_canvas`.
+2. Quad vertices: corners from `dst`, `size`, `pivot` and `transform` on the CPU as now; the
+   identity transform gives today's vertices exactly.
+3. Sprite sheets and bounds, `DirectionOrder` angle maths, cursor mapping.
+4. The debug font from `font8x8`'s basic table, one 128x48 texture, glyphs mapped from space.
+5. The canvas goldens: axis-aligned frames must capture identically to today's at integer scale;
+   if a golden changes, the PR says why and carries it as its own commit.
+
+**Tests.** `identity_transform_matches_todays_vertices`; `rotated_quad_turns_about_its_pivot`;
+`canvas_draws_at_its_own_resolution` (GPU: a 1-pixel diagonal line on a 16x16 canvas at 4x is
+4x4 blocks in the capture); `window_to_canvas_round_trips` (every `CanvasScale`, borders give
+`None`); `direction_for_picks_the_nearest_row` (`DOWN_CCW`, 8 and 16 rows, the boundaries);
+`sheet_quad_places_the_anchor`; `opaque_bounds_from_rgba`; `debug_font_covers_printable_ascii`;
+`overlay_still_draws_only_its_quads`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_client`; `cargo run -p xtask --
+ci`.
+
+**Review.** One extra full-screen pass at most; the scale pass is nearest and pixel-exact at
+integer scale; no game's direction order is hard-coded beyond `DOWN_CCW` as a named convenience;
+the new crate is wrapped only by the canvas.
+
+### REND-19 Canvas blend modes, ink layers and grade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | M | REND-18 | todo |
+
+**Scope.** Per-quad blend modes (alpha, additive, multiply) for glows, flashes and darkening; ink
+layers: stamps (any texture, transformed by REND-18's quad transform, such as a built-in disc or a
+baked shadow sheet) max-composited into a canvas-sized coverage mask and then drawn once in an ink
+colour at a chosen point in the draw order, so overlapping shadows never darken twice; a built-in
+soft disc texture; and a canvas grade (multiply and add) applied before the quads marked as HUD.
+Adds `Multiply` and `Max` to `euc_rhi::BlendMode` (the RHI's protected area: its review signs that
+part off). Replaces Loop Run's per-frame CPU shadow buffer (notes 10 and 12) and its tint-based
+grade (note 11).
+
+**Spec.** The renderer spec's pixel canvas section; Loop Run's notes 10, 11 and 12.
+
+### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | L | REND-19 | todo |
+
+**Scope.** A light buffer at canvas resolution: an ambient colour plus point lights (position,
+radius, colour, falloff) and emissive-mask quads added into it, multiplied with the canvas's lit
+quads; unlit quads (HUD, text) draw after. A sprite takes an optional emissive mask beside its
+colour texture. Pixel snapped, nearest, no normal maps in this WP. Replaces Loop Run's CPU walk of
+on-screen sprite pixels at night (notes 11 and 12).
+
+**Spec.** The renderer spec's pixel canvas section; Loop Run's notes 11 and 12.
+
+### REND-21 Palette-animated canvas textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | M | REND-18 | todo |
+
+**Scope.** A canvas texture whose texels are indices into a small palette texture the game
+animates (palette cycling), so water, lights and signs shimmer by updating a 256-entry palette
+instead of uploading a full-view texture each frame. Replaces Loop Run's water overlay upload
+(note 11). Custom canvas shaders stay out of scope.
+
+**Spec.** The renderer spec's pixel canvas section; Loop Run's note 11.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

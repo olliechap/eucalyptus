@@ -75,10 +75,15 @@ that same slice, then the streaming world.
 | **M1** | Finish v1 | The P1 and P2 debts that later milestones build on are paid: typed queries and parallel systems, the reflection derive, deterministic kernel mode, crash handling, the stale docs | P1–P2 debts in `progress.md` | Every M1 WP `done`; `progress.md` debts updated |
 | **P3a** | Single-player 3D slice | A third-person 3D action game with a melee or ranged weapon, damage, bots that navigate and fight, characters at v1, impacts and tracers, played alone | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), offline | The phase game is playable start to end with bots; determinism double-run passes on a 60 s recording |
 | **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), networked | Roadmap P3b → P4 gate (16 clients, 100 ms RTT, 1% loss) |
+| **2D** | 2D games | A top-down 2D game builds in its own repository without the 3D stack or libopus, collides, paths and moves on a cell grid, and draws rotated, shadowed and lit pixel art on the canvas; `2d_top_down` is a real starter | new (from Loop Run's engine recommendations, 2026-10-30) | Every 2D WP `done`; the `2d_top_down` starter builds with `default-features = false` and its sim tests pass |
 | **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 | Roadmap P4 → P5 gate |
 | **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 | Roadmap P5 → P6 gate |
 | **P6** | Sessions at scale | 150 participants, 128 Hz small sessions, anti-cheat v2, online services at fleet scale, live ops | P6 | Roadmap P6 → P7 gate |
 | **P7** | Persistent online | Every module at v3, server meshing, persistence | P7 | Roadmap P7 → ship |
+
+The **2D** milestone runs beside P3b and is not on its gate: it is the engine work a 2D game in
+its own repository asked for (the `recommendations/` folder of `olliechap/loop-run`, each WP
+naming the note it answers), and nothing in P3b or later waits on it.
 
 Under option A (roadmap as written), P3a and P3b merge into one P3. Under option B (RFC-002 as
 written), P3b and the networking parts of P4 to P6 move after P5. Only the order changes; the WPs
@@ -114,7 +119,7 @@ Every WP starts with a heading and one metadata row, which `xtask plan` reads:
 
 - **Id**: the module's prefix (table below) and a two-digit number, unique and never reused. New WPs
   take the next free number; order within a milestone is by dependency, not by number.
-- **Milestone**: `M0`, `M1`, `P3a`, `P3b`, `P4`, `P5`, `P6` or `P7`.
+- **Milestone**: `M0`, `M1`, `P3a`, `P3b`, `2D`, `P4`, `P5`, `P6` or `P7`.
 - **Size**: agent-days, including fixes after review. `XS` = 0.5, `S` = 1, `M` = 2, `L` = 4,
   `XL` = 8. An `XL` WP should be split before it starts.
 - **Depends on**: WP ids, comma-separated, or `—`. Cross-module dependencies are normal.

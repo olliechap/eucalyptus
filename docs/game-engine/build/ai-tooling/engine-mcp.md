@@ -336,6 +336,45 @@ metadata`, every workspace crate below L6 with a normal, build or target-specifi
 implicit feature, or `euc_agent_surface/<feature>`; the weak `?/` form is allowed). Unit tests
 cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the workspace.
 
+### MCP-17 New games as standalone repositories
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | M | BUILD-15 | todo |
+
+**Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
+as its own repository, as AGENTS.md says games now live, instead of a folder under
+`engine/games/` and a member of the engine workspace: a workspace `Cargo.toml` whose
+`[workspace.dependencies]` pin the engine by git `rev` (the commit the tool runs from, or one the
+caller names), `rust-toolchain.toml`, `.cargo/config.toml` with `git-fetch-with-cli`, the game
+crate as now, `docs/engine-improvements.md`, and a README with BUILD-15's prerequisites. The
+in-workspace mode stays for the engine's own tests. The studio's project model, which scans
+`engine/games/`, needs a matching change in the studio repository; this WP names the files it
+writes and the `game.ron` field that records the engine `rev`, so the studio can follow.
+
+**Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; BUILD-15;
+Loop Run's note 01.
+
+### MCP-18 Templates as compiled crates, and the `2d_top_down` starter
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | L | GAME-33, REND-18, KERN-16 | todo |
+
+**Scope.** Starter templates become real crates under `engine/templates/<id>/`, members of the
+engine workspace (not shipped, not `euc_*`), built, linted and tested by `xtask ci`, so a starter
+cannot rot. The scaffold copies a template's files with the game's names filled in (the files are
+compiled into `euc_knowledge` with `include_str!`), and templates without a crate keep today's
+empty scenes. The first is `2d_top_down`: a generated greybox map (no art), a TILE-06 world from
+it, a GAME-33 walker driven by an `axis2d` action, a follow camera, the canvas drawing with
+REND-18's sheets and debug font, a sim on a fixed tick that the plugin (Play's Simulate) and the
+window both step, a `--shot` that works headless, and tests that run the sim without a GPU. The
+2D client is built with `default-features = false` (KERN-16). Loop Run's split (a pure sim, a thin
+`Game`) is the shape. `new-game.ron`'s template note says which templates have gameplay.
+
+**Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; GAME-33;
+REND-18; Loop Run's note 03.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

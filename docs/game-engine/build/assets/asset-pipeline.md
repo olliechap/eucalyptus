@@ -319,6 +319,70 @@ collider's bytes for `CookedShapeRef::decode`.
 **Review.** Mesh-sourced colliders are a built-in step (record 5.1); terrain, world and fracture
 cooks stay in their modules.
 
+### APIPE-16 Data images with exact texels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | S | — | todo |
+
+**Goal.** An image that carries data rather than colour (a collision or cost map, a mask, a
+lookup table) reaches the game with every texel exactly as authored, in dev and packaged builds,
+on every cook target.
+
+**Read first.** `euc_asset_pipeline/src/ir.rs` (`TextureUsage`), `texture.rs` (`cook_texture`,
+the format table), `cook.rs` (`texture_usage`, `CookTarget`), `content.rs` (`texture`,
+`cooked_texture`); the asset-pipeline spec's texture section; Loop Run's note 04 (its meaning map
+is a PNG whose G channel is a collision class).
+
+**Change.** `ir.rs`, `texture.rs`, `cook.rs`, `content.rs`; the module spec's texture section and
+Implementation status; `progress.md` row 8.
+
+**API.**
+
+```rust
+pub enum TextureUsage {
+    Color,
+    Normal,
+    Linear,
+    /// Data: cooked as RGBA8, linear, one level, never block-compressed, on every target.
+    Data,
+}
+```
+
+The importer setting `usage: "data"` selects it; there is no name suffix for it. `Content::texture`
+on a data image returns `Pixels::Rgba8` with the authored bytes and `srgb: false` from a folder and
+from a package alike.
+
+**Steps.** Add the variant and its string; map `(_, Data, _)` to `Rgba8` with no mips in
+`cook_texture` before the compression match; refuse an HDR source for `Data` with a clear error
+(data images are 8-bit); keep the DDC key including usage so changing it recooks.
+
+**Tests.** `data_image_survives_a_block_cook` (a generated image with every byte value in each
+channel cooks under `pc-client` to identical bytes); `data_image_has_one_level`;
+`content_texture_reads_data_exactly` (folder and cooked content return the same bytes);
+`hdr_data_image_is_refused`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** No existing usage changes its cooked bytes; the renderer's texture upload accepts the
+format (it already uploads RGBA8).
+
+### APIPE-17 Sprite sheet importers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | M | REND-18 | todo |
+
+**Scope.** Importers that turn sprite sheet descriptions into REND-18's `SpriteSheet` data
+(frame size, direction rows and their order, anchors, clips and frame events): Aseprite's JSON
+export first, then pixling's sprite manifests (Loop Run's art tool). The engine owns the sheet
+format; importers only read into it. Clip events such as a muzzle frame stay on the clip, and the
+sheet says which frame an event lands on.
+
+**Spec.** The asset-pipeline spec's importer list; REND-18's sheet type; Loop Run's note 06.
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

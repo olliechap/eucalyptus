@@ -192,6 +192,96 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### AUD-12 Opus behind a default feature
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | M | — | todo |
+
+**Goal.** A game that never plays Opus can build without libopus and CMake, while every game that
+does not opt out keeps Opus exactly as today. The codec, the mixer, the cook and the client each
+get an `opus` feature, on by default; dev and packaged cooks agree on whether a game ships Opus;
+and Opus media meeting a build without the decoder fails with an error that names the feature.
+
+**Read first.** The APIPE-08 decision (`reviews/apipe08-audio-codec-decision.md`) and the audio
+spec's Data formats and schemas; `euc_audio_codec/src/lib.rs`, `opus_media.rs`, `encode.rs`;
+`euc_audio`'s media and streaming code; `euc_asset_pipeline/src/audio_cook.rs`, `content.rs`,
+`src/bin/eucalyptus-cook.rs`; `engine/Cargo.toml` (`euc_platform`'s `default-features = false`
+is the pattern); Loop Run's note 08.
+
+**Change.** `Cargo.toml` of `euc_audio_codec`, `euc_audio`, `euc_asset_pipeline`, `euc_client`,
+and of every workspace crate whose build needs Opus (the cook binary, `euc_engine_mcp`,
+`euc_verify` and dev-dependencies that encode); `engine/Cargo.toml` (`default-features = false` on
+the three workspace entries); the codec, mixer and cook sources above;
+`audio-engine.settings.ron`; the audio and asset-pipeline module specs' Implementation status and
+`progress.md` rows 8 and the audio row; `docs/games.md` (BUILD-15) or the client docs, whichever
+lands first, gets the opt-out recipe.
+
+**API.**
+
+```toml
+# euc_audio_codec
+[features]
+default = ["opus"]
+opus = ["dep:opus", "dep:opusic-sys"]
+encode = ["opus", "dep:blake3"]
+# euc_audio
+default = ["device", "opus"]
+opus = ["euc_audio_codec/opus"]
+# euc_asset_pipeline (the eucalyptus-cook bin gets required-features = ["opus"])
+default = ["opus"]
+opus = ["euc_audio_codec/encode"]
+# euc_client
+default = ["world", "opus"]   # `world` from KERN-16; `opus` alone if KERN-16 has not landed
+opus = ["euc_audio/opus", "euc_asset_pipeline/opus"]
+```
+
+```rust
+// euc_audio_codec
+/// Whether this build can decode and encode Opus.
+pub const OPUS: bool = cfg!(feature = "opus");
+// Without `opus`: PCM16 and IMA ADPCM work as now; `media_info`, `decode_media` and
+// `OpusStream::open` on Opus media return `CodecError::Unsupported` with the text
+// "Opus media needs the `opus` feature of euc_audio_codec (on by default)".
+```
+
+New project setting `snd.cook_opus` (bool, default `true`): when `false`, `Auto` never picks Opus
+(long sounds and the long-form categories cook to IMA ADPCM) and an asset whose `codec` is `opus`
+is a cook error. A build without the `opus` feature cooks as if it were `false`, and cooking a
+sound that resolves to Opus there is an error that names both the feature and the setting, so a
+dev cook never silently differs from the packaged cook.
+
+**Steps.**
+1. Gate the Opus code in `euc_audio_codec`; keep the EAM container, PCM16 and ADPCM always on.
+   The codec byte for Opus (2) stays reserved and readable in headers either way.
+2. Forward the feature through `euc_audio` and `euc_asset_pipeline`; give the cook binary
+   `required-features = ["opus"]`; set `default-features = false` on the three workspace entries
+   and name the features each internal edge needs, so the engine's own builds, tests and goldens
+   are unchanged (the reproducible-Opus goldens still run).
+3. Add `snd.cook_opus` and read it in `audio_cook::choose_codec`; mark it `live: true`.
+4. `euc_client` forwards `opus` and turns off the defaults of its audio and asset-pipeline edges.
+5. Document the opt-out: `euc_client`, `euc_audio` and `euc_asset_pipeline` with
+   `default-features = false` (plus `euc_audio`'s `device`), and `snd.cook_opus: false` in the
+   game's `config/audio-engine.ron`.
+
+**Tests.** `no_opus_build_reads_pcm_and_adpcm` and `no_opus_build_names_the_feature` (codec unit
+tests, run under `--no-default-features`); `cook_opus_off_picks_adpcm_for_long_sounds`;
+`cook_opus_off_rejects_an_opus_asset`; existing Opus and golden tests unchanged with the default
+features. A pre-merge step `cargo clippy -p euc_audio_codec -p euc_audio --no-default-features
+--all-targets -- -D warnings` keeps the no-Opus build compiling (folded into KERN-16's step when
+both land).
+
+**Settings.** `snd.cook_opus` (Project scope, live).
+
+**Done when.** `cargo test -p euc_audio_codec -p euc_audio -p euc_asset_pipeline`;
+`cargo test -p euc_audio_codec --no-default-features`; `cargo tree -p euc_client
+--no-default-features -e normal | grep -c opusic` prints 0 (with KERN-16's `world` also off);
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** The default build's cooked bytes are unchanged (the Opus goldens pass untouched); no
+`opus` type crosses the codec's API in either build; every internal crate that needs Opus asks
+for it rather than relying on feature unification.
+
 ## Module rules for implementers
 
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.

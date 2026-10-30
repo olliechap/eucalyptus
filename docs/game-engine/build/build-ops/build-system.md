@@ -317,6 +317,51 @@ imports.
 
 **Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3.
 
+### BUILD-15 Games in their own repositories
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | XS | — | todo |
+
+**Goal.** A person or agent starting a game in its own repository finds one page that says how to
+depend on the engine, and an old toolchain fails with a message that names the version.
+
+**Read first.** `CONTRIBUTING.md`, `engine/README.md`, `engine/rust-toolchain.toml`,
+`engine/Cargo.toml`; the studio's root `Cargo.toml` (it is the first such consumer); Loop Run's
+note 01 and its README's Prerequisites.
+
+**Change.** New `docs/games.md`; a link to it from `README.md`, `AGENTS.md` (the paragraph on
+games) and `docs/agents.md`; `rust-version = "1.99"` in `engine/Cargo.toml`'s
+`[workspace.package]` (each crate already inherits the package table).
+
+**Steps.** `docs/games.md` covers, briefly:
+1. Dependencies: `git = "https://github.com/olliechap/eucalyptus"` with a `rev` pin in the game's
+   `[workspace.dependencies]`. Cargo finds a package by name anywhere in a git repository (the
+   Cargo book, "Specifying dependencies from git repositories"), which is why the crates resolve
+   from `engine/crates/...` with no manifest at the repository root; there will not be one.
+   Bumping the engine is changing the `rev`.
+2. Toolchain: the engine's `rust-toolchain.toml` version in the game's own; edition 2024 needs
+   1.85 at least, and `rust-version` makes Cargo say so.
+3. While the engine repository is private: `net.git-fetch-with-cli = true` in the game's
+   `.cargo/config.toml` (Cargo's built-in git does not apply git's `insteadOf` rewrites or
+   credential helpers), a read-only credential through git's own configuration, and the same in
+   CI from a repository secret. No token is ever written into the repository.
+4. System packages: the C and C++ compiler the asset pipeline's native crates need, CMake for
+   libopus unless the game turns Opus off (AUD-12), and the Linux packages `CONTRIBUTING.md`
+   lists. Mesa's lavapipe (`mesa-vulkan-drivers`) is enough for offscreen shots.
+5. Where a game writes the engine changes it needs: its `docs/engine-improvements.md`.
+6. Features a 2D game turns off (`world`, KERN-16; `opus`, AUD-12) once those land.
+
+**Tests.** None (docs and one manifest key). `cargo metadata` must still resolve.
+
+**Settings.** None.
+
+**Done when.** `cargo run -p xtask -- ci`; the page's commands are copied from a working game
+(Loop Run or the studio).
+
+**Review.** No token, secret or real credential text in the page, even as an example value; the
+page states what is true today and marks the private-repository steps as temporary.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

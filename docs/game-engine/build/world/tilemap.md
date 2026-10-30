@@ -69,14 +69,14 @@ check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No game names in the engine crate; draw order is stable for equal `order`.
 
-### TILE-02 Object layers and per-tile collision
+### TILE-02 Object layers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-01 | todo |
+| P4 | M | TILE-01, TILE-06 | todo |
 
-**Scope.** Object layers (points, rectangles, polygons with properties) and collision shapes per tile
-beyond flags, for 2D physics or grid movement.
+**Scope.** Object layers (points, rectangles, polygons with properties), with rectangles and
+polygons marked solid feeding TILE-06's blockers. Per-tile collision moved to TILE-06.
 
 **Spec.** What to build item 4.
 
@@ -111,6 +111,140 @@ world editor.
 **Scope.** Layers split into chunks that stream through `euc_io`, for maps larger than memory.
 
 **Spec.** What to build item 6; Evolution path v2.
+
+### TILE-06 Collision grid: chunks, blockers and queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | L | — | todo |
+
+**Goal.** A 2D game moves circles through a grid world, casts rays and checks sight against it,
+and reads speed and path costs from it, without writing its own DDA: the cells come from an image
+channel or a tile layer, the meaning of each cell value is the game's table, the world loads and
+drops chunks as the camera moves, and solid boxes that are not in the image (a tower sprite, a
+footprint across a chunk edge) sit beside the cells.
+
+**Read first.** `euc_tilemap/src/lib.rs` (`TileLayer`, `TileSet::flags`); the tilemap spec's
+What to build items 4 and 6; `euc_math` 2D types; APIPE-16 (data images); Loop Run's notes 04 and
+09 and `loop_sim/src/collision.rs` and `world.rs` (the workaround this replaces; read for
+behaviour, write the engine's own code).
+
+**Change.** New `euc_tilemap/src/collision.rs`, re-exported from `lib.rs`; `euc_tilemap/Cargo.toml`
+gains `euc_math` (L0, no layer change); the tilemap spec's Implementation status and module rules;
+`progress.md` row 14a. TILE-02 keeps object layers and loses "per-tile collision" to this WP.
+
+**API.**
+
+```rust
+/// What one cell value means. The game fills the table; the engine names no classes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellClass {
+    /// Bodies cannot enter the cell.
+    pub solid: bool,
+    /// Rays and sight stop at the cell. Usually the same as `solid`.
+    pub blocks_rays: bool,
+    /// Speed multiplier for a body whose centre is on the cell.
+    pub speed: f32,
+    /// What crossing the cell costs a path; `None` keeps paths out.
+    pub path_cost: Option<f32>,
+}
+impl CellClass {
+    pub const SOLID: Self;  // solid, blocks rays, speed 0, no path
+    pub const OPEN: Self;   // not solid, speed 1, path cost 1
+}
+
+/// The classes of the 256 cell values. Every value starts `SOLID`, so an unknown value fails
+/// closed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellClasses { /* [CellClass; 256] */ }
+impl CellClasses {
+    pub fn new() -> Self;
+    pub fn set(&mut self, value: u8, class: CellClass) -> &mut Self;
+    pub fn get(&self, value: u8) -> CellClass;
+}
+
+/// One rectangle of cell values, row-major, rows growing down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellGrid { pub width: u32, pub height: u32, cells: Vec<u8> }
+impl CellGrid {
+    pub fn filled(width: u32, height: u32, value: u8) -> Self;
+    /// One channel (0 R, 1 G, 2 B, 3 A) of tightly packed RGBA8.
+    pub fn from_channel(width: u32, height: u32, rgba: &[u8], channel: usize) -> Result<Self, TilemapError>;
+    /// A tile layer, each tile's value from its flags.
+    pub fn from_layer(layer: &TileLayer, set: &TileSet, value: impl Fn(u32) -> u8) -> Self;
+    pub fn get(&self, col: i32, row: i32) -> Option<u8>;
+    pub fn set(&mut self, col: i32, row: i32, value: u8) -> bool;
+}
+
+/// A solid oriented box beside the cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blocker { pub center: Vec2, pub half_extents: Vec2, pub angle: f32, pub blocks_rays: bool }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockerId(/* index and generation */);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved { pub pos: Vec2, pub blocked: bool, pub normal: Option<Vec2> }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit { pub distance: f32, pub point: Vec2, pub normal: Vec2 }
+
+/// Cells in world metres (x right, y down), in chunks of `chunk` cells keyed by chunk
+/// coordinate, plus blockers. Cells in a chunk that is not loaded read as `outside`.
+pub struct CollisionWorld { /* classes, cell size, chunk size, BTreeMap of chunks, blockers */ }
+impl CollisionWorld {
+    pub fn new(classes: CellClasses, cell_size: f32, chunk: (u32, u32), outside: u8) -> Self;
+    /// One map as the only chunk, at the origin.
+    pub fn single(classes: CellClasses, cell_size: f32, grid: CellGrid, outside: u8) -> Self;
+    pub fn insert_chunk(&mut self, key: (i32, i32), grid: CellGrid) -> Result<(), TilemapError>;
+    pub fn remove_chunk(&mut self, key: (i32, i32)) -> Option<CellGrid>;
+    pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId;
+    pub fn remove_blocker(&mut self, id: BlockerId) -> bool;
+    pub fn classes(&self) -> &CellClasses;
+    pub fn cell_at(&self, pos: Vec2) -> (i32, i32);
+    pub fn cell_center(&self, cell: (i32, i32)) -> Vec2;
+    pub fn value(&self, cell: (i32, i32)) -> u8;
+    pub fn class_at(&self, pos: Vec2) -> CellClass;
+    /// Path cost of a cell; `None` when its class has none or a blocker covers its centre.
+    pub fn path_cost(&self, cell: (i32, i32)) -> Option<f32>;
+    /// Moves a circle by `delta`, sliding along what it touches, in steps no longer than half
+    /// its radius so it never passes through a one-cell wall.
+    pub fn move_circle(&self, pos: Vec2, radius: f32, delta: Vec2) -> Moved;
+    pub fn raycast(&self, origin: Vec2, dir: Vec2, max_distance: f32) -> Option<RayHit>;
+    pub fn line_of_sight(&self, a: Vec2, b: Vec2) -> bool;
+}
+```
+
+**Steps.**
+1. `CellClass`, `CellClasses` and `CellGrid` with their constructors; `from_channel` checks the
+   buffer size and channel.
+2. `CollisionWorld`: chunk storage in a `BTreeMap`, chunk size checks on insert, global cell
+   coordinates by floor division, `outside` for missing chunks. Blockers in a slot vector with
+   generations.
+3. Raycast: grid DDA over cells whose class blocks rays, from the origin's cell, against blockers
+   by ray-versus-oriented-box, nearest hit wins; the normal is the crossed cell face or the box
+   face.
+4. `move_circle`: sub-steps of at most `radius / 2`; per sub-step, move x then y, and resolve
+   against the solid cells the circle overlaps and the blockers by pushing out along the least
+   penetration; report the last contact normal.
+5. Everything on the fixed tick: no hashing, no clock, no allocation in queries.
+
+**Tests.** `from_channel_reads_one_channel_exactly` (every byte value); `unknown_values_are_solid`;
+`missing_chunks_read_as_outside`; `chunks_insert_and_remove`; `move_circle_slides_along_a_wall`;
+`move_circle_does_not_tunnel` (a step ten cells long against a one-cell wall);
+`move_circle_stops_at_a_rotated_blocker`; `slow_cells_scale_speed`;
+`raycast_hits_the_first_solid_cell_with_its_normal`; `raycast_hits_a_blocker`;
+`raycast_misses_return_none`; `sight_ignores_cells_that_do_not_block_rays`;
+`path_cost_skips_cells_under_blockers`; `queries_repeat_exactly` (the same sequence twice gives
+bit-identical positions); `from_layer_uses_tile_flags`. All maps are generated in the tests.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap`; `cargo clippy -p euc_tilemap -- -D warnings` (the
+crate is shared, so the determinism lints apply); `cargo run -p xtask -- check-server`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No game's class names (walk, slow, water) in the crate; queries do not allocate;
+unknown values and missing chunks fail closed; `move_circle` never ends inside a solid cell in the
+tests.
 
 ## Module rules for implementers
 
