@@ -339,6 +339,33 @@ fn overlapping_ink_stamps_darken_once() {
     assert_near(rgb(&image, 32, 30, 15), grey(1.0), "background");
 }
 
+/// Partial coverage max-composites: a half stamp over a half stamp stays half, and a half stamp
+/// over a full one stays full. Additive coverage, no blend, or ignoring the tint's alpha all fail.
+#[test]
+fn partial_ink_coverage_takes_the_max() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 32, 8);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mut frame = CanvasFrame::new(32, 8);
+    frame.clear = [1.0; 4];
+    let square = |x| CanvasQuad::new(white, [0, 0, 1, 1], [x, 0]).sized([8, 8]);
+    let half = [1.0, 1.0, 1.0, 0.5];
+    let a = frame.ink([0.0, 0.0, 0.0, 1.0]);
+    a.stamp(square(0).tinted(half));
+    a.stamp(square(4).tinted(half));
+    let b = frame.ink([0.0, 0.0, 0.0, 1.0]);
+    b.stamp(square(16));
+    b.stamp(square(20).tinted(half));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_near(rgb(&image, 32, 2, 2), grey(0.5), "half");
+    assert_near(rgb(&image, 32, 6, 2), grey(0.5), "half over half");
+    assert_near(rgb(&image, 32, 22, 2), grey(0.0), "half over full");
+    assert_near(rgb(&image, 32, 26, 2), grey(0.5), "half alone");
+}
+
 #[test]
 fn ink_layer_draws_at_its_index() {
     let Ok(device) = Device::headless() else {

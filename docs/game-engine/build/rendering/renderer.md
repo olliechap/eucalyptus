@@ -699,10 +699,8 @@ sentence. The canvas work follows: `CanvasBlend` (`canvas/blend.rs`), ink layers
 the grade and the soft disc, which goes through `add_texture` so `reupload_all` restores it. No
 golden changed. Provisional on: REND-18 (review).
 
-Still open:
-- Person check: the `euc_rhi` protected-area sign-off (architect, or a delegated reviewer's
-  protected-area review) on the `BlendMode` commit, against
-  `reviews/p3c-canvas-expansions-review.md` §1.3.
+The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
+`reviews/rend19-pr260-review.md` (delegated RHI review).
 
 ### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
 
