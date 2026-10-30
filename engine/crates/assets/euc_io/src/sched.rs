@@ -1418,6 +1418,7 @@ impl ReadyQueue {
 mod tests {
     use super::*;
     use crate::MemoryMount;
+    use std::sync::PoisonError;
 
     fn queued(seq: u64, priority: IoPriority, deadline: Deadline, now: Instant) -> Queued {
         let cell = Arc::new(Cell {
@@ -1713,15 +1714,22 @@ mod tests {
             &self,
             done: impl Fn(&GateState) -> bool,
         ) -> std::sync::MutexGuard<'_, GateState> {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock();
             while !done(&state) {
-                state = self.changed.wait(state).unwrap();
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
             state
         }
 
+        fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         fn release(&self, count: usize) {
-            self.state.lock().unwrap().released = count;
+            self.lock().released = count;
             self.changed.notify_all();
         }
     }
@@ -1743,13 +1751,16 @@ mod tests {
                 _ => "",
             };
             {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock();
                 if let Some(n) = name.strip_prefix('v') {
                     let n: usize = n.parse().unwrap();
                     state.visible_started += 1;
                     self.changed.notify_all();
                     while state.released <= n {
-                        state = self.changed.wait(state).unwrap();
+                        state = self
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
                     }
                 } else {
                     state.prefetch_started += 1;
@@ -1920,6 +1931,9 @@ mod tests {
         let config = IoConfig {
             threads: 4,
             prefetch_bandwidth_pct: 25,
+            // Aging off: a prefetch read waiting past `max_wait` would rise to `Near` and pass
+            // the cap, which would put the wall clock back into the result.
+            max_wait: Duration::from_secs(24 * 60 * 60),
             ..IoConfig::default()
         };
         let backend = Arc::new(Gated::default());
@@ -1956,12 +1970,13 @@ mod tests {
                 IoPriority::Visible,
             ));
             drop(backend.wait_until(|s| s.visible_started == done + 2));
-            assert_eq!(backend.state.lock().unwrap().prefetch_started, cap);
+            let after = backend.lock().prefetch_started;
+            assert_eq!(after, cap);
             backend.release(done + 1);
             assert_eq!(held.wait(&scope).unwrap().len(), KIB64);
             held = next;
         }
-        let contended = backend.state.lock().unwrap().prefetch_started;
+        let contended = backend.lock().prefetch_started;
         let share = contended as f64 / (contended + VISIBLE - 1) as f64;
         // Uncapped, the two idle threads would read prefetch as fast as it finishes.
         assert!(

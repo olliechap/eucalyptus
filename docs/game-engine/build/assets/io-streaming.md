@@ -63,8 +63,9 @@ public (or new if there is none).
 
 **Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
 order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
-on the project mount). This accepts the disclosed deviation that `io.simulate_device` stays without
-`live: true`, since the settings check never lets a session setting be live.
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`). This accepts the disclosed deviation that `io.simulate_device`
+stays without `live: true`, since the settings check never lets a session setting be live.
 
 ### IO-02 Read coalescing and prefetch bandwidth limit
 
@@ -87,14 +88,16 @@ never take more than `io.prefetch_bandwidth_pct` of measured throughput.
 **Test fix (2026-10-30).** `prefetch_capped_under_contention` used to sleep 2 ms per read in a test
 backend and check a share that depended on thread timing, which broke rule 11. It now runs on
 `Gated`, a test backend that holds each visible read in flight until the test releases it, and
-waits only on reads starting. With 64 KiB reads and a 25% cap, it checks that exactly
+waits only on reads starting, with aging off (`max_wait` of a day, so no prefetch read is
+promoted past the cap). With 64 KiB reads and a 25% cap, it checks that exactly
 `done / 3 + 1` prefetch reads have started beside the stream after `done` visible reads, and none
 more until the next one finishes. It is not IO-01's simulator: `SimulatedBackend` charges a
 logical clock but returns each read at once, so the scheduler never sees it hold a read.
 
 **Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
 order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
-on the project mount).
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ### IO-03 Package signing
 
@@ -155,7 +158,8 @@ block, keep v1 readable.
 
 **Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
 order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
-on the project mount).
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ### IO-06 Mip and LOD streaming by distance
 
@@ -574,7 +578,8 @@ Provisional on: IO-05 (review), met: IO-05 was marked done on 2026-10-30.
 
 **Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
 order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
-on the project mount).
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ## Module rules for implementers
 
