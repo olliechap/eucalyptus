@@ -153,11 +153,13 @@ fn check_deps() {
 }
 
 /// Fails when a shared or server crate links window, GPU, audio-device or gamepad code, or a
-/// client or tool crate (README §7.1 rule 5).
+/// client or tool crate (README §7.1 rule 5), or when a lean build (a crate with no default
+/// features, `server::LEAN`) links what it must not (KERN-16).
 fn check_server() {
     match server::check_server(&workspace_root()) {
-        Ok(checked) => println!(
-            "server check ok: {checked} shared and server crates link no presentation code"
+        Ok((checked, lean)) => println!(
+            "server check ok: {checked} shared and server crates link no presentation code, and \
+             {lean} lean builds link nothing they must not"
         ),
         Err(err) => {
             eprintln!("{err}");

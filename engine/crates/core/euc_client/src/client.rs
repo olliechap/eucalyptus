@@ -33,7 +33,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, Window};
 
 use crate::audio::Audio;
-use crate::features::Features;
+use crate::features::{check_pipeline, Features};
 use crate::input::{Input, InputDesc, PLAYER};
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
@@ -255,6 +255,7 @@ impl Client {
     /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
     /// swapchain, the renderer and its features, input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
+        check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
         let settings_dir = if desc.offscreen {
@@ -286,7 +287,9 @@ impl Client {
             eprintln!("{program}: display: {e}");
         }
         let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
-        // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
+        // The first launch of a package warms its materials' PSO payload
+        // (`euc_package::prewarm`); a 2D client has no materials.
+        #[cfg(feature = "world")]
         euc_package::prewarm::warm_pipelines(&program, &device);
         if report.first_launch
             && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
@@ -307,6 +310,7 @@ impl Client {
     /// offscreen, at `width` by `height`, with the player's settings at their defaults in
     /// memory, no gamepads and no sound device.
     pub fn headless(mut desc: ClientDesc) -> Result<Self, String> {
+        check_pipeline(desc.pipeline)?;
         desc.offscreen = true;
         let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
         let device =
@@ -949,6 +953,7 @@ impl Client {
         }
         // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
         self.features.wait_for_materials();
+        #[cfg(feature = "world")]
         if let Some(world) = &self.features.world {
             world.post.reset_history();
         }
@@ -957,23 +962,26 @@ impl Client {
             draw(self, None)?;
         }
         draw(self, Some(path))?;
-        // The settled exposure, for checking the look without opening the picture.
-        let exposure = self
-            .features
-            .world
-            .as_ref()
-            .map(|world| world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW));
-        match exposure {
-            None => println!("shot {}", path.display()),
-            Some(Ok(e)) => println!(
+        self.print_shot(path);
+        Ok(())
+    }
+
+    /// Prints a saved shot and, with the world features, its settled exposure, for checking the
+    /// look without opening the picture.
+    fn print_shot(&self, path: &Path) {
+        #[cfg(feature = "world")]
+        if let Some(world) = &self.features.world
+            && let Ok(e) = world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW)
+        {
+            println!(
                 "shot {} (EV100 {:.1}, metered {:.1})",
                 path.display(),
                 e.ev100,
                 e.metered_ev100
-            ),
-            Some(Err(_)) => println!("shot {}", path.display()),
+            );
+            return;
         }
-        Ok(())
+        println!("shot {}", path.display());
     }
 
     /// Draws the canvas the game last submitted, with the UI on top, as [`Client::render`]

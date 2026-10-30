@@ -447,6 +447,7 @@ mod tests {
             [
                 "format",
                 "clippy",
+                "clippy 2d client",
                 "test",
                 "determinism",
                 "layer check",

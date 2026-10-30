@@ -5,13 +5,19 @@
 use std::path::PathBuf;
 
 use euc_input::{Binding, Control, InputAction, InputContext, Trigger};
+#[cfg(feature = "world")]
 use euc_lighting::LightDesc;
+#[cfg(feature = "world")]
 use euc_materials::PbrMaterialData;
+#[cfg(feature = "world")]
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_platform::{KeyCode, PadButton};
+#[cfg(feature = "world")]
 use euc_renderer::{InstanceDesc, MaterialId, MeshData};
 
-use crate::client::{Camera, Client};
+#[cfg(feature = "world")]
+use crate::client::Camera;
+use crate::client::Client;
 use crate::input::{InputDesc, PLAYER};
 use crate::run::Game;
 
@@ -21,10 +27,24 @@ pub const QUIT: InputAction = InputAction::button("starter.quit");
 /// Frames drawn before a screenshot, so the temporal passes settle.
 pub const SHOT_WARM_FRAMES: usize = 10;
 
+/// What both starter scenes read from input: Esc and the gamepad's Start quit.
+fn quit_input() -> InputDesc {
+    let quit = |control| Binding::new(QUIT.id, control, Trigger::Down);
+    InputDesc {
+        actions: vec![QUIT],
+        contexts: vec![InputContext::new("starter", 10)
+            .bind(quit(Control::Key(KeyCode::Escape)))
+            .bind(quit(Control::Gamepad(PadButton::Start)))],
+    }
+}
+
 /// Mid-morning sun, in lux, and the direction its light travels.
+#[cfg(feature = "world")]
 const SUN_LUX: f32 = 80_000.0;
+#[cfg(feature = "world")]
 const SUN_COLOR: [f32; 3] = [1.0, 0.96, 0.9];
 
+#[cfg(feature = "world")]
 fn sun_direction() -> Vec3 {
     // 38 degrees up, from the east-south-east; the light travels away from the sun.
     let (e, a) = (38f32.to_radians(), 110f32.to_radians());
@@ -32,21 +52,17 @@ fn sun_direction() -> Vec3 {
 }
 
 /// The empty lit scene, as a [`Game`]. With a screenshot path it draws one settled frame
-/// offscreen, saves it and quits.
+/// offscreen, saves it and quits. It needs the `world` feature.
+#[cfg(feature = "world")]
 pub struct EmptyScene {
     shot: Option<PathBuf>,
 }
 
+#[cfg(feature = "world")]
 impl EmptyScene {
     /// What the scene reads from input: Esc and the gamepad's Start quit.
     pub fn input() -> InputDesc {
-        let quit = |control| Binding::new(QUIT.id, control, Trigger::Down);
-        InputDesc {
-            actions: vec![QUIT],
-            contexts: vec![InputContext::new("starter", 10)
-                .bind(quit(Control::Key(KeyCode::Escape)))
-                .bind(quit(Control::Gamepad(PadButton::Start)))],
-        }
+        quit_input()
     }
 
     /// Builds the scene in `client`: the ground, the box and the sun. The sky, haze and auto
@@ -120,6 +136,7 @@ impl EmptyScene {
     }
 }
 
+#[cfg(feature = "world")]
 impl Game for EmptyScene {
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         if let Some(path) = self.shot.take() {
@@ -153,7 +170,7 @@ pub struct EmptyCanvas {
 impl EmptyCanvas {
     /// What the scene reads from input: Esc and the gamepad's Start quit.
     pub fn input() -> InputDesc {
-        EmptyScene::input()
+        quit_input()
     }
 
     /// Uploads the scene's one texture: a light tile, a dark tile and the square.
@@ -224,6 +241,7 @@ impl Game for EmptyCanvas {
     }
 }
 
+#[cfg(feature = "world")]
 fn at(v: Vec3) -> WorldPos {
     WorldPos(DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z)))
 }

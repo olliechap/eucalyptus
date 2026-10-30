@@ -38,6 +38,11 @@
 //!
 //! [`EmptyScene`] is the scene a new 3D game's window shows until it draws its own, and
 //! [`EmptyCanvas`] a new 2D game's.
+//!
+//! The 3D world features, [`WorldFeatures`] and [`EmptyScene`] need the `world` feature, on by
+//! default. A 2D game builds with `default-features = false`: its client links the canvas, the
+//! UI, input, sound and settings, and none of characters, materials, lighting, the sky, particles,
+//! post or physics; it refuses the 3D pipelines with [`NO_WORLD`].
 
 #![forbid(unsafe_code)]
 
@@ -60,11 +65,13 @@ pub use client::{
 };
 pub use content::{content_source, packaged_content};
 pub use euc_asset_pipeline::{Content, ContentSource};
-pub use features::{
-    shading_models, Features, WorldFeatures, FEATURES, FEATURES_2D, FEATURES_WORLD_2D,
-};
+#[cfg(feature = "world")]
+pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
+pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
 pub use overlay::OVERLAY_NODE_ID;
 pub use run::{frame, run, start_game, Game};
-pub use starter::{EmptyCanvas, EmptyScene, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};
+#[cfg(feature = "world")]
+pub use starter::EmptyScene;
+pub use starter::{EmptyCanvas, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};
 pub use telemetry::{forward_settings, open_telemetry, telemetry_settings};

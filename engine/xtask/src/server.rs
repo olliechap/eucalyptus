@@ -20,9 +20,70 @@ use serde_json::Value;
 /// GPU, audio device, gamepad or editor UI code).
 pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 
-/// Runs `cargo metadata` in the workspace and checks every shared and server crate.
-pub fn check_server(root: &Path) -> Result<usize, String> {
-    check_metadata(&metadata(root)?)
+/// Lean builds: a workspace crate built with no default features, and the packages that build
+/// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
+/// the 3D world stack (KERN-16). `euc_post` is not listed: the player settings' session locks
+/// read its profile rules, and it links no other world crate.
+pub const LEAN: &[(&str, &[&str])] = &[(
+    "euc_client",
+    &[
+        "euc_char_render",
+        "euc_env_render",
+        "euc_geometry",
+        "euc_lighting",
+        "euc_materials",
+        "euc_physics",
+        "euc_vfx",
+        "euc_weather",
+        "rapier3d",
+    ],
+)];
+
+/// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
+/// lean builds. `Ok` carries the number of shared and server crates and of lean builds checked.
+pub fn check_server(root: &Path) -> Result<(usize, usize), String> {
+    let json = metadata(root)?;
+    let servers = check_metadata(&json);
+    let lean = check_lean(&json, LEAN);
+    match (servers, lean) {
+        (Ok(servers), Ok(lean)) => Ok((servers, lean)),
+        (servers, lean) => Err([servers.err(), lean.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// Checks that each crate in `rules`, built with no default features, links none of its listed
+/// packages. `Ok` carries the number of rules checked; `Err` lists one line per crate and
+/// package, with the path from the crate to it.
+pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, forbidden) in rules {
+        let root = meta
+            .members
+            .iter()
+            .find(|id| meta.packages[*id].name == *crate_name)
+            .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
+        let parents = meta.closure(root, BTreeSet::new());
+        for found in parents.keys() {
+            let target = &meta.packages[found];
+            if found != root && forbidden.contains(&target.name.as_str()) {
+                errors.push(format!(
+                    "{crate_name} without default features links {}: {}",
+                    target.name,
+                    meta.path(&parents, found).join(" -> ")
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(rules.len())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 /// The parsed `cargo metadata` document of the workspace at `root`.
@@ -644,7 +705,74 @@ mod tests {
     #[test]
     fn the_workspace_has_no_server_violations() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let checked = check_server(&root).unwrap();
+        let (checked, lean) = check_server(&root).unwrap();
         assert!(checked > 20, "only {checked} shared crates");
+        assert_eq!(lean, LEAN.len());
+    }
+
+    /// A client whose 3D features are optional behind a default `world` feature.
+    fn client_workspace(world_default: bool) -> Value {
+        let mut fixture = Fixture::new();
+        let features = if world_default {
+            json!({"default": ["world"], "world": ["dep:euc_lighting"]})
+        } else {
+            json!({"world": ["dep:euc_lighting"]})
+        };
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                features,
+                &[
+                    ("euc_lighting", true, true, &[]),
+                    ("euc_renderer", false, true, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_lighting",
+                Some("client"),
+                json!({}),
+                &[("rapier3d", false, true, &[])],
+                &[],
+            )
+            .add("euc_renderer", Some("client"), json!({}), &[], &[])
+            .add("rapier3d", None, json!({}), &[], &[]);
+        fixture.json()
+    }
+
+    #[test]
+    fn a_lean_build_without_default_features_links_nothing_forbidden() {
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["euc_lighting", "rapier3d"])];
+        assert_eq!(check_lean(&client_workspace(true), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_lean_build_reports_the_path_to_what_it_must_not_link() {
+        // `world` is no longer optional: the lighting edge is always on.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({}),
+                &[("euc_lighting", false, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_lighting",
+                Some("client"),
+                json!({}),
+                &[("rapier3d", false, true, &[])],
+                &[],
+            )
+            .add("rapier3d", None, json!({}), &[], &[]);
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["rapier3d"])];
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_client without default features links rapier3d: euc_client -> euc_lighting -> rapier3d"
+        );
+        // The default build may link it.
+        assert_eq!(check_lean(&client_workspace(false), rules), Ok(1));
     }
 }
