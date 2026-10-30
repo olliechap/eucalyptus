@@ -38,6 +38,7 @@ mod gpu;
 mod grade;
 mod ink;
 mod light;
+mod palette;
 mod sheet;
 mod vertices;
 
@@ -47,6 +48,7 @@ use gpu::*;
 pub use grade::CanvasGrade;
 pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
 pub use light::{light_at, CanvasLight, CanvasLighting};
+pub use palette::{cycle_palette, CanvasPalette, PALETTE_ENTRIES};
 pub use sheet::{DirectionOrder, SpriteSheet};
 use vertices::*;
 
@@ -88,6 +90,8 @@ pub struct CanvasQuad {
     /// channel reaches full brightness only where it is 1. Ignored on HUD quads; a mask whose size
     /// differs from the colour texture's is skipped.
     pub emissive: Option<CanvasTexture>,
+    /// Draws an indexed texture with this palette instead of its own; ignored on RGBA textures.
+    pub palette: Option<CanvasPalette>,
 }
 
 impl CanvasQuad {
@@ -105,6 +109,7 @@ impl CanvasQuad {
             pivot: [src[2] as f32 * 0.5, src[3] as f32 * 0.5],
             blend: CanvasBlend::Alpha,
             emissive: None,
+            palette: None,
         }
     }
 
@@ -150,6 +155,11 @@ impl CanvasQuad {
 
     pub fn blended(mut self, blend: CanvasBlend) -> Self {
         self.blend = blend;
+        self
+    }
+
+    pub fn with_palette(mut self, palette: CanvasPalette) -> Self {
+        self.palette = Some(palette);
         self
     }
 
@@ -301,21 +311,40 @@ pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32
     [vx + pixel[0] * vw / cw, vy + pixel[1] * vh / ch]
 }
 
-/// A texture to upload: its id, size and RGBA.
-type Upload = (u32, (u32, u32), Arc<Vec<u8>>);
+/// A texture to upload: its id, size, texels (RGBA, or one index a texel) and whether it is
+/// indexed.
+type Upload = (u32, (u32, u32), Arc<Vec<u8>>, bool);
 
 #[derive(Default)]
 struct Shared {
     next: u32,
     sizes: HashMap<u32, (u32, u32)>,
-    /// The RGBA of every live texture, kept after upload so a new device can upload it again
-    /// (KERN-17); freed by `remove_texture`.
+    /// The RGBA (or indices) of every live texture, kept after upload so a new device can upload
+    /// it again (KERN-17); freed by `remove_texture`.
     copies: HashMap<u32, Arc<Vec<u8>>>,
+    /// Indexed textures and the palette each draws with.
+    indexed: HashMap<u32, u32>,
     /// Textures to upload before the next frame, each once.
     uploads: Vec<u32>,
     removed: Vec<u32>,
     frame: Option<CanvasFrame>,
     soft_disc: Option<u32>,
+    next_palette: u32,
+    /// Each live palette's 1024 bytes, kept for a new device like the texture copies.
+    palettes: HashMap<u32, Arc<Vec<u8>>>,
+    /// Palettes to write before the next frame, each once.
+    palette_uploads: Vec<u32>,
+    palettes_removed: Vec<u32>,
+}
+
+impl Shared {
+    /// What the vertex builders need to know of the live textures.
+    fn known(&self) -> Known {
+        Known {
+            sizes: self.sizes.clone(),
+            indexed: self.indexed.clone(),
+        }
+    }
 }
 
 /// The handle a game draws through. Clone it before adding the feature. It keeps a CPU copy of
@@ -364,6 +393,12 @@ impl Canvas2d {
         if !s.sizes.contains_key(&texture.0) {
             return Err(format!("canvas texture {} does not exist", texture.0));
         }
+        if s.indexed.contains_key(&texture.0) {
+            return Err(format!(
+                "canvas texture {} is indexed; use update_indexed_texture",
+                texture.0
+            ));
+        }
         s.sizes.insert(texture.0, (width, height));
         s.copies.insert(texture.0, Arc::new(rgba));
         if !s.uploads.contains(&texture.0) {
@@ -378,6 +413,7 @@ impl Canvas2d {
             && s.sizes.remove(&texture.0).is_some()
         {
             s.copies.remove(&texture.0);
+            s.indexed.remove(&texture.0);
             s.uploads.retain(|&id| id != texture.0);
             s.removed.push(texture.0);
         }
@@ -392,6 +428,10 @@ impl Canvas2d {
             ids.sort_unstable();
             s.uploads = ids;
             s.removed.clear();
+            let mut palettes: Vec<u32> = s.palettes.keys().copied().collect();
+            palettes.sort_unstable();
+            s.palette_uploads = palettes;
+            s.palettes_removed.clear();
         }
     }
 
@@ -434,14 +474,20 @@ impl Canvas2d {
 }
 
 fn check_size(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    check_bytes(width, height, rgba, 4)
+}
+
+/// `bytes` holds `width` by `height` texels of `per_texel` bytes.
+fn check_bytes(width: u32, height: u32, bytes: &[u8], per_texel: usize) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err("a canvas texture needs a size above 0".into());
     }
-    let need = width as usize * height as usize * 4;
-    if rgba.len() != need {
+    let need = width as usize * height as usize * per_texel;
+    if bytes.len() != need {
+        let what = if per_texel == 4 { "RGBA" } else { "indexed" };
         return Err(format!(
-            "{width}x{height} RGBA needs {need} bytes, got {}",
-            rgba.len()
+            "{width}x{height} {what} needs {need} bytes, got {}",
+            bytes.len()
         ));
     }
     Ok(())
@@ -542,110 +588,22 @@ impl RenderFeature for Canvas2dFeature {
                 ),
             ],
         ))?;
-        let library = ShaderLibrary::new();
-        let format = ctx.output_format;
-        let blended = |blend| ColorTarget::blended(format, blend);
-        // (draw, into an overlay's target, label, fragment entry, target state). Additive and
-        // multiply outputs are right on an opaque and a premultiplied target alike, so only the
-        // alpha draws have overlay variants. Into a transparent target the premultiplied alpha
-        // draw equals the plain one under wgpu's alpha blending; it is kept to state the
-        // overlay's premultiplied contract.
-        let table = [
-            (Draw::Alpha, false, "", "fs", blended(BlendMode::Alpha)),
-            (
-                Draw::Alpha,
-                true,
-                ".premultiplied",
-                "fs_premultiplied",
-                blended(BlendMode::Premultiplied),
-            ),
-            (
-                Draw::Additive,
-                false,
-                ".add",
-                "fs_add",
-                blended(BlendMode::Additive),
-            ),
-            (
-                Draw::Multiply,
-                false,
-                ".mul",
-                "fs_mul",
-                blended(BlendMode::Multiply),
-            ),
-            (
-                Draw::InkAlpha,
-                false,
-                ".ink",
-                "fs_ink",
-                blended(BlendMode::Alpha),
-            ),
-            (
-                Draw::InkAlpha,
-                true,
-                ".ink.premultiplied",
-                "fs_ink_premultiplied",
-                blended(BlendMode::Premultiplied),
-            ),
-            (
-                Draw::InkAdditive,
-                false,
-                ".ink.add",
-                "fs_ink_add",
-                blended(BlendMode::Additive),
-            ),
-            (
-                Draw::InkMultiply,
-                false,
-                ".ink.mul",
-                "fs_ink_mul",
-                blended(BlendMode::Multiply),
-            ),
-            (
-                Draw::Coverage,
-                false,
-                ".coverage",
-                "fs_coverage",
-                ColorTarget::blended(Format::R8Unorm, BlendMode::Max),
-            ),
-            (Draw::Scale, false, ".scale", "fs", ColorTarget::new(format)),
-            (
-                Draw::Light,
-                false,
-                ".light",
-                "fs_light",
-                ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
-            ),
-            (
-                Draw::Emissive,
-                false,
-                ".emissive",
-                "fs_add",
-                ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
-            ),
-            (
-                Draw::LightMultiply,
-                false,
-                ".lit",
-                "fs_lit",
-                blended(BlendMode::Multiply),
-            ),
-            (
-                Draw::Composite,
-                false,
-                ".composite",
-                "fs",
-                blended(BlendMode::Premultiplied),
-            ),
-        ];
-        let mut pipelines = HashMap::new();
-        for (draw, overlay, suffix, fs, target) in table {
-            let label = format!("renderer.canvas2d{suffix}");
-            pipelines.insert(
-                (draw, overlay),
-                pipeline(device, &library, layout, &label, fs, target)?,
-            );
-        }
+        let palette_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "renderer.canvas2d.palette",
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::FRAGMENT,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+                BindGroupLayoutEntry::new(
+                    1,
+                    ShaderStages::FRAGMENT,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+            ],
+        ))?;
+        let pipelines = pipelines(device, layout, palette_layout, ctx.output_format)?;
         let sampler = device.create_sampler(&SamplerDesc::nearest("renderer.canvas2d"))?;
         let white = device.create_texture(&TextureDesc::d2(
             "renderer.canvas2d.white",
@@ -659,26 +617,45 @@ impl RenderFeature for Canvas2dFeature {
             device: device.clone(),
             pipelines,
             layout,
+            palette_layout,
             sampler,
             white,
             textures: HashMap::new(),
+            palettes: HashMap::new(),
         })));
         Ok(())
     }
 
-    /// Uploads new and changed textures and frees removed ones.
+    /// Uploads new and changed textures and palettes and frees removed ones. A changed palette
+    /// is written into its existing texture.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let Some(gpu) = &self.gpu else {
             return Ok(());
         };
-        let (uploads, removed) = match self.canvas.0.lock() {
+        let (uploads, removed, palette_uploads, palettes_removed) = match self.canvas.0.lock() {
             Ok(mut s) => {
                 let ids = std::mem::take(&mut s.uploads);
                 let uploads: Vec<Upload> = ids
                     .into_iter()
-                    .filter_map(|id| Some((id, *s.sizes.get(&id)?, s.copies.get(&id)?.clone())))
+                    .filter_map(|id| {
+                        Some((
+                            id,
+                            *s.sizes.get(&id)?,
+                            s.copies.get(&id)?.clone(),
+                            s.indexed.contains_key(&id),
+                        ))
+                    })
                     .collect();
-                (uploads, std::mem::take(&mut s.removed))
+                let palettes: Vec<(u32, Arc<Vec<u8>>)> = std::mem::take(&mut s.palette_uploads)
+                    .into_iter()
+                    .filter_map(|id| Some((id, s.palettes.get(&id)?.clone())))
+                    .collect();
+                (
+                    uploads,
+                    std::mem::take(&mut s.removed),
+                    palettes,
+                    std::mem::take(&mut s.palettes_removed),
+                )
             }
             Err(_) => return Ok(()),
         };
@@ -690,20 +667,53 @@ impl RenderFeature for Canvas2dFeature {
                 gpu.device.destroy_texture(texture);
             }
         }
-        for (id, (width, height), rgba) in uploads {
+        for (id, (width, height), texels, indexed) in uploads {
             if let Some(old) = gpu.textures.remove(&id) {
                 gpu.device.destroy_texture(old);
             }
+            let format = if indexed {
+                Format::R8Unorm
+            } else {
+                Format::Rgba8UnormSrgb
+            };
             let texture = gpu.device.create_texture(&TextureDesc::d2(
                 "renderer.canvas2d.texture",
                 width,
                 height,
-                Format::Rgba8UnormSrgb,
+                format,
                 TextureUsage::SAMPLED | TextureUsage::COPY_DST,
             ))?;
-            gpu.device
-                .write_texture(texture, &TextureRegion::full(width, height), &rgba, None)?;
+            gpu.device.write_texture(
+                texture,
+                &TextureRegion::full(width, height),
+                &texels,
+                None,
+            )?;
             gpu.textures.insert(id, texture);
+        }
+        for id in palettes_removed {
+            if let Some(texture) = gpu.palettes.remove(&id) {
+                gpu.device.destroy_texture(texture);
+            }
+        }
+        let entries = PALETTE_ENTRIES as u32;
+        for (id, bytes) in palette_uploads {
+            let texture = match gpu.palettes.get(&id) {
+                Some(&texture) => texture,
+                None => {
+                    let texture = gpu.device.create_texture(&TextureDesc::d2(
+                        "renderer.canvas2d.palette",
+                        entries,
+                        1,
+                        Format::Rgba8UnormSrgb,
+                        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                    ))?;
+                    gpu.palettes.insert(id, texture);
+                    texture
+                }
+            };
+            gpu.device
+                .write_texture(texture, &TextureRegion::full(entries, 1), &bytes, None)?;
         }
         Ok(())
     }
@@ -720,8 +730,8 @@ impl RenderFeature for Canvas2dFeature {
         let Some(frame) = self.canvas.frame() else {
             return;
         };
-        let sizes = match self.canvas.0.lock() {
-            Ok(s) => s.sizes.clone(),
+        let known = match self.canvas.0.lock() {
+            Ok(s) => s.known(),
             Err(_) => return,
         };
         let layers = drawn_inks(&frame);
@@ -739,7 +749,7 @@ impl RenderFeature for Canvas2dFeature {
                 &format!("renderer.canvas2d.ink{slot}"),
                 GraphTextureDesc::new(frame.width, frame.height, Format::R8Unorm),
             );
-            let (vertices, batches) = coverage_vertices(&frame, &frame.inks[layer], &sizes);
+            let (vertices, batches) = coverage_vertices(&frame, &frame.inks[layer], &known);
             let ink_gpu = gpu.clone();
             graph.add_pass(
                 &format!("renderer.canvas2d.ink{slot}"),
@@ -769,7 +779,7 @@ impl RenderFeature for Canvas2dFeature {
             );
             let [r, g, b] = light::ambient(lighting).map(f64::from);
             let lights = light_vertices(&frame, lighting);
-            let (emissive, emissive_batches) = emissive_vertices(&frame, &sizes);
+            let (emissive, emissive_batches) = emissive_vertices(&frame, &known);
             let light_gpu = gpu.clone();
             graph.add_pass(Self::LIGHT, CANVAS_POINT, PassKind::Raster, move |pass| {
                 pass.color_target(0, light, LoadOp::Clear([r, g, b, 1.0]), StoreOp::Store);
@@ -804,7 +814,7 @@ impl RenderFeature for Canvas2dFeature {
             });
             masks.push(light);
         }
-        let (vertices, batches) = build_vertices(&frame, &sizes);
+        let (vertices, batches) = build_vertices(&frame, &known);
         let scale = scale_vertices(&frame, view.output_width, view.output_height);
         let border = frame.border.map(f64::from);
         let overlay = frame.overlay;
@@ -939,7 +949,7 @@ mod tests {
         frame.push(CanvasQuad::new(b, [0, 0, 8, 8], [0, 8]));
         frame.push(CanvasQuad::new(CanvasTexture(9), [0, 0, 8, 8], [0, 8]));
         let sizes = HashMap::from([(0, (16, 8)), (1, (8, 8))]);
-        let (verts, batches) = build_vertices(&frame, &sizes);
+        let (verts, batches) = build_vertices(&frame, &sizes.clone().into());
         assert_eq!(
             batches,
             vec![
@@ -958,7 +968,7 @@ mod tests {
         let mut frame = CanvasFrame::new(16, 16).over_world();
         frame.push(CanvasQuad::new(CanvasTexture(0), [0, 0, 8, 8], [0, 0]));
         let sizes = HashMap::from([(0, (8, 8))]);
-        let (verts, batches) = build_vertices(&frame, &sizes);
+        let (verts, batches) = build_vertices(&frame, &sizes.clone().into());
         assert_eq!(batches, vec![batch(Source::Texture(0), Draw::Alpha, 0, 6)]);
         assert_eq!(verts.len(), 6 * 8);
         assert_eq!(
@@ -978,7 +988,7 @@ mod tests {
         }
         frame.grade = Some(CanvasGrade::IDENTITY);
         let sizes = HashMap::from([(0, (4, 4)), (1, (4, 4))]);
-        let (verts, batches) = build_vertices(&frame, &sizes);
+        let (verts, batches) = build_vertices(&frame, &sizes.clone().into());
         assert_eq!(
             batches,
             vec![
@@ -999,7 +1009,7 @@ mod tests {
         frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [4, 0]).blended(CanvasBlend::Additive));
         frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [8, 0]).blended(CanvasBlend::Additive));
         frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [12, 0]).blended(CanvasBlend::Multiply));
-        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (4, 4))]));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (4, 4))]).into());
         assert_eq!(
             batches,
             vec![
@@ -1014,7 +1024,7 @@ mod tests {
     fn identity_grade_adds_no_draw() {
         let mut frame = CanvasFrame::new(8, 8);
         frame.grade = Some(CanvasGrade::IDENTITY);
-        let (_, plain) = build_vertices(&frame, &HashMap::new());
+        let (_, plain) = build_vertices(&frame, &Known::default());
         assert_eq!(plain, vec![batch(Source::White, Draw::Alpha, 0, 6)]);
         // A real grade multiplies, then adds, after the lit quads and before the HUD.
         let t = CanvasTexture(0);
@@ -1025,7 +1035,7 @@ mod tests {
             multiply: [0.5; 3],
             add: [0.1, 0.0, 0.0],
         });
-        let (_, graded) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let (_, graded) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]).into());
         let draws: Vec<_> = graded.iter().map(|b| (b.source, b.draw)).collect();
         assert_eq!(
             draws,
@@ -1040,7 +1050,7 @@ mod tests {
         // An overlay keeps only the multiply.
         let mut overlay = frame.clone().over_world();
         overlay.hud_from = None;
-        let (_, graded) = build_vertices(&overlay, &HashMap::from([(0, (1, 1))]));
+        let (_, graded) = build_vertices(&overlay, &HashMap::from([(0, (1, 1))]).into());
         assert!(!graded.iter().any(|b| b.draw == Draw::Additive));
         assert!(graded.iter().any(|b| b.draw == Draw::Multiply));
     }
@@ -1060,7 +1070,7 @@ mod tests {
             ));
         }
         assert_eq!(drawn_inks(&frame), (1..=MAX_INK_LAYERS).collect::<Vec<_>>());
-        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]).into());
         let inks = batches
             .iter()
             .filter(|b| matches!(b.source, Source::Pass(_)))
@@ -1076,7 +1086,7 @@ mod tests {
         frame.inks = vec![late, layer];
         frame.begin_hud();
         frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [1, 0]));
-        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]).into());
         let order: Vec<_> = batches.iter().map(|b| b.source).collect();
         assert_eq!(
             order,
@@ -1100,20 +1110,20 @@ mod tests {
         frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [0, 4]).with_emissive(CanvasTexture(9)));
         frame.begin_hud();
         frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [4, 4]).with_emissive(mask));
-        let (_, batches) = emissive_vertices(&frame, &sizes);
+        let (_, batches) = emissive_vertices(&frame, &sizes.clone().into());
         // Only the first quad's mask: the others are of another size, missing, or on the HUD.
         assert_eq!(
             batches,
             vec![batch(Source::Texture(1), Draw::Emissive, 0, 6)]
         );
         // Without lighting there is no light multiply; with it, one, before the HUD.
-        let (_, unlit) = build_vertices(&frame, &sizes);
+        let (_, unlit) = build_vertices(&frame, &sizes.clone().into());
         assert!(!unlit.iter().any(|b| b.draw == Draw::LightMultiply));
         frame.lighting = Some(CanvasLighting {
             ambient: [0.5; 3],
             lights: Vec::new(),
         });
-        let (_, lit) = build_vertices(&frame, &sizes);
+        let (_, lit) = build_vertices(&frame, &sizes.clone().into());
         let draws: Vec<_> = lit.iter().map(|b| b.draw).collect();
         assert_eq!(
             draws,
@@ -1137,7 +1147,7 @@ mod tests {
             ambient: [0.5; 3],
             lights: Vec::new(),
         });
-        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]).into());
         let order: Vec<_> = batches.iter().map(|b| (b.source, b.draw)).collect();
         let sources: Vec<_> = order.iter().map(|o| o.0).collect();
         assert_eq!(
@@ -1151,6 +1161,131 @@ mod tests {
             ]
         );
         assert_eq!(order[3].1, Draw::LightMultiply);
+    }
+
+    #[test]
+    fn palettes_and_indexed_textures_are_checked() {
+        let canvas = Canvas2d::default();
+        assert!(canvas.add_palette(&[[0; 4]; PALETTE_ENTRIES + 1]).is_err());
+        let palette = canvas.add_palette(&[[255, 0, 0, 255]]).unwrap();
+        assert!(canvas.update_palette(palette, &[[0; 4]; 257]).is_err());
+        assert!(canvas.update_palette(CanvasPalette(9), &[]).is_err());
+        assert!(canvas
+            .add_indexed_texture(2, 2, vec![0; 3], palette)
+            .is_err());
+        assert!(canvas
+            .add_indexed_texture(2, 2, vec![0; 4], CanvasPalette(9))
+            .is_err());
+        let indexed = canvas
+            .add_indexed_texture(2, 2, vec![0; 4], palette)
+            .unwrap();
+        let rgba = canvas.add_texture(1, 1, vec![0; 4]).unwrap();
+        assert!(canvas
+            .update_indexed_texture(indexed, 2, 1, vec![0; 4])
+            .is_err());
+        assert!(canvas.update_indexed_texture(rgba, 1, 1, vec![0]).is_err());
+        assert!(canvas.update_texture(indexed, 1, 1, vec![0; 4]).is_err());
+        canvas
+            .update_indexed_texture(indexed, 4, 1, vec![1; 4])
+            .unwrap();
+        assert_eq!(canvas.texture_size(indexed), Some((4, 1)));
+    }
+
+    #[test]
+    fn palette_update_queues_one_small_write() {
+        let canvas = Canvas2d::default();
+        let palette = canvas.add_palette(&[[1, 2, 3, 4]]).unwrap();
+        canvas.add_indexed_texture(1, 1, vec![0], palette).unwrap();
+        {
+            // The device's prepare took the first uploads.
+            let mut s = canvas.0.lock().unwrap();
+            s.uploads.clear();
+            s.palette_uploads.clear();
+        }
+        canvas.update_palette(palette, &[[9; 4]; 3]).unwrap();
+        canvas.update_palette(palette, &[[8; 4]; 3]).unwrap();
+        let s = canvas.0.lock().unwrap();
+        assert_eq!(s.palette_uploads, [palette.0]);
+        assert_eq!(s.palettes[&palette.0].len(), 1024);
+        assert_eq!(s.palettes[&palette.0][..4], [8; 4]);
+        assert!(s.uploads.is_empty(), "no texture is uploaded again");
+        assert!(s.palettes_removed.is_empty(), "the palette texture is kept");
+    }
+
+    #[test]
+    fn batches_break_on_palette() {
+        let canvas = Canvas2d::default();
+        let warm = canvas.add_palette(&[[255, 0, 0, 255]]).unwrap();
+        let cold = canvas.add_palette(&[[0, 0, 255, 255]]).unwrap();
+        let t = canvas.add_indexed_texture(2, 2, vec![0; 4], warm).unwrap();
+        let mut frame = CanvasFrame::new(8, 8).over_world();
+        frame.push(CanvasQuad::new(t, [0, 0, 2, 2], [0, 0]));
+        frame.push(CanvasQuad::new(t, [0, 0, 2, 2], [2, 0]).with_palette(warm));
+        frame.push(CanvasQuad::new(t, [0, 0, 2, 2], [4, 0]).with_palette(cold));
+        frame.push(
+            CanvasQuad::new(t, [0, 0, 2, 2], [6, 0])
+                .with_palette(cold)
+                .blended(CanvasBlend::Additive),
+        );
+        let known = canvas.0.lock().unwrap().known();
+        let (_, batches) = build_vertices(&frame, &known);
+        assert_eq!(
+            batches,
+            vec![
+                batch(Source::Indexed(t.0, warm.0), Draw::IndexedAlpha, 0, 12),
+                batch(Source::Indexed(t.0, cold.0), Draw::IndexedAlpha, 12, 6),
+                batch(Source::Indexed(t.0, cold.0), Draw::IndexedAdditive, 18, 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn reupload_restores_palettes_and_indexed_textures() {
+        let canvas = Canvas2d::default();
+        let kept = canvas.add_palette(&[[1; 4]]).unwrap();
+        let gone = canvas.add_palette(&[[2; 4]]).unwrap();
+        let t = canvas.add_indexed_texture(2, 1, vec![0, 1], kept).unwrap();
+        {
+            let mut s = canvas.0.lock().unwrap();
+            s.uploads.clear();
+            s.palette_uploads.clear();
+        }
+        canvas.update_palette(kept, &[[7; 4]]).unwrap();
+        canvas.remove_palette(gone);
+        canvas.0.lock().unwrap().palette_uploads.clear();
+        canvas.reupload_all();
+        let s = canvas.0.lock().unwrap();
+        assert_eq!(s.palette_uploads, [kept.0]);
+        assert_eq!(s.palettes[&kept.0][..4], [7; 4]);
+        assert!(!s.palettes.contains_key(&gone.0));
+        assert!(s.palettes_removed.is_empty());
+        assert_eq!(s.uploads, [t.0]);
+        assert_eq!(*s.copies[&t.0], [0, 1]);
+        assert_eq!(s.indexed[&t.0], kept.0);
+    }
+
+    #[test]
+    fn stamps_and_masks_skip_indexed_textures() {
+        let canvas = Canvas2d::default();
+        let palette = canvas.add_palette(&[[255; 4]]).unwrap();
+        let indexed = canvas
+            .add_indexed_texture(2, 2, vec![0; 4], palette)
+            .unwrap();
+        let rgba = canvas.add_texture(2, 2, vec![255; 16]).unwrap();
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.push(CanvasQuad::new(rgba, [0, 0, 2, 2], [0, 0]).with_emissive(indexed));
+        frame.push(CanvasQuad::new(rgba, [0, 0, 2, 2], [2, 0]).with_emissive(rgba));
+        frame
+            .ink([0.0, 0.0, 0.0, 1.0])
+            .stamp(CanvasQuad::new(indexed, [0, 0, 2, 2], [0, 0]));
+        let known = canvas.0.lock().unwrap().known();
+        let (_, coverage) = coverage_vertices(&frame, &frame.inks[0], &known);
+        assert!(coverage.is_empty());
+        let (_, emissive) = emissive_vertices(&frame, &known);
+        assert_eq!(
+            emissive,
+            vec![batch(Source::Texture(rgba.0), Draw::Emissive, 0, 6)]
+        );
     }
 
     #[test]
@@ -1180,7 +1315,7 @@ mod tests {
         // canvas pixel over the canvas size.
         let mut frame = CanvasFrame::new(32, 32);
         frame.push(quad);
-        let (verts, _) = build_vertices(&frame, &HashMap::from([(0, (3, 5))]));
+        let (verts, _) = build_vertices(&frame, &HashMap::from([(0, (3, 5))]).into());
         let first = &verts[6 * 8..6 * 8 + 2];
         assert_eq!(first, [-7.0 / 32.0 * 2.0 - 1.0, 1.0 - 11.0 / 32.0 * 2.0]);
     }

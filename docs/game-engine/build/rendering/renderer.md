@@ -826,7 +826,7 @@ output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-20 | todo |
+| P3c | M | REND-20 | review |
 
 **Goal.** A canvas texture can hold palette indices; the game animates a 256-entry palette (a
 1 KB upload) instead of re-uploading a texture, and the same indices draw with any palette.
@@ -913,6 +913,24 @@ for an indexed texture).
 and indices past the palette's length behave as documented; custom canvas shaders stay out of
 scope. No golden is added or changed; a golden that must change is its own commit and needs
 qa-lead approval (`goldens` is protected).
+
+**Built.** A move-only commit first moves the canvas pipeline table out of `register` into
+`gpu.rs` as `pipelines()`. `canvas/palette.rs` then holds `CanvasPalette`, `PALETTE_ENTRIES`,
+`cycle_palette` and `PALETTE_SHADER`. A palette is a 256x1 `Rgba8UnormSrgb` texture padded with
+transparent entries, and an indexed texture is `R8Unorm`; both bind as `TEXTURE_2D_UNFILTERED` in
+their own layout. `Draw::IndexedAlpha`, `IndexedAdditive` and `IndexedMultiply` (with a
+premultiplied overlay variant of the alpha draw) read them with `textureLoad`, and
+`Source::Indexed(texture, palette)` breaks batches on the palette. `update_palette` writes into the
+existing texture. Ink stamps and emissive masks skip indexed textures, since their draws have no
+indexed variant. The handle keeps palettes and indices beside KERN-17's copies, and
+`reupload_all` queues both. Step 2 differs in one point: the shader clamps the texel to the
+texture, not to the quad's `src`, because the vertex layout carries no `src`. The CPU already
+insets the UVs inside `src`, which keeps a turned quad on its own texels, as
+`rotated_indexed_quad_stays_on_the_grid` checks. Beyond the tests above:
+`indexed_quads_blend_like_rgba` (GPU: every blend, tinted, on the canvas's background and
+premultiplied over a world, equals the same RGBA quad) and `palettes_survive_device_loss`
+(`euc_client`: an updated palette's pixels before the loss, then the same capture after it). No
+golden changed. Provisional on: REND-20 (review).
 
 ### REND-22 Sprite sheets and a built-in debug font
 
