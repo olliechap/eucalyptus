@@ -592,8 +592,9 @@ preview tests turn it on as a dev-dependency), so no renderer feature or type mo
 features, and the client's row covers its closure. The pre-merge pipeline gains `test no mesh
 cook`, which runs `no_mesh_build_refuses_scenes`.
 
-**Resolution (delegated review, 2026-10-30):** the Scope's other route, moving the runtime types
-the renderer reads out of the pipeline, is deferred. The `mesh` feature already meets the goal: the
+**Resolution (delegated review, 2026-10-30):** item 2 of Ollie's P3c decision (moving the
+cooked-texture types the renderer reads out of `euc_asset_pipeline`, in
+`reviews/2d-engine-recommendations-decision.md`) is deferred. The `mesh` feature already meets the goal: the
 2D client's normal closure provably links no importer (`server::LEAN`, `cargo tree`), so the move
 waits for the Follow-up below, when a simulation or server crate needs those types. Ollie marks
 this Decided.

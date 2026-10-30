@@ -12,7 +12,8 @@ pub trait TopDownWorld {
     /// movers rely on: the circle never ends inside anything solid; `blocked` is true when the
     /// move did not reach `pos + delta`; `normal`, when given, is the unit normal of the last
     /// contact, pointing out of what was hit; a zero `delta` returns `pos` unblocked. The movers
-    /// never pass a `delta` longer than 16 radii, so an implementation may assume that.
+    /// split a move into at most 1024 pieces of at most 16 radii, so a `delta` is longer than 16
+    /// radii only when one tick's move is longer than 16,384 radii.
     fn move_circle(&self, pos: Vec2, radius: f32, delta: Vec2) -> Moved;
     /// The speed multiplier for a body whose centre is at `pos` (1 is full speed, 0 stops it).
     fn ground_speed(&self, pos: Vec2) -> f32;
