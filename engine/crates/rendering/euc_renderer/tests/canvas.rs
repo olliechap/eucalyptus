@@ -3,8 +3,9 @@
 
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{
-    Canvas2dFeature, CanvasFrame, CanvasQuad, InstanceDesc, MaterialParams, MeshData, PipelineKind,
-    Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
+    Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasQuad, InkLayer,
+    InstanceDesc, MaterialParams, MeshData, PipelineKind, Renderer, RendererDesc, RendererSettings,
+    SpriteFeature, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -140,20 +141,17 @@ fn srgb(c: f32) -> u8 {
     (s * 255.0).round() as u8
 }
 
-#[test]
-fn overlay_composites_premultiplied() {
-    let Ok(device) = Device::headless() else {
-        return;
-    };
-    // A red cube in a 3D world, and the canvas over it.
-    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+/// A red cube in a 3D world with the canvas over it, and a 64x48 view of it with the cube under
+/// the centre.
+fn world_with_canvas(device: &Device) -> (Renderer, Canvas2d, View) {
+    let mut r = Renderer::new(device, RendererDesc::default()).expect("renderer");
     let feature = Canvas2dFeature::over_world();
     let canvas = feature.canvas();
     r.add_feature(Box::new(feature)).expect("canvas");
     let scene = r.scene_mut();
     let mesh = scene
         .meshes_mut()
-        .upload(&device, &MeshData::cube(0.5))
+        .upload(device, &MeshData::cube(0.5))
         .unwrap();
     let geometry = scene.meshes_mut().single(mesh).unwrap();
     let material = scene.add_material(MaterialParams {
@@ -165,6 +163,15 @@ fn overlay_composites_premultiplied() {
     scene.spawn(desc).unwrap();
     let view = View::perspective(ViewId(0), WorldPos(DVec3::new(0.0, 0.0, 1.4)), 1.2, 64, 48)
         .looking_at(WorldPos::ORIGIN);
+    (r, canvas, view)
+}
+
+#[test]
+fn overlay_composites_premultiplied() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = world_with_canvas(&device);
     // A half-transparent green texel, at 4x over the 64x48 output.
     let green = canvas.add_texture(1, 1, vec![0, 255, 0, 128]).unwrap();
     canvas.submit(CanvasFrame::new(16, 12).over_world());
@@ -200,4 +207,204 @@ fn overlay_composites_premultiplied() {
     assert_eq!(at(&over, 60, 44), at(&world, 60, 44));
     // The cube is under the centre, so the test blends over a colour, not black.
     assert!(at(&world, 32, 24)[0] > 40);
+}
+
+/// A 2D renderer with the canvas, and a view of `w` by `h`.
+fn canvas_2d(device: &Device, w: u32, h: u32) -> (Renderer, Canvas2d, View) {
+    let mut r = renderer_2d(device);
+    let feature = Canvas2dFeature::new();
+    let canvas = feature.canvas();
+    r.add_feature(Box::new(feature)).expect("canvas");
+    (
+        r,
+        canvas,
+        View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, w, h),
+    )
+}
+
+/// The RGB of pixel `(x, y)` in an RGBA8 image `w` wide.
+fn rgb(image: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * w + x) * 4) as usize;
+    [image[i], image[i + 1], image[i + 2]]
+}
+
+fn assert_near(got: [u8; 3], want: [u8; 3], what: &str) {
+    for k in 0..3 {
+        assert!(got[k].abs_diff(want[k]) <= 1, "{what}: {got:?} vs {want:?}");
+    }
+}
+
+/// A linear grey as sRGB bytes.
+fn grey(linear: f32) -> [u8; 3] {
+    [srgb(linear); 3]
+}
+
+#[test]
+fn additive_quad_brightens_and_multiply_darkens() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mut frame = CanvasFrame::new(4, 1);
+    frame.clear = [0.25, 0.25, 0.25, 1.0];
+    let quad = |x| CanvasQuad::new(white, [0, 0, 1, 1], [x, 0]);
+    frame.push(
+        quad(0)
+            .blended(CanvasBlend::Additive)
+            .tinted([0.5, 0.5, 0.5, 1.0]),
+    );
+    frame.push(
+        quad(1)
+            .blended(CanvasBlend::Multiply)
+            .tinted([0.5, 0.5, 0.5, 1.0]),
+    );
+    // Half-transparent black multiplies by mix(1, 0, 0.5) = 0.5.
+    frame.push(
+        quad(2)
+            .blended(CanvasBlend::Multiply)
+            .tinted([0.0, 0.0, 0.0, 0.5]),
+    );
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_near(rgb(&image, 4, 0, 0), grey(0.75), "additive");
+    assert_near(rgb(&image, 4, 1, 0), grey(0.125), "multiply");
+    assert_near(
+        rgb(&image, 4, 2, 0),
+        grey(0.125),
+        "half-transparent multiply",
+    );
+    assert_near(rgb(&image, 4, 3, 0), grey(0.25), "background");
+}
+
+#[test]
+fn overlay_additive_adds_and_multiply_keeps_the_world() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = world_with_canvas(&device);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    canvas.submit(CanvasFrame::new(16, 12).over_world());
+    let world = capture(&mut r, &view);
+    let mut frame = CanvasFrame::new(16, 12).over_world();
+    // At 4x: an additive quad over the left half of the centre, a multiply quad over the right.
+    frame.push(
+        CanvasQuad::new(white, [0, 0, 1, 1], [4, 3])
+            .sized([4, 6])
+            .blended(CanvasBlend::Additive)
+            .tinted([0.0, 0.0, 0.5, 1.0]),
+    );
+    frame.push(
+        CanvasQuad::new(white, [0, 0, 1, 1], [8, 3])
+            .sized([4, 6])
+            .blended(CanvasBlend::Multiply)
+            .tinted([0.0, 0.0, 0.0, 1.0]),
+    );
+    canvas.submit(frame);
+    let over = capture(&mut r, &view);
+    // Additive: the world plus linear 0.5 blue.
+    let (x, y) = (24, 24);
+    let dst = rgb(&world, 64, x, y);
+    let want = [dst[0], dst[1], srgb(linear(dst[2]) + 0.5)];
+    assert_near(rgb(&over, 64, x, y), want, "additive over the world");
+    // Multiply: the canvas drew nothing under it, so the world is unchanged.
+    assert_eq!(rgb(&over, 64, 40, 24), rgb(&world, 64, 40, 24));
+}
+
+#[test]
+fn overlapping_ink_stamps_darken_once() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 32, 16);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    // Two opaque 8x8 squares overlapping by half in one ink layer, and the same two as plain
+    // half-transparent quads beside them.
+    let mut frame = CanvasFrame::new(32, 16);
+    frame.clear = [1.0; 4];
+    let square = |x, y| CanvasQuad::new(white, [0, 0, 1, 1], [x, y]).sized([8, 8]);
+    let ink = frame.ink([0.0, 0.0, 0.0, 0.5]);
+    ink.stamp(square(0, 0));
+    ink.stamp(square(4, 4));
+    frame.push(square(16, 0).tinted([0.0, 0.0, 0.0, 0.5]));
+    frame.push(square(20, 4).tinted([0.0, 0.0, 0.0, 0.5]));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    let once = rgb(&image, 32, 1, 1);
+    assert_near(once, grey(0.5), "one stamp");
+    assert_eq!(rgb(&image, 32, 6, 6), once, "the overlap darkens once");
+    assert_eq!(rgb(&image, 32, 10, 10), once, "the second stamp");
+    // Plain quads darken twice where they overlap.
+    assert_near(rgb(&image, 32, 22, 6), grey(0.25), "plain overlap");
+    assert_near(rgb(&image, 32, 30, 15), grey(1.0), "background");
+}
+
+#[test]
+fn ink_layer_draws_at_its_index() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
+    let red = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let mut frame = CanvasFrame::new(2, 1);
+    frame.clear = [1.0; 4];
+    frame.push(CanvasQuad::new(red, [0, 0, 1, 1], [0, 0]));
+    let mut layer = InkLayer::new([0.0, 0.0, 0.0, 0.5], 1);
+    layer.stamp(CanvasQuad::new(red, [0, 0, 1, 1], [0, 0]).sized([2, 1]));
+    frame.inks.push(layer);
+    frame.push(CanvasQuad::new(red, [0, 0, 1, 1], [1, 0]));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    // The quad before the index is shaded; the one after it covers the ink.
+    assert_near(rgb(&image, 2, 0, 0), [srgb(0.5), 0, 0], "shaded");
+    assert_eq!(rgb(&image, 2, 1, 0), [255, 0, 0], "on top");
+}
+
+#[test]
+fn grade_skips_the_hud() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mut frame = CanvasFrame::new(2, 1);
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [0, 0]));
+    frame.begin_hud();
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [1, 0]));
+    frame.grade = Some(CanvasGrade {
+        multiply: [0.5, 0.5, 0.25],
+        add: [0.0, 0.25, 0.0],
+    });
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_near(
+        rgb(&image, 2, 0, 0),
+        [srgb(0.5), srgb(0.75), srgb(0.25)],
+        "graded",
+    );
+    assert_eq!(rgb(&image, 2, 1, 0), [255; 3], "the HUD is not graded");
+}
+
+#[test]
+fn overlay_grade_skips_add() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = world_with_canvas(&device);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    canvas.submit(CanvasFrame::new(16, 12).over_world());
+    let world = capture(&mut r, &view);
+    let mut frame = CanvasFrame::new(16, 12).over_world();
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [4, 3]).sized([8, 6]));
+    frame.grade = Some(CanvasGrade {
+        multiply: [0.5; 3],
+        add: [0.5; 3],
+    });
+    canvas.submit(frame);
+    let over = capture(&mut r, &view);
+    // The canvas's white quad is multiplied; the add is skipped, so the world elsewhere is
+    // untouched.
+    assert_near(rgb(&over, 64, 32, 24), grey(0.5), "graded quad");
+    assert_eq!(rgb(&over, 64, 2, 2), rgb(&world, 64, 2, 2));
+    assert_eq!(rgb(&over, 64, 60, 44), rgb(&world, 64, 60, 44));
 }

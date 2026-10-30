@@ -32,10 +32,14 @@ use crate::graph::{GraphTextureDesc, InsertionPoint, PassKind, RenderGraph, Text
 use crate::view::{View, ViewKind};
 use crate::RenderError;
 
+mod blend;
 mod font;
+mod ink;
 mod sheet;
 
+pub use blend::CanvasBlend;
 pub use font::BitmapFont;
+pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
 pub use sheet::{DirectionOrder, SpriteSheet};
 
 /// A texture the canvas keeps on the GPU.
@@ -65,6 +69,7 @@ pub struct CanvasQuad {
     /// The point `transform` turns about, in pixels from the quad's top-left; its centre by
     /// default.
     pub pivot: [f32; 2],
+    pub blend: CanvasBlend,
 }
 
 impl CanvasQuad {
@@ -80,6 +85,7 @@ impl CanvasQuad {
             tint: [1.0; 4],
             transform: IDENTITY,
             pivot: [src[2] as f32 * 0.5, src[3] as f32 * 0.5],
+            blend: CanvasBlend::Alpha,
         }
     }
 
@@ -120,6 +126,11 @@ impl CanvasQuad {
 
     pub fn pivoted(mut self, pivot: [f32; 2]) -> Self {
         self.pivot = pivot;
+        self
+    }
+
+    pub fn blended(mut self, blend: CanvasBlend) -> Self {
+        self.blend = blend;
         self
     }
 
@@ -170,6 +181,27 @@ pub struct CanvasFrame {
     pub overlay: bool,
     /// Drawn in order, later on top.
     pub quads: Vec<CanvasQuad>,
+    pub inks: Vec<InkLayer>,
+    /// Quads from this index on are the HUD: drawn after the grade (and REND-20's lighting).
+    /// `None` is no HUD.
+    pub hud_from: Option<usize>,
+    pub grade: Option<CanvasGrade>,
+}
+
+/// Multiplies, then adds, the canvas's colour in linear RGB before the HUD quads draw. On an
+/// overlay frame only `multiply` applies: an add cannot be kept to the canvas's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasGrade {
+    pub multiply: [f32; 3],
+    pub add: [f32; 3],
+}
+
+impl CanvasGrade {
+    /// Multiplies by one and adds nothing.
+    pub const IDENTITY: Self = Self {
+        multiply: [1.0; 3],
+        add: [0.0; 3],
+    };
 }
 
 impl CanvasFrame {
@@ -182,6 +214,9 @@ impl CanvasFrame {
             scale: CanvasScale::Integer,
             overlay: false,
             quads: Vec::new(),
+            inks: Vec::new(),
+            hud_from: None,
+            grade: None,
         }
     }
 
@@ -193,6 +228,24 @@ impl CanvasFrame {
 
     pub fn push(&mut self, quad: CanvasQuad) {
         self.quads.push(quad);
+    }
+
+    /// Quads pushed from now on are the HUD.
+    pub fn begin_hud(&mut self) {
+        self.hud_from = Some(self.quads.len());
+    }
+
+    /// Adds an ink layer drawn at the current end of the quads, and returns it to stamp into.
+    pub fn ink(&mut self, colour: [f32; 4]) -> &mut InkLayer {
+        self.inks.push(InkLayer::new(colour, self.quads.len()));
+        self.inks.last_mut().expect("just pushed")
+    }
+
+    /// The end of the lit quads: the HUD marker, or every quad.
+    fn lit_end(&self) -> usize {
+        self.hud_from
+            .unwrap_or(self.quads.len())
+            .min(self.quads.len())
     }
 }
 
@@ -251,6 +304,7 @@ struct Shared {
     uploads: Vec<PendingTexture>,
     removed: Vec<u32>,
     frame: Option<CanvasFrame>,
+    soft_disc: Option<u32>,
 }
 
 /// The handle a game draws through. Clone it before adding the feature.
@@ -333,6 +387,26 @@ impl Canvas2d {
         }
     }
 
+    /// The soft disc, an ordinary canvas texture (so a device loss restores it): added on the
+    /// first call and the same id after, until the game removes it.
+    pub fn soft_disc(&self) -> Result<CanvasTexture, String> {
+        let existing = {
+            let s = self
+                .0
+                .lock()
+                .map_err(|_| "canvas lock poisoned".to_string())?;
+            s.soft_disc.filter(|id| s.sizes.contains_key(id))
+        };
+        if let Some(id) = existing {
+            return Ok(CanvasTexture(id));
+        }
+        let texture = self.add_texture(SOFT_DISC_SIZE, SOFT_DISC_SIZE, soft_disc_rgba())?;
+        if let Ok(mut s) = self.0.lock() {
+            s.soft_disc = Some(texture.0);
+        }
+        Ok(texture)
+    }
+
     /// The frame last submitted.
     pub fn frame(&self) -> Option<CanvasFrame> {
         self.0.lock().ok()?.frame.clone()
@@ -353,21 +427,74 @@ fn check_size(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// How one batch draws: its fragment entry and blend, by the target it draws into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Draw {
+    /// A quad with straight alpha (premultiplied into an overlay's target).
+    Alpha,
+    Additive,
+    Multiply,
+    /// An ink layer's colour over its coverage mask, in the layer's blend.
+    InkAlpha,
+    InkAdditive,
+    InkMultiply,
+    /// A stamp's alpha into an ink layer's coverage mask, by the larger.
+    Coverage,
+    /// The canvas target to the output, replacing it.
+    Scale,
+    /// An overlay's target over the output, premultiplied.
+    Composite,
+}
+
+impl Draw {
+    fn quad(blend: CanvasBlend) -> Self {
+        match blend {
+            CanvasBlend::Alpha => Draw::Alpha,
+            CanvasBlend::Additive => Draw::Additive,
+            CanvasBlend::Multiply => Draw::Multiply,
+        }
+    }
+
+    fn ink(blend: CanvasBlend) -> Self {
+        match blend {
+            CanvasBlend::Alpha => Draw::InkAlpha,
+            CanvasBlend::Additive => Draw::InkAdditive,
+            CanvasBlend::Multiply => Draw::InkMultiply,
+        }
+    }
+}
+
+/// What a batch samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// The white texel: the background and the grade.
+    White,
+    /// A canvas texture.
+    Texture(u32),
+    /// The coverage mask of the frame's `n`th drawn ink layer.
+    Ink(usize),
+    /// The texture the pass was handed: the canvas target, for the scale pass.
+    Input,
+}
+
 struct Gpu {
     device: Device,
-    /// Quads into the canvas target, straight alpha.
-    draw: PipelineHandle,
-    /// Quads into an overlay's transparent target, premultiplied.
-    draw_premultiplied: PipelineHandle,
-    /// The target to the output, replacing what is there.
-    scale: PipelineHandle,
-    /// An overlay's target over the output, premultiplied.
-    composite: PipelineHandle,
+    pipelines: HashMap<(Draw, bool), PipelineHandle>,
     layout: BindGroupLayout,
     sampler: Sampler,
     /// One white texel, for the solid background.
     white: Texture,
     textures: HashMap<u32, Texture>,
+}
+
+impl Gpu {
+    /// The pipeline for `draw`, into an overlay's target or not.
+    fn pipeline(&self, draw: Draw, overlay: bool) -> Option<PipelineHandle> {
+        self.pipelines
+            .get(&(draw, overlay))
+            .or_else(|| self.pipelines.get(&(draw, false)))
+            .copied()
+    }
 }
 
 /// The canvas as a render feature. On `forward2d` it replaces the sprite feature and is the
@@ -377,6 +504,8 @@ pub struct Canvas2dFeature {
     canvas: Canvas2d,
     gpu: Option<Arc<Mutex<Gpu>>>,
     use_kind: UseKind,
+    /// Whether the ink layer cap has been reported, so it is said once.
+    warned_inks: bool,
 }
 
 impl Default for Canvas2dFeature {
@@ -397,6 +526,7 @@ impl Canvas2dFeature {
             canvas: Canvas2d::default(),
             gpu: None,
             use_kind: UseKind::Write,
+            warned_inks: false,
         }
     }
 
@@ -492,38 +622,85 @@ impl RenderFeature for Canvas2dFeature {
         ))?;
         let library = ShaderLibrary::new();
         let format = ctx.output_format;
-        let draw = pipeline(
-            device,
-            &library,
-            layout,
-            "renderer.canvas2d",
-            "fs",
-            ColorTarget::blended(format, BlendMode::Alpha),
-        )?;
-        let draw_premultiplied = pipeline(
-            device,
-            &library,
-            layout,
-            "renderer.canvas2d.premultiplied",
-            "fs_premultiplied",
-            ColorTarget::blended(format, BlendMode::Premultiplied),
-        )?;
-        let scale = pipeline(
-            device,
-            &library,
-            layout,
-            "renderer.canvas2d.scale",
-            "fs",
-            ColorTarget::new(format),
-        )?;
-        let composite = pipeline(
-            device,
-            &library,
-            layout,
-            "renderer.canvas2d.composite",
-            "fs",
-            ColorTarget::blended(format, BlendMode::Premultiplied),
-        )?;
+        let blended = |blend| ColorTarget::blended(format, blend);
+        // (draw, into an overlay's target, label, fragment entry, target state). Additive and
+        // multiply outputs are right on an opaque and a premultiplied target alike, so only the
+        // alpha draws have overlay variants.
+        let table = [
+            (Draw::Alpha, false, "", "fs", blended(BlendMode::Alpha)),
+            (
+                Draw::Alpha,
+                true,
+                ".premultiplied",
+                "fs_premultiplied",
+                blended(BlendMode::Premultiplied),
+            ),
+            (
+                Draw::Additive,
+                false,
+                ".add",
+                "fs_add",
+                blended(BlendMode::Additive),
+            ),
+            (
+                Draw::Multiply,
+                false,
+                ".mul",
+                "fs_mul",
+                blended(BlendMode::Multiply),
+            ),
+            (
+                Draw::InkAlpha,
+                false,
+                ".ink",
+                "fs_ink",
+                blended(BlendMode::Alpha),
+            ),
+            (
+                Draw::InkAlpha,
+                true,
+                ".ink.premultiplied",
+                "fs_ink_premultiplied",
+                blended(BlendMode::Premultiplied),
+            ),
+            (
+                Draw::InkAdditive,
+                false,
+                ".ink.add",
+                "fs_ink_add",
+                blended(BlendMode::Additive),
+            ),
+            (
+                Draw::InkMultiply,
+                false,
+                ".ink.mul",
+                "fs_ink_mul",
+                blended(BlendMode::Multiply),
+            ),
+            (
+                Draw::Coverage,
+                false,
+                ".coverage",
+                "fs_coverage",
+                ColorTarget::blended(Format::R8Unorm, BlendMode::Max),
+            ),
+            (Draw::Scale, false, ".scale", "fs", ColorTarget::new(format)),
+            (
+                Draw::Composite,
+                false,
+                ".composite",
+                "fs",
+                blended(BlendMode::Premultiplied),
+            ),
+        ];
+        let mut pipelines = HashMap::new();
+        for (draw, overlay, suffix, fs, target) in table {
+            let label = format!("renderer.canvas2d{suffix}");
+            pipelines.insert(
+                (draw, overlay),
+                pipeline(device, &library, layout, &label, fs, target)?,
+            );
+        }
         let sampler = device.create_sampler(&SamplerDesc::nearest("renderer.canvas2d"))?;
         let white = device.create_texture(&TextureDesc::d2(
             "renderer.canvas2d.white",
@@ -535,10 +712,7 @@ impl RenderFeature for Canvas2dFeature {
         device.write_texture(white, &TextureRegion::full(1, 1), &[255; 4], None)?;
         self.gpu = Some(Arc::new(Mutex::new(Gpu {
             device: device.clone(),
-            draw,
-            draw_premultiplied,
-            scale,
-            composite,
+            pipelines,
             layout,
             sampler,
             white,
@@ -589,7 +763,8 @@ impl RenderFeature for Canvas2dFeature {
         Ok(())
     }
 
-    /// Two passes: the quads into a canvas-sized target, then the target scaled to the output.
+    /// The ink layers' coverage passes, the quads into a canvas-sized target, then the target
+    /// scaled to the output.
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         if view.kind != ViewKind::Main {
             return;
@@ -604,6 +779,44 @@ impl RenderFeature for Canvas2dFeature {
             Ok(s) => s.sizes.clone(),
             Err(_) => return,
         };
+        let layers = drawn_inks(&frame);
+        if !self.warned_inks
+            && frame.inks.iter().filter(|l| !l.stamps.is_empty()).count() > layers.len()
+        {
+            eprintln!(
+                "renderer: a canvas frame has more than {MAX_INK_LAYERS} ink layers; the rest are skipped"
+            );
+            self.warned_inks = true;
+        }
+        let mut masks = Vec::with_capacity(layers.len());
+        for (slot, &layer) in layers.iter().enumerate() {
+            let mask = graph.create_texture(
+                &format!("renderer.canvas2d.ink{slot}"),
+                GraphTextureDesc::new(frame.width, frame.height, Format::R8Unorm),
+            );
+            let (vertices, batches) = coverage_vertices(&frame, &frame.inks[layer], &sizes);
+            let ink_gpu = gpu.clone();
+            graph.add_pass(
+                &format!("renderer.canvas2d.ink{slot}"),
+                InsertionPoint::Ui,
+                PassKind::Raster,
+                move |pass| {
+                    pass.color_target(0, mask, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    Box::new(move |ctx| {
+                        if !ctx.begin_render_pass() {
+                            return;
+                        }
+                        if let Ok(gpu) = ink_gpu.lock()
+                            && !vertices.is_empty()
+                        {
+                            record(&gpu, ctx.encoder, false, &vertices, &batches, &[], None);
+                        }
+                        ctx.end_render_pass();
+                    })
+                },
+            );
+            masks.push(mask);
+        }
         let (vertices, batches) = build_vertices(&frame, &sizes);
         let scale = scale_vertices(&frame, view.output_width, view.output_height);
         let border = frame.border.map(f64::from);
@@ -621,20 +834,29 @@ impl RenderFeature for Canvas2dFeature {
             InsertionPoint::Ui,
             PassKind::Raster,
             move |pass| {
+                let masks: Vec<_> = masks
+                    .iter()
+                    .map(|m| pass.read_texture(pass.latest(*m), TextureRead::Sampled))
+                    .collect();
                 pass.color_target(0, target, LoadOp::Clear(target_clear), StoreOp::Store);
                 Box::new(move |ctx| {
+                    let masks: Vec<Option<Texture>> =
+                        masks.iter().map(|m| ctx.texture(*m)).collect();
                     if !ctx.begin_render_pass() {
                         return;
                     }
                     if let Ok(gpu) = draw_gpu.lock()
                         && !vertices.is_empty()
                     {
-                        let pipeline = if overlay {
-                            gpu.draw_premultiplied
-                        } else {
-                            gpu.draw
-                        };
-                        record(&gpu, ctx.encoder, pipeline, &vertices, &batches, None);
+                        record(
+                            &gpu,
+                            ctx.encoder,
+                            overlay,
+                            &vertices,
+                            &batches,
+                            &masks,
+                            None,
+                        );
                     }
                     ctx.end_render_pass();
                 })
@@ -662,13 +884,25 @@ impl RenderFeature for Canvas2dFeature {
                         return;
                     }
                     if let Ok(gpu) = gpu.lock() {
-                        let pipeline = if overlay { gpu.composite } else { gpu.scale };
                         let batch = [Batch {
-                            texture: None,
+                            source: Source::Input,
+                            draw: if overlay {
+                                Draw::Composite
+                            } else {
+                                Draw::Scale
+                            },
                             first: 0,
                             count: 6,
                         }];
-                        record(&gpu, ctx.encoder, pipeline, &scale, &batch, Some(source));
+                        record(
+                            &gpu,
+                            ctx.encoder,
+                            overlay,
+                            &scale,
+                            &batch,
+                            &[],
+                            Some(source),
+                        );
                     }
                     ctx.end_render_pass();
                 })
@@ -680,52 +914,59 @@ impl RenderFeature for Canvas2dFeature {
 /// Bytes per vertex: position (2), UV (2) and tint (4) as floats.
 const VERTEX_BYTES: usize = 32;
 
-/// A run of vertices that sample one texture. `None` is the canvas's solid background.
+/// A run of vertices that sample one source and draw one way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Batch {
-    texture: Option<u32>,
+    source: Source,
+    draw: Draw,
     first: u32,
     count: u32,
 }
 
-fn push_quad(verts: &mut Vec<f32>, corners: [[f32; 2]; 4], uvs: [[f32; 2]; 4], tint: [f32; 4]) {
-    for i in [0usize, 1, 2, 0, 2, 3] {
-        verts.extend_from_slice(&corners[i]);
-        verts.extend_from_slice(&uvs[i]);
-        verts.extend_from_slice(&tint);
-    }
+/// Vertices and their batches, built in draw order.
+#[derive(Default)]
+struct Vertices {
+    verts: Vec<f32>,
+    batches: Vec<Batch>,
 }
 
-/// The frame's vertices in the canvas target's clip space, and the runs that share a texture.
-fn build_vertices(frame: &CanvasFrame, sizes: &HashMap<u32, (u32, u32)>) -> (Vec<f32>, Vec<Batch>) {
-    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
-    let to_clip = |[px, py]: [f32; 2]| [px / cw * 2.0 - 1.0, 1.0 - py / ch * 2.0];
-    let mut verts = Vec::with_capacity((frame.quads.len() + 1) * 6 * 8);
-    let mut batches: Vec<Batch> = Vec::new();
-    let add = |batches: &mut Vec<Batch>, texture: Option<u32>, first: u32| match batches.last_mut()
-    {
-        Some(b) if b.texture == texture => b.count += 6,
-        _ => batches.push(Batch {
-            texture,
-            first,
-            count: 6,
-        }),
-    };
-    // The background: a solid quad the size of the canvas, drawn with no texture. An overlay
-    // has none.
-    if !frame.overlay {
-        let (w, h) = (frame.width as f32, frame.height as f32);
-        push_quad(
-            &mut verts,
-            [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(to_clip),
-            [[0.5; 2]; 4],
-            frame.clear,
-        );
-        add(&mut batches, None, 0);
+impl Vertices {
+    fn push(
+        &mut self,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        tint: [f32; 4],
+        source: Source,
+        draw: Draw,
+    ) {
+        let first = (self.verts.len() / 8) as u32;
+        for i in [0usize, 1, 2, 0, 2, 3] {
+            self.verts.extend_from_slice(&corners[i]);
+            self.verts.extend_from_slice(&uvs[i]);
+            self.verts.extend_from_slice(&tint);
+        }
+        match self.batches.last_mut() {
+            Some(b) if b.source == source && b.draw == draw => b.count += 6,
+            _ => self.batches.push(Batch {
+                source,
+                draw,
+                first,
+                count: 6,
+            }),
+        }
     }
-    for quad in &frame.quads {
+
+    /// `quad` in canvas pixels through `to_clip`, if its texture exists.
+    fn push_quad(
+        &mut self,
+        quad: &CanvasQuad,
+        sizes: &HashMap<u32, (u32, u32)>,
+        to_clip: impl Fn([f32; 2]) -> [f32; 2],
+        tint: [f32; 4],
+        draw: Draw,
+    ) {
         let Some(&(tw, th)) = sizes.get(&quad.texture.0) else {
-            continue;
+            return;
         };
         let [sx0, sy0, sw, sh] = quad.src;
         // A tiny inset keeps nearest sampling inside the source rectangle.
@@ -740,16 +981,125 @@ fn build_vertices(frame: &CanvasFrame, sizes: &HashMap<u32, (u32, u32)>) -> (Vec
         if quad.flip_y {
             std::mem::swap(&mut v0, &mut v1);
         }
-        let first = (verts.len() / 8) as u32;
-        push_quad(
-            &mut verts,
+        self.push(
             quad.corners().map(to_clip),
             [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
-            quad.tint,
+            tint,
+            Source::Texture(quad.texture.0),
+            draw,
         );
-        add(&mut batches, Some(quad.texture.0), first);
     }
-    (verts, batches)
+
+    fn into_parts(self) -> (Vec<f32>, Vec<Batch>) {
+        (self.verts, self.batches)
+    }
+}
+
+/// Canvas pixels to the canvas target's clip space.
+fn canvas_clip(frame: &CanvasFrame) -> impl Fn([f32; 2]) -> [f32; 2] {
+    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
+    move |[px, py]: [f32; 2]| [px / cw * 2.0 - 1.0, 1.0 - py / ch * 2.0]
+}
+
+/// The canvas's corners in its own clip space.
+fn full_canvas(frame: &CanvasFrame) -> [[f32; 2]; 4] {
+    let (w, h) = (frame.width as f32, frame.height as f32);
+    [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(canvas_clip(frame))
+}
+
+/// The ink layers the frame draws, by index: those with stamps, up to the cap.
+fn drawn_inks(frame: &CanvasFrame) -> Vec<usize> {
+    frame
+        .inks
+        .iter()
+        .enumerate()
+        .filter(|(_, layer)| !layer.stamps.is_empty())
+        .map(|(i, _)| i)
+        .take(MAX_INK_LAYERS)
+        .collect()
+}
+
+/// An ink layer's stamps into its coverage mask.
+fn coverage_vertices(
+    frame: &CanvasFrame,
+    layer: &InkLayer,
+    sizes: &HashMap<u32, (u32, u32)>,
+) -> (Vec<f32>, Vec<Batch>) {
+    let to_clip = canvas_clip(frame);
+    let mut out = Vertices::default();
+    for stamp in &layer.stamps {
+        out.push_quad(
+            stamp,
+            sizes,
+            &to_clip,
+            [1.0, 1.0, 1.0, stamp.tint[3]],
+            Draw::Coverage,
+        );
+    }
+    out.into_parts()
+}
+
+/// The frame's vertices in the canvas target's clip space, and the runs that share a source
+/// and a draw: the background, the lit quads with each ink layer at its index, the grade, then
+/// the HUD quads.
+fn build_vertices(frame: &CanvasFrame, sizes: &HashMap<u32, (u32, u32)>) -> (Vec<f32>, Vec<Batch>) {
+    let to_clip = canvas_clip(frame);
+    let full = full_canvas(frame);
+    let whole = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut out = Vertices::default();
+    // The background: a solid quad the size of the canvas, drawn with no texture. An overlay
+    // has none.
+    if !frame.overlay {
+        out.push(full, [[0.5; 2]; 4], frame.clear, Source::White, Draw::Alpha);
+    }
+    let lit = frame.lit_end();
+    let layers = drawn_inks(frame);
+    let inks_at = |out: &mut Vertices, at: usize| {
+        for (slot, &i) in layers.iter().enumerate() {
+            let layer = &frame.inks[i];
+            if layer.before.min(lit) == at {
+                out.push(
+                    full,
+                    whole,
+                    layer.colour,
+                    Source::Ink(slot),
+                    Draw::ink(layer.blend),
+                );
+            }
+        }
+    };
+    for (k, quad) in frame.quads[..lit].iter().enumerate() {
+        inks_at(&mut out, k);
+        out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
+    }
+    inks_at(&mut out, lit);
+    if let Some(grade) = frame.grade {
+        if grade.multiply != [1.0; 3] {
+            let [r, g, b] = grade.multiply;
+            out.push(
+                full,
+                [[0.5; 2]; 4],
+                [r, g, b, 1.0],
+                Source::White,
+                Draw::Multiply,
+            );
+        }
+        // An overlay's add would brighten the world below as well, so it is skipped there.
+        if grade.add != [0.0; 3] && !frame.overlay {
+            let [r, g, b] = grade.add;
+            out.push(
+                full,
+                [[0.5; 2]; 4],
+                [r, g, b, 1.0],
+                Source::White,
+                Draw::Additive,
+            );
+        }
+    }
+    for quad in &frame.quads[lit..] {
+        out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
+    }
+    out.into_parts()
 }
 
 /// One quad covering the canvas's viewport in the output's clip space, sampling the whole
@@ -758,25 +1108,27 @@ fn scale_vertices(frame: &CanvasFrame, out_w: u32, out_h: u32) -> Vec<f32> {
     let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
     let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
     let to_clip = |[x, y]: [f32; 2]| [x / ow * 2.0 - 1.0, 1.0 - y / oh * 2.0];
-    let mut verts = Vec::with_capacity(6 * 8);
-    push_quad(
-        &mut verts,
+    let mut out = Vertices::default();
+    out.push(
         [[vx, vy], [vx + vw, vy], [vx + vw, vy + vh], [vx, vy + vh]].map(to_clip),
         [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         [1.0; 4],
+        Source::Input,
+        Draw::Scale,
     );
-    verts
+    out.verts
 }
 
-/// Draws `batches` of `vertices` with `pipeline`. A batch with no texture samples `background`,
-/// or the white texel when there is none.
+/// Draws `batches` of `vertices`, each with its draw's pipeline. `masks` are the frame's ink
+/// coverage masks by slot and `input` the texture a [`Source::Input`] batch samples.
 fn record(
     gpu: &Gpu,
     encoder: &mut euc_rhi::CommandEncoder,
-    pipeline: PipelineHandle,
+    overlay: bool,
     vertices: &[f32],
     batches: &[Batch],
-    background: Option<Texture>,
+    masks: &[Option<Texture>],
+    input: Option<Texture>,
 ) {
     let bytes: Vec<u8> = vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
     let Ok(buffer) = gpu.device.create_buffer_init(
@@ -789,17 +1141,22 @@ fn record(
     ) else {
         return;
     };
-    encoder.set_pipeline(pipeline);
     encoder.set_vertex_buffer(0, buffer, 0);
+    let mut bound = None;
     for batch in batches {
-        // The background is the white texel tinted with the clear colour.
-        let texture = match batch.texture {
-            Some(t) => gpu.textures.get(&t).copied(),
-            None => Some(background.unwrap_or(gpu.white)),
+        let texture = match batch.source {
+            Source::White => Some(gpu.white),
+            Source::Texture(t) => gpu.textures.get(&t).copied(),
+            Source::Ink(slot) => masks.get(slot).copied().flatten(),
+            Source::Input => input,
         };
-        let Some(texture) = texture else {
+        let (Some(texture), Some(pipeline)) = (texture, gpu.pipeline(batch.draw, overlay)) else {
             continue;
         };
+        if bound != Some(pipeline) {
+            encoder.set_pipeline(pipeline);
+            bound = Some(pipeline);
+        }
         encoder.bind_transient(
             0,
             &BindGroupDesc::sequential(
@@ -837,14 +1194,60 @@ fn vs(in: VsIn) -> VsOut {
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+// A quad's colour, and an ink layer's: its colour over the mask's coverage.
+fn quad(in: VsOut) -> vec4<f32> {
+    return textureSample(tex, samp, in.uv) * in.tint;
+}
+fn ink(in: VsOut) -> vec4<f32> {
+    return vec4<f32>(in.tint.rgb, in.tint.a * textureSample(tex, samp, in.uv).r);
+}
+// The output of each blend: straight alpha, premultiplied alpha, additive (the canvas's alpha
+// kept) and multiply (a factor, white where transparent).
+fn premultiplied(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+fn additive(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(c.rgb * c.a, 0.0);
+}
+fn multiply(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(mix(vec3<f32>(1.0), c.rgb, c.a), 1.0);
+}
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, in.uv) * in.tint;
+    return quad(in);
 }
 @fragment
 fn fs_premultiplied(in: VsOut) -> @location(0) vec4<f32> {
-    let c = textureSample(tex, samp, in.uv) * in.tint;
-    return vec4<f32>(c.rgb * c.a, c.a);
+    return premultiplied(quad(in));
+}
+@fragment
+fn fs_add(in: VsOut) -> @location(0) vec4<f32> {
+    return additive(quad(in));
+}
+@fragment
+fn fs_mul(in: VsOut) -> @location(0) vec4<f32> {
+    return multiply(quad(in));
+}
+@fragment
+fn fs_ink(in: VsOut) -> @location(0) vec4<f32> {
+    return ink(in);
+}
+@fragment
+fn fs_ink_premultiplied(in: VsOut) -> @location(0) vec4<f32> {
+    return premultiplied(ink(in));
+}
+@fragment
+fn fs_ink_add(in: VsOut) -> @location(0) vec4<f32> {
+    return additive(ink(in));
+}
+@fragment
+fn fs_ink_mul(in: VsOut) -> @location(0) vec4<f32> {
+    return multiply(ink(in));
+}
+@fragment
+fn fs_coverage(in: VsOut) -> @location(0) vec4<f32> {
+    let a = quad(in).a;
+    return vec4<f32>(a, 0.0, 0.0, a);
 }
 "#;
 
@@ -877,6 +1280,15 @@ mod tests {
         );
     }
 
+    fn batch(source: Source, draw: Draw, first: u32, count: u32) -> Batch {
+        Batch {
+            source,
+            draw,
+            first,
+            count,
+        }
+    }
+
     #[test]
     fn quads_batch_by_texture_in_draw_order_and_place_by_pixel() {
         let mut frame = CanvasFrame::new(16, 16);
@@ -890,21 +1302,9 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                Batch {
-                    texture: None,
-                    first: 0,
-                    count: 6
-                },
-                Batch {
-                    texture: Some(0),
-                    first: 6,
-                    count: 12
-                },
-                Batch {
-                    texture: Some(1),
-                    first: 18,
-                    count: 6
-                },
+                batch(Source::White, Draw::Alpha, 0, 6),
+                batch(Source::Texture(0), Draw::Alpha, 6, 12),
+                batch(Source::Texture(1), Draw::Alpha, 18, 6),
             ]
         );
         // The second quad's first corner is at canvas (8, 0): clip (0, 1).
@@ -918,20 +1318,149 @@ mod tests {
         frame.push(CanvasQuad::new(CanvasTexture(0), [0, 0, 8, 8], [0, 0]));
         let sizes = HashMap::from([(0, (8, 8))]);
         let (verts, batches) = build_vertices(&frame, &sizes);
-        assert_eq!(
-            batches,
-            vec![Batch {
-                texture: Some(0),
-                first: 0,
-                count: 6
-            }]
-        );
+        assert_eq!(batches, vec![batch(Source::Texture(0), Draw::Alpha, 0, 6)]);
         assert_eq!(verts.len(), 6 * 8);
         assert_eq!(
             Canvas2dFeature::over_world().uses()[0].kind,
             UseKind::Modify
         );
         assert_eq!(Canvas2dFeature::new().uses()[0].kind, UseKind::Write);
+    }
+
+    #[test]
+    fn all_alpha_frame_batches_as_before() {
+        // A frame with no blends, inks, grade or HUD: REND-18's batches, one per run of a
+        // texture, with the background first.
+        let mut frame = CanvasFrame::new(16, 16);
+        for (t, x) in [(0, 0), (0, 4), (1, 8), (0, 12)] {
+            frame.push(CanvasQuad::new(CanvasTexture(t), [0, 0, 4, 4], [x, 0]));
+        }
+        frame.grade = Some(CanvasGrade::IDENTITY);
+        let sizes = HashMap::from([(0, (4, 4)), (1, (4, 4))]);
+        let (verts, batches) = build_vertices(&frame, &sizes);
+        assert_eq!(
+            batches,
+            vec![
+                batch(Source::White, Draw::Alpha, 0, 6),
+                batch(Source::Texture(0), Draw::Alpha, 6, 12),
+                batch(Source::Texture(1), Draw::Alpha, 18, 6),
+                batch(Source::Texture(0), Draw::Alpha, 24, 6),
+            ]
+        );
+        assert_eq!(verts.len(), 30 * 8);
+    }
+
+    #[test]
+    fn batches_break_on_blend() {
+        let mut frame = CanvasFrame::new(16, 16).over_world();
+        let t = CanvasTexture(0);
+        frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [0, 0]));
+        frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [4, 0]).blended(CanvasBlend::Additive));
+        frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [8, 0]).blended(CanvasBlend::Additive));
+        frame.push(CanvasQuad::new(t, [0, 0, 4, 4], [12, 0]).blended(CanvasBlend::Multiply));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (4, 4))]));
+        assert_eq!(
+            batches,
+            vec![
+                batch(Source::Texture(0), Draw::Alpha, 0, 6),
+                batch(Source::Texture(0), Draw::Additive, 6, 12),
+                batch(Source::Texture(0), Draw::Multiply, 18, 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn identity_grade_adds_no_draw() {
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.grade = Some(CanvasGrade::IDENTITY);
+        let (_, plain) = build_vertices(&frame, &HashMap::new());
+        assert_eq!(plain, vec![batch(Source::White, Draw::Alpha, 0, 6)]);
+        // A real grade multiplies, then adds, after the lit quads and before the HUD.
+        let t = CanvasTexture(0);
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        frame.begin_hud();
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [1, 0]));
+        frame.grade = Some(CanvasGrade {
+            multiply: [0.5; 3],
+            add: [0.1, 0.0, 0.0],
+        });
+        let (_, graded) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let draws: Vec<_> = graded.iter().map(|b| (b.source, b.draw)).collect();
+        assert_eq!(
+            draws,
+            [
+                (Source::White, Draw::Alpha),
+                (Source::Texture(0), Draw::Alpha),
+                (Source::White, Draw::Multiply),
+                (Source::White, Draw::Additive),
+                (Source::Texture(0), Draw::Alpha),
+            ]
+        );
+        // An overlay keeps only the multiply.
+        let mut overlay = frame.clone().over_world();
+        overlay.hud_from = None;
+        let (_, graded) = build_vertices(&overlay, &HashMap::from([(0, (1, 1))]));
+        assert!(!graded.iter().any(|b| b.draw == Draw::Additive));
+        assert!(graded.iter().any(|b| b.draw == Draw::Multiply));
+    }
+
+    #[test]
+    fn ink_layers_past_the_cap_are_skipped() {
+        let mut frame = CanvasFrame::new(8, 8);
+        let t = CanvasTexture(0);
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        // An empty layer draws nothing and does not count toward the cap.
+        frame.ink([0.0, 0.0, 0.0, 0.5]);
+        for i in 0..MAX_INK_LAYERS + 2 {
+            frame.ink([0.0, 0.0, 0.0, 0.5]).stamp(CanvasQuad::new(
+                t,
+                [0, 0, 1, 1],
+                [i as i32 % 8, 1],
+            ));
+        }
+        assert_eq!(drawn_inks(&frame), (1..=MAX_INK_LAYERS).collect::<Vec<_>>());
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let inks = batches
+            .iter()
+            .filter(|b| matches!(b.source, Source::Ink(_)))
+            .count();
+        assert_eq!(inks, MAX_INK_LAYERS);
+        // An ink layer draws at its index, before the quad there, clamped to the HUD.
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        let mut layer = InkLayer::new([0.0; 4], 0);
+        layer.stamp(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        let mut late = layer.clone();
+        late.before = 99;
+        frame.inks = vec![late, layer];
+        frame.begin_hud();
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [1, 0]));
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let order: Vec<_> = batches.iter().map(|b| b.source).collect();
+        assert_eq!(
+            order,
+            [
+                Source::White,
+                Source::Ink(1),
+                Source::Texture(0),
+                Source::Ink(0),
+                Source::Texture(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn soft_disc_is_added_once() {
+        let canvas = Canvas2d::default();
+        let disc = canvas.soft_disc().unwrap();
+        assert_eq!(canvas.soft_disc().unwrap(), disc);
+        assert_eq!(
+            canvas.texture_size(disc),
+            Some((SOFT_DISC_SIZE, SOFT_DISC_SIZE))
+        );
+        canvas.remove_texture(disc);
+        let again = canvas.soft_disc().unwrap();
+        assert_ne!(again, disc);
     }
 
     #[test]
