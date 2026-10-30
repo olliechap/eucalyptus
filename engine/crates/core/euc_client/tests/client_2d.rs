@@ -169,9 +169,9 @@ fn canvas_survives_device_loss_with_its_target() {
         .contains(euc_renderer::Canvas2dFeature::TARGET));
     // The quad is drawn before the loss: red at its centre (canvas pixel 14, 7), the
     // background outside it, in whole canvas-pixel blocks.
-    let (w, _, rgba) = &before;
+    let (w, h, rgba) = &before;
     let at = |pixel: [f32; 2]| {
-        let [x, y] = euc_renderer::canvas_to_window(&frame, 640, 360, pixel);
+        let [x, y] = euc_renderer::canvas_to_window(&frame, *w, *h, pixel);
         let i = ((y as u32 * w + x as u32) * 4) as usize;
         rgba[i..i + 3].to_vec()
     };
