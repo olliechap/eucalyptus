@@ -101,16 +101,23 @@ pub struct AnswerOption {
     pub template: Option<String>,
 }
 
-/// A starter template. Its gameplay code arrives with `module` at `version`.
+/// A starter template. One with a `crate_dir` has starter code now, copied from that crate
+/// (MCP-18); the others' gameplay code arrives with `module` at `version`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
     pub id: String,
     pub name: String,
-    /// What its starter code will be.
+    /// What its starter code is, or will be.
     pub starter: String,
     pub module: String,
     pub version: String,
+    /// The template's crate, relative to `engine/`: `templates/2d_top_down`.
+    #[serde(default)]
+    pub crate_dir: Option<String>,
+    /// Setting values its code needs, by key. They apply after the answers'.
+    #[serde(default)]
+    pub settings: BTreeMap<String, SettingValue>,
 }
 
 /// When a starter task is filed.

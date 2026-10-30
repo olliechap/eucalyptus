@@ -22,6 +22,7 @@ mod plan;
 pub mod play;
 mod repository;
 mod scaffold;
+mod templates;
 #[cfg(test)]
 mod tests;
 
@@ -38,10 +39,11 @@ pub use repository::{
     check_outside_engine, default_repository, engine_checkouts, EngineRef, ENGINE_GIT,
 };
 pub use scaffold::{
-    game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme,
-    repository_cargo_toml, today, Created, GameManifest, GameProgress, MANIFEST_FILE,
+    cargo_toml, game_progress, lean_crates, load_manifest, outgrown_readme_lines, pin_manifest,
+    refresh_readme, refreshed_readme, today, Created, GameManifest, GameProgress, MANIFEST_FILE,
     REPOSITORY_FILES,
 };
+pub use templates::{fill_template, template_files, template_placeholders, TEMPLATES_DIR};
 
 /// Why a game could not be planned or made.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +85,9 @@ pub struct NewGame {
     pub modules: Vec<ModuleSpec>,
     /// Engine crates in `engine/Cargo.toml`'s `[workspace.dependencies]`.
     pub crates: Vec<String>,
+    /// The engine crates whose workspace line there leaves default features out
+    /// ([`lean_crates`]).
+    pub lean: Vec<String>,
     /// The project root.
     pub root: PathBuf,
 }
@@ -99,14 +104,14 @@ impl NewGame {
         let modules = load_modules(root)
             .map_err(|err| NewGameError::io(&root.join(crate::MODULES_DIR), err))?;
         let manifest = root.join(WORKSPACE_MANIFEST);
-        let crates = fs::read_to_string(&manifest)
-            .map(|text| workspace_crates(&text))
-            .map_err(|err| NewGameError::io(&manifest, err))?;
+        let manifest_text =
+            fs::read_to_string(&manifest).map_err(|err| NewGameError::io(&manifest, err))?;
         Ok(Self {
             data,
             catalogue,
             modules,
-            crates,
+            crates: workspace_crates(&manifest_text),
+            lean: lean_crates(&manifest_text),
             root: root.to_path_buf(),
         })
     }

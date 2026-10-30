@@ -36,6 +36,8 @@ engine/
 ├── crates/<group>/<crate>/   one crate per module, grouped like docs/game-engine/modules/
 ├── content/                  engine sample content: a mesh, a font, an animation graph, a sample level
 ├── games/                    (absent until made) game plugin crates made with the games_create tool
+├── templates/                generic starter crates for new games: placeholders, generated data,
+│                             no assets; to move to their own repositories later
 └── xtask/                    workspace checks
 ```
 

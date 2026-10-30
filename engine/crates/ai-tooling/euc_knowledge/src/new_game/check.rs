@@ -12,6 +12,7 @@ use super::data::{
 };
 use super::plan::layer_number;
 use super::scaffold::{game_progress, load_manifest, outgrown_readme_lines};
+use super::templates::TEMPLATES_DIR;
 use crate::modules::ModuleSpec;
 use crate::settings::{games, GAMES_DIR};
 
@@ -42,6 +43,20 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
         }
     };
     problems.0.extend(check_data(&data, catalogue, specs));
+    for template in &data.templates {
+        if let Some(crate_dir) = &template.crate_dir
+            && !root
+                .join("engine")
+                .join(crate_dir)
+                .join("Cargo.toml")
+                .is_file()
+        {
+            problems.add(
+                Some(format!("templates.{}", template.id)),
+                format!("crate_dir: engine/{crate_dir} has no Cargo.toml"),
+            );
+        }
+    }
     for game in games(root) {
         match load_manifest(root, &game) {
             Some(Ok(manifest)) if manifest.slug != game => problems.add(
@@ -82,7 +97,7 @@ pub(super) fn check_data(
     let names: BTreeSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
     check_modules(data, specs, &names, &mut problems);
     check_questions(data, catalogue, &names, &mut problems);
-    check_templates(data, &names, &mut problems);
+    check_templates(data, catalogue, &names, &mut problems);
     check_tasks(data, &mut problems);
     check_combinations(data, catalogue, &mut problems);
     problems.0
@@ -287,10 +302,38 @@ fn check_option(
     }
 }
 
-fn check_templates(data: &NewGameData, names: &BTreeSet<&str>, problems: &mut Problems) {
+fn check_templates(
+    data: &NewGameData,
+    catalogue: &Catalogue,
+    names: &BTreeSet<&str>,
+    problems: &mut Problems,
+) {
     let mut ids = BTreeSet::new();
     for template in &data.templates {
         let at = format!("templates.{}", template.id);
+        if let Some(crate_dir) = &template.crate_dir {
+            let under = crate_dir
+                .strip_prefix(&format!("{TEMPLATES_DIR}/"))
+                .is_some_and(|rest| {
+                    !rest.is_empty() && !rest.split('/').any(|part| part == ".." || part.is_empty())
+                });
+            if !under {
+                problems.at(
+                    &at,
+                    format!("crate_dir {crate_dir} is not a folder under {TEMPLATES_DIR}/"),
+                );
+            }
+        }
+        for (key, value) in &template.settings {
+            match catalogue.setting(key) {
+                None => problems.at(&at, format!("sets {key}, which no module declares")),
+                Some(setting) => {
+                    if let Err(err) = setting.kind.accept(value) {
+                        problems.at(&at, format!("sets {key}: {err}"));
+                    }
+                }
+            }
+        }
         if !ids.insert(template.id.as_str()) {
             problems.at(&at, "two templates have this id".into());
         }
@@ -497,6 +540,19 @@ fn check_combinations(data: &NewGameData, catalogue: &Catalogue, problems: &mut 
                     );
                 }
                 merged.insert(key, (value, &option.name));
+            }
+        }
+        // A template's values come after the answers', so an answer that can pick the template
+        // must leave them alone.
+        for template in templates.iter().filter_map(|id| data.template(id)) {
+            for (key, value) in &template.settings {
+                if let Some((_, by)) = merged.get(key.as_str()) {
+                    problems.at(
+                        key.as_str(),
+                        format!("{by} and the {} template both set it", template.name),
+                    );
+                }
+                merged.insert(key, (value, &template.name));
             }
         }
         let mut values = Values::new();

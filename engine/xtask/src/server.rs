@@ -43,6 +43,24 @@ pub const LEAN: &[(&str, &[&str])] = &[
         ],
     ),
     ("euc_asset_pipeline", &["opus", "opusic-sys"]),
+    // A starter template builds as a game made from it does: without the 3D world or Opus
+    // (MCP-18). Its workspace line for the client leaves the defaults out.
+    (
+        "template_2d_top_down",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
 ];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
@@ -783,6 +801,33 @@ mod tests {
         let (checked, lean) = check_server(&root).unwrap();
         assert!(checked > 20, "only {checked} shared crates");
         assert_eq!(lean, LEAN.len());
+    }
+
+    /// A template that turns the client's defaults back on links the 3D world and Opus, and
+    /// the lean check says so.
+    #[test]
+    fn a_template_with_the_client_defaults_is_not_lean() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut json = metadata(&root).unwrap();
+        let template = json["packages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|package| package["name"] == "template_2d_top_down")
+            .unwrap();
+        let client = template["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|dep| dep["name"] == "euc_client")
+            .unwrap();
+        client["features"] = serde_json::json!(["default"]);
+        let err = check_lean(&json, LEAN).unwrap_err();
+        assert!(
+            err.contains("template_2d_top_down without default features links euc_lighting"),
+            "{err}"
+        );
+        assert!(err.contains("opusic-sys"), "{err}");
     }
 
     /// A client whose 3D features are optional behind a default `world` feature.

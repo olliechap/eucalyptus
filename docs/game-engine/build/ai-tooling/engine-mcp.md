@@ -374,7 +374,7 @@ A repository made this way from a local copy of the engine passed `cargo check -
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | todo |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | review |
 
 **Goal.** A starter template is a real crate in the engine workspace that `xtask ci` builds,
 lints and tests, so it cannot rot, and `games_create` copies it into a new game with the game's

@@ -10,9 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
+use super::data::{NewGameData, DATA_FILE};
 use super::plan::{Answers, Plan};
 use super::play::PlaySpec;
 use super::repository::{check_commit, check_outside_engine, git_file, EngineRef};
+use super::templates::{fill_names, template_files, without_engine_metadata, GameNames};
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
 
@@ -168,7 +170,7 @@ impl NewGame {
         }
         let manifest = self.manifest(&plan, author, None);
         let written = self
-            .write_game(&plan, &manifest, &folder, &plan.folder)
+            .write_game(&plan, &manifest, &folder, &plan.folder, &self.lean)
             .and_then(|mut files| {
                 add_member(&self.root.join(WORKSPACE_MANIFEST), &plan.slug)?;
                 files.push(WORKSPACE_MANIFEST.to_string());
@@ -223,9 +225,19 @@ impl NewGame {
         fs::create_dir_all(repository).map_err(|err| NewGameError::io(repository, err))?;
         let manifest = self.manifest(&plan, author, Some(engine.clone()));
         let written = self
-            .write_game(&plan, &manifest, repository, "")
+            .write_game(
+                &plan,
+                &manifest,
+                repository,
+                "",
+                &lean_crates(&engine_manifest),
+            )
             .and_then(|mut files| {
-                let cargo = repository_cargo_toml(&plan, engine, &engine_manifest);
+                let crate_toml = repository.join("Cargo.toml");
+                let crate_toml = fs::read_to_string(&crate_toml)
+                    .map_err(|err| NewGameError::io(&crate_toml, err))?;
+                let cargo = pin_manifest(&crate_toml, engine, &engine_manifest)
+                    .map_err(NewGameError::Engine)?;
                 let extra = vec![
                     ("Cargo.toml", cargo),
                     ("rust-toolchain.toml", toolchain),
@@ -301,14 +313,26 @@ impl NewGame {
     }
 
     /// Writes everything inside the game's folder, `dir`. Returns the files, each under
-    /// `prefix` (the folder relative to the project root, or empty for a repository).
+    /// `prefix` (the folder relative to the project root, or empty for a repository). `lean` is
+    /// [`lean_crates`] of the engine manifest the game builds against. A template with a crate
+    /// is read from the working tree for a game in the workspace and from the pinned commit for
+    /// one in its own repository.
     fn write_game(
         &self,
         plan: &Plan,
         manifest: &GameManifest,
         dir: &Path,
         prefix: &str,
+        lean: &[String],
     ) -> Result<Vec<String>, NewGameError> {
+        let starter = match self.data.template(&plan.template.id) {
+            Some(template) => template_files(
+                &self.root,
+                template,
+                manifest.engine.as_ref().map(|engine| engine.rev.as_str()),
+            )?,
+            None => Vec::new(),
+        };
         let under = |relative: &str| {
             if prefix.is_empty() {
                 relative.to_string()
@@ -326,9 +350,23 @@ impl NewGame {
             files.push(under(&relative));
             Ok(())
         };
-        write("Cargo.toml".into(), cargo_toml(plan))?;
-        write("src/lib.rs".into(), lib_rs(plan))?;
-        write("src/main.rs".into(), main_rs(plan))?;
+        if starter.is_empty() {
+            write("Cargo.toml".into(), cargo_toml(plan, lean))?;
+            write("src/lib.rs".into(), lib_rs(plan))?;
+            write("src/main.rs".into(), main_rs(plan))?;
+        } else {
+            let names = GameNames::of(plan);
+            for (path, text) in &starter {
+                if path == "content/.gitkeep" {
+                    continue;
+                }
+                let mut text = fill_names(text, &plan.template.id, &names);
+                if path == "Cargo.toml" {
+                    text = without_engine_metadata(&text);
+                }
+                write(path.clone(), text)?;
+            }
+        }
         write("README.md".into(), self.readme(plan, manifest))?;
         let questions = if manifest.engine.is_some() {
             format!("{} in the engine repository", super::DATA_FILE)
@@ -381,9 +419,14 @@ impl NewGame {
     }
 
     fn readme(&self, plan: &Plan, manifest: &GameManifest) -> String {
+        let starter = plan.template.crate_dir.as_deref();
         let mut out = format!(
-            "# {}\n\n`{}` is a game plugin with a program, `{}`, that the studio's Play runs.{DOES_NOTHING_YET}\n\nMade with the new-game questions on {}.",
-            plan.name, plan.crate_name, plan.slug, manifest.created
+            "# {}\n\n`{}` is a game plugin with a program, `{}`, that the studio's Play runs.{}\n\nMade with the new-game questions on {}.",
+            plan.name,
+            plan.crate_name,
+            plan.slug,
+            if starter.is_some() { "" } else { DOES_NOTHING_YET },
+            manifest.created
         );
         if plan.description.is_empty() {
             out.push_str("\n\n");
@@ -401,12 +444,18 @@ impl NewGame {
                 effect.names.join(", ")
             ));
         }
-        out.push_str(&format!(
-            "\n## Template\n\n{}: {}.{STARTER_ARRIVES}{}.{NO_GAMEPLAY_CODE}\n",
-            plan.template.name,
-            plan.template.starter.trim_end_matches('.'),
-            plan.template.arrives
-        ));
+        match starter {
+            Some(crate_dir) => out.push_str(&format!(
+                "\n## Template\n\n{}: {} The game starts with the template's starter code, copied from the engine's `engine/{crate_dir}` with the game's names. It is the game's own code now: change it as the game needs.\n",
+                plan.template.name, plan.template.starter,
+            )),
+            None => out.push_str(&format!(
+                "\n## Template\n\n{}: {}.{STARTER_ARRIVES}{}.{NO_GAMEPLAY_CODE}\n",
+                plan.template.name,
+                plan.template.starter.trim_end_matches('.'),
+                plan.template.arrives
+            )),
+        }
         out.push_str("\n## Modules\n\n");
         for module in &plan.modules {
             let held = match &module.crate_name {
@@ -497,27 +546,93 @@ fn building_text(engine: &EngineRef) -> String {
     )
 }
 
-/// The root manifest of a game in its own repository: the game crate as in the engine's
-/// workspace, with the package fields the engine's workspace gave it written out, and a
-/// workspace whose engine crates all come from `engine`. `engine_manifest` is the engine's
-/// `engine/Cargo.toml`, for its edition and Rust version.
-pub fn repository_cargo_toml(plan: &Plan, engine: &EngineRef, engine_manifest: &str) -> String {
-    let package = |key: &str, fallback: &str| {
-        workspace_package_value(engine_manifest, key).unwrap_or_else(|| fallback.to_string())
+/// A crate manifest re-pinned for a repository of its own (MCP-17, MCP-18): its
+/// `{ workspace = true }` dependencies (normal, dev, build and target-specific) come from
+/// `engine` by git, and each `<key>.workspace = true` package line is written out from the
+/// engine's `[workspace.package]` in `engine_manifest`, the engine's `engine/Cargo.toml`. The
+/// licence is left out: the engine's is not the game's. A crate with no `rust-version` gets the
+/// engine's after its edition, as the repository builds with the engine's toolchain. The engine
+/// crates' lines keep the engine's `default-features = false`. Refuses a `workspace = true`
+/// dependency that is not an engine crate (a `path = "crates/..."` line in the engine's
+/// `[workspace.dependencies]`).
+pub fn pin_manifest(
+    crate_toml: &str,
+    engine: &EngineRef,
+    engine_manifest: &str,
+) -> Result<String, String> {
+    let engine_crates = engine_crates(engine_manifest);
+    let has_rust_version = section_lines(crate_toml, "[package]").any(|line| {
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim().starts_with("rust-version"))
+    });
+    let mut out = String::new();
+    let mut section = String::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: &str| -> Result<(), String> {
+        if !engine_crates.iter().any(|known| known == name) {
+            return Err(format!(
+                "{name} is a workspace dependency but not an engine crate at commit {}",
+                engine.rev
+            ));
+        }
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+        Ok(())
     };
-    let crate_toml = cargo_toml(plan);
-    let crate_toml = crate_toml.replace(
-        "version.workspace = true\nedition.workspace = true\nlicense.workspace = true\npublish.workspace = true\n",
-        &format!(
-            "version = \"0.1.0\"\nedition = \"{}\"\nrust-version = \"{}\"\npublish = false\n",
-            package("edition", "2024"),
-            package("rust-version", "1.99"),
-        ),
-    );
-    let mut out = crate_toml;
-    out.push_str("\n[workspace]\nresolver = \"3\"\n\n# Every engine crate at the same commit.\n[workspace.dependencies]\n");
+    for line in crate_toml.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed.to_string();
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let pair = trimmed
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()));
+        if section == "[package]"
+            && let Some((key, "true")) = pair
+            && let Some(field) = key.strip_suffix(".workspace")
+        {
+            if field == "license" {
+                continue;
+            }
+            let value = workspace_package_value(engine_manifest, field)
+                .ok_or_else(|| format!("the engine's [workspace.package] has no {field}"))?;
+            out.push_str(&format!("{field} = {value}\n"));
+            if field == "edition" && !has_rust_version {
+                let version = workspace_package_value(engine_manifest, "rust-version")
+                    .ok_or("the engine's [workspace.package] has no rust-version")?;
+                out.push_str(&format!("rust-version = {version}\n"));
+            }
+            continue;
+        }
+        let table = section.trim_matches(|c| c == '[' || c == ']');
+        if let Some((key, value)) = pair {
+            let in_deps = table.ends_with("dependencies");
+            if in_deps && value.replace(' ', "").contains("workspace=true") {
+                add(key)?;
+            } else if in_deps
+                && let Some(name) = key.strip_suffix(".workspace")
+                && value == "true"
+            {
+                add(name)?;
+            } else if key == "workspace"
+                && value == "true"
+                && let Some((deps, name)) = table.rsplit_once('.')
+                && deps.ends_with("dependencies")
+            {
+                add(name)?;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    names.sort();
     let lean = lean_crates(engine_manifest);
-    for name in &plan.crates {
+    out.push_str("\n[workspace]\nresolver = \"3\"\n\n# Every engine crate at the same commit.\n[workspace.dependencies]\n");
+    for name in &names {
         let features = if lean.contains(name) {
             ", default-features = false"
         } else {
@@ -528,13 +643,36 @@ pub fn repository_cargo_toml(plan: &Plan, engine: &EngineRef, engine_manifest: &
             engine.git, engine.rev
         ));
     }
-    out
+    Ok(out)
+}
+
+/// The lines of one table of a manifest.
+fn section_lines<'a>(manifest: &'a str, header: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut inside = false;
+    manifest.lines().filter(move |line| {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == header;
+            return false;
+        }
+        inside
+    })
+}
+
+/// The engine's own crates: the lines of `[workspace.dependencies]` with a path under
+/// `crates/`.
+fn engine_crates(manifest: &str) -> Vec<String> {
+    section_lines(manifest, "[workspace.dependencies]")
+        .filter_map(|line| line.split_once('='))
+        .filter(|(_, value)| value.replace(' ', "").contains("path=\"crates/"))
+        .map(|(name, _)| name.trim().to_string())
+        .collect()
 }
 
 /// Engine crates whose line in the engine's `[workspace.dependencies]` sets
 /// `default-features = false`. A game's workspace line keeps that, so a member can leave the
 /// defaults out as one in the engine's workspace can (KERN-16, AUD-12).
-fn lean_crates(manifest: &str) -> Vec<String> {
+pub fn lean_crates(manifest: &str) -> Vec<String> {
     let mut inside = false;
     let mut out = Vec::new();
     for line in manifest.lines() {
@@ -553,7 +691,7 @@ fn lean_crates(manifest: &str) -> Vec<String> {
     out
 }
 
-/// A string value in a manifest's `[workspace.package]`.
+/// A value in a manifest's `[workspace.package]`, as written: `"2024"` with its quotes.
 fn workspace_package_value(manifest: &str, key: &str) -> Option<String> {
     let mut inside = false;
     for line in manifest.lines() {
@@ -566,20 +704,29 @@ fn workspace_package_value(manifest: &str, key: &str) -> Option<String> {
             continue;
         };
         if inside && name.trim() == key {
-            return Some(value.trim().trim_matches('"').to_string());
+            return Some(value.trim().to_string());
         }
     }
     None
 }
 
-/// The game crate's manifest: the engine crates its modules need, nothing else.
-pub fn cargo_toml(plan: &Plan) -> String {
+/// The game crate's manifest: the engine crates its modules need, nothing else. `lean` is
+/// [`lean_crates`] of the engine manifest: `euc_client`'s workspace line leaves its defaults
+/// out (MCP-18), so a game made without a template crate turns them back on and builds as one
+/// made before that did.
+pub fn cargo_toml(plan: &Plan, lean: &[String]) -> String {
     let mut out = format!(
         "[package]\nname = \"{}\"\nversion.workspace = true\nedition.workspace = true\nlicense.workspace = true\npublish.workspace = true\n\n[dependencies]\n",
         plan.crate_name
     );
     for name in &plan.crates {
-        out.push_str(&format!("{name} = {{ workspace = true }}\n"));
+        if name == CLIENT_CRATE && lean.iter().any(|lean| lean == CLIENT_CRATE) {
+            out.push_str(&format!(
+                "{name} = {{ workspace = true, features = [\"default\"] }}\n"
+            ));
+        } else {
+            out.push_str(&format!("{name} = {{ workspace = true }}\n"));
+        }
     }
     // The program Play runs is named after the game's folder, as the playtest workflow expects.
     out.push_str(&format!(
@@ -638,13 +785,15 @@ fn play_text(plan: &Plan) -> String {
         .settings
         .iter()
         .any(|s| s.key == PIPELINE_KEY && s.value.as_str() == Some(PIPELINE_2D));
-    let shows = if two_d {
-        "an empty pixel canvas"
+    let shows = if plan.template.crate_dir.is_some() {
+        "the starter's scene"
+    } else if two_d {
+        "an empty pixel canvas until the game draws its own"
     } else {
-        "an empty lit scene"
+        "an empty lit scene until the game draws its own"
     };
     format!(
-        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `euc_client`, which shows {shows} until the game draws its own; Esc closes it. It loads its content through the client's `Content`: from `content/` under cargo, from the cook's `content.mpak` when packaged, or from the package or folder `{}_CONTENT` names. The studio's Play builds it and runs it through the engine's Play adapter, `euc_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
+        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `euc_client`, which shows {shows}; Esc closes it. It loads its content through the client's `Content`: from `content/` under cargo, from the cook's `content.mpak` when packaged, or from the package or folder `{}_CONTENT` names. The studio's Play builds it and runs it through the engine's Play adapter, `euc_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
         plan.slug,
         plan.crate_name.to_uppercase()
     )
@@ -665,6 +814,9 @@ pub fn main_rs(plan: &Plan) -> String {
         two_d,
     )
 }
+
+/// The game client, whose workspace line is lean (MCP-18).
+const CLIENT_CRATE: &str = "euc_client";
 
 /// The renderer setting that says whether a game is 2D, and its 2D value.
 const PIPELINE_KEY: &str = "r.pipeline";
@@ -793,6 +945,17 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
     let folder = root.join(GAMES_DIR).join(&manifest.slug);
     let mut sources = Vec::new();
     rust_files(&folder.join("src"), &mut sources);
+    let template = fs::read_to_string(root.join(DATA_FILE))
+        .ok()
+        .and_then(|text| NewGameData::from_ron(&text).ok())
+        .and_then(|data| data.template(&manifest.template).cloned())
+        .filter(|template| template.crate_dir.is_some());
+    if let Some(template) = template {
+        return GameProgress {
+            has_code: starter_changed(root, &template, manifest, &folder, &sources),
+            ..notes_progress(&folder)
+        };
+    }
     let scaffold = plugin_source(
         &manifest.name,
         &super::plan::plugin_name(&manifest.slug),
@@ -810,10 +973,48 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
     let has_code = sources.iter().any(|path| *path != lib && *path != main)
         || fs::read_to_string(&lib).is_ok_and(|text| text != scaffold)
         || fs::read_to_string(&main).is_ok_and(|text| text != program);
-    let mut progress = GameProgress {
+    GameProgress {
         has_code,
-        ..GameProgress::default()
+        ..notes_progress(&folder)
+    }
+}
+
+/// Whether a game made from a template with a crate has code of its own: a Rust file in `src/`
+/// that the template does not have, or one that differs from the template's with the game's
+/// names. The template is read from the working tree, so a template changed since the game was
+/// made counts too.
+fn starter_changed(
+    root: &Path,
+    template: &super::data::Template,
+    manifest: &GameManifest,
+    folder: &Path,
+    sources: &[PathBuf],
+) -> bool {
+    let Ok(files) = template_files(root, template, None) else {
+        return true;
     };
+    let names = GameNames {
+        name: &manifest.name,
+        slug: &manifest.slug,
+        crate_name: &manifest.crate_name,
+        plugin: super::plan::plugin_name(&manifest.slug),
+    };
+    let starter: BTreeMap<PathBuf, String> = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("src/") && path.ends_with(".rs"))
+        .map(|(path, text)| (folder.join(path), fill_names(text, &template.id, &names)))
+        .collect();
+    sources.len() != starter.len()
+        || sources.iter().any(|path| {
+            starter
+                .get(path)
+                .is_none_or(|text| fs::read_to_string(path).ok().as_ref() != Some(text))
+        })
+}
+
+/// Which of the game's design notes are Decided and which Open.
+fn notes_progress(folder: &Path) -> GameProgress {
+    let mut progress = GameProgress::default();
     let mut notes: Vec<(String, String)> = fs::read_dir(folder.join("docs"))
         .into_iter()
         .flatten()

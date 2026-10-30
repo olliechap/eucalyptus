@@ -453,6 +453,7 @@ mod tests {
                 "test",
                 "test 2d client",
                 "test no opus cook",
+                "test templates",
                 "determinism",
                 "layer check",
                 "server check",
