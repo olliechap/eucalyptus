@@ -56,8 +56,10 @@ pub fn check_server(root: &Path) -> Result<(usize, usize), String> {
 }
 
 /// Checks that each crate in `rules`, built with no default features, links none of its listed
-/// packages. `Ok` carries the number of rules checked; `Err` lists one line per crate and
-/// package, with the path from the crate to it.
+/// packages, and that its own dev-dependencies turn on none of its features: `--all-targets`
+/// builds them too, and Cargo unifies what they ask for into the crate, so a dev-dependency
+/// back onto it with its defaults would make every no-default-features check a full build.
+/// `Ok` carries the number of rules checked; `Err` lists one line per problem, with its path.
 pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, String> {
     let meta = Metadata::parse(json)?;
     let mut errors = Vec::new();
@@ -76,6 +78,24 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
                     target.name,
                     meta.path(&parents, found).join(" -> ")
                 ));
+            }
+        }
+        let (parents, enabled) = meta.closure_with_dev(root);
+        for (id, package) in parents.keys().map(|id| (id, &meta.packages[id])) {
+            let edges = meta.active_edges(id, package, &enabled[id], id == root);
+            for (target, features) in edges {
+                if target == *root && !features.is_empty() {
+                    let features: Vec<String> =
+                        features.iter().map(|f| format!("\"{f}\"")).collect();
+                    let mut path = meta.path(&parents, id);
+                    path.push(crate_name.to_string());
+                    errors.push(format!(
+                        "{crate_name} without default features has {} turned on by a \
+                         dev-dependency: {}",
+                        features.join(", "),
+                        path.join(" -> ")
+                    ));
+                }
             }
         }
     }
@@ -198,8 +218,10 @@ struct Package {
     deps: Vec<DepDecl>,
 }
 
-/// One normal-dependency entry of a manifest.
+/// One normal-dependency or dev-dependency entry of a manifest.
 struct DepDecl {
+    /// A dev-dependency: built only for the package's own tests, examples and benches.
+    dev: bool,
     /// The name features refer to it by: the rename if there is one.
     key: String,
     package: String,
@@ -207,6 +229,9 @@ struct DepDecl {
     default_features: bool,
     features: Vec<String>,
 }
+
+/// Package id to the package that first pulled it in (`None` for the root).
+type Parents = BTreeMap<String, Option<String>>;
 
 struct Metadata {
     packages: BTreeMap<String, Package>,
@@ -241,16 +266,20 @@ impl Metadata {
             }
             let mut deps = Vec::new();
             for dep in array(package, "dependencies")? {
-                // `null` is a normal dependency; "dev" and "build" never reach the binary.
-                if !dep.get("kind").is_none_or(Value::is_null) {
-                    continue;
-                }
+                // `null` is a normal dependency. "dev" and "build" never reach the binary; dev
+                // edges are kept for the lean check's own-dev-dependency walk.
+                let dev = match dep.get("kind").and_then(Value::as_str) {
+                    None => false,
+                    Some("dev") => true,
+                    Some(_) => continue,
+                };
                 let name = string(dep, "name")?;
                 let key = dep
                     .get("rename")
                     .and_then(Value::as_str)
                     .map_or_else(|| name.clone(), str::to_string);
                 deps.push(DepDecl {
+                    dev,
                     key,
                     package: name,
                     optional: dep.get("optional").and_then(Value::as_bool) == Some(true),
@@ -289,9 +318,10 @@ impl Metadata {
             let mut edges = BTreeMap::new();
             for dep in array(node, "deps")? {
                 let pkg = string(dep, "pkg")?;
-                let normal = array(dep, "dep_kinds")?
-                    .iter()
-                    .any(|kind| kind.get("kind").is_none_or(Value::is_null));
+                let normal = array(dep, "dep_kinds")?.iter().any(|kind| {
+                    kind.get("kind")
+                        .is_none_or(|kind| kind.is_null() || kind == "dev")
+                });
                 let Some(target) = packages.get(&pkg).filter(|_| normal) else {
                     continue;
                 };
@@ -313,7 +343,23 @@ impl Metadata {
 
     /// Every package a build of `root` with `features` links, each with the package that first
     /// pulled it in.
-    fn closure(&self, root: &str, features: BTreeSet<String>) -> BTreeMap<String, Option<String>> {
+    fn closure(&self, root: &str, features: BTreeSet<String>) -> Parents {
+        self.walk(root, features, false).0
+    }
+
+    /// Every package a build of `root`'s own tests links with no features asked for: its
+    /// dev-dependencies join, though theirs do not. Also gives the features each package ends
+    /// up with.
+    fn closure_with_dev(&self, root: &str) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
+        self.walk(root, BTreeSet::new(), true)
+    }
+
+    fn walk(
+        &self,
+        root: &str,
+        features: BTreeSet<String>,
+        root_dev: bool,
+    ) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
         let mut parents = BTreeMap::from([(root.to_string(), None)]);
         let mut enabled: BTreeMap<String, BTreeSet<String>> =
             BTreeMap::from([(root.to_string(), features)]);
@@ -322,7 +368,8 @@ impl Metadata {
             let Some(package) = self.packages.get(&id) else {
                 continue;
             };
-            for (target, features) in self.active_edges(&id, package, &enabled[&id]) {
+            let dev = root_dev && id == root;
+            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev) {
                 let first = !parents.contains_key(&target);
                 if first {
                     parents.insert(target.clone(), Some(id.clone()));
@@ -336,16 +383,17 @@ impl Metadata {
                 }
             }
         }
-        parents
+        (parents, enabled)
     }
 
-    /// The dependencies `package` links with `requested` features on, and the features it
-    /// asks each of them for.
+    /// The dependencies `package` links with `requested` features on, its dev-dependencies too
+    /// when `dev`, and the features it asks each of them for.
     fn active_edges(
         &self,
         id: &str,
         package: &Package,
         requested: &BTreeSet<String>,
+        dev: bool,
     ) -> Vec<(String, BTreeSet<String>)> {
         let optional: BTreeSet<&str> = package
             .deps
@@ -400,7 +448,7 @@ impl Metadata {
         let edges = self.resolved.get(id);
         let mut out = Vec::new();
         for dep in &package.deps {
-            if dep.optional && !on_deps.contains(&dep.key) {
+            if (dep.dev && !dev) || (dep.optional && !on_deps.contains(&dep.key)) {
                 continue;
             }
             let extern_name = dep.key.replace('-', "_");
@@ -425,7 +473,7 @@ impl Metadata {
     }
 
     /// Package names from the root to `id`.
-    fn path(&self, parents: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
+    fn path(&self, parents: &Parents, id: &str) -> Vec<String> {
         let mut path = vec![self.packages[id].name.clone()];
         let mut at = id.to_string();
         while let Some(Some(parent)) = parents.get(&at) {
@@ -514,6 +562,27 @@ mod tests {
                 .collect();
             self.nodes
                 .push(json!({"id": format!("{name}#0.1.0"), "deps": resolve_deps}));
+            self
+        }
+
+        /// A dev-dependency of `name` on `dep` that asks for `features` (and its defaults
+        /// unless `default` is false).
+        fn dev_dep(
+            &mut self,
+            name: &str,
+            dep: &str,
+            default: bool,
+            features: &[&str],
+        ) -> &mut Self {
+            let id = format!("{name}#0.1.0");
+            let package = self.packages.iter_mut().find(|p| p["id"] == id).unwrap();
+            package["dependencies"].as_array_mut().unwrap().push(json!({
+                "name": dep, "kind": "dev", "rename": null, "optional": false,
+                "uses_default_features": default, "features": features, "target": null}));
+            let node = self.nodes.iter_mut().find(|n| n["id"] == id).unwrap();
+            node["deps"].as_array_mut().unwrap().push(json!({
+                "name": dep, "pkg": format!("{dep}#0.1.0"),
+                "dep_kinds": [{"kind": "dev", "target": null}]}));
             self
         }
 
@@ -774,5 +843,60 @@ mod tests {
         );
         // The default build may link it.
         assert_eq!(check_lean(&client_workspace(false), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_lean_build_fails_when_its_own_dev_dependencies_turn_a_feature_on() {
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["euc_lighting", "rapier3d"])];
+        // A test helper that reaches the client with its defaults, and a self-dev-dependency
+        // that asks for `world`: either makes `--all-targets` build the 3D stack.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"default": ["world"], "world": ["dep:euc_lighting"]}),
+                &[("euc_lighting", true, true, &[])],
+                &["euc_helper"],
+            )
+            .add(
+                "euc_helper",
+                Some("tool"),
+                json!({}),
+                &[("euc_client", false, true, &[])],
+                &[],
+            )
+            .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_client without default features has \"default\" turned on by a \
+             dev-dependency: euc_client -> euc_helper -> euc_client"
+        );
+        let mut json = client_workspace(true);
+        let mut fixture = Fixture {
+            packages: json["packages"].as_array().unwrap().clone(),
+            nodes: json["resolve"]["nodes"].as_array().unwrap().clone(),
+            members: vec!["euc_client#0.1.0".into()],
+        };
+        fixture.dev_dep("euc_client", "euc_client", true, &["world"]);
+        json = fixture.json();
+        assert_eq!(
+            check_lean(&json, rules).unwrap_err(),
+            "euc_client without default features has \"default\", \"world\" turned on by a \
+             dev-dependency: euc_client -> euc_client"
+        );
+        // A dev-dependency that asks for none of the client's features is fine.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"default": ["world"], "world": ["dep:euc_lighting"]}),
+                &[("euc_lighting", true, true, &[])],
+                &[],
+            )
+            .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        fixture.dev_dep("euc_client", "euc_client", false, &[]);
+        assert_eq!(check_lean(&fixture.json(), rules), Ok(1));
     }
 }

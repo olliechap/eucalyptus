@@ -41,8 +41,8 @@
 //!
 //! The 3D world features, [`WorldFeatures`] and [`EmptyScene`] need the `world` feature, on by
 //! default. A 2D game builds with `default-features = false`: its client links the canvas, the
-//! UI, input, sound and settings, and none of characters, materials, lighting, the sky, particles,
-//! post or physics; it refuses the 3D pipelines with [`NO_WORLD`].
+//! UI, input, sound and settings, and none of characters, materials, lighting, the sky, particles
+//! or physics; it refuses the 3D pipelines with [`NO_WORLD`].
 
 #![forbid(unsafe_code)]
 

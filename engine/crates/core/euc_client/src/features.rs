@@ -31,7 +31,8 @@ use euc_vfx::{Vfx, VfxFeature};
 
 /// What a 2D client (built without the `world` feature) says when asked for the 3D pipelines or
 /// features.
-pub const NO_WORLD: &str = "this client was built without the `world` feature of euc_client;      it draws only the 2D pipeline (forward2d)";
+pub const NO_WORLD: &str = "this client was built without the `world` feature of euc_client; \
+                             it draws only the 2D pipeline (forward2d)";
 
 /// The shading models besides the standard one that the world features register, for lighting
 /// to evaluate and material graphs to name: the skin, eye and teeth models characters write

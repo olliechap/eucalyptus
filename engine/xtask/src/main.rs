@@ -163,7 +163,7 @@ fn check_server() {
         ),
         Err(err) => {
             eprintln!("{err}");
-            eprintln!("server check failed: shared and server crates must build without presentation code");
+            eprintln!("server check failed: shared and server crates must build without presentation code, and lean builds without what they leave out");
             std::process::exit(1);
         }
     }
