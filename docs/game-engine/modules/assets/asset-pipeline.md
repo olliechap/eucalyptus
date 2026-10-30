@@ -46,6 +46,25 @@
 
 **Done (Opus behind a default feature, AUD-12, review).** The pipeline's `opus` feature (default) turns on `euc_audio_codec`'s encoder; the `eucalyptus-cook` binary requires it. The project setting `snd.cook_opus` (default `true`) sends long sounds to IMA ADPCM instead of Opus when `false` and refuses an asset whose `codec` is `opus`. A build without the feature cooks by the same setting and errors on any sound that resolves to Opus with `NO_OPUS_COOK`, which names the feature and the setting. The setting shows in a sound's cache key only when it is off, so existing keys and cooked bytes are unchanged.
 
+**Done (sprite sheets, APIPE-17, review).** Two formats join `AssetFormat`. `Json` (`.json`) is plain data: not imported, so the cook packs it as it is and `Content::read` and `text` return it, exactly as before. `SpriteSheet` (`.sheet.json`, matched ignoring case before the plain extension) is a sprite sheet description, imported by the sprite sheet importer (`sprite_sheet.rs`) into `types::SPRITE_SHEET`: a regridded sRGB RGBA8 texture laid out as the renderer's `SpriteSheet` expects (`directions` rows per clip, frames along each row, clips stacked down), its anchor, its direction order and its clips (frame durations in milliseconds, play mode, repeat count, named events on frames). The only producer read today is Aseprite's JSON export (`meta.app` is `https://www.aseprite.org/`); any other producer is refused with an error naming the file and the `meta.app` found. The importer maps Aseprite as follows:
+
+| Aseprite | Sheet |
+|---|---|
+| `frames` as an array or a hash (a hash in document order) | the frames, in order |
+| `sourceSize` | the frame size; every frame must share it |
+| `frame`, `spriteSourceSize`, `rotated` | where each frame is copied from; trimmed frames return to their place; `rotated: true` is refused |
+| `duration` | `durations_ms` |
+| `meta.frameTags[].name` | `clip` for one row, or `clip/<n>` for direction row `n`; every clip has every row with the same frame count; 1, 2, 4, 8 or 16 rows |
+| `meta.frameTags[].direction` | `ClipMode`: `forward`, `reverse`, `pingpong`, `pingpong_reverse` |
+| `meta.frameTags[].repeat` | `repeat`, from a number or a numeric string; absent or empty loops forever |
+| `meta.frameTags[].data` | events, as `event: name@frame, name@frame` |
+| `meta.slices[]` named `anchor` | the anchor (bounds origin plus pivot); otherwise the importer setting `anchor`; otherwise bottom centre |
+| `meta.image` | the PNG, in the JSON's folder or below (absolute paths and `..` are refused), a build reference of the sheet |
+| no `frameTags` | every frame is one clip named `default` |
+| frames outside every tag | left out, with a warning |
+
+The per-asset importer settings are `directions`, `direction_first` (radians, default π/2), `direction_clockwise` (default false) and `anchor` (`"x, y"`). Sizes are checked before allocating: the JSON at most 16 MiB, at most 65,536 frames, the regridded texture at most 8192 a side, within `MAX_IMAGE_PIXELS`, and at most 16 times the PNG's pixels (or 1024 by 1024 if that is larger). The record is `MSPR` version 1 in a fixed little-endian layout with the RGBA bytes stored as they are, since the package compresses them; it is never block-compressed. The PNG is a build edge of the sheet, so hot reload recooks the sheet when the PNG changes. `ClipIr::frame_at` and `events_between` use integer milliseconds only. Ping-pong clips do not repeat their end frames (0 1 2 1 0 1 2 …), and for them `repeat` counts one-way passes, as Aseprite plays them: `repeat: 2` plays 0 1 2 1 0. `Content::sprite_sheet` returns the same sheet from a folder (imported as the cook does) and from a package, and `euc_renderer`'s `SpriteSheet::from_ir` uploads it to a canvas. The importer joins the robustness runs (JSON, image and record mutations).
+
 **Still to do.** The partitioned BC7 and BC6H modes (four channels that vary independently reach about 34 dB with BC7 mode 6 alone, and HDR channels that cross reach a worst of half a stop with BC6H mode 11), ASTC, BC1 to BC3 and Basis KTX2 files, DDS, USD and Alembic. glTF morph targets are not imported; their weight tracks are. Audio import beyond WAV and loudness normalisation, the shared cache, the cook farm (so `auto` never sends a batch away), the determinism sandbox (the verify sample re-cooks in the same process) and coverage-guided fuzz jobs. OpenUSD is not a dependency. Its licence is not chosen. Generated tangents follow MikkTSpace's method but are not bit-identical to it, so a normal map baked against MikkTSpace can differ slightly at seams. `Content` loads whole assets and blocks until their reads finish, so a game loads before it plays; it does not stream texture mips or mesh levels by distance. `Content::texture` still decodes compressed textures to RGBA8 for CPU users; the GPU path uses `Content::cooked_texture`. The standard material's normal unpack reads three channels, so a BC5 normal map uploaded as blocks needs a two-channel unpack (`NormalMapUnpack { two_channel: true }`) in the material that samples it.
 
 ## Purpose and scope

@@ -2135,3 +2135,173 @@ fn lossy_or_wide_data_sources_are_refused() {
 fn ne_bytes(samples: &[u16]) -> Vec<u8> {
     samples.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
+
+/// A two-frame Aseprite sheet at `chars/hero.sheet.json` and its PNG.
+fn write_sheet(project: &Project, grey_scale: u32) {
+    use crate::sprite_sheet::tests::{aseprite, frame};
+    let rgba: Vec<u8> = (0..8u32)
+        .flat_map(|i| {
+            let v = ((i % 4 / 2 + 1) * grey_scale) as u8;
+            [v, v, v, 255]
+        })
+        .collect();
+    project.write("chars/hero.png", &encode_png(4, 2, &rgba).unwrap());
+    let doc = aseprite(
+        vec![
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+            frame([2, 0, 2, 2], [0, 0], [2, 2], 150),
+        ],
+        serde_json::json!({ "frameTags": [
+            { "name": "idle", "from": 0, "to": 1, "direction": "pingpong", "data": "event: blink@1" }
+        ] }),
+    );
+    project.write(
+        "chars/hero.sheet.json",
+        &serde_json::to_vec_pretty(&doc).unwrap(),
+    );
+}
+
+#[test]
+fn sheet_json_is_its_own_format() {
+    use crate::AssetFormat;
+    let of = |p: &str| AssetFormat::of(Path::new(p));
+    assert_eq!(of("chars/a.sheet.json"), Some(AssetFormat::SpriteSheet));
+    assert_eq!(of("chars/A.SHEET.JSON"), Some(AssetFormat::SpriteSheet));
+    assert_eq!(of("chars/a.json"), Some(AssetFormat::Json));
+    assert_eq!(of("chars/sheet.json"), Some(AssetFormat::Json));
+    assert!(AssetFormat::SpriteSheet.imported() && !AssetFormat::Json.imported());
+    assert_eq!(
+        crate::cook::importer_for("a.sheet.json").map(|(t, _, _)| t),
+        Some(types::SPRITE_SHEET)
+    );
+    assert_eq!(crate::cook::importer_for("a.json"), None);
+}
+
+#[test]
+fn sheet_cook_twice_identical() {
+    // Two projects, so the second cook shares no cache with the first.
+    let cook = |name: &str| {
+        let project = Project::new(name);
+        write_sheet(&project, 60);
+        let report = dev_cook(&project, &project.cooker());
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        artifact(&report, "chars/hero.sheet.json").bytes.clone()
+    };
+    let first = cook("sheet-twice-a");
+    assert_eq!(first, cook("sheet-twice-b"));
+    let sheet = crate::SpriteSheetIr::decode(&first).unwrap();
+    assert_eq!(sheet.texture_size, [4, 2]);
+    assert_eq!(sheet.clips[0].events[0].name, "blink");
+}
+
+#[test]
+fn png_is_a_build_reference_of_the_sheet() {
+    let project = Project::new("sheet-edges");
+    write_sheet(&project, 60);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let sheet = db.by_path("chars/hero.sheet.json").unwrap();
+    let png = db.by_path("chars/hero.png").unwrap();
+    assert_eq!(db.get(sheet).unwrap().type_id, types::SPRITE_SHEET);
+    assert_eq!(
+        db.graph().edges(sheet),
+        [(png, euc_asset_db::EdgeKind::Build)]
+    );
+    // Editing the PNG re-cooks the sheet.
+    let vfs = Vfs::new();
+    let mut hot = HotReload::new(&cooker, target);
+    assert!(hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap()
+        .is_empty());
+    let before = db.get(sheet).unwrap().cooked[0].hash;
+    write_sheet(&project, 70);
+    let changes = hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap();
+    let change = changes.iter().find(|c| c.path == "chars/hero.png").unwrap();
+    assert!(change.recooked.contains(&sheet), "{changes:?}");
+    assert_ne!(db.get(sheet).unwrap().cooked[0].hash, before);
+}
+
+#[test]
+fn content_sprite_sheet_folder_matches_package() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("sheet-content");
+    write_sheet(&project, 60);
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    let loose = folder.sprite_sheet("chars/hero.sheet.json").unwrap();
+    assert_eq!(
+        package.sprite_sheet("chars/hero.sheet.json").unwrap(),
+        loose
+    );
+    assert_eq!(loose.clips[0].mode, crate::ClipMode::PingPong);
+    for content in [&folder, &package] {
+        let err = content
+            .read("chars/hero.sheet.json")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Content::sprite_sheet"), "{err}");
+    }
+}
+
+#[test]
+fn plain_json_stays_a_plain_file() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("plain-json");
+    write_sheet(&project, 60);
+    project.write("chars/hero.stats.json", b"{\"speed\": 3}");
+    let mut db = project.db();
+    db.ensure_source(
+        "chars/hero.stats.json",
+        types::FILE,
+        euc_asset_db::ImporterMeta {
+            name: "file".into(),
+            version: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(
+        db.get(db.by_path("chars/hero.stats.json").unwrap())
+            .unwrap()
+            .type_id,
+        types::FILE
+    );
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    for content in [&folder, &package] {
+        assert_eq!(
+            content.text("chars/hero.stats.json").unwrap(),
+            "{\"speed\": 3}"
+        );
+    }
+}

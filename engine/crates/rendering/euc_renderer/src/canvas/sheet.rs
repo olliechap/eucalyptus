@@ -1,6 +1,8 @@
 //! Sprite sheets: frames of one size in a canvas texture, with rows for facings.
 
-use super::{CanvasQuad, CanvasTexture};
+use euc_asset_pipeline::SpriteSheetIr;
+
+use super::{Canvas2d, CanvasQuad, CanvasTexture};
 
 /// Which row of a sheet faces which way. Angles are radians from +x toward +y (y down), so they
 /// grow clockwise as seen: 0 is right, π/2 is down.
@@ -83,6 +85,37 @@ impl SpriteSheet {
             clips: rows / directions,
             bounds: Vec::new(),
         })
+    }
+
+    /// Uploads a cooked sheet's texture to `canvas` and returns the sheet, with opaque bounds
+    /// (APIPE-17). The sheet is checked as [`SpriteSheet::new`] checks it before anything is
+    /// uploaded.
+    pub fn from_ir(canvas: &Canvas2d, ir: &SpriteSheetIr) -> Result<SpriteSheet, String> {
+        let order = DirectionOrder {
+            first: ir.first,
+            clockwise: ir.clockwise,
+        };
+        let checked = Self::new(
+            CanvasTexture(u32::MAX),
+            ir.texture_size,
+            ir.frame,
+            ir.directions,
+            order,
+            ir.anchor,
+        )?;
+        if checked.clips as usize != ir.clips.len() {
+            return Err(format!(
+                "the sheet's texture holds {} clips but it names {}",
+                checked.clips,
+                ir.clips.len()
+            ));
+        }
+        let [w, h] = ir.texture_size;
+        let texture = canvas.add_texture(w, h, ir.rgba.clone())?;
+        let sheet = SpriteSheet { texture, ..checked };
+        sheet
+            .with_bounds(&ir.rgba)
+            .inspect_err(|_| canvas.remove_texture(texture))
     }
 
     /// The number of clips stacked down the texture.
@@ -397,5 +430,60 @@ mod tests {
                 assert_eq!(s.direction_for([a, b]), row, "{order:?} row {row}");
             }
         }
+    }
+
+    #[test]
+    fn from_ir_matches_new_and_bounds() {
+        use euc_asset_pipeline::{ClipIr, ClipMode};
+        let mut rgba = vec![0u8; 8 * 4 * 4];
+        rgba[((2 * 8 + 1) * 4 + 3) as usize] = 255;
+        let clip = ClipIr {
+            name: "idle".into(),
+            durations_ms: vec![100, 100],
+            mode: ClipMode::Forward,
+            repeat: None,
+            events: Vec::new(),
+        };
+        let ir = SpriteSheetIr {
+            rgba: rgba.clone(),
+            texture_size: [8, 4],
+            frame: [4, 4],
+            directions: 1,
+            first: DirectionOrder::DOWN_CCW.first,
+            clockwise: false,
+            anchor: [2, 4],
+            clips: vec![clip.clone()],
+        };
+        let canvas = Canvas2d::default();
+        let sheet = SpriteSheet::from_ir(&canvas, &ir).unwrap();
+        let want = SpriteSheet::new(
+            sheet.texture,
+            [8, 4],
+            [4, 4],
+            1,
+            DirectionOrder::DOWN_CCW,
+            [2, 4],
+        )
+        .unwrap()
+        .with_bounds(&rgba)
+        .unwrap();
+        assert_eq!(sheet, want);
+        assert_eq!(canvas.texture_size(sheet.texture), Some((8, 4)));
+        assert_eq!(sheet.opaque_bounds(0, 0, 0), Some([1, 2, 1, 1]));
+        // A sheet that does not divide, or whose clips do not match its rows, uploads nothing.
+        let bad = SpriteSheetIr {
+            frame: [3, 4],
+            ..ir.clone()
+        };
+        assert!(SpriteSheet::from_ir(&canvas, &bad).is_err());
+        let two = SpriteSheetIr {
+            clips: vec![clip.clone(), clip],
+            ..ir
+        };
+        assert!(SpriteSheet::from_ir(&canvas, &two).is_err());
+        assert_eq!(
+            canvas.texture_size(CanvasTexture(sheet.texture.0 + 1)),
+            None
+        );
     }
 }
