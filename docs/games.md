@@ -1,7 +1,8 @@
 # Games in their own repositories
 
 A game built on Eucalyptus lives in its own repository and depends on the engine's crates by git.
-It never forks an `euc_*` crate. This page says how to set that up. The studio's repository is the
+It never forks an `euc_*` crate. This page says how to set that up. The `games_create` tool
+(and the studio's New game page) makes such a repository with all of this in place (MCP-17). The studio's repository is the
 working example: its root `Cargo.toml` pins the engine this way.
 
 ## Depend on the engine
@@ -22,14 +23,16 @@ euc_math = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine com
 Each member crate then names them with `euc_client = { workspace = true }`. Use the same `rev` on
 every line, so the game builds against one engine. Set the workspace's `resolver` as shown: a
 virtual workspace otherwise uses resolver 1, which turns dev-dependency features on in normal
-builds. Copy the engine's `engine/Cargo.lock` into a new game before its first build, so it starts
-from the crates.io versions the engine is tested with.
+builds. When the engine commit has an `engine/Cargo.lock`, copy it into a new game before its first build,
+so it starts from the crates.io versions the engine resolved; the engine does not commit one
+today, so the first build resolves its own. Commit the `Cargo.lock` that build writes.
 
 Cargo finds a package by name anywhere in a git repository (the Cargo book, "Specifying
 dependencies from git repositories"). That is why the crates resolve from `engine/crates/...`
 with no manifest at the repository root, and there will not be one.
 
-To move to a newer engine, change the `rev` on every line; the next build fetches it. Do not run a
+To move to a newer engine, change the `rev` on every line, and take the engine's `engine/Cargo.lock`
+at the new commit if it has one; the next build fetches it. Do not run a
 bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 
