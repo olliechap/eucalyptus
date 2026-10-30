@@ -1384,7 +1384,7 @@ fn cook_opus_off_rejects_an_opus_asset() {
 #[cfg_attr(miri, ignore)]
 fn no_opus_build_refuses_opus_cook() {
     // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
-    assert!(!euc_audio_codec::OPUS, "this build links the Opus encoder");
+    const { assert!(!euc_audio_codec::OPUS, "this build links the Opus encoder") };
     let opus = crate::audio_cook::OpusCookSettings::default();
     let long = decode_wav(&tone_wav(48_000 * 11, 48_000, 1, false)).unwrap();
     let err = crate::audio_cook::cook_sound(&long, &Default::default(), &opus).unwrap_err();

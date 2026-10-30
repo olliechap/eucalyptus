@@ -179,6 +179,8 @@ fn gpu_frame_gauge_is_published() {
     client.begin_frame();
     assert!(!client.metrics().has_gauge(GPU));
     assert!(!measured(&client));
+}
+
 /// Mono Opus media of one packet whose payload is never decoded: valid to the container, so a
 /// build without the decoder reads its header and refuses only the decode.
 #[cfg(not(feature = "opus"))]
@@ -208,7 +210,7 @@ fn one_packet_opus_media() -> Vec<u8> {
 #[test]
 fn no_opus_build_names_the_feature() {
     // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
-    assert!(!euc_audio_codec::OPUS, "this build links the Opus decoder");
+    const { assert!(!euc_audio_codec::OPUS, "this build links the Opus decoder") };
     let media = one_packet_opus_media();
     let format = euc_audio_codec::media_format(&media).unwrap();
     assert_eq!(format.codec, euc_audio_codec::MediaCodec::Opus);
