@@ -1,0 +1,19 @@
+[package]
+name = "euc_transport_attrs"
+description = "The `net` attribute key table, its value parser and codec plans, shared by #[derive(NetCodec)] and euc_transport."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

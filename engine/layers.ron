@@ -47,6 +47,14 @@
         "euc_input": 2,
         "euc_physics": 2,
         "euc_transport": 2,
+        // `#[derive(NetCodec)]`, re-exported by transport (TRAN-01).
+        "euc_transport_macros": 2,
+        // The `net` attribute key table, its value parser and the codec plan types, shared by
+        // `derive(NetCodec)` at compile time and transport's runtime parser over `FieldInfo::attrs`
+        // (REFL-04 decision: one key table per owner). Depends on no crate. At L2, not L0, so no
+        // crate below transport, reflection included, can interpret `net` keys (REFL-D5;
+        // TRAN-01 decision).
+        "euc_transport_attrs": 2,
         "euc_renderer": 3,
         "euc_materials": 3,
         "euc_post": 3,
@@ -186,6 +194,13 @@
         ("euc_ui", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).
         ("euc_audio_chip", "euc_audio"),
+        // `#[derive(NetCodec)]`, re-exported by transport (TRAN-01).
+        ("euc_transport", "euc_transport_macros"),
+        // The runtime `net` attribute parser uses the key table the derive checks with (TRAN-01;
+        // REFL-04 decision, one key table per owner).
+        ("euc_transport", "euc_transport_attrs"),
+        // The derive checks `#[net(..)]` and builds codec plans with transport's key table (TRAN-01).
+        ("euc_transport_macros", "euc_transport_attrs"),
         // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
         // and packaging-deployment specs).
         ("euc_client", "euc_package"),

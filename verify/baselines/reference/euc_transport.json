@@ -1,0 +1,45 @@
+{
+  "crate": "euc_transport",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_transport::bench_seal_send",
+      "metric": "Seal + send one 1,200 B datagram (ChaCha20-Poly1305, batched)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.2e-6,
+      "hard_limit": 2.4999999999999998e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/transport.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_transport::bench_recv_open",
+      "metric": "Receive + open + ack-process one datagram",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5e-6,
+      "hard_limit": 3e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/transport.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_transport::bench_bitpack",
+      "metric": "Bit packer: write 1M ranged 10-bit values",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0015,
+      "hard_limit": 0.003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/transport.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
