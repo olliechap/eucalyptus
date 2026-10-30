@@ -551,6 +551,60 @@ CPU copies are freed on `remove_texture` and not duplicated per update; the gaug
 when timing is off. The renderer spec states that the canvas keeps a CPU copy of each live texture
 (RAM equal to the textures' size) so it survives a device loss.
 
+### KERN-18 2D clients without the 3D importers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-16, AUD-12 | review |
+
+**Scope.** With `world` and `opus` off, `cargo tree -p euc_client --no-default-features -e
+normal` still lists `gltf`, `meshopt`, `ufbx`, `parry3d` and `euc_physics_cook`: `euc_client`
+depends on all of `euc_asset_pipeline`, and so does `euc_renderer`, which needs only
+`CookedTexture`, `TextureFormat` and `encode_png` at run time and the source loader for its 3D
+mesh previews. KERN-16's closure check passes because its list names `euc_physics` but none of
+these. Give `euc_asset_pipeline` a default `mesh` feature that holds the glTF, FBX and OBJ
+importers, mesh optimisation and meshlets, and the collider cook (with `euc_physics_cook`); a build
+without it refuses a mesh or scene source with an error naming the feature, as `opus` does for
+Opus. `euc_renderer` turns the pipeline's default features off and puts its mesh previews behind a
+`mesh-preview` feature of its own; `euc_client`'s `world` turns both on. Add `gltf`, `meshopt`,
+`ufbx`, `parry3d` and `euc_physics_cook` to KERN-16's 2D-forbidden list. A cook without `mesh`
+gives the same build id as one with it for content that has no meshes, so the physics cook's
+fingerprint joins the build id only when a collider was cooked. Commit the `Cargo.lock` change
+(BUILD-17).
+
+**Spec.** The runtime-kernel spec's Game client section; the asset-pipeline spec's cook targets
+and features; KERN-16; AUD-12 (the pattern for a default feature and its refusal message).
+
+**Built.** `euc_asset_pipeline` has a default `mesh` feature (`gltf`, `ufbx`, `meshopt`,
+`euc_physics_cook`); without it the importers, `optimize_mesh`, `build_meshlets`, `acmr`,
+`encode_cooked_mesh`, `SourceLoader::load_mesh` and the collider cook are not compiled, a scene
+source fails to cook and to load with `scene_import::mesh_off`. The collider format and cooker
+fingerprint join a package's build id only when the package holds a cooked collider, so content
+with no colliders gets the same build id from a build with or without `mesh`
+(`no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders`, run in both builds); this
+changes, once, the build id of existing packages without colliders. The importers' versions moved to `scene_import.rs` so cache keys
+do not change. `tools` and the cook binary require `mesh`; `euc_materials`, `euc_animation` and
+`euc_verify` turn it on, `euc_client`'s `world` turns it on, and `euc_renderer` keeps it off (its
+preview tests turn it on as a dev-dependency), so no renderer feature or type move was needed.
+`server::LEAN` forbids `euc_physics_cook`, `gltf`, `meshopt`, `parry3d` and `ufbx` in the
+`euc_client` and `euc_asset_pipeline` rows. A renderer row was not added: its own
+`test-scene` dev-dependency trips the rule that dev-dependencies turn on none of a lean crate's
+features, and the client's row covers its closure. The pre-merge pipeline gains `test no mesh
+cook`, which runs `no_mesh_build_refuses_scenes`.
+
+**Resolution (delegated review, 2026-10-30):** item 2 of Ollie's P3c decision (moving the
+cooked-texture types the renderer reads out of `euc_asset_pipeline`, in
+`reviews/2d-engine-recommendations-decision.md`) is deferred. The `mesh` feature already meets the goal: the
+2D client's normal closure provably links no importer (`server::LEAN`, `cargo tree`), so the move
+waits for the Follow-up below, when a simulation or server crate needs those types. Ollie marks
+this Decided.
+
+**Follow-ups.** `euc_renderer` still depends on `euc_asset_pipeline`, now without the importers,
+for `CookedTexture`, `TextureFormat` and `encode_png`; APIPE-17 (#263) adds `SpriteSheetIr` and
+`ClipIr` to that list, and `ClipIr`'s timing is meant for simulation code too. When a simulation or
+server crate needs them, move these runtime types into a format crate with no cook code, as
+`euc_physics_format` is for colliders (see `reviews/apipe17-pr263-review.md`, "For later WPs").
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

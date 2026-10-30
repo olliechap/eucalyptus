@@ -83,7 +83,7 @@ that same slice, then the streaming world.
 
 The **P3c** milestone (2D games) is not on P3b's gate, and nothing in P3b waits on it. It holds the
 engine work a 2D game in its own repository asked for on 2026-10-30 (decision record:
-`reviews/loop-run-recommendations-decision.md` on the project mount). Ollie chose on 2026-10-30 to
+`reviews/2d-engine-recommendations-decision.md` on the project mount). Ollie chose on 2026-10-30 to
 do it before P3b finishes, so it sits before P3b in `xtask plan`'s order and `plan --ready` lists
 its work first.
 

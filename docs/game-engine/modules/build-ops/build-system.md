@@ -65,7 +65,7 @@ use the same commands; a laptop and a CI runner differ only by profile and cache
 - Lints, `unsafe` allow-list audit, formatting.
 - Dependency policy: `cargo-deny`, `cargo-audit`, `cargo-vet`, licence allow-list (README §7.2).
 - Developer and agent setup, and warm workspace snapshots for orchestration.
-- Engine releases: a version and changelog per release, the engine pin a project records, and the format and check for patch sets in `.meridian/patches/` against that pin.
+- Engine releases: a version and changelog per release, the engine pin a project records, and the format and check for patch sets in `.euc/patches/` against that pin.
 
 **Out of scope (owned elsewhere)**
 
@@ -95,7 +95,7 @@ use the same commands; a laptop and a CI runner differ only by profile and cache
 15. **Setup and snapshots**: `xtask setup` installs the pinned toolchain, sccache, protobuf/shader compilers and platform SDKs declared by the profile. `xtask snapshot-workspace` writes a content-addressed tarball of `target/` warm state for orchestration.
 16. **Forge hook**: on pull-request open, start the pre-merge pipeline; on merge to `main`, start `xtask index`. Trailers required by orchestration are checked, not invented here.
 17. **Agent surface**: query profiles, run an allow-listed xtask, fetch the layer map and the last CI report.
-18. **Engine releases**: each release has a version and a changelog entry. A project records the engine pin it builds against (version and commit). A patch set in `.meridian/patches/` names the pin it applies to; `xtask` checks that every patch set applies cleanly to that pin and fails when the pin moves under it. This is a spec line only: patches are not in use yet.
+18. **Engine releases**: each release has a version and a changelog entry. A project records the engine pin it builds against (version and commit). A patch set in `.euc/patches/` names the pin it applies to; `xtask` checks that every patch set applies cleanly to that pin and fails when the pin moves under it. This is a spec line only: patches are not in use yet.
 
 ## How it works
 
@@ -322,7 +322,7 @@ pub enum BuildError {
 - **Warm snapshot**: `snapshots/<toolchain>/<profile>/<lock-hash>.tar.zst` of the incremental `target/` directories agents reuse. Content-addressed; not a git object.
 - **Cook report**: whatever the asset-pipeline CLI writes (`cook-report.json`); this module stores it as a step artefact and fails the step on ship-blocker rows.
 - **Schema stamp**: `xtask schema` writes `target/schemas/*.json` (component schemas, cvar registry `{name, type, default, range, doc, crate}`). Engine-mcp's `euc_knowledge` reads those files. This module does not define `SchemaExport`.
-- **Engine release and pin**: `CHANGELOG.md` entry per engine version; a project's engine pin records `{engine_version, engine_commit}`; a patch set directory under `.meridian/patches/` carries the pin it targets. Patch sets are not in use yet.
+- **Engine release and pin**: `CHANGELOG.md` entry per engine version; a project's engine pin records `{engine_version, engine_commit}`; a patch set directory under `.euc/patches/` carries the pin it targets. Patch sets are not in use yet.
 - **Settings**: `build.jobs` (0 = auto), `build.sccache` (true), `build.remote_exec` (false until v2), `build.pre_merge_timeout_min` (15), `build.affected_tests` (true).
 
 ## Integration points

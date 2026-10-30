@@ -41,10 +41,11 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
-    f16_to_f32, f32_to_f16, import_gltf_scene, import_obj, AssetError, AssetFormat, CompressedClip,
-    FbxWorker, PcmWav, Pixels, SceneIr, TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav, f16_to_f32, f32_to_f16,
+    AssetError, CompressedClip, PcmWav, Pixels, SceneIr, TextureIr, TextureUsage,
 };
+#[cfg(feature = "mesh")]
+use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
 /// Where a game's content comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -634,6 +635,7 @@ impl Content {
     }
 
     /// Imports a source scene, reading its buffers and images through the IO service.
+    #[cfg(feature = "mesh")]
     fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         let bytes = self.fetch_path(path, StreamCategory::World, scope)?;
         let format = AssetFormat::of(Path::new(path));
@@ -648,6 +650,12 @@ impl Content {
         import_gltf_scene(path, &bytes, &mut |rel: &str| {
             self.fetch_path(rel, StreamCategory::Geometry, scope)
         })
+    }
+
+    /// A build without `mesh` has no scene importers: a source scene is an error naming it.
+    #[cfg(not(feature = "mesh"))]
+    fn import_scene(&self, path: &str, _scope: &LoadingScope) -> Result<SceneIr, AssetError> {
+        Err(crate::scene_import::mesh_off(path))
     }
 
     /// A cooked scene and its parts, every part's read sent before the first is waited for.
