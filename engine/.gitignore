@@ -1,6 +1,7 @@
 /target
 **/*.rs.bk
-Cargo.lock
+# Only the workspace's own Cargo.lock is committed (BUILD-17); fixtures keep theirs out.
+*/**/Cargo.lock
 /target-*/
 # A game cooked from its own folder keeps its cache and cooked output there.
 /games/*/.eucalyptus/

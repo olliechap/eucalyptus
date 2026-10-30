@@ -5,6 +5,7 @@ mod determinism;
 mod filing;
 mod hot;
 mod layers;
+mod lockfile;
 mod plan;
 mod provenance;
 mod server;
@@ -15,6 +16,7 @@ fn main() {
     match args.next().as_deref() {
         Some("build") => build(args.collect()),
         Some("check-deps") => check_deps(),
+        Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
@@ -32,6 +34,7 @@ fn main() {
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
+            eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
@@ -383,6 +386,23 @@ fn check_settings(module: Option<String>) {
     } else {
         eprintln!("{} settings problems", problems.len());
         std::process::exit(1);
+    }
+}
+
+/// Checks that `Cargo.lock` is committed and matches what Cargo resolves (BUILD-17).
+fn check_lockfile() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match lockfile::check(&workspace_root(), &cargo) {
+        Ok(notes) => {
+            for note in notes {
+                println!("{note}");
+            }
+            println!("lockfile ok");
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }
 

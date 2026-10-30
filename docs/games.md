@@ -23,16 +23,18 @@ euc_math = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine com
 Each member crate then names them with `euc_client = { workspace = true }`. Use the same `rev` on
 every line, so the game builds against one engine. Set the workspace's `resolver` as shown: a
 virtual workspace otherwise uses resolver 1, which turns dev-dependency features on in normal
-builds. When the engine commit has an `engine/Cargo.lock`, copy it into a new game before its first build,
-so it starts from the crates.io versions the engine resolved; the engine does not commit one
-today, so the first build resolves its own. Commit the `Cargo.lock` that build writes.
+builds. A new game starts from the engine's `engine/Cargo.lock` at its `rev`, when the commit has
+one: copy it into the game before its first build, so it starts from the crates.io versions the
+engine's checks ran. The engine commits its lock (BUILD-17); a commit from before that has none,
+and the first build then resolves its own. The first build trims the lock to what the game uses.
+Commit the `Cargo.lock` that build writes.
 
 Cargo finds a package by name anywhere in a git repository (the Cargo book, "Specifying
 dependencies from git repositories"). That is why the crates resolve from `engine/crates/...`
 with no manifest at the repository root, and there will not be one.
 
 To move to a newer engine, change the `rev` on every line, and take the engine's `engine/Cargo.lock`
-at the new commit if it has one; the next build fetches it. Do not run a
+at the new commit, when it has one; the next build fetches the engine and trims the lock again. Do not run a
 bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 

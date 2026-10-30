@@ -360,7 +360,8 @@ Background (optional, outside this repository): 2D note 01.
 `engine_rev`, `engine_git` and `in_workspace` (both tools at version 2). Files at the repository
 root: the game crate's as before, `Cargo.toml` (also the workspace), `rust-toolchain.toml`,
 `.cargo/config.toml` and `.gitignore` (`REPOSITORY_FILES`), the engine's files read from the
-pinned commit, and its `Cargo.lock` when that commit has one. `game.ron`'s `engine` field records `git` and `rev`. Starter
+pinned commit, and its `Cargo.lock` when that commit has one (every commit from BUILD-17 on has
+one; the copy logic did not change). `game.ron`'s `engine` field records `git` and `rev`. Starter
 tasks go on the repository's own board. `new_game::repository` checks the URL, the default
 commit (on a remote-tracking branch), and that the folder is outside the engine checkout and its
 worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,

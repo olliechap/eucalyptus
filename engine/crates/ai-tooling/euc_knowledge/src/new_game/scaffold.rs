@@ -205,8 +205,8 @@ impl NewGame {
         check_outside_engine(&self.root, repository)?;
         // From the pinned commit, not the working tree: the game starts from what that commit
         // was tested with.
-        // The engine does not commit its lockfile today; a commit that has one hands it on, and
-        // the working tree's is never used.
+        // The engine commits its lockfile (BUILD-17), so the commit's lock is handed on; a commit
+        // from before that has none, and the working tree's is never used.
         check_commit(&self.root, &engine.rev)?;
         let required = |path: &str| {
             git_file(&self.root, &engine.rev, path)?
@@ -490,7 +490,7 @@ git-fetch-with-cli = true
 /// The README's Building section for a game in its own repository: BUILD-15's prerequisites.
 fn building_text(engine: &EngineRef) -> String {
     format!(
-        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. Commit the `Cargo.lock` the first build writes, so every build of the game uses the same versions. (When the engine commit has an `engine/Cargo.lock`, the game starts from it, and the build trims it to what the game uses.) To move to a newer engine, change the `rev` on every line and in `game.ron`, and take the engine's `engine/Cargo.lock` at the new commit if it has one; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
+        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. The game starts from the engine's `engine/Cargo.lock` at that commit, when the commit has one, so it builds with the versions the engine's checks ran; the first build trims it to what the game uses. Commit the `Cargo.lock` the first build writes, so every build of the game uses the same versions. To move to a newer engine, change the `rev` on every line and in `game.ron`, and take the engine's `engine/Cargo.lock` at the new commit, when it has one; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
         git = engine.git,
         rev = engine.rev,
         guide = "docs/games.md",
