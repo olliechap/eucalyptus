@@ -26,6 +26,7 @@ euc_math = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 euc_rhi = { workspace = true }
+font8x8 = { workspace = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

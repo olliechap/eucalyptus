@@ -189,6 +189,9 @@ cpal = { version = "0.18", default-features = false }
 gilrs = "0.11"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+# The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer
+# depends on it (deny.toml enforces it).
+font8x8 = { version = "=0.3.1", default-features = false }
 # The reflection derive (MIT OR Apache-2.0).
 syn = "2"
 quote = "1"

@@ -37,7 +37,7 @@ pub use agent_surface::{
 };
 pub use canvas::{
     canvas_to_window, canvas_viewport, window_to_canvas, BitmapFont, Canvas2d, Canvas2dFeature,
-    CanvasFrame, CanvasQuad, CanvasScale, CanvasTexture,
+    CanvasFrame, CanvasQuad, CanvasScale, CanvasTexture, DirectionOrder, SpriteSheet,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,
