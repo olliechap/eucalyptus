@@ -16,7 +16,7 @@ use std::process::Command;
 pub const BUILD_DIR: &str = "docs/game-engine/build";
 
 /// Milestones in build order.
-pub const MILESTONES: &[&str] = &["M0", "M1", "P3a", "P3b", "P4", "P5", "P6", "P7"];
+pub const MILESTONES: &[&str] = &["M0", "M1", "P3a", "P3b", "2D", "P4", "P5", "P6", "P7"];
 
 /// Sizes and their agent-days.
 pub const SIZES: &[(&str, f32)] = &[("XS", 0.5), ("S", 1.0), ("M", 2.0), ("L", 4.0), ("XL", 8.0)];

@@ -386,6 +386,21 @@ spawn parameter. The milestone is a placeholder for a person to set.
 **Spec.** Public API sketch (`set_param`); Impact system; gameplay-framework row of Integration
 points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
+### VFX-19 CPU particles on the canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| 2D | S | REND-19 | todo |
+
+**Scope.** A small CPU particle helper for 2D games: emitters spawn particles with position,
+velocity, drag, life, tint over life and a texture rectangle from seeded streams; the game steps
+them on its tick and gets canvas quads snapped to pixels, with REND-19's blend modes for sparks and
+smoke. Not the GPU particle system; no graph. Replaces the per-frame CPU work a 2D game does today
+for hand-stepped sparks, casings, dust and smoke.
+
+**Spec.** The VFX spec's CPU simulation target. Background (optional, outside this repository):
+2D note 11.
+
 ## Module rules for implementers
 
 1. Cosmetic randomness is seeded; the same seed gives the same particles at any frame rate.

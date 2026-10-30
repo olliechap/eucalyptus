@@ -799,6 +799,8 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
 - **Open question**: should streaming subscriptions (component change feeds) use MCP resource
   subscriptions or a separate binary channel for bandwidth? Lean: MCP subscriptions for v2,
   binary side channel only if measurements demand it.
+- **Open question: how starters stay correct** (MCP-18).
+  - **Resolution (delegated review, 2026-10-30):** starter templates are crates under `engine/templates/`, built and tested on their own by `xtask ci`, and `euc_knowledge` embeds their files for the scaffold. Templates without a crate keep today's empty scenes until they get one. See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.
 
 ## Design decisions
 
