@@ -196,7 +196,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | KERN-16 | todo |
+| P3c | M | KERN-16 | todo |
 
 **Goal.** A game that never plays Opus can build without libopus and CMake, while every game that
 does not opt out keeps Opus exactly as today. The codec, the mixer, the cook and the client each

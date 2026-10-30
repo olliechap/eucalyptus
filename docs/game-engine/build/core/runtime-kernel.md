@@ -381,7 +381,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | review |
+| P3c | S | — | review |
 
 **Goal.** A 2D game's client links the canvas, UI, input, sound and settings, and none of the 3D
 world features: `euc_client` gets a `world` feature, on by default, and a game built with
@@ -461,7 +461,7 @@ area: qa-lead approves the new step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| P3c | S | — | todo |
 
 **Goal.** `--shot` works on a machine that cannot open a window, a lost GPU device no longer
 blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to the CPU's.

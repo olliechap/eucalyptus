@@ -328,7 +328,7 @@ imports.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | XS | — | todo |
+| P3c | XS | — | todo |
 
 **Goal.** A person or agent starting a game in its own repository finds one page that says how to
 depend on the engine, and an old toolchain fails with a message that names the version.

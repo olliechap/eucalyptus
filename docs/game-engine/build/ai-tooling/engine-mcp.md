@@ -340,7 +340,7 @@ cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | BUILD-15 | todo |
+| P3c | M | BUILD-15 | todo |
 
 **Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
 as its own repository, as AGENTS.md says games now live, instead of a folder under
@@ -359,16 +359,18 @@ Background (optional, outside this repository): 2D note 01.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12 | todo |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12 | todo |
 
 **Scope.** Starter templates become real crates under `engine/templates/<id>/`, members of the
 engine workspace (not shipped, not `euc_*`), built, linted and tested by `xtask ci`, so a starter
 cannot rot (each template on its own with `-p`, since a workspace build unifies features and would
 turn `world` back on). Template crates are `publish = false`, `ships = false`, and get
-`engine/layers.ron` rows (protected: architect). The scaffold replaces one documented placeholder
-per kind, and a test checks that a scaffolded copy has none left. The scaffold copies a template's files with the game's names filled in (the files are
-compiled into `euc_knowledge` with `include_str!`), and templates without a crate keep today's
-empty scenes. The first is `2d_top_down`: a generated greybox map (no art), a TILE-06 world from
+`engine/layers.ron` rows (protected: architect). The scaffold copies a template's files (compiled
+into `euc_knowledge` with `include_str!`) and replaces one documented placeholder per kind with
+the game's names; a test checks that a scaffolded copy has none left. Templates without a crate
+keep today's empty scenes. Ollie plans to move the starters into repositories of their own later
+(2026-10-30), so a template depends only on engine crates by workspace dependency and holds
+nothing the engine's own crates use, so it can move out without changes. The first is `2d_top_down`: a generated greybox map (no art), a TILE-06 world from
 it, a GAME-33 walker driven by an `axis2d` action, a follow camera, the canvas drawing with
 REND-22's sheets and debug font, a sim on a fixed tick that the plugin (Play's Simulate) and the
 window both step, a `--shot` that works headless, and tests that run the sim without a GPU. The

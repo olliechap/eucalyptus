@@ -234,7 +234,7 @@ bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | — | todo |
+| P3c | M | — | todo |
 
 **Goal.** A 2D game asks for a path across a grid of cells with per-cell costs and gets a
 deterministic, bounded answer it can follow, smoothed by its own line-of-sight test, without a
