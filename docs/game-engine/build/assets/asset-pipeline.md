@@ -768,6 +768,21 @@ project gets a `color-images` key input, because its stored warning would otherw
 `filtered` cook.
 Provisional on: APIPE-16 (review).
 
+### APIPE-20 Packed Aseprite sheets through the frame table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | REND-24, APIPE-17 | todo |
+
+**Scope.**
+- **IR.** `SpriteSheetIr` gains a frame table. A layout enum is recommended, for example `SheetLayout::Grid { frame } | SheetLayout::Table { frames }`. `MSPR` moves to version 2, and a version 1 record decodes as a grid, with no information lost, following the `MSH2` precedent.
+- **Importer.** The Aseprite importer keeps the packed atlas instead of regridding it. Trim offsets become per-frame anchors, and merged duplicates become shared frame indices.
+- **Renderer.** `from_ir` builds through `SpriteSheet::from_table`, and the regrid goes.
+- **Bounds that stay:** `MAX_SHEET_JSON_BYTES`, `MAX_SHEET_FRAMES`, `MAX_SHEET_SIDE`, `MAX_IMAGE_PIXELS`, and the tag bound from the APIPE-17 review. The decoder bounds the table before each `Vec`, with `r.len(min_record_size)`.
+- **Retired:** the growth cap (`SHEET_GROWTH`, `SHEET_PIXEL_FLOOR`), with its tests and error, because the texture is then the decoded PNG, which is already bounded. The cap stays until this WP lands.
+
+**Spec.** The asset-pipeline spec's sprite sheet paragraph; APIPE-17; REND-24.
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
