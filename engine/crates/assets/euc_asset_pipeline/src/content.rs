@@ -41,9 +41,9 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_data_texture, decode_texture, decode_wav, f16_to_f32, f32_to_f16,
-    import_gltf_scene, import_obj, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav,
-    Pixels, SceneIr, TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
+    f16_to_f32, f32_to_f16, import_gltf_scene, import_obj, AssetError, AssetFormat, CompressedClip,
+    FbxWorker, PcmWav, Pixels, SceneIr, TextureIr, TextureUsage,
 };
 
 /// Where a game's content comes from.
@@ -373,7 +373,7 @@ impl Content {
             if let TextureSource::Embedded(image) = &mut texture.source
                 && matches!(image.pixels, Pixels::Rgba8(_))
             {
-                image.srgb = texture.usage == TextureUsage::Color;
+                image.srgb = texture.usage.is_srgb();
             }
         }
         Ok(scene)
@@ -412,7 +412,10 @@ impl Content {
 
     fn load_cooked_texture(&self, path: &str) -> Result<CookedTexture, AssetError> {
         match self.locate(path, &[types::TEXTURE], "cooked_texture")? {
-            Found::Folder => Ok(uncooked(&self.load_texture(path)?)),
+            Found::Folder => {
+                let (texture, usage) = self.load_folder_texture(path)?;
+                Ok(uncooked_as(&texture, Some(usage)))
+            }
             Found::Asset(id) => {
                 let scope = LoadingScope::begin(format!("texture {path}"));
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
@@ -421,24 +424,30 @@ impl Content {
         }
     }
 
+    /// A folder image and its usage, from its name and `.meta` only: `Content` reads no
+    /// project settings, so an image that is `Pixel` only by `cook.color_images` reads as
+    /// `Color`, with the same texels.
+    fn load_folder_texture(&self, path: &str) -> Result<(TextureIr, TextureUsage), AssetError> {
+        let scope = LoadingScope::begin(format!("texture {path}"));
+        let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
+        let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+        let usage = texture_usage(path, importer.as_ref());
+        let mut texture = match usage {
+            TextureUsage::Data => decode_data_texture(&bytes).map_err(|e| context(path, e))?,
+            TextureUsage::Pixel => decode_pixel_texture(&bytes).map_err(|e| context(path, e))?,
+            _ => decode_texture(&bytes)?,
+        };
+        texture.name = stem(path);
+        if matches!(texture.pixels, Pixels::Rgba8(_)) {
+            texture.srgb = usage.is_srgb();
+        }
+        Ok((texture, usage))
+    }
+
     fn load_texture(&self, path: &str) -> Result<TextureIr, AssetError> {
         let scope = LoadingScope::begin(format!("texture {path}"));
         match self.locate(path, &[types::TEXTURE], "texture")? {
-            Found::Folder => {
-                let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
-                let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
-                let usage = texture_usage(path, importer.as_ref());
-                let mut texture = if usage == TextureUsage::Data {
-                    decode_data_texture(&bytes).map_err(|e| context(path, e))?
-                } else {
-                    decode_texture(&bytes)?
-                };
-                texture.name = stem(path);
-                if matches!(texture.pixels, Pixels::Rgba8(_)) {
-                    texture.srgb = usage == TextureUsage::Color;
-                }
-                Ok(texture)
-            }
+            Found::Folder => self.load_folder_texture(path).map(|(texture, _)| texture),
             Found::Asset(id) => {
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
                 let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e))?;
@@ -737,6 +746,11 @@ enum Found {
 
 /// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.
 fn uncooked(texture: &TextureIr) -> CookedTexture {
+    uncooked_as(texture, None)
+}
+
+/// [`uncooked`], reporting `usage` when the folder read worked out a data or pixel image.
+fn uncooked_as(texture: &TextureIr, known: Option<TextureUsage>) -> CookedTexture {
     let (format, usage, data) = match &texture.pixels {
         Pixels::Rgba8(texels) => (
             if texture.srgb {
@@ -759,6 +773,10 @@ fn uncooked(texture: &TextureIr) -> CookedTexture {
                 .flat_map(|v| f32_to_f16(*v).to_le_bytes())
                 .collect(),
         ),
+    };
+    let usage = match known {
+        Some(known @ (TextureUsage::Data | TextureUsage::Pixel)) => known,
+        _ => usage,
     };
     CookedTexture {
         name: texture.name.clone(),
