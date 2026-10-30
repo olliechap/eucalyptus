@@ -1884,8 +1884,24 @@
                 "description": "One optional sentence about the game. It goes into the design notes.",
                 "type": "string"
               },
+              "engine_git": {
+                "description": "The engine's git URL, without credentials. Defaults to the engine's repository.",
+                "type": "string"
+              },
+              "engine_rev": {
+                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be pushed.",
+                "type": "string"
+              },
+              "in_workspace": {
+                "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do.",
+                "type": "boolean"
+              },
               "name": {
                 "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the game's new repository: a folder that does not exist or is empty. Defaults to a folder named after the game beside the engine checkout.",
                 "type": "string"
               }
             },
@@ -1896,7 +1912,7 @@
           },
           "name": "games_create",
           "permission": "asset.write",
-          "summary": "Makes the planned game: engine/games/<slug>/ as a plugin crate in the workspace, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that already exists.",
+          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that has files in it. in_workspace makes it under engine/games/ instead.",
           "title": "Make a new game",
           "version": 1
         },
@@ -1933,8 +1949,24 @@
                 "description": "One optional sentence about the game. It goes into the design notes.",
                 "type": "string"
               },
+              "engine_git": {
+                "description": "The engine's git URL, without credentials. Defaults to the engine's repository.",
+                "type": "string"
+              },
+              "engine_rev": {
+                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be pushed.",
+                "type": "string"
+              },
+              "in_workspace": {
+                "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do.",
+                "type": "boolean"
+              },
               "name": {
                 "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the game's new repository: a folder that does not exist or is empty. Defaults to a folder named after the game beside the engine checkout.",
                 "type": "string"
               }
             },
