@@ -14,8 +14,8 @@ use euc_io::{DirMount, Vfs};
 use serde_json::{json, Value};
 
 use crate::{
-    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetKind, CookMode, CookTarget,
-    Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
+    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetFormat, AssetKind, CookMode,
+    CookTarget, Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
 };
 
 mod asset_db;
@@ -169,6 +169,10 @@ impl AssetSurface {
                     "triangles": mesh.triangle_count(),
                     "bounds": bounds
                 })
+            }
+            AssetKind::Data if AssetFormat::of(&full) == Some(AssetFormat::SpriteSheet) => {
+                let valid = serde_json::from_slice::<Value>(&bytes).is_ok();
+                json!({ "format": "sheet.json", "valid": valid })
             }
             AssetKind::Data => {
                 let text = std::str::from_utf8(&bytes)
