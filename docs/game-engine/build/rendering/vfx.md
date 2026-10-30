@@ -390,7 +390,7 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | REND-19 | todo |
+| P3c | S | REND-19 | review |
 
 **Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
 streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
@@ -537,6 +537,13 @@ KERN-16's 2D-forbidden crates (`euc_char_render`, `euc_lighting`, `euc_env_rende
 - The spec states it is separate from the GPU system's CPU simulation target.
 - `engine/layers.ron` is protected: the architect (or a delegated reviewer's protected-area review)
   approves the row and the peer edge, and both module specs name the edge.
+
+**Built.** `engine/crates/rendering/euc_vfx_canvas` with the API above, its workspace member and
+dependency, and the `layers.ron` row and `("euc_vfx_canvas", "euc_renderer")` peer edge, each with
+a VFX-19 comment. `cargo tree -p euc_vfx_canvas -e normal` lists none of KERN-16's 2D-forbidden
+crates. Tested by the eight tests above and `spin_turns_quads_clockwise_about_their_centre`. A
+kind id this system did not hand out spawns nothing. The VFX spec's Crate(s), Depends on, scope and Implementation status, the
+renderer spec's Used by and the `progress.md` VFX row say so.
 
 ## Module rules for implementers
 

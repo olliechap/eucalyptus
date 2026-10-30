@@ -1645,6 +1645,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_vfx_canvas"
+version = "0.1.0"
+dependencies = [
+ "euc_math",
+ "euc_renderer",
+]
+
+[[package]]
 name = "euc_vfx_graph"
 version = "0.1.0"
 dependencies = [

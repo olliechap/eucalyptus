@@ -62,6 +62,8 @@
         // The VFX graph model and compiler: shared and GPU-free, so the cook, tools and editor use it
         // without the runtime (VFX spec, Crate(s); VFX-03).
         "euc_vfx_graph": 3,
+        // CPU particles for the 2D canvas, outside the 3D stack so a 2D build links them (VFX-19).
+        "euc_vfx_canvas": 3,
         "euc_geometry": 3,
         "euc_char_render": 3,
         "euc_lighting": 3,
@@ -160,6 +162,9 @@
         // draws each emitter's material with the pipeline and group 3 the runtime hands back
         // (VFX spec, Depends on; materials spec, Used by; VFX-07). Materials never depends on euc_vfx.
         ("euc_vfx", "euc_materials"),
+        // Canvas particles push the canvas's quads (VFX spec, Crate(s); renderer spec, Used by;
+        // VFX-19). They never depend on euc_vfx, and euc_vfx never depends on them.
+        ("euc_vfx_canvas", "euc_renderer"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),
