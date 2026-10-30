@@ -397,7 +397,7 @@ frame; the determinism double run is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | doing |
+| P3c | M | KERN-17 | review |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
@@ -467,23 +467,220 @@ recovery test).
 integer scale; the overlay path is premultiplied end to end; a changed golden is its own commit and
 `goldens` is a protected area (qa-lead approves).
 
+No golden changed. The spec's line on the overlay's order is corrected: the overlay builds after
+post, and under the UI only when it is added before the UI feature, since both modify the output at
+the UI point. Provisional on: KERN-17 (review).
+
 ### REND-19 Canvas blend modes, ink layers and grade
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | todo |
+| P3c | L | REND-18 | todo |
 
-**Scope.** Per-quad blend modes (alpha, additive, multiply) for glows, flashes and darkening; ink
-layers: stamps (any texture, transformed by REND-18's quad transform, such as a built-in disc or a
-baked shadow sheet) max-composited into a canvas-sized coverage mask and then drawn once in an ink
-colour at a chosen point in the draw order, so overlapping shadows never darken twice; a built-in
-soft disc texture; and a canvas grade (multiply and add) applied before the quads marked as HUD.
-Adds `Multiply` and `Max` to `euc_rhi::BlendMode` (the RHI's protected area: its review signs that
-part off). Replaces the per-frame CPU work a 2D game does today for shadows and its tint-based
-grade.
+**Goal.** A canvas quad draws with alpha, additive or multiply blending; overlapping shadows and
+other stamps darken once through ink layers; the canvas takes a multiply-and-add grade before its
+HUD quads; and a built-in soft disc exists for blob shadows and glows.
 
-**Spec.** The renderer spec's pixel canvas section. Background (optional, outside this
-repository): 2D notes 10, 11 and 12.
+**Read first.** `euc_renderer/src/canvas/` after REND-18 (the target, the scale pass, the overlay
+path, quad vertices); `euc_rhi/src/pipeline.rs` (`BlendMode`, `to_wgpu`, `ColorTarget`,
+`PipelineDesc::key`) and `euc_rhi/tests/cts/raster.rs` (the blend tests); `euc_materials/src/pso.rs`
+(`named!(BlendMode ...)`, the PSO manifest's text names); `graph.rs` (`create_texture`,
+`read_texture` with `TextureRead::Sampled`, `color_target`); the renderer spec's pixel canvas
+paragraph (Implementation status) and its canvas resolution note (Risks and open questions);
+`agents/protected-areas.ron` (`euc_rhi`). Background (optional, outside this repository): 2D notes
+10, 11 and 12.
+
+**Change.** First commit, the protected part: `euc_rhi/src/pipeline.rs` (two presets and their unit
+tests), `euc_rhi/tests/cts/raster.rs` (their GPU tests), `euc_materials/src/pso.rs` (the two names
+in `named!(BlendMode ...)`), the RHI spec's Implementation status (the five presets). Then
+`euc_renderer/src/canvas/` (`blend.rs`, `ink.rs`, the grade, the pass); the renderer spec: a new
+`### Pixel canvas` subsection under How it works, and Implementation status; `progress.md` rows 15
+and 16.
+
+**API.**
+
+```rust
+// euc_rhi
+pub enum BlendMode {
+    /// `src * a + dst * (1 - a)`.
+    Alpha,
+    /// `src + dst * (1 - a)`.
+    Premultiplied,
+    /// `src + dst`.
+    Additive,
+    /// `src * dst` in colour; the destination's alpha is kept. The shader outputs a factor (white
+    /// leaves the target as it was), so a premultiplied target stays premultiplied.
+    Multiply,
+    /// `max(src, dst)` per channel, colour and alpha: for coverage masks, not for compositing
+    /// colour over a translucent target.
+    Max,
+}
+
+// euc_renderer
+/// How a quad's colour combines with the canvas under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CanvasBlend {
+    /// Straight alpha over (today's behaviour).
+    #[default]
+    Alpha,
+    /// Adds `colour * alpha` and keeps the canvas's alpha: glows, flashes, sparks. On an overlay
+    /// frame it brightens the world below too, as light does.
+    Additive,
+    /// Multiplies by `mix(1, colour, alpha)`: darkening. A transparent texel leaves the canvas as
+    /// it was; on an overlay frame it never darkens the world below.
+    Multiply,
+}
+
+pub struct CanvasQuad {
+    // REND-18's fields, and:
+    pub blend: CanvasBlend,
+}
+impl CanvasQuad {
+    pub fn blended(self, blend: CanvasBlend) -> Self;
+}
+
+/// The most ink layers a frame draws; layers past it are skipped.
+pub const MAX_INK_LAYERS: usize = 8;
+
+/// Stamps max-composited into a canvas-sized coverage mask, then drawn once in one colour, so
+/// overlapping stamps never darken (or brighten) twice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InkLayer {
+    /// Linear RGBA; its alpha scales the coverage.
+    pub colour: [f32; 4],
+    /// `Alpha` unless set.
+    pub blend: CanvasBlend,
+    /// Draws just before `quads[before]`; `quads.len()` (or more) draws after every lit quad,
+    /// still before the grade and the HUD. Layers with the same index draw in the order added.
+    pub before: usize,
+    /// Coverage of a stamp is its texel alpha times its tint's alpha. The tint's colour and the
+    /// stamp's blend are ignored; the transform, flips, size and pivot apply.
+    pub stamps: Vec<CanvasQuad>,
+}
+impl InkLayer {
+    pub fn new(colour: [f32; 4], before: usize) -> Self;
+    pub fn stamp(&mut self, quad: CanvasQuad);
+}
+
+/// Multiplies, then adds, the canvas's colour in linear RGB before the HUD quads draw. On an
+/// overlay frame only `multiply` applies: an add cannot be kept to the canvas's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasGrade {
+    pub multiply: [f32; 3],
+    pub add: [f32; 3],
+}
+
+pub struct CanvasFrame {
+    // existing fields, and:
+    pub inks: Vec<InkLayer>,
+    /// Quads from this index on are the HUD: drawn after the grade (and REND-20's lighting).
+    /// `None` is no HUD.
+    pub hud_from: Option<usize>,
+    pub grade: Option<CanvasGrade>,
+}
+impl CanvasFrame {
+    /// Quads pushed from now on are the HUD.
+    pub fn begin_hud(&mut self);
+    /// Adds an ink layer drawn at the current end of the quads, and returns it to stamp into.
+    pub fn ink(&mut self, colour: [f32; 4]) -> &mut InkLayer;
+}
+
+/// The built-in soft disc's side, in texels.
+pub const SOFT_DISC_SIZE: u32 = 32;
+/// White, with alpha `1 - smoothstep(0, 1, d)` for `d` the distance from a texel's centre to the
+/// disc's centre over the radius (`SOFT_DISC_SIZE / 2`), as sRGB RGBA8 rounded to the nearest byte.
+pub fn soft_disc_rgba() -> Vec<u8>;
+impl Canvas2d {
+    /// The soft disc, an ordinary canvas texture (so a device loss restores it): added on the
+    /// first call and the same id after, until the game removes it.
+    pub fn soft_disc(&self) -> Result<CanvasTexture, String>;
+}
+```
+
+**Steps.**
+1. RHI presets, as one commit that builds on its own. Append `Multiply` and `Max` after
+   `Additive`, so the three existing modes keep their discriminants, and every existing
+   `PipelineKey`, `.mpso` index and prewarm list stays valid. `Multiply`: colour `{src: Dst, dst:
+   Zero, op: Add}`, alpha `{src: Zero, dst: One, op: Add}`. `Max`: colour and alpha `{src: One,
+   dst: One, op: Max}` (WebGPU requires `One` factors for min and max). No wgpu type becomes
+   public and no general blend-state struct is added. `euc_materials`' `named!(BlendMode ...)`
+   gains both names in the same commit (its `match` is exhaustive).
+2. Pipelines. One canvas pipeline per `CanvasBlend`, created in `register` as today. Alpha quads
+   keep REND-18's fragment and target variants. `fs_add` outputs `(rgb * a, 0)` with
+   `BlendMode::Additive`. `fs_mul` outputs `(mix(1, rgb, a), 1)` with `BlendMode::Multiply`.
+   Their outputs are right on an opaque and on a premultiplied overlay target alike, so they need
+   no overlay variant. Batches break on texture and blend. A frame whose quads are all `Alpha`
+   records exactly the batches it does after REND-18.
+3. Ink layers. For each of the first `MAX_INK_LAYERS` layers that has stamps, a graph transient
+   `renderer.canvas2d.ink<i>` (`R8Unorm`, canvas size), cleared to 0, its stamps drawn with
+   `BlendMode::Max` writing coverage to red. The canvas pass reads each mask
+   (`TextureRead::Sampled`, `textureLoad` at the pixel). At the layer's `before` index (clamped to
+   the HUD marker) it draws one full-canvas quad in the layer's blend, with `colour` and
+   `colour.a * coverage` as alpha, outputs as in step 2. A layer with no stamps adds nothing.
+   Layers past the cap are skipped, with one log line.
+4. Grade. When `grade` is set and is not the identity (`[1; 3]`, `[0; 3]`, checked on the CPU),
+   at the HUD marker (or after the last quad): a full-canvas `Multiply` draw of `multiply`, then,
+   on a frame that is not an overlay, an `Additive` draw of `add` with alpha 0.
+5. HUD marker. `hud_from` splits the quad list; `begin_hud` sets it to the current length. With
+   `None` the frame draws as before.
+6. Soft disc. `soft_disc_rgba` on the CPU; `soft_disc` adds it through `add_texture` once per
+   `Canvas2d` and keeps its id in the shared state.
+7. Spec. The renderer spec gains `### Pixel canvas` under How it works with:
+   - the frame order: ink passes; then the canvas pass with the background, the lit quads with
+     each ink at its index, the grade, and the HUD quads; then REND-18's scale pass;
+   - the shader output and blend state of each `CanvasBlend` on an opaque and an overlay target;
+   - the overlay rules: multiply and the grade's multiply act only on what the canvas drew,
+     additive brightens the world below, and the grade's add is skipped.
+
+**Tests.**
+- RHI:
+  - `blend_presets_match_their_wgpu_states` (unit: each preset's `wgpu::BlendState`, field by
+    field).
+  - `existing_blend_modes_keep_their_pipeline_keys` (unit: a fixed `GraphicsPipelineDesc` with
+    each of `Alpha`, `Premultiplied` and `Additive` keeps the key it had before this change,
+    pinned as literals).
+  - `multiply_blending_scales_the_destination` (CTS, beside `additive_blending_sums`: known source
+    and destination on `Rgba8Unorm` and `Rgba8UnormSrgb`, the sRGB case blending in linear; the
+    destination's alpha is kept).
+  - `max_blending_keeps_the_larger` (CTS: `Rgba8Unorm` and `R8Unorm`).
+- Renderer, CPU:
+  - `all_alpha_frame_batches_as_before` (REND-18's batches unchanged);
+  - `batches_break_on_blend`;
+  - `identity_grade_adds_no_draw`;
+  - `ink_layers_past_the_cap_are_skipped`;
+  - `soft_disc_is_symmetric_and_fades_to_zero` (equal under both flips and the transpose, the
+    centre opaque, the corners 0).
+- Renderer, GPU (1x canvas, exact texels within 1/255):
+  - `additive_quad_brightens_and_multiply_darkens`;
+  - `overlay_additive_adds_and_multiply_keeps_the_world` (an overlay over a known colour: an
+    additive quad brightens it; a multiply quad leaves it unchanged where the canvas drew
+    nothing);
+  - `overlapping_ink_stamps_darken_once` (two half-overlapping discs in one ink layer give the
+    same pixel in the overlap as at either disc's centre, and two separate `Alpha` quads would
+    not);
+  - `ink_layer_draws_at_its_index` (a quad before the index is shaded, one after it covers the
+    ink);
+  - `grade_skips_the_hud` (a lit-layer pixel is graded, a HUD pixel is not);
+  - `overlay_grade_skips_add`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi`; `cargo test -p euc_materials`; `cargo test -p euc_renderer`;
+`cargo run -p xtask -- ci`. No golden is added or changed: a frame with no blends, inks, grade or
+HUD records the same draws as after REND-18.
+
+**Review.**
+- The first commit holds only the RHI presets, their tests, the `named!` line and the RHI spec
+  sentence, and builds and tests on its own. It gets the `euc_rhi` protected-area sign-off
+  (architect; a delegated reviewer's protected-area review can give it) against the checklist in
+  `reviews/p3c-canvas-expansions-review.md` §1.3. Until it is given, it is a `Person check:` in
+  `Still open:`.
+- Existing pipelines keep their keys. `Max` is used only with `One` factors.
+- The canvas pass is still one render pass.
+- The overlay rules are in the spec's Pixel canvas subsection.
+- No new `Format`.
+- No golden is added or changed. If one must change, it is its own commit with the reason, and
+  `goldens` needs qa-lead approval.
 
 ### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
 
@@ -491,28 +688,197 @@ repository): 2D notes 10, 11 and 12.
 |---|---|---|---|
 | P3c | L | REND-19 | todo |
 
-**Scope.** A light buffer at canvas resolution: an ambient colour plus point lights (position,
-radius, colour, falloff) and emissive-mask quads added into it, multiplied with the canvas's lit
-quads; unlit quads (HUD, text) draw after. A sprite takes an optional emissive mask beside its
-colour texture. Pixel snapped, nearest, no normal maps in this WP. Replaces the per-frame CPU work
-a 2D game does today for night lighting (walking on-screen sprite pixels).
+**Goal.** A canvas frame can be lit: a light buffer at canvas resolution holds an ambient colour,
+point lights and emissive masks, and multiplies the lit quads; HUD quads draw unlit after it.
 
-**Spec.** The renderer spec's pixel canvas section. Background (optional, outside this
-repository): 2D notes 11 and 12.
+**Read first.** `euc_renderer/src/canvas/` after REND-19 (the HUD marker, the segment draws, the
+blend pipelines); `graph.rs` transients; the renderer spec's pixel canvas section; the math spec's
+2D convention. Background (optional, outside this repository): 2D notes 11 and 12.
+
+**Change.** `euc_renderer/src/canvas/` (`light.rs` and the pass); the renderer spec's Pixel canvas
+subsection (from REND-19: the light pass, its place in the frame order and the two limits) and
+Implementation status; `progress.md` renderer row.
+
+**API.**
+
+```rust
+/// A point light on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasLight {
+    /// Centre in canvas pixels; it is snapped to the centre of the pixel it falls in.
+    pub at: [f32; 2],
+    /// In pixels: no light at or beyond it.
+    pub radius: f32,
+    /// Linear RGB, intensity folded in.
+    pub colour: [f32; 3],
+    /// The exponent of `1 - d / radius`: 1 is linear, 2 (the default) is softer.
+    pub falloff: f32,
+    /// Steps the falloff into this many bands, for a posterised look; 0 is smooth.
+    pub bands: u32,
+}
+impl CanvasLight {
+    pub fn new(at: [f32; 2], radius: f32, colour: [f32; 3]) -> Self;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasLighting {
+    /// The light everywhere, in linear RGB; `[1; 3]` is fully lit.
+    pub ambient: [f32; 3],
+    pub lights: Vec<CanvasLight>,
+}
+
+pub struct CanvasFrame {
+    // existing fields, and:
+    /// When set, lit quads (those before the HUD) are multiplied by the light buffer.
+    pub lighting: Option<CanvasLighting>,
+}
+
+pub struct CanvasQuad {
+    // existing fields, and:
+    /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
+    /// times the quad's tint is added to the light buffer under the quad. A quad that names its
+    /// own texture here is drawn at full brightness. Ignored on HUD quads; a mask whose size
+    /// differs from the colour texture's is skipped.
+    pub emissive: Option<CanvasTexture>,
+}
+impl CanvasQuad {
+    pub fn with_emissive(self, mask: CanvasTexture) -> Self;
+}
+
+/// The CPU reference: the light buffer's value at canvas pixel `pixel`, before emissive masks,
+/// clamped to [0, 1] per channel.
+pub fn light_at(lighting: &CanvasLighting, pixel: [u32; 2]) -> [f32; 3];
+```
+
+**Steps.**
+1. `light_at`: from the pixel centre to the snapped light centre, `t = clamp(1 - d / r, 0, 1)`;
+   with `bands > 0`, `t = ceil(t * bands) / bands`; add `colour * t^falloff` over the ambient.
+2. Light buffer: when `lighting` is set, a transient `renderer.canvas2d.light` (`Rgba16Float`,
+   canvas size) cleared to the ambient; each light draws one additive quad over its bounding
+   square with the same formula in the shader; then each lit quad with an emissive mask draws
+   the mask additively with the quad's own corners (REND-18's transform applies).
+3. Composite: at the HUD marker, before the grade, one full-canvas `Multiply` draw that samples
+   the light buffer clamped to [0, 1]. The canvas target is 8-bit, so lights brighten nothing
+   above its own colour; the spec says so.
+4. Emissive masks are not depth-tested: a mask lights whatever lit quad ends up on its pixels,
+   including one drawn over it later. The spec says so, and a game that needs it uses a HUD
+   quad.
+
+**Tests.** `light_at_falls_off_and_bands` (CPU: centre, half radius, edge, bands 4);
+`lights_snap_to_pixel_centres` (CPU: `at` 3.2 and 3.9 give the same buffer);
+`lit_canvas_matches_light_at` (GPU: ambient 0.2 and two lights with `bands: 0` on a white 32x32
+canvas match `light_at`, after sRGB encoding, at every pixel within 2/255; a light with `bands: 4`
+matches at every pixel whose `t * bands` is more than 1e-3 from a whole number); `emissive_mask_lights_its_pixels` (GPU: a dark ambient,
+a sprite whose mask covers half of it: the masked half keeps its colour, the rest is darkened);
+`hud_draws_unlit` (GPU); `no_lighting_adds_no_pass` (graph: no `light` transient, no draw);
+`lighting_survives_device_loss` (with REND-18's recovery test);
+`overlay_lighting_keeps_the_world` (GPU: on an overlay frame over a known colour, a dark ambient
+darkens canvas pixels and leaves pixels the canvas did not draw unchanged);
+`hud_and_mismatched_masks_are_ignored` (CPU: no emissive draw is recorded for a HUD quad's mask or
+for a mask of another size).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_client` (the device-loss test sits
+with KERN-17's recovery test); `cargo run -p xtask -- ci`.
+
+**Review.** No light count cap is needed (one quad per light); the light pass is canvas-sized; a
+frame without lighting records what it did after REND-19; the two limitations (no brightening
+past the base colour, masks not occluded) are in the spec; pixel snapping matches the CPU
+reference. No golden is added or changed; a golden that must change is its own commit and needs
+qa-lead approval (`goldens` is protected).
 
 ### REND-21 Palette-animated canvas textures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | todo |
+| P3c | M | REND-20 | todo |
 
-**Scope.** A canvas texture whose texels are indices into a small palette texture the game
-animates (palette cycling), so water, lights and signs shimmer by updating a 256-entry palette
-instead of uploading a full-view texture each frame. Replaces the per-frame CPU work a 2D game does
-today for water shimmer (a full-view overlay upload). Custom canvas shaders stay out of scope.
+**Goal.** A canvas texture can hold palette indices; the game animates a 256-entry palette (a
+1 KB upload) instead of re-uploading a texture, and the same indices draw with any palette.
 
-**Spec.** The renderer spec's pixel canvas section. Background (optional, outside this
-repository): 2D note 11.
+**Read first.** `euc_renderer/src/canvas/` after REND-20 (blend modes, ink stamps, emissive
+masks) and KERN-17's CPU copies and `reupload_all`; `euc_rhi` `BindingType::TEXTURE_2D_UNFILTERED`; the renderer spec's
+Pixel canvas subsection. Background (optional, outside this repository): 2D note 11.
+
+**Change.** `euc_renderer/src/canvas/` (`palette.rs`, the pipeline variant); the renderer spec's
+Pixel canvas subsection and Implementation status; `progress.md` renderer row.
+
+**API.**
+
+```rust
+/// A palette of up to 256 colours the canvas keeps on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanvasPalette(pub u32);
+
+/// The most entries a palette holds.
+pub const PALETTE_ENTRIES: usize = 256;
+
+impl Canvas2d {
+    /// sRGB RGBA8 colours, straight alpha; entry `i` is index `i`. Indices past the end are
+    /// transparent.
+    pub fn add_palette(&self, colours: &[[u8; 4]]) -> Result<CanvasPalette, String>;
+    /// Writes in place: the palette texture is kept, only its texels change.
+    pub fn update_palette(&self, palette: CanvasPalette, colours: &[[u8; 4]]) -> Result<(), String>;
+    pub fn remove_palette(&self, palette: CanvasPalette);
+    /// A texture of palette indices, one byte a texel, drawn with `palette` unless a quad names
+    /// another.
+    pub fn add_indexed_texture(&self, width: u32, height: u32, indices: Vec<u8>,
+                               palette: CanvasPalette) -> Result<CanvasTexture, String>;
+    pub fn update_indexed_texture(&self, texture: CanvasTexture, width: u32, height: u32,
+                                  indices: Vec<u8>) -> Result<(), String>;
+}
+
+pub struct CanvasQuad {
+    // existing fields, and:
+    /// Draws an indexed texture with this palette instead of its own; ignored on RGBA textures.
+    pub palette: Option<CanvasPalette>,
+}
+impl CanvasQuad {
+    pub fn with_palette(self, palette: CanvasPalette) -> Self;
+}
+
+/// Rotates `colours[range]` by `steps` (positive moves each colour to a higher index, wrapping):
+/// the classic colour cycle.
+pub fn cycle_palette(colours: &mut [[u8; 4]], range: std::ops::Range<usize>, steps: i32);
+```
+
+**Steps.**
+1. Storage: a palette is a 256x1 `Rgba8UnormSrgb` texture, padded with transparent entries. An
+   indexed texture is `R8Unorm`, bound as `TEXTURE_2D_UNFILTERED`. No new RHI format.
+2. Shader: a palette pipeline variant (one per `CanvasBlend`) computes the
+   texel from the interpolated UV and `textureDimensions`, clamps it inside the quad's `src`,
+   reads the index with `textureLoad`, `round(v * 255)`, and reads the palette with `textureLoad`.
+   Nearest by construction, so REND-18's rotated quads stay on the grid.
+3. Batching: batches break on (texture, palette, blend).
+4. `update_palette` queues a 1 KB write to the existing texture; it never recreates it.
+   `remove_palette` on a palette still named by a texture leaves those quads skipped, as a
+   missing texture is today.
+5. Ink stamps (REND-19) and emissive masks (REND-20) read RGBA textures only; an indexed texture
+   named as either is skipped, and the spec says so.
+6. Device loss: `Canvas2d` keeps each palette's current colours and each indexed texture's
+   indices beside KERN-17's CPU copies; `reupload_all` queues them again, and `remove_palette`
+   frees the copy.
+
+**Tests.** `cycle_palette_rotates_a_range` (both directions, wrapping, the rest untouched);
+`palettes_and_indexed_textures_are_checked` (over 256 entries, wrong byte counts, unknown ids);
+`palette_update_queues_one_small_write` (CPU: 1024 bytes, no texture re-create queued);
+`batches_break_on_palette`; `indexed_texture_draws_its_palette` (GPU: four indices, exact sRGB
+texels); `palette_update_changes_the_next_frame` (GPU); `quad_palette_overrides_the_textures_own`
+(GPU); `rotated_indexed_quad_stays_on_the_grid` (GPU: a quarter-turned 4x2 indexed quad equals
+the same RGBA quad turned); `reupload_restores_palettes_and_indexed_textures` (CPU: after
+`update_palette`, `reupload_all` queues the updated colours and the indices; a removed palette is
+not queued); `stamps_and_masks_skip_indexed_textures` (CPU: no ink or emissive draw is recorded
+for an indexed texture).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** No full-texture upload on a palette change; no new `Format` in `euc_rhi`; index 255
+and indices past the palette's length behave as documented; custom canvas shaders stay out of
+scope. No golden is added or changed; a golden that must change is its own commit and needs
+qa-lead approval (`goldens` is protected).
 
 ### REND-22 Sprite sheets and a built-in debug font
 

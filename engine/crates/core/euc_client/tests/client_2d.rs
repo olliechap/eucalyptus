@@ -1,8 +1,13 @@
 //! The 2D game client on a headless GPU device, in both builds: with the default features, and
 //! as a 2D game builds it, without the `world` feature (KERN-16), where the 3D pipelines are
-//! refused at start.
+//! refused at start. KERN-17's offscreen run, canvas restore and GPU frame gauge are checked here
+//! too, in both builds.
 
-use euc_client::{frame, start_game, Client, ClientDesc, EmptyCanvas, FEATURES_2D};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use euc_client::{frame, run, start_game, Client, ClientDesc, EmptyCanvas, Game, FEATURES_2D};
+use euc_renderer::{CanvasFrame, CanvasQuad};
 
 fn desc() -> ClientDesc {
     let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
@@ -65,4 +70,149 @@ fn deferred_needs_the_world_feature() {
         assert_eq!(err, euc_client::NO_WORLD);
         assert!(err.contains("`world` feature"), "{err}");
     }
+}
+
+/// Draws `left` frames of a plain canvas, counting them, then quits.
+struct Frames {
+    left: usize,
+    drawn: Arc<AtomicUsize>,
+}
+
+impl Game for Frames {
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        client.begin_frame();
+        client.features.canvas()?.submit(CanvasFrame::new(32, 18));
+        client.render_2d(None)?;
+        self.drawn.fetch_add(1, Ordering::SeqCst);
+        self.left -= 1;
+        Ok(self.left > 0)
+    }
+}
+
+/// An offscreen run (as `--shot` asks for) builds no event loop and no window, so it works on a
+/// machine with no display; on Linux, run it with `env -u DISPLAY -u WAYLAND_DISPLAY`.
+#[test]
+fn offscreen_run_draws_without_an_event_loop() {
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let mut desc = desc().two_d();
+    desc.offscreen = true;
+    let count = drawn.clone();
+    run(desc, move |_| {
+        Ok(Frames {
+            left: 3,
+            drawn: count,
+        })
+    })
+    .unwrap();
+    assert_eq!(drawn.load(Ordering::SeqCst), 3);
+}
+
+/// A canvas handle the game cloned before a device loss still draws its textures after it: the
+/// client builds the new canvas feature from the same handle and uploads its CPU copies again.
+#[test]
+fn canvas_handle_survives_recovery() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let red = canvas
+        .add_texture(2, 2, [255, 0, 0, 255].repeat(4))
+        .unwrap();
+    let mut frame = CanvasFrame::new(32, 18);
+    frame.push(CanvasQuad::new(red, [0, 0, 2, 2], [0, 0]).sized([32, 18]));
+    canvas.submit(frame);
+    let red_at_origin = |client: &Client| {
+        let (_, _, rgba) = client.capture().unwrap();
+        rgba[..3].to_vec()
+    };
+    client.render_2d(None).unwrap();
+    assert_eq!(red_at_origin(&client), [255, 0, 0]);
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    // The frame finds the device lost and recovers; the next one draws on the new device.
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    client.render_2d(None).unwrap();
+    assert_eq!(red_at_origin(&client), [255, 0, 0]);
+    // The game's handle and texture id are still the client's.
+    assert_eq!(canvas.texture_size(red), Some((2, 2)));
+    assert_eq!(
+        client.features.canvas().unwrap().texture_size(red),
+        Some((2, 2))
+    );
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
+
+/// REND-18: the canvas-sized target is a graph transient, so after a device loss the graph
+/// builds it again and a rotated quad draws as it did before.
+#[test]
+fn canvas_survives_device_loss_with_its_target() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let red = canvas
+        .add_texture(2, 2, [255, 0, 0, 255].repeat(4))
+        .unwrap();
+    let mut frame = CanvasFrame::new(32, 18);
+    frame.push(
+        CanvasQuad::new(red, [0, 0, 2, 2], [8, 4])
+            .sized([12, 6])
+            .rotated(0.4),
+    );
+    canvas.submit(frame.clone());
+    client.render_2d(None).unwrap();
+    let before = client.capture().unwrap();
+    assert!(client
+        .renderer
+        .graph_json()
+        .unwrap()
+        .contains(euc_renderer::Canvas2dFeature::TARGET));
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    canvas.submit(frame);
+    client.render_2d(None).unwrap();
+    assert_eq!(client.capture().unwrap(), before);
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
+
+/// With pass timing on, the frame gauges carry the GPU time once timings come back; with it
+/// off there is no GPU gauge, and the registry's snapshot says the row is not measured.
+#[test]
+fn gpu_frame_gauge_is_published() {
+    const GPU: &str = "euc.frame.gpu_us";
+    let measured = |client: &Client| {
+        let rows = client
+            .metric_registry()
+            .snapshot(client.metrics(), "euc.frame.");
+        rows.iter().find(|r| r.name == GPU).unwrap().measured
+    };
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    canvas.submit(CanvasFrame::new(32, 18));
+    client.begin_frame();
+    assert!(!client.metrics().has_gauge(GPU));
+    assert!(!measured(&client));
+    client.renderer.set_pass_timing(true);
+    client.render_2d(None).unwrap();
+    // The timings come back without blocking a frame; a test waits for them.
+    let timed = client.renderer.wait_pass_timings().is_some();
+    client.begin_frame();
+    if !client.renderer.timing_passes() {
+        // An adapter without timestamps in encoders times nothing, so there is no GPU time.
+        assert!(!timed);
+        assert!(!client.metrics().has_gauge(GPU));
+        return;
+    }
+    assert!(client.metrics().gauge(GPU) > 0, "no GPU time");
+    assert!(measured(&client));
+    client.renderer.set_pass_timing(false);
+    client.render_2d(None).unwrap();
+    client.begin_frame();
+    assert!(!client.metrics().has_gauge(GPU));
+    assert!(!measured(&client));
 }

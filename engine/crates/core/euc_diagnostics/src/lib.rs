@@ -37,8 +37,8 @@ pub use kernel::{
 };
 pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use overlay::{
-    publish_frame, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView,
-    FRAME_METRICS, MAX_PAGE_ROWS, OVERLAY_KEY, OVERLAY_TOGGLE_KEY, SPARK_LEN,
+    publish_frame, publish_gpu_frame, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings,
+    PageView, FRAME_METRICS, MAX_PAGE_ROWS, OVERLAY_KEY, OVERLAY_TOGGLE_KEY, SPARK_LEN,
 };
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,

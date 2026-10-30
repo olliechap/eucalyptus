@@ -461,7 +461,7 @@ area: qa-lead approves the new step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Goal.** `--shot` works on a machine that cannot open a window, a lost GPU device no longer
 blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to the CPU's.
@@ -510,7 +510,8 @@ impl Canvas2d {
    existing handle (`with_canvas` / `over_world_with`) and calls `reupload_all`, so the game's
    handle and texture ids stay valid. `take_device_lost` still reports the loss for 3D content.
 3. The client publishes `euc.frame.gpu_us` each frame from `Renderer::pass_timings` (it already
-   reads them for the agent surface), and the overlay's frame page shows it under the CPU frame.
+   reads them for the agent surface), and the overlay's frame page shows it with the CPU frame
+   time; while passes are not timed its row stays in place and shows as not measured.
 4. The client docs (module spec, Game client) say that Mesa's lavapipe (`mesa-vulkan-drivers`)
    is enough for offscreen shots, as the GPU tests already fall back to it.
 

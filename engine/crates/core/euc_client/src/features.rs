@@ -132,6 +132,17 @@ impl Features {
         pipeline: PipelineKind,
         canvas: bool,
     ) -> Result<Self, String> {
+        Self::add_with(renderer, pipeline, canvas, None)
+    }
+
+    /// [`Features::add`], drawing the canvas through `existing` when there is one, so a game's
+    /// handle survives a new device (KERN-17).
+    pub(crate) fn add_with(
+        renderer: &mut Renderer,
+        pipeline: PipelineKind,
+        canvas: bool,
+        existing: Option<Canvas2d>,
+    ) -> Result<Self, String> {
         let err = |e: euc_renderer::RenderError| e.to_string();
         check_pipeline(pipeline)?;
         let two_d = pipeline == PipelineKind::Forward2d;
@@ -142,10 +153,11 @@ impl Features {
             Some(WorldFeatures::add(renderer)?)
         };
         let canvas = if two_d || canvas {
-            let feature = if two_d {
-                Canvas2dFeature::new()
-            } else {
-                Canvas2dFeature::over_world()
+            let feature = match (two_d, existing) {
+                (true, None) => Canvas2dFeature::new(),
+                (true, Some(handle)) => Canvas2dFeature::with_canvas(handle),
+                (false, None) => Canvas2dFeature::over_world(),
+                (false, Some(handle)) => Canvas2dFeature::over_world_with(handle),
             };
             let handle = feature.canvas();
             renderer.add_feature(Box::new(feature)).map_err(err)?;

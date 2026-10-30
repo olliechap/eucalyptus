@@ -232,23 +232,26 @@ pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32
     [vx + pixel[0] * vw / cw, vy + pixel[1] * vh / ch]
 }
 
-struct PendingTexture {
-    id: u32,
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
-}
+/// A texture to upload: its id, size and RGBA.
+type Upload = (u32, (u32, u32), Arc<Vec<u8>>);
 
 #[derive(Default)]
 struct Shared {
     next: u32,
     sizes: HashMap<u32, (u32, u32)>,
-    uploads: Vec<PendingTexture>,
+    /// The RGBA of every live texture, kept after upload so a new device can upload it again
+    /// (KERN-17); freed by `remove_texture`.
+    copies: HashMap<u32, Arc<Vec<u8>>>,
+    /// Textures to upload before the next frame, each once.
+    uploads: Vec<u32>,
     removed: Vec<u32>,
     frame: Option<CanvasFrame>,
 }
 
-/// The handle a game draws through. Clone it before adding the feature.
+/// The handle a game draws through. Clone it before adding the feature. It keeps a CPU copy of
+/// each live texture (RAM equal to the textures' size), so the canvas survives a device loss:
+/// the client builds the new feature from the same handle ([`Canvas2dFeature::with_canvas`]) and
+/// calls [`Canvas2d::reupload_all`], and the game's textures and ids stay valid.
 #[derive(Clone, Default)]
 pub struct Canvas2d(Arc<Mutex<Shared>>);
 
@@ -269,12 +272,8 @@ impl Canvas2d {
         let id = s.next;
         s.next += 1;
         s.sizes.insert(id, (width, height));
-        s.uploads.push(PendingTexture {
-            id,
-            width,
-            height,
-            rgba,
-        });
+        s.copies.insert(id, Arc::new(rgba));
+        s.uploads.push(id);
         Ok(CanvasTexture(id))
     }
 
@@ -296,13 +295,10 @@ impl Canvas2d {
             return Err(format!("canvas texture {} does not exist", texture.0));
         }
         s.sizes.insert(texture.0, (width, height));
-        s.uploads.retain(|p| p.id != texture.0);
-        s.uploads.push(PendingTexture {
-            id: texture.0,
-            width,
-            height,
-            rgba,
-        });
+        s.copies.insert(texture.0, Arc::new(rgba));
+        if !s.uploads.contains(&texture.0) {
+            s.uploads.push(texture.0);
+        }
         Ok(())
     }
 
@@ -311,8 +307,21 @@ impl Canvas2d {
         if let Ok(mut s) = self.0.lock()
             && s.sizes.remove(&texture.0).is_some()
         {
-            s.uploads.retain(|p| p.id != texture.0);
+            s.copies.remove(&texture.0);
+            s.uploads.retain(|&id| id != texture.0);
             s.removed.push(texture.0);
+        }
+    }
+
+    /// Marks every live texture for upload from its CPU copy (the last `add_texture` or
+    /// `update_texture` data), and forgets textures freed on the old device. The client calls
+    /// it when it rebuilds the features on a new device.
+    pub fn reupload_all(&self) {
+        if let Ok(mut s) = self.0.lock() {
+            let mut ids: Vec<u32> = s.sizes.keys().copied().collect();
+            ids.sort_unstable();
+            s.uploads = ids;
+            s.removed.clear();
         }
     }
 
@@ -401,6 +410,24 @@ impl Canvas2dFeature {
         Self {
             use_kind: UseKind::Modify,
             ..Self::new()
+        }
+    }
+
+    /// A canvas feature that draws through an existing handle, so a game's clone survives a
+    /// device loss. Its textures upload again from the handle's CPU copies once
+    /// [`Canvas2d::reupload_all`] marks them.
+    pub fn with_canvas(canvas: Canvas2d) -> Self {
+        Self {
+            canvas,
+            ..Self::new()
+        }
+    }
+
+    /// [`Canvas2dFeature::over_world`] through an existing handle.
+    pub fn over_world_with(canvas: Canvas2d) -> Self {
+        Self {
+            canvas,
+            ..Self::over_world()
         }
     }
 
@@ -548,10 +575,14 @@ impl RenderFeature for Canvas2dFeature {
             return Ok(());
         };
         let (uploads, removed) = match self.canvas.0.lock() {
-            Ok(mut s) => (
-                std::mem::take(&mut s.uploads),
-                std::mem::take(&mut s.removed),
-            ),
+            Ok(mut s) => {
+                let ids = std::mem::take(&mut s.uploads);
+                let uploads: Vec<Upload> = ids
+                    .into_iter()
+                    .filter_map(|id| Some((id, *s.sizes.get(&id)?, s.copies.get(&id)?.clone())))
+                    .collect();
+                (uploads, std::mem::take(&mut s.removed))
+            }
             Err(_) => return Ok(()),
         };
         let Ok(mut gpu) = gpu.lock() else {
@@ -562,24 +593,20 @@ impl RenderFeature for Canvas2dFeature {
                 gpu.device.destroy_texture(texture);
             }
         }
-        for up in uploads {
-            if let Some(old) = gpu.textures.remove(&up.id) {
+        for (id, (width, height), rgba) in uploads {
+            if let Some(old) = gpu.textures.remove(&id) {
                 gpu.device.destroy_texture(old);
             }
             let texture = gpu.device.create_texture(&TextureDesc::d2(
                 "renderer.canvas2d.texture",
-                up.width,
-                up.height,
+                width,
+                height,
                 Format::Rgba8UnormSrgb,
                 TextureUsage::SAMPLED | TextureUsage::COPY_DST,
             ))?;
-            gpu.device.write_texture(
-                texture,
-                &TextureRegion::full(up.width, up.height),
-                &up.rgba,
-                None,
-            )?;
-            gpu.textures.insert(up.id, texture);
+            gpu.device
+                .write_texture(texture, &TextureRegion::full(width, height), &rgba, None)?;
+            gpu.textures.insert(id, texture);
         }
         Ok(())
     }
@@ -1112,5 +1139,42 @@ mod tests {
         assert!(!font.covers("A?"));
         font.fallback = Some(0);
         assert_eq!(font.quads("?", 0, 0, [1.0; 4]).len(), 1);
+    }
+
+    #[test]
+    fn canvas_reupload_restores_textures() {
+        let canvas = Canvas2d::default();
+        let a = canvas.add_texture(1, 1, vec![1, 2, 3, 4]).unwrap();
+        let b = canvas.add_texture(1, 1, vec![5, 6, 7, 8]).unwrap();
+        let c = canvas.add_texture(2, 1, vec![9; 8]).unwrap();
+        canvas.update_texture(a, 1, 1, vec![4, 3, 2, 1]).unwrap();
+        // A texture updated before its first upload is uploaded once, with its last data.
+        assert_eq!(canvas.0.lock().unwrap().uploads, [a.0, b.0, c.0]);
+        // The device's prepare took them, and the game freed one.
+        canvas.0.lock().unwrap().uploads.clear();
+        canvas.remove_texture(b);
+        canvas.reupload_all();
+        let s = canvas.0.lock().unwrap();
+        // Live textures are queued again from their copies; the freed one is not, and nothing
+        // is left to free on the new device.
+        assert_eq!(s.uploads, [a.0, c.0]);
+        assert!(s.removed.is_empty());
+        assert_eq!(*s.copies[&a.0], [4, 3, 2, 1]);
+        assert!(!s.copies.contains_key(&b.0));
+        assert_eq!(s.copies.len(), 2);
+    }
+
+    #[test]
+    fn features_on_an_existing_handle_keep_their_kind() {
+        let canvas = Canvas2d::default();
+        let texture = canvas.add_texture(1, 1, vec![0; 4]).unwrap();
+        let over = Canvas2dFeature::over_world_with(canvas.clone());
+        assert_eq!(over.uses(), Canvas2dFeature::over_world().uses());
+        let whole = Canvas2dFeature::with_canvas(canvas.clone());
+        assert_eq!(whole.uses(), Canvas2dFeature::new().uses());
+        assert_ne!(over.uses(), whole.uses());
+        // Both draw through the game's handle.
+        assert_eq!(over.canvas().texture_size(texture), Some((1, 1)));
+        assert_eq!(whole.canvas().texture_size(texture), Some((1, 1)));
     }
 }
