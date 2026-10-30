@@ -380,6 +380,12 @@ WP merged at `review` with a stale `todo` checkout, a reopened dependency, and a
 up), `accept_order_holds_reopened_dependencies`, `still_open_person_checks`, and filing's
 `allow_review_files_with_provisional_dependencies`.
 
+A WP's body runs to the next heading outside a fenced code block, so a `#[derive]` line in a
+fence no longer ends it and hides a `Person check:` bullet after it (RHI-22). Fences follow
+CommonMark (backticks or tildes, an info string only on the opening line). A fence that runs into
+a WP heading or to the end of its file fails `check-plan` with the fence's line. Tested by
+`code_fences_do_not_end_a_body` and `an_unclosed_fence_is_an_error`.
+
 Provisional on: AGENT-04 (review).
 
 ## Module rules for implementers
