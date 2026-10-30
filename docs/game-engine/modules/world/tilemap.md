@@ -92,3 +92,8 @@ impl TileLayer {
 |---|---|---|---|
 | v1 | P1 | Tilesets, flags, animations, metatiles, layers, patterns, visibility | A 2D game needs several layers, an editor, or maps larger than memory |
 | v2 | When a 2D game needs it | Multi-layer maps, object layers, Tiled/LDtk import, chunked streamed layers, editor painting, agent surface | — |
+
+## Risks and open questions
+
+- **Open question: collision over cell grids** (TILE-06). The spec says the module knows nothing of movement or collision response, while 2D games need grid collision queries and a circle that slides.
+  - **Resolution (delegated review, 2026-10-30):** the module owns cell grids and kinematic queries against them: cell classes the game defines, chunked grids from an image channel or a tile layer, oriented-box blockers, `class_at`, `path_cost`, `raycast`, `line_of_sight` and `move_circle`. What a pawn does on contact (speeds, facing, response policy) stays in the gameplay framework, and rigid-body 2D physics is not in scope. Purpose, Out of scope and What to build change to match, and Depends on becomes `euc_math`. See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.

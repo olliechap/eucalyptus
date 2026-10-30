@@ -624,7 +624,7 @@ engine.
 ## 11. Roadmap
 
 **The order of work is the build plan, [build/README.md](build/README.md):** milestones M0 and M1, then
-P3a, P3b and P4 to P7, each broken into work packages per module. The phases below come from the
+P3a, P3b (with the 2D milestone beside it) and P4 to P7, each broken into work packages per module. The phases below come from the
 earlier roadmap, now archived in [archive/roadmap/](archive/roadmap/README.md); the build plan's
 milestones still use their module levels and gates. Each phase is proven by a playable game that
 pulls a defined set of modules to a defined maturity. The games are generic: each plan says what its
