@@ -22,6 +22,6 @@
         (name: "server check", step: Xtask(["check-server"])),
         (name: "settings check", step: Xtask(["check-settings"])),
         (name: "build plan check", step: Xtask(["check-plan"])),
-        (name: "cargo deny", step: Cargo(["deny", "check", "licenses", "sources"]), requires: Some("deny")),
+        (name: "cargo deny", step: Cargo(["deny", "check", "licenses", "sources", "bans"]), requires: Some("deny")),
     ],
 )

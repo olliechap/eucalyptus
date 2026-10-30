@@ -56,6 +56,12 @@ impl SpriteSheet {
                 "a {fw}x{fh} frame does not divide a {tw}x{th} texture"
             ));
         }
+        if !order.first.is_finite() {
+            return Err(format!(
+                "a sprite sheet's first direction is {}, not a finite angle",
+                order.first
+            ));
+        }
         if ![1, 2, 4, 8, 16].contains(&directions) {
             return Err(format!(
                 "a sprite sheet has 1, 2, 4, 8 or 16 directions, not {directions}"
@@ -162,7 +168,7 @@ impl SpriteSheet {
 
     fn row(&self, clip: u32, direction: u32) -> u32 {
         let clip = clip.min(self.clips.saturating_sub(1));
-        let direction = direction.min(self.directions - 1);
+        let direction = direction.min(self.directions.saturating_sub(1));
         clip * self.directions + direction
     }
 }
@@ -319,5 +325,77 @@ mod tests {
         assert_eq!(s.opaque_bounds(0, 0, 0), Some([1, 2, 2, 2]));
         assert_eq!(s.opaque_bounds(0, 0, 1), None, "empty frame");
         assert_eq!(s.opaque_bounds(0, 0, 2), None, "no such frame");
+    }
+
+    #[test]
+    fn clips_stack_below_their_directions() {
+        // 2 clips of 4 directions, 3 frames of 16x8 each.
+        let order = DirectionOrder::DOWN_CCW;
+        let s = SpriteSheet::new(CanvasTexture(1), [48, 64], [16, 8], 4, order, [0, 0]).unwrap();
+        assert_eq!(s.clips(), 2);
+        assert_eq!(
+            s.quad(1, 0, 0, [0, 0]).src,
+            [0, 32, 16, 8],
+            "clip 1, direction 0 is row 4"
+        );
+        assert_eq!(s.quad(0, 1, 2, [0, 0]).src, [32, 8, 16, 8]);
+        assert_eq!(s.quad(1, 3, 1, [0, 0]).src, [16, 56, 16, 8]);
+        // Only the direction count refuses these: the rows are whole clips.
+        let new = |size, directions| {
+            SpriteSheet::new(CanvasTexture(1), size, [16, 16], directions, order, [0, 0])
+        };
+        assert!(new([16, 48], 3).is_err());
+        assert!(new([16, 512], 32).is_err());
+        let nan = DirectionOrder {
+            first: f32::NAN,
+            clockwise: false,
+        };
+        assert!(SpriteSheet::new(CanvasTexture(1), [16, 16], [16, 16], 1, nan, [0, 0]).is_err());
+    }
+
+    #[test]
+    fn opaque_bounds_follow_rows_and_columns() {
+        // 2 directions of 2 frames, each 4x2: texture 8x4. One texel at (3, 1) of direction 1,
+        // frame 1.
+        let mut rgba = vec![0u8; 8 * 4 * 4];
+        rgba[(3 * 8 + 7) * 4 + 3] = 255;
+        let s = SpriteSheet::new(
+            CanvasTexture(0),
+            [8, 4],
+            [4, 2],
+            2,
+            DirectionOrder::DOWN_CCW,
+            [0, 0],
+        )
+        .unwrap()
+        .with_bounds(&rgba)
+        .unwrap();
+        assert_eq!(s.opaque_bounds(0, 1, 1), Some([3, 1, 1, 1]));
+        assert_eq!(s.opaque_bounds(0, 0, 1), None);
+        assert_eq!(s.opaque_bounds(0, 1, 0), None);
+    }
+
+    /// Each row faces where `rotated` by its angle turns +x, so the two share one convention.
+    #[test]
+    fn direction_rows_face_where_rotated_turns_x() {
+        let orders = [
+            DirectionOrder::DOWN_CCW,
+            DirectionOrder {
+                first: 0.3,
+                clockwise: true,
+            },
+        ];
+        for order in orders {
+            let s =
+                SpriteSheet::new(CanvasTexture(1), [16, 128], [16, 16], 8, order, [0, 0]).unwrap();
+            let sign = if order.clockwise { 1.0 } else { -1.0 };
+            for row in 0..8 {
+                let angle = order.first + sign * row as f32 * std::f32::consts::TAU / 8.0;
+                let [a, b, _, _] = CanvasQuad::new(CanvasTexture(0), [0, 0, 1, 1], [0, 0])
+                    .rotated(angle)
+                    .transform;
+                assert_eq!(s.direction_for([a, b]), row, "{order:?} row {row}");
+            }
+        }
     }
 }

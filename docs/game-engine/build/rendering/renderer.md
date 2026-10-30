@@ -897,7 +897,7 @@ qa-lead approval (`goldens` is protected).
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
 
-**Read first.** `euc_renderer/src/canvas.rs` after REND-18 (`CanvasQuad`, `BitmapFont`,
+**Read first.** `euc_renderer/src/canvas/mod.rs` after REND-18 (`CanvasQuad`, `BitmapFont`,
 `euc_math::GlyphGrid`); the renderer spec's pixel canvas section; the math spec's 2D convention
 (resolution note, 2026-10-30); `engine/deny.toml`. Background (optional, outside this repository):
 2D notes 06 and 07.
@@ -982,8 +982,9 @@ alpha, `direction_for` picks the nearest row in `rotated`'s angle convention, an
 anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves to
 `canvas/font.rs` and gains `BitmapFont::debug`, a 128x48 texture of `font8x8`'s basic table.
 `font8x8` is pinned at `=0.3.1` with no default features, and `deny.toml` bans it outside
-`euc_renderer`; `euc_package`'s notices take its MIT text through the standard texts. No golden
-changed. Provisional on: REND-18 (review).
+`euc_renderer`; the pre-merge `cargo deny` step now checks `bans` too, so `xtask ci` enforces
+the ban. `euc_package`'s notices take the MIT text from the crate's own `LICENSE` file. `new` also
+refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (review).
 
 ### REND-23 Overlay insertion point
 
