@@ -706,7 +706,7 @@ The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-19 | todo |
+| P3c | L | REND-19 | review |
 
 **Goal.** A canvas frame can be lit: a light buffer at canvas resolution holds an ambient colour,
 point lights and emissive masks, and multiplies the lit quads; HUD quads draw unlit after it.
@@ -756,8 +756,9 @@ pub struct CanvasFrame {
 pub struct CanvasQuad {
     // existing fields, and:
     /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
-    /// times the quad's tint is added to the light buffer under the quad. A quad that names its
-    /// own texture here is drawn at full brightness. Ignored on HUD quads; a mask whose size
+    /// times the quad's tint is added to the light buffer under the quad. A white mask draws the
+    /// quad at full brightness; a quad that names its own texture is lit by its own colour, so a
+    /// channel reaches full brightness only where it is 1. Ignored on HUD quads; a mask whose size
     /// differs from the colour texture's is skipped.
     pub emissive: Option<CanvasTexture>,
 }
@@ -778,8 +779,8 @@ pub fn light_at(lighting: &CanvasLighting, pixel: [u32; 2]) -> [f32; 3];
    square with the same formula in the shader; then each lit quad with an emissive mask draws
    the mask additively with the quad's own corners (REND-18's transform applies).
 3. Composite: at the HUD marker, before the grade, one full-canvas `Multiply` draw that samples
-   the light buffer clamped to [0, 1]. The canvas target is 8-bit, so lights brighten nothing
-   above its own colour; the spec says so.
+   the light buffer clamped to [0, 1], so lights brighten nothing above its own colour, whatever
+   the output's format (the canvas target is scRGB on an HDR output); the spec says so.
 4. Emissive masks are not depth-tested: a mask lights whatever lit quad ends up on its pixels,
    including one drawn over it later. The spec says so, and a game that needs it uses a HUD
    quad.
@@ -807,6 +808,19 @@ frame without lighting records what it did after REND-19; the two limitations (n
 past the base colour, masks not occluded) are in the spec; pixel snapping matches the CPU
 reference. No golden is added or changed; a golden that must change is its own commit and needs
 qa-lead approval (`goldens` is protected).
+
+**Built.** `canvas/light.rs` holds `CanvasLight`, `CanvasLighting` and `light_at`; the move-only
+commit before it split `canvas/mod.rs` into `gpu.rs`, `vertices.rs` and `grade.rs`. A frame with
+`lighting` adds the `light` pass: an `Rgba16Float` transient cleared to the ambient, one quad per
+light clipped to the canvas (`fs_light`, `Additive`), then the lit quads' emissive masks (`fs_add`,
+`Additive`). The canvas pass reads it as the `Source::Pass` slot after the ink masks
+(`Source::Ink` became `Source::Pass`) and multiplies by it, clamped to [0, 1] in `fs_lit`, after
+the inks at the end of the lit quads and before the grade; the HUD is unlit. A light with a
+non-finite input, or a radius not above 0, is skipped on the GPU and in `light_at`, and a
+non-finite ambient component counts as 0. The canvas passes share one insertion-point constant.
+Beyond the tests above: `light_never_brightens_past_full` (on an 8-bit and an `Rgba16Float`
+output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` and
+`lights_snap_to_pixel_centres`. No golden changed. Provisional on: REND-19 (review).
 
 ### REND-21 Palette-animated canvas textures
 

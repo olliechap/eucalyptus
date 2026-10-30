@@ -3,11 +3,11 @@
 
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{
-    Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasQuad, InkLayer,
-    InstanceDesc, MaterialParams, MeshData, PipelineKind, Renderer, RendererDesc, RendererSettings,
-    SpriteFeature, View, ViewId,
+    light_at, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLight,
+    CanvasLighting, CanvasQuad, InkLayer, InstanceDesc, MaterialParams, MeshData, PipelineKind,
+    Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
 };
-use euc_rhi::Device;
+use euc_rhi::{Device, Format};
 
 #[test]
 fn the_canvas_draws_pixel_art_scaled_by_whole_pixels_with_borders() {
@@ -457,5 +457,243 @@ fn translucent_background_blends_over_the_border() {
     let want = [srgb(0.5), 0, srgb(0.5)];
     for k in 0..3 {
         assert!(got[k].abs_diff(want[k]) <= 1, "{got:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn lit_canvas_matches_light_at() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 32, 32);
+    let mut warm = CanvasLight::new([8.3, 9.7], 10.0, [0.9, 0.6, 0.2]);
+    warm.falloff = 1.0;
+    let smooth = CanvasLighting {
+        ambient: [0.2; 3],
+        lights: vec![warm, CanvasLight::new([22.0, 20.5], 12.0, [0.1, 0.3, 0.8])],
+    };
+    let mut banded_light = CanvasLight::new([16.0, 16.0], 14.0, [0.8; 3]);
+    banded_light.bands = 4;
+    banded_light.falloff = 1.0;
+    let banded = CanvasLighting {
+        ambient: [0.1; 3],
+        lights: vec![banded_light],
+    };
+    for (lighting, exact_bands) in [(smooth, false), (banded, true)] {
+        let mut frame = CanvasFrame::new(32, 32);
+        frame.clear = [1.0; 4];
+        frame.lighting = Some(lighting.clone());
+        canvas.submit(frame);
+        let image = capture(&mut r, &view);
+        for y in 0..32 {
+            for x in 0..32 {
+                if exact_bands {
+                    // Away from band edges only: the GPU and the CPU may round an edge apart.
+                    let light = lighting.lights[0];
+                    let [cx, cy] = [light.at[0].floor() + 0.5, light.at[1].floor() + 0.5];
+                    let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt()
+                        / light.radius;
+                    let tb = (1.0 - d).clamp(0.0, 1.0) * light.bands as f32;
+                    if (tb - tb.round()).abs() <= 1e-3 {
+                        continue;
+                    }
+                }
+                let want = light_at(&lighting, [x, y]).map(srgb);
+                let got = rgb(&image, 32, x, y);
+                for k in 0..3 {
+                    assert!(
+                        got[k].abs_diff(want[k]) <= 2,
+                        "({x}, {y}): {got:?} vs {want:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_lighting_adds_no_pass() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 8, 8);
+    canvas.submit(CanvasFrame::new(8, 8));
+    capture(&mut r, &view);
+    assert!(!r.graph_json().unwrap().contains(Canvas2dFeature::LIGHT));
+    let mut lit = CanvasFrame::new(8, 8);
+    lit.lighting = Some(CanvasLighting {
+        ambient: [1.0; 3],
+        lights: Vec::new(),
+    });
+    canvas.submit(lit);
+    capture(&mut r, &view);
+    assert!(r.graph_json().unwrap().contains(Canvas2dFeature::LIGHT));
+}
+
+#[test]
+fn emissive_mask_lights_its_pixels() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    let sprite = canvas
+        .add_texture(2, 1, vec![255, 128, 0, 255, 255, 128, 0, 255])
+        .unwrap();
+    // The mask lights the left texel fully and leaves the right one dark.
+    let mask = canvas
+        .add_texture(2, 1, vec![255, 255, 255, 255, 0, 0, 0, 0])
+        .unwrap();
+    let mut frame = CanvasFrame::new(4, 1);
+    frame.clear = [1.0; 4];
+    frame.push(CanvasQuad::new(sprite, [0, 0, 2, 1], [0, 0]).with_emissive(mask));
+    frame.lighting = Some(CanvasLighting {
+        ambient: [0.1; 3],
+        lights: Vec::new(),
+    });
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 4, 0, 0), [255, 128, 0], "masked: full colour");
+    let dark = [srgb(0.1 * linear(255)), srgb(0.1 * linear(128)), 0];
+    assert_near(rgb(&image, 4, 1, 0), dark, "unmasked: darkened");
+    assert_near(rgb(&image, 4, 2, 0), grey(0.1), "background: darkened");
+}
+
+#[test]
+fn hud_draws_unlit() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mut frame = CanvasFrame::new(2, 1);
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [0, 0]));
+    frame.begin_hud();
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [1, 0]));
+    frame.lighting = Some(CanvasLighting {
+        ambient: [0.25; 3],
+        lights: Vec::new(),
+    });
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_near(rgb(&image, 2, 0, 0), grey(0.25), "lit");
+    assert_eq!(rgb(&image, 2, 1, 0), [255; 3], "the HUD is unlit");
+}
+
+#[test]
+fn overlay_lighting_keeps_the_world() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = world_with_canvas(&device);
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    canvas.submit(CanvasFrame::new(16, 12).over_world());
+    let world = capture(&mut r, &view);
+    let mut frame = CanvasFrame::new(16, 12).over_world();
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [4, 3]).sized([8, 6]));
+    frame.lighting = Some(CanvasLighting {
+        ambient: [0.25; 3],
+        lights: Vec::new(),
+    });
+    canvas.submit(frame);
+    let over = capture(&mut r, &view);
+    assert_near(
+        rgb(&over, 64, 32, 24),
+        grey(0.25),
+        "the canvas's quad is darkened",
+    );
+    assert_eq!(rgb(&over, 64, 2, 2), rgb(&world, 64, 2, 2));
+    assert_eq!(rgb(&over, 64, 60, 44), rgb(&world, 64, 60, 44));
+}
+
+#[test]
+fn light_never_brightens_past_full() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let lit = |canvas: &Canvas2d| {
+        let grey_texel = canvas.add_texture(1, 1, vec![128, 128, 128, 255]).unwrap();
+        let mut frame = CanvasFrame::new(1, 1);
+        frame.push(CanvasQuad::new(grey_texel, [0, 0, 1, 1], [0, 0]));
+        frame.lighting = Some(CanvasLighting {
+            ambient: [3.0; 3],
+            lights: vec![CanvasLight::new([0.5, 0.5], 4.0, [2.0; 3])],
+        });
+        canvas.submit(frame);
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 1, 1);
+    lit(&canvas);
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 1, 0, 0), [128; 3], "the light is clamped to 1");
+    // An 8-bit output clamps in hardware; an scRGB one does not, so the shader must.
+    let desc = RendererDesc {
+        output_format: Format::Rgba16Float,
+        settings: RendererSettings {
+            pipeline: PipelineKind::Forward2d,
+            ..RendererSettings::default()
+        },
+    };
+    let mut r = Renderer::new(&device, desc).expect("renderer");
+    let feature = Canvas2dFeature::new();
+    let canvas = feature.canvas();
+    r.add_feature(Box::new(feature)).expect("canvas");
+    lit(&canvas);
+    let texels = r
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .expect("frame")
+        .to_f32()
+        .expect("floats");
+    for (k, got) in texels[0][..3].iter().enumerate() {
+        assert!(
+            (got - linear(128)).abs() < 0.01,
+            "scRGB channel {k}: {got} vs {}",
+            linear(128)
+        );
+    }
+}
+
+#[test]
+fn bad_lights_are_skipped_like_light_at() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 16, 16);
+    let mut nan_falloff = CanvasLight::new([4.0, 4.0], 6.0, [1.0; 3]);
+    nan_falloff.falloff = f32::NAN;
+    let frames = [
+        vec![
+            CanvasLight::new([8.0, 8.0], f32::INFINITY, [1.0; 3]),
+            CanvasLight::new([f32::NAN, 8.0], 6.0, [1.0; 3]),
+            CanvasLight::new([8.0, 8.0], 6.0, [f32::INFINITY; 3]),
+            CanvasLight::new([8.0, 8.0], 6.0, [f32::NAN; 3]),
+            nan_falloff,
+            CanvasLight::new([5.0, 11.0], 7.0, [0.6, 0.4, 0.2]),
+        ],
+        // A finite but huge radius lights every pixel fully.
+        vec![CanvasLight::new([8.0, 8.0], 1e30, [1.0; 3])],
+        // Far off the canvas: nothing.
+        vec![CanvasLight::new([-1e20, 8.0], 10.0, [1.0; 3])],
+    ];
+    for lights in frames {
+        let lighting = CanvasLighting {
+            ambient: [0.2, f32::NAN, 0.2],
+            lights,
+        };
+        let mut frame = CanvasFrame::new(16, 16);
+        frame.clear = [1.0; 4];
+        frame.lighting = Some(lighting.clone());
+        canvas.submit(frame);
+        let image = capture(&mut r, &view);
+        for y in 0..16 {
+            for x in 0..16 {
+                let want = light_at(&lighting, [x, y]).map(srgb);
+                let got = rgb(&image, 16, x, y);
+                for k in 0..3 {
+                    assert!(
+                        got[k].abs_diff(want[k]) <= 2,
+                        "({x}, {y}): {got:?} vs {want:?}"
+                    );
+                }
+            }
+        }
     }
 }
