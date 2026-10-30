@@ -539,16 +539,16 @@ impl AgentSurface for GamesSurface {
                 "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
                 Permission::CatalogueRead,
             )
-            .version(2)
+            .version(3)
             .example("What creating a game would do", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
             ToolDesc::new(
                 "games_create",
                 "Make a new game",
-                "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. The engine commit defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
+                "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate (or a template's starter code, fetched from the starter's repository at the commit new-game.ron names, or read from the cache), game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. For a template with starter code the engine commit defaults to the one the starter pins, and the game gets the starter's lock; otherwise it defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
                 Permission::AssetWrite,
             )
-            .version(2)
+            .version(3)
             .example("A new game", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
         ]
