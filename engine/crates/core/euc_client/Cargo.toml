@@ -10,31 +10,47 @@ publish.workspace = true
 side = "client"
 ships = true
 
+[features]
+default = ["world"]
+# The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
+# particles and post (`WorldFeatures`, `EmptyScene`). A 2D game turns default features off and
+# links only the pixel canvas, the UI, input, sound and settings (KERN-16).
+world = [
+    "dep:euc_package",
+    "euc_package/prewarm",
+    "dep:euc_char_render",
+    "dep:euc_env_render",
+    "dep:euc_lighting",
+    "dep:euc_materials",
+    "dep:euc_post",
+    "dep:euc_vfx",
+]
+
 [dependencies]
 euc_asset_pipeline = { workspace = true }
 euc_audio = { workspace = true }
-euc_char_render = { workspace = true }
+euc_char_render = { workspace = true, optional = true }
 # The crash folder a lost device's report goes to (`crash_dir`, RHI-08).
 euc_diagnostics = { workspace = true }
-euc_env_render = { workspace = true }
+euc_env_render = { workspace = true, optional = true }
 euc_input = { workspace = true, features = ["devices"] }
 # Latency markers (`LatencyLog`, KERN-06).
 euc_kernel = { workspace = true }
-euc_lighting = { workspace = true }
-euc_materials = { workspace = true }
+euc_lighting = { workspace = true, optional = true }
+euc_materials = { workspace = true, optional = true }
 euc_math = { workspace = true }
-# The installed game's first-launch PSO warm-up (`euc_package::prewarm`), a peer at L5
-# (runtime-kernel spec, "Game client").
-euc_package = { workspace = true, features = ["prewarm"] }
+# The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
+# the materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
+euc_package = { workspace = true, optional = true }
 euc_platform = { workspace = true, features = ["window", "gamepads"] }
-euc_post = { workspace = true }
+euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 euc_settings = { workspace = true }
 euc_telemetry = { workspace = true }
 euc_ui = { workspace = true }
-euc_vfx = { workspace = true }
+euc_vfx = { workspace = true, optional = true }
 winit = { workspace = true }
 
 [dev-dependencies]
