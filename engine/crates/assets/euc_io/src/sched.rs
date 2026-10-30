@@ -1656,28 +1656,12 @@ mod tests {
         assert!(ranged_path.wait(&scope).is_err());
     }
 
-    /// Records every device read, optionally taking `delay` over each. Paths starting with
-    /// `v` count as visible reads and paths starting with `p` as prefetch reads.
+    /// Records every device read.
     struct Recording {
         reads: Mutex<Vec<IoSource>>,
-        delay: Duration,
-        visible_now: AtomicU64,
-        visible_reads: AtomicU64,
-        /// Prefetch reads that started while a visible read was in flight.
-        contended_prefetch: AtomicU64,
     }
 
     impl Recording {
-        fn new(delay: Duration) -> Arc<Self> {
-            Arc::new(Self {
-                reads: Mutex::new(Vec::new()),
-                delay,
-                visible_now: AtomicU64::new(0),
-                visible_reads: AtomicU64::new(0),
-                contended_prefetch: AtomicU64::new(0),
-            })
-        }
-
         fn reads(&self) -> Vec<IoSource> {
             self.reads.lock().unwrap().clone()
         }
@@ -1686,36 +1670,94 @@ mod tests {
     impl ReadBackend for Recording {
         fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError> {
             self.reads.lock().unwrap().push(source.clone());
+            VfsBackend.read(vfs, source)
+        }
+    }
+
+    fn recorded(config: IoConfig) -> (Io, Arc<MemoryMount>, Arc<Recording>) {
+        let backend = Arc::new(Recording {
+            reads: Mutex::new(Vec::new()),
+        });
+        let (io, mount) = io_over(config, Box::new(Arc::clone(&backend)));
+        (io, mount, backend)
+    }
+
+    fn io_over(config: IoConfig, backend: Box<dyn ReadBackend>) -> (Io, Arc<MemoryMount>) {
+        let vfs = Arc::new(Vfs::new());
+        let mount = Arc::new(MemoryMount::new("test"));
+        vfs.mount(Box::new(Arc::clone(&mount)), crate::priority::TEST);
+        let io = Io::new(vfs, Arc::new(ResidencyManager::new([1 << 30; 7])), config)
+            .with_backend(backend);
+        (io, mount)
+    }
+
+    /// Holds each visible read (`v<n>`) in flight until the test releases it, and counts the
+    /// reads that start. Prefetch reads (`p<n>`) finish at once. The test waits on what has
+    /// started, never on time.
+    #[derive(Default)]
+    struct Gated {
+        state: Mutex<GateState>,
+        changed: Condvar,
+    }
+
+    #[derive(Default)]
+    struct GateState {
+        visible_started: usize,
+        prefetch_started: usize,
+        /// Visible reads `v0` to `v<released - 1>` may finish.
+        released: usize,
+    }
+
+    impl Gated {
+        fn wait_until(
+            &self,
+            done: impl Fn(&GateState) -> bool,
+        ) -> std::sync::MutexGuard<'_, GateState> {
+            let mut state = self.state.lock().unwrap();
+            while !done(&state) {
+                state = self.changed.wait(state).unwrap();
+            }
+            state
+        }
+
+        fn release(&self, count: usize) {
+            self.state.lock().unwrap().released = count;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Releases every held read when dropped, so a failed assert ends the test instead of
+    /// leaving `Io`'s drop waiting on a read that is never released.
+    struct ReleaseAll(Arc<Gated>);
+
+    impl Drop for ReleaseAll {
+        fn drop(&mut self) {
+            self.0.release(usize::MAX);
+        }
+    }
+
+    impl ReadBackend for Gated {
+        fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError> {
             let name = match source {
                 IoSource::Path { path, .. } => path.as_str(),
                 _ => "",
             };
-            let visible = name.starts_with('v');
-            if visible {
-                self.visible_now.fetch_add(1, Ordering::SeqCst);
-                self.visible_reads.fetch_add(1, Ordering::SeqCst);
-            } else if name.starts_with('p') && self.visible_now.load(Ordering::SeqCst) > 0 {
-                self.contended_prefetch.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut state = self.state.lock().unwrap();
+                if let Some(n) = name.strip_prefix('v') {
+                    let n: usize = n.parse().unwrap();
+                    state.visible_started += 1;
+                    self.changed.notify_all();
+                    while state.released <= n {
+                        state = self.changed.wait(state).unwrap();
+                    }
+                } else {
+                    state.prefetch_started += 1;
+                    self.changed.notify_all();
+                }
             }
-            if !self.delay.is_zero() {
-                std::thread::sleep(self.delay);
-            }
-            let read = VfsBackend.read(vfs, source);
-            if visible {
-                self.visible_now.fetch_sub(1, Ordering::SeqCst);
-            }
-            read
+            VfsBackend.read(vfs, source)
         }
-    }
-
-    fn recorded(config: IoConfig, delay: Duration) -> (Io, Arc<MemoryMount>, Arc<Recording>) {
-        let vfs = Arc::new(Vfs::new());
-        let mount = Arc::new(MemoryMount::new("test"));
-        vfs.mount(Box::new(Arc::clone(&mount)), crate::priority::TEST);
-        let backend = Recording::new(delay);
-        let io = Io::new(vfs, Arc::new(ResidencyManager::new([1 << 30; 7])), config)
-            .with_backend(Box::new(Arc::clone(&backend)));
-        (io, mount, backend)
     }
 
     fn range(path: &str, offset: u64, len: u64, priority: IoPriority) -> IoRequest {
@@ -1739,7 +1781,7 @@ mod tests {
             threads: 1,
             ..IoConfig::default()
         };
-        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let (io, mount, backend) = recorded(config);
         let data = pattern(64 * 1024);
         mount.insert("pack", data.clone());
         mount.insert("other", vec![9; 10]);
@@ -1785,7 +1827,7 @@ mod tests {
             coalesce_gap_bytes: 1024,
             ..IoConfig::default()
         };
-        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let (io, mount, backend) = recorded(config);
         mount.insert("pack", pattern(16 * 1024));
         io.pause();
         let near = io.request(range("pack", 0, 100, IoPriority::Near));
@@ -1820,7 +1862,7 @@ mod tests {
             coalesce_gap_bytes: 0,
             ..IoConfig::default()
         };
-        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let (io, mount, backend) = recorded(config);
         mount.insert("pack", pattern(1024));
         io.pause();
         let handles = [(0, 10), (10, 10), (21, 10)]
@@ -1838,7 +1880,7 @@ mod tests {
             threads: 1,
             ..IoConfig::default()
         };
-        let (io, mount, backend) = recorded(config, Duration::ZERO);
+        let (io, mount, backend) = recorded(config);
         let data = pattern(4096);
         mount.insert("pack", data.clone());
         io.pause();
@@ -1874,44 +1916,61 @@ mod tests {
     fn prefetch_capped_under_contention() {
         const KIB64: usize = 64 * 1024;
         const VISIBLE: usize = 60;
+        const PREFETCH: usize = 200;
         let config = IoConfig {
             threads: 4,
             prefetch_bandwidth_pct: 25,
             ..IoConfig::default()
         };
-        let (io, mount, backend) = recorded(config, Duration::from_millis(2));
-        for n in 0..200 {
+        let backend = Arc::new(Gated::default());
+        let (io, mount) = io_over(config, Box::new(Arc::clone(&backend)));
+        let _release = ReleaseAll(Arc::clone(&backend));
+        for n in 0..PREFETCH {
             mount.insert(format!("p{n}"), vec![1; KIB64]);
         }
         for n in 0..VISIBLE {
             mount.insert(format!("v{n}"), vec![2; KIB64]);
         }
         let scope = LoadingScope::begin("test");
-        let prefetch: Vec<_> = (0..200)
+        // The first visible read is admitted before any prefetch, since the highest level goes
+        // first, and from then on one visible read is always in flight: every prefetch read
+        // below runs beside the stream.
+        io.pause();
+        let prefetch: Vec<_> = (0..PREFETCH)
             .map(|n| io.request(IoRequest::path(format!("p{n}"), IoPriority::Prefetch)))
             .collect();
-        // Two visible reads outstanding while the stream lasts.
-        let mut outstanding = std::collections::VecDeque::new();
-        for n in 0..VISIBLE {
-            outstanding
-                .push_back(io.request(IoRequest::path(format!("v{n}"), IoPriority::Visible)));
-            if outstanding.len() == 2 {
-                let handle: RequestHandle = outstanding.pop_front().unwrap();
-                assert_eq!(handle.wait(&scope).unwrap().len(), KIB64);
-            }
+        let mut held = io.request(IoRequest::path("v0", IoPriority::Visible));
+        io.resume();
+        for done in 0..VISIBLE - 1 {
+            // With `done` visible reads finished, all 64 KiB, a prefetch read starts while
+            // prefetch has at most 25% of the bytes: `p * 100 <= 25 * (done + p)`. It stops one
+            // read past that share and starts again only when a visible read finishes.
+            let cap = done / 3 + 1;
+            let started = backend
+                .wait_until(|s| s.prefetch_started >= cap)
+                .prefetch_started;
+            assert_eq!(started, cap, "with {done} visible reads done");
+            // The next visible read is in flight before this one finishes.
+            let next = io.request(IoRequest::path(
+                format!("v{}", done + 1),
+                IoPriority::Visible,
+            ));
+            drop(backend.wait_until(|s| s.visible_started == done + 2));
+            assert_eq!(backend.state.lock().unwrap().prefetch_started, cap);
+            backend.release(done + 1);
+            assert_eq!(held.wait(&scope).unwrap().len(), KIB64);
+            held = next;
         }
-        for handle in outstanding {
-            handle.wait(&scope).unwrap();
-        }
-        let contended = backend.contended_prefetch.load(Ordering::SeqCst) as f64;
-        let visible = backend.visible_reads.load(Ordering::SeqCst) as f64;
-        let share = contended / (contended + visible);
-        // Uncapped, the two idle threads read about as much prefetch as the stream reads.
+        let contended = backend.state.lock().unwrap().prefetch_started;
+        let share = contended as f64 / (contended + VISIBLE - 1) as f64;
+        // Uncapped, the two idle threads would read prefetch as fast as it finishes.
         assert!(
-            share <= 0.32,
+            share <= 0.26,
             "prefetch had {:.0}% of the reads beside the stream",
             share * 100.0
         );
+        backend.release(VISIBLE);
+        assert_eq!(held.wait(&scope).unwrap().len(), KIB64);
         for handle in &prefetch {
             assert_eq!(
                 handle.wait(&scope).unwrap().len(),
