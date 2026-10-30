@@ -207,6 +207,8 @@ fn one_packet_opus_media() -> Vec<u8> {
 #[cfg(not(feature = "opus"))]
 #[test]
 fn no_opus_build_names_the_feature() {
+    // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
+    assert!(!euc_audio_codec::OPUS, "this build links the Opus decoder");
     let media = one_packet_opus_media();
     let format = euc_audio_codec::media_format(&media).unwrap();
     assert_eq!(format.codec, euc_audio_codec::MediaCodec::Opus);
@@ -227,5 +229,4 @@ fn no_opus_build_names_the_feature() {
         let bytes = euc_audio_codec::encode_media(codec, &tone, 1, 48_000).unwrap();
         assert!(audio.engine.load_media_encoded("tone", bytes, 0).is_ok());
     }
-    assert!(!euc_audio_codec::OPUS);
 }

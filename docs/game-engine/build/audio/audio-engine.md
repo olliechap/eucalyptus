@@ -196,7 +196,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-16 | todo |
+| P3c | M | KERN-16 | review |
 
 **Goal.** A game that never plays Opus can build without libopus and CMake, while every game that
 does not opt out keeps Opus exactly as today. The codec, the mixer, the cook and the client each
@@ -274,10 +274,13 @@ and PCM16 and IMA ADPCM still load; it lives in the client because the codec's o
 turn `encode` on through its self dev-dependency); `no_opus_build_refuses_opus_cook` (asset
 pipeline, `--no-default-features --lib`); `cook_opus_off_picks_adpcm_for_long_sounds`;
 `cook_opus_off_rejects_an_opus_asset`; existing Opus and golden tests unchanged with the default
-features. KERN-16's `clippy 2d client` step already builds the client without Opus; a pre-merge
-step `cargo clippy -p euc_audio_codec -p euc_audio -p euc_asset_pipeline --no-default-features
--- -D warnings` lints the libraries (not `--all-targets`, whose dev-dependencies turn Opus back
-on), and `cargo test -p euc_client --no-default-features --test client_2d` runs the 2D tests.
+features. Both no-Opus tests first assert that the codec's `OPUS` is `false`, so a dev-dependency
+that turns Opus back on fails them instead of hollowing them out. KERN-16's `clippy 2d client`
+step already builds the client without Opus; a pre-merge step `clippy no opus` (`cargo clippy -p
+euc_audio_codec -p euc_audio -p euc_asset_pipeline --no-default-features -- -D warnings`) lints
+the libraries (not `--all-targets`, whose dev-dependencies turn Opus back on), and `test 2d
+client` (`cargo test -p euc_client --no-default-features --test client_2d`) and `test no opus
+cook` (`cargo test -p euc_asset_pipeline --no-default-features --lib`) run the no-Opus tests.
 
 **Settings.** `snd.cook_opus` (Project scope, live).
 
