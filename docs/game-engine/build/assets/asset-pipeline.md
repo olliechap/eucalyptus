@@ -323,7 +323,7 @@ cooks stay in their modules.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Goal.** An image that carries data rather than colour (a collision or cost map, a mask, a
 lookup table) reaches the game with every texel exactly as authored, in dev and packaged builds,

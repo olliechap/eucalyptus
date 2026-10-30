@@ -44,8 +44,9 @@ use crate::mesh::{
 use crate::settings::{CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_ktx2, decode_texture, decode_wav, gltf_import, is_ktx2, scan_assets, AssetError,
-    AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_texture, decode_wav, gltf_import, is_ktx2,
+    scan_assets, AssetError, AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
+    OBJ_IMPORTER_VERSION,
 };
 
 /// Version of the cook step itself (record layout, scene and material formats, the metrics
@@ -363,7 +364,8 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
 }
 
 /// How a standalone image is used: the importer setting `usage`, else its name (`_n`,
-/// `_normal` mean a normal map), else colour. EXR defaults to linear.
+/// `_normal` mean a normal map), else colour. EXR defaults to linear. `usage: "data"` marks a
+/// data image; no name suffix does.
 pub fn texture_usage(path: &str, importer: Option<&ImporterMeta>) -> TextureUsage {
     if let Some(usage) = importer
         .and_then(|i| i.settings.get("usage"))
@@ -1188,6 +1190,10 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs = process_scene(ctx, job.id, &job.importer, &scene, &mut out.warnings)?;
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
+            if texture_usage(&job.path, Some(&job.importer)) == TextureUsage::Data {
+                // Refused with the same error a folder read gives.
+                decode_data_texture(&job.bytes)?;
+            }
             // A KTX2's levels are already made: they are kept, compressed or not.
             let mut cooked = decode_ktx2(&job.bytes)?;
             cooked.name = stem(&job.path);
@@ -1211,7 +1217,12 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
         }
         types::TEXTURE => {
-            let mut texture = decode_texture(&job.bytes)?;
+            let usage = texture_usage(&job.path, Some(&job.importer));
+            let mut texture = if usage == TextureUsage::Data {
+                decode_data_texture(&job.bytes)?
+            } else {
+                decode_texture(&job.bytes)?
+            };
             texture.name = stem(&job.path);
             metrics.push((
                 metrics::TEXTURE_PX.into(),
@@ -1220,7 +1231,6 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             metrics.push((metrics::WIDTH.into(), f64::from(texture.width)));
             metrics.push((metrics::HEIGHT.into(), f64::from(texture.height)));
             if ctx.target.textures {
-                let usage = texture_usage(&job.path, Some(&job.importer));
                 let cooked =
                     cook_texture(&texture, usage, ctx.target.compression, ctx.target.mips)?;
                 outputs.push(Output::main(
