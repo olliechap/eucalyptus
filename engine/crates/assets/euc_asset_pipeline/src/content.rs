@@ -41,8 +41,9 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav, f16_to_f32, f32_to_f16,
-    AssetError, CompressedClip, PcmWav, Pixels, SceneIr, TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
+    f16_to_f32, f32_to_f16, AssetError, CompressedClip, PcmWav, Pixels, SceneIr, TextureIr,
+    TextureUsage,
 };
 #[cfg(feature = "mesh")]
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
