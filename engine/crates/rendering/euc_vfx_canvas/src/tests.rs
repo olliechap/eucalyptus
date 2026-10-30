@@ -192,8 +192,9 @@ fn quads_snap_to_whole_pixels_and_carry_blend() {
     let mut out = frame();
     particles.push_quads(&mut out, [0.25, 0.0], PPM);
     let quad = out.quads[0];
-    // The first frame, 4x4, centred: round((1.3 - 0.25) * 16 - 2) and round(1.9 * 16 - 2).
-    assert_eq!((quad.src, quad.dst), ([0, 0, 4, 4], [15, 28]));
+    // The first frame, 4x4, centred, snapped in world space:
+    // floor(1.3 * 16) - floor(0.25 * 16) - 2 and floor(1.9 * 16) - 2.
+    assert_eq!((quad.src, quad.dst), ([0, 0, 4, 4], [14, 28]));
     assert_eq!(quad.blend, CanvasBlend::Additive);
     assert_eq!(quad.tint, [1.0, 0.9, 0.5, 1.0]);
     // A particle at 1.5 m is centred on pixel 24 at 16 pixels a metre.
@@ -260,4 +261,155 @@ fn desc_round_trips_through_ron() {
         euc_reflect::from_ron::<CanvasParticleDesc>(&text).unwrap(),
         desc
     );
+}
+
+#[test]
+fn quads_snap_with_the_camera_when_it_slides_by_part_of_a_pixel() {
+    let mut particles = CanvasParticles::new(10, 8);
+    let k = particles.add_kind(kind(CanvasParticleDesc {
+        speed: [0.0, 0.0],
+        ..steady(0.0, [0.0, 0.0])
+    }));
+    particles.burst(k, [3.03, 2.0], 1, None);
+    // A tile at the same place, snapped as the top-down camera snaps: floor(pos * ppm) -
+    // floor(origin * ppm).
+    for step in 0..=200 {
+        let origin = [step as f32 * 0.01, 0.0];
+        let mut out = frame();
+        particles.push_quads(&mut out, origin, PPM);
+        let tile = (3.03f32 * PPM).floor() - (origin[0] * PPM).floor();
+        assert_eq!(out.quads[0].dst[0], tile as i32 - 2, "origin {origin:?}");
+    }
+}
+
+#[test]
+fn a_huge_burst_into_a_full_set_is_counted_at_once() {
+    let mut particles = CanvasParticles::new(11, 4);
+    let k = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    particles.burst(k, [0.0, 0.0], u32::MAX, None);
+    assert_eq!(particles.len(), 4);
+    assert_eq!(particles.dropped(), u64::from(u32::MAX) - 4);
+    // The next spawn is still numbered after every dropped one.
+    let mut fresh = CanvasParticles::new(11, 1);
+    fresh.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    fresh.spawned = u64::from(u32::MAX);
+    particles.live.clear();
+    particles.burst(k, [0.0, 0.0], 1, None);
+    fresh.burst(k, [0.0, 0.0], 1, None);
+    assert_eq!(particles.live, fresh.live);
+}
+
+#[test]
+fn an_emitter_ignores_a_broken_rate_or_step() {
+    let mut particles = CanvasParticles::new(12, 64);
+    let k = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    let mut emitter = CanvasEmitter::new(k, 2.0, [0.0, 0.0]);
+    for dt in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+        emitter.step(&mut particles, dt);
+    }
+    emitter.rate = f32::INFINITY;
+    emitter.step(&mut particles, 1.0);
+    emitter.rate = f32::NAN;
+    emitter.step(&mut particles, 1.0);
+    assert!(particles.is_empty());
+    // It carries on as if nothing had happened.
+    emitter.rate = 2.0;
+    emitter.step(&mut particles, 0.75);
+    assert_eq!(particles.len(), 1);
+    emitter.step(&mut particles, 0.25);
+    assert_eq!(particles.len(), 2);
+}
+
+#[test]
+fn broken_positions_and_scales_draw_nothing() {
+    let mut particles = CanvasParticles::new(13, 8);
+    let good = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    let broken = particles.add_kind(kind(CanvasParticleDesc {
+        speed: [f32::NAN, f32::NAN],
+        ..steady(0.0, [0.0, 0.0])
+    }));
+    particles.burst(good, [1.0, 1.0], 1, None);
+    particles.burst(broken, [1.0, 1.0], 1, None);
+    particles.step(0.1);
+    let mut out = frame();
+    particles.push_quads(&mut out, [0.0, 0.0], PPM);
+    assert_eq!(out.quads.len(), 1);
+    for ppm in [0.0, -16.0, f32::NAN, f32::INFINITY] {
+        let mut out = frame();
+        particles.push_quads(&mut out, [0.0, 0.0], ppm);
+        assert!(out.quads.is_empty(), "{ppm}");
+    }
+}
+
+#[test]
+fn drag_slows_by_its_exponential() {
+    let mut particles = CanvasParticles::new(14, 1);
+    let k = particles.add_kind(kind(CanvasParticleDesc {
+        drag: 0.7,
+        ..steady(0.0, [0.0, 0.0])
+    }));
+    particles.burst(k, [0.0, 0.0], 1, None);
+    for _ in 0..60 {
+        particles.step(1.0 / 60.0);
+    }
+    let v = particles.live[0].velocity;
+    let want = 3.0 * (-0.7f32).exp();
+    assert!(
+        (v[0] - want).abs() < 1e-3 && v[1].abs() < 1e-6,
+        "{v:?} against {want}"
+    );
+}
+
+#[test]
+fn headings_spread_either_side_and_streams_are_separate() {
+    let mut particles = CanvasParticles::new(15, 256);
+    let desc = CanvasParticleDesc {
+        speed: [1.0, 2.0],
+        life: [1.0, 2.0],
+        angle: 0.5,
+        spread: 0.4,
+        ..spark()
+    };
+    let k = particles.add_kind(kind(desc));
+    particles.burst(k, [0.0, 0.0], 200, None);
+    let (mut low, mut high, mut same) = (false, false, 0);
+    for p in &particles.live {
+        let heading = p.velocity[1].atan2(p.velocity[0]);
+        assert!((heading - 0.5).abs() <= 0.4 + 1e-5, "{heading}");
+        low |= heading < 0.4;
+        high |= heading > 0.6;
+        let speed = (p.velocity[0].powi(2) + p.velocity[1].powi(2)).sqrt();
+        // Life and speed come from their own streams: the same fraction only by chance.
+        if ((speed - 1.0) - (p.life - 1.0)).abs() < 1e-6 {
+            same += 1;
+        }
+    }
+    assert!(low && high);
+    assert!(
+        same < 3,
+        "{same} of 200 share their life and speed fractions"
+    );
+}
+
+#[test]
+fn retiring_keeps_the_survivors_in_spawn_order() {
+    let mut particles = CanvasParticles::new(16, 8);
+    let short = particles.add_kind(kind(CanvasParticleDesc {
+        life: [0.1, 0.1],
+        ..steady(0.0, [0.0, 0.0])
+    }));
+    let long = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    for (i, k) in [long, short, long, short, long, long]
+        .into_iter()
+        .enumerate()
+    {
+        particles.burst(k, [i as f32, 0.0], 1, None);
+    }
+    particles.step(0.2);
+    let xs: Vec<f32> = particles
+        .live
+        .iter()
+        .map(|p| p.position[0].round())
+        .collect();
+    assert_eq!(xs, [1.0, 3.0, 5.0, 6.0]);
 }

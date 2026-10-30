@@ -2,7 +2,7 @@
 //! stepping can move to a crate without the renderer if a game needs it on a server (the
 //! description's `blend` then splits off).
 
-use euc_math::{HashRng, StreamId};
+use euc_math::{det, HashRng, StreamId};
 
 use crate::CanvasParticleDesc;
 
@@ -35,7 +35,8 @@ pub(crate) fn spawn(
     let draw = |range: [f32; 2], purpose| range[0] + (range[1] - range[0]) * rng.f32(n, 0, purpose);
     let speed = draw(desc.speed, SPEED);
     let heading = angle.unwrap_or(desc.angle) + desc.spread * (2.0 * rng.f32(n, 0, ANGLE) - 1.0);
-    let (sin, cos) = heading.sin_cos();
+    // `det` so a game in strict mode gets the same headings on every platform.
+    let (sin, cos) = (det::sin(heading), det::cos(heading));
     Particle {
         kind,
         position: at,

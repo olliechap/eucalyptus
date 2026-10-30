@@ -21,7 +21,7 @@ serde = { workspace = true }
 unsafe_code = "forbid"
 
 [lints.clippy]
-# euc_vfx_canvas is a client crate: it never runs on the fixed tick of a server, so the
-# determinism lints in clippy.toml do not apply to it.
-disallowed_methods = "allow"
-disallowed_types = "allow"
+# A client crate, but its stepping (`sim.rs`) is meant to move to a server-linkable crate if a
+# game needs it there, so it keeps the determinism lints in clippy.toml.
+disallowed_methods = "deny"
+disallowed_types = "deny"

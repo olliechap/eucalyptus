@@ -4,8 +4,8 @@
 //! This is not the GPU particle system in `euc_vfx`, nor its CPU simulation target, and it never
 //! depends on `euc_vfx`, so a 2D build links it without the 3D stack. Every random value comes
 //! from the system's seed and the particle's spawn number, so a run repeats on one machine and
-//! build. It is not bit-identical across platforms (it uses the platform's `exp`, `sin` and
-//! `cos`), and it is cosmetic: no simulation reads it.
+//! build. It is not bit-identical across platforms (it uses the platform's `exp`, and `sin` and
+//! `cos` outside `euc_math::det`'s strict mode), and it is cosmetic: no simulation reads it.
 
 #![forbid(unsafe_code)]
 
@@ -89,16 +89,18 @@ impl CanvasParticles {
         let Some(k) = self.kinds.get(kind.0 as usize) else {
             return;
         };
-        for _ in 0..count {
+        // Spawns past the free space are dropped in one step, so a huge count costs nothing.
+        let room = self.capacity.saturating_sub(self.live.len());
+        let spawn = (count as usize).min(room);
+        for _ in 0..spawn {
             let n = self.spawned;
             self.spawned += 1;
-            if self.live.len() >= self.capacity {
-                self.dropped += 1;
-                continue;
-            }
             self.live
                 .push(sim::spawn(self.rng, n, kind.0, &k.desc, at, angle));
         }
+        let dropped = u64::from(count) - spawn as u64;
+        self.spawned += dropped;
+        self.dropped += dropped;
     }
 
     /// Moves, ages and retires particles by `dt`.
@@ -123,11 +125,21 @@ impl CanvasParticles {
         self.dropped
     }
 
-    /// Pushes one quad per particle, oldest first, centred on `(position - origin) *
-    /// pixels_per_metre` and rounded to whole pixels: `origin` is the world point, in metres, at
-    /// the canvas's top-left (the camera).
+    /// Pushes one quad per particle, oldest first, centred on its position: `origin` is the
+    /// world point, in metres, at the canvas's top-left (the camera). Positions snap in world
+    /// space, `floor(position * ppm) - floor(origin * ppm)`, as the top-down camera and sprites
+    /// do, so particles move with the tiles when the camera slides by part of a pixel. Nothing is
+    /// drawn for a `pixels_per_metre` that is not finite and positive, or a particle whose
+    /// position is not finite.
     pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32) {
+        if !(pixels_per_metre.is_finite() && pixels_per_metre > 0.0) {
+            return;
+        }
+        let origin_px = origin.map(|o| (o * pixels_per_metre).floor());
         for p in &self.live {
+            if !(p.position[0].is_finite() && p.position[1].is_finite()) {
+                continue;
+            }
             let k = &self.kinds[p.kind as usize];
             let desc = &k.desc;
             if desc.frames.is_empty() {
@@ -141,8 +153,8 @@ impl CanvasParticles {
             let last = desc.frames.len() - 1;
             let src = desc.frames[((t * desc.frames.len() as f32) as usize).min(last)];
             let pixel = |axis: usize| {
-                ((p.position[axis] - origin[axis]) * pixels_per_metre - src[axis + 2] as f32 * 0.5)
-                    .round() as i32
+                let centre = (p.position[axis] * pixels_per_metre).floor() - origin_px[axis];
+                (centre - (src[axis + 2] / 2) as f32) as i32
             };
             let quad = CanvasQuad::new(k.texture, src, [pixel(0), pixel(1)])
                 .tinted(tint_at(&desc.tint, t))
@@ -189,9 +201,15 @@ impl CanvasEmitter {
         }
     }
 
-    /// Spawns this step's whole particles into `particles` and keeps the fraction.
+    /// Spawns this step's whole particles into `particles` and keeps the fraction. A rate or step
+    /// that is not finite and positive spawns nothing.
     pub fn step(&mut self, particles: &mut CanvasParticles, dt: f32) {
-        self.carry += self.rate.max(0.0) * dt;
+        // A NaN or infinite step or rate would leave the carry stuck for good.
+        let add = self.rate * dt;
+        if !(add.is_finite() && add > 0.0) {
+            return;
+        }
+        self.carry += add;
         let count = self.carry.floor();
         self.carry -= count;
         particles.burst(self.kind, self.at, count as u32, self.angle);
