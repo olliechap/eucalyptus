@@ -26,7 +26,9 @@
   `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
-  approval, so every WP here needs a person's review as well as Claude's.
+  approval, so every WP here needs a person's review as well as Claude's. Under Ollie's delegation, a
+  delegated reviewer's protected-area review can give that approval. Each WP records whether it has
+  one: an open approval is a `Person check:` in its `Still open:` list.
 
 ## Work packages
 
@@ -66,6 +68,15 @@ charges the right tag; smaller ones are counted per thread and flushed. Accounti
 **Review.** Claude reads every `unsafe` line; the architect approves. The crate still depends on no
 engine crate.
 
+Still open:
+- Person check: the `architect` protected-area approval of MEM-01 (PR #62, which has no review
+  recorded on the PR or in the project's reviews). The approver reads every `unsafe` line in
+  `src/global.rs` (the `GlobalAlloc` impl, the 16-byte header on blocks of 64 KiB or more, the
+  per-thread counters and the recursion guard) and accepts the known gaps: a small block freed under
+  another tag moves its bytes between the two tags, so invariant 1 holds only for large blocks, and
+  the `unsafe` has no Miri run. Under Ollie's delegation, a delegated reviewer's protected-area
+  review can give this approval. Passing is a recorded approval that names the PR.
+
 ### MEM-02 Aligned allocation for engine crates
 
 | Milestone | Size | Depends on | Status |
@@ -90,6 +101,13 @@ impl AlignedBlock {
 **Done when.** `cargo test -p euc_memory`; `cargo run -p xtask -- ci`.
 
 **Review.** `Send` and `Sync` impls justified in `// SAFETY:` comments.
+
+Still open:
+- Person check: the `architect` protected-area approval of `AlignedBlock` (`src/arena.rs`), which
+  came in with the initial import and has no review recorded. The approver reads its `unsafe`
+  allocation and free, the `Send` and `Sync` impls with their `// SAFETY:` comments, and the
+  zero-size refusal. Under Ollie's delegation, a delegated reviewer's protected-area review can give
+  this approval. Passing is a recorded approval.
 
 ### MEM-03 Virtual-memory frame arenas
 
@@ -126,6 +144,17 @@ page), `commit_past_reserve_errors`, `frame_arena_reset_reuses_pages`.
 
 **Review.** Errors, never aborts, at the reserve limit (invariant 4).
 
+Still open:
+- Person check: on Ollie's Windows machine, `cargo test -p euc_memory` passes, including
+  `reserve_large_commit_small`, `commit_past_reserve_errors` and `frame_arena_reset_reuses_pages`.
+  That runs the `VirtualAlloc`/`VirtualFree` path in `src/virtual.rs`, which today only type-checks.
+  Record the machine and the result here, as Done when asks.
+- Person check: the `architect` protected-area approval of MEM-03 (PR #63, which has no review
+  recorded). The approver reads the `unsafe` reserve, commit and release calls in `src/virtual.rs`
+  for both the Unix and Windows paths, and checks that the reserve limit returns an error and never
+  aborts (invariant 4). Under Ollie's delegation, a delegated reviewer's protected-area review can
+  give this approval. Passing is a recorded approval that names the PR.
+
 ### MEM-04 Pressure, budget reports and guards
 
 | Milestone | Size | Depends on | Status |
@@ -156,6 +185,13 @@ impl MemorySystem {
 
 **Review.** Callbacks never run while a memory lock is held.
 
+Still open:
+- Person check: the `architect` protected-area approval of MEM-04 (PR #65, which has no review
+  recorded). The approver checks the pressure hysteresis, that `on_pressure` callbacks never run
+  while a memory lock is held, the report of every tag, and the debug pool guards. Under Ollie's
+  delegation, a delegated reviewer's protected-area review can give this approval. Passing is a
+  recorded approval that names the PR.
+
 ### MEM-05 Leak sampling and the memory agent surface
 
 | Milestone | Size | Depends on | Status |
@@ -172,6 +208,13 @@ reports through `mem.*` tools via diagnostics' adapter.
 **Done when.** `cargo test -p euc_memory -p euc_diagnostics`; `cargo run -p xtask -- ci`.
 
 **Review.** Sampling off costs one branch per allocation.
+
+**Protected-area review.** Ratified with follow-up under Ollie's delegation, in the project's M0/M1
+protected-file review of 2026-10-23 (`reviews/m0-m1-protected-review.md`, item 4, PR #99). Under the
+delegation that is the `architect` approval, so MEM-05 has no person check for it. Its follow-ups 2
+to 4 (the free path that skips the lock, the 75% fill limit and `clear` at rate 0, the
+`leak-sampling` feature, and the move of the `mem_*` tools to diagnostics) landed in PRs #109, #111
+and #114. No separate protected-area review of those three PRs is recorded.
 
 ### MEM-06 Per-subsystem budgets and per-cell arenas
 

@@ -103,6 +103,19 @@ it segfault; the parent checks the report file); `panic_writes_report`.
 **Review.** A person reviews the signal path (module spec). No allocation, lock or formatting in the
 handler.
 
+Still open:
+- Person check: on Ollie's Windows machine, `cargo test -p euc_platform --test crash` runs against
+  the vectored exception handler from Steps: an access violation and a panic in a child process each
+  write one report that diagnostics' reader accepts, and the child still dies of the crash. This
+  cannot pass yet. The Windows handler is not built (platform spec, Still to do), `tests/crash.rs`
+  is `cfg(unix)`, and on Windows only the panic hook installs, with an empty stack, so a Windows run
+  today passes without testing a crash.
+- Person check: a person reviews the signal path in `src/crash.rs`, as the platform spec's Human
+  review required asks for the crash handler. From the handler's entry to the re-raise there is no
+  allocation, lock or `fmt`, and only async-signal-safe calls. Every buffer and the alternate stack
+  are made at install, and the default action is restored before the signal is raised again. Record
+  the reviewer and the verdict here.
+
 ### PLAT-03 Hang watchdog
 
 | Milestone | Size | Depends on | Status |

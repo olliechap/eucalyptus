@@ -94,6 +94,13 @@ on lower GPUs.
 
 **Review.** Competitive rules (67% floor) still enforced.
 
+Still open:
+- Person check: approve the TAAU thresholds. These are the test bounds in
+  `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and
+  `taau_does_not_trail_a_moving_thin_wire` (the lavapipe measurements plus about 30%, inside the
+  spec's 0.08 FLIP at 67%), the 0.10 FLIP bound at 50% proposed in the spec's test table, and the
+  competitive profile's changed rules hash. Record the approval, or the bounds to use instead, here.
+
 ### POST-04 Reduced-motion profile
 
 | Milestone | Size | Depends on | Status |

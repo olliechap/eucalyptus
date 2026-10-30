@@ -144,6 +144,14 @@ compile from the blob costs as much as a fresh one. The first-launch hitch gate 
 was not run (no person with that GPU). No loading screen draws the progress yet: the client warms
 before it has a swapchain, and it drops the boot walk's handle.
 
+Still open:
+- Person check: the first-launch hitch gate on the reference GPU (real hardware with a vendor
+  driver, not lavapipe). Start a packaged build with no pipeline cache on disk: the warm-up finishes
+  before the first gameplay frame, and no frame in the first 60 s goes over 2× the frame budget
+  because of a pipeline compile (packaging spec, Performance budgets). Start it again on the same
+  driver: there is no blocking walk, the boot walk is served from the `.mpso` cache, and the same
+  60 s limit holds. Record the GPU, the driver and the worst frame here.
+
 ### PKG-05 Real signing and store upload runs
 
 | Milestone | Size | Depends on | Status |

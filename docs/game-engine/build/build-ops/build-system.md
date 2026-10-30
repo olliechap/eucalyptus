@@ -228,6 +228,13 @@ on and `sccache` is on `PATH`.
 **Review.** The build-time numbers go in `verify/baselines/` as a separate commit for a person to
 approve.
 
+Still open:
+- Person check: the build-time baseline on the reference machine. Run
+  `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The
+  clean and incremental wall times from `target/build-times/<profile>.json` go into
+  `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that
+  protected area). No build-time baseline is committed yet.
+
 ### BUILD-08 CI graph as data and `CiReport`
 
 | Milestone | Size | Depends on | Status |
