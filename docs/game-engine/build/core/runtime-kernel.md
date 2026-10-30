@@ -555,7 +555,7 @@ when timing is off. The renderer spec states that the canvas keeps a CPU copy of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-16, AUD-12 | todo |
+| P3c | M | KERN-16, AUD-12 | review |
 
 **Scope.** With `world` and `opus` off, `cargo tree -p euc_client --no-default-features -e
 normal` still lists `gltf`, `meshopt`, `ufbx`, `parry3d` and `euc_physics_cook`: `euc_client`
@@ -574,6 +574,20 @@ fingerprint joins the build id only when a collider was cooked. Commit the `Carg
 
 **Spec.** The runtime-kernel spec's Game client section; the asset-pipeline spec's cook targets
 and features; KERN-16; AUD-12 (the pattern for a default feature and its refusal message).
+
+**Built.** `euc_asset_pipeline` has a default `mesh` feature (`gltf`, `ufbx`, `meshopt`,
+`euc_physics_cook`); without it the importers, `optimize_mesh`, `build_meshlets`, `acmr`,
+`encode_cooked_mesh`, `SourceLoader::load_mesh` and the collider cook are not compiled, a scene
+source fails to cook and to load with `scene_import::mesh_off`, and the build id carries a fixed
+marker for the collider cooker. The importers' versions moved to `scene_import.rs` so cache keys
+do not change. `tools` and the cook binary require `mesh`; `euc_materials`, `euc_animation` and
+`euc_verify` turn it on, `euc_client`'s `world` turns it on, and `euc_renderer` keeps it off (its
+preview tests turn it on as a dev-dependency), so no renderer feature or type move was needed.
+`server::LEAN` forbids `euc_physics_cook`, `gltf`, `meshopt`, `parry3d` and `ufbx` in the
+`euc_client` and `euc_asset_pipeline` rows. A renderer row was not added: its own
+`test-scene` dev-dependency trips the rule that dev-dependencies turn on none of a lean crate's
+features, and the client's row covers its closure. The pre-merge pipeline gains `test no mesh
+cook`, which runs `no_mesh_build_refuses_scenes`.
 
 ## Module rules for implementers
 

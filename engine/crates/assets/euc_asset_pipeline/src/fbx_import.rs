@@ -20,9 +20,6 @@ use crate::ir::{
 };
 use crate::AssetError;
 
-/// The FBX importer's version. Bump it on any change to its output.
-pub const FBX_IMPORTER_VERSION: u32 = 3;
-
 /// Largest FBX the worker reads, in bytes.
 pub const MAX_FBX_BYTES: u64 = 2 << 30;
 

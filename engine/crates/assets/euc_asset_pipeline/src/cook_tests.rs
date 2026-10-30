@@ -4,21 +4,27 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "mesh")]
 use std::time::{Duration, Instant};
 
-use euc_asset_db::{
-    types, AssetDb, AssetId, ContentHash, DbSettings, Origin, ProvenanceEntry, UserId,
-};
+use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+#[cfg(feature = "mesh")]
+use euc_asset_db::{ContentHash, Origin, ProvenanceEntry, UserId};
+#[cfg(feature = "mesh")]
 use euc_io::package::VerifyMode;
+#[cfg(feature = "mesh")]
 use euc_io::{PackageMount, Vfs};
 
-use crate::cook::{decode_audio, CookMode, CookTarget, Cooker};
+#[cfg(feature = "mesh")]
+use crate::cook::decode_audio;
+use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
+#[cfg(feature = "mesh")]
 use crate::hot_reload::{ChangeKind, HotReload};
 use crate::texture::CookedTexture;
-use crate::{
-    decode_cooked_mesh, encode_png, AssetError, CompressedClip, PipelineSettings, TextureFormat,
-};
+#[cfg(feature = "mesh")]
+use crate::{decode_cooked_mesh, AssetError, CompressedClip};
+use crate::{encode_png, PipelineSettings, TextureFormat};
 
 struct Project(PathBuf);
 
@@ -57,6 +63,7 @@ impl Drop for Project {
     }
 }
 
+#[cfg(feature = "mesh")]
 fn wav(sample: i16) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend(b"RIFF");
@@ -78,6 +85,7 @@ fn wav(sample: i16) -> Vec<u8> {
 }
 
 /// A triangle glTF whose positions live in `tri.bin`.
+#[cfg(feature = "mesh")]
 fn tri_gltf() -> &'static str {
     r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
 "bufferViews":[{"buffer":0,"byteLength":36}],
@@ -86,6 +94,7 @@ fn tri_gltf() -> &'static str {
 "nodes":[{"name":"tri","mesh":0}]}"#
 }
 
+#[cfg(feature = "mesh")]
 fn tri_bin(scale: f32) -> Vec<u8> {
     [0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, scale, 0.0]
         .iter()
@@ -93,6 +102,7 @@ fn tri_bin(scale: f32) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(feature = "mesh")]
 fn fill(project: &Project) {
     project.write("chars/rig.glb", &crate::gltf_import::tests::skinned_glb());
     project.write("props/tri.gltf", tri_gltf().as_bytes());
@@ -109,6 +119,7 @@ fn artifact<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifac
     source.artifacts.iter().find(|a| a.id == source.id).unwrap()
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn development_cooks_every_type_and_the_second_cook_hits_the_cache() {
     let project = Project::new("dev");
@@ -204,6 +215,7 @@ fn development_cooks_every_type_and_the_second_cook_hits_the_cache() {
     assert_eq!(normal.format, TextureFormat::Bc5);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn hot_reload_recooks_each_type_and_dependents() {
     let project = Project::new("hot");
@@ -285,6 +297,7 @@ fn hot_reload_recooks_each_type_and_dependents() {
     assert_ne!(db.get(tri_mesh).unwrap().cooked[0].hash, mesh_before);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn the_watcher_waits_for_the_debounce() {
     let project = Project::new("debounce");
@@ -311,6 +324,7 @@ fn the_watcher_waits_for_the_debounce() {
     );
 }
 
+#[cfg(feature = "mesh")]
 fn license_everything(db: &mut AssetDb, content: &Path) {
     let ids: Vec<(AssetId, String)> = db
         .records()
@@ -337,6 +351,7 @@ fn license_everything(db: &mut AssetDb, content: &Path) {
 
 /// The exit criterion: import, edit, hot reload, cook, ship; release refuses an unapproved
 /// generated asset until a person approves it.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_round_trips_to_a_shipped_package() {
     let project = Project::new("ship");
@@ -438,6 +453,7 @@ fn content_round_trips_to_a_shipped_package() {
 
 /// Budgets see the extracted metrics; a playtest cook writes the package and the licence
 /// report while reporting what would block a release.
+#[cfg(feature = "mesh")]
 #[test]
 fn playtest_cooks_check_budgets_and_report_licences() {
     let project = Project::new("playtest");
@@ -570,6 +586,7 @@ fn playtest_cooks_check_budgets_and_report_licences() {
 }
 
 /// A scene's triangles as position triples, sorted, so two vertex orders compare.
+#[cfg(feature = "mesh")]
 fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
     let mut out: Vec<[[u32; 3]; 3]> = mesh
         .indices
@@ -585,6 +602,7 @@ fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
 /// Release packages compress their blocks at `io.zstd_level` (IO-05): cooking twice, with any
 /// number of workers, gives the same bytes; the level is in the build id; level 0 stores every
 /// block raw.
+#[cfg(feature = "mesh")]
 #[test]
 fn release_packages_compress_and_cook_identically() {
     use euc_io::package::{Codec, PackageReader};
@@ -652,6 +670,7 @@ fn release_packages_compress_and_cook_identically() {
 
 /// IO-12: a package opened with a job system decodes its reads on jobs, never on the IO
 /// threads, and loads the same content as one opened without.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_package_reads_decode_on_jobs() {
     use crate::content::{Content, ContentSource};
@@ -705,6 +724,7 @@ fn content_package_reads_decode_on_jobs() {
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_loads_the_same_from_its_folder_and_its_package() {
     use crate::content::{Content, ContentSource};
@@ -893,6 +913,7 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
         .contains("no content source"));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn cooked_scene_records_round_trip_and_refuse_version_one() {
     use crate::cook::{CookedScene, CookedSceneTexture};
@@ -940,6 +961,7 @@ fn cooked_scene_records_round_trip_and_refuse_version_one() {
 }
 
 /// A triangle glTF whose material samples `gone.png`, which is not there.
+#[cfg(feature = "mesh")]
 fn gltf_with_missing_image() -> &'static str {
     r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
 "bufferViews":[{"buffer":0,"byteLength":36}],
@@ -950,6 +972,7 @@ fn gltf_with_missing_image() -> &'static str {
 "nodes":[{"name":"tri","mesh":0}]}"#
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn missing_texture_gets_placeholder_in_dev() {
     let project = Project::new("placeholder");
@@ -1006,6 +1029,7 @@ fn missing_texture_gets_placeholder_in_dev() {
     assert!(strict.texture("gone.png").is_err());
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn release_cook_refuses_missing() {
     let project = Project::new("refuse-missing");
@@ -1026,6 +1050,7 @@ fn release_cook_refuses_missing() {
     assert!(!out.join("pc-client/content.mpak").exists());
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn cook_respects_memory_cap() {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1078,6 +1103,7 @@ fn cook_respects_memory_cap() {
     assert!(memory.peak > 0 && memory.peak <= 1 << 30, "{memory:?}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn verify_sample_rechecks_fraction() {
     let project = Project::new("verify");
@@ -1141,6 +1167,7 @@ fn verify_sample_rechecks_fraction() {
     assert!(err.to_string().contains("no cook farm"), "{err}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn jpeg_ktx2_and_obj_cook() {
     let project = Project::new("formats");
@@ -1221,6 +1248,7 @@ fn jpeg_ktx2_and_obj_cook() {
     }
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn content_returns_cooked_bc7_blocks() {
     use crate::content::{Content, ContentSource};
@@ -1453,6 +1481,42 @@ fn no_opus_build_refuses_opus_cook() {
 }
 
 #[test]
+#[cfg(not(feature = "mesh"))]
+fn no_mesh_build_refuses_scenes() {
+    use crate::content::{Content, ContentSource};
+    // A dev-dependency that turned the importers back on would make this test hollow.
+    const {
+        assert!(
+            !cfg!(feature = "mesh"),
+            "this build links the mesh importers"
+        )
+    };
+    let project = Project::new("no-mesh");
+    project.write("meshes/tri.gltf", br#"{"asset":{"version":"2.0"}}"#);
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    let source = report
+        .sources
+        .iter()
+        .find(|s| s.path == "meshes/tri.gltf")
+        .unwrap();
+    let error = source.error.as_deref().unwrap_or_default();
+    assert!(error.contains("`mesh` feature"), "{error}");
+    // Dev content serves a placeholder for a scene it cannot import; without them it refuses.
+    let mut content = Content::open(ContentSource::Folder(project.content())).unwrap();
+    content.set_placeholders(false);
+    let err = content.scene("meshes/tri.gltf").unwrap_err().to_string();
+    assert!(err.contains("`mesh` feature"), "{err}");
+}
+
+#[test]
 #[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn long_sounds_cook_to_opus() {
@@ -1621,6 +1685,7 @@ fn cook_twice_identical() {
 
 /// A GLB with one mesh, `body`, of axis-aligned boxes from `boxes` (min, max), outward and
 /// counter-clockwise.
+#[cfg(feature = "mesh")]
 fn boxes_glb(boxes: &[([f32; 3], [f32; 3])]) -> Vec<u8> {
     let (mut positions, mut indices): (Vec<[f32; 3]>, Vec<u16>) = (Vec::new(), Vec::new());
     for (min, max) in boxes {
@@ -1680,6 +1745,7 @@ fn boxes_glb(boxes: &[([f32; 3], [f32; 3])]) -> Vec<u8> {
 }
 
 /// Two 1 m boxes 2 m apart: a decomposition keeps both.
+#[cfg(feature = "mesh")]
 fn two_boxes() -> Vec<u8> {
     boxes_glb(&[
         ([-2.0, 0.0, -0.5], [-1.0, 1.0, 0.5]),
@@ -1689,6 +1755,7 @@ fn two_boxes() -> Vec<u8> {
 
 /// Writes a scene's sidecar with these importer settings and this id (a new one, or the
 /// sidecar's own when it exists).
+#[cfg(feature = "mesh")]
 fn scene_meta(
     project: &Project,
     path: &str,
@@ -1716,6 +1783,7 @@ fn scene_meta(
         .unwrap();
 }
 
+#[cfg(feature = "mesh")]
 fn collider<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifact {
     let source = report.sources.iter().find(|s| s.path == path).unwrap();
     assert!(source.error.is_none(), "{:?}", source.error);
@@ -1726,6 +1794,7 @@ fn collider<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifac
         .expect("a collider sub-asset")
 }
 
+#[cfg(feature = "mesh")]
 fn dev_cook(project: &Project, cooker: &Cooker) -> crate::CookReport {
     cooker
         .cook(
@@ -1737,6 +1806,7 @@ fn dev_cook(project: &Project, cooker: &Cooker) -> crate::CookReport {
         .unwrap()
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_cook_twice_identical() {
@@ -1775,6 +1845,7 @@ fn collider_cook_twice_identical() {
     assert!(report.artifacts().all(|a| a.type_id != types::COLLIDER));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_hash_is_content_hash() {
@@ -1809,6 +1880,7 @@ fn collider_hash_is_content_hash() {
     assert_eq!(ContentHash(direct.hash), c.hash);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_key_tracks_settings_and_host_math() {
@@ -1879,6 +1951,7 @@ fn collider_key_tracks_settings_and_host_math() {
     assert!(key(CollisionMode::TriMesh).contains(&fingerprint));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_budget_failure_names_rule() {
@@ -1913,6 +1986,7 @@ fn collider_budget_failure_names_rule() {
     assert!(errors.iter().any(|e| e.contains("collision")), "{errors:?}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn build_id_names_collider_cooker() {
     let fields = crate::cook::build_id_fields(3);
