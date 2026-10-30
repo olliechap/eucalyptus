@@ -563,19 +563,22 @@ fn worker_loop(shared: &Shared) {
 
 impl Drop for JobSystem {
     /// Finishes every queued job, then joins the workers. Dropped on one of its own workers (a
-    /// job held the last reference), it does not join that thread, which would fail: the worker
-    /// keeps its own reference to the queue, finishes its job, finds the queue shut down and
-    /// ends on its own.
+    /// job held the last reference), it joins none of them: joining its own thread would fail,
+    /// and in the deterministic mode this worker holds the turn another may be waiting for.
+    /// Each worker keeps its own reference to the queue, finishes its job, finds the queue shut
+    /// down and ends on its own.
     fn drop(&mut self) {
         lock(&self.shared.queue).shutdown = true;
         self.shared.work.notify_all();
         // With no workers (shuffle mode) the queue drains here.
         while self.shared.help() {}
         let current = std::thread::current().id();
+        if self.workers.iter().any(|h| h.thread().id() == current) {
+            self.workers.clear();
+            return;
+        }
         for handle in self.workers.drain(..) {
-            if handle.thread().id() != current {
-                let _ = handle.join();
-            }
+            let _ = handle.join();
         }
     }
 }
@@ -1419,7 +1422,21 @@ mod tests {
 
     #[test]
     fn a_job_can_drop_the_last_reference_to_its_pool() {
-        let jobs = Arc::new(JobSystem::new(2));
+        drop_the_pool_from_a_job(JobSystem::new(2));
+        // The worker that drops it holds the deterministic turn: joining the others could wait
+        // for a worker that waits for that turn.
+        for _ in 0..20 {
+            drop_the_pool_from_a_job(JobSystem::with_mode(
+                2,
+                JobMode::Deterministic {
+                    single_thread: false,
+                },
+            ));
+        }
+    }
+
+    fn drop_the_pool_from_a_job(jobs: JobSystem) {
+        let jobs = Arc::new(jobs);
         let (go, wait_go) = std::sync::mpsc::channel::<()>();
         let (done, wait_done) = std::sync::mpsc::channel::<()>();
         let held = Arc::clone(&jobs);

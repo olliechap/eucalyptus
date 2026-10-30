@@ -242,7 +242,7 @@ the file as well as decode while the IO thread waits in `JobSystem::scope`.
   (additive).
 - `euc_asset_pipeline/src/content.rs`: `Content::open_with_jobs`. `euc_client/src/client.rs`: one
   `Arc<JobSystem>`, passed to `Content::open_with_jobs` and kept as `Client::jobs`.
-- `euc_kernel`: `JobSystem::drop` skips the worker it runs on. (Added by
+- `euc_kernel`: `JobSystem::drop` run on one of its own workers joins none of them (recheck S3). (Added by
   `reviews/io12-pr241-review.md`, recheck R2.)
 - `tests/compression.rs`: `bench_zstd_parallel` through `Io`; the tests below.
 
@@ -335,9 +335,11 @@ impl Client {
    the cut), and `Ready` when every block involved is raw (assembling raw blocks is copying, not
    decoding). A coalesced group whose read is `Blocks` decodes the union once and cuts each
    request's part afterwards.
-2. The decode stage. With a job system whose `worker_count() > 0` and whose `mode()` is not
-   `JobMode::Shuffle` (a shuffle pool runs a job only when something waits on it, and nothing
-   waits on these), the IO thread puts the read in the stage's own queue (by the request's
+2. The decode stage. With a job system whose `worker_count() > 0` and whose `mode()` is
+   `JobMode::Normal` (a shuffle pool runs a job only when something waits on it, and nothing
+   waits on these; a deterministic pool runs a job spawned inside a job on the spot, so each
+   successor would nest inside its parent, and it runs one job at a time anyway: recheck S2),
+   the IO thread puts the read in the stage's own queue (by the request's
    priority, then admission order) and spawns a job with `JobSystem::spawn` (never `scope` on an
    IO thread) only while its class has fewer than `worker_count()` decode jobs outstanding; each
    job decodes the next read of its class from the queue, then, while more are queued, spawns a
@@ -352,7 +354,7 @@ impl Client {
    job; a multi-block request
    decodes with `JobSystem::scope`, one job per block into disjoint slices of one output buffer,
    so blocks are never copied together and the waiting worker helps. Otherwise (tools,
-   `Content::empty`, zero workers, a shuffle pool) the IO thread decodes and `io_thread_decodes`
+   `Content::empty`, zero workers, a shuffle or deterministic pool) the IO thread decodes and `io_thread_decodes`
    counts it.
 3. Errors. A failed block sets an `AtomicBool` that the other blocks check before they start; the
    request fails with the lowest-numbered failing block's error (`IoError::Corrupt` naming it), as
@@ -413,7 +415,8 @@ impl Client {
   `reviews/io12-pr241-review.md`, blocker 1 and recheck R1.)
 - `visible_decode_is_not_held_behind_a_background_backlog`: both workers of a 2-worker pool held
   by gates, 2,000 `Background` reads staged, then a 7-block `Visible` read; once the gates open
-  the `Visible` read is among the first 4 to finish. (Recheck R1.)
+  the `Visible` read is among the first 64 to finish (the regression put it near 2,000;
+  scheduling moves it a few places). (Recheck R1 and S1.)
 - `io_dropped_on_its_pools_only_worker_returns`, and `dropping_io_cancels_reads_in_the_decode_stage`
   with the drop on the test thread. (Recheck R2.)
 - `content_package_reads_decode_on_jobs` (euc_asset_pipeline): `Content::open_with_jobs` on a
@@ -470,7 +473,8 @@ sizes fit." The spec's row says the same.
     admitted as one read. `finish` releases the stored charge and swaps the decoded charge for
     the real bytes.
   - A `Blocks` read goes to the stage's queue for its class (`High` or `Background`), by request
-    priority, then admission order, when `stage_takes_jobs` finds workers and no shuffle mode;
+    priority, then admission order, when `stage_takes_jobs` finds workers and the normal mode
+    (a shuffle or deterministic pool decodes on the IO threads, recheck S2);
     otherwise it decodes on the IO thread (`io_thread_decodes`). The IO thread spawns an
     `euc.io.decode` job only while the class has fewer than `worker_count()` outstanding. Each
     job decodes one read, then hands its place to a successor while reads wait (review blocker
@@ -478,7 +482,8 @@ sizes fit." The spec's row says the same.
     job dropped unrun still gives it back.
   - A coalesced group decodes the union once and `split_group` cuts each request's part.
   - `Io::drop` cancels the requests in the stage and finishes the ones no job has taken; it does
-    not wait. `euc_kernel`'s `JobSystem::drop` skips the worker it runs on, so a decode job that
+    not wait. `euc_kernel`'s `JobSystem::drop`, run on one of its own workers, joins none of
+    them (recheck S3), so a decode job that
     holds the last reference to the pool drops it safely (review blocker 2, recheck R2).
     `Client::jobs` is declared after `content`.
   - `IoStats` and the `io_stats` tool gain `stored_bytes`, `decodes`, `io_thread_decodes` and
@@ -496,7 +501,9 @@ Tests:
   priority;
 - `tests/decode_pool_drop.rs`: `dropping_the_pool_first_does_not_join_a_worker_from_itself`, in
   its own file so its worker-panic counter sees no other test;
-- `a_job_can_drop_the_last_reference_to_its_pool` (`euc_kernel`);
+- `a_job_can_drop_the_last_reference_to_its_pool` (`euc_kernel`), in the normal mode and 20
+  times in the deterministic mode with 2 workers, where joining the other workers hung (recheck
+  S3);
 - `a_cancel_stops_the_decode_before_its_next_block` (`package.rs`) and
   `the_decode_stage_skips_pools_that_cannot_take_jobs` (`sched.rs`);
 - `content_package_reads_decode_on_jobs` in the cook tests;
@@ -535,7 +542,8 @@ Mutations:
 | Shuffle pools allowed | `the_decode_stage_skips_pools_that_cannot_take_jobs` |
 
 Through `Io`, allowing shuffle pools is an equivalent mutant today (a shuffle pool has no
-workers), so the decision is unit-tested as `stage_takes_jobs`.
+workers), so the decision is unit-tested as `stage_takes_jobs`, which also refuses the
+deterministic modes.
 
 Provisional on: IO-05 (review).
 

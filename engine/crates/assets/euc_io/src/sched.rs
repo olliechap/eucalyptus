@@ -890,10 +890,12 @@ fn decode_pool(shared: &Shared) -> Option<Arc<JobSystem>> {
     stage_takes_jobs(jobs.worker_count(), jobs.mode()).then_some(jobs)
 }
 
-/// Whether a pool can run the decode stage: it has workers and is not a shuffle pool, which
-/// runs a job only when something waits on it.
+/// Whether a pool can run the decode stage: it has workers and runs jobs nobody waits for, in
+/// the normal mode. A shuffle pool runs a job only when something waits on it; a deterministic
+/// pool runs a job spawned inside a job on the spot, so each successor would nest inside its
+/// parent, and it runs one job at a time anyway.
 fn stage_takes_jobs(workers: usize, mode: JobMode) -> bool {
-    workers > 0 && !matches!(mode, JobMode::Shuffle { .. })
+    workers > 0 && matches!(mode, JobMode::Normal)
 }
 
 /// A decode job's place in its class's count. Made before the job is spawned and moved into
@@ -1443,7 +1445,7 @@ mod tests {
         assert!(!stage_takes_jobs(4, JobMode::Shuffle { seed: 1 }));
         assert!(!stage_takes_jobs(0, JobMode::Normal));
         assert!(stage_takes_jobs(4, JobMode::Normal));
-        assert!(stage_takes_jobs(
+        assert!(!stage_takes_jobs(
             3,
             JobMode::Deterministic {
                 single_thread: false
