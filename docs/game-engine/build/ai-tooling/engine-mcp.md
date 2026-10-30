@@ -395,6 +395,40 @@ is the shape. `new-game.ron`'s template note says which templates have gameplay.
 **Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; GAME-33;
 REND-22. Background (optional, outside this repository): 2D note 03.
 
+### MCP-19 Settings tools for a game in its own repository
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-17 | todo |
+
+**Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
+which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
+a game-scoped setting is refused when the project is a game's own repository (MCP-17). They find
+the game by its `game.ron` instead: the project root's own `game.ron` with an `engine` field is
+the game, and its `config/` holds its values; `engine/games/` stays for in-workspace games. The
+module catalogue comes from the engine at the game's `engine` rev, not from the game's
+repository, which has no module specs. Tests cover both layouts.
+
+**Spec.** The engine-mcp spec's `settings_*` tools; `docs/game-engine/settings.md`; MCP-17.
+
+### MCP-20 The engine's tools in a game's repository
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-17 | todo |
+
+**Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
+agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
+`eucalyptus-mcp` built from the game's pinned engine rev (for example installed with
+`cargo install --git <engine_git> --rev <rev> euc_engine_mcp`, or from a path the README names),
+with `--root` set to the game's repository, and the README says how to install and update it
+when the rev moves. Which tools work against a game's repository (settings after MCP-19, tasks
+on the game's own board, sessions) is listed; tools that need the engine's specs read them from
+the pinned rev. No credential is written. Tests check the written `.mcp.json` names the same rev
+as `Cargo.toml`.
+
+**Spec.** The engine-mcp spec's server setup; `docs/agents.md`; `docs/games.md`; MCP-17.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
