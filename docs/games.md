@@ -98,7 +98,8 @@ on its workspace's `euc_client` line and `features = ["default"]` on its crate's
 delete `features = ["default"]` and set `snd.cook_opus: false`. A game made from the
 `2d_top_down` template is already lean: its starter lives in
 `olliechap/eucalyptus-2d-starter`, and the game is pinned by default to the engine commit that
-starter pins, with the starter's own `Cargo.lock`.
+starter pins, with the starter's own `Cargo.lock`. [Starter templates](starters.md) says how a starter is checked
+against the engine and bumped.
 
 Cargo unifies features across a workspace. If any member of the game's workspace enables
 `euc_client`'s defaults, every member gets them, so keep `default-features = false` on every edge

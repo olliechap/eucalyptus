@@ -104,6 +104,50 @@ pub(crate) fn fill_names(text: &str, id: &str, game: &GameNames<'_>) -> String {
     out
 }
 
+/// `lock` with the `[[package]]` entry of `crate_name` (the root package, with no `source`) moved
+/// to where Cargo sorts it by name. The game's name replaces the starter's in place, so without
+/// this the first build re-sorts the lock and the game starts with a changed `Cargo.lock`.
+pub(crate) fn sort_root_package(lock: &str, crate_name: &str) -> String {
+    const ENTRY: &str = "[[package]]\n";
+    let Some(first) = lock.find(ENTRY) else {
+        return lock.to_string();
+    };
+    let (head, body) = lock.split_at(first);
+    // Entries are separated by one blank line; the last one ends the file.
+    let tail = &body[body.trim_end_matches('\n').len()..];
+    let mut entries: Vec<&str> = body
+        .trim_end_matches('\n')
+        .split("\n\n[[package]]\n")
+        .collect();
+    entries[0] = &entries[0][ENTRY.len()..];
+    let name = |entry: &str| {
+        entry
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("name = \""))
+            .and_then(|line| line.strip_suffix('"'))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let Some(at) = entries
+        .iter()
+        .position(|entry| name(entry) == crate_name && !entry.contains("\nsource = "))
+    else {
+        return lock.to_string();
+    };
+    let root = entries.remove(at);
+    let to = entries
+        .iter()
+        .position(|entry| name(entry).as_str() > crate_name)
+        .unwrap_or(entries.len());
+    entries.insert(to, root);
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|entry| format!("{ENTRY}{entry}"))
+        .collect();
+    format!("{head}{}{tail}", entries.join("\n\n"))
+}
+
 /// The starter a game is made from: a repository and one commit in it. `game.ron` keeps it as
 /// `template_source`, so a game can say which starter it came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

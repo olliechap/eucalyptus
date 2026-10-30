@@ -14,8 +14,8 @@ use super::plan::{Answers, Plan};
 use super::play::PlaySpec;
 use super::repository::{check_commit, check_outside_engine, git_file, EngineRef};
 use super::templates::{
-    cached_sources, fill_names, newer_engine_warning, starter_manifest, GameNames, StarterFiles,
-    StarterRef,
+    cached_sources, fill_names, newer_engine_warning, sort_root_package, starter_manifest,
+    GameNames, StarterFiles, StarterRef,
 };
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
@@ -270,7 +270,8 @@ impl NewGame {
                     && let Some(starter_lock) = &files.lock
                 {
                     let names = GameNames::of(&plan);
-                    lock = Some(fill_names(starter_lock, &plan.template.id, &names));
+                    let filled = fill_names(starter_lock, &plan.template.id, &names);
+                    lock = Some(sort_root_package(&filled, &plan.crate_name));
                 }
                 Some(files)
             }

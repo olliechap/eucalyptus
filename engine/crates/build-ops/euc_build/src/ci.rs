@@ -422,10 +422,10 @@ mod tests {
     }
 
     #[test]
-    fn the_nightly_pipeline_runs_every_nightly_gate() {
+    fn the_nightly_pipeline_runs_every_nightly_gate_and_the_starter_check() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let pipeline = CiPipeline::load(&workspace, NIGHTLY).unwrap();
-        assert_eq!(pipeline.steps.len(), 1);
+        assert_eq!(pipeline.steps.len(), 2);
         assert_eq!(
             pipeline.steps[0].step,
             CiStep::Verify(
@@ -435,6 +435,15 @@ mod tests {
             )
         );
         assert_eq!(pipeline.steps[0].timeout_min, Some(240));
+        // Each starter against this engine commit, skipped when it cannot be fetched (MCP-21).
+        assert_eq!(
+            pipeline.steps[1].step,
+            CiStep::Xtask(
+                ["starter-check", "2d_top_down", "--skip-offline"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
     }
 
     #[test]

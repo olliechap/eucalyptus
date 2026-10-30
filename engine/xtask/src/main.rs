@@ -10,6 +10,7 @@ mod plan;
 mod provenance;
 mod server;
 mod sides;
+mod starter;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -31,6 +32,7 @@ fn main() {
         Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
+        Some("starter-check") => starter_check(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
@@ -55,6 +57,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
+            eprintln!("       {}", starter::USAGE);
             std::process::exit(2);
         }
     }
@@ -619,6 +622,25 @@ fn verify(command: &[&str], args: Vec<String>) {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(err) => {
             eprintln!("could not run cargo: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Builds and tests a starter template against the engine working tree (MCP-21).
+fn starter_check(args: Vec<String>) {
+    let args = match starter::Args::parse(args) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    match starter::run(&workspace_root(), &args) {
+        Ok(starter::Outcome::Passed) => println!("starter-check {}: ok", args.template),
+        Ok(starter::Outcome::Skipped(why)) => println!("{why}"),
+        Err(err) => {
+            eprintln!("{err}");
             std::process::exit(1);
         }
     }
