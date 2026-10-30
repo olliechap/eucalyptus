@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "opus")]
 use opus::{Channels, Decoder};
 
 use crate::{bad, CodecError, MediaCodec, HEADER_BYTES, MAGIC};
@@ -175,6 +176,7 @@ impl OpusInfo {
     }
 
     /// The byte offset of packet `packet`'s length prefix.
+    #[cfg(feature = "opus")]
     fn packet_at(&self, bytes: &[u8], packet: u64) -> usize {
         let interval = u64::from(self.seek_interval);
         let entry = (packet / interval) as usize;
@@ -188,6 +190,7 @@ impl OpusInfo {
 
 /// Decodes Opus media to interleaved f32 at 48 kHz, seeking to the sample. One per stream; it
 /// allocates its decoder and a 20 ms buffer when it opens, and nothing as it decodes.
+#[cfg(feature = "opus")]
 pub struct OpusStream {
     bytes: Arc<[u8]>,
     info: OpusInfo,
@@ -205,6 +208,7 @@ pub struct OpusStream {
     at: u64,
 }
 
+#[cfg(feature = "opus")]
 impl std::fmt::Debug for OpusStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpusStream")
@@ -214,10 +218,12 @@ impl std::fmt::Debug for OpusStream {
     }
 }
 
+#[cfg(feature = "opus")]
 fn opus_error(err: opus::Error) -> CodecError {
     bad(format!("Opus: {}", err.description()))
 }
 
+#[cfg(feature = "opus")]
 impl OpusStream {
     pub fn open(bytes: Arc<[u8]>) -> Result<Self, CodecError> {
         let info = OpusInfo::parse(&bytes)?;
@@ -330,5 +336,33 @@ impl OpusStream {
         self.packet += 1;
         self.packet_at = at + 2 + len;
         Ok(())
+    }
+}
+
+/// Opus media in a build without the `opus` feature: [`OpusStream::open`] checks the media and
+/// then refuses it with [`crate::NO_OPUS`], so no stream is ever made.
+#[cfg(not(feature = "opus"))]
+#[derive(Debug)]
+pub struct OpusStream {
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(feature = "opus"))]
+impl OpusStream {
+    pub fn open(bytes: Arc<[u8]>) -> Result<Self, CodecError> {
+        OpusInfo::parse(&bytes)?;
+        Err(bad(crate::NO_OPUS))
+    }
+
+    pub fn info(&self) -> OpusInfo {
+        match self.never {}
+    }
+
+    pub fn seek(&mut self, _frame: u64) -> Result<(), CodecError> {
+        match self.never {}
+    }
+
+    pub fn decode(&mut self, _out: &mut [f32]) -> Result<usize, CodecError> {
+        match self.never {}
     }
 }

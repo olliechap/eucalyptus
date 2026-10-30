@@ -384,6 +384,20 @@
             spec: "Memory",
         ),
         (
+            // AUD-12: a project that ships no Opus turns it off so the release cook writes none,
+            // and its game can build without libopus (euc_client with default features off).
+            key: "snd.cook_opus",
+            name: "Cook sounds to Opus",
+            help: "Lets the cook write Opus. Off, long sounds and music cook to IMA ADPCM instead and a sound that asks for Opus fails to cook, so the game can be built without the Opus decoder and CMake.",
+            section: "Compression",
+            kind: Toggle,
+            default: true,
+            scope: Project,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "snd.opus_min_ms",
             name: "Shortest sound cooked to Opus",
             help: "Sounds at least this long cook to Opus and stream as they play; shorter effects stay 16-bit PCM in memory. Music, dialogue and ambiences cook to Opus at any length.",

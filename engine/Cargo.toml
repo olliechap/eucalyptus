@@ -91,7 +91,9 @@ euc_ecs = { path = "crates/core/euc_ecs" }
 euc_asset_db = { path = "crates/assets/euc_asset_db" }
 euc_io = { path = "crates/assets/euc_io" }
 euc_compress = { path = "crates/assets/euc_compress" }
-euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline" }
+# Opus is a default feature of the audio crates and the asset pipeline (AUD-12); each workspace
+# crate names the features it needs, so a game that turns Opus off is not overruled here.
+euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
 euc_rhi = { path = "crates/rendering/euc_rhi" }
 euc_renderer = { path = "crates/rendering/euc_renderer" }
 euc_materials = { path = "crates/rendering/euc_materials" }
@@ -110,9 +112,9 @@ euc_physics_format = { path = "crates/simulation/euc_physics_format" }
 euc_physics_cook = { path = "crates/simulation/euc_physics_cook" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio_types = { path = "crates/audio/euc_audio_types" }
-euc_audio = { path = "crates/audio/euc_audio" }
+euc_audio = { path = "crates/audio/euc_audio", default-features = false }
 euc_audio_chip = { path = "crates/audio/euc_audio_chip" }
-euc_audio_codec = { path = "crates/audio/euc_audio_codec" }
+euc_audio_codec = { path = "crates/audio/euc_audio_codec", default-features = false }
 euc_audio_world = { path = "crates/audio/euc_audio_world" }
 euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
