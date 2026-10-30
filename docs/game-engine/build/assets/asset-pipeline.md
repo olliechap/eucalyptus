@@ -370,20 +370,243 @@ channel cooks under `pc-client` to identical bytes); `data_image_has_one_level`;
 **Review.** No existing usage changes its cooked bytes; the renderer's texture upload accepts the
 format (it already uploads RGBA8). Every `match` on `TextureUsage` in the workspace handles `Data`.
 
-### APIPE-17 Sprite sheet importers
+### APIPE-17 Sprite sheet importer (Aseprite)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3c | M | REND-22 | todo |
 
-**Scope.** Importers that turn sprite sheet descriptions into REND-22's `SpriteSheet` data
-(frame size, direction rows and their order, anchors, clips and frame events): Aseprite's JSON
-export first, then pixling's sprite manifests (a third-party pixel-art tool). The engine owns the sheet
-format; importers only read into it. Clip events such as a muzzle frame stay on the clip, and the
-sheet says which frame an event lands on.
+**Goal.** A sprite sheet description (`.sheet.json`) exported from Aseprite, with its PNG, imports
+and cooks into an engine-owned sprite sheet: a regridded RGBA8 texture laid out as REND-22's
+`SpriteSheet` expects, plus clips with frame durations, play modes, repeats and events, so a 2D game
+loads a sheet from its folder or its package with one call. Plain `.json` files stay plain files.
 
-**Spec.** The asset-pipeline spec's importer list; REND-22's sheet type. Background (optional,
-outside this repository): the requesting game's notes.
+**Read first.** `euc_asset_pipeline/src/lib.rs` (`AssetFormat`: one variant per extension, `of`,
+`kind`, `imported`); `cook.rs` (`importer_for`, `register_source`, `plain_sources`, steps, cache
+keys); `image_import.rs` and `raster.rs` (PNG decode, `check_size`, `MAX_IMAGE_PIXELS`);
+`content.rs` (`locate`, `read`, `texture`, the package path); `euc_asset_db/src/record.rs`
+(`types`); `tests/robustness.rs`; `euc_renderer`'s canvas after REND-22 (`SpriteSheet`,
+`DirectionOrder`, `with_bounds`); the asset-pipeline spec's What to build items 1 and 2 (one
+importer per extension) and Implementation status; module rules 1, 2 and 5 of this build spec.
+
+**Change.** `euc_asset_pipeline/src/lib.rs` (`AssetFormat::Json`, `AssetFormat::SpriteSheet`);
+`euc_asset_db/src/record.rs` (`types::SPRITE_SHEET`); `euc_asset_pipeline/src/sprite_sheet.rs`
+(new: IR, Aseprite reader, regrid, cook format); `cook.rs`, `content.rs`; `tests/robustness.rs`
+(the importer joins the runs); `euc_renderer`'s `canvas/sheet.rs` (`SpriteSheet::from_ir`); the
+asset-pipeline spec's Implementation status (the two formats, the `.sheet.json` convention, the
+mapping table below); the renderer spec's Pixel canvas subsection (one line for `from_ir`);
+`progress.md` rows 8 and 16.
+
+**API.**
+
+```rust
+// euc_asset_db
+pub mod types {
+    // existing constants, and:
+    /// A cooked sprite sheet: a regridded RGBA8 texture and its clips (APIPE-17).
+    pub const SPRITE_SHEET: &str = "euc.sprite_sheet";
+}
+
+// euc_asset_pipeline
+pub enum AssetFormat {
+    // existing variants, and:
+    /// `.json`: plain JSON data, packed as it is. No importer reads a file by this extension.
+    Json,
+    /// `.sheet.json`: a sprite sheet description, read by the sprite sheet importer.
+    SpriteSheet,
+}
+
+/// A sprite sheet the engine owns: frames of one size on a grid, `directions` rows per clip,
+/// clips stacked down the texture (REND-22's layout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSheetIr {
+    /// sRGB RGBA8, straight alpha, `texture_size` texels.
+    pub rgba: Vec<u8>,
+    pub texture_size: [u32; 2],
+    pub frame: [u32; 2],
+    /// 1, 2, 4, 8 or 16.
+    pub directions: u32,
+    /// REND-22's `DirectionOrder` fields: row 0's angle (radians from +x toward +y) and whether
+    /// rows turn clockwise on screen.
+    pub first: f32,
+    pub clockwise: bool,
+    pub anchor: [i32; 2],
+    pub clips: Vec<ClipIr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipIr {
+    pub name: String,
+    /// Milliseconds each frame shows.
+    pub durations_ms: Vec<u32>,
+    pub mode: ClipMode,
+    /// How many times it plays; `None` loops forever.
+    pub repeat: Option<u32>,
+    pub events: Vec<ClipEvent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipMode { Forward, Reverse, PingPong, PingPongReverse }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipEvent {
+    pub name: String,
+    /// The frame (within the clip) the event lands on.
+    pub frame: u32,
+}
+
+impl ClipIr {
+    /// The frame shown `elapsed_ms` after the clip starts. Integer arithmetic only.
+    pub fn frame_at(&self, elapsed_ms: u64) -> u32;
+    /// Events whose frame starts in `(from_ms, to_ms]`, in order, across loops.
+    pub fn events_between(&self, from_ms: u64, to_ms: u64) -> Vec<&ClipEvent>;
+}
+
+impl Content {
+    /// A sprite sheet, from a folder (imported as the cook does) or from a package.
+    pub fn sprite_sheet(&self, path: &str) -> Result<SpriteSheetIr, AssetError>;
+}
+
+// euc_renderer
+impl SpriteSheet {
+    /// Uploads the sheet's texture to `canvas` and returns the sheet, with opaque bounds.
+    pub fn from_ir(canvas: &Canvas2d, ir: &SpriteSheetIr) -> Result<SpriteSheet, String>;
+}
+```
+
+**Steps.**
+1. Formats. `AssetFormat::of` checks the `.sheet.json` suffix (ignoring case) before the plain
+   extension, as it special-cases `.jpeg`. `Json` is `AssetKind::Data` and not `imported()`, so a
+   `.json` file stays what it is today: a plain file the cook packs as it is and
+   `Content::read`/`text` return. `SpriteSheet` is imported: `importer_for` returns
+   `(types::SPRITE_SHEET, "sprite_sheet", SPRITE_SHEET_IMPORTER_VERSION)`.
+2. Producer. The importer reads Aseprite's JSON export: the top-level `meta.app` is
+   `https://www.aseprite.org/`. It refuses any other producer with an error naming the file and
+   the `meta.app` it found. A later importer for another producer (APIPE-18) joins behind the same
+   format.
+3. Parse with `serde_json` into private structs; the hash form keeps document order with a map
+   visitor. Check every size before allocating: the JSON at most 16 MiB, at most 65,536 frames,
+   and the regridded texture at most 8192 a side (wgpu's default 2D texture limit) and within
+   `MAX_IMAGE_PIXELS`.
+4. Map Aseprite to the sheet:
+
+   | Aseprite | Sheet |
+   |---|---|
+   | `frames` as an array or a hash (both read; a hash in document order) | the frames, in order |
+   | `sourceSize` | the frame size; every frame must share it |
+   | `frame`, `spriteSourceSize`, `rotated` | where to copy each frame from; trimmed frames return to their place; `rotated: true` is refused |
+   | `duration` | `durations_ms` |
+   | `meta.frameTags[].name` | `clip` for one row, or `clip/<n>` for direction row `n` (0-based); every clip has every row, each with the same frame count; the row count must be 1, 2, 4, 8 or 16 |
+   | `meta.frameTags[].direction` | `ClipMode` (`forward`, `reverse`, `pingpong`, `pingpong_reverse`) |
+   | `meta.frameTags[].repeat` | `repeat`, from a number or a numeric string; absent or empty is `None` |
+   | `meta.frameTags[].data` | events, as `event: name@frame, name@frame` |
+   | `meta.slices[]` named `anchor` | `anchor`, from its first key (bounds origin plus pivot); otherwise the importer setting `anchor`; otherwise bottom centre |
+   | `meta.image` | the PNG, a file in the JSON's folder or below (absolute paths and `..` are refused), recorded as a build reference |
+   | no `frameTags` at all | every frame is one clip named `default` |
+   | frames outside every tag, in a file with tags | left out, with a warning |
+
+   Importer settings, in the asset's `.meta`: `directions` (overrides the count found from tags),
+   `direction_first` (radians, default π/2) and `direction_clockwise` (default false), giving
+   REND-22's `DOWN_CCW` by default; `anchor`.
+5. Decode the PNG through the image importer's decoder and limits, then regrid: columns are the
+   longest clip's frame count, rows are clips times directions, and each frame is copied to its
+   cell with its trim offset; unused cells stay transparent.
+6. Cook to `MSPR` version 1: a header, the IR's fields in a fixed little-endian layout (floats as
+   their bits), then the RGBA bytes as they are. The package's block compression compresses them,
+   so the record does not compress them again. Never block-compressed, on every target: pixel art
+   keeps its exact texels. The cache key holds the importer version, both sources' hashes and the
+   settings. The PNG is a build reference of the sheet in the asset database, so `HotReload`
+   re-cooks the sheet when the PNG changes.
+7. `Content::sprite_sheet` reads from a folder (imports as the cook does) or a package; `locate`
+   maps `.sheet.json` to `types::SPRITE_SHEET`.
+8. `SpriteSheet::from_ir` checks the IR against REND-22's `new`, uploads the texture and runs
+   `with_bounds`.
+9. Playback. `frame_at` and `events_between` use integer milliseconds only, so simulation code may
+   call them. Ping-pong does not repeat its end frames (0 1 2 1 0 1 2 …). The spec states what
+   `repeat` counts for the ping-pong modes, as Aseprite plays them.
+
+**Tests.**
+- Importing:
+  - `aseprite_array_and_hash_give_the_same_sheet`;
+  - `trimmed_frames_return_to_their_place`;
+  - `direction_rows_come_from_tag_names`;
+  - `a_clip_missing_a_row_is_refused`;
+  - `direction_counts_follow_rend22` (three rows refused);
+  - `events_and_modes_come_from_tags` (`repeat` as a number and as a string);
+  - `anchor_from_slice_setting_or_default`.
+- Refusals:
+  - `non_aseprite_sheet_is_refused` (a `.sheet.json` from another producer fails, naming the
+    file);
+  - `rotated_frames_are_refused`;
+  - `oversized_sheets_are_refused_before_allocating`;
+  - `image_outside_the_folder_is_refused`.
+- Formats:
+  - `sheet_json_is_its_own_format` (`AssetFormat::of` for `a.sheet.json`, `A.SHEET.JSON` and
+    `a.json`);
+  - `plain_json_stays_a_plain_file` (a `.json` beside the sheet is packed as it is, and
+    `Content::text` reads it from the folder and the package).
+- Playback, cook and content:
+  - `frame_at_and_events_between` (each mode, repeat, across a loop);
+  - `sheet_cook_twice_identical`;
+  - `png_is_a_build_reference_of_the_sheet`;
+  - `content_sprite_sheet_folder_matches_package`;
+  - `from_ir_matches_new_and_bounds` (renderer).
+
+The robustness runs gain the sprite sheet importer (JSON and PNG mutations). Every fixture is
+generated by the tests (module rule 5).
+
+**Settings.** None in the module settings; the per-asset importer settings above live in asset
+metadata, as other importers' do.
+
+**Done when.** `cargo test -p euc_asset_db`; `cargo test -p euc_asset_pipeline`;
+`cargo test -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No panics or unbounded allocations on hostile JSON.
+- The cook is deterministic. The texture is never block-compressed, and the record does not
+  compress what the package compresses.
+- Plain `.json` files behave exactly as before.
+- `Content` returns the engine's format, not Aseprite's.
+- No third-party files in fixtures; the robustness test covers the importer.
+
+### APIPE-18 Sprite sheets from a second pixel-art tool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | APIPE-17 | blocked: needs a description of the manifest format |
+
+**Scope.** The sprite sheet importer (APIPE-17) reads a second producer: pixling's sprite
+manifests (a third-party pixel-art tool), into the same `SpriteSheetIr` by the same rules (regrid,
+clips, direction rows, anchors, events). If the manifests are JSON they use the `.sheet.json`
+format and the importer tells the producers apart by content; otherwise this WP adds a format of
+its own. Blocked until a person supplies or points to a description of the manifest format that the
+importer can be written and tested against, with generated fixtures only. It sits in P4 so P3c's
+gate does not wait on that description; it can move into P3c once the description exists.
+
+**Spec.** The asset-pipeline spec's What to build items 1 and 2; APIPE-17's sheet IR and formats.
+
+### APIPE-19 Pixel-art colour images with exact texels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | APIPE-16 | todo |
+
+**Scope.** A colour image drawn on the pixel canvas (sprites, tile pages, fonts) reaches the game
+with its authored sRGB texels in dev and packaged builds, on every cook target. Today a colour PNG
+cooks to BC7 for `pc-client`, and `Content::texture` from a package returns the decoded blocks, so
+packaged pixel art changes; APIPE-16's `usage: "data"` keeps the bytes but marks them linear.
+The scope:
+- a texture usage for exact colour: sRGB RGBA8, one level, never block-compressed (for example
+  `usage: "pixel"`);
+- a way for a 2D project to make it the default for colour images without a `.meta` per file. A
+  project setting in `asset-pipeline.settings.ron` is the likely form; it is decided at expansion.
+
+With these, the `2d_top_down` starter's packaged build draws what its folder build draws. Sheets
+from APIPE-17 are exact already. The expansion may also stop cooking, as a standalone texture, a
+PNG that only a sprite sheet reads.
+
+**Spec.** The asset-pipeline spec's texture section; APIPE-16; `cook.rs` (`texture_usage`,
+`CookTarget`); `content.rs` (`texture_ir`).
 
 ## Module rules for implementers
 
