@@ -86,8 +86,9 @@ pub use raster::{
 pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
 pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};
 pub use sprite_sheet::{
-    import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SpriteSheetIr, MAX_SHEET_FRAMES,
-    MAX_SHEET_JSON_BYTES, MAX_SHEET_SIDE, SPRITE_SHEET_IMPORTER_VERSION,
+    import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
+    SpriteSheetIr, MAX_SHEET_FRAMES, MAX_SHEET_JSON_BYTES, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_SIDE,
+    MAX_SHEET_TABLE_FRAMES, SPRITE_SHEET_IMPORTER_VERSION,
 };
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block, bc7_decode_block,

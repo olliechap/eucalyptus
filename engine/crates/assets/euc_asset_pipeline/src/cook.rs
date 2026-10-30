@@ -799,6 +799,46 @@ impl Cooker {
         Ok(report)
     }
 
+    /// What every job of one cook reads.
+    fn context(&self, db: &AssetDb, target: &CookTarget) -> Ctx {
+        Ctx {
+            content_root: self.content_root.clone(),
+            ddc: Arc::clone(&self.ddc),
+            target: target.clone(),
+            #[cfg(feature = "mesh")]
+            fbx: self.fbx.clone(),
+            anim: self.anim,
+            policy: db.settings().sub_asset_id_policy,
+            ids: db
+                .records()
+                .filter_map(|r| r.source_path.clone().map(|p| (p, r.id)))
+                .collect(),
+            fresh: false,
+            gate: Arc::clone(&self.gate),
+            opus: self.opus,
+            #[cfg(feature = "mesh")]
+            colliders: self.colliders,
+            color_images: self.settings.color_images,
+        }
+    }
+
+    /// The cache key a cook for `target` gives the source at `path`, for key tests.
+    #[cfg(test)]
+    pub(crate) fn source_key_hex(&self, db: &AssetDb, target: &CookTarget, path: &str) -> String {
+        let record = db
+            .records()
+            .find(|r| r.source_path.as_deref() == Some(path))
+            .expect("a registered source");
+        let job = Job {
+            id: record.id,
+            path: path.into(),
+            type_id: record.type_id.clone(),
+            importer: record.importer.clone().expect("an importer"),
+            bytes: std::fs::read(self.content_root.join(path)).expect("the source"),
+        };
+        source_key(&self.context(db, target), &job).to_hex()
+    }
+
     /// Plain files to pack as they are: sources with an asset record of type `euc.file` that
     /// no importer reads and no import in this cook read, sorted by path.
     fn plain_sources(&self, db: &AssetDb, read: &BTreeSet<String>) -> Vec<AssetId> {
@@ -849,25 +889,7 @@ impl Cooker {
                 "cook.execution is farm, but no cook farm is set up; use auto or local".into(),
             ));
         }
-        let ctx = Ctx {
-            content_root: self.content_root.clone(),
-            ddc: Arc::clone(&self.ddc),
-            target: target.clone(),
-            #[cfg(feature = "mesh")]
-            fbx: self.fbx.clone(),
-            anim: self.anim,
-            policy: db.settings().sub_asset_id_policy,
-            ids: db
-                .records()
-                .filter_map(|r| r.source_path.clone().map(|p| (p, r.id)))
-                .collect(),
-            fresh: false,
-            gate: Arc::clone(&self.gate),
-            opus: self.opus,
-            #[cfg(feature = "mesh")]
-            colliders: self.colliders,
-            color_images: self.settings.color_images,
-        };
+        let ctx = self.context(db, target);
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
             .iter()
@@ -1065,13 +1087,14 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("path", job.path.as_bytes())
         .input("importer", job.importer.name.as_bytes())
         .input("importer-settings", &settings)
+        // The last component is the sprite sheet importer's version 1, frozen: since APIPE-20
+        // sheets key on their own `sprite-sheet` input, so a sheet change recooks only sheets.
         .input(
             "versions",
             format!(
                 "{GLTF_IMPORTER_VERSION}.{FBX_IMPORTER_VERSION}.{IMAGE_IMPORTER_VERSION}.\
                  {AUDIO_IMPORTER_VERSION}.{DATA_IMPORTER_VERSION}.{MESH_PROCESSOR_VERSION}.\
-                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}.\
-                 {SPRITE_SHEET_IMPORTER_VERSION}"
+                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}.1"
             )
             .as_bytes(),
         )
@@ -1085,6 +1108,12 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("target", &ctx.target.fingerprint())
         .input("audio", audio_key(ctx, job).as_bytes())
         .input("collider", scene_collider_key(ctx, job).as_bytes());
+    if job.type_id == types::SPRITE_SHEET {
+        key = key.input(
+            "sprite-sheet",
+            SPRITE_SHEET_IMPORTER_VERSION.to_string().as_bytes(),
+        );
+    }
     // Only a pixel image, and a name-rule normal map in an exact project (whose cook warns),
     // add an input, so every key of a filtered project stays as it was (APIPE-19). A KTX2 keeps
     // its own levels whatever the project default, so the default never changes its key.

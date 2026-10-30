@@ -16,7 +16,10 @@ pub mod wire;
 
 pub use bc::{bc4_decode_block, bc6h_decode_block, bc7_decode_block};
 pub use half::{f16_to_f32, f32_to_f16};
-pub use sprite_sheet::{ClipEvent, ClipIr, ClipMode, SpriteSheetIr};
+pub use sprite_sheet::{
+    check_sheet_table, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
+    SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
+};
 pub use texture::{CookedTexture, TextureFormat, TextureUsage};
 
 /// Why a record or a texture level cannot be read. The asset pipeline turns it into the

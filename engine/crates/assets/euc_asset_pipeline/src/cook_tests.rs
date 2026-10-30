@@ -2606,6 +2606,7 @@ fn sheet_cook_twice_identical() {
     let first = cook("sheet-twice-a");
     assert_eq!(first, cook("sheet-twice-b"));
     let sheet = crate::SpriteSheetIr::decode(&first).unwrap();
+    // The texture is the sheet's PNG (APIPE-20).
     assert_eq!(sheet.texture_size, [4, 2]);
     assert_eq!(sheet.clips[0].events[0].name, "blink");
 }
@@ -2723,4 +2724,43 @@ fn plain_json_stays_a_plain_file() {
             "{\"speed\": 3}"
         );
     }
+}
+
+/// The keys a cook gives a PNG and a sprite sheet with fixed ids, against their values before
+/// APIPE-20 (`main` at `2fb919a4`): sheets key on their own `sprite-sheet` input, so the PNG's
+/// key, like every other non-sheet key, is unchanged, and the sheet's changes.
+#[test]
+fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
+    let project = Project::new("pinned-key");
+    write_sheet(&project, 60);
+    let cooker = project.cooker();
+    dev_cook(&project, &cooker);
+    for (path, id) in [
+        (
+            "chars/hero.png",
+            0x0190_0000_0000_7000_8000_0000_0000_0001u128,
+        ),
+        (
+            "chars/hero.sheet.json",
+            0x0190_0000_0000_7000_8000_0000_0000_0002,
+        ),
+    ] {
+        let meta_path = project.content().join(format!("{path}.meta"));
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        let mut meta = euc_asset_db::MetaFile::parse(&text, path).unwrap();
+        meta.id = AssetId(id);
+        meta.write(&meta_path).unwrap();
+    }
+    let db = project.db();
+    let target = CookTarget::editor();
+    let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
+    let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
+    assert_eq!(
+        png,
+        "51f534d5cf7824e49c2f7b1b2a73cd6fd3d1a4334b06df41690d3193f656ada7"
+    );
+    assert_ne!(
+        sheet,
+        "3ddbff73a0afb637405c61c962215f0c722214b2dacf065b17681e22ac82e662"
+    );
 }
