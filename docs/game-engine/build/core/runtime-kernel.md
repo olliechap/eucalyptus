@@ -375,7 +375,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| 2D | S | — | doing |
 
 **Goal.** A 2D game's client links the canvas, UI, input, sound and settings, and none of the 3D
 world features: `euc_client` gets a `world` feature, on by default, and a game built with
