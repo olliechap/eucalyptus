@@ -688,6 +688,9 @@ impl Wire for Submesh {
     }
 }
 
+// `Wire::get` for `MeshIr` and `TextureIr` reads the fields without checking them; the checks
+// (`MeshIr::validate`, `TextureIr::validate`) run in `SceneIr::decode`, so a caller that reads
+// either straight through the wire codec must validate it itself (APIPE-21).
 impl Wire for MeshIr {
     fn put(&self, w: &mut Writer) {
         w.str(&self.name);
@@ -1140,6 +1143,35 @@ mod tests {
         assert!(SceneIr::decode(&bad.encode()).is_err());
         for cut in 0..bytes.len() {
             assert!(SceneIr::decode(&bytes[..cut]).is_err());
+        }
+    }
+
+    #[test]
+    fn scene_ir_refuses_an_embedded_image_of_the_wrong_size() {
+        let image = |pixels: Vec<u8>| SceneTexture {
+            name: "albedo".into(),
+            source: TextureSource::Embedded(TextureIr {
+                name: "albedo.png".into(),
+                width: 2,
+                height: 2,
+                pixels: Pixels::Rgba8(pixels),
+                srgb: true,
+            }),
+            usage: TextureUsage::Color,
+        };
+        let mut scene = SceneIr {
+            name: "s".into(),
+            ..Default::default()
+        };
+        scene.textures.push(image(vec![0; 16]));
+        assert_eq!(SceneIr::decode(&scene.encode()).unwrap(), scene);
+        // 2x2 needs 16 values; 12 is refused by `SceneIr::decode` (APIPE-21), naming the image.
+        scene.textures[0] = image(vec![0; 12]);
+        match SceneIr::decode(&scene.encode()) {
+            Err(AssetError::Texture(why)) => {
+                assert_eq!(why, "albedo.png: 2x2 has 12 values");
+            }
+            other => panic!("expected a texture error, got {other:?}"),
         }
     }
 }

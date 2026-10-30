@@ -909,7 +909,8 @@ pipeline only under `tools` (for `encode_png`) and as a dev-dependency.
 features that turn on a dependency or another feature
 (`a_dev_dependency_feature_that_enables_nothing_passes`). Moved tests: the codec and half-float
 tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New tests:
-`mtex_round_trips_and_checks_its_levels` and `sheet_records_round_trip_and_hostile_bytes_error`.
+`mtex_round_trips_and_checks_its_levels`, `sheet_records_round_trip_and_hostile_bytes_error`
+and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
 Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
