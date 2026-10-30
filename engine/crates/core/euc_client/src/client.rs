@@ -8,8 +8,9 @@ use std::time::Duration;
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
 use euc_diagnostics::{MetricRegistry, Metrics, OverlayPageId, OverlaySettings};
+use euc_io::IoSettings;
 use euc_kernel::pie::PieLink;
-use euc_kernel::{FramePacer, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
+use euc_kernel::{FramePacer, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
@@ -215,6 +216,10 @@ pub struct Client {
     pub audio: Option<Audio>,
     /// The game's content, from [`ClientDesc::content`]; empty when it names none.
     pub content: Content,
+    /// The client's job pool, from `kernel.workers`: package reads decode on it (IO-12). One
+    /// pool per process is KERN-15. Declared after `content`, so the content and its reads drop
+    /// first.
+    jobs: Arc<JobSystem>,
     /// Telemetry with the engine's events and the content's `telemetry/events.ron`, on the
     /// player's `telemetry.*` settings. Each settings commit is forwarded as `settings.applied`.
     pub telemetry: TelemetryClient,
@@ -240,6 +245,21 @@ pub struct Client {
     overlay: Overlay,
 }
 
+/// The client's job pool: `kernel.workers` workers, 0 or unset meaning the core count minus 2,
+/// as `AppDesc::from_settings` and `App::new` read it.
+pub(crate) fn job_pool(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Arc<JobSystem> {
+    let workers = lookup("kernel.workers")
+        .and_then(|value| value.as_f64())
+        .filter(|workers| (1.0..=256.0).contains(workers))
+        .map(|workers| workers as usize)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .saturating_sub(2)
+        });
+    Arc::new(JobSystem::new(workers))
+}
+
 /// A GPU device loss the client recovered from (RHI-08). The renderer and its features are new,
 /// so a game reloads what it uploaded (meshes, materials, instances) before its next frame.
 #[derive(Clone, Debug)]
@@ -250,6 +270,11 @@ pub struct DeviceLost {
 }
 
 impl Client {
+    /// The client's job pool, from `kernel.workers`.
+    pub fn jobs(&self) -> &Arc<JobSystem> {
+        &self.jobs
+    }
+
     /// Opens the window and everything that draws to it, in this order: the player's settings,
     /// the window (as their display settings say, or `width` by `height`), the GPU device for
     /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
@@ -359,8 +384,12 @@ impl Client {
                 input.raw.mouse_backend().name()
             );
         }
+        let jobs = job_pool(&|k| settings.value(k));
         let content = match desc.content {
-            Some(source) => Content::open(source.clone()).map_err(|e| format!("{source}: {e}"))?,
+            Some(source) => {
+                Content::open_with_jobs(source.clone(), &IoSettings::default(), Arc::clone(&jobs))
+                    .map_err(|e| format!("{source}: {e}"))?
+            }
             None => Content::empty(),
         };
         let telemetry = open_telemetry(&content, &settings, &program);
@@ -377,6 +406,7 @@ impl Client {
         latency.set_pacing_hook(Some(low_latency.clone()));
         Ok(Self {
             program,
+            jobs,
             window,
             headless_size: (desc.width.max(1), desc.height.max(1)),
             renderer,
@@ -1091,6 +1121,18 @@ mod tests {
     fn settings_and_the_kernel_name_the_same_pacing_rows() {
         assert_eq!(euc_kernel::PACING_KEY, euc_settings::PACING_KEY);
         assert_eq!(euc_kernel::PACING_HZ_KEY, euc_settings::PACING_HZ_KEY);
+    }
+
+    #[test]
+    fn client_job_pool_follows_kernel_workers() {
+        let three = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(3));
+        assert_eq!(job_pool(&three).worker_count(), 3);
+        let cores = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_sub(2);
+        let zero = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(0));
+        assert_eq!(job_pool(&zero).worker_count(), cores);
+        assert_eq!(job_pool(&|_| None).worker_count(), cores);
     }
 
     #[test]

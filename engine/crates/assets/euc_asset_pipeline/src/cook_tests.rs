@@ -650,6 +650,58 @@ fn release_packages_compress_and_cook_identically() {
     }
 }
 
+/// IO-12: a package opened with a job system decodes its reads on jobs, never on the IO
+/// threads, and loads the same content as one opened without.
+#[test]
+fn content_package_reads_decode_on_jobs() {
+    use crate::content::{Content, ContentSource};
+
+    let project = Project::new("decode_jobs");
+    fill(&project);
+    // A smooth gradient, so its texels compress.
+    let texels: Vec<u8> = (0..256 * 256u32)
+        .flat_map(|i| [(i % 256) as u8, (i / 256) as u8, 128, 255])
+        .collect();
+    project.write("textures/big.png", &encode_png(256, 256, &texels).unwrap());
+    let rows: Vec<String> = (0..4000).map(|i| format!("(row: {i}, speed: 3)")).collect();
+    project.write(
+        "data/table.ron",
+        format!("[\n{}\n]", rows.join(",\n")).as_bytes(),
+    );
+    let mut cooker = project.cooker();
+    cooker.set_zstd_level(9);
+    let out = project.0.join("out");
+    cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let source = ContentSource::at(out.join("editor"));
+    let plain = Content::open(source.clone()).unwrap();
+    let jobs = std::sync::Arc::new(euc_kernel::JobSystem::new(4));
+    let on_jobs = Content::open_with_jobs(source, &euc_io::IoSettings::default(), jobs).unwrap();
+    assert_eq!(
+        on_jobs.texture("textures/big.png").unwrap(),
+        plain.texture("textures/big.png").unwrap()
+    );
+    assert_eq!(
+        on_jobs.scene("props/tri.gltf").unwrap(),
+        plain.scene("props/tri.gltf").unwrap()
+    );
+    assert_eq!(
+        on_jobs.read("data/table.ron").unwrap(),
+        plain.read("data/table.ron").unwrap()
+    );
+    let (jobs_stats, plain_stats) = (on_jobs.io().stats(), plain.io().stats());
+    assert!(jobs_stats.decodes > 0, "{jobs_stats:?}");
+    assert_eq!(jobs_stats.io_thread_decodes, 0);
+    assert_eq!(plain_stats.io_thread_decodes, plain_stats.decodes);
+    assert!(plain_stats.decodes > 0);
+}
+
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.

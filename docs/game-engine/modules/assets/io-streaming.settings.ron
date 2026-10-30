@@ -88,7 +88,7 @@
         (
             key: "io.max_in_flight_mb",
             name: "Read buffers",
-            help: "Memory for data read from disk and waiting to be decoded. The console baseline uses 512 MB and PC minimum spec 256 MB.",
+            help: "Memory for data read from disk and waiting to be decoded, and for decoded data waiting for its consumer, counted together. A read starts when its sizes fit. The console baseline uses 512 MB and PC minimum spec 256 MB.",
             section: "Memory",
             kind: Int(min: 32, max: 4096),
             default: 512,
