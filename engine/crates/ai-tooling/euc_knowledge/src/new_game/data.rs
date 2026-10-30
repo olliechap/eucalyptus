@@ -101,7 +101,7 @@ pub struct AnswerOption {
     pub template: Option<String>,
 }
 
-/// A starter template. One with a `crate_dir` has starter code now, copied from that crate
+/// A starter template. One with a `source` has starter code now, copied from its own repository
 /// (MCP-18); the others' gameplay code arrives with `module` at `version`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,12 +112,26 @@ pub struct Template {
     pub starter: String,
     pub module: String,
     pub version: String,
-    /// The template's crate, relative to `engine/`: `templates/2d_top_down`.
+    /// The repository its starter code is read from, when it has some.
     #[serde(default)]
-    pub crate_dir: Option<String>,
+    pub source: Option<TemplateSource>,
     /// Setting values its code needs, by key. They apply after the answers'.
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+}
+
+/// Where a template's starter code lives: a game-shaped crate in a repository of its own, read at
+/// one commit, which pins the engine at another (MCP-18).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateSource {
+    /// The starter's repository: an `https` URL with no credential or port.
+    pub git: String,
+    /// The starter's commit, in full.
+    pub rev: String,
+    /// The engine commit, in full, that the starter at `rev` pins and was tested at. A game made
+    /// from the template is pinned to it unless it names another.
+    pub engine: String,
 }
 
 /// When a starter task is filed.

@@ -12,7 +12,7 @@ use super::data::{
 };
 use super::plan::layer_number;
 use super::scaffold::{game_progress, load_manifest, outgrown_readme_lines};
-use super::templates::TEMPLATES_DIR;
+use super::templates::{check_starter_url, full_commit};
 use crate::modules::ModuleSpec;
 use crate::settings::{games, GAMES_DIR};
 
@@ -43,20 +43,6 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
         }
     };
     problems.0.extend(check_data(&data, catalogue, specs));
-    for template in &data.templates {
-        if let Some(crate_dir) = &template.crate_dir
-            && !root
-                .join("engine")
-                .join(crate_dir)
-                .join("Cargo.toml")
-                .is_file()
-        {
-            problems.add(
-                Some(format!("templates.{}", template.id)),
-                format!("crate_dir: engine/{crate_dir} has no Cargo.toml"),
-            );
-        }
-    }
     for game in games(root) {
         match load_manifest(root, &game) {
             Some(Ok(manifest)) if manifest.slug != game => problems.add(
@@ -311,17 +297,18 @@ fn check_templates(
     let mut ids = BTreeSet::new();
     for template in &data.templates {
         let at = format!("templates.{}", template.id);
-        if let Some(crate_dir) = &template.crate_dir {
-            let under = crate_dir
-                .strip_prefix(&format!("{TEMPLATES_DIR}/"))
-                .is_some_and(|rest| {
-                    !rest.is_empty() && !rest.split('/').any(|part| part == ".." || part.is_empty())
-                });
-            if !under {
-                problems.at(
-                    &at,
-                    format!("crate_dir {crate_dir} is not a folder under {TEMPLATES_DIR}/"),
-                );
+        // Formats only: checking never reaches the network.
+        if let Some(source) = &template.source {
+            if let Err(why) = check_starter_url(&source.git, false) {
+                problems.at(&at, format!("source git {why}"));
+            }
+            for (field, rev) in [("rev", &source.rev), ("engine", &source.engine)] {
+                if !full_commit(rev) {
+                    problems.at(
+                        &at,
+                        format!("source {field} `{rev}` is not a full 40-hex commit id"),
+                    );
+                }
             }
         }
         for (key, value) in &template.settings {

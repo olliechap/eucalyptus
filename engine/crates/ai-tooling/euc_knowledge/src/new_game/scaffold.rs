@@ -10,11 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
-use super::data::{NewGameData, DATA_FILE};
 use super::plan::{Answers, Plan};
 use super::play::PlaySpec;
 use super::repository::{check_commit, check_outside_engine, git_file, EngineRef};
-use super::templates::{fill_names, template_files, without_engine_metadata, GameNames};
+use super::templates::{
+    cached_sources, fill_names, newer_engine_warning, starter_manifest, GameNames, StarterFiles,
+    StarterRef,
+};
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
 
@@ -55,6 +57,10 @@ pub struct GameManifest {
     /// game in the engine's workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineRef>,
+    /// The starter repository and commit the game's starter code came from (MCP-18). Left out
+    /// for a template with no repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source: Option<StarterRef>,
 }
 
 /// A game that was made.
@@ -64,6 +70,9 @@ pub struct Created {
     pub manifest: GameManifest,
     /// Files written or changed, relative to the project root.
     pub files: Vec<String>,
+    /// What the maker should know, such as a starter tested at an older engine commit than the
+    /// game builds against.
+    pub warnings: Vec<String>,
 }
 
 /// The README's first line says the plugin does nothing; it goes once the game has code.
@@ -168,9 +177,35 @@ impl NewGame {
             }
             Err(err) => return Err(NewGameError::io(&folder, err)),
         }
-        let manifest = self.manifest(&plan, author, None);
-        let written = self
-            .write_game(&plan, &manifest, &folder, &plan.folder, &self.lean)
+        let starter = self.starter(&plan.template.id)?;
+        let mut warnings = Vec::new();
+        let starter_files = match &starter {
+            Some(starter) => {
+                let files = self.starter_files(starter);
+                if let Ok(files) = &files {
+                    warnings.push(newer_engine_warning(
+                        starter,
+                        &files.engine,
+                        "the engine's working tree",
+                    ));
+                }
+                Some(files)
+            }
+            None => None,
+        };
+        let manifest = self.manifest(&plan, author, None, starter.map(|s| s.source));
+        let written = starter_files
+            .transpose()
+            .and_then(|starter| {
+                self.write_game(
+                    &plan,
+                    &manifest,
+                    &folder,
+                    &plan.folder,
+                    &self.lean,
+                    starter.as_ref(),
+                )
+            })
             .and_then(|mut files| {
                 add_member(&self.root.join(WORKSPACE_MANIFEST), &plan.slug)?;
                 files.push(WORKSPACE_MANIFEST.to_string());
@@ -181,6 +216,7 @@ impl NewGame {
                 plan,
                 manifest,
                 files,
+                warnings,
             }),
             Err(err) => {
                 let _ = fs::remove_dir_all(&folder);
@@ -216,14 +252,42 @@ impl NewGame {
         };
         let toolchain = required(TOOLCHAIN_FILE)?;
         let engine_manifest = required(WORKSPACE_MANIFEST)?;
-        let lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
+        let mut lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
+        // A template with a repository: the starter is fetched (or read from the cache) before
+        // anything is written, and the engine commit is checked against the one it pins. At
+        // that commit, from the engine's own repository, the game gets the starter's lock,
+        // which its checks ran with.
+        let starter = self.starter(&plan.template.id)?;
+        let mut warnings = Vec::new();
+        let starter_files = match &starter {
+            Some(starter) => {
+                let files = self.starter_files(starter)?;
+                warnings.extend(self.check_starter_engine(starter, &files.engine, engine)?);
+                // Its root package is the starter's crate, so the game's names go in too, or
+                // the first build would rewrite it and a `--locked` build would fail.
+                if engine.rev == files.engine
+                    && engine.git == super::ENGINE_GIT
+                    && let Some(starter_lock) = &files.lock
+                {
+                    let names = GameNames::of(&plan);
+                    lock = Some(fill_names(starter_lock, &plan.template.id, &names));
+                }
+                Some(files)
+            }
+            None => None,
+        };
         let has_files = fs::read_dir(repository).is_ok_and(|mut dir| dir.next().is_some());
         if has_files {
             return Err(NewGameError::Exists(shown));
         }
         let made_folder = !repository.exists();
         fs::create_dir_all(repository).map_err(|err| NewGameError::io(repository, err))?;
-        let manifest = self.manifest(&plan, author, Some(engine.clone()));
+        let manifest = self.manifest(
+            &plan,
+            author,
+            Some(engine.clone()),
+            starter.map(|s| s.source),
+        );
         let written = self
             .write_game(
                 &plan,
@@ -231,13 +295,29 @@ impl NewGame {
                 repository,
                 "",
                 &lean_crates(&engine_manifest),
+                starter_files.as_ref(),
             )
             .and_then(|mut files| {
                 let crate_toml = repository.join("Cargo.toml");
                 let crate_toml = fs::read_to_string(&crate_toml)
                     .map_err(|err| NewGameError::io(&crate_toml, err))?;
-                let cargo = pin_manifest(&crate_toml, engine, &engine_manifest)
-                    .map_err(NewGameError::Engine)?;
+                // The starter's workspace lines were read before its tables were stripped.
+                let (starter_lean, features) = starter_files
+                    .as_ref()
+                    .and_then(|files| files.files.iter().find(|(path, _)| path == "Cargo.toml"))
+                    .map(|(_, text)| {
+                        let read = starter_manifest(text);
+                        (read.lean, read.features)
+                    })
+                    .unwrap_or_default();
+                let cargo = pin_with(
+                    &crate_toml,
+                    engine,
+                    &engine_manifest,
+                    &starter_lean,
+                    &features,
+                )
+                .map_err(NewGameError::Engine)?;
                 let extra = vec![
                     ("Cargo.toml", cargo),
                     ("rust-toolchain.toml", toolchain),
@@ -264,6 +344,7 @@ impl NewGame {
                 plan,
                 manifest,
                 files,
+                warnings,
             }),
             Err(err) => {
                 if made_folder {
@@ -283,7 +364,13 @@ impl NewGame {
         }
     }
 
-    fn manifest(&self, plan: &Plan, author: &str, engine: Option<EngineRef>) -> GameManifest {
+    fn manifest(
+        &self,
+        plan: &Plan,
+        author: &str,
+        engine: Option<EngineRef>,
+        template_source: Option<StarterRef>,
+    ) -> GameManifest {
         GameManifest {
             name: plan.name.clone(),
             slug: plan.slug.clone(),
@@ -309,14 +396,15 @@ impl NewGame {
             waiting: plan.waiting().map(|setting| setting.key.clone()).collect(),
             play: PlaySpec::default(),
             engine,
+            template_source,
         }
     }
 
     /// Writes everything inside the game's folder, `dir`. Returns the files, each under
     /// `prefix` (the folder relative to the project root, or empty for a repository). `lean` is
-    /// [`lean_crates`] of the engine manifest the game builds against. A template with a crate
-    /// is read from the working tree for a game in the workspace and from the pinned commit for
-    /// one in its own repository.
+    /// [`lean_crates`] of the engine manifest the game builds against. `starter` is the
+    /// template's starter, when it has a repository: its files are written with the game's
+    /// names, and its manifest without the tables that make it a workspace.
     fn write_game(
         &self,
         plan: &Plan,
@@ -324,15 +412,9 @@ impl NewGame {
         dir: &Path,
         prefix: &str,
         lean: &[String],
+        starter: Option<&StarterFiles>,
     ) -> Result<Vec<String>, NewGameError> {
-        let starter = match self.data.template(&plan.template.id) {
-            Some(template) => template_files(
-                &self.root,
-                template,
-                manifest.engine.as_ref().map(|engine| engine.rev.as_str()),
-            )?,
-            None => Vec::new(),
-        };
+        let starter = starter.map_or(&[][..], |starter| starter.files.as_slice());
         let under = |relative: &str| {
             if prefix.is_empty() {
                 relative.to_string()
@@ -356,13 +438,13 @@ impl NewGame {
             write("src/main.rs".into(), main_rs(plan))?;
         } else {
             let names = GameNames::of(plan);
-            for (path, text) in &starter {
+            for (path, text) in starter {
                 if path == "content/.gitkeep" {
                     continue;
                 }
                 let mut text = fill_names(text, &plan.template.id, &names);
                 if path == "Cargo.toml" {
-                    text = without_engine_metadata(&text);
+                    text = starter_manifest(&text).text;
                 }
                 write(path.clone(), text)?;
             }
@@ -419,7 +501,7 @@ impl NewGame {
     }
 
     fn readme(&self, plan: &Plan, manifest: &GameManifest) -> String {
-        let starter = plan.template.crate_dir.as_deref();
+        let starter = plan.template.source.as_ref();
         let mut out = format!(
             "# {}\n\n`{}` is a game plugin with a program, `{}`, that the studio's Play runs.{}\n\nMade with the new-game questions on {}.",
             plan.name,
@@ -445,9 +527,9 @@ impl NewGame {
             ));
         }
         match starter {
-            Some(crate_dir) => out.push_str(&format!(
-                "\n## Template\n\n{}: {} The game starts with the template's starter code, copied from the engine's `engine/{crate_dir}` with the game's names. It is the game's own code now: change it as the game needs.\n",
-                plan.template.name, plan.template.starter,
+            Some(source) => out.push_str(&format!(
+                "\n## Template\n\n{}: {} The game starts with the template's starter code, copied from {} at commit `{}` with the game's names (`template_source` in `game.ron`). It is the game's own code now: change it as the game needs.\n",
+                plan.template.name, plan.template.starter, source.git, source.rev,
             )),
             None => out.push_str(&format!(
                 "\n## Template\n\n{}: {}.{STARTER_ARRIVES}{}.{NO_GAMEPLAY_CODE}\n",
@@ -560,6 +642,18 @@ pub fn pin_manifest(
     engine: &EngineRef,
     engine_manifest: &str,
 ) -> Result<String, String> {
+    pin_with(crate_toml, engine, engine_manifest, &[], &[])
+}
+
+/// [`pin_manifest`] for a crate from a starter: an engine crate's line also leaves default
+/// features out when `starter_lean` names it, and lists the `features` the starter's line did.
+fn pin_with(
+    crate_toml: &str,
+    engine: &EngineRef,
+    engine_manifest: &str,
+    starter_lean: &[String],
+    features: &[(String, String)],
+) -> Result<String, String> {
     let engine_crates = engine_crates(engine_manifest);
     let has_rust_version = section_lines(crate_toml, "[package]").any(|line| {
         line.split_once('=')
@@ -633,13 +727,15 @@ pub fn pin_manifest(
     let lean = lean_crates(engine_manifest);
     out.push_str("\n[workspace]\nresolver = \"3\"\n\n# Every engine crate at the same commit.\n[workspace.dependencies]\n");
     for name in &names {
-        let features = if lean.contains(name) {
-            ", default-features = false"
-        } else {
-            ""
-        };
+        let mut extra = String::new();
+        if lean.contains(name) || starter_lean.contains(name) {
+            extra.push_str(", default-features = false");
+        }
+        if let Some((_, list)) = features.iter().find(|(crate_name, _)| crate_name == name) {
+            extra.push_str(&format!(", features = [{list}]"));
+        }
         out.push_str(&format!(
-            "{name} = {{ git = \"{}\", rev = \"{}\"{features} }}\n",
+            "{name} = {{ git = \"{}\", rev = \"{}\"{extra} }}\n",
             engine.git, engine.rev
         ));
     }
@@ -785,7 +881,7 @@ fn play_text(plan: &Plan) -> String {
         .settings
         .iter()
         .any(|s| s.key == PIPELINE_KEY && s.value.as_str() == Some(PIPELINE_2D));
-    let shows = if plan.template.crate_dir.is_some() {
+    let shows = if plan.template.source.is_some() {
         "the starter's scene"
     } else if two_d {
         "an empty pixel canvas until the game draws its own"
@@ -945,14 +1041,9 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
     let folder = root.join(GAMES_DIR).join(&manifest.slug);
     let mut sources = Vec::new();
     rust_files(&folder.join("src"), &mut sources);
-    let template = fs::read_to_string(root.join(DATA_FILE))
-        .ok()
-        .and_then(|text| NewGameData::from_ron(&text).ok())
-        .and_then(|data| data.template(&manifest.template).cloned())
-        .filter(|template| template.crate_dir.is_some());
-    if let Some(template) = template {
+    if let Some(source) = &manifest.template_source {
         return GameProgress {
-            has_code: starter_changed(root, &template, manifest, &folder, &sources),
+            has_code: starter_changed(root, source, manifest, &folder, &sources),
             ..notes_progress(&folder)
         };
     }
@@ -979,18 +1070,18 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
     }
 }
 
-/// Whether a game made from a template with a crate has code of its own: a Rust file in `src/`
-/// that the template does not have, or one that differs from the template's with the game's
-/// names. The template is read from the working tree, so a template changed since the game was
-/// made counts too.
+/// Whether a game made from a starter has code of its own: a Rust file in `src/` that the
+/// starter does not have, or one that differs from the starter's with the game's names. The
+/// starter is read from the cache at the commit the game came from; when that commit is not
+/// cached, the game counts as having code, since its starter's is.
 fn starter_changed(
     root: &Path,
-    template: &super::data::Template,
+    source: &StarterRef,
     manifest: &GameManifest,
     folder: &Path,
     sources: &[PathBuf],
 ) -> bool {
-    let Ok(files) = template_files(root, template, None) else {
+    let Some(files) = cached_sources(root, &manifest.template, source) else {
         return true;
     };
     let names = GameNames {
@@ -1002,7 +1093,7 @@ fn starter_changed(
     let starter: BTreeMap<PathBuf, String> = files
         .iter()
         .filter(|(path, _)| path.starts_with("src/") && path.ends_with(".rs"))
-        .map(|(path, text)| (folder.join(path), fill_names(text, &template.id, &names)))
+        .map(|(path, text)| (folder.join(path), fill_names(text, &manifest.template, &names)))
         .collect();
     sources.len() != starter.len()
         || sources.iter().any(|path| {

@@ -70,8 +70,6 @@ members = [
     "crates/build-ops/euc_build",
     "crates/build-ops/euc_package",
     "crates/core/euc_client",
-    # Starter templates: generic crates a new game is copied from (MCP-18).
-    "templates/2d_top_down",
 ]
 
 [workspace.package]

@@ -29,7 +29,7 @@ mod tests;
 pub use check::{check, combinations};
 pub use data::{
     arrives, AnswerOption, NewGameData, Question, QuestionKind, TaskTemplate, TaskWhen, Template,
-    DATA_FILE, PLACEHOLDERS, PLATFORMS, TASK_KINDS,
+    TemplateSource, DATA_FILE, PLACEHOLDERS, PLATFORMS, TASK_KINDS,
 };
 pub use plan::{
     first_phase, layer_number, plugin_name, slug, AnswerEffect, Answers, Plan, PlannedFile,
@@ -43,7 +43,9 @@ pub use scaffold::{
     refresh_readme, refreshed_readme, today, Created, GameManifest, GameProgress, MANIFEST_FILE,
     REPOSITORY_FILES,
 };
-pub use templates::{fill_template, template_files, template_placeholders, TEMPLATES_DIR};
+pub use templates::{
+    fill_template, template_placeholders, Starter, StarterFiles, StarterRef, TEMPLATE_CACHE,
+};
 
 /// Why a game could not be planned or made.
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +92,12 @@ pub struct NewGame {
     pub lean: Vec<String>,
     /// The project root.
     pub root: PathBuf,
+    /// Another repository to read the template's starter from than `new-game.ron` names, such
+    /// as a `file://` clone or a fork (the `template_git` input).
+    pub template_git: Option<String>,
+    /// Another starter commit than `new-game.ron` names, such as a branch being tried before
+    /// a bump (the `template_rev` input).
+    pub template_rev: Option<String>,
 }
 
 impl NewGame {
@@ -113,6 +121,8 @@ impl NewGame {
             crates: workspace_crates(&manifest_text),
             lean: lean_crates(&manifest_text),
             root: root.to_path_buf(),
+            template_git: None,
+            template_rev: None,
         })
     }
 

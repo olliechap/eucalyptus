@@ -4,9 +4,6 @@
 //! Every `euc_*` workspace member must have a layer there, so a new crate cannot skip the check.
 //! The edges come from `cargo metadata`, so every form Cargo reads counts: `[dependencies]`,
 //! target-specific and build dependencies, table form and renames. Dev-dependencies do not.
-//!
-//! Starter templates (`templates/`, MCP-18) are not `euc_*` crates and have no layer. Nothing in
-//! the workspace may depend on one, in any dependency kind, so a template stays movable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -19,66 +16,8 @@ use serde_json::Value;
 pub fn check_layers(root: &Path) -> Result<(), String> {
     let map =
         LayerMap::load(&root.join("..")).map_err(|err| format!("read the layer map: {err}"))?;
-    let json = crate::server::metadata(root)?;
-    let crates = euc_crates(&json)?;
-    let layers = check_layers_with(&crates, &map);
-    let templates = check_templates(&json);
-    match (layers, templates) {
-        (Ok(()), Ok(())) => Ok(()),
-        (layers, templates) => Err([layers.err(), templates.err()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")),
-    }
-}
-
-/// Refuses a workspace member with a dependency of any kind on a starter template: a package
-/// whose manifest is under the workspace's `templates/` folder.
-fn check_templates(json: &Value) -> Result<(), String> {
-    let root = json["workspace_root"]
-        .as_str()
-        .ok_or("cargo metadata has no workspace_root")?;
-    let templates_dir = Path::new(root).join("templates");
-    let members: BTreeSet<&str> = json["workspace_members"]
-        .as_array()
-        .ok_or("cargo metadata has no workspace_members")?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    let packages = json["packages"]
-        .as_array()
-        .ok_or("cargo metadata has no packages")?;
-    let templates: BTreeSet<&str> = packages
-        .iter()
-        .filter(|package| {
-            package["manifest_path"]
-                .as_str()
-                .is_some_and(|path| Path::new(path).starts_with(&templates_dir))
-        })
-        .filter_map(|package| package["name"].as_str())
-        .collect();
-    let mut errors = Vec::new();
-    for package in packages {
-        let (Some(id), Some(name)) = (package["id"].as_str(), package["name"].as_str()) else {
-            continue;
-        };
-        if !members.contains(id) {
-            continue;
-        }
-        for dep in package["dependencies"].as_array().into_iter().flatten() {
-            if let Some(dep) = dep["name"].as_str().filter(|dep| templates.contains(dep)) {
-                errors.push(format!(
-                    "{name} depends on {dep}, a starter template; nothing may depend on a template"
-                ));
-            }
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("\n"))
-    }
+    let crates = euc_crates(&crate::server::metadata(root)?)?;
+    check_layers_with(&crates, &map)
 }
 
 fn check_layers_with(
@@ -236,28 +175,6 @@ mod tests {
         assert!(err.contains("euc_voxel has no layer"), "{err}");
         assert!(
             err.contains("peer edge euc_math -> euc_memory is unused"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn no_crate_depends_on_a_template() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let json = crate::server::metadata(&root).unwrap();
-        check_templates(&json).unwrap();
-        let fixture = serde_json::json!({
-            "workspace_root": "/w",
-            "workspace_members": ["ui 0.1.0", "t 0.1.0"],
-            "packages": [
-                {"id": "ui 0.1.0", "name": "euc_ui", "manifest_path": "/w/crates/euc_ui/Cargo.toml",
-                 "dependencies": [{"name": "template_2d_top_down", "kind": "dev"}]},
-                {"id": "t 0.1.0", "name": "template_2d_top_down",
-                 "manifest_path": "/w/templates/2d_top_down/Cargo.toml", "dependencies": []},
-            ],
-        });
-        let err = check_templates(&fixture).unwrap_err();
-        assert!(
-            err.contains("euc_ui depends on template_2d_top_down, a starter template"),
             "{err}"
         );
     }

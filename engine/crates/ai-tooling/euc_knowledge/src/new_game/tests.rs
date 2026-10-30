@@ -350,10 +350,6 @@ fn temp_project(name: &str) -> PathBuf {
         out.push('\n');
     }
     fs::write(root.join("engine/Cargo.toml"), out).unwrap();
-    copy_dir(
-        &real.join("engine/templates"),
-        &root.join("engine/templates"),
-    );
     for file in ["Cargo.lock", "rust-toolchain.toml", ".gitignore"] {
         fs::copy(
             real.join("engine").join(file),
@@ -944,13 +940,95 @@ fn answers_for_template(data: &NewGameData, id: &str, name: &str) -> Answers {
     answers.choose(&question.id, &[&option.id])
 }
 
-/// The templates with starter code.
-fn crate_templates(data: &NewGameData) -> Vec<Template> {
-    data.templates
-        .iter()
-        .filter(|template| template.crate_dir.is_some())
-        .cloned()
-        .collect()
+/// The template the starter fixture stands in for: the real one's id, so its placeholders are
+/// the real ones.
+const STARTER: &str = "2d_top_down";
+
+/// The starter fixture's manifest: a game-shaped crate with its own workspace, pinning the engine
+/// at `engine` as a real starter does.
+fn starter_manifest_at(engine: &str) -> String {
+    format!(
+        r#"[package]
+name = "template_2d_top_down"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+euc_client = {{ workspace = true }}
+euc_input = {{ workspace = true }}
+euc_kernel = {{ workspace = true }}
+
+[[bin]]
+name = "template-2d-top-down"
+path = "src/main.rs"
+
+[workspace]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Every engine crate at the same commit.
+[workspace.dependencies]
+euc_client = {{ git = "{ENGINE_GIT}", rev = "{engine}", default-features = false }}
+euc_input = {{ git = "{ENGINE_GIT}", rev = "{engine}", default-features = false, features = ["devices"] }}
+euc_kernel = {{ git = "{ENGINE_GIT}", rev = "{engine}" }}
+
+[profile.dev]
+debug = 0
+"#
+    )
+}
+
+const STARTER_LIB: &str = "//! The starter's plugin.\n\npub struct Template2dTopDownPlugin;\n\npub const NAME: &str = \"template-2d-top-down\";\n";
+const STARTER_MAIN: &str = "use template_2d_top_down::Template2dTopDownPlugin as Plugin;\n\nconst NAME: &str = \"Template Game Name\";\nconst PROGRAM: &str = \"template-2d-top-down\";\nconst CONTENT_VAR: &str = \"TEMPLATE_2D_TOP_DOWN_CONTENT\";\n";
+const STARTER_LOCK: &str = "version = 4\n\n[[package]]\nname = \"template_2d_top_down\"\nversion = \"0.1.0\"\ndependencies = [\n \"euc_client\",\n]\n";
+
+/// A starter repository beside `root`, with one commit pinning engine commit `engine`, served by
+/// commit id as a hosted one is. Returns its `file://` URL and the commit.
+fn starter_fixture(root: &Path, engine: &str) -> (PathBuf, String) {
+    let dir = outside(root, "starter");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("content")).unwrap();
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::write(dir.join("Cargo.toml"), starter_manifest_at(engine)).unwrap();
+    fs::write(dir.join("Cargo.lock"), STARTER_LOCK).unwrap();
+    fs::write(dir.join("src/lib.rs"), STARTER_LIB).unwrap();
+    fs::write(dir.join("src/main.rs"), STARTER_MAIN).unwrap();
+    fs::write(dir.join("content/.gitkeep"), "").unwrap();
+    // The starter's own files, which a game does not get.
+    fs::write(dir.join("README.md"), "# The starter\n").unwrap();
+    fs::write(dir.join("LICENSE"), "MIT No Attribution\n").unwrap();
+    fs::write(dir.join("scripts/check.sh"), "cargo test\n").unwrap();
+    fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+    let rev = commit_all(&dir);
+    git(&dir, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    (dir, rev)
+}
+
+/// Points the temporary project's 2D top-down template at starter commit `rev`, recorded as
+/// pinning engine commit `engine`, and returns the flow reading it from `starter` by `file://`.
+fn with_starter(root: &Path, starter: &Path, rev: &str, engine: &str) -> NewGame {
+    let path = root.join(DATA_FILE);
+    let text = fs::read_to_string(&path).unwrap();
+    let data = NewGameData::from_ron(&text).unwrap();
+    let source = data.template(STARTER).unwrap().source.clone().unwrap();
+    let text = text
+        .replace(&source.rev, rev)
+        .replace(&source.engine, engine);
+    fs::write(&path, text).unwrap();
+    let mut game = NewGame::load(root).unwrap();
+    game.template_git = Some(file_url(starter));
+    game
+}
+
+fn file_url(dir: &Path) -> String {
+    format!("file://{}", dir.display())
 }
 
 /// A name with a quote and a backslash, which the program's string literal must keep.
@@ -983,80 +1061,283 @@ fn files_under(dir: &Path) -> Vec<(String, String)> {
 #[test]
 fn a_game_from_a_template_has_no_placeholders_left() {
     let root = temp_project("placeholders");
-    let rev = commit_all(&root);
-    let game = NewGame::load(&root).unwrap();
-    let templates = crate_templates(&game.data);
-    assert!(!templates.is_empty(), "a template has starter code");
+    let engine_rev = commit_all(&root);
+    let (starter, starter_rev) = starter_fixture(&root, &engine_rev);
+    let game = with_starter(&root, &starter, &starter_rev, &engine_rev);
+    let answers = answers_for_template(&game.data, STARTER, TRICKY_NAME);
+    let plan = game.plan(&answers).unwrap();
+    let source = plan.template.source.clone().unwrap();
+    assert_eq!(
+        (source.git.as_str(), source.rev.as_str()),
+        (file_url(&starter).as_str(), starter_rev.as_str())
+    );
+    assert_eq!(plan.template.engine.as_deref(), Some(engine_rev.as_str()));
+    let placeholders = template_placeholders(STARTER, &plan);
+    let in_workspace = game.create(&answers, "test").unwrap();
+    assert!(
+        in_workspace.warnings[0].contains("working tree"),
+        "{:?}",
+        in_workspace.warnings
+    );
+    let folder = root.join(&in_workspace.plan.folder);
     let out = outside(&root, "out");
-    for template in &templates {
-        let answers = answers_for_template(&game.data, &template.id, TRICKY_NAME);
-        let plan = game.plan(&answers).unwrap();
-        assert_eq!(plan.template.crate_dir, template.crate_dir);
-        let placeholders = template_placeholders(&template.id, &plan);
-        let in_workspace = game.create(&answers, "test").unwrap();
-        let folder = root.join(&in_workspace.plan.folder);
-        let engine = EngineRef::new(ENGINE_GIT, &rev).unwrap();
-        let repository = out.join(&template.id);
-        game.create_repository(&answers, "test", &repository, &engine)
-            .unwrap();
-        for dir in [&folder, &repository] {
-            let files = files_under(dir);
-            for (path, text) in &files {
-                for (placeholder, _) in &placeholders {
-                    assert!(
-                        !text.contains(placeholder.as_str()),
-                        "{path}: {placeholder}"
-                    );
-                }
-                assert!(!text.contains("Template Game Name"), "{path}");
-                assert!(!text.contains("[package.metadata.euc]"), "{path}");
+    let repository = out.join("game");
+    let engine = EngineRef::new(ENGINE_GIT, &engine_rev).unwrap();
+    let made = game
+        .create_repository(&answers, "test", &repository, &engine)
+        .unwrap();
+    assert!(made.warnings.is_empty(), "{:?}", made.warnings);
+    for dir in [&folder, &repository] {
+        let files = files_under(dir);
+        for (path, text) in &files {
+            for (placeholder, _) in &placeholders {
+                assert!(
+                    !text.contains(placeholder.as_str()),
+                    "{path}: {placeholder}"
+                );
             }
-            // Every file of the template is there, with the game's names.
-            let starter = template_files(&root, template, None).unwrap();
-            for (path, _) in &starter {
-                assert!(files.iter().any(|(written, _)| written == path), "{path}");
-            }
-            let program = fs::read_to_string(dir.join("src/main.rs")).unwrap();
-            assert!(
-                program.contains("const NAME: &str = \"Quote \\\"Run\\\" \\\\ Back\";"),
-                "{program}"
-            );
-            assert!(program.contains("const PROGRAM: &str = \"quote-run-back\";"));
-            assert!(program.contains("use quote_run_back::QuoteRunBackPlugin as Plugin;"));
-            assert!(program.contains("QUOTE_RUN_BACK_CONTENT"));
-            let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-            assert!(lib.contains("pub struct QuoteRunBackPlugin"), "{lib}");
-            assert!(lib.contains("\"quote-run-back\""), "{lib}");
-            let readme = fs::read_to_string(dir.join("README.md")).unwrap();
-            assert!(readme.contains("starts with the template's starter code"));
-            assert!(!readme.contains("does nothing else yet"), "{readme}");
+            assert!(!text.contains("Template Game Name"), "{path}");
         }
-        // A game fresh from the template has no code of its own yet; a new file is its own.
-        let manifest = load_manifest(&root, &plan.slug).unwrap().unwrap();
-        assert!(!game_progress(&root, &manifest).has_code);
-        fs::write(folder.join("src/rules.rs"), "pub fn drop() {}\n").unwrap();
-        assert!(game_progress(&root, &manifest).has_code);
-        let cargo = fs::read_to_string(repository.join("Cargo.toml")).unwrap();
+        // The starter's manifest and code, and none of its own files.
+        for path in ["Cargo.toml", "src/lib.rs", "src/main.rs", "content/.gitkeep"] {
+            assert!(files.iter().any(|(written, _)| written == path), "{path}");
+        }
+        for path in ["LICENSE", "scripts/check.sh"] {
+            assert!(!dir.join(path).exists(), "{path}");
+        }
+        let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+        assert!(readme.starts_with(&format!("# {TRICKY_NAME}\n")), "{readme}");
+        assert!(readme.contains(&format!("at commit `{starter_rev}`")), "{readme}");
+        assert!(!readme.contains("does nothing else yet"), "{readme}");
+        let program = fs::read_to_string(dir.join("src/main.rs")).unwrap();
         assert!(
-            cargo.starts_with("[package]\nname = \"quote_run_back\"\n"),
-            "{cargo}"
+            program.contains("const NAME: &str = \"Quote \\\"Run\\\" \\\\ Back\";"),
+            "{program}"
         );
-        assert!(cargo.contains(&format!("euc_client = {{ git = \"{ENGINE_GIT}\", rev = \"{rev}\", default-features = false }}\n")), "{cargo}");
-        fs::remove_dir_all(&folder).unwrap();
+        assert!(program.contains("const PROGRAM: &str = \"quote-run-back\";"));
+        assert!(program.contains("use quote_run_back::QuoteRunBackPlugin as Plugin;"));
+        assert!(program.contains("QUOTE_RUN_BACK_CONTENT"));
+        let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("pub struct QuoteRunBackPlugin;"), "{lib}");
+        assert!(lib.contains("\"quote-run-back\""), "{lib}");
+        let manifest = fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap();
+        assert!(manifest.contains(&starter_rev), "{manifest}");
     }
+    // In the workspace, the starter's workspace tables are gone and its lines are the members'.
+    let member = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+    assert_eq!(
+        member,
+        "[package]\nname = \"quote_run_back\"\nversion.workspace = true\nedition.workspace = true\nrust-version.workspace = true\npublish.workspace = true\n\n[dependencies]\neuc_client = { workspace = true }\neuc_input = { workspace = true }\neuc_kernel = { workspace = true }\n\n[[bin]]\nname = \"quote-run-back\"\npath = \"src/main.rs\"\n"
+    );
+    // In its own repository, every engine line is at the engine commit, leaving defaults out
+    // where the engine's or the starter's line did and keeping the starter's features.
+    let cargo = fs::read_to_string(repository.join("Cargo.toml")).unwrap();
+    let pin = |name: &str, extra: &str| {
+        format!("{name} = {{ git = \"{ENGINE_GIT}\", rev = \"{engine_rev}\"{extra} }}\n")
+    };
+    for line in [
+        pin("euc_client", ", default-features = false"),
+        pin(
+            "euc_input",
+            ", default-features = false, features = [\"devices\"]",
+        ),
+        pin("euc_kernel", ""),
+    ] {
+        assert!(cargo.contains(&line), "{line}: {cargo}");
+    }
+    assert!(
+        cargo.starts_with("[package]\nname = \"quote_run_back\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.99\"\npublish = false\n"),
+        "{cargo}"
+    );
+    assert!(!cargo.contains("[profile"), "{cargo}");
+    assert_eq!(cargo.matches("[workspace]").count(), 1, "{cargo}");
+    // At the starter's engine commit the game gets the starter's lock, naming the game's crate,
+    // so a `--locked` build does not rewrite it.
+    let lock = fs::read_to_string(repository.join("Cargo.lock")).unwrap();
+    assert_eq!(
+        lock,
+        STARTER_LOCK.replace("template_2d_top_down", "quote_run_back")
+    );
+    let saved = load_manifest(&root, &plan.slug).unwrap().unwrap();
+    assert_eq!(
+        saved.template_source,
+        Some(StarterRef {
+            git: file_url(&starter),
+            rev: starter_rev.clone()
+        })
+    );
+    // A game fresh from the starter has no code of its own yet; a new file is its own.
+    assert!(!game_progress(&root, &saved).has_code);
+    fs::write(folder.join("src/rules.rs"), "pub fn drop() {}\n").unwrap();
+    assert!(game_progress(&root, &saved).has_code);
     // `template_` names are the templates'.
     let err = game
         .plan(&Answers::new("Template 2D Top Down"))
         .unwrap_err();
     assert!(err.to_string().contains("kept for the engine"), "{err}");
+    for dir in [&root, &out, &starter] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_starter_is_fetched_once_and_then_read_from_the_cache() {
+    let root = temp_project("starter_cache");
+    let engine_rev = commit_all(&root);
+    let (starter, first) = starter_fixture(&root, &engine_rev);
+    fs::write(starter.join("src/lib.rs"), "// second\n").unwrap();
+    git(&starter, &["add", "-A"]);
+    git(&starter, &["commit", "-q", "-m", "second"]);
+    let game = with_starter(&root, &starter, &first, &engine_rev);
+    let answers = answers_for_template(&game.data, STARTER, "Kite Field");
+    // Planning never fetches: it lists the manifest and src/.
+    let plan = game.plan(&answers).unwrap();
+    assert!(!plan.template.cached);
+    let listed: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(listed.contains(&"engine/games/kite-field/src/"), "{listed:?}");
+    let cache = root.join(TEMPLATE_CACHE).join(format!("{STARTER}.git"));
+    assert!(!cache.exists());
+    // Making the game fetches the recorded commit, not the repository's newest.
+    let made = game.create(&answers, "test").unwrap();
+    assert!(cache.join("HEAD").is_file());
+    let lib = fs::read_to_string(root.join(&made.plan.folder).join("src/lib.rs")).unwrap();
+    assert!(lib.contains("KiteFieldPlugin") && !lib.contains("second"), "{lib}");
+    fs::remove_dir_all(root.join(&made.plan.folder)).unwrap();
+    // Once cached, the starter needs no network, and the plan lists its files.
+    fs::remove_dir_all(&starter).unwrap();
+    let plan = game.plan(&answers).unwrap();
+    assert!(plan.template.cached);
+    let listed: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(listed.contains(&"engine/games/kite-field/src/lib.rs"), "{listed:?}");
+    game.create(&answers, "test").unwrap();
+    // A commit that is not cached and cannot be fetched says where from and how to get it.
+    let mut other = game.clone();
+    other.template_rev = Some("0123456789abcdef0123456789abcdef01234567".into());
+    fs::remove_dir_all(root.join(&made.plan.folder)).unwrap();
+    let err = other.create(&answers, "test").unwrap_err().to_string();
+    assert!(
+        err.contains("could not be fetched") && err.contains(&file_url(&starter)),
+        "{err}"
+    );
+    assert!(err.contains("gh auth setup-git"), "{err}");
     let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn the_engine_commit_must_descend_from_the_starters() {
+    let root = temp_project("starter_engine");
+    let older = commit_all(&root);
+    fs::write(root.join("engine/README-x.md"), "x\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "pinned"]);
+    let pinned = git(&root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("engine/README-y.md"), "y\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "newer"]);
+    let newer = git(&root, &["rev-parse", "HEAD"]);
+    let (starter, starter_rev) = starter_fixture(&root, &pinned);
+    let game = with_starter(&root, &starter, &starter_rev, &pinned);
+    let answers = answers_for_template(&game.data, STARTER, "Kite Field");
+    let out = outside(&root, "out");
+    // A newer engine commit is allowed with a warning, and gets the engine's lock, not the
+    // starter's (this engine commits none).
+    let made = game
+        .create_repository(
+            &answers,
+            "test",
+            &out.join("newer"),
+            &EngineRef::new(ENGINE_GIT, &newer).unwrap(),
+        )
+        .unwrap();
+    assert!(
+        made.warnings.len() == 1 && made.warnings[0].contains(&pinned),
+        "{:?}",
+        made.warnings
+    );
+    assert!(!out.join("newer/Cargo.lock").exists());
+    // An older one is refused, and writes nothing.
+    let err = game
+        .create_repository(
+            &answers,
+            "test",
+            &out.join("older"),
+            &EngineRef::new(ENGINE_GIT, &older).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("does not descend from") && err.contains(&pinned), "{err}");
+    assert!(!out.join("older").exists());
+    // From another engine URL the starter's lock is not handed on either.
+    let fork = EngineRef::new("https://example.com/fork/eucalyptus", &pinned).unwrap();
+    game.create_repository(&answers, "test", &out.join("fork"), &fork)
+        .unwrap();
+    assert!(!out.join("fork/Cargo.lock").exists());
+    // new-game.ron recording another engine commit than the starter pins is refused.
+    let wrong = with_starter(&root, &starter, &starter_rev, &newer);
+    let err = wrong
+        .create_repository(
+            &answers,
+            "test",
+            &out.join("wrong"),
+            &EngineRef::new(ENGINE_GIT, &pinned).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("records engine commit"), "{err}");
+    for dir in [&root, &out, &starter] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn starter_sources_are_checked_without_the_network() {
+    // Overrides: https, or file:// for a local clone; no user, port or short commit.
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    assert!(StarterRef::new("https://example.com/starter", rev, false).is_ok());
+    assert!(StarterRef::new("file:///tmp/starter", rev, true).is_ok());
+    for (git, rev, allow_file) in [
+        ("file:///tmp/starter", rev, false),
+        ("http://example.com/starter", rev, true),
+        ("https://user@example.com/starter", rev, true),
+        ("https://example.com:8443/starter", rev, true),
+        ("https://example.com/starter", "0123456", true),
+    ] {
+        assert!(
+            StarterRef::new(git, rev, allow_file).is_err(),
+            "{git} {rev}"
+        );
+    }
+    // new-game.ron: formats only, and never file://.
+    let game = new_game();
+    let mut data = game.data.clone();
+    let template = data
+        .templates
+        .iter_mut()
+        .find(|template| template.source.is_some())
+        .unwrap();
+    let source = template.source.as_mut().unwrap();
+    source.git = "file:///tmp/starter".into();
+    source.engine = "main".into();
+    let problems: Vec<String> = check_data(&data, &game.catalogue, &game.modules)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let has = |text: &str| problems.iter().any(|problem| problem.contains(text));
+    assert!(has("read over https"), "{problems:#?}");
+    assert!(has("source engine `main`"), "{problems:#?}");
+    // Overrides on a template with no repository are refused.
+    let mut game = new_game();
+    game.template_rev = Some(rev.into());
+    let err = game.plan(&Answers::new("Night Kerb")).unwrap_err();
+    assert!(err.to_string().contains("has none"), "{err}");
 }
 
 #[test]
 fn template_settings_are_saved() {
     let root = temp_project("template_settings");
-    let game = NewGame::load(&root).unwrap();
+    let engine_rev = commit_all(&root);
+    let (starter, starter_rev) = starter_fixture(&root, &engine_rev);
+    let game = with_starter(&root, &starter, &starter_rev, &engine_rev);
     for template in game
         .data
         .templates
@@ -1097,115 +1378,23 @@ fn template_settings_are_saved() {
         "{audio}"
     );
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&starter);
 }
 
 #[test]
-fn a_repository_game_takes_the_template_from_its_pinned_commit() {
-    let root = temp_project("template_rev");
-    // A small fixture template: the mechanics, apart from any real template's paths.
-    let fixture = Template {
-        id: "fixture".into(),
-        name: "Fixture".into(),
-        starter: "A fixture.".into(),
-        module: "gameplay-framework".into(),
-        version: "v1".into(),
-        crate_dir: Some("templates/fixture".into()),
-        settings: Default::default(),
-    };
-    let dir = root.join("engine/templates/fixture");
-    fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(
-        dir.join("Cargo.toml"),
-        "[package]\nname = \"template_fixture\"\n",
-    )
-    .unwrap();
-    fs::write(dir.join("src/lib.rs"), "// first\n").unwrap();
-    let first = commit_all(&root);
-    fs::write(dir.join("src/lib.rs"), "// second\n").unwrap();
-    fs::create_dir_all(dir.join("src/more")).unwrap();
-    fs::write(dir.join("src/more/mod.rs"), "// nested\n").unwrap();
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "second"]);
-    let second = git(&root, &["rev-parse", "HEAD"]);
-    fs::write(dir.join("src/lib.rs"), "// working tree\n").unwrap();
-    fs::create_dir_all(dir.join("target/debug")).unwrap();
-    fs::write(dir.join("target/debug/out"), "build output").unwrap();
-
-    let at = |rev: Option<&str>| template_files(&root, &fixture, rev).unwrap();
-    let lib = |files: &[(String, String)]| {
-        files
-            .iter()
-            .find(|(path, _)| path == "src/lib.rs")
-            .unwrap()
-            .1
-            .clone()
-    };
-    assert_eq!(lib(&at(Some(&first))), "// first\n");
-    assert_eq!(at(Some(&first)).len(), 2);
-    assert_eq!(lib(&at(Some(&second))), "// second\n");
-    let paths: Vec<String> = at(Some(&second))
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
-    assert_eq!(paths, ["Cargo.toml", "src/lib.rs", "src/more/mod.rs"]);
-    // The working tree, without build output, for a game in the workspace.
-    let tree = at(None);
-    assert_eq!(lib(&tree), "// working tree\n");
-    assert!(
-        tree.iter().all(|(path, _)| !path.starts_with("target")),
-        "{tree:?}"
+fn a_starter_manifest_loses_its_workspace() {
+    let read = super::templates::starter_manifest(&starter_manifest_at(
+        "0123456789abcdef0123456789abcdef01234567",
+    ));
+    assert!(!read.text.contains("[workspace"), "{}", read.text);
+    assert!(!read.text.contains("[profile"), "{}", read.text);
+    assert!(!read.text.contains("Every engine crate"), "{}", read.text);
+    assert!(read.text.ends_with("path = \"src/main.rs\"\n"), "{}", read.text);
+    assert_eq!(read.lean, ["euc_client", "euc_input"]);
+    assert_eq!(
+        read.features,
+        [("euc_input".to_string(), "\"devices\"".to_string())]
     );
-
-    // A real template's game made at the second commit gets that commit's files, not the
-    // working tree's.
-    let game = NewGame::load(&root).unwrap();
-    let template = crate_templates(&game.data).remove(0);
-    let main = root
-        .join("engine")
-        .join(template.crate_dir.as_ref().unwrap())
-        .join("src/main.rs");
-    let committed = fs::read_to_string(&main).unwrap();
-    fs::write(&main, format!("{committed}// changed after the commit\n")).unwrap();
-    let answers = answers_for_template(&game.data, &template.id, "Kite Field");
-    let plan = game.plan(&answers).unwrap();
-    let out = outside(&root, "out");
-    let engine = EngineRef::new(ENGINE_GIT, &second).unwrap();
-    game.create_repository(&answers, "test", &out.join("kite"), &engine)
-        .unwrap();
-    let program = fs::read_to_string(out.join("kite/src/main.rs")).unwrap();
-    assert_eq!(program, fill_template(&committed, &template.id, &plan));
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&out);
-}
-
-#[test]
-fn a_commit_without_the_template_is_refused() {
-    let root = temp_project("template_missing");
-    let templates = root.join("engine/templates");
-    let kept = outside(&root, "templates");
-    copy_dir(&templates, &kept);
-    fs::remove_dir_all(&templates).unwrap();
-    let before = commit_all(&root);
-    copy_dir(&kept, &templates);
-    let game = NewGame::load(&root).unwrap();
-    let template = crate_templates(&game.data).remove(0);
-    let err = template_files(&root, &template, Some(&before)).unwrap_err();
-    let message = err.to_string();
-    assert!(
-        message.contains(&before) && message.contains(&template.id),
-        "{message}"
-    );
-    let answers = answers_for_template(&game.data, &template.id, "Kite Field");
-    let out = outside(&root, "out");
-    let engine = EngineRef::new(ENGINE_GIT, &before).unwrap();
-    let err = game
-        .create_repository(&answers, "test", &out.join("kite"), &engine)
-        .unwrap_err();
-    assert!(err.to_string().contains(&template.id), "{err}");
-    assert!(!out.join("kite").exists(), "a refused game leaves nothing");
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&out);
-    let _ = fs::remove_dir_all(&kept);
 }
 
 #[test]
@@ -1260,7 +1449,7 @@ fn non_template_games_keep_default_features() {
             .choose("camera", &["side_scrolling"]),
     ] {
         let plan = game.plan(&answers).unwrap();
-        assert!(plan.template.crate_dir.is_none());
+        assert!(plan.template.source.is_none());
         // What the scaffold wrote before MCP-18: every crate a bare workspace line.
         let before = cargo_toml(&plan, &[]);
         assert!(before.contains("euc_client = { workspace = true }\n"));

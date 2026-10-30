@@ -6,6 +6,7 @@ use euc_reflect::settings::{Setting, SettingValue, Tier, PRESET_KEY};
 use serde::{Deserialize, Serialize};
 
 use super::data::{AnswerOption, NewGameData, QuestionKind, TaskWhen, PLATFORMS};
+use super::templates::StarterRef;
 use super::{NewGame, NewGameError};
 use crate::settings::GAMES_DIR;
 
@@ -112,8 +113,14 @@ pub struct PlannedTemplate {
     pub starter: String,
     /// When its starter code arrives: `gameplay framework v1`.
     pub arrives: String,
-    /// The template's crate, relative to `engine/`, when it has starter code now (MCP-18).
-    pub crate_dir: Option<String>,
+    /// The starter repository and commit its code is read from, when it has starter code now
+    /// (MCP-18).
+    pub source: Option<StarterRef>,
+    /// The engine commit that starter pins, which a game from it builds against unless it
+    /// names another. `None` when it is not known without fetching the starter.
+    pub engine: Option<String>,
+    /// Whether the starter's commit is in the cache, so making the game needs no network.
+    pub cached: bool,
 }
 
 /// A module, as the plan lists it.
@@ -609,18 +616,32 @@ impl NewGame {
             name: template.name.clone(),
             starter: template.starter.clone(),
             arrives: format!("{arrives_with} {}", template.version),
-            crate_dir: template.crate_dir.clone(),
+            source: None,
+            engine: None,
+            cached: false,
         };
-        // A template with a crate gives the game its starter code: its files are listed from
-        // the working tree, as a game in the workspace takes them.
-        let starter_files: Vec<String> = data
-            .template(&template_id)
-            .map(|template| super::templates::template_files(&self.root, template, None))
-            .transpose()?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
+        // A template with a repository gives the game its starter code. Planning never fetches:
+        // the files are listed from the cache when the starter's commit is there, and as its
+        // manifest and `src/` when it is not.
+        let starter = self.starter(&template_id)?;
+        let mut template = template;
+        let starter_files: Vec<String> = match &starter {
+            Some(starter) => {
+                template.source = Some(starter.source.clone());
+                template.engine = self.starter_engine(starter);
+                template.cached = self.starter_cached(starter);
+                if template.cached {
+                    self.starter_files(starter)?
+                        .files
+                        .into_iter()
+                        .map(|(path, _)| path)
+                        .collect()
+                } else {
+                    vec!["Cargo.toml".into(), "src/".into()]
+                }
+            }
+            None => Vec::new(),
+        };
         let platforms = choices.get(PLATFORMS).cloned().unwrap_or_default();
 
         // Files.
@@ -656,6 +677,11 @@ impl NewGame {
                     what: if path == "Cargo.toml" {
                         format!(
                             "The game's crate, {crate_name}, from the {} template",
+                            template.name
+                        )
+                    } else if path.ends_with('/') {
+                        format!(
+                            "Starter code from the {} template, fetched when the game is made",
                             template.name
                         )
                     } else {
