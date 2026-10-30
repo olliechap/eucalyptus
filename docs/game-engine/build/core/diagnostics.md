@@ -148,6 +148,14 @@ drawn with `euc_ui` by the client.
 
 **Notes (implementer).** The client draws the overlay into the game's own UI tree (`Client::update_ui` or `Client::overlay_ui`), since the client has no font of its own; a game with no UI tree shows none. `ClientDesc::new` starts it hidden so screenshot goldens do not change, and the key works from the start. The manual check in a windowed game has not been done here (the cloud session has no display); `overlay_draws_frame_page_rows` checks the panel's rows, glyphs and sparklines on the CPU, and a CPU render of the frame page is on the dashboard.
 
+Still open:
+- Person check: the manual check from Done when, in a windowed game that has a UI tree, on a machine
+  with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default)
+  cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game,
+  and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame`
+  shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the
+  game and the OS here.
+
 ### DIAG-07 Capture sessions
 
 | Milestone | Size | Depends on | Status |

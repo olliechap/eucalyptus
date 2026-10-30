@@ -16,7 +16,7 @@ use std::process::Command;
 pub const BUILD_DIR: &str = "docs/game-engine/build";
 
 /// Milestones in build order.
-pub const MILESTONES: &[&str] = &["M0", "M1", "P3a", "P3b", "2D", "P4", "P5", "P6", "P7"];
+pub const MILESTONES: &[&str] = &["M0", "M1", "P3a", "P3c", "P3b", "P4", "P5", "P6", "P7"];
 
 /// Sizes and their agent-days.
 pub const SIZES: &[(&str, f32)] = &[("XS", 0.5), ("S", 1.0), ("M", 2.0), ("L", 4.0), ("XL", 8.0)];
@@ -95,10 +95,11 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// looks like `ECS-03`, followed by the metadata table.
 pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
     let lines: Vec<&str> = text.lines().collect();
+    let fenced = fences(spec, &lines)?;
     let mut packages: Vec<WorkPackage> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let Some(rest) = lines[i].strip_prefix("### ") else {
+        let Some(rest) = lines[i].strip_prefix("### ").filter(|_| !fenced[i]) else {
             i += 1;
             continue;
         };
@@ -131,9 +132,10 @@ pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
         } else {
             cells[2].split(',').map(|d| d.trim().to_string()).collect()
         };
-        // An outline has a **Scope.** paragraph before the next heading.
+        // The body runs to the next heading outside a code fence, so a `#[derive]` line in a
+        // fenced block does not end it. An outline has a **Scope.** paragraph in it.
         let next_heading = (header + 3..lines.len())
-            .find(|&j| lines[j].starts_with("#"))
+            .find(|&j| !fenced[j] && lines[j].starts_with("#"))
             .unwrap_or(lines.len());
         let body = &lines[header + 3..next_heading];
         let outline = body.iter().any(|line| line.starts_with("**Scope.**"));
@@ -151,6 +153,63 @@ pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
         i = header + 3;
     }
     Ok(packages)
+}
+
+/// Which lines are part of a fenced code block, fence lines included. As in CommonMark, a fence
+/// opens with three or more backticks or tildes (indented at most three spaces, with an optional
+/// info string) and closes with a run of the same character at least as long and nothing after it.
+/// A fence that runs into a work package heading, or to the end of the file, is an error, so a
+/// missing close cannot swallow the rest of it.
+fn fences(spec: &str, lines: &[&str]) -> Result<Vec<bool>, String> {
+    let mut fenced = vec![false; lines.len()];
+    // The open fence: its character, length and line.
+    let mut open: Option<(char, usize, usize)> = None;
+    for (j, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start_matches(' ');
+        let run = |c: char| trimmed.chars().take_while(|&x| x == c).count();
+        let indent_ok = line.len() - trimmed.len() <= 3;
+        match open {
+            None => {
+                for c in ['`', '~'] {
+                    let n = run(c);
+                    // A backtick fence's info string has no backticks.
+                    if indent_ok && n >= 3 && (c == '~' || !trimmed[n..].contains('`')) {
+                        open = Some((c, n, j));
+                        break;
+                    }
+                }
+                fenced[j] = open.is_some();
+            }
+            Some((c, n, at)) => {
+                fenced[j] = true;
+                // A work package heading inside a fence means a fence was left open above it.
+                if let Some(id) = line
+                    .strip_prefix("### ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .filter(|id| is_id(id))
+                {
+                    return Err(format!(
+                        "{spec}:{}: the {} code fence opened here runs into {id}'s heading at line {}",
+                        at + 1,
+                        c.to_string().repeat(n),
+                        j + 1
+                    ));
+                }
+                let m = run(c);
+                if indent_ok && m >= n && trimmed[m..].trim().is_empty() {
+                    open = None;
+                }
+            }
+        }
+    }
+    match open {
+        Some((c, n, j)) => Err(format!(
+            "{spec}:{}: the {} code fence opened here is never closed",
+            j + 1,
+            c.to_string().repeat(n)
+        )),
+        None => Ok(fenced),
+    }
 }
 
 /// The person-only checks in a `Still open:` list: the `- Person check: ` bullets, with their
@@ -999,6 +1058,36 @@ mod tests {
             vec!["the 1 kHz check on a Windows machine;", "the IPv6 tests."]
         );
         assert!(wps[1].person_checks.is_empty());
+    }
+
+    #[test]
+    fn code_fences_do_not_end_a_body() {
+        let text = "### RHI-22 Ring\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n**API.**\n\n```rust\n#[derive(Clone, Debug)]\npub struct Ring;\n# hidden doc line\n```\n\nStill open:\n- Person check: the readback on a real GPU.\n\n### RHI-23 Next\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | S | RHI-22 | todo |\n\n**Scope.** Later.\n";
+        let wps = parse("rendering/rhi.md", text).unwrap();
+        assert_eq!(wps.len(), 2);
+        assert_eq!(wps[0].person_checks, vec!["the readback on a real GPU."]);
+        assert!(!wps[0].outline);
+        assert!(wps[1].outline);
+        // A fence with an info string only opens; `~~~` fences count; a heading inside one is text.
+        let text = "### RHI-22 Ring\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n~~~markdown\n```rust\n## Not a package\n```\n~~~\n\nStill open:\n- Person check: a GPU run.\n";
+        let wps = parse("rendering/rhi.md", text).unwrap();
+        assert_eq!(wps.len(), 1);
+        assert_eq!(wps[0].person_checks, vec!["a GPU run."]);
+    }
+
+    #[test]
+    fn an_unclosed_fence_is_an_error() {
+        let text = "### PLAT-03 Thing\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n```text\nnever closed\n```rust\n\n### PLAT-04 Next\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | todo |\n";
+        let err = parse("core/platform.md", text).unwrap_err();
+        assert_eq!(
+            err,
+            "core/platform.md:7: the ``` code fence opened here runs into PLAT-04's heading at line 11"
+        );
+        let err = parse("core/platform.md", "# X\n\n~~~~\ntext\n~~~\n").unwrap_err();
+        assert_eq!(
+            err,
+            "core/platform.md:3: the ~~~~ code fence opened here is never closed"
+        );
     }
 
     #[test]

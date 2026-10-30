@@ -245,6 +245,12 @@ a game in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
 **Review.** A game's headless bot run still passes against the changed engine.
 
+Still open:
+- Person check: the manual check from Done when, on a machine with a display. In the studio (its own
+  repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing
+  and responding, Step advances exactly one step, Resume carries on, and Stop closes the window.
+  Record the game, the studio commit and the OS here.
+
 ### KERN-08 App state machine
 
 | Milestone | Size | Depends on | Status |
@@ -391,11 +397,11 @@ Threading.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| P3c | S | — | review |
 
 **Goal.** A 2D game's client links the canvas, UI, input, sound and settings, and none of the 3D
 world features: `euc_client` gets a `world` feature, on by default, and a game built with
-`default-features = false` compiles no characters, materials, lighting, sky, VFX, post or physics.
+`default-features = false` compiles no characters, materials, lighting, sky, VFX or physics.
 
 **Read first.** Module spec [Game client](../../modules/core/runtime-kernel.md#game-client);
 `euc_client/src/features.rs`, `client.rs`, `starter.rs`, `tests/client.rs`; `xtask/src/server.rs`
@@ -405,8 +411,8 @@ compiled `rapier3d` through `euc_char_render`, `euc_lighting` and `euc_vfx`. Bac
 them.
 
 **Change.** `euc_client/Cargo.toml` (`[features] default = ["world"]`; `euc_char_render`,
-`euc_env_render`, `euc_lighting`, `euc_materials`, `euc_post`, `euc_vfx` become optional and
-`world` enables them), `features.rs`, `client.rs`, `starter.rs`, `lib.rs`, `tests/client.rs`;
+`euc_env_render`, `euc_lighting`, `euc_materials`, `euc_post`, `euc_vfx` and `euc_package` (for
+its `prewarm`, which pulls `euc_materials`) become optional and `world` enables them), `features.rs`, `client.rs`, `starter.rs`, `lib.rs`, `tests/client.rs`;
 `xtask/src/server.rs` or a new `xtask/src/closure.rs`; `engine/ci/pre-merge.ron`; the module
 spec's Game client section and Implementation status; `progress.md` row 1.
 
@@ -441,11 +447,13 @@ blank frame.
 2. Gate the world tests in `tests/client.rs` per test; the 2D tests run in both builds.
 3. Add an `xtask` closure check, run by the existing `server check` step so CI gains no step: the
    normal closure of `euc_client` with no default features contains none of `euc_char_render`,
-   `euc_lighting`, `euc_env_render`, `euc_materials`, `euc_post`, `euc_vfx`, `euc_physics`,
-   `euc_geometry`, `euc_weather`, `rapier3d`. The list is a constant beside `FORBIDDEN`, with this
-   WP's id.
-4. Add a pre-merge step after clippy: `cargo clippy -p euc_client --no-default-features
-   --all-targets -- -D warnings`, so the 2D build compiles in CI.
+   `euc_lighting`, `euc_env_render`, `euc_materials`, `euc_vfx`, `euc_physics`, `euc_geometry`,
+   `euc_weather`, `rapier3d`. `euc_post` stays in the 2D closure: `euc_settings`' session locks
+   read its `PostProfileRules`, and it links no 3D crate (reviewer-approved, 2026-10-30). The list
+   is a constant beside `FORBIDDEN`, with this WP's id. The check also follows the crate's own
+   dev-dependencies, which `--all-targets` builds, and fails if they turn on any of its features.
+4. Add a pre-merge step after clippy, named `clippy 2d client`: `cargo clippy -p euc_client
+   --no-default-features --all-targets -- -D warnings`, so the 2D build compiles in CI.
 5. The Game client section says that Cargo unifies features across a workspace: if any member of
    a game's workspace enables `euc_client`'s defaults, every member gets `world`.
 
@@ -469,7 +477,7 @@ area: qa-lead approves the new step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| P3c | S | — | todo |
 
 **Goal.** `--shot` works on a machine that cannot open a window, a lost GPU device no longer
 blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to the CPU's.

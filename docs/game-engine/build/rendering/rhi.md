@@ -320,6 +320,14 @@ scope keeps it out of the player's document. Before `done`: measure one `Rendere
 10,000 instances dirty a frame and 1,000 small `write_buffer` calls, on lavapipe and one real GPU,
 on `main` and on this change.
 
+Still open:
+- Person check: the measurement the Built paragraph asks for before `done`. Measure the CPU time of
+  one `Renderer::render` with 10,000 instances dirty each frame and 1,000 small `write_buffer` calls
+  a frame, at `02cfdb79` (main before PR #161) and at `f78feb4d` (PR #161's merge, the ring). An
+  agent can take the lavapipe numbers; the run on one real GPU needs a person. Passing: the ring is
+  not slower on the real GPU; if it is, investigate before `done`. Record the GPU and the numbers
+  here.
+
 ### RHI-07 Frame pacing markers and the low-latency fallback
 
 | Milestone | Size | Depends on | Status |
@@ -876,9 +884,6 @@ The `readback::` and `staging::` CTS tests and `tests/staging.rs` ran 5 times un
 with no failure.
 
 Provisional on: RHI-06 (review).
-
-Person check (carried forward): run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and
-`tests/lost.rs` on one real GPU backend (Vulkan, D3D12 or Metal) before `done`.
 
 ### RHI-23 Staging telemetry and trim on pressure
 

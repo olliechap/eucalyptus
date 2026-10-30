@@ -1,5 +1,8 @@
 //! The game client on a headless GPU device (lavapipe on a machine with none): the standard
-//! features, the player's settings, the starter scene and its screenshot.
+//! features, the player's settings, the starter scene and its screenshot. These need the world
+//! features; `client_2d.rs` holds the tests a 2D build (no `world` feature) runs.
+
+#![cfg(feature = "world")]
 
 use euc_client::{
     frame, start_game, Camera, Client, ClientDesc, EmptyCanvas, EmptyScene, Game, SettingsStep,
