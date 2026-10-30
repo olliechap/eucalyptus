@@ -201,3 +201,27 @@ fn overlay_composites_premultiplied() {
     // The cube is under the centre, so the test blends over a colour, not black.
     assert!(at(&world, 32, 24)[0] > 40);
 }
+
+#[test]
+fn translucent_background_blends_over_the_border() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut r = renderer_2d(&device);
+    let feature = Canvas2dFeature::new();
+    let canvas = feature.canvas();
+    r.add_feature(Box::new(feature)).expect("canvas");
+    let mut frame = CanvasFrame::new(2, 2);
+    frame.border = [0.0, 0.0, 1.0, 1.0];
+    frame.clear = [1.0, 0.0, 0.0, 0.5];
+    canvas.submit(frame);
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 2, 2);
+    let image = capture(&mut r, &view);
+    // A full frame's target starts from the border, so the background blends over it.
+    let i = (3 * 4) as usize;
+    let got = [image[i], image[i + 1], image[i + 2]];
+    let want = [srgb(0.5), 0, srgb(0.5)];
+    for k in 0..3 {
+        assert!(got[k].abs_diff(want[k]) <= 1, "{got:?} vs {want:?}");
+    }
+}

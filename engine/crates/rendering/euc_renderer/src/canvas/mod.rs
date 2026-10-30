@@ -58,7 +58,8 @@ pub struct CanvasQuad {
     /// `pivot` in canvas pixels; identity by default.
     pub transform: [f32; 4],
     /// The point `transform` turns about, in pixels from the quad's top-left; its centre by
-    /// default.
+    /// default. `sized` resets it to the new centre, so call `pivoted` after `sized`; setting
+    /// `size` directly leaves it as it was.
     pub pivot: [f32; 2],
 }
 
@@ -522,6 +523,8 @@ impl RenderFeature for Canvas2dFeature {
             "fs",
             ColorTarget::blended(format, BlendMode::Alpha),
         )?;
+        // Into a transparent target this equals `draw` under wgpu's alpha blending; it is kept
+        // to state the overlay's premultiplied contract.
         let draw_premultiplied = pipeline(
             device,
             &library,

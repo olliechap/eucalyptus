@@ -467,9 +467,17 @@ recovery test).
 integer scale; the overlay path is premultiplied end to end; a changed golden is its own commit and
 `goldens` is a protected area (qa-lead approves).
 
-No golden changed. The spec's line on the overlay's order is corrected: the overlay builds after
-post, and under the UI only when it is added before the UI feature, since both modify the output at
-the UI point. Provisional on: KERN-17 (review).
+**Built.** The quads draw into a canvas-sized graph transient (`Canvas2dFeature::TARGET`,
+`renderer.canvas2d.target`, in the output's format). The scale pass (`SCALE_PASS`,
+`renderer.canvas2d.scale`) draws the target to the output by `canvas_viewport` with nearest
+sampling, and an overlay composites it premultiplied. `CanvasQuad` gains `transform` and `pivot`,
+with `rotated`, `scaled`, `transformed` and `pivoted`. `window_to_canvas` and `canvas_to_window`
+map the cursor. The canvas registers four pipelines: the straight draw, the premultiplied draw, the
+scale and the composite. Quads are now clipped to the canvas rectangle. No golden changed. The
+spec's line on the overlay's order is corrected: the overlay builds after post, and draws under the
+UI only when it is added before the UI feature, because both modify the output at the UI point.
+`Features::add` adds the canvas first, and two client tests pin that order. REND-23 replaces that
+with an insertion point. Provisional on: KERN-17 (review).
 
 ### REND-19 Canvas blend modes, ink layers and grade
 
@@ -967,6 +975,22 @@ a zero heading); `direction_order_is_clockwise_on_screen` (with `clockwise: true
 
 **Review.** No game's direction order beyond `DOWN_CCW` as a named convenience; `font8x8` is
 reached only from `euc_renderer` (the deny ban); its MIT text reaches `euc_package`'s notices.
+
+### REND-23 Overlay insertion point
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-18 | todo |
+
+**Scope.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
+layers composited over the scene and under the UI. The canvas adds its passes and declares its use
+there in both modes, and the UI stays at `Ui`. So the canvas draws under the UI whatever order the
+features are added in, and no feature names another. Touches the enum, `ALL`, `name()` and the
+spec's list of insertion points. A renderer test adds the UI before the canvas and checks the pass
+order. Code outside the renderer that matches `InsertionPoint` exhaustively needs one more arm.
+From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering question").
+
+**Spec.** The render graph's insertion points; the Pixel canvas subsection.
 
 ## Module rules for implementers
 
