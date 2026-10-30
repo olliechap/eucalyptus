@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path};
 
 use euc_asset_db::ImporterMeta;
@@ -41,6 +42,8 @@ pub const SHEET_PIXEL_FLOOR: u64 = 1 << 20;
 const ASEPRITE_APP: &str = "https://www.aseprite.org/";
 /// Directions a sheet may have, as the renderer's `SpriteSheet` accepts.
 const DIRECTIONS: [u32; 5] = [1, 2, 4, 8, 16];
+/// One past the largest direction row a tag may name.
+const MAX_DIRECTIONS: u32 = 16;
 
 /// A sprite sheet the engine owns: frames of one size on a grid, `directions` rows per clip,
 /// clips stacked down the texture (REND-22's layout).
@@ -113,9 +116,9 @@ impl ClipIr {
         let total = self.repeat.map(|r| {
             let r = u64::from(r.max(1));
             match self.mode {
-                ClipMode::Forward | ClipMode::Reverse => r * u64::from(n),
+                ClipMode::Forward | ClipMode::Reverse => r.saturating_mul(u64::from(n)),
                 ClipMode::PingPong | ClipMode::PingPongReverse => {
-                    u64::from(n) + (r - 1) * u64::from(n - 1)
+                    u64::from(n).saturating_add((r - 1).saturating_mul(u64::from(n - 1)))
                 }
             }
         });
@@ -137,11 +140,13 @@ impl ClipIr {
         if let Some(total) = total {
             let whole = total / period.len() as u64;
             let rest = (total % period.len() as u64) as usize;
-            let length = whole * cycle
-                + period[..rest]
+            // Saturating: a clip this long never ends in practice.
+            let length = whole.saturating_mul(cycle).saturating_add(
+                period[..rest]
                     .iter()
                     .map(|&f| self.duration(f))
-                    .sum::<u64>();
+                    .sum::<u64>(),
+            );
             if elapsed_ms >= length {
                 let last = (total.max(1) - 1) % period.len() as u64;
                 return period[last as usize];
@@ -161,7 +166,9 @@ impl ClipIr {
         first
     }
 
-    /// Events whose frame starts in `(from_ms, to_ms]`, in order, across loops.
+    /// Events whose frame starts in `(from_ms, to_ms]`, in order, across loops. The range is
+    /// open at `from_ms`, so frame 0's events at time 0 come only from a call with a `from_ms`
+    /// before the clip started; a caller that starts a clip fires those itself.
     pub fn events_between(&self, from_ms: u64, to_ms: u64) -> Vec<&ClipEvent> {
         let mut out = Vec::new();
         let (period, total) = self.steps();
@@ -171,8 +178,8 @@ impl ClipIr {
         let cycle: u64 = period.iter().map(|&f| self.duration(f)).sum();
         // Start at the loop that holds `from_ms`; a loop with no length has one start, at 0.
         let loops = from_ms.checked_div(cycle).unwrap_or(0);
-        let mut step: u64 = loops * period.len() as u64;
-        let mut start: u64 = loops * cycle;
+        let mut step: u64 = loops.saturating_mul(period.len() as u64);
+        let mut start: u64 = loops.saturating_mul(cycle);
         loop {
             if total.is_some_and(|total| step >= total) || start > to_ms {
                 break;
@@ -185,8 +192,11 @@ impl ClipIr {
             if cycle == 0 && step + 1 >= period.len() as u64 {
                 break;
             }
-            start += d;
-            step += 1;
+            start = start.saturating_add(d);
+            step = step.saturating_add(1);
+            if start == u64::MAX {
+                break;
+            }
         }
         out
     }
@@ -275,10 +285,12 @@ impl SpriteSheetIr {
         }
         let rgba = r.blob()?;
         r.end()?;
-        let need = u64::from(texture_size[0]) * u64::from(texture_size[1]) * 4;
-        if rgba.len() as u64 != need {
+        let need = u64::from(texture_size[0])
+            .checked_mul(u64::from(texture_size[1]))
+            .and_then(|n| n.checked_mul(4));
+        if need != Some(rgba.len() as u64) {
             return Err(AssetError::Format(format!(
-                "sprite sheet: a {}x{} texture needs {need} bytes, got {}",
+                "sprite sheet: a {}x{} texture does not match its {} bytes",
                 texture_size[0],
                 texture_size[1],
                 rgba.len()
@@ -331,10 +343,12 @@ impl SheetSettings {
                     )
                 }
                 "direction_first" => {
+                    // Checked after the cast: 1e39 is a finite f64 but not a finite f32.
                     out.first = value
                         .as_f64()
+                        .map(|v| v as f32)
                         .filter(|v| v.is_finite())
-                        .ok_or_else(|| bad(key, value))? as f32
+                        .ok_or_else(|| bad(key, value))?
                 }
                 "direction_clockwise" => {
                     out.clockwise = value.as_bool().ok_or_else(|| bad(key, value))?
@@ -506,6 +520,12 @@ fn image_path(path: &str, image: &str) -> Result<String, AssetError> {
             format!("meta.image {image:?} must be a file in the sheet's folder or below"),
         ));
     }
+    if !image.to_ascii_lowercase().ends_with(".png") {
+        return Err(sheet_error(
+            path,
+            format!("meta.image {image:?} is not a PNG; export the sheet as PNG"),
+        ));
+    }
     let dir = Path::new(path).parent().unwrap_or(Path::new(""));
     let joined = dir.join(rel);
     let parts: Vec<&str> = joined
@@ -590,10 +610,14 @@ pub fn import_sprite_sheet(
         }
     }
 
-    // Clips, in the order their tags first appear.
+    // Clips, in the order their tags first appear. Every clip is at least one row of `fh`
+    // texels, so more than `MAX_SHEET_SIDE / fh` clips can never fit: the count is checked while
+    // gathering, and nothing per frame is allocated until every size check has passed.
+    let max_clips = (MAX_SHEET_SIDE / fh) as usize;
     let mut warnings = Vec::new();
     let tags = doc.meta.frame_tags.unwrap_or_default();
     let mut gathered: Vec<ClipRows> = Vec::new();
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
     for tag in &tags {
         if tag.from > tag.to || tag.to as usize >= frames.len() {
             return Err(sheet_error(
@@ -609,18 +633,36 @@ pub fn import_sprite_sheet(
         }
         let (name, row) = match tag.name.rsplit_once('/') {
             Some((name, row)) if !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit()) => {
-                let row: u32 = row.parse().map_err(|_| {
-                    sheet_error(path, format!("tag {:?}: bad direction row", tag.name))
-                })?;
-                (name.to_string(), row)
+                let row = row.parse::<u32>().ok().filter(|&row| row < MAX_DIRECTIONS);
+                let Some(row) = row else {
+                    return Err(sheet_error(
+                        path,
+                        format!(
+                            "tag {:?}: a direction row is at most {}",
+                            tag.name,
+                            MAX_DIRECTIONS - 1
+                        ),
+                    ));
+                };
+                (name, row)
             }
-            _ => (tag.name.clone(), 0),
+            _ => (tag.name.as_str(), 0),
         };
-        let at = match gathered.iter().position(|c| c.name == name) {
-            Some(at) => at,
+        let at = match by_name.get(name) {
+            Some(&at) => at,
             None => {
+                if gathered.len() >= max_clips {
+                    return Err(sheet_error(
+                        path,
+                        format!(
+                            "more than {max_clips} clips of {fh}-texel rows cannot fit \
+                             {MAX_SHEET_SIDE} texels"
+                        ),
+                    ));
+                }
+                by_name.insert(name.to_string(), gathered.len());
                 gathered.push(ClipRows {
-                    name: name.clone(),
+                    name: name.to_string(),
                     rows: BTreeMap::new(),
                 });
                 gathered.len() - 1
@@ -645,8 +687,8 @@ pub fn import_sprite_sheet(
             format!("{directions} direction rows; a sheet has 1, 2, 4, 8 or 16"),
         ));
     }
-    // (clip, rows of frame indices) for each clip.
-    let mut clips: Vec<(ClipIr, Vec<Vec<usize>>)> = Vec::new();
+    // The layout from the tags' spans alone: each clip's rows as frame ranges.
+    let mut layout: Vec<(Option<&Tag>, Vec<RangeInclusive<usize>>)> = Vec::new();
     if tags.is_empty() {
         if directions != 1 {
             return Err(sheet_error(
@@ -654,18 +696,9 @@ pub fn import_sprite_sheet(
                 format!("{directions} directions need frame tags naming the rows"),
             ));
         }
-        clips.push((
-            ClipIr {
-                name: "default".into(),
-                durations_ms: frames.iter().map(|f| f.duration).collect(),
-                mode: ClipMode::Forward,
-                repeat: None,
-                events: Vec::new(),
-            },
-            vec![(0..frames.len()).collect()],
-        ));
+        let all = 0..=frames.len() - 1;
+        layout.push((None, vec![all]));
     } else {
-        let mut used = vec![false; frames.len()];
         for clip in &gathered {
             let mut rows = Vec::with_capacity(directions as usize);
             for row in 0..directions {
@@ -678,7 +711,7 @@ pub fn import_sprite_sheet(
                         ),
                     ));
                 };
-                rows.push((tag.from as usize..=tag.to as usize).collect::<Vec<_>>());
+                rows.push(tag.from as usize..=tag.to as usize);
             }
             if let Some(extra) = clip.rows.keys().find(|&&row| row >= directions) {
                 return Err(sheet_error(
@@ -689,42 +722,25 @@ pub fn import_sprite_sheet(
                     ),
                 ));
             }
-            let count = rows[0].len();
-            if rows.iter().any(|r| r.len() != count) {
+            let count = rows[0].clone().count();
+            if rows.iter().any(|r| r.clone().count() != count) {
                 return Err(sheet_error(
                     path,
                     format!("clip {:?}'s rows have different frame counts", clip.name),
                 ));
             }
-            for &i in rows.iter().flatten() {
-                used[i] = true;
-            }
-            let tag = clip.rows[&0];
-            let clip_ir = ClipIr {
-                name: clip.name.clone(),
-                durations_ms: rows[0].iter().map(|&i| frames[i].duration).collect(),
-                mode: clip_mode(path, tag)?,
-                repeat: clip_repeat(path, tag)?,
-                events: clip_events(path, tag, count as u32)?,
-            };
-            clips.push((clip_ir, rows));
-        }
-        let left = used.iter().filter(|&&u| !u).count();
-        if left > 0 {
-            warnings.push(format!(
-                "sprite sheet {path}: {left} frames outside every tag are left out"
-            ));
+            layout.push((Some(clip.rows[&0]), rows));
         }
     }
 
     // Sizes, before anything large is allocated.
-    let columns = clips
+    let columns = layout
         .iter()
-        .map(|(_, rows)| rows[0].len() as u64)
+        .map(|(_, rows)| rows[0].clone().count() as u64)
         .max()
         .unwrap_or(1)
         .max(1);
-    let rows = clips.len() as u64 * u64::from(directions);
+    let rows = layout.len() as u64 * u64::from(directions);
     let (tw, th) = (columns * u64::from(fw), rows * u64::from(fh));
     if tw > u64::from(MAX_SHEET_SIDE)
         || th > u64::from(MAX_SHEET_SIDE)
@@ -742,12 +758,16 @@ pub fn import_sprite_sheet(
         return Err(sheet_error(path, format!("{image} is not an 8-bit image")));
     };
     let source_pixels = u64::from(texture.width) * u64::from(texture.height);
-    if tw * th > (source_pixels * SHEET_GROWTH).max(SHEET_PIXEL_FLOOR) {
+    let limit = source_pixels
+        .saturating_mul(SHEET_GROWTH)
+        .max(SHEET_PIXEL_FLOOR);
+    if tw * th > limit {
         return Err(sheet_error(
             path,
             format!(
                 "the regridded sheet would be {tw}x{th}, more than {SHEET_GROWTH} times its \
-                 {}x{} image",
+                 {}x{} image and more than {SHEET_PIXEL_FLOOR} pixels; export without Trim or \
+                 Merge duplicates, or split the sheet",
                 texture.width, texture.height
             ),
         ));
@@ -767,6 +787,53 @@ pub fn import_sprite_sheet(
         }
     }
 
+    // The clips, now that their sizes are known to fit.
+    let mut clips: Vec<(ClipIr, Vec<RangeInclusive<usize>>)> = Vec::new();
+    for (tag, rows) in layout {
+        let durations_ms = rows[0].clone().map(|i| frames[i].duration).collect();
+        let clip = match tag {
+            None => ClipIr {
+                name: "default".into(),
+                durations_ms,
+                mode: ClipMode::Forward,
+                repeat: None,
+                events: Vec::new(),
+            },
+            Some(tag) => {
+                let count = rows[0].clone().count() as u32;
+                ClipIr {
+                    name: gathered[clips.len()].name.clone(),
+                    durations_ms,
+                    mode: clip_mode(path, tag)?,
+                    repeat: clip_repeat(path, tag)?,
+                    events: clip_events(path, tag, count)?,
+                }
+            }
+        };
+        clips.push((clip, rows));
+    }
+    if !tags.is_empty() {
+        // Frames no row covers, counted by marking each range's ends.
+        let mut edges = vec![0i64; frames.len() + 1];
+        for range in clips.iter().flat_map(|(_, rows)| rows) {
+            edges[*range.start()] += 1;
+            edges[*range.end() + 1] -= 1;
+        }
+        let mut covering = 0;
+        let left = edges[..frames.len()]
+            .iter()
+            .filter(|&&e| {
+                covering += e;
+                covering == 0
+            })
+            .count();
+        if left > 0 {
+            warnings.push(format!(
+                "sprite sheet {path}: {left} frames outside every tag are left out"
+            ));
+        }
+    }
+
     // Regrid: each frame to its cell, with its trim offset; unused cells stay transparent.
     let (tw, th) = (tw as u32, th as u32);
     let mut rgba = vec![0u8; tw as usize * th as usize * 4];
@@ -774,7 +841,7 @@ pub fn import_sprite_sheet(
     for (c, (_, clip_rows)) in clips.iter().enumerate() {
         for (d, row) in clip_rows.iter().enumerate() {
             let cell_y = (c * directions as usize + d) as u32 * fh;
-            for (column, &i) in row.iter().enumerate() {
+            for (column, i) in row.clone().enumerate() {
                 let frame = &frames[i];
                 let place = frame.sprite_source_size.unwrap_or(Rect {
                     x: 0,
@@ -803,8 +870,13 @@ pub fn import_sprite_sheet(
         .and_then(|s| s.keys.first())
         .map(|key| {
             let pivot = key.pivot.unwrap_or(Point { x: 0, y: 0 });
-            [key.bounds.x as i32 + pivot.x, key.bounds.y as i32 + pivot.y]
+            let at = |bound: u32, pivot: i32| i32::try_from(i64::from(bound) + i64::from(pivot));
+            match (at(key.bounds.x, pivot.x), at(key.bounds.y, pivot.y)) {
+                (Ok(x), Ok(y)) => Ok([x, y]),
+                _ => Err(sheet_error(path, "the anchor slice lies outside i32")),
+            }
         })
+        .transpose()?
         .or(settings.anchor)
         .unwrap_or([(fw / 2) as i32, fh as i32]);
     Ok((
@@ -1241,6 +1313,138 @@ pub(crate) mod tests {
         );
         let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
         assert!(err.contains("times its"), "{err}");
+    }
+
+    #[test]
+    fn many_tags_are_refused_before_allocating_per_frame() {
+        // Tags spanning every frame: wider than any sheet, refused before the image is read.
+        let frames: Vec<Value> = (0..4096)
+            .map(|_| frame([0, 0, 1, 1], [0, 0], [4, 4], 1))
+            .collect();
+        let tags: Vec<Value> = (0..64).map(|i| tag(&format!("t{i}"), 0, 4095)).collect();
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let json = serde_json::to_vec(&doc).unwrap();
+        let err = import_sprite_sheet("a.sheet.json", &json, None, &mut |_| {
+            panic!("the image is read only after the sizes are checked")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("8192"), "{err}");
+        // More clips than rows fit: refused while the tags are gathered.
+        let frames = vec![frame([0, 0, 1, 1], [0, 0], [1, 64], 1)];
+        let tags: Vec<Value> = (0..200).map(|i| tag(&format!("t{i}"), 0, 0)).collect();
+        let doc = aseprite(frames, json!({ "frameTags": tags }));
+        let json = serde_json::to_vec(&doc).unwrap();
+        let err = import_sprite_sheet("a.sheet.json", &json, None, &mut |_| unreachable!())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more than 128 clips"), "{err}");
+    }
+
+    #[test]
+    fn hostile_numbers_are_refused_not_wrapped() {
+        // A direction row past 15.
+        for name in ["a/16", "a/4294967295", "a/99999999999999999999"] {
+            let (png, frames) = strip(1);
+            let doc = aseprite(frames, json!({ "frameTags": [tag(name, 0, 0)] }));
+            let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+            assert!(err.contains("direction row is at most 15"), "{name}: {err}");
+        }
+        // An anchor slice past i32.
+        let (png, frames) = strip(1);
+        let doc = aseprite(
+            frames,
+            json!({ "slices": [{ "name": "anchor", "keys": [
+                { "frame": 0, "bounds": { "x": 2147483647u32, "y": 0, "w": 1, "h": 1 },
+                  "pivot": { "x": 1, "y": 0 } }
+            ] }] }),
+        );
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("anchor"), "{err}");
+        // A direction past f32.
+        let (png, frames) = strip(1);
+        let doc = aseprite(frames, json!({}));
+        let set = [("direction_first", SettingValue::Float(1e39))];
+        assert!(import(&doc, &files(png), &set).is_err());
+        // A record whose texture size overflows.
+        let mut ir = SpriteSheetIr::decode(&sheet_record()).unwrap();
+        ir.texture_size = [u32::MAX, u32::MAX];
+        assert!(SpriteSheetIr::decode(&ir.encode()).is_err());
+        // A clip whose length overflows plays without wrapping.
+        let clip = ClipIr {
+            name: "long".into(),
+            durations_ms: vec![u32::MAX, u32::MAX],
+            mode: ClipMode::PingPong,
+            repeat: Some(u32::MAX),
+            events: vec![ClipEvent {
+                name: "e".into(),
+                frame: 1,
+            }],
+        };
+        assert_eq!(clip.frame_at(u64::from(u32::MAX) + 1), 1);
+        assert_eq!(clip.frame_at(u64::MAX), 1);
+        assert_eq!(clip.events_between(0, 1 << 34).len(), 2);
+        let _ = clip.events_between(u64::MAX - 10, u64::MAX);
+    }
+
+    fn sheet_record() -> Vec<u8> {
+        let (png, frames) = strip(1);
+        let (sheet, _) = import(&aseprite(frames, json!({})), &files(png), &[]).unwrap();
+        sheet.encode()
+    }
+
+    #[test]
+    fn growth_cap_allows_sixteen_times_and_the_floor() {
+        // 256 or 257 one-texel frames, each trimmed from a 1024x8 source, as one-frame clips:
+        // the sheet is 1024 wide and 8 per clip, against a 512x256 image (131,072 pixels).
+        let sheet = |clips: u32| {
+            let frames: Vec<Value> = (0..clips)
+                .map(|i| frame([i % 512, i / 512, 1, 1], [0, 0], [1024, 8], 1))
+                .collect();
+            let tags: Vec<Value> = (0..clips).map(|i| tag(&format!("c{i}"), i, i)).collect();
+            let doc = aseprite(frames, json!({ "frameTags": tags }));
+            let png = encode_png(512, 256, &vec![255u8; 512 * 256 * 4]).unwrap();
+            import(&doc, &files(png), &[])
+        };
+        // 1024 x 2048 is exactly 16 times the image, above the floor.
+        let (ok, _) = sheet(256).unwrap();
+        assert_eq!(ok.texture_size, [1024, 2048]);
+        let err = sheet(257).unwrap_err().to_string();
+        assert!(err.contains("16 times") && err.contains("1048576"), "{err}");
+        assert!(err.contains("without Trim or Merge duplicates"), "{err}");
+        // Under the floor a 1x1 image may grow to just under 1024 x 1024; past it, it may not.
+        let floor = |w: u32| {
+            let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [w, 1024], 1)], json!({}));
+            let png = encode_png(1, 1, &[255; 4]).unwrap();
+            import(&doc, &files(png), &[])
+        };
+        assert_eq!(floor(1023).unwrap().0.texture_size, [1023, 1024]);
+        assert_eq!(floor(1024).unwrap().0.texture_size, [1024, 1024]);
+        assert!(floor(1025).is_err());
+    }
+
+    #[test]
+    fn frames_outside_every_tag_warn() {
+        let (png, frames) = strip(4);
+        let doc = aseprite(
+            frames,
+            json!({ "frameTags": [tag("a", 0, 0), tag("b", 2, 2)] }),
+        );
+        let (_, warnings) = import(&doc, &files(png), &[]).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("2 frames outside every tag"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_sheet_image_must_be_a_png() {
+        let (png, frames) = strip(1);
+        let mut doc = aseprite(frames, json!({}));
+        doc["meta"]["image"] = json!("hero.jpg");
+        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        assert!(err.contains("not a PNG"), "{err}");
     }
 
     #[test]

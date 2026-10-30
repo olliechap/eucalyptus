@@ -379,6 +379,39 @@ fn long_robustness_runs() {
     every_importer(LONG, FBX_LONG);
 }
 
+/// A small description with many tags spanning every frame is refused within the allocation
+/// bound, before anything per frame is collected for each tag.
+#[test]
+fn many_wide_tags_stay_within_the_allocation_bound() {
+    let mut json = String::from(r#"{ "frames": ["#);
+    for i in 0..65_536 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(
+            r#"{"frame":{"x":0,"y":0,"w":1,"h":1},"rotated":false,"sourceSize":{"w":1,"h":1},"duration":1}"#,
+        );
+    }
+    json.push_str(
+        r#"], "meta": { "app": "https://www.aseprite.org/", "image": "hero.png", "frameTags": ["#,
+    );
+    for i in 0..2000 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(r#"{{"name":"t{i}","from":0,"to":65535}}"#));
+    }
+    json.push_str("] } }");
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    GLOBAL.reset_largest();
+    let result = import_sprite_sheet("chars/hero.sheet.json", json.as_bytes(), None, &mut |_| {
+        panic!("the image is read only after the sizes are checked")
+    });
+    let largest = GLOBAL.largest_allocation();
+    assert!(result.unwrap_err().to_string().contains("8192"));
+    assert!(largest <= MAX_ALLOCATION, "{largest} bytes at once");
+}
+
 #[test]
 fn the_fixtures_import() {
     assert!(import_gltf_scene("props/tri.gltf", &gltf_fixture(), &mut no_files).is_ok());
