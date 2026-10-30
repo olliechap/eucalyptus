@@ -340,7 +340,7 @@ cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | BUILD-15 | todo |
+| P3c | M | BUILD-15 | review |
 
 **Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
 as its own repository, as AGENTS.md says games now live, instead of a folder under
@@ -354,6 +354,20 @@ writes and the `game.ron` field that records the engine `rev`, so the studio can
 
 **Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; BUILD-15.
 Background (optional, outside this repository): 2D note 01.
+
+**Built.** `NewGame::create_repository` and `Plan::in_repository` (`euc_knowledge`),
+`GameTarget` and `create_game`'s target (`euc_engine_mcp`), and `games_create`'s `repository`,
+`engine_rev`, `engine_git` and `in_workspace` (both tools at version 2). Files at the repository
+root: the game crate's as before, `Cargo.toml` (also the workspace), `rust-toolchain.toml`,
+`.cargo/config.toml` and `.gitignore` (`REPOSITORY_FILES`), the engine's files read from the
+pinned commit, and its `Cargo.lock` when that commit has one. `game.ron`'s `engine` field records `git` and `rev`. Starter
+tasks go on the repository's own board. `new_game::repository` checks the URL, the default
+commit (on a remote-tracking branch), and that the folder is outside the engine checkout and its
+worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,
+`the_default_engine_commit_must_be_on_a_remote_branch`,
+`engine_refs_are_full_commits_at_urls_without_credentials` and
+`games_are_made_as_their_own_repositories`.
+A repository made this way from a local copy of the engine passed `cargo check --all-targets`.
 
 ### MCP-18 Templates as compiled crates, and the `2d_top_down` starter
 
