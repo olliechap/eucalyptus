@@ -144,6 +144,21 @@ compile from the blob costs as much as a fresh one. The first-launch hitch gate 
 was not run (no person with that GPU). No loading screen draws the progress yet: the client warms
 before it has a swapchain, and it drops the boot walk's handle.
 
+Still open:
+- Person check: the first-launch hitch gate on the reference GPU (real hardware with a vendor
+  driver, not lavapipe). Package a game with its PSO payload from `euc-materials pso-payload`
+  (`cargo run -p xtask -- package --game <crate> --out <dir> --key <file> --pso <dir>`) and start it
+  with no pipeline cache on disk: the warm-up finishes before the first gameplay frame, and no frame
+  in the first 60 s goes over 2× the frame budget because of a pipeline compile (packaging spec,
+  Performance budgets). Start it again on the same driver: there is no blocking walk, the boot walk
+  is served from the `.mpso` cache, and the same 60 s limit holds. No first-launch gate tool exists
+  yet. The cache counters are `PipelineCacheStats` from `PipelineCache::stats` in
+  `euc_rhi/src/pipeline.rs` (`blocking_compiles` for a compile that stalled, `disk_hits` and
+  `disk_misses` for the cache), which nothing in a running game prints yet; `euc_materials`'
+  `pso_cache_timing` example prints them. Frame times come from the frame metrics
+  (`euc.frame.time_us`, the DIAG-06 frame page). Record the GPU, the driver, the counters and the
+  worst frame here.
+
 ### PKG-05 Real signing and store upload runs
 
 | Milestone | Size | Depends on | Status |

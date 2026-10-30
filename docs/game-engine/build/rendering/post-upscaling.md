@@ -56,6 +56,13 @@ review; a person does it.
 
 **Review.** No claim of compliance is written by an agent.
 
+Still open:
+- Person check: a person reviews the flash limiter's threshold against the Harding test (it limits
+  rises of the mean only, not local flashes or falls) and the colour-vision matrices, using the
+  packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
+  questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
+  compliance claim, so a delegated review cannot close this.
+
 ### POST-03 TAAU and render scale
 
 | Milestone | Size | Depends on | Status |
@@ -93,6 +100,20 @@ on lower GPUs.
 - Out of scope: DRS (POST-05), the `Upscaler` trait and FSR (POST-06), mip bias, per-view scale overrides, and the same fixes at native resolution (POST-14).
 
 **Review.** Competitive rules (67% floor) still enforced.
+
+Still open:
+- Person check: approve the TAAU thresholds. These are the test bounds in
+  `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and
+  `taau_does_not_trail_a_moving_thin_wire` (the lavapipe measurements plus about 30%, inside the
+  spec's 0.08 FLIP at 67%), the 0.10 FLIP bound at 50% proposed in the spec's test table, and the
+  competitive profile's changed rules hash. Whoever approves the bounds also records whether the
+  spec's "TAAU details" list gains the thin-feature lock as step 6. Under Ollie's delegation a
+  delegated reviewer can give this approval, because nothing here is relaxed: the test bounds are
+  new and tighter than the spec's ceiling, the 50% bound is new, and the rules-hash change tightens
+  the competitive floor. Loosening any of these later, or any existing gate, baseline or test bound,
+  needs a person (`agents/protected-areas.ron`: "Relaxing a gate needs a person"; verification spec,
+  Baselines: "human approval for any relaxation"). Record the approval, or the bounds to use
+  instead, here.
 
 ### POST-04 Reduced-motion profile
 

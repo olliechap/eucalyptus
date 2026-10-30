@@ -245,6 +245,12 @@ a game in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
 **Review.** A game's headless bot run still passes against the changed engine.
 
+Still open:
+- Person check: the manual check from Done when, on a machine with a display. In the studio (its own
+  repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing
+  and responding, Step advances exactly one step, Resume carries on, and Stop closes the window.
+  Record the game, the studio commit and the OS here.
+
 ### KERN-08 App state machine
 
 | Milestone | Size | Depends on | Status |
@@ -375,7 +381,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | review |
+| P3c | S | — | review |
 
 **Goal.** A 2D game's client links the canvas, UI, input, sound and settings, and none of the 3D
 world features: `euc_client` gets a `world` feature, on by default, and a game built with
@@ -455,7 +461,7 @@ area: qa-lead approves the new step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| P3c | S | — | todo |
 
 **Goal.** `--shot` works on a machine that cannot open a window, a lost GPU device no longer
 blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to the CPU's.

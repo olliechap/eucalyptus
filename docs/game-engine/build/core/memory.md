@@ -26,7 +26,15 @@
   `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
-  approval, so every WP here needs a person's review as well as Claude's.
+  approval, so every WP here needs a person's review as well as Claude's. Under Ollie's delegation, a
+  delegated reviewer's protected-area review can give that approval. Each WP records whether it has
+  one: an open approval is a `Person check:` in its `Still open:` list.
+- Two docs questions from the delegated protected-area review
+  (`reviews/mem01-04-protected-review.md`) wait on a person and are not decided: whether the module
+  spec's Public API sketch takes the built names (`EucAllocator` and `with_tag`,
+  `PressureLevel::Ok`, `MemoryError::{OutOfMemory, BadHandle, BadLayout}`, `Pool::acquire(&mut self)
+  -> Result`, `VirtualRange::commit_to`) or the code is renamed; and whether pressure falls back
+  with the spec's 3% below the threshold for 60 frames or the built 5%, applied at once.
 
 ## Work packages
 
@@ -66,6 +74,10 @@ charges the right tag; smaller ones are counted per thread and flushed. Accounti
 **Review.** Claude reads every `unsafe` line; the architect approves. The crate still depends on no
 engine crate.
 
+**Protected-area review.** Signed off with follow-ups by delegated review, 2026-10-30,
+`reviews/mem01-04-protected-review.md` (PR #62; follow-up MEM-10 for the Miri job and the boundary
+tests).
+
 ### MEM-02 Aligned allocation for engine crates
 
 | Milestone | Size | Depends on | Status |
@@ -90,6 +102,9 @@ impl AlignedBlock {
 **Done when.** `cargo test -p euc_memory`; `cargo run -p xtask -- ci`.
 
 **Review.** `Send` and `Sync` impls justified in `// SAFETY:` comments.
+
+**Protected-area review.** Signed off by delegated review, 2026-10-30,
+`reviews/mem01-04-protected-review.md` (`AlignedBlock`, PR #46, commit `422ff003`).
 
 ### MEM-03 Virtual-memory frame arenas
 
@@ -126,6 +141,16 @@ page), `commit_past_reserve_errors`, `frame_arena_reset_reuses_pages`.
 
 **Review.** Errors, never aborts, at the reserve limit (invariant 4).
 
+Still open:
+- Person check: on Ollie's Windows machine, `cargo test -p euc_memory` passes, including
+  `reserve_large_commit_small`, `commit_past_reserve_errors` and `frame_arena_reset_reuses_pages`.
+  That runs the `VirtualAlloc`/`VirtualFree` path in `src/virtual.rs`, which today only type-checks.
+  Record the machine and the result here, as Done when asks.
+
+**Protected-area review.** Signed off with follow-ups by delegated review, 2026-10-30,
+`reviews/mem01-04-protected-review.md` (PR #63, `src/virtual.rs` Unix and Windows paths read;
+follow-up MEM-11). The Windows run check above stays open.
+
 ### MEM-04 Pressure, budget reports and guards
 
 | Milestone | Size | Depends on | Status |
@@ -156,6 +181,10 @@ impl MemorySystem {
 
 **Review.** Callbacks never run while a memory lock is held.
 
+**Protected-area review.** Signed off with follow-ups by delegated review, 2026-10-30,
+`reviews/mem01-04-protected-review.md` (PR #65; follow-up MEM-09 must land before the first pressure
+subscriber and before MEM-06).
+
 ### MEM-05 Leak sampling and the memory agent surface
 
 | Milestone | Size | Depends on | Status |
@@ -173,11 +202,92 @@ reports through `mem.*` tools via diagnostics' adapter.
 
 **Review.** Sampling off costs one branch per allocation.
 
+**Protected-area review.** PR #99 was ratified with follow-up under Ollie's delegation, in the
+project's M0/M1 protected-file review of 2026-10-23 (`reviews/m0-m1-protected-review.md`, item 4).
+Under the delegation that is the `architect` approval for PR #99. Its follow-ups 2 to 4 landed in
+PRs #109, #111 and #114: the free path that skips the lock, the 75% fill limit, `clear` at rate 0,
+the yield after 64 spins and the plugin-reload test (`tests/leak_reload.rs`, which answers the
+review's loader-lock question); the `leak-sampling` feature; and the move of the `mem_*` tools to
+diagnostics. The ratification covers #114's one `layers.ron` edge, which follow-up 4 prescribed.
+Those three PRs were signed off by delegated review on 2026-10-30,
+`reviews/mem01-04-protected-review.md` (#109 and #111 with follow-ups MEM-12 and a build-ops ship
+feature-graph check, BUILD-16; #114 as is).
+
+### MEM-09 Pressure correctness
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | MEM-04 | todo |
+
+**Scope.** Make a tag's Hard pressure reachable: today `try_reserve` keeps `reserved <= hard`, so
+Hard never fires; treat `used >= hard`, or a refused reservation, as Hard, settle on the refusal
+path, and report `over_hard` by the same rule. Deliver levels in order (a delivery mutex that is
+never the state lock, with the level read under it, or sequence numbers that drop stale levels),
+since two threads can deliver out of order and leave a subscriber on the wrong level.
+`MemorySystem::init` replaces budgets and keeps live reservations instead of zeroing them; tests
+that relied on the clearing release what they reserve or use a `cfg(test)` reset. Callbacks run
+under `catch_unwind`, or a panicking callback aborts, since `release` runs from drops. Tests for all
+four, starting from the review's probes. This lands before the first `on_pressure` subscriber or
+`MemorySystem::init` caller outside tests, and before MEM-06.
+
+**Spec.** Module spec What to build 9, MEMORY-D6 and the PressureScope note;
+`reviews/mem01-04-protected-review.md`, MEM-04 defects 1 to 4 (follow-up F1).
+
+### MEM-10 Allocator verification
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | MEM-01 | todo |
+
+**Scope.** A Miri job: under `cfg(miri)` the allocator's backend becomes `System`, and `xtask ci`
+runs `cargo +nightly miri test -p euc_memory --lib` when Miri is installed, skipping the `virtual`
+and `virtual_backed` arena tests (Miri has no `mmap` with `PROT_NONE`), with the nightly pinned in
+one place. It is the only check that caught a header-offset mutant. Add the boundary test for plain
+`alloc` at exactly `LARGE_ALLOCATION`, a stale-release-after-reuse pool test and the `AlignedBlock`
+allocation-failure test (`1 << 62`). Replace the `debug_assert` in `dealloc` with a non-allocating
+abort. Decide who calls `flush_thread_counters` at thread exit (kernel workers), or document the
+drift. Update the module spec's line that Miri cannot run.
+
+**Spec.** Module spec invariants 1 and 5 and Testing; `reviews/mem01-04-protected-review.md`, MEM-01
+named fixes and the surviving mutants (follow-up F2).
+
+### MEM-11 VirtualRange commit fallback and tests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | MEM-03 | todo |
+
+**Scope.** When the step commit (`committed + 64 KiB`) is refused, retry at the needed size rounded
+to a page and name it in the error, so an allocation that fits the budget is not refused. Add a
+page-rounding test, an unmap-on-drop test (reserve and drop a large range many times) and a
+`cfg(test)` hook in `sys` that refuses the next commit, so a test sees the charge returned. Document
+that a Linux commit is advisory under heuristic overcommit.
+
+**Spec.** Module spec `VirtualRange` and invariant 4; `reviews/mem01-04-protected-review.md`, MEM-03
+named fixes (follow-up F3).
+
+### MEM-12 Leak sampler hardening
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | MEM-05 | todo |
+
+**Scope.** Remove a sampled block's sample before the backend realloc and reinsert it at the new
+address (or the old one on failure), with a test that reallocs a sampled block, so another thread
+handed the old address cannot have its sample moved. The reload test asserts that at least one
+`dlopen` loaded a library not already mapped, or uses a small `cdylib` fixture. Derive the `home()`
+shift from `LEAK_CAPACITY`. Release the spin lock in a guard's `Drop`. Smaller points from the
+review: a sample inserted after `set_sample_rate(0)` cleared the table, the `skip` comment, and
+`_Unwind_GetIP` on 32-bit ARM EHABI.
+
+**Spec.** Module spec Leak and fragmentation tracking; `reviews/mem01-04-protected-review.md`, #109
+named fixes (follow-up F4). Tools builds only.
+
 ### MEM-06 Per-subsystem budgets and per-cell arenas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MEM-03, MEM-04 | todo |
+| P4 | L | MEM-03, MEM-04, MEM-09 | todo |
 
 **Scope.** Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
 are released in one call when the cell unloads; reports by cell for the streaming visualiser.
