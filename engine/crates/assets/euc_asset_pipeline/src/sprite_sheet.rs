@@ -1374,7 +1374,7 @@ pub(crate) mod tests {
         let clip = ClipIr {
             name: "long".into(),
             durations_ms: vec![u32::MAX, u32::MAX],
-            mode: ClipMode::PingPong,
+            mode: ClipMode::Forward,
             repeat: Some(u32::MAX),
             events: vec![ClipEvent {
                 name: "e".into(),

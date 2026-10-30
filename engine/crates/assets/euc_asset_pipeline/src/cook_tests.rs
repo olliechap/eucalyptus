@@ -2630,10 +2630,11 @@ fn sheet_cook_twice_identical() {
     assert_eq!(sheet.clips[0].events[0].name, "blink");
 }
 
-// Hot reload is part of the `mesh` build, like the other hot-reload tests.
-#[cfg(feature = "mesh")]
 #[test]
 fn png_is_a_build_reference_of_the_sheet() {
+    use crate::hot_reload::HotReload;
+    use euc_io::Vfs;
+    use std::time::Instant;
     let project = Project::new("sheet-edges");
     write_sheet(&project, 60);
     let cooker = project.cooker();
