@@ -38,6 +38,10 @@ pub trait Game {
 /// the player quits or closes the window. `make` builds the game's world and scene in the
 /// client; the client then applies the player's settings and calls [`Game::start`].
 ///
+/// With `desc.offscreen` (a `--shot` run), there is no event loop and no window: the game runs
+/// on a headless GPU device ([`Client::headless`]), frame after frame, until it returns false,
+/// so a screenshot works on a machine that cannot open a window.
+///
 /// ```no_run
 /// use euc_client::{Camera, Client, ClientDesc, Game};
 /// use euc_math::{DVec3, WorldPos};
@@ -62,6 +66,9 @@ where
     G: Game,
     F: FnOnce(&mut Client) -> Result<G, String>,
 {
+    if desc.offscreen {
+        return run_offscreen(desc, make);
+    }
     let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut runner = Runner {
@@ -79,6 +86,24 @@ where
     if let Some((client, _)) = &runner.running {
         client.finish_play(&result);
     }
+    result
+}
+
+/// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
+fn run_offscreen<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
+where
+    G: Game,
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    let (mut client, mut game) = start_game(Client::headless(desc)?, make)?;
+    let result = loop {
+        match frame(&mut client, &mut game) {
+            Ok(true) => {}
+            Ok(false) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    client.finish_play(&result);
     result
 }
 

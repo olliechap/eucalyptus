@@ -392,14 +392,132 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 |---|---|---|---|
 | P3c | S | REND-19 | todo |
 
-**Scope.** A small CPU particle helper for 2D games: emitters spawn particles with position,
-velocity, drag, life, tint over life and a texture rectangle from seeded streams; the game steps
-them on its tick and gets canvas quads snapped to pixels, with REND-19's blend modes for sparks and
-smoke. Not the GPU particle system; no graph. Replaces the per-frame CPU work a 2D game does today
-for hand-stepped sparks, casings, dust and smoke.
+**Goal.** A 2D game spawns and steps sparks, casings, dust and smoke on its own tick from seeded
+streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
+crate a 2D build links without the 3D stack.
 
-**Spec.** The VFX spec's CPU simulation target. Background (optional, outside this repository):
-2D note 11.
+**Read first.** The VFX spec's Crate(s) field and scope (this is not the GPU particle system and not
+its CPU simulation target); `euc_vfx/Cargo.toml` (it depends on `euc_physics` and `euc_materials`,
+which KERN-16 keeps out of a 2D build, so it cannot host this); `euc_client/Cargo.toml` (`world`)
+and KERN-16's closure list in `xtask`; `engine/layers.ron` (the `euc_vfx` → `euc_renderer` peer
+edge is the pattern); `euc_renderer`'s canvas after REND-19 (`CanvasQuad`, `CanvasBlend`,
+`CanvasFrame`, REND-18's `rotated`); `euc_math::HashRng`; the math spec's 2D convention.
+Background (optional, outside this repository): 2D note 11.
+
+**Change.** A new crate `engine/crates/rendering/euc_vfx_canvas` (`side = "client"`, `ships =
+true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math` and `euc_renderer`
+only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
+(`"euc_vfx_canvas": 3` and the peer `("euc_vfx_canvas", "euc_renderer")`, with a comment naming
+VFX-19); the VFX spec's Crate(s), Depends on, scope paragraph and Implementation status; the
+renderer spec's Used by (the new edge); `progress.md` VFX row.
+
+**API.**
+
+```rust
+// euc_vfx_canvas
+/// What one kind of particle looks like and how it moves. Distances are canvas pixels, times
+/// seconds, angles radians from +x toward +y (clockwise on screen).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasParticleKind {
+    pub texture: CanvasTexture,
+    /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
+    /// sprite.
+    pub frames: Vec<[u32; 4]>,
+    /// Life, min and max.
+    pub life: [f32; 2],
+    /// Launch speed, min and max.
+    pub speed: [f32; 2],
+    /// Launch direction and the spread either side of it.
+    pub angle: f32,
+    pub spread: f32,
+    /// Acceleration, y down.
+    pub gravity: [f32; 2],
+    /// Fraction of speed lost per second, as `exp(-drag * dt)`.
+    pub drag: f32,
+    /// Spin, min and max, radians per second.
+    pub spin: [f32; 2],
+    /// Tint over life: evenly spaced keys in linear RGBA, interpolated.
+    pub tint: Vec<[f32; 4]>,
+    pub blend: CanvasBlend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParticleKindId(pub u32);
+
+/// Every live particle of a game's canvas, with a fixed capacity.
+pub struct CanvasParticles { /* private */ }
+impl CanvasParticles {
+    pub fn new(seed: u64, capacity: usize) -> Self;
+    pub fn add_kind(&mut self, kind: CanvasParticleKind) -> ParticleKindId;
+    /// Spawns `count` at `at`; `angle` overrides the kind's direction (an emitter's facing).
+    pub fn burst(&mut self, kind: ParticleKindId, at: [f32; 2], count: u32, angle: Option<f32>);
+    /// Moves, ages and retires particles by `dt`.
+    pub fn step(&mut self, dt: f32);
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    /// Particles not spawned because the capacity was full, since creation.
+    pub fn dropped(&self) -> u64;
+    /// Pushes one quad per particle, oldest first, at `position - offset` rounded to whole
+    /// pixels (the frame's camera offset).
+    pub fn push_quads(&self, frame: &mut CanvasFrame, offset: [f32; 2]);
+}
+
+/// A steady source: `rate` particles a second at `at`, carrying the fraction between steps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasEmitter {
+    pub kind: ParticleKindId,
+    pub rate: f32,
+    pub at: [f32; 2],
+    pub angle: Option<f32>,
+    carry: f32,
+}
+impl CanvasEmitter {
+    pub fn new(kind: ParticleKindId, rate: f32, at: [f32; 2]) -> Self;
+    pub fn step(&mut self, particles: &mut CanvasParticles, dt: f32);
+}
+```
+
+**Steps.**
+1. The crate and its edges, as in Change. `euc_vfx_canvas` never depends on `euc_vfx`, and
+   `euc_vfx` does not depend on it.
+2. Each spawn draws its life, speed, angle and spin from `HashRng::new(seed)`, with `a` the spawn
+   index (counted over the system's life, dropped spawns included) and one `StreamId` per field as
+   `purpose`. So a dropped or retired particle never shifts another's values.
+3. `step`: semi-implicit Euler (velocity from gravity, drag as `exp(-drag * dt)`, then position),
+   age, then retire the dead with a stable `retain`, so drawing stays in spawn order. Storage for
+   `capacity` particles is allocated in `new`; `burst`, `step` and `push_quads` allocate nothing
+   beyond the frame's quad list.
+4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
+   `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
+   `round(position - offset - size / 2)`.
+5. A full buffer drops new spawns and counts them; it never evicts.
+6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
+   bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
+   so.
+
+**Tests.**
+- `same_seed_same_particles` (two runs of 120 steps give equal quads).
+- `stepping_in_halves_matches_whole_steps_closely` (two 1/120 s steps against one 1/60 s step,
+  within 0.5 px over a second, documented as the integrator's tolerance).
+- `spawns_do_not_shift_when_one_is_dropped`.
+- `gravity_is_y_down_and_angle_zero_moves_right`.
+- `particles_retire_at_end_of_life`.
+- `full_capacity_drops_and_counts`.
+- `quads_snap_to_whole_pixels_and_carry_blend`.
+- `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_vfx_canvas`; `cargo tree -p euc_vfx_canvas -e normal` lists none of
+KERN-16's 2D-forbidden crates (`euc_char_render`, `euc_lighting`, `euc_env_render`,
+`euc_materials`, `euc_vfx`, `euc_physics`, `euc_geometry`, `euc_weather`, `rapier3d`);
+`cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No graph and no GPU code; no `thread_rng` or wall clock; nothing in a sim crate depends on it.
+- The spec states it is separate from the GPU system's CPU simulation target.
+- `engine/layers.ron` is protected: the architect (or a delegated reviewer's protected-area review)
+  approves the row and the peer edge, and both module specs name the edge.
 
 ## Module rules for implementers
 

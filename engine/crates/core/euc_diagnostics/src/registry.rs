@@ -116,6 +116,9 @@ pub struct MetricRow {
     /// A counter's count (named increments plus recorded samples' sum), a gauge's value, or a
     /// histogram's number of samples.
     pub value: f64,
+    /// False for a gauge with no value right now, such as the GPU frame time while passes are
+    /// not timed: its `value` is 0 and means nothing.
+    pub measured: bool,
     /// The merged samples of a histogram, or of a counter that was recorded by key.
     pub recorded: Option<Recorded>,
 }
@@ -218,6 +221,7 @@ impl MetricRegistry {
                     kind: d.kind,
                     unit: d.unit,
                     value,
+                    measured: d.kind != MetricKind::Gauge || metrics.has_gauge(d.name),
                     recorded,
                 }
             })

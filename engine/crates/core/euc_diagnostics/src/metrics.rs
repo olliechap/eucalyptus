@@ -190,6 +190,16 @@ impl Metrics {
         self.gauges.lock().expect("metrics").insert(name, value);
     }
 
+    /// Removes a gauge, for a value that is not measured right now.
+    pub fn remove_gauge(&self, name: &str) {
+        self.gauges.lock().expect("metrics").remove(name);
+    }
+
+    /// Whether a gauge has a value.
+    pub fn has_gauge(&self, name: &str) -> bool {
+        self.gauges.lock().expect("metrics").contains_key(name)
+    }
+
     pub fn gauge(&self, name: &str) -> i64 {
         self.gauges
             .lock()
