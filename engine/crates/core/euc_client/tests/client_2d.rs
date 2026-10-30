@@ -144,6 +144,61 @@ fn canvas_handle_survives_recovery() {
     assert!(client.renderer.device().take_validation_errors().is_empty());
 }
 
+/// REND-18: the canvas-sized target is a graph transient, so after a device loss the graph
+/// builds it again and a rotated quad draws as it did before.
+#[test]
+fn canvas_survives_device_loss_with_its_target() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let red = canvas
+        .add_texture(2, 2, [255, 0, 0, 255].repeat(4))
+        .unwrap();
+    let mut frame = CanvasFrame::new(32, 18);
+    frame.push(
+        CanvasQuad::new(red, [0, 0, 2, 2], [8, 4])
+            .sized([12, 6])
+            .rotated(0.4),
+    );
+    canvas.submit(frame.clone());
+    client.render_2d(None).unwrap();
+    let before = client.capture().unwrap();
+    assert!(client
+        .renderer
+        .graph_json()
+        .unwrap()
+        .contains(euc_renderer::Canvas2dFeature::TARGET));
+    // The quad is drawn before the loss: red at its centre (canvas pixel 14, 7), the
+    // background outside it, in whole canvas-pixel blocks.
+    let (w, h, rgba) = &before;
+    let at = |pixel: [f32; 2]| {
+        let [x, y] = euc_renderer::canvas_to_window(&frame, *w, *h, pixel);
+        let i = ((y as u32 * w + x as u32) * 4) as usize;
+        rgba[i..i + 3].to_vec()
+    };
+    assert_eq!(at([14.5, 7.5]), [255, 0, 0]);
+    assert_eq!(
+        at([14.05, 7.05]),
+        at([14.95, 7.95]),
+        "one canvas pixel, one colour"
+    );
+    assert_eq!(
+        at([1.5, 16.5]),
+        [0, 0, 0],
+        "the background outside the quad"
+    );
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    canvas.submit(frame);
+    client.render_2d(None).unwrap();
+    assert_eq!(client.capture().unwrap(), before);
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
+
 /// With pass timing on, the frame gauges carry the GPU time once timings come back; with it
 /// off there is no GPU gauge, and the registry's snapshot says the row is not measured.
 #[test]
