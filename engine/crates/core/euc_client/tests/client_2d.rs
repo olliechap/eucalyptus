@@ -210,7 +210,7 @@ fn one_packet_opus_media() -> Vec<u8> {
 #[test]
 fn no_opus_build_names_the_feature() {
     // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
-    const { assert!(!euc_audio_codec::OPUS, "this build links the Opus decoder") };
+    const { assert!(!euc_audio::OPUS, "this build links the Opus decoder") };
     let media = one_packet_opus_media();
     let format = euc_audio_codec::media_format(&media).unwrap();
     assert_eq!(format.codec, euc_audio_codec::MediaCodec::Opus);
@@ -220,7 +220,14 @@ fn no_opus_build_names_the_feature() {
     let mut audio = euc_client::Audio::headless(Default::default()).unwrap();
     let err = audio
         .engine
-        .load_media_encoded("theme", media, 0)
+        .load_media_encoded("theme", media.clone(), 0)
+        .unwrap_err();
+    assert!(err.to_string().contains("`opus` feature"), "{err}");
+    // Streamed media, as the client loads cooked Opus, is refused at load too, not played as
+    // silence when a voice starts.
+    let err = audio
+        .engine
+        .load_media_streamed("theme", media, 0)
         .unwrap_err();
     assert!(err.to_string().contains("`opus` feature"), "{err}");
     let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();

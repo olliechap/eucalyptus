@@ -108,6 +108,8 @@ impl AudioCookSettings {
 }
 
 /// The project's Opus settings (`audio-engine.settings.ron`, "Data formats and schemas").
+/// Its `Debug` output is the cook's cache key, so a new field must be written there too or it
+/// will not reach the key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OpusCookSettings {
     /// `snd.opus_min_ms`: the shortest sound `Auto` cooks to Opus.
