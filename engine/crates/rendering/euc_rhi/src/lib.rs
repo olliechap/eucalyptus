@@ -16,7 +16,9 @@
 //! - [`StagingRing`]: the device's upload staging ([`Device::staging`]); `write_buffer` and
 //!   `write_texture` go through it.
 //! - Readback: [`Device::read_texture`] ([`TextureData`] as RGBA8 or floats),
-//!   [`Device::read_buffer`] and [`Device::read_buffer_async`].
+//!   [`Device::read_buffer`] and [`Device::read_buffer_async`], whose [`Readback`] is a future.
+//!   Copies land in the device's readback ring, pooled chunks retired by the staging ring's rule
+//!   ([`Device::readback_stats`]).
 //! - Validation: bad handles and wrong calls are skipped and recorded as coded
 //!   [`RhiValidationError`]s ([`Device::take_validation_errors`]); recording never panics.
 //!
@@ -40,6 +42,7 @@ mod pipeline;
 mod pso_disk;
 mod query;
 mod queue;
+mod readback;
 mod resources;
 pub mod settings;
 
@@ -103,6 +106,9 @@ pub use pipeline::{
 pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};
 pub use queue::{Fence, Queue, QueueKind, BREADCRUMB_SUBMITS};
+pub use readback::{
+    publish_readback, ReadbackStats, READBACK_CHUNK_BYTES, READBACK_METRICS, READBACK_TRIM_FRAMES,
+};
 pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};
 pub use settings::{LowLatencyMode, RhiSettings};
 pub use sprites::{
