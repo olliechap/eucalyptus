@@ -30,6 +30,7 @@ mod game;
 pub use game::{watch_for_stop, PieGame, PieSimulation, PieStep, MAX_TICKS_PER_PASS};
 
 use std::io::{BufRead, BufReader, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -421,6 +422,9 @@ type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 pub struct PieLink {
     commands: Receiver<PieCommand>,
     out: Writer,
+    /// Set once `Stop` has been returned: the link says stop from then on, whenever the
+    /// reader thread drops its sender.
+    stopped: AtomicBool,
 }
 
 impl PieLink {
@@ -436,6 +440,8 @@ impl PieLink {
         output: impl Write + Send + 'static,
     ) -> PieLink {
         let out: Writer = Arc::new(Mutex::new(Box::new(output)));
+        // Hello first, before the reader thread can write a line of its own.
+        write_line(&out, &hello.line());
         let (tx, commands) = channel();
         let unknown = Arc::clone(&out);
         let spawned = std::thread::Builder::new()
@@ -465,14 +471,20 @@ impl PieLink {
             // No reader thread: nothing can ask this run to stop, so it ends with its window.
             write_line(&out, "pie: could not read the studio's commands");
         }
-        let link = PieLink { commands, out };
-        link.send(&hello.line());
-        link
+        PieLink {
+            commands,
+            out,
+            stopped: AtomicBool::new(false),
+        }
     }
 
     /// The commands that arrived since the last call, without waiting.
     pub fn poll(&self) -> Vec<PieCommand> {
         let mut out = Vec::new();
+        if self.stopped.load(Ordering::Relaxed) {
+            out.push(PieCommand::Stop);
+            return out;
+        }
         loop {
             match self.commands.try_recv() {
                 Ok(command) => out.push(command),
@@ -485,16 +497,26 @@ impl PieLink {
                 }
             }
         }
+        if out.contains(&PieCommand::Stop) {
+            self.stopped.store(true, Ordering::Relaxed);
+        }
         out
     }
 
     /// Waits up to `timeout` for the next command, for a paused loop with nothing to do.
     pub fn wait(&self, timeout: Duration) -> Option<PieCommand> {
-        match self.commands.recv_timeout(timeout) {
-            Ok(command) => Some(command),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(PieCommand::Stop),
+        if self.stopped.load(Ordering::Relaxed) {
+            return Some(PieCommand::Stop);
         }
+        let command = match self.commands.recv_timeout(timeout) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => return None,
+            Err(RecvTimeoutError::Disconnected) => PieCommand::Stop,
+        };
+        if command == PieCommand::Stop {
+            self.stopped.store(true, Ordering::Relaxed);
+        }
+        Some(command)
     }
 
     /// Sends a `status` line.
@@ -754,6 +776,28 @@ mod tests {
             [PieCommand::Stop],
             "a closed link keeps saying stop"
         );
+    }
+
+    #[test]
+    fn a_link_that_said_stop_keeps_saying_stop() {
+        // The reader thread may still hold its sender after it sent `Stop`: the link latches
+        // `Stop`, so no later call depends on when the thread exits.
+        let hello = Hello {
+            game: "Test".into(),
+            window: false,
+            pause: true,
+            step: true,
+            eject: false,
+            start: String::new(),
+            level: None,
+            tick_hz: None,
+            note: String::new(),
+        };
+        let link = PieLink::with_io(&hello, std::io::Cursor::new(Vec::new()), std::io::sink());
+        assert_eq!(link.wait(Duration::from_secs(5)), Some(PieCommand::Stop));
+        assert_eq!(link.poll(), [PieCommand::Stop]);
+        assert_eq!(link.poll(), [PieCommand::Stop]);
+        assert_eq!(link.wait(Duration::ZERO), Some(PieCommand::Stop));
     }
 
     #[test]
