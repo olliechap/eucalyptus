@@ -19,6 +19,7 @@ euc_diagnostics = { workspace = true }
 euc_env_render = { workspace = true }
 euc_input = { workspace = true, features = ["devices"] }
 # Latency markers (`LatencyLog`, KERN-06).
+euc_io = { workspace = true }
 euc_kernel = { workspace = true }
 euc_lighting = { workspace = true }
 euc_materials = { workspace = true }

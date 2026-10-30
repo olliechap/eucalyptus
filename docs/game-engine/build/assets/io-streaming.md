@@ -19,8 +19,11 @@
 - IO-05 (review): `.mpak` v2 compresses blocks with zstd through the new L0 crate `euc_compress`
   (libzstd 1.5.7, BSD-3-Clause), with a raw fallback, per-type dictionaries and decoding on kernel
   jobs when a job system is supplied (`read_level_on`, `PackageMount::with_jobs`); v1 still
-  mounts. The cook writes at `io.zstd_level` (default 9). `Content` and `Io` pass no job system
-  yet, so game reads still decode on the IO thread (IO-12).
+  mounts. The cook writes at `io.zstd_level` (default 9).
+- IO-12 (review): IO threads only read and check hashes. A compressed package read hands its
+  stored blocks (`StoredRead::Blocks`) to a decode stage on kernel jobs at the spec's priorities
+  (`Io::with_jobs`, `Content::open_with_jobs`, the client's `kernel.workers` pool), and
+  `io.max_in_flight_mb` admits a read only when its stored and decoded sizes from the TOC fit.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
   io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
   Settings: 20 keys, 16 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
@@ -205,18 +208,281 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | IO-05 | todo |
+| P3b | L | IO-05 | review |
 
-**Scope.** IO-05 decodes a level's blocks as kernel jobs only when the caller supplies a job system
-(`PackageReader::read_level_on`, or a `PackageMount` built `with_jobs`). `Content` and `Io` do not
-pass one yet, so game reads of compressed packages still decode on the IO thread that read them.
-Give `Io` and `Content` the engine's `JobSystem` so package mounts decode on jobs at streaming
-priority, and make decoding its own stage: `io.max_in_flight_mb` counts stored bytes in flight and
-decoded bytes awaiting a consumer separately, and admission checks a level's uncompressed size from
-the TOC before it reads (IO-05 review ruling 2). Test that IO threads never decode with a job
-system present, and point `bench_zstd_parallel` at the streaming path.
+**Goal.** IO threads only read and check hashes. A compressed package read through `Io` hands its
+stored blocks to a decode stage on kernel jobs, at the priority the module spec maps from the
+request's, and `io.max_in_flight_mb` counts each stage's bytes and admits a read only when its
+sizes from the TOC fit. Today `Content` builds `Io` with no job system, so every game read decodes
+on the IO thread that read it, and `PackageMount::with_jobs` runs `read_level_on`, whose jobs read
+the file as well as decode while the IO thread waits in `JobSystem::scope`.
 
-**Spec.** This module's Architecture ("IO threads ... doing no decoding") and Memory.
+**Read first.** Module spec: Implementation status (the IO-05 paragraph), What to build items 2,
+5 and 6, Request lifecycle steps 2 to 4, Threading (the priority mapping), the
+`io.max_in_flight_mb` row, Module rules. Runtime-kernel spec items 4 and 16 (`TaskPriority`,
+`JobMode`). `reviews/io05-pr182-review.md` (item 3, ruling 2, the early-stop note). `src/lib.rs`
+(`MountSource`, `PackageMount`, `Vfs`); `src/package.rs` (`read_level`, `read_level_on`,
+`read_range`, `stored_block`, `read_block_into`, `SubEntry`, `BlockEntry`); `src/sched.rs` (`Io`,
+`io_thread`, `finish`, `merged_source`, `IoStats`, `IoConfig`); `src/sim.rs` (`ReadBackend`,
+`VfsBackend`, `SimulatedBackend`); `tests/compression.rs` (`bench_zstd_parallel`); `euc_kernel`
+`JobSystem` (`spawn`, `scope`, `worker_count`, `mode`, `ProfilerHooks`);
+`euc_asset_pipeline/src/content.rs`; `euc_client/src/client.rs` (where `Content` opens).
+
+**Change.**
+- `src/lib.rs`: `StoredRead`, `StoredBlocks`; `MountSource::read_stored` and `stored_sizes` with
+  defaults; `PackageMount` implements both and holds its reader in an `Arc`;
+  `Vfs::read_stored`, `Vfs::stored_sizes`.
+- `src/package.rs`: reading a level's or range's stored blocks with their hash checks and no
+  decode; decoding a `StoredBlocks` into one buffer inline or with `scope`, stopping the other
+  blocks after a failure (`AtomicBool`); `read_level_on` reuses it.
+- `src/sim.rs`: `ReadBackend::read_stored` with a default; `VfsBackend` and `SimulatedBackend`
+  pass it through.
+- `src/sched.rs`: `Io::with_jobs`; the decode stage; admission and both counters; cancel and
+  shutdown in the stage; the new `IoStats` fields. The `io_stats` tool output gains them
+  (additive).
+- `euc_asset_pipeline/src/content.rs`: `Content::open_with_jobs`. `euc_client/src/client.rs`: one
+  `Arc<JobSystem>`, passed to `Content::open_with_jobs` and kept as `Client::jobs`.
+- `tests/compression.rs`: `bench_zstd_parallel` through `Io`; the tests below.
+
+**API.**
+
+```rust
+// euc_io
+/// A mount's answer before decoding.
+pub enum StoredRead {
+    /// Final bytes: a loose file, a memory mount, or package blocks that are all raw.
+    Ready(Vec<u8>),
+    /// Package blocks, hash-checked and not yet decoded.
+    Blocks(StoredBlocks),
+}
+
+/// Stored blocks and what decoding them needs, with the part of the decoded bytes the request
+/// asked for. Owned and `'static`, so a job can take it. For a package held in memory the blocks
+/// are borrowed from it through the reader's `Arc`, not copied.
+pub struct StoredBlocks { /* private */ }
+
+impl StoredBlocks {
+    pub fn block_count(&self) -> u32;
+    pub fn stored_len(&self) -> u64;
+    /// The request's bytes after decoding and cutting.
+    pub fn decoded_len(&self) -> u64;
+    /// Decodes on the calling thread.
+    pub fn decode(self) -> Result<Vec<u8>, IoError>;
+}
+
+pub trait MountSource: Send + Sync {
+    // … existing methods unchanged …
+    /// `source` before decoding. The default calls the matching read and returns `Ready`.
+    fn read_stored(&self, source: &IoSource) -> Option<Result<StoredRead, IoError>>;
+    /// The stored and decoded bytes `source` takes, from the mount's checked tables, when known.
+    fn stored_sizes(&self, _source: &IoSource) -> Option<(u64, u64)> {
+        None
+    }
+}
+
+impl Vfs {
+    pub fn read_stored(&self, source: &IoSource) -> Result<StoredRead, IoError>;
+    pub fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)>;
+}
+
+pub trait ReadBackend: Send + Sync {
+    fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError>;
+    /// The default calls `read` and returns `Ready`.
+    fn read_stored(&self, vfs: &Vfs, source: &IoSource) -> Result<StoredRead, IoError>;
+}
+
+impl Io {
+    /// Decodes package blocks on `jobs` instead of on the IO threads.
+    pub fn with_jobs(self, jobs: Arc<euc_kernel::JobSystem>) -> Self;
+}
+
+pub struct IoStats {
+    // … existing fields; `unclaimed_bytes` keeps its meaning (ready or decoded, not claimed) …
+    /// Stored bytes admitted and not yet decoded.
+    pub stored_bytes: u64,
+    pub decodes: u64,
+    /// Decodes that ran on an IO thread: no job system, or one that cannot take them.
+    pub io_thread_decodes: u64,
+    /// Wall time spent decoding, summed over threads.
+    pub decode_ns: u64,
+}
+
+// euc_asset_pipeline
+impl Content {
+    pub fn open_with_jobs(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Arc<euc_kernel::JobSystem>,
+    ) -> Result<Self, AssetError>;
+}
+
+// euc_client
+impl Client {
+    /// The client's job pool, from `kernel.workers`.
+    pub fn jobs(&self) -> &Arc<euc_kernel::JobSystem>;
+}
+```
+
+`Content::open`, `Content::open_with`, `Io::new`, `PackageMount::with_jobs`, `RequestHandle` and
+`IoRequest` keep their signatures and behaviour.
+
+**Steps.**
+1. Two stages. The IO thread calls `backend.read_stored`. `Ready` completes as today; `Blocks`
+   goes to the decode stage and the IO thread goes back to reading. `PackageMount` returns
+   `Blocks` for asset reads, path reads (level 0) and ranges (the blocks covering the range, with
+   the cut), and `Ready` when every block involved is raw (assembling raw blocks is copying, not
+   decoding). A coalesced group whose read is `Blocks` decodes the union once and cuts each
+   request's part afterwards.
+2. The decode stage. With a job system whose `worker_count() > 0` and whose `mode()` is not
+   `JobMode::Shuffle` (a shuffle pool runs a job only when something waits on it, and nothing
+   waits on these), the IO thread spawns one job per request with `JobSystem::spawn` (never
+   `scope` on an IO thread), named as `DECODE_JOB`, at the module spec's mapping: `Critical` and
+   `Visible` → `TaskPriority::High`; `Near`, `Prefetch` and `Background` →
+   `TaskPriority::Background`. A one-block request decodes in that job; a multi-block request
+   decodes with `JobSystem::scope`, one job per block into disjoint slices of one output buffer,
+   so blocks are never copied together and the waiting worker helps. Otherwise (tools,
+   `Content::empty`, zero workers, a shuffle pool) the IO thread decodes and `io_thread_decodes`
+   counts it.
+3. Errors. A failed block sets an `AtomicBool` that the other blocks check before they start; the
+   request fails with the lowest-numbered failing block's error (`IoError::Corrupt` naming it), as
+   `read_level_on` does. Other requests are unaffected.
+4. Memory (IO-05 ruling 2). `Io::request` looks up `vfs.stored_sizes(&source)` once and keeps it
+   with the request. A non-`Critical` read is admitted when `stored_bytes + unclaimed_bytes +
+   stored + decoded ≤ max_in_flight_bytes`, or when both counters are 0, so one request larger
+   than the limit still runs, alone. Admission charges `stored` to `stored_bytes` and `decoded`
+   to `unclaimed_bytes`; the stored charge is released when the decode ends (success, failure or
+   cancel), the decoded charge when the requester claims or cancels, as today. A source with no
+   sizes (loose files, memory mounts) is admitted as today and charged its bytes when read.
+   `Critical` reads keep their thread reserve and are admitted past both counters (rule 2).
+5. Cancel and shutdown. A request cancelled during decode stops before its next block, drops its
+   buffer and releases both charges. `Io::drop` marks requests in the stage `Cancelled` and does
+   not wait for their jobs; a job holds what it uses through `Arc`s and finishes harmlessly.
+6. Deadline misses and `residency.admit` are recorded when the decode completes, since that is
+   when the request finishes. `decode_ns` uses the wall clock on the decoding thread (IO owns
+   real time).
+7. Who passes the job system: `Io::with_jobs` and `Content::open_with_jobs`. The client builds
+   one `Arc<JobSystem>` (`JobMode::Normal`, `kernel.workers` workers, 0 meaning the core count
+   minus 2, as `AppDesc::from_settings` reads it), opens its content with it and keeps it as
+   `Client::jobs` (one pool per process is KERN-15). Under `Io` the stage decides; a
+   `PackageMount` built `with_jobs` uses its own pool only for direct `read_asset` calls.
+8. `bench_zstd_parallel` reads the 64 MiB level through `Io` with a 4-worker pool (the streaming
+   path) and also records the IO-thread decode, as `bench_zstd_io_thread`, for comparison.
+9. Docs.
+
+**Tests.**
+- `io_threads_never_decode` (euc_io): multi-block zstd levels, one-block zstd levels, a raw
+  level, a range and a coalesced pair of ranges of one package, through `Io` with a 4-worker
+  pool. Bytes equal `PackageReader::read_level` and `read_range`; `decodes` counts the compressed
+  reads; `io_thread_decodes` is 0. The same reads with no job system, with a 0-worker pool and
+  with a `JobMode::Shuffle` pool give the same bytes, with every decode on an IO thread and none
+  hanging.
+- `decode_priority_follows_the_request`: a `ProfilerHooks` on the pool records each decode job's
+  priority: `Critical` and `Visible` reads decode at `High`, `Near`, `Prefetch` and `Background`
+  reads at `Background`.
+- `admission_counts_decoded_size`: `max_in_flight_bytes` 1 MiB; 600 KiB of decoded bytes
+  unclaimed; a request of 200 KiB stored and 2 MiB decoded stays queued; once the 600 KiB is
+  claimed it runs alone and completes; `stored_bytes` returns to 0 after its decode and
+  `unclaimed_bytes` to 0 after its claim.
+- `critical_reads_pass_a_full_decode_stage`: the pool's workers held by a gate job, both counters
+  at the limit. A `Critical` compressed read is admitted (its stored bytes charged past the
+  limit) while a `Visible` read submitted with it stays queued; when the gate opens the
+  `Critical` read returns first.
+- `decode_error_fails_one_request`: a multi-block level with blocks 2 and 5 corrupt fails with
+  `IoError::Corrupt` naming block 2; the next request succeeds; both counters return to 0.
+- `cancel_during_decode_releases_its_bytes`: the gate held, a request cancelled while in the
+  stage, the gate opened: its status is `Cancelled` and both counters are 0.
+- `content_package_reads_decode_on_jobs` (euc_asset_pipeline): `Content::open_with_jobs` on a
+  cooked package loads a texture and a scene byte-identical to `Content::open`'s; the `Io`'s
+  stats show decodes and no IO-thread decodes.
+- `client_job_pool_follows_kernel_workers` (euc_client): the pool built from a lookup with
+  `kernel.workers` = 3 has 3 workers, and 0 gives the core count minus 2.
+- The existing euc_io scheduler, compression and signing tests pass unchanged.
+
+**Settings.** No new key. `io.max_in_flight_mb` keeps its key, default, range, scope and
+`restart`, and stays live. Its help becomes "Memory for data read from disk and waiting to be
+decoded, and for decoded data waiting for its consumer, counted together. A read starts when its
+sizes fit." The spec's row says the same.
+
+**Done when.**
+- `cargo test -p euc_io -p euc_asset_pipeline -p euc_client`;
+  `cargo test -p euc_io --release --test compression -- --ignored bench_zstd_parallel` (the PR
+  gives both numbers and the machine; the streaming path stays above the spec's 1.5 GB/s hard
+  limit on a 4-vCPU machine); `cargo run -p xtask -- ci`.
+- Module spec: Implementation status (the IO-05 paragraph's "until IO-12" sentence and its
+  decoded-bytes sentence), the `io.max_in_flight_mb` row. This build spec's Where the code stands;
+  `progress.md`'s IO row; status `review`.
+
+**Review.**
+- No decode on an IO thread when a usable job system is present; no `scope` on an IO thread.
+- Decode priorities follow the module spec's Threading mapping.
+- Hostile package headers still error before allocation (rule 1); admission sizes come from
+  tables checked at open.
+- `Critical` keeps its reserve and passes both counters (rule 2).
+- The request model and `RequestHandle` behaviour are unchanged for consumers (rule 3).
+- zstd stays behind `euc_compress` (rule 4); no new dependency.
+
+**Built.**
+- `package.rs`: `StoredRead` and `StoredBlocks`, and `PackageReader::read_level_stored`,
+  `read_range_stored`, `level_sizes` and `range_sizes`. Blocks are read and hash-checked on the
+  calling thread. A package held in memory keeps its blocks borrowed through the reader's `Arc`.
+  When every block is raw, the bytes are assembled and cut there as `Ready`.
+  `StoredBlocks::decode_on` decodes into one buffer, inline or one block a job with `scope`. An
+  `AtomicBool` stops the other blocks after a failure or a cancel, and the error is the
+  lowest-numbered failing block's. `read_level_on` now reads the stored blocks on its calling
+  thread and decodes them through the same path, so jobs no longer read the file.
+- `lib.rs`: `MountSource::read_stored` and `stored_sizes`, with defaults. `PackageMount` answers
+  both for assets, ranges and path reads (level 0, clamped) and holds its reader in an `Arc`.
+  `ModMount` and `Arc<T>` forward them, and `Vfs::read_stored` and `Vfs::stored_sizes` route them.
+- `sim.rs`: `ReadBackend::read_stored`. `SimulatedBackend` charges the stored bytes.
+- `sched.rs`:
+  - `Io::with_jobs`.
+  - `Io::request` looks up the sizes.
+  - `pop_admitted` holds a request that is not `Critical` until its sizes fit with
+    `stored + unclaimed`, or both are 0. A request without sizes waits while the limit is held.
+  - Admission charges the lead and its coalesced neighbours. `finish` releases the stored charge
+    and swaps the decoded charge for the real bytes.
+  - A `Blocks` read goes to `decode_and_finish`: one `euc.io.decode` job when `decode_pool` finds
+    workers and no shuffle mode, otherwise on the IO thread (`io_thread_decodes`). The job runs
+    at `decode_priority(level)`.
+  - A coalesced group decodes the union once and `split_group` cuts each request's part.
+  - `Io::drop` cancels the requests in `decoding`.
+  - `IoStats` and the `io_stats` tool gain `stored_bytes`, `decodes`, `io_thread_decodes` and
+    `decode_ns`.
+- `Content::open_with_jobs`. The client builds `job_pool` from `kernel.workers`, opens its content
+  with it and keeps it as `Client::jobs`. This adds `euc_io` to `euc_client`'s dependencies for
+  `IoSettings`.
+
+Tests:
+- `tests/decode_stage.rs`, 7 tests: the review's six, plus `dropping_io_cancels_reads_in_the_decode_stage`;
+- `content_package_reads_decode_on_jobs` in the cook tests;
+- `client_job_pool_follows_kernel_workers`.
+
+Every earlier euc_io test passes unedited, apart from the bench.
+
+`bench_zstd_parallel` now reads through `Io` with a 4-worker pool, and `bench_zstd_io_thread`
+reads with no pool. Release build, 4-vCPU cloud VM, medians of 15 samples:
+
+| Bench | Run 1 | Run 2 |
+|---|---|---|
+| `bench_zstd_parallel` | 1.88 GB/s | 2.01 GB/s |
+| `bench_zstd_io_thread` | 0.64 GB/s | 0.61 GB/s |
+
+On the same machine, the old `PackageMount` bench measured 1.89 GB/s. Both `bench_zstd_parallel`
+runs are above the 1.5 GB/s hard limit.
+
+Mutations:
+
+| Mutation | Fails |
+|---|---|
+| Every decode at `High` | `decode_priority_follows_the_request` |
+| Admission ignores sizes | `admission_counts_decoded_size` |
+| No stored charge | the critical, cancel and drop tests |
+| No decode stage | `io_threads_never_decode` and the priority test |
+
+Allowing shuffle pools is not caught on its own, because a shuffle pool has no workers, so the
+worker check already refuses it.
+
+Provisional on: IO-05 (review).
 
 ## Module rules for implementers
 

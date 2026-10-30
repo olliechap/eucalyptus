@@ -371,6 +371,22 @@ module's spec.
 
 **Notes (implementer).** Ollie approved the peer edge `("euc_kernel", "euc_agent_surface")` on 2026-10-24, after the protected-file review approved it with conditions; the edge, its comment and the reworded `euc_agent_surface` comment in `engine/layers.ron` follow them. The surface is `euc_kernel/src/agent_surface.rs`: `KernelSurface::new(Arc<dyn SessionAccess>)`, `SessionKernel` (the host's part; `SessionKernel::headless` builds it) and `KernelControl` (pause and time scale, the surface's own part). Its unit tests drive it over a small fake host; the old host tests moved unchanged to `euc_engine_mcp/tests/kernel.rs`. Tool names, schemas and versions are unchanged. The ECS edge (ECS-15) is not part of this change.
 
+### KERN-15 One job pool per game process
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | IO-12 | todo |
+
+**Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
+pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
+client shares its pool with the game's `App`, its `SimJobs` and its content, so the process runs
+one pool. Decide how the deterministic and shuffle modes, which order simulation jobs, coexist
+with streaming decode on the same pool (decode on a Normal-mode lane, or a second pool only in
+those modes). Test: a windowed client with an `App` runs `kernel.workers` worker threads.
+
+**Spec.** Module spec items 4, 8 and 16; [io-streaming](../../modules/assets/io-streaming.md),
+Threading.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

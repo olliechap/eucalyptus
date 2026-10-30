@@ -130,7 +130,11 @@ fn stats(io: &Io) -> Value {
         "threads": config.threads,
         "bytes_read": stats.bytes_read,
         "unclaimed_bytes": stats.unclaimed_bytes,
+        "stored_bytes": stats.stored_bytes,
         "max_in_flight_bytes": config.max_in_flight_bytes,
+        "decodes": stats.decodes,
+        "io_thread_decodes": stats.io_thread_decodes,
+        "decode_ns": stats.decode_ns,
         "device_reads": stats.device_reads,
         "coalesced": stats.coalesced,
         "coalesce_gap_bytes": config.coalesce_gap_bytes,
@@ -229,7 +233,7 @@ impl AgentSurface for IoSurface {
             ToolDesc::new(
                 "io_stats",
                 "IO stats",
-                "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read and unclaimed, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
+                "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
                 Permission::WorldRead,
             )
             .input(no_args()),

@@ -115,6 +115,24 @@ impl Content {
     /// Opens `source` with these IO settings: the scheduler's threads and limits, the
     /// residency budgets, and when a package's blocks are checked.
     pub fn open_with(source: ContentSource, settings: &IoSettings) -> Result<Self, AssetError> {
+        Self::open_on(source, settings, None)
+    }
+
+    /// [`Content::open_with`] whose package reads decode on `jobs` instead of on the IO threads
+    /// (IO-12).
+    pub fn open_with_jobs(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Arc<euc_kernel::JobSystem>,
+    ) -> Result<Self, AssetError> {
+        Self::open_on(source, settings, Some(jobs))
+    }
+
+    fn open_on(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Option<Arc<euc_kernel::JobSystem>>,
+    ) -> Result<Self, AssetError> {
         let vfs = Vfs::new();
         let mut paths = BTreeMap::new();
         let mut registry = None;
@@ -161,9 +179,14 @@ impl Content {
         }
         let residency = Arc::new(ResidencyManager::new(settings.budgets()));
         let placeholders = !source.is_package();
+        let io = Io::new(Arc::new(vfs), residency, settings.io_config());
+        let io = match jobs {
+            Some(jobs) => io.with_jobs(jobs),
+            None => io,
+        };
         Ok(Self {
             source: Some(source),
-            io: Io::new(Arc::new(vfs), residency, settings.io_config()),
+            io,
             paths,
             registry,
             placeholders,

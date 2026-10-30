@@ -2393,7 +2393,7 @@
           },
           "name": "io_stats",
           "permission": "world.read",
-          "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read and unclaimed, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
+          "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
           "title": "IO stats",
           "version": 1
         }

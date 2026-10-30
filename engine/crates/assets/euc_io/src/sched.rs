@@ -4,8 +4,16 @@
 //! within `io.promote_ms` is promoted one level, once; a request waiting longer than
 //! `io.max_wait_ms` is promoted one level each time that passes (up to `Visible`), so
 //! background work cannot starve. `io.critical_reserve_pct` of the IO threads are kept free
-//! for `Critical` requests, and other requests wait while `io.max_in_flight_mb` of read bytes
-//! are still unclaimed.
+//! for `Critical` requests. A request whose sizes the mount knows from its tables is admitted
+//! only when its stored and decoded bytes fit under `io.max_in_flight_mb` with the stored bytes
+//! still to decode and the decoded bytes not yet claimed, or when both are 0; other requests
+//! wait while that much is held.
+//!
+//! IO threads only read and check hashes (IO-12). A compressed package read hands its stored
+//! blocks to the decode stage: with a job system ([`Io::with_jobs`]) that has workers and is not
+//! a shuffle pool, one kernel job per request at the module spec's priority (`Critical` and
+//! `Visible` at `High`, the rest at `Background`), which decodes a multi-block level one block a
+//! job into one buffer; otherwise the IO thread decodes and `io_thread_decodes` counts it.
 //!
 //! Byte ranges of one file whose gaps are within `io.coalesce_gap_kb` are served by one device
 //! read and split again; a `Critical` read only takes other `Critical` reads with it, so it
@@ -20,10 +28,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use euc_asset_db::AssetId;
+use euc_kernel::{JobDesc, JobMode, JobSystem, TaskPriority};
 
 use crate::residency::{ResidencyManager, StreamCategory};
 use crate::sim::{ReadBackend, VfsBackend};
-use crate::{IoError, Vfs};
+use crate::{IoError, StoredBlocks, StoredRead, Vfs};
 
 /// How urgent a request is. Ordered: `Critical` is highest.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -302,6 +311,13 @@ pub struct IoStats {
     /// The share of recently read bytes that `Prefetch` and `Background` reads took beside more
     /// urgent reads, in percent.
     pub prefetch_share_pct: u32,
+    /// Stored bytes admitted and not yet decoded.
+    pub stored_bytes: u64,
+    pub decodes: u64,
+    /// Decodes that ran on an IO thread: no job system, or one that cannot take them.
+    pub io_thread_decodes: u64,
+    /// Wall time spent decoding, summed over threads.
+    pub decode_ns: u64,
 }
 
 #[derive(Default)]
@@ -314,6 +330,9 @@ struct Counters {
     misses: [AtomicU64; 5],
     device_reads: AtomicU64,
     coalesced: AtomicU64,
+    decodes: AtomicU64,
+    io_thread_decodes: AtomicU64,
+    decode_ns: AtomicU64,
 }
 
 /// How many deadline misses [`Io::recent_misses`] keeps.
@@ -423,7 +442,13 @@ struct SchedState {
     in_flight_prefetch: usize,
     prefetch: PrefetchShare,
     misses: std::collections::VecDeque<DeadlineMiss>,
+    /// Decoded bytes waiting for their requester: charged at admission when the sizes are
+    /// known, else when read.
     unclaimed: u64,
+    /// Stored bytes admitted and not yet decoded.
+    stored: u64,
+    /// Requests in the decode stage, so shutdown can cancel them.
+    decoding: BTreeMap<u64, Arc<Cell>>,
     paused: bool,
     shutdown: bool,
     next_seq: u64,
@@ -438,6 +463,8 @@ struct Shared {
     residency: Arc<ResidencyManager>,
     config: IoConfig,
     stats: Counters,
+    /// The decode stage's pool ([`Io::with_jobs`]).
+    jobs: RwLock<Option<Arc<JobSystem>>>,
 }
 
 impl Shared {
@@ -473,6 +500,8 @@ impl Io {
                 prefetch: PrefetchShare::default(),
                 misses: std::collections::VecDeque::new(),
                 unclaimed: 0,
+                stored: 0,
+                decoding: BTreeMap::new(),
                 paused: false,
                 shutdown: false,
                 next_seq: 0,
@@ -484,6 +513,7 @@ impl Io {
             residency,
             config,
             stats: Counters::default(),
+            jobs: RwLock::new(None),
         });
         let threads = (0..config.threads.max(1))
             .map(|index| {
@@ -508,6 +538,17 @@ impl Io {
         self
     }
 
+    /// Decodes package blocks on `jobs` instead of on the IO threads. A pool with no workers, or
+    /// a shuffle pool, cannot take them, and the IO threads still decode.
+    pub fn with_jobs(self, jobs: Arc<JobSystem>) -> Self {
+        *self
+            .shared
+            .jobs
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(jobs);
+        self
+    }
+
     pub fn vfs(&self) -> &Arc<Vfs> {
         &self.shared.vfs
     }
@@ -522,6 +563,7 @@ impl Io {
 
     /// Queues a read and returns at once.
     pub fn request(&self, request: IoRequest) -> RequestHandle {
+        let sizes = self.shared.vfs.stored_sizes(&request.source);
         let now = Instant::now();
         let mut state = self.shared.lock();
         let seq = state.next_seq;
@@ -535,9 +577,9 @@ impl Io {
             }),
             done: Condvar::new(),
         });
-        state
-            .ready
-            .push(Queued::new(Arc::clone(&cell), request, now));
+        let mut queued = Queued::new(Arc::clone(&cell), request, now);
+        queued.sizes = sizes;
+        state.ready.push(queued);
         drop(state);
         self.shared.stats.submitted.fetch_add(1, Ordering::Relaxed);
         self.shared.work.notify_one();
@@ -574,6 +616,10 @@ impl Io {
             device_reads: c.device_reads.load(Ordering::Relaxed),
             coalesced: c.coalesced.load(Ordering::Relaxed),
             prefetch_share_pct: state.prefetch.pct(),
+            stored_bytes: state.stored,
+            decodes: c.decodes.load(Ordering::Relaxed),
+            io_thread_decodes: c.io_thread_decodes.load(Ordering::Relaxed),
+            decode_ns: c.decode_ns.load(Ordering::Relaxed),
         }
     }
 }
@@ -595,6 +641,11 @@ impl Drop for Io {
                 cell.status = RequestStatus::Cancelled;
                 item.cell.done.notify_all();
             }
+            // Decode jobs are not waited for: each holds what it uses and finishes harmlessly.
+            for (_, cell) in std::mem::take(&mut state.decoding) {
+                cell.lock().status = RequestStatus::Cancelled;
+                cell.done.notify_all();
+            }
         }
         self.shared.work.notify_all();
         for thread in self.threads.drain(..) {
@@ -603,9 +654,9 @@ impl Drop for Io {
     }
 }
 
-fn io_thread(shared: &Shared) {
+fn io_thread(shared: &Arc<Shared>) {
     loop {
-        let (lead, group, contended) = {
+        let (mut lead, mut group, contended) = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
@@ -616,13 +667,25 @@ fn io_thread(shared: &Shared) {
                     let config = &shared.config;
                     let reserve = config.critical_reserve();
                     let slots = config.threads.max(1) - reserve;
-                    let others_allowed = state.in_flight_other < slots
-                        && state.unclaimed < config.max_in_flight_bytes;
+                    let others_allowed = state.in_flight_other < slots;
                     let prefetch_allowed = state.in_flight_urgent == 0
                         || config.prefetch_bandwidth_pct >= 100
                         || (state.in_flight_prefetch == 0
                             && state.prefetch.allows(config.prefetch_bandwidth_pct));
-                    if let Some(lead) = state.ready.pop_next(now, others_allowed, prefetch_allowed)
+                    let held = state.stored + state.unclaimed;
+                    let max = config.max_in_flight_bytes;
+                    // IO-05 ruling 2: a request with known sizes runs when they fit with what is
+                    // held, or alone; one without runs while less than the limit is held.
+                    let admit = |item: &Queued| match item.sizes {
+                        Some((stored, decoded)) => {
+                            held.saturating_add(stored).saturating_add(decoded) <= max || held == 0
+                        }
+                        None => held < max,
+                    };
+                    if let Some(lead) =
+                        state
+                            .ready
+                            .pop_admitted(now, others_allowed, prefetch_allowed, admit)
                     {
                         let group = state
                             .ready
@@ -653,9 +716,20 @@ fn io_thread(shared: &Shared) {
                     .0;
             }
         };
+        {
+            // Admission charges what the tables say, so threads cannot overshoot together.
+            let mut state = shared.lock();
+            for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
+                if let Some((stored, decoded)) = item.sizes {
+                    state.stored += stored;
+                    state.unclaimed += decoded;
+                    item.charged = (stored, decoded);
+                }
+            }
+        }
         let level = lead.level;
         let mut items = vec![lead];
-        items.extend(group);
+        items.append(&mut group);
         for item in &items {
             let mut cell = item.cell.lock();
             if cell.status == RequestStatus::Queued {
@@ -673,25 +747,18 @@ fn io_thread(shared: &Shared) {
             .stats
             .coalesced
             .fetch_add(items.len() as u64 - 1, Ordering::Relaxed);
-        let results: Vec<Result<Vec<u8>, IoError>> = match merged_source(&items) {
-            None => vec![backend.read(&shared.vfs, &items[0].request.source)],
-            Some((source, lo)) => {
-                let read = backend.read(&shared.vfs, &source);
-                items
-                    .iter()
-                    .map(|item| match &read {
-                        Ok(bytes) => {
-                            let (_, start, end) =
-                                byte_range(&item.request.source).expect("a coalesced range");
-                            let clamp = |at: u64| ((at - lo) as usize).min(bytes.len());
-                            Ok(bytes[clamp(start)..clamp(end)].to_vec())
-                        }
-                        Err(err) => Err(err.clone()),
-                    })
-                    .collect()
-            }
+        let merged = merged_source(&items);
+        let read = match &merged {
+            None => backend.read_stored(&shared.vfs, &items[0].request.source),
+            Some((source, _)) => backend.read_stored(&shared.vfs, source),
         };
-        let now = Instant::now();
+        let lo = merged.map(|(_, lo)| lo);
+        let read_bytes = match &read {
+            Ok(StoredRead::Ready(bytes)) => bytes.len() as u64,
+            Ok(StoredRead::Blocks(blocks)) => blocks.stored_len(),
+            Err(_) => 0,
+        };
+        let jobs = decode_pool(shared);
         let mut state = shared.lock();
         state.in_flight -= 1;
         if level != IoPriority::Critical {
@@ -702,28 +769,155 @@ fn io_thread(shared: &Shared) {
         } else {
             state.in_flight_urgent -= 1;
         }
-        let read: u64 = results
-            .iter()
-            .flatten()
-            .map(|bytes| bytes.len() as u64)
-            .sum();
-        state.prefetch.record(read, is_prefetch(level), contended);
-        for (item, result) in items.into_iter().zip(results) {
-            finish(shared, &mut state, item, result, now);
+        state
+            .prefetch
+            .record(read_bytes, is_prefetch(level), contended);
+        let blocks = match read {
+            Ok(StoredRead::Blocks(blocks)) => blocks,
+            ready => {
+                let now = Instant::now();
+                let read = ready.map(|read| match read {
+                    StoredRead::Ready(bytes) => bytes,
+                    StoredRead::Blocks(_) => unreachable!("matched above"),
+                });
+                for (item, result) in items.iter().zip(split_group(&items, read, lo)) {
+                    finish(shared, &mut state, item, result, now);
+                }
+                drop(state);
+                shared.work.notify_all();
+                continue;
+            }
+        };
+        match jobs {
+            Some(jobs) => {
+                // The decode stage: this thread goes back to reading.
+                for item in &items {
+                    state.decoding.insert(item.cell.seq, Arc::clone(&item.cell));
+                }
+                drop(state);
+                shared.work.notify_all();
+                let priority = decode_priority(level);
+                let job_shared = Arc::clone(shared);
+                let pool = Arc::clone(&jobs);
+                jobs.spawn(
+                    JobDesc {
+                        priority,
+                        ..DECODE_REQUEST_JOB
+                    },
+                    move || {
+                        decode_and_finish(&job_shared, items, blocks, lo, Some((&pool, priority)))
+                    },
+                );
+            }
+            None => {
+                drop(state);
+                shared
+                    .stats
+                    .io_thread_decodes
+                    .fetch_add(1, Ordering::Relaxed);
+                decode_and_finish(shared, items, blocks, lo, None);
+            }
         }
-        drop(state);
-        shared.work.notify_all();
     }
 }
 
-/// Hands a finished read to its request.
+const DECODE_REQUEST_JOB: JobDesc = JobDesc {
+    name: "euc.io.decode",
+    priority: TaskPriority::Background,
+    // euc_memory has no IO tag yet.
+    tag: euc_memory::MemTag::Untagged,
+};
+
+/// The module spec's Threading mapping: `Critical` and `Visible` decode at `High`, `Near`,
+/// `Prefetch` and `Background` at `Background`, the streaming class.
+fn decode_priority(level: IoPriority) -> TaskPriority {
+    if level >= IoPriority::Visible {
+        TaskPriority::High
+    } else {
+        TaskPriority::Background
+    }
+}
+
+/// The decode stage's pool, when it can take jobs nobody waits for: it has workers and is not
+/// a shuffle pool, which runs a job only when something waits on it.
+fn decode_pool(shared: &Shared) -> Option<Arc<JobSystem>> {
+    let jobs = shared
+        .jobs
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()?;
+    let usable = jobs.worker_count() > 0 && !matches!(jobs.mode(), JobMode::Shuffle { .. });
+    usable.then_some(jobs)
+}
+
+/// Decodes a read's blocks once, cuts each request's part and finishes them. A request
+/// cancelled meanwhile stops the decode before its next block when it is the group's only one.
+fn decode_and_finish(
+    shared: &Shared,
+    items: Vec<Queued>,
+    blocks: StoredBlocks,
+    lo: Option<u64>,
+    jobs: Option<(&JobSystem, TaskPriority)>,
+) {
+    let cancelled = || {
+        items
+            .iter()
+            .all(|item| item.cell.lock().status == RequestStatus::Cancelled)
+    };
+    let start = Instant::now();
+    let result = blocks.decode_on(jobs, &cancelled);
+    let now = Instant::now();
+    shared.stats.decodes.fetch_add(1, Ordering::Relaxed);
+    shared.stats.decode_ns.fetch_add(
+        u64::try_from((now - start).as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    let mut state = shared.lock();
+    for item in &items {
+        state.decoding.remove(&item.cell.seq);
+    }
+    for (item, result) in items.iter().zip(split_group(&items, result, lo)) {
+        finish(shared, &mut state, item, result, now);
+    }
+    drop(state);
+    shared.work.notify_all();
+}
+
+/// Each request's part of one read: the whole read for a request read alone, its range of the
+/// union for a coalesced group starting at `lo`.
+fn split_group(
+    items: &[Queued],
+    read: Result<Vec<u8>, IoError>,
+    lo: Option<u64>,
+) -> Vec<Result<Vec<u8>, IoError>> {
+    let Some(lo) = lo else {
+        return vec![read];
+    };
+    items
+        .iter()
+        .map(|item| match &read {
+            Ok(bytes) => {
+                let (_, start, end) = byte_range(&item.request.source).expect("a coalesced range");
+                let clamp = |at: u64| ((at - lo) as usize).min(bytes.len());
+                Ok(bytes[clamp(start)..clamp(end)].to_vec())
+            }
+            Err(err) => Err(err.clone()),
+        })
+        .collect()
+}
+
+/// Hands a finished read to its request, and releases what admission charged: the stored
+/// bytes now, the decoded bytes when the requester claims them (or now, when it never will).
 fn finish(
     shared: &Shared,
     state: &mut SchedState,
-    item: Queued,
+    item: &Queued,
     result: Result<Vec<u8>, IoError>,
     now: Instant,
 ) {
+    let (stored, decoded) = item.charged;
+    state.stored = state.stored.saturating_sub(stored);
+    state.unclaimed = state.unclaimed.saturating_sub(decoded);
     let index = state.completions;
     state.completions += 1;
     let mut cell = item.cell.lock();
@@ -829,6 +1023,10 @@ fn merged_source(items: &[Queued]) -> Option<(IoSource, u64)> {
 struct Queued {
     cell: Arc<Cell>,
     request: IoRequest,
+    /// Stored and decoded bytes from the mount's tables, when it knows them.
+    sizes: Option<(u64, u64)>,
+    /// What admission charged: stored bytes, then decoded bytes.
+    charged: (u64, u64),
     level: IoPriority,
     key: (u8, Instant),
     deadline_promoted: bool,
@@ -842,6 +1040,8 @@ impl Queued {
         Self {
             cell,
             request,
+            sizes: None,
+            charged: (0, 0),
             level,
             key,
             deadline_promoted: false,
@@ -1029,11 +1229,24 @@ impl ReadyQueue {
     /// The next request to serve: the highest level, then the earliest deadline, then the
     /// oldest. Only `Critical` requests when `others_allowed` is false, and none at or below
     /// `Prefetch` when `prefetch_allowed` is false.
+    #[cfg(test)]
     fn pop_next(
         &mut self,
         now: Instant,
         others_allowed: bool,
         prefetch_allowed: bool,
+    ) -> Option<Queued> {
+        self.pop_admitted(now, others_allowed, prefetch_allowed, |_| true)
+    }
+
+    /// [`ReadyQueue::pop_next`] that also leaves a request that is not `Critical` queued when
+    /// `admit` refuses it.
+    fn pop_admitted(
+        &mut self,
+        now: Instant,
+        others_allowed: bool,
+        prefetch_allowed: bool,
+        admit: impl Fn(&Queued) -> bool,
     ) -> Option<Queued> {
         self.maintain(now);
         let level = (0..5).rev().find(|level| !self.levels[*level].is_empty())?;
@@ -1044,6 +1257,9 @@ impl ReadyQueue {
             return None;
         }
         let (_, seq) = *self.levels[level].first()?;
+        if level != IoPriority::Critical.index() && !admit(self.items.get(&seq)?) {
+            return None;
+        }
         self.remove(seq)
     }
 
