@@ -382,10 +382,9 @@ stress.
 |---|---|---|---|
 | P5 | M | GAME-17, POP-07 | todo |
 
-**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale. Loop Run
-(a 2D game in its own repository) keeps a small wanted-star state machine in its `loop_sim`
-(`wanted.rs`: stars from shots or restricted areas, decay without police sight); read it as a
-reference for the rules when this WP is expanded.
+**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale. When
+expanding, read the 2D recommendations record (`reviews/loop-run-recommendations-decision.md` on
+the project mount) for a game-side reference of wanted levels.
 
 **Spec.** Evolution path v2.
 
@@ -664,8 +663,9 @@ reduced-motion profile; player-settings.
 | 2D | L | TILE-06, NAV-14 | todo |
 
 **Scope.** A new genre crate, `euc_gameplay_topdown` (L4, shared, beside `euc_gameplay_grid`),
-for free movement seen from above in 2D world metres (x right, y down): `Dir8` with angle
-conversions and a sheet row index for a `DirectionOrder`; `Walker` (wish velocity from an
+for free movement seen from above in 2D world metres (x right, y down): `Dir8` with conversions to
+and from headings; the client picks a sheet row from a heading with REND-22's
+`SpriteSheet::direction_for`, so this shared crate never depends on the renderer; `Walker` (wish velocity from an
 `axis2d` value, acceleration and braking, the ground's speed from TILE-06, `move_circle`, facing
 snapped to eight directions, an aim direction kept apart from the facing); `ArcadeCar`
 (`CarInput { throttle, steer, handbrake }`, heading separate from velocity, steering that yaws
@@ -673,12 +673,15 @@ with speed, lateral grip that the handbrake lowers, wall contacts that remove th
 the contact, no tunnelling); `FollowCamera2d` (a dead zone, smoothing on the frame clock, clamping
 to map bounds, a pixel-snapped view origin for the canvas); and `PathFollower` (follows NAV-14's
 smoothed points, re-plans on a cadence, slides off a blocked neighbour). Everything steps on the
-fixed tick and is tested without a GPU. Game rules stay out: wanted levels, spawn counts and chase
-directors are the game's (GAME-19 owns the engine side of wanted heat at P5). Loop Run's note 05
-and its `loop_sim` walker, ute and chase are the behaviour reference.
+fixed tick and is tested without a GPU. Trig on the tick goes through `euc_math::det`; `Dir8` from
+a vector uses comparisons against tan 22.5°, with no `atan2`. The crate needs a row in
+`engine/layers.ron` (protected: architect) and a place in the gameplay framework spec's Crate(s)
+field. `ArcadeCar` is a kinematic genre car, not the vehicles module (VEH), and takes no
+`VehicleInput`. Game rules stay out: wanted levels, spawn counts and chase directors are the
+game's (GAME-19 owns the engine side of wanted heat at P5).
 
 **Spec.** The gameplay framework spec's crate list (genre crates beside the framework, RFC-002);
-TILE-06; NAV-14; Loop Run's note 05.
+TILE-06; NAV-14. Background (optional, outside this repository): 2D note 05.
 
 ## Module rules for implementers
 

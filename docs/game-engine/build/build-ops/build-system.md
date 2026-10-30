@@ -327,12 +327,16 @@ imports.
 depend on the engine, and an old toolchain fails with a message that names the version.
 
 **Read first.** `CONTRIBUTING.md`, `engine/README.md`, `engine/rust-toolchain.toml`,
-`engine/Cargo.toml`; the studio's root `Cargo.toml` (it is the first such consumer); Loop Run's
-note 01 and its README's Prerequisites.
+`engine/Cargo.toml`; the studio's root `Cargo.toml` if you have access (it is the first such
+consumer). Background (optional, outside this repository): the requesting game's notes; this WP is
+complete without them.
 
 **Change.** New `docs/games.md`; a link to it from `README.md`, `AGENTS.md` (the paragraph on
 games) and `docs/agents.md`; `rust-version = "1.99"` in `engine/Cargo.toml`'s
-`[workspace.package]` (each crate already inherits the package table).
+`[workspace.package]`, and `rust-version.workspace = true` in every member's `[package]`. Cargo
+inherits package keys one by one, and no member inherits `rust-version` today.
+
+**API.** None.
 
 **Steps.** `docs/games.md` covers, briefly:
 1. Dependencies: `git = "https://github.com/olliechap/eucalyptus"` with a `rev` pin in the game's
@@ -356,8 +360,9 @@ games) and `docs/agents.md`; `rust-version = "1.99"` in `engine/Cargo.toml`'s
 
 **Settings.** None.
 
-**Done when.** `cargo run -p xtask -- ci`; the page's commands are copied from a working game
-(Loop Run or the studio).
+**Done when.** `cargo run -p xtask -- ci`; every workspace member's `rust_version` in `cargo
+metadata --format-version 1` is `1.99`; the page's commands are copied from a working game (the
+studio's repository).
 
 **Review.** No token, secret or real credential text in the page, even as an example value; the
 page states what is true today and marks the private-repository steps as temporary.

@@ -571,6 +571,8 @@ Leaving `cpal` in past P3 is a trigger of its own: any underrun attributed to de
   - **Resolution (delegated review, 2026-10-25):** Opus. libopus 1.6.1 encodes in the cook and decodes at run time, through the new L0 crate `euc_audio_codec` (`opus` =0.4.0 over `opusic-sys` =0.7.5, BSD-3-Clause, scalar float build, needs cmake). Short sounds stay PCM16 or IMA ADPCM; QOA is not added. `symphonia` is allowed only as the asset pipeline's importer (MPL-2.0 is allowed by README §7.2 and `deny.toml`), and this spec's ban is removed. See `reviews/apipe08-audio-codec-decision.md`. Ollie marks this Decided.
 - **Open question**: GPU acoustics (v3) need an rhi feature. This crate should consume a baked blob first. A GPU path is a render feature that writes the same probe struct, not a second propagation model.
 - **Proposed**: no new module. `euc_audio_types` and `euc_audio_world` are the sub-crates the header and README §6 already name.
+- **Open question: games without libopus** (AUD-12).
+  - **Resolution (delegated review, 2026-10-30):** `opus` is a default feature of `euc_audio_codec`, `euc_audio`, `euc_asset_pipeline` and `euc_client`; a game opts out with `default-features = false` and `snd.cook_opus: false`, so dev and packaged cooks agree, and Opus media meeting a build without the feature is an error naming both. `opus` means decode and `encode` means encode, so a later pure-Rust decoder (APIPE-08 follow-up 1) changes no names. See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.
 
 ## Design decisions
 

@@ -331,8 +331,9 @@ on every cook target.
 
 **Read first.** `euc_asset_pipeline/src/ir.rs` (`TextureUsage`), `texture.rs` (`cook_texture`,
 the format table), `cook.rs` (`texture_usage`, `CookTarget`), `content.rs` (`texture`,
-`cooked_texture`); the asset-pipeline spec's texture section; Loop Run's note 04 (its meaning map
-is a PNG whose G channel is a collision class).
+`cooked_texture`); the asset-pipeline spec's texture section. The motivating case is a PNG whose G
+channel is a collision class. Background (optional, outside this repository): the requesting
+game's notes; this WP is complete without them.
 
 **Change.** `ir.rs`, `texture.rs`, `cook.rs`, `content.rs`; the module spec's texture section and
 Implementation status; `progress.md` row 8.
@@ -354,34 +355,35 @@ on a data image returns `Pixels::Rgba8` with the authored bytes and `srgb: false
 from a package alike.
 
 **Steps.** Add the variant and its string; map `(_, Data, _)` to `Rgba8` with no mips in
-`cook_texture` before the compression match; refuse an HDR source for `Data` with a clear error
-(data images are 8-bit); keep the DDC key including usage so changing it recooks.
+`cook_texture` before the compression match; refuse HDR, JPEG and 16-bit PNG sources for `Data`
+with a clear error (data images are 8-bit and lossless; palette and grey PNGs expand exactly); keep the DDC key including usage so changing it recooks.
 
 **Tests.** `data_image_survives_a_block_cook` (a generated image with every byte value in each
 channel cooks under `pc-client` to identical bytes); `data_image_has_one_level`;
 `content_texture_reads_data_exactly` (folder and cooked content return the same bytes);
-`hdr_data_image_is_refused`.
+`lossy_or_wide_data_sources_are_refused` (EXR, JPEG and 16-bit PNG).
 
 **Settings.** None.
 
 **Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** No existing usage changes its cooked bytes; the renderer's texture upload accepts the
-format (it already uploads RGBA8).
+format (it already uploads RGBA8). Every `match` on `TextureUsage` in the workspace handles `Data`.
 
 ### APIPE-17 Sprite sheet importers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | REND-18 | todo |
+| 2D | M | REND-22 | todo |
 
-**Scope.** Importers that turn sprite sheet descriptions into REND-18's `SpriteSheet` data
+**Scope.** Importers that turn sprite sheet descriptions into REND-22's `SpriteSheet` data
 (frame size, direction rows and their order, anchors, clips and frame events): Aseprite's JSON
-export first, then pixling's sprite manifests (Loop Run's art tool). The engine owns the sheet
+export first, then pixling's sprite manifests (a third-party pixel-art tool). The engine owns the sheet
 format; importers only read into it. Clip events such as a muzzle frame stay on the clip, and the
 sheet says which frame an event lands on.
 
-**Spec.** The asset-pipeline spec's importer list; REND-18's sheet type; Loop Run's note 06.
+**Spec.** The asset-pipeline spec's importer list; REND-22's sheet type. Background (optional,
+outside this repository): the requesting game's notes.
 
 ## Module rules for implementers
 

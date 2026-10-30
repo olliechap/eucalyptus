@@ -383,9 +383,10 @@ world features: `euc_client` gets a `world` feature, on by default, and a game b
 
 **Read first.** Module spec [Game client](../../modules/core/runtime-kernel.md#game-client);
 `euc_client/src/features.rs`, `client.rs`, `starter.rs`, `tests/client.rs`; `xtask/src/server.rs`
-(`closure_sides`); `engine/ci/pre-merge.ron`. Loop Run's note 02 is the motivation: a
-`ClientDesc::two_d()` game compiled `rapier3d` through `euc_char_render`, `euc_lighting` and
-`euc_vfx`.
+(`closure_sides`); `engine/ci/pre-merge.ron`. The motivation: a `ClientDesc::two_d()` game
+compiled `rapier3d` through `euc_char_render`, `euc_lighting` and `euc_vfx`. Background
+(optional, outside this repository): the requesting game's notes; this WP is complete without
+them.
 
 **Change.** `euc_client/Cargo.toml` (`[features] default = ["world"]`; `euc_char_render`,
 `euc_env_render`, `euc_lighting`, `euc_materials`, `euc_post`, `euc_vfx` become optional and
@@ -406,16 +407,17 @@ pub struct Features {
     pub ui: UiFrameHandle,
 }
 impl Features {
-    /// Without `world`: an error naming the feature for `deferred`/`visbuffer`.
     pub fn add(renderer: &mut Renderer, pipeline: PipelineKind, canvas: bool) -> Result<Self, String>;
-    /// Without `world`, always the error "this client was built without the `world` feature".
-    pub fn world(&self) -> Result<&WorldFeatures, String>; // behind `world`
+    /// The 3D features. Exists only with `world`, so 3D calls in a 2D build fail to compile.
+    #[cfg(feature = "world")]
+    pub fn world(&self) -> Result<&WorldFeatures, String>;
 }
 ```
 
 `ClientDesc::new` keeps `PipelineKind::Deferred` as its default, so a 3D game reads the same; a
 client built without `world` refuses `deferred` and `visbuffer` in `Client::open` and
-`Client::headless` with that error, so the mistake shows at start, not as a blank frame.
+`Client::headless` with an error naming the feature, so the mistake shows at start, not as a
+blank frame.
 
 **Steps.**
 1. Make the six crates optional behind `world` and put the 3D code behind `#[cfg(feature =
@@ -424,9 +426,12 @@ client built without `world` refuses `deferred` and `visbuffer` in `Client::open
 3. Add an `xtask` closure check, run by the existing `server check` step so CI gains no step: the
    normal closure of `euc_client` with no default features contains none of `euc_char_render`,
    `euc_lighting`, `euc_env_render`, `euc_materials`, `euc_post`, `euc_vfx`, `euc_physics`,
-   `euc_geometry`, `rapier3d`. The list is a constant beside `FORBIDDEN`, with this WP's id.
+   `euc_geometry`, `euc_weather`, `rapier3d`. The list is a constant beside `FORBIDDEN`, with this
+   WP's id.
 4. Add a pre-merge step after clippy: `cargo clippy -p euc_client --no-default-features
    --all-targets -- -D warnings`, so the 2D build compiles in CI.
+5. The Game client section says that Cargo unifies features across a workspace: if any member of
+   a game's workspace enables `euc_client`'s defaults, every member gets `world`.
 
 **Tests.** `two_d_client_without_world_opens_and_draws` (headless, `--no-default-features` build
 only, through the 2D test path); `deferred_needs_the_world_feature` (no-world build: `open` and
@@ -441,7 +446,8 @@ metadata document, in the style of `server.rs`'s tests.
 
 **Review.** No `cfg` leaks a world type into an always-present signature; the default build's
 public API is unchanged (`cargo public-api` diff or a read of `lib.rs`); the new CI step is on
-clippy's artifacts and adds minutes, not a full rebuild.
+clippy's artifacts and adds minutes, not a full rebuild. `engine/ci/pre-merge.ron` is a protected
+area: qa-lead approves the new step.
 
 ### KERN-17 Headless shots, canvas restore and GPU frame time
 
@@ -454,12 +460,14 @@ blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to
 
 **Read first.** `euc_client/src/run.rs`, `client.rs` (`open`, `headless`, `recover_device`,
 `render_2d`), `starter.rs`; `euc_renderer/src/canvas.rs`; `Renderer::pass_timings`;
-`euc_client/src/overlay.rs` and `euc_diagnostics::publish_frame`. Loop Run's note 07 (and the
-GPU-time line of note 11).
+`euc_client/src/overlay.rs` and `euc_diagnostics::publish_frame`. Background (optional, outside
+this repository): the requesting game's notes (2D notes 07 and 11); this WP is complete without
+them.
 
 **Change.** `euc_client/src/run.rs`, `client.rs`, `overlay.rs`; `euc_renderer/src/canvas.rs`;
 `euc_diagnostics` frame metrics (one gauge); the runtime-kernel and renderer module specs'
-Implementation status; `progress.md` rows 1 and 16.
+Implementation status; `progress.md` rows 1 and 16; the diagnostics module spec's Implementation
+status; `progress.md` row 7.
 
 **API.**
 
@@ -481,8 +489,8 @@ impl Canvas2d {
     /// `update_texture` data). The client calls it when it rebuilds the features.
     pub fn reupload_all(&self);
 }
-// euc_diagnostics: FRAME_METRICS gains "euc.frame.gpu_ms", published by the client from the
-// sum of the last read pass timings; absent while passes are not timed.
+// euc_diagnostics: FRAME_METRICS gains "euc.frame.gpu_us" (gauge, µs, like euc.frame.time_us):
+// the sum of the last read pass timings, published only while passes are timed.
 ```
 
 **Steps.**
@@ -493,7 +501,7 @@ impl Canvas2d {
    the shared state, freed by `remove_texture`). `recover_device` builds the canvas feature from the
    existing handle (`with_canvas` / `over_world_with`) and calls `reupload_all`, so the game's
    handle and texture ids stay valid. `take_device_lost` still reports the loss for 3D content.
-3. The client publishes `euc.frame.gpu_ms` each frame from `Renderer::pass_timings` (it already
+3. The client publishes `euc.frame.gpu_us` each frame from `Renderer::pass_timings` (it already
    reads them for the agent surface), and the overlay's frame page shows it under the CPU frame.
 4. The client docs (module spec, Game client) say that Mesa's lavapipe (`mesa-vulkan-drivers`)
    is enough for offscreen shots, as the GPU tests already fall back to it.
@@ -509,13 +517,14 @@ present and above 0; with timing off it is absent).
 
 **Settings.** None.
 
-**Done when.** `cargo test -p euc_client -p euc_renderer`; a scaffolded 2D game's `--shot`
-writes a PNG with no display (on Linux: `env -u DISPLAY -u WAYLAND_DISPLAY cargo run -- --shot
-x.png`); `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_client -p euc_renderer`; `env -u DISPLAY -u WAYLAND_DISPLAY
+cargo test -p euc_client offscreen_run_draws_without_an_event_loop` passes on Linux; `cargo run -p
+xtask -- ci`.
 
 **Review.** The windowed path is unchanged; the offscreen path never constructs a winit type;
-CPU copies are freed on `remove_texture` and not
-duplicated per update; the gauge is not published when timing is off.
+CPU copies are freed on `remove_texture` and not duplicated per update; the gauge is not published
+when timing is off. The renderer spec states that the canvas keeps a CPU copy of each live texture
+(RAM equal to the textures' size) so it survives a device loss.
 
 ## Module rules for implementers
 

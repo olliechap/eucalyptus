@@ -242,10 +242,12 @@ navmesh.
 
 **Read first.** The navigation spec's query section and module rules; `euc_nav/src/lib.rs` (the
 determinism rules: no default-hasher maps, stable tie-breaks); NAV-12 (bounded path cost
-queries); TILE-06's `CollisionWorld::path_cost` and `line_of_sight`, which a game passes in;
-Loop Run's note 05 and `loop_sim/src/chase.rs` (behaviour reference).
+queries); TILE-06's planned `CollisionWorld::path_cost` and `line_of_sight` (what a game will pass
+in; NAV-14 does not depend on TILE-06). Background (optional, outside this repository): the
+requesting game's notes; this WP is complete without them.
 
-**Change.** New `euc_nav/src/grid.rs`, re-exported from `lib.rs`; the navigation spec's
+**Change.** New `euc_nav/src/grid.rs`, re-exported from `lib.rs`; the navigation spec's In scope
+(Pathfinding: "grid A* over a cost callback, for 2D games") and What to build (one item), and its
 Implementation status; `progress.md` navigation row. No new crate edges: costs and sight come in
 as closures, so `euc_nav` does not depend on `euc_tilemap`.
 
@@ -262,7 +264,9 @@ pub struct GridPathQuery {
     pub diagonal: bool,
     /// Cells expanded before the search gives up with the closest cell it reached.
     pub max_expansions: u32,
-    /// The cheapest cost any cell has, so the heuristic stays admissible.
+    /// The cheapest cost any cell has, so the heuristic stays admissible; 0 or less turns the
+    /// heuristic off (Dijkstra). A cell cheaper than this keeps the result deterministic but maybe
+    /// not shortest.
     pub min_cost: f32,
 }
 

@@ -125,11 +125,12 @@ drops chunks as the camera moves, and solid boxes that are not in the image (a t
 footprint across a chunk edge) sit beside the cells.
 
 **Read first.** `euc_tilemap/src/lib.rs` (`TileLayer`, `TileSet::flags`); the tilemap spec's
-What to build items 4 and 6; `euc_math` 2D types; APIPE-16 (data images); Loop Run's notes 04 and
-09 and `loop_sim/src/collision.rs` and `world.rs` (the workaround this replaces; read for
-behaviour, write the engine's own code).
+What to build items 4 and 6; `euc_math` 2D types; APIPE-16 (data images). Background (optional,
+outside this repository): the requesting game's notes; this WP is complete without them.
 
-**Change.** New `euc_tilemap/src/collision.rs`, re-exported from `lib.rs`; `euc_tilemap/Cargo.toml`
+**Change.** The tilemap module spec first: Purpose and scope, Out of scope and What to build take
+the resolution note in `reviews/loop-run-recommendations-decision.md` §6 note 2, and the Depends
+on field becomes `euc_math`. New `euc_tilemap/src/collision.rs`, re-exported from `lib.rs`; `euc_tilemap/Cargo.toml`
 gains `euc_math` (L0, no layer change); the tilemap spec's Implementation status and module rules;
 `progress.md` row 14a. TILE-02 keeps object layers and loses "per-tile collision" to this WP.
 
@@ -156,7 +157,7 @@ impl CellClass {
 /// The classes of the 256 cell values. Every value starts `SOLID`, so an unknown value fails
 /// closed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CellClasses { /* [CellClass; 256] */ }
+pub struct CellClasses { /* 256 classes; serialised as a map of the values that differ from SOLID */ }
 impl CellClasses {
     pub fn new() -> Self;
     pub fn set(&mut self, value: u8, class: CellClass) -> &mut Self;
@@ -177,6 +178,7 @@ impl CellGrid {
 }
 
 /// A solid oriented box beside the cells.
+/// `angle` in radians from +x toward +y; `add_blocker` turns it into axes once with `euc_math::det`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blocker { pub center: Vec2, pub half_extents: Vec2, pub angle: f32, pub blocks_rays: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -221,10 +223,12 @@ impl CollisionWorld {
    generations.
 3. Raycast: grid DDA over cells whose class blocks rays, from the origin's cell, against blockers
    by ray-versus-oriented-box, nearest hit wins; the normal is the crossed cell face or the box
-   face.
+   face. Box axes come from `euc_math::det::{sin, cos}` once per blocker. Queries use only + − ×
+   ÷ and `sqrt`.
 4. `move_circle`: sub-steps of at most `radius / 2`; per sub-step, move x then y, and resolve
    against the solid cells the circle overlaps and the blockers by pushing out along the least
-   penetration; report the last contact normal.
+   penetration; report the last contact normal. A move needs at most 64 sub-steps. A longer
+   `delta` is clamped to that length with `blocked` set, and a `debug_assert!` fires.
 5. Everything on the fixed tick: no hashing, no clock, no allocation in queries.
 
 **Tests.** `from_channel_reads_one_channel_exactly` (every byte value); `unknown_values_are_solid`;
@@ -234,7 +238,8 @@ impl CollisionWorld {
 `raycast_hits_the_first_solid_cell_with_its_normal`; `raycast_hits_a_blocker`;
 `raycast_misses_return_none`; `sight_ignores_cells_that_do_not_block_rays`;
 `path_cost_skips_cells_under_blockers`; `queries_repeat_exactly` (the same sequence twice gives
-bit-identical positions); `from_layer_uses_tile_flags`. All maps are generated in the tests.
+bit-identical positions); `from_layer_uses_tile_flags`; `move_circle_clamps_an_overlong_step`;
+`classes_round_trip_through_ron`. All maps are generated in the tests.
 
 **Settings.** None.
 
@@ -244,7 +249,7 @@ crate is shared, so the determinism lints apply); `cargo run -p xtask -- check-s
 
 **Review.** No game's class names (walk, slow, water) in the crate; queries do not allocate;
 unknown values and missing chunks fail closed; `move_circle` never ends inside a solid cell in the
-tests.
+tests. The spec calls these kinematic queries; nothing here is a rigid-body engine.
 
 ## Module rules for implementers
 
