@@ -1802,6 +1802,7 @@ fn mark_data_image(project: &Project, path: &str) {
     let name = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("exr") => "exr",
         Some("jpg") => "jpeg",
+        Some("ktx2") => "ktx2",
         _ => "png",
     };
     let mut importer = euc_asset_db::ImporterMeta {
@@ -1923,10 +1924,32 @@ fn lossy_or_wide_data_sources_are_refused() {
         image::ExtendedColorType::Rgba16,
     )
     .unwrap();
+    // KTX2 is refused whatever it holds: block-compressed levels, or RGBA8.
+    let texture = crate::TextureIr {
+        name: "cells".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: false,
+    };
+    let ktx2_of = |compression| {
+        let cooked =
+            crate::cook_texture(&texture, crate::TextureUsage::Linear, compression, false).unwrap();
+        crate::encode_ktx2(&cooked).unwrap()
+    };
+    let ktx2_bc7 = ktx2_of(crate::Compression::Block);
+    let ktx2_rgba8 = ktx2_of(crate::Compression::Uncompressed);
+    // A 2-bit grey PNG's header: the decoder would scale its values, so it is refused from the
+    // header alone (the image data after it is never read).
+    let mut grey2 = encode_png(16, 16, &texels).unwrap();
+    grey2[24] = 2;
+    grey2[25] = 0;
     for (name, bytes, what) in [
         ("cells.exr", &exr, "HDR"),
         ("cells.jpg", &jpeg, "JPEG"),
         ("cells.png", &png16, "16-bit"),
+        ("cells_bc7.ktx2", &ktx2_bc7, "KTX2"),
+        ("cells_rgba8.ktx2", &ktx2_rgba8, "KTX2"),
     ] {
         let err = crate::decode_data_texture(bytes).unwrap_err().to_string();
         assert!(err.contains(what), "{name}: {err}");
@@ -1952,8 +1975,20 @@ fn lossy_or_wide_data_sources_are_refused() {
         };
         assert!(message.contains(what), "{name}: {message}");
     }
+    let err = crate::decode_data_texture(&grey2).unwrap_err().to_string();
+    assert!(err.contains("below 8 bits"), "{err}");
     // An 8-bit PNG is accepted.
     assert!(crate::decode_data_texture(&encode_png(16, 16, &texels).unwrap()).is_ok());
+
+    // A folder read refuses a data JPEG too, rather than decoding it.
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("data-refused-folder");
+    project.write("maps/cells.jpg", &jpeg);
+    mark_data_image(&project, "maps/cells.jpg");
+    let mut folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    folder.set_placeholders(false);
+    let err = folder.texture("maps/cells.jpg").unwrap_err().to_string();
+    assert!(err.contains("JPEG"), "{err}");
 }
 
 /// Native-endian bytes of 16-bit samples, as the PNG encoder takes them.

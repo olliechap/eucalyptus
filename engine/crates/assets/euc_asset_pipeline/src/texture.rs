@@ -9,7 +9,7 @@ use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
 
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 2;
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 3;
 
 const MTEX_MAGIC: &[u8; 4] = b"MTEX";
 const MTEX_VERSION: u16 = 1;

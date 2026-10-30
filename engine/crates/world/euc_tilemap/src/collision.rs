@@ -19,8 +19,10 @@ use crate::{TileLayer, TileSet, TilemapError};
 const SKIN: f32 = 1e-4;
 /// The most sub-steps one `move_circle` takes.
 const MAX_SUBSTEPS: u32 = 64;
-/// Push-out passes per sub-step axis before the step is undone.
-const RESOLVE_PASSES: u32 = 4;
+/// Push-outs per sub-step axis, deepest contact first, before the step is undone.
+const MAX_PUSHES: u32 = 16;
+/// The largest radius `move_circle` takes, in cells, so the cells it scans stay bounded.
+const MAX_RADIUS_CELLS: f32 = 64.0;
 /// The most cells one ray crosses.
 const MAX_RAY_CELLS: u32 = 1 << 20;
 
@@ -228,6 +230,8 @@ struct Shape {
 #[derive(Clone, Debug)]
 struct Slot {
     generation: u32,
+    used: bool,
+    /// `None` for a blocker that is in use but inert: one with a value that is not finite.
     shape: Option<Shape>,
 }
 
@@ -283,30 +287,33 @@ impl CollisionWorld {
         self.chunks.remove(&key)
     }
 
+    /// Adds a solid box. Negative half-extents are taken as their size. A blocker with a value
+    /// that is not finite is kept (its id stays valid) but blocks nothing, and asserts in debug
+    /// builds.
     pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId {
-        let shape = Shape {
-            blocker,
-            u: Vec2::new(
-                euc_math::det::cos(blocker.angle),
-                euc_math::det::sin(blocker.angle),
-            ),
-            v: Vec2::new(
-                -euc_math::det::sin(blocker.angle),
-                euc_math::det::cos(blocker.angle),
-            ),
-        };
-        let index = match self.blockers.iter().position(|slot| slot.shape.is_none()) {
+        let shape = Shape::of(blocker);
+        debug_assert!(
+            shape.is_some(),
+            "add_blocker: every value must be finite: {blocker:?}"
+        );
+        self.insert_blocker(shape)
+    }
+
+    fn insert_blocker(&mut self, shape: Option<Shape>) -> BlockerId {
+        let index = match self.blockers.iter().position(|slot| !slot.used) {
             Some(index) => index,
             None => {
                 self.blockers.push(Slot {
                     generation: 0,
+                    used: false,
                     shape: None,
                 });
                 self.blockers.len() - 1
             }
         };
         let slot = &mut self.blockers[index];
-        slot.shape = Some(shape);
+        slot.used = true;
+        slot.shape = shape;
         BlockerId {
             index: index as u32,
             generation: slot.generation,
@@ -316,7 +323,8 @@ impl CollisionWorld {
     /// Removes a blocker; false when the id is stale or was never added.
     pub fn remove_blocker(&mut self, id: BlockerId) -> bool {
         match self.blockers.get_mut(id.index as usize) {
-            Some(slot) if slot.generation == id.generation && slot.shape.is_some() => {
+            Some(slot) if slot.generation == id.generation && slot.used => {
+                slot.used = false;
                 slot.shape = None;
                 slot.generation = slot.generation.wrapping_add(1);
                 true
@@ -371,7 +379,7 @@ impl CollisionWorld {
     }
 
     /// Moves a circle by `delta`, sliding along what it touches, in steps no longer than half
-    /// its radius so it never passes through a one-cell wall.
+    /// its radius so it never passes through a one-cell wall. The radius is clamped to 64 cells.
     pub fn move_circle(&self, pos: Vec2, radius: f32, delta: Vec2) -> Moved {
         let moved = self.move_clamped(pos, radius, delta);
         debug_assert!(
@@ -384,7 +392,7 @@ impl CollisionWorld {
 
     /// `move_circle` without the overlong-step assertion; the flag says the step was clamped.
     fn move_clamped(&self, pos: Vec2, radius: f32, delta: Vec2) -> (Moved, bool) {
-        let radius = radius.max(SKIN);
+        let radius = radius.clamp(SKIN, MAX_RADIUS_CELLS * self.cell_size);
         let step = radius * 0.5;
         let length = delta.length();
         let mut delta = delta;
@@ -427,7 +435,10 @@ impl CollisionWorld {
 
     /// The first solid cell or blocker a ray from `origin` along `dir` meets within
     /// `max_distance`. Only cells whose class blocks rays and blockers with `blocks_rays` stop
-    /// it; an origin inside one is a hit at distance 0.
+    /// it; an origin inside one is a hit at distance 0. A ray through the exact corner of four
+    /// cells stops if either cell beside the corner blocks, so sight is the same both ways.
+    /// Keep `max_distance` finite: a ray over open `outside` cells walks up to about a million
+    /// cells.
     pub fn raycast(&self, origin: Vec2, dir: Vec2, max_distance: f32) -> Option<RayHit> {
         let len = dir.length();
         if len <= f32::EPSILON || max_distance.is_nan() || max_distance < 0.0 {
@@ -459,7 +470,10 @@ impl CollisionWorld {
     }
 
     fn shapes(&self) -> impl Iterator<Item = &Shape> {
-        self.blockers.iter().filter_map(|slot| slot.shape.as_ref())
+        self.blockers
+            .iter()
+            .filter(|slot| slot.used)
+            .filter_map(|slot| slot.shape.as_ref())
     }
 
     /// Grid DDA from `origin` along the unit `d` over cells that block rays.
@@ -485,62 +499,89 @@ impl CollisionWorld {
         let (step_x, mut next_x, delta_x) = axis(origin.x, d.x, cell.0);
         let (step_y, mut next_y, delta_y) = axis(origin.y, d.y, cell.1);
         for _ in 0..MAX_RAY_CELLS {
-            let (t, normal) = if next_x <= next_y {
-                cell.0 += step_x;
-                let t = next_x;
-                next_x += delta_x;
-                (t, Vec2::new(-step_x as f32, 0.0))
-            } else {
-                cell.1 += step_y;
-                let t = next_y;
-                next_y += delta_y;
-                (t, Vec2::new(0.0, -step_y as f32))
-            };
+            let t = next_x.min(next_y);
             if t > max_distance {
                 return None;
             }
-            if self.class(cell).blocks_rays {
-                return Some(RayHit {
+            let hit = |normal: Vec2| {
+                Some(RayHit {
                     distance: t,
                     point: origin + d * t,
                     normal,
-                });
+                })
+            };
+            let normal_x = Vec2::new(-step_x as f32, 0.0);
+            let normal_y = Vec2::new(0.0, -step_y as f32);
+            if next_x == next_y {
+                // Through a corner: either cell beside it stops the ray, whichever way it runs.
+                if self.class((cell.0 + step_x, cell.1)).blocks_rays {
+                    return hit(normal_x);
+                }
+                if self.class((cell.0, cell.1 + step_y)).blocks_rays {
+                    return hit(normal_y);
+                }
+                cell = (cell.0 + step_x, cell.1 + step_y);
+                next_x += delta_x;
+                next_y += delta_y;
+                if self.class(cell).blocks_rays {
+                    return hit(normal_x);
+                }
+                continue;
+            }
+            let normal = if next_x < next_y {
+                cell.0 += step_x;
+                next_x += delta_x;
+                normal_x
+            } else {
+                cell.1 += step_y;
+                next_y += delta_y;
+                normal_y
+            };
+            if self.class(cell).blocks_rays {
+                return hit(normal);
             }
         }
         None
     }
 
-    /// Pushes a circle out of the solid cells and blockers it overlaps, a few passes over each.
-    /// Returns the last contact normal, or `None` when it touched nothing.
+    /// Pushes a circle out of the solid cells and blockers it overlaps, the deepest contact
+    /// first, so the corner of a cell beside the face it touches (the seam between two cells of
+    /// one wall) never pushes it sideways. Returns the last contact normal, or `None` when it
+    /// touched nothing.
     fn resolve(&self, pos: &mut Vec2, radius: f32) -> Option<Vec2> {
         let mut last = None;
-        for _ in 0..RESOLVE_PASSES {
-            let mut pushed = false;
-            let (lo, hi) = self.cell_span(*pos, radius);
-            for row in lo.1..=hi.1 {
-                for col in lo.0..=hi.0 {
-                    if !self.class((col, row)).solid {
-                        continue;
-                    }
-                    if let Some((normal, depth)) = self.cell_shape((col, row)).push(*pos, radius) {
-                        *pos = *pos + normal * (depth + SKIN);
-                        last = Some(normal);
-                        pushed = true;
-                    }
-                }
-            }
-            for shape in self.shapes() {
-                if let Some((normal, depth)) = shape.push(*pos, radius) {
-                    *pos = *pos + normal * (depth + SKIN);
-                    last = Some(normal);
-                    pushed = true;
-                }
-            }
-            if !pushed {
+        for _ in 0..MAX_PUSHES {
+            let Some((normal, depth)) = self.deepest(*pos, radius) else {
                 break;
-            }
+            };
+            *pos = *pos + normal * (depth + SKIN);
+            last = Some(normal);
         }
         last
+    }
+
+    /// The deepest overlap of a circle with a solid cell or blocker; the first found wins a tie.
+    fn deepest(&self, pos: Vec2, radius: f32) -> Option<(Vec2, f32)> {
+        let mut best: Option<(Vec2, f32)> = None;
+        let mut take = |contact: Option<(Vec2, f32)>| {
+            if let Some(contact) = contact
+                && best.is_none_or(|b| contact.1 > b.1)
+            {
+                best = Some(contact);
+            }
+        };
+        let (lo, hi) = self.cell_span(pos, radius);
+        for row in lo.1..=hi.1 {
+            for col in lo.0..=hi.0 {
+                if self.class((col, row)).solid {
+                    take(self.cell_shape((col, row)).push(pos, radius));
+                }
+            }
+        }
+        for shape in self.shapes() {
+            take(shape.push(pos, radius));
+        }
+        best
     }
 
     /// True when a circle overlaps any solid cell or blocker.
@@ -582,6 +623,34 @@ impl CollisionWorld {
 }
 
 impl Shape {
+    /// A blocker ready for queries, or `None` when a value is not finite.
+    fn of(blocker: Blocker) -> Option<Self> {
+        let finite = [
+            blocker.center.x,
+            blocker.center.y,
+            blocker.half_extents.x,
+            blocker.half_extents.y,
+            blocker.angle,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite {
+            return None;
+        }
+        let (sin, cos) = (
+            euc_math::det::sin(blocker.angle),
+            euc_math::det::cos(blocker.angle),
+        );
+        Some(Self {
+            blocker: Blocker {
+                half_extents: Vec2::new(blocker.half_extents.x.abs(), blocker.half_extents.y.abs()),
+                ..blocker
+            },
+            u: Vec2::new(cos, sin),
+            v: Vec2::new(-sin, cos),
+        })
+    }
+
     /// `p` in the box's frame.
     fn local(&self, p: Vec2) -> Vec2 {
         let r = p - self.blocker.center;
@@ -1026,5 +1095,190 @@ mod tests {
             pos = moved.pos;
             assert!(!inside_solid(&world, pos), "step {i}: {pos:?}");
         }
+    }
+
+    /// Slides a circle pressed against a wall for 100 steps and returns how far it went along it.
+    fn slide(world: &CollisionWorld, start: Vec2, press: Vec2, along: Vec2) -> (f32, Option<Vec2>) {
+        let mut pos = start;
+        let mut normal = None;
+        for _ in 0..100 {
+            let moved = world.move_circle(pos, 0.4, press * 0.1 + along * 0.1);
+            pos = moved.pos;
+            normal = moved.normal;
+        }
+        ((pos - start).dot(along), normal)
+    }
+
+    #[test]
+    fn move_circle_slides_the_same_both_ways() {
+        for vertical in [true, false] {
+            // A wall one cell thick and 64 long, built from cells or as one box.
+            let mut grid = CellGrid::filled(64, 64, OPEN);
+            for i in 0..64 {
+                if vertical {
+                    grid.set(32, i, WALL);
+                } else {
+                    grid.set(i, 32, WALL);
+                }
+            }
+            let cells = CollisionWorld::single(classes(), 1.0, grid, OPEN);
+            let mut boxed =
+                CollisionWorld::single(classes(), 1.0, CellGrid::filled(64, 64, OPEN), OPEN);
+            let (center, half) = if vertical {
+                (Vec2::new(32.5, 32.0), Vec2::new(0.5, 32.0))
+            } else {
+                (Vec2::new(32.0, 32.5), Vec2::new(32.0, 0.5))
+            };
+            boxed.add_blocker(Blocker {
+                center,
+                half_extents: half,
+                angle: 0.0,
+                blocks_rays: true,
+            });
+            let (press, start) = if vertical {
+                (Vec2::new(1.0, 0.0), Vec2::new(31.5, 27.0))
+            } else {
+                (Vec2::new(0.0, 1.0), Vec2::new(27.0, 31.5))
+            };
+            let along = Vec2::new(press.y, press.x);
+            for sign in [1.0, -1.0] {
+                let (on_cells, normal) = slide(&cells, start, press, along * sign);
+                let (on_box, _) = slide(&boxed, start, press, along * sign);
+                assert!(
+                    (on_cells - 10.0).abs() < 1e-3,
+                    "{vertical} {sign}: {on_cells}"
+                );
+                assert!((on_cells - on_box).abs() < 1e-3, "{on_cells} {on_box}");
+                // The face normal; at a seam the neighbour's corner can tie it to within
+                // rounding, which tilts it by no more than that.
+                let normal = normal.unwrap();
+                assert!((normal - press * -1.0).length() < 1e-3, "{normal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sight_is_symmetric_through_corners() {
+        for solid in [(1, 0), (0, 1)] {
+            let mut grid = CellGrid::filled(4, 4, OPEN);
+            grid.set(solid.0, solid.1, WALL);
+            let world = CollisionWorld::single(classes(), 1.0, grid, WALL);
+            let (a, b) = (Vec2::new(0.5, 0.5), Vec2::new(1.5, 1.5));
+            assert!(!world.line_of_sight(a, b), "{solid:?}");
+            assert!(!world.line_of_sight(b, a), "{solid:?}");
+            // The other diagonal through the same corner is clear both ways.
+            let (c, d) = (Vec2::new(1.5, 0.5), Vec2::new(0.5, 1.5));
+            let open = if solid == (1, 0) {
+                (d, Vec2::new(2.5, 2.5))
+            } else {
+                (c, Vec2::new(2.5, 2.5))
+            };
+            assert_eq!(
+                world.line_of_sight(open.0, open.1),
+                world.line_of_sight(open.1, open.0)
+            );
+        }
+        let world = CollisionWorld::single(classes(), 1.0, CellGrid::filled(4, 4, OPEN), WALL);
+        assert!(world.line_of_sight(Vec2::new(0.5, 0.5), Vec2::new(2.5, 2.5)));
+        assert!(world.line_of_sight(Vec2::new(2.5, 2.5), Vec2::new(0.5, 0.5)));
+    }
+
+    #[test]
+    fn raycast_prefers_the_nearer_of_cell_and_blocker() {
+        let blocker = |x: f32| Blocker {
+            center: Vec2::new(x, 6.5),
+            half_extents: Vec2::new(0.25, 0.5),
+            angle: 0.0,
+            blocks_rays: true,
+        };
+        let origin = Vec2::new(2.5, 6.5);
+        // A blocker behind the wall (x 8..9) is not hit.
+        let mut world = walled();
+        world.add_blocker(blocker(11.0));
+        let hit = world.raycast(origin, Vec2::new(1.0, 0.0), 100.0).unwrap();
+        assert!((hit.distance - 5.5).abs() < 1e-5, "{hit:?}");
+        // A blocker in front of it is.
+        let mut world = walled();
+        world.add_blocker(blocker(5.0));
+        let hit = world.raycast(origin, Vec2::new(1.0, 0.0), 100.0).unwrap();
+        assert!((hit.distance - 2.25).abs() < 1e-5, "{hit:?}");
+    }
+
+    #[test]
+    fn circle_inside_a_box_leaves_by_the_nearest_face() {
+        let mut world =
+            CollisionWorld::single(classes(), 1.0, CellGrid::filled(16, 16, OPEN), WALL);
+        // 4 m wide and 2 m tall: from (5.3, 5.6) the bottom face is nearest.
+        world.add_blocker(Blocker {
+            center: Vec2::new(5.0, 5.0),
+            half_extents: Vec2::new(2.0, 1.0),
+            angle: 0.0,
+            blocks_rays: true,
+        });
+        let moved = world.move_circle(Vec2::new(5.3, 5.6), 0.2, Vec2::new(0.01, 0.0));
+        assert_eq!(moved.normal, Some(Vec2::new(0.0, 1.0)));
+        assert!((moved.pos.y - 6.2).abs() < 1e-3, "{:?}", moved.pos);
+        assert!((moved.pos.x - 5.31).abs() < 1e-4, "{:?}", moved.pos);
+        assert!(!world.overlaps(moved.pos, 0.2));
+    }
+
+    #[test]
+    fn move_circle_does_not_squeeze_into_a_narrow_gap() {
+        // A gap 0.7 m wide between a box (x up to 9.3) and a cell wall (x from 10).
+        let mut grid = CellGrid::filled(16, 16, OPEN);
+        for row in 5..16 {
+            grid.set(10, row, WALL);
+        }
+        let mut world = CollisionWorld::single(classes(), 1.0, grid, WALL);
+        world.add_blocker(Blocker {
+            center: Vec2::new(9.0, 10.5),
+            half_extents: Vec2::new(0.3, 5.5),
+            angle: 0.0,
+            blocks_rays: true,
+        });
+        for x in [9.5, 9.65, 9.8] {
+            let moved = world.move_circle(Vec2::new(x, 3.0), 0.4, Vec2::new(0.0, 4.0));
+            assert!(moved.blocked);
+            assert!(moved.pos.y < 5.0, "{x}: {:?}", moved.pos);
+            assert!(!world.overlaps(moved.pos, 0.4), "{x}: {:?}", moved.pos);
+        }
+        // A circle that fits goes through.
+        let thin = world.move_circle(Vec2::new(9.65, 3.0), 0.3, Vec2::new(0.0, 4.0));
+        assert!(thin.pos.y > 6.9, "{:?}", thin.pos);
+    }
+
+    #[test]
+    fn malformed_blockers_fail_closed() {
+        let mut world = walled();
+        let flipped = Blocker {
+            center: Vec2::new(4.0, 6.5),
+            half_extents: Vec2::new(-0.5, -0.5),
+            angle: 0.0,
+            blocks_rays: true,
+        };
+        world.add_blocker(flipped);
+        // A negative half-extent is its size.
+        let hit = world
+            .raycast(Vec2::new(1.5, 6.5), Vec2::new(1.0, 0.0), 100.0)
+            .unwrap();
+        assert!((hit.distance - 2.0).abs() < 1e-5, "{hit:?}");
+        // A blocker with a value that is not finite is inert: moves and rays ignore it.
+        let nan = Blocker {
+            half_extents: Vec2::new(f32::NAN, 1.0),
+            ..flipped
+        };
+        assert!(Shape::of(nan).is_none());
+        let mut world = walled();
+        let id = world.insert_blocker(Shape::of(nan));
+        let moved = world.move_circle(Vec2::new(2.0, 2.0), 0.3, Vec2::new(1.0, 0.0));
+        assert!(!moved.blocked);
+        assert_eq!(
+            world.raycast(Vec2::new(1.5, 6.5), Vec2::new(1.0, 0.0), 5.0),
+            None
+        );
+        assert!(world.remove_blocker(id));
+        // `add_blocker` asserts on one in debug builds.
+        let added = std::panic::catch_unwind(move || walled().add_blocker(nan));
+        assert_eq!(added.is_err(), cfg!(debug_assertions));
     }
 }

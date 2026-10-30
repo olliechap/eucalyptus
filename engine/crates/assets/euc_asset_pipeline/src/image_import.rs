@@ -61,8 +61,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
 }
 
 /// Decodes a data image ([`TextureUsage::Data`]): an 8-bit PNG as
-/// RGBA8 with every texel as authored, `srgb` false. Palette and grey PNGs expand exactly. HDR
-/// (EXR), JPEG, KTX2 and 16-bit PNG sources are refused: a data image is 8-bit and lossless.
+/// RGBA8 with every texel as authored, `srgb` false. Palette and 8-bit grey PNGs expand exactly.
+/// HDR (EXR), JPEG, KTX2, 16-bit PNG and grey PNGs below 8 bits are refused: a data image is
+/// 8-bit and lossless.
 pub fn decode_data_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     let refuse = |what: &str| {
         Err(AssetError::Texture(format!(
@@ -81,17 +82,23 @@ pub fn decode_data_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     if !bytes.starts_with(PNG_MAGIC) {
         return refuse("an unknown format");
     }
-    if png_bit_depth(bytes).is_some_and(|depth| depth > 8) {
-        return refuse("a 16-bit PNG");
+    match png_header(bytes) {
+        Some((depth, _)) if depth > 8 => return refuse("a 16-bit PNG"),
+        // Grey below 8 bits is scaled to 0-255 by the decoder, not copied as authored.
+        Some((depth, PNG_GREY)) if depth < 8 => return refuse("a grey PNG below 8 bits"),
+        _ => {}
     }
     let mut texture = decode_png_texture(bytes)?;
     texture.srgb = false;
     Ok(texture)
 }
 
-/// The bit depth in a PNG's IHDR, which is always the first chunk.
-fn png_bit_depth(bytes: &[u8]) -> Option<u8> {
-    (bytes.get(12..16)? == b"IHDR").then(|| bytes.get(24).copied())?
+/// PNG colour type 0: greyscale.
+const PNG_GREY: u8 = 0;
+
+/// The bit depth and colour type in a PNG's IHDR, which is always the first chunk.
+fn png_header(bytes: &[u8]) -> Option<(u8, u8)> {
+    (bytes.get(12..16)? == b"IHDR").then_some((*bytes.get(24)?, *bytes.get(25)?))
 }
 
 /// Decodes a JPEG to sRGB RGBA8.

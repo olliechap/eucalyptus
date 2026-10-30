@@ -437,4 +437,117 @@ mod tests {
         assert_eq!(all.len(), cells.len());
         assert!(smooth_grid_path(&[], center, clear).is_empty());
     }
+
+    /// The cost of walking `cells`: each step's entry cost, times the square root of two
+    /// diagonally.
+    fn path_cost(cells: &[GridCell], cost: &impl Fn(GridCell) -> Option<f32>) -> f32 {
+        cells
+            .windows(2)
+            .map(|w| {
+                let diagonal = w[0].0 != w[1].0 && w[0].1 != w[1].1;
+                cost(w[1]).unwrap()
+                    * if diagonal {
+                        std::f32::consts::SQRT_2
+                    } else {
+                        1.0
+                    }
+            })
+            .sum()
+    }
+
+    /// A plain Dijkstra over a `size` x `size` grid with the same moves, by scanning for the
+    /// cheapest open cell: the reference the search is checked against.
+    fn reference(
+        size: i32,
+        start: GridCell,
+        goal: GridCell,
+        diagonal: bool,
+        cost: &impl Fn(GridCell) -> Option<f32>,
+    ) -> Option<f32> {
+        cost(start)?;
+        let index = |(c, r): GridCell| (r * size + c) as usize;
+        let mut best = vec![f32::INFINITY; (size * size) as usize];
+        let mut done = vec![false; best.len()];
+        best[index(start)] = 0.0;
+        loop {
+            let (cell, g) = (0..size * size)
+                .map(|i| ((i % size, i / size), best[i as usize]))
+                .filter(|(cell, g)| !done[index(*cell)] && g.is_finite())
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            if cell == goal {
+                return Some(g);
+            }
+            done[index(cell)] = true;
+            let steps = if diagonal { &STEPS[..] } else { &STEPS[..4] };
+            for &(dx, dy) in steps {
+                let next = (cell.0 + dx, cell.1 + dy);
+                let Some(enter) = cost(next) else { continue };
+                let step = if dx != 0 && dy != 0 {
+                    if cost((cell.0 + dx, cell.1)).is_none()
+                        || cost((cell.0, cell.1 + dy)).is_none()
+                    {
+                        continue;
+                    }
+                    enter * std::f32::consts::SQRT_2
+                } else {
+                    enter
+                };
+                if g + step < best[index(next)] {
+                    best[index(next)] = g + step;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paths_are_shortest() {
+        const SIZE: i32 = 12;
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32
+        };
+        let mut checked = 0;
+        for _ in 0..200 {
+            let cells: Vec<Option<f32>> = (0..SIZE * SIZE)
+                .map(|_| match next() % 8 {
+                    0 | 1 => None,
+                    n => Some(1.0 + (n % 4) as f32),
+                })
+                .collect();
+            let cost = |(c, r): GridCell| {
+                ((0..SIZE).contains(&c) && (0..SIZE).contains(&r))
+                    .then(|| cells[(r * SIZE + c) as usize])
+                    .flatten()
+            };
+            let pick = |n: u32| {
+                (
+                    (n % SIZE as u32) as i32,
+                    ((n / SIZE as u32) % SIZE as u32) as i32,
+                )
+            };
+            let (start, goal) = (pick(next()), pick(next()));
+            for diagonal in [false, true] {
+                let found = find_grid_path(&query(start, goal, diagonal), cost);
+                let expected = reference(SIZE, start, goal, diagonal, &cost);
+                match (found, expected) {
+                    (GridPath::Found(path), Some(best)) => {
+                        assert_eq!((path[0], *path.last().unwrap()), (start, goal));
+                        assert!(connected(&path, &cost));
+                        let got = path_cost(&path, &cost);
+                        assert!(
+                            (got - best).abs() < 1e-3,
+                            "{start:?} {goal:?}: {got} {best}"
+                        );
+                        checked += 1;
+                    }
+                    (GridPath::Unreachable, None) => {}
+                    (found, expected) => panic!("{start:?} {goal:?}: {found:?} vs {expected:?}"),
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} paths were found");
+    }
 }
