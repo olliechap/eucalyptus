@@ -3,7 +3,9 @@
 //! an [`ArcadeCar`] whose heading is apart from its velocity, so it drifts; a
 //! [`FollowCamera2d`] with a dead zone that hands the canvas a pixel-snapped origin; and a
 //! [`GridPathFollower`] that walks the navigation module's smoothed grid paths and slides off
-//! what blocks it. Bodies move through the tilemap's [`CollisionWorld`].
+//! what blocks it. Bodies move through any [`TopDownWorld`]: the tilemap's
+//! [`CollisionWorld`](euc_tilemap::CollisionWorld) is one, and a game that collides another way
+//! implements the trait for its own world.
 //!
 //! Unlike `euc_gameplay_grid`, which steps a pawn one cell at a time, movement here is free, in
 //! metres. Everything but the camera steps on the fixed tick and is deterministic: trig goes
@@ -19,6 +21,7 @@ mod car;
 mod dir8;
 mod follower;
 mod walker;
+mod world;
 
 #[cfg(test)]
 mod tests;
@@ -28,9 +31,10 @@ pub use car::{ArcadeCar, CarInput, CarParams};
 pub use dir8::Dir8;
 pub use follower::GridPathFollower;
 pub use walker::{Walker, WalkerParams};
+pub use world::TopDownWorld;
 
 use euc_math::Vec2;
-use euc_tilemap::{CollisionWorld, Moved};
+use euc_tilemap::Moved;
 
 /// The smallest radius a body moves with; a radius below it, or not finite, is clamped to it.
 const MIN_RADIUS: f32 = 1e-3;
@@ -114,7 +118,7 @@ fn body_radius(radius: f32) -> f32 {
 
 /// `move_circle` in pieces of at most [`PIECE_RADII`] radii, so no step trips its debug
 /// assertion; `blocked` and the last normal are joined across the pieces.
-fn move_body(world: &CollisionWorld, pos: Vec2, radius: f32, delta: Vec2) -> Moved {
+fn move_body(world: &(impl TopDownWorld + ?Sized), pos: Vec2, radius: f32, delta: Vec2) -> Moved {
     let piece = PIECE_RADII * radius;
     let pieces = (delta.length() / piece).ceil().clamp(1.0, 1024.0);
     let part = delta * (1.0 / pieces);

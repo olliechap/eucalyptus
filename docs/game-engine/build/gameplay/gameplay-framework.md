@@ -946,7 +946,7 @@ length 1.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-33, TILE-06 | todo |
+| P3c | S | GAME-33, TILE-06 | review |
 
 **Scope.** `Walker`, `ArcadeCar` and `GridPathFollower` take `&euc_tilemap::CollisionWorld`, so a
 top-down game that collides another way (free polygons, a physics world, a hex grid) cannot reuse
@@ -962,6 +962,14 @@ when a game asks.
 
 **Spec.** The gameplay-framework spec's top-down section; the tilemap spec's collision queries;
 GAME-33's Review (no renderer, input or ECS dependency still holds).
+
+**Built.** `TopDownWorld` in `world.rs`: `move_circle`, `ground_speed`, `cell_at`, `cell_center`,
+`path_cost` and `min_path_cost`, implemented for `CollisionWorld` in the same file. `Walker::step`,
+`ArcadeCar::step`, `GridPathFollower::plan` and `move_body` take `&(impl TopDownWorld + ?Sized)`,
+so a `CollisionWorld` and a `&dyn TopDownWorld` both work and callers compile unchanged. The sight
+sweep the follower smooths with is `move_circle` in pieces, so the trait needs no ray query.
+`movers_take_any_top_down_world` moves a walker, a car and a plan through a half-plane world that
+is not a `CollisionWorld`; the existing tests pass unchanged.
 
 ## Module rules for implementers
 
