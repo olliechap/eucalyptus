@@ -196,6 +196,12 @@ fn quads_snap_to_whole_pixels_and_carry_blend() {
     assert_eq!((quad.src, quad.dst), ([0, 0, 4, 4], [15, 28]));
     assert_eq!(quad.blend, CanvasBlend::Additive);
     assert_eq!(quad.tint, [1.0, 0.9, 0.5, 1.0]);
+    // A particle at 1.5 m is centred on pixel 24 at 16 pixels a metre.
+    particles.burst(k, [1.5, 1.5], 1, None);
+    let mut out = frame();
+    particles.push_quads(&mut out, [0.0, 0.0], PPM);
+    assert_eq!(out.quads[1].dst, [22, 22]);
+    particles.live.pop();
     // Another scale moves it in pixels, not in the world.
     let mut out = frame();
     particles.push_quads(&mut out, [0.0, 0.0], 8.0);
