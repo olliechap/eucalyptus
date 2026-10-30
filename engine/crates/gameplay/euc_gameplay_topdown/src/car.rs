@@ -39,6 +39,7 @@ pub struct CarParams {
 pub struct ArcadeCar {
     pub pos: Vec2,
     pub vel: Vec2,
+    /// Radians in (-π, π]; `new` and `step` keep it there from a value already in range.
     pub heading: f32,
 }
 

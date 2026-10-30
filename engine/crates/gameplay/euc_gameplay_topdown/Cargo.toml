@@ -16,9 +16,6 @@ euc_nav = { workspace = true }
 euc_tilemap = { workspace = true }
 serde = { workspace = true }
 
-[dev-dependencies]
-ron = { workspace = true }
-
 [lints.rust]
 unsafe_code = "forbid"
 

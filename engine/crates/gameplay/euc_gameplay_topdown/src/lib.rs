@@ -32,7 +32,7 @@ pub use walker::{Walker, WalkerParams};
 use euc_math::Vec2;
 use euc_tilemap::{CollisionWorld, Moved};
 
-/// The smallest radius a body moves with; a radius at or below zero is clamped to it.
+/// The smallest radius a body moves with; a radius below it, or not finite, is clamped to it.
 const MIN_RADIUS: f32 = 1e-3;
 /// The longest piece of one move handed to `move_circle`, in radii (its own limit is 32).
 const PIECE_RADII: f32 = 16.0;

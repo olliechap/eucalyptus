@@ -502,6 +502,23 @@ fn car_heading_wraps_at_pi() {
         1e-5
     ));
     assert_eq!(ArcadeCar::new(Vec2::ZERO, f32::NAN).heading, 0.0);
+    // One tick's yaw is clamped to π, and a step that lands on exactly -π wraps to π.
+    let mut spin = ArcadeCar::new(Vec2::new(100.0, 100.0), 0.0);
+    spin.vel = Vec2::new(8.0, 0.0);
+    spin.step(
+        &CarParams {
+            turn_rate: 1000.0,
+            turn_speed: 0.0,
+            ..p
+        },
+        CarInput {
+            steer: -1.0,
+            ..Default::default()
+        },
+        DT,
+        &w,
+    );
+    assert_eq!(spin.heading, PI);
 }
 
 #[test]
@@ -748,7 +765,10 @@ fn follower_walks_a_corridor_to_the_goal() {
         "##########",
     ]);
     let mut follower = GridPathFollower::new(30);
-    let to = Vec2::new(7.5, 4.5);
+    let to = Vec2::new(7.8, 4.2);
+    // A path to the goal's cell ends at `to` itself, not at the cell's centre.
+    follower.plan(&w, Vec2::new(1.5, 1.5), to, 0.3, 4096);
+    assert_eq!(follower.points().last(), Some(&to));
     let ticks = walk(&w, &mut follower, Vec2::new(1.5, 1.5), to, 600, |_, _| {});
     assert!(ticks.is_some());
 }
@@ -964,6 +984,24 @@ fn follower_replans_early_when_pinned() {
     assert!(arrived, "{:?}", walker.pos);
     // One early re-plan was enough, and no more than one came within the cadence.
     assert_eq!(early, 1);
+    // Held pinned head-on: the cadence plus at most one early re-plan per cadence.
+    let open_world = open(20, 20);
+    let mut stuck = GridPathFollower::new(10);
+    stuck.plan(&open_world, from, to, 0.3, 4096);
+    let head_on = Moved {
+        pos: from,
+        blocked: true,
+        normal: Some(Vec2::new(-1.0, 0.0)),
+    };
+    let mut plans = 0;
+    for _ in 0..33 {
+        stuck.steer(from, 0.2, Some(&head_on));
+        if stuck.tick() {
+            plans += 1;
+            stuck.plan(&open_world, from, to, 0.3, 4096);
+        }
+    }
+    assert_eq!(plans, 6); // early at 1, cadence at 11, early at 12, 22, 23, 33
 }
 
 /// A walker, a car and a follower driven by fixed inputs; the bits of their final states.
@@ -1017,6 +1055,7 @@ fn run_bits() -> Vec<u32> {
 
 #[test]
 fn ticks_repeat_exactly() {
+    // Strict mode stays on for the rest of this test binary; the other tests use tolerances.
     euc_math::det::set_strict(true);
     let first = run_bits();
     assert_eq!(first, run_bits());

@@ -927,6 +927,14 @@ rules (wanted levels, spawns, chase directors) stay out; y-down throughout. A pl
 `max_expansions` × the neighbour count × the number of blockers in cost calls, because
 `path_cost` scans blockers linearly; stagger followers' cadences when many plan together.
 
+**Built.** The crate `euc_gameplay_topdown` (layer 4, shared, ships): `Dir8` in `dir8.rs`,
+`Walker` and `WalkerParams` in `walker.rs`, `ArcadeCar`, `CarParams` and `CarInput` in `car.rs`,
+`FollowCamera2d` in `camera.rs` and `GridPathFollower` in `follower.rs`, with the shared guards and
+`move_body` in `lib.rs`. Sim trig is `euc_math::det` only; the camera alone uses platform `exp`, on
+the frame clock. `tests.rs` covers each step rule, the guards, the follower's planning, smoothing
+and early re-plan limit, and `ticks_repeat_exactly` against bits recorded in strict mode.
+Provisional on: TILE-06 (review), NAV-14 (review).
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.
