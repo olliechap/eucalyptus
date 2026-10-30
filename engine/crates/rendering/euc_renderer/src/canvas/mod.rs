@@ -1289,6 +1289,35 @@ mod tests {
     }
 
     #[test]
+    fn rotated_stamps_keep_their_corners() {
+        let t = CanvasTexture(0);
+        // A sheet frame's anchor pivot, turned and flipped: the ink keeps the quad's corners.
+        let stamp = CanvasQuad::new(t, [0, 0, 4, 2], [5, 3])
+            .sized([8, 4])
+            .pivoted([1.0, 3.0])
+            .flipped_x(true)
+            .rotated(0.7);
+        let mut frame = CanvasFrame::new(16, 16);
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        frame.ink([0.0, 0.0, 0.0, 1.0]).stamp(stamp);
+        let known = HashMap::from([(0, (4, 2))]).into();
+        let (verts, _) = coverage_vertices(&frame, &frame.inks[0], &known);
+        let want = stamp.corners().map(canvas_clip(&frame));
+        assert_ne!(
+            want,
+            CanvasQuad {
+                transform: IDENTITY,
+                ..stamp
+            }
+            .corners()
+            .map(canvas_clip(&frame))
+        );
+        for (k, i) in [0usize, 1, 2, 0, 2, 3].into_iter().enumerate() {
+            assert_eq!(verts[k * 8..k * 8 + 2], want[i], "vertex {k}");
+        }
+    }
+
+    #[test]
     fn soft_disc_is_added_once() {
         let canvas = Canvas2d::default();
         let disc = canvas.soft_disc().unwrap();

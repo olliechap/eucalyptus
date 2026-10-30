@@ -6,6 +6,7 @@ use euc_renderer::{
     cycle_palette, light_at, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade,
     CanvasLight, CanvasLighting, CanvasQuad, InkLayer, InstanceDesc, MaterialParams, MeshData,
     PipelineKind, Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
+    PALETTE_ENTRIES,
 };
 use euc_rhi::{Device, Format};
 
@@ -841,4 +842,96 @@ fn indexed_quads_blend_like_rgba() {
         canvas.submit(with(&base, indexed));
         assert_eq!(capture(&mut r, &view), want);
     }
+}
+
+#[test]
+fn indices_past_the_palette_are_transparent() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    let two = canvas
+        .add_palette(&[[255, 0, 0, 255], [0, 255, 0, 255]])
+        .unwrap();
+    let t = canvas
+        .add_indexed_texture(4, 1, vec![0, 1, 2, 255], two)
+        .unwrap();
+    let mut frame = CanvasFrame::new(4, 1);
+    frame.clear = [0.0, 0.0, 1.0, 1.0];
+    frame.push(CanvasQuad::new(t, [0, 0, 4, 1], [0, 0]));
+    canvas.submit(frame.clone());
+    let image = capture(&mut r, &view);
+    let got: Vec<_> = (0..4).map(|x| rgb(&image, 4, x, 0)).collect();
+    assert_eq!(got, [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 255]]);
+    // A full palette: index 255 reads entry 255.
+    let mut full = vec![[0, 0, 0, 255]; PALETTE_ENTRIES];
+    full[255] = [10, 200, 30, 255];
+    let full = canvas.add_palette(&full).unwrap();
+    frame.quads[0] = frame.quads[0].with_palette(full);
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 4, 3, 0), [10, 200, 30]);
+}
+
+#[test]
+fn turned_atlas_frames_never_show_their_neighbour() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 24, 24);
+    let palette = canvas
+        .add_palette(&[[0; 4], [255, 0, 0, 255], [0, 255, 0, 255]])
+        .unwrap();
+    // Frame A (red) at x 0..4, frame B (green) at x 4..8.
+    let atlas: Vec<u8> = (0..4).flat_map(|_| [1, 1, 1, 1, 2, 2, 2, 2]).collect();
+    let t = canvas.add_indexed_texture(8, 4, atlas, palette).unwrap();
+    for (k, angle) in [0.3f32, 1.1, 2.0, 2.9, 4.0, 5.5].into_iter().enumerate() {
+        for (flip, size) in [(false, [9, 7]), (true, [13, 13]), (false, [5, 11])] {
+            let mut frame = CanvasFrame::new(24, 24);
+            frame.push(
+                CanvasQuad::new(t, [0, 0, 4, 4], [4, 4])
+                    .sized(size)
+                    .flipped_x(flip)
+                    .rotated(angle + k as f32 * 0.01),
+            );
+            canvas.submit(frame);
+            let image = capture(&mut r, &view);
+            let pixels: Vec<_> = image.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
+            assert!(
+                !pixels.iter().any(|p| p[1] > p[0] && p[1] > 128),
+                "frame B shows at angle {angle}, flip {flip}, size {size:?}"
+            );
+            assert!(pixels.contains(&[255, 0, 0]), "frame A is drawn");
+        }
+    }
+}
+
+#[test]
+fn indexed_src_past_the_texture_reads_the_edge() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    // Index 0 is transparent, so a read outside the texture that came back as 0 would show.
+    let palette = canvas
+        .add_palette(&[[0; 4], [255, 0, 0, 255], [0, 255, 0, 255]])
+        .unwrap();
+    let indexed = canvas
+        .add_indexed_texture(2, 1, vec![1, 2], palette)
+        .unwrap();
+    let plain = canvas
+        .add_texture(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255])
+        .unwrap();
+    let draw = |texture| {
+        let mut frame = CanvasFrame::new(4, 1);
+        frame.clear = [0.0, 0.0, 1.0, 1.0];
+        frame.push(CanvasQuad::new(texture, [0, 0, 4, 1], [0, 0]));
+        frame
+    };
+    canvas.submit(draw(plain));
+    let want = capture(&mut r, &view);
+    canvas.submit(draw(indexed));
+    let got = capture(&mut r, &view);
+    assert_eq!(got, want, "both clamp to the edge texel");
+    assert_eq!(rgb(&got, 4, 3, 0), [0, 255, 0]);
 }
