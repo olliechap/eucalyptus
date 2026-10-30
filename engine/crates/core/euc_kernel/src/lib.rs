@@ -562,14 +562,20 @@ fn worker_loop(shared: &Shared) {
 }
 
 impl Drop for JobSystem {
-    /// Finishes every queued job, then joins the workers.
+    /// Finishes every queued job, then joins the workers. Dropped on one of its own workers (a
+    /// job held the last reference), it does not join that thread, which would fail: the worker
+    /// keeps its own reference to the queue, finishes its job, finds the queue shut down and
+    /// ends on its own.
     fn drop(&mut self) {
         lock(&self.shared.queue).shutdown = true;
         self.shared.work.notify_all();
         // With no workers (shuffle mode) the queue drains here.
         while self.shared.help() {}
+        let current = std::thread::current().id();
         for handle in self.workers.drain(..) {
-            let _ = handle.join();
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -1409,6 +1415,36 @@ mod tests {
             priority,
             tag: MemTag::Kernel,
         }
+    }
+
+    #[test]
+    fn a_job_can_drop_the_last_reference_to_its_pool() {
+        let jobs = Arc::new(JobSystem::new(2));
+        let (go, wait_go) = std::sync::mpsc::channel::<()>();
+        let (done, wait_done) = std::sync::mpsc::channel::<()>();
+        let held = Arc::clone(&jobs);
+        let dropper = jobs.spawn(desc(TaskPriority::High), move || {
+            wait_go.recv().unwrap();
+            // The last reference: the pool drops on this worker.
+            drop(held);
+            done.send(()).unwrap();
+        });
+        let ran = Arc::new(AtomicUsize::new(0));
+        let queued: Vec<JobHandle> = (0..3)
+            .map(|_| {
+                let ran = Arc::clone(&ran);
+                jobs.spawn(desc(TaskPriority::Normal), move || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        drop(jobs);
+        go.send(()).unwrap();
+        wait_done.recv().unwrap();
+        dropper.wait();
+        assert!(!dropper.panicked());
+        queued.iter().for_each(JobHandle::wait);
+        assert_eq!(ran.load(Ordering::SeqCst), 3, "the queued jobs still ran");
     }
 
     #[test]

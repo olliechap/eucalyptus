@@ -453,7 +453,8 @@ struct SchedState {
     /// priority order, then admission order.
     stage: [BTreeMap<(std::cmp::Reverse<usize>, u64), Staged>; 2],
     /// Decode jobs outstanding in each class, at most the pool's workers, so a job's `scope`
-    /// wait can nest only the other outstanding decode jobs, never the backlog.
+    /// wait can nest only the other outstanding decode jobs, never the backlog. Each job
+    /// decodes one read, so a nested job returns after it.
     stage_jobs: [usize; 2],
     stage_seq: u64,
     paused: bool,
@@ -472,46 +473,6 @@ struct Shared {
     stats: Counters,
     /// The decode stage's pool ([`Io::with_jobs`]).
     jobs: RwLock<Option<Arc<JobSystem>>>,
-    /// Decode jobs not yet ended; `Io::drop` waits for them. Apart from `Shared`, so a job
-    /// signals its end after it has dropped its references to `Shared` and the pool.
-    outstanding: Arc<Outstanding>,
-}
-
-/// A count of decode jobs and a condition to wait for none.
-#[derive(Default)]
-struct Outstanding {
-    count: Mutex<usize>,
-    zero: Condvar,
-}
-
-impl Outstanding {
-    fn lock(&self) -> MutexGuard<'_, usize> {
-        self.count
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    fn add(&self) {
-        *self.lock() += 1;
-    }
-
-    fn done(&self) {
-        let mut count = self.lock();
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.zero.notify_all();
-        }
-    }
-
-    fn wait_none(&self) {
-        let mut count = self.lock();
-        while *count > 0 {
-            count = self
-                .zero
-                .wait(count)
-                .unwrap_or_else(|poison| poison.into_inner());
-        }
-    }
 }
 
 /// A read in the decode stage, waiting for a job.
@@ -571,7 +532,6 @@ impl Io {
             config,
             stats: Counters::default(),
             jobs: RwLock::new(None),
-            outstanding: Arc::default(),
         });
         let threads = (0..config.threads.max(1))
             .map(|index| {
@@ -705,10 +665,10 @@ impl Drop for Io {
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
-        // A read the IO threads finished meanwhile; then the decode jobs, which stop before
-        // their next block, so no job holds the last reference to the pool.
+        // A read the IO threads staged meanwhile. Decode jobs are not waited for: each stops
+        // before its next block, and a job that holds the last reference to the pool drops it
+        // safely (`JobSystem::drop` never joins its own thread).
         cancel_stage(&self.shared, &mut self.shared.lock());
-        self.shared.outstanding.wait_none();
     }
 }
 
@@ -879,21 +839,11 @@ fn io_thread(shared: &Arc<Shared>) {
                 let spawn = state.stage_jobs[class] < jobs.worker_count();
                 if spawn {
                     state.stage_jobs[class] += 1;
-                    shared.outstanding.add();
                 }
                 drop(state);
                 shared.work.notify_all();
                 if spawn {
-                    let job_shared = Arc::clone(shared);
-                    let pool = Arc::clone(&jobs);
-                    let outstanding = Arc::clone(&shared.outstanding);
-                    jobs.spawn(
-                        JobDesc {
-                            priority,
-                            ..DECODE_REQUEST_JOB
-                        },
-                        move || decode_job(job_shared, pool, class, outstanding),
-                    );
+                    spawn_decode_job(StageSlot::new(shared, class), &jobs);
                 }
             }
             None => {
@@ -946,73 +896,85 @@ fn stage_takes_jobs(workers: usize, mode: JobMode) -> bool {
     workers > 0 && !matches!(mode, JobMode::Shuffle { .. })
 }
 
-/// One decode job: takes its class's next staged read until none is left. Ends by dropping
-/// its references to `Shared` and the pool, then telling `outstanding`, so `Io::drop`, which
-/// waits for it, holds the last reference and the pool is never dropped on its own worker.
-fn decode_job(
+/// A decode job's place in its class's count. Made before the job is spawned and moved into
+/// it, so a job dropped without running still gives its place back.
+struct StageSlot {
     shared: Arc<Shared>,
-    pool: Arc<JobSystem>,
     class: usize,
-    outstanding: Arc<Outstanding>,
-) {
-    /// Releases the job's slot if it panicked, then its references, then its count.
-    struct Exit {
-        shared: Option<Arc<Shared>>,
-        pool: Option<Arc<JobSystem>>,
-        class: usize,
-        ended: bool,
-        outstanding: Arc<Outstanding>,
-    }
-    impl Drop for Exit {
-        fn drop(&mut self) {
-            if !self.ended
-                && let Some(shared) = &self.shared
-            {
-                let mut state = shared.lock();
-                state.stage_jobs[self.class] = state.stage_jobs[self.class].saturating_sub(1);
-                drop(state);
-                shared.work.notify_all();
-            }
-            self.shared = None;
-            self.pool = None;
-            self.outstanding.done();
+    /// The place passed to a successor, or already given back.
+    released: bool,
+}
+
+impl StageSlot {
+    fn new(shared: &Arc<Shared>, class: usize) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            class,
+            released: false,
         }
     }
-    let priority = if class == 0 {
+}
+
+impl Drop for StageSlot {
+    fn drop(&mut self) {
+        if !self.released {
+            let mut state = self.shared.lock();
+            state.stage_jobs[self.class] = state.stage_jobs[self.class].saturating_sub(1);
+            drop(state);
+            self.shared.work.notify_all();
+        }
+    }
+}
+
+/// The decode priority of a stage class.
+fn class_priority(class: usize) -> TaskPriority {
+    if class == 0 {
         TaskPriority::High
     } else {
         TaskPriority::Background
-    };
-    let mut exit = Exit {
-        shared: Some(shared),
-        pool: Some(pool),
-        class,
-        ended: false,
-        outstanding,
-    };
-    loop {
-        let (Some(shared), Some(pool)) = (exit.shared.as_deref(), exit.pool.as_deref()) else {
-            return;
-        };
-        let staged = {
-            let mut state = shared.lock();
-            let next = state.stage[class].pop_first().map(|(_, staged)| staged);
-            if next.is_none() {
-                state.stage_jobs[class] -= 1;
-            }
-            next
-        };
-        let Some(staged) = staged else {
-            exit.ended = true;
-            return;
-        };
+    }
+}
+
+fn spawn_decode_job(slot: StageSlot, pool: &Arc<JobSystem>) {
+    let job_pool = Arc::clone(pool);
+    pool.spawn(
+        JobDesc {
+            priority: class_priority(slot.class),
+            ..DECODE_REQUEST_JOB
+        },
+        move || decode_job(slot, job_pool),
+    );
+}
+
+/// One decode job: decodes its class's next staged read, then hands its place to a successor
+/// at the back of the lane while reads wait, or gives it back. One read a job, so a job run
+/// inside another's `scope` wait returns after one read, and `High` work queued meanwhile is
+/// picked up first.
+fn decode_job(mut slot: StageSlot, pool: Arc<JobSystem>) {
+    let class = slot.class;
+    let staged = slot.shared.lock().stage[class].pop_first().map(|(_, s)| s);
+    if let Some(staged) = staged {
         decode_and_finish(
-            shared,
+            &slot.shared,
             staged.items,
             staged.blocks,
             staged.lo,
-            Some((pool, priority)),
+            Some((&pool, class_priority(class))),
         );
+    }
+    let hand_on = {
+        let mut state = slot.shared.lock();
+        let more = !state.stage[class].is_empty() && !state.shutdown;
+        if !more {
+            state.stage_jobs[class] = state.stage_jobs[class].saturating_sub(1);
+        }
+        more
+    };
+    slot.released = true;
+    if hand_on {
+        spawn_decode_job(StageSlot::new(&slot.shared, class), &pool);
+    } else {
+        slot.shared.work.notify_all();
     }
 }
 

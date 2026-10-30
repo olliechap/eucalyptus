@@ -243,10 +243,18 @@ fn io_threads_never_decode() {
 #[derive(Default)]
 struct Priorities(Mutex<Vec<TaskPriority>>);
 
+impl Priorities {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<TaskPriority>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 impl ProfilerHooks for Priorities {
     fn job_begin(&self, name: &'static str, priority: TaskPriority) {
         if name == "euc.io.decode" {
-            self.0.lock().unwrap().push(priority);
+            self.lock().push(priority);
         }
     }
 }
@@ -254,10 +262,7 @@ impl ProfilerHooks for Priorities {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn decode_priority_follows_the_request() {
-    let jobs = Arc::new(JobSystem::new(2));
-    let seen = Arc::new(Priorities::default());
-    jobs.set_profiler(Arc::clone(&seen) as Arc<dyn ProfilerHooks>);
-    let io = io_over(pack(assets()), config(), Some(jobs));
+    let bytes = pack(assets());
     let want = [
         (IoPriority::Critical, TaskPriority::High),
         (IoPriority::Visible, TaskPriority::High),
@@ -266,11 +271,16 @@ fn decode_priority_follows_the_request() {
         (IoPriority::Background, TaskPriority::Background),
     ];
     for (priority, decode) in want {
+        // A fresh pool for each read, so the read has exactly one decode job.
+        let jobs = Arc::new(JobSystem::new(2));
+        let seen = Arc::new(Priorities::default());
+        jobs.set_profiler(Arc::clone(&seen) as Arc<dyn ProfilerHooks>);
+        let io = io_over(bytes.clone(), config(), Some(jobs));
         let handle = io.request(IoRequest::asset(ONE, 0, priority));
         wait(&handle).unwrap();
-        assert_eq!(seen.0.lock().unwrap().last(), Some(&decode), "{priority:?}");
+        drop(io);
+        assert_eq!(*seen.lock(), [decode], "{priority:?}");
     }
-    assert_eq!(seen.0.lock().unwrap().len(), 5);
 }
 
 #[test]
@@ -411,12 +421,81 @@ fn dropping_io_cancels_reads_in_the_decode_stage() {
         let stats = io.stats();
         stats.queued == 0 && stats.in_flight == 0 && stats.stored_bytes > 0
     });
-    // The drop waits for the decode job, which runs once the gate opens.
-    let dropping = std::thread::spawn(move || drop(io));
-    until("the cancel", || handle.status() == RequestStatus::Cancelled);
+    drop(io);
+    assert_eq!(handle.status(), RequestStatus::Cancelled);
     assert_eq!(wait(&handle), Err(IoError::Cancelled));
     gate.open();
-    dropping.join().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn io_dropped_on_its_pools_only_worker_returns() {
+    let jobs = Arc::new(JobSystem::new(1));
+    let io = io_over(pack(assets()), config(), Some(Arc::clone(&jobs)));
+    let gate = Gate::hold(&jobs);
+    let handle = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    until("the read to reach the decode stage", || {
+        let stats = io.stats();
+        stats.queued == 0 && stats.in_flight == 0 && stats.stored_bytes > 0
+    });
+    // Runs before the queued decode job, on the pool's only worker.
+    let dropper = jobs.spawn(
+        JobDesc {
+            name: "test.drop_io",
+            priority: TaskPriority::Critical,
+            tag: euc_memory::MemTag::Untagged,
+        },
+        move || drop(io),
+    );
+    gate.open();
+    until("the drop to return", || dropper.is_done());
+    assert!(!dropper.panicked());
+    assert_eq!(wait(&handle), Err(IoError::Cancelled));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn visible_decode_is_not_held_behind_a_background_backlog() {
+    let mut all = assets();
+    all.extend(backlog_assets(50));
+    let bytes = pack(all);
+    let expect = reader(bytes.clone());
+    assert_eq!(expect.level_block_count(MULTI, 0), 7);
+    let config = IoConfig {
+        threads: 2,
+        max_in_flight_bytes: u64::MAX,
+        ..IoConfig::default()
+    };
+    let jobs = Arc::new(JobSystem::new(2));
+    let io = io_over(bytes, config, Some(Arc::clone(&jobs)));
+    let gates = [Gate::hold(&jobs), Gate::hold(&jobs)];
+    let source = |n: u128| (AssetId(100 + n % 50), 65_530, 16);
+    let backlog: Vec<RequestHandle> = (0..2_000u128)
+        .map(|n| {
+            let (id, offset, len) = source(n);
+            io.request(IoRequest {
+                source: IoSource::AssetRange { id, offset, len },
+                ..IoRequest::asset(id, 0, IoPriority::Background)
+            })
+        })
+        .collect();
+    let staged = || {
+        let stats = io.stats();
+        stats.queued == 0 && stats.in_flight == 0
+    };
+    until("the backlog to reach the decode stage", staged);
+    let visible = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    until("the visible read to reach the decode stage", staged);
+    gates.iter().for_each(Gate::open);
+    assert_eq!(
+        wait(&visible).unwrap(),
+        expect.read_level(MULTI, 0).unwrap()
+    );
+    let at = visible.completion_index().unwrap();
+    assert!(at <= 3, "the visible read finished at {at} of 2001");
+    for handle in &backlog {
+        wait(handle).unwrap();
+    }
 }
 
 /// Assets of three blocks each, for many small ranges that each decode two blocks.
@@ -440,9 +519,15 @@ fn decode_backlog_is_bounded() {
         max_in_flight_bytes: u64::MAX,
         ..IoConfig::default()
     };
-    let jobs = Arc::new(JobSystem::new(1));
-    let io = io_over(bytes, config, Some(Arc::clone(&jobs)));
-    let gate = Gate::hold(&jobs);
+    for workers in [1, 4] {
+        backlog_on(&bytes, &expect, config, workers);
+    }
+}
+
+fn backlog_on(bytes: &[u8], expect: &PackageReader, config: IoConfig, workers: usize) {
+    let jobs = Arc::new(JobSystem::new(workers));
+    let io = io_over(bytes.to_vec(), config, Some(Arc::clone(&jobs)));
+    let gates: Vec<Gate> = (0..workers).map(|_| Gate::hold(&jobs)).collect();
     // Ranges across the first block boundary of each asset in turn: two blocks each.
     let source = |n: u128| (AssetId(100 + n % 50), 65_530, 16);
     let handles: Vec<RequestHandle> = (0..5_000u128)
@@ -458,60 +543,25 @@ fn decode_backlog_is_bounded() {
         let stats = io.stats();
         stats.queued == 0 && stats.in_flight == 0
     });
-    gate.open();
+    gates.iter().for_each(Gate::open);
     for (n, handle) in handles.iter().enumerate() {
         let (id, offset, len) = source(n as u128);
         assert_eq!(
             wait(handle).unwrap(),
             expect.read_range(id, offset, len).unwrap(),
-            "read {n}"
+            "read {n} on {workers} workers"
         );
     }
-    // First in, first out within a class: the first read is not left to the end.
+    // First in, first out within a class: the first read is not left to the end. On one
+    // worker it finishes first or second. On four, the OS schedules the workers, so others can
+    // finish several reads while the first one's worker waits for a CPU; a job that looped
+    // through the backlog finished it near the end (3,998th of 4,000).
     let first = handles[0].completion_index().unwrap();
-    assert!(first <= 1, "the first read finished at {first}");
-}
-
-/// Panics on pool workers since [`count_worker_panics`] was first called.
-static WORKER_PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-fn count_worker_panics() {
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    HOOK.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let worker = std::thread::current()
-                .name()
-                .is_some_and(|name| name.starts_with("euc-worker"));
-            if worker {
-                WORKER_PANICS.fetch_add(1, Ordering::SeqCst);
-            }
-            previous(info);
-        }));
-    });
-}
-
-#[test]
-#[cfg_attr(miri, ignore)]
-fn dropping_the_pool_first_does_not_join_a_worker_from_itself() {
-    count_worker_panics();
-    let jobs = Arc::new(JobSystem::new(1));
-    let io = io_over(pack(assets()), config(), Some(Arc::clone(&jobs)));
-    let gate = Gate::hold(&jobs);
-    let handle = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
-    until("the read to reach the decode stage", || {
-        let stats = io.stats();
-        stats.queued == 0 && stats.in_flight == 0 && stats.stored_bytes > 0
-    });
-    // The client's order before the fix: the pool, then the content's `Io`, then the handle.
-    drop(jobs);
-    let dropping = std::thread::spawn(move || {
-        drop(io);
-        drop(handle);
-    });
-    gate.open();
-    dropping.join().unwrap();
-    assert_eq!(WORKER_PANICS.load(Ordering::SeqCst), 0);
+    let most = if workers == 1 { 1 } else { 63 };
+    assert!(
+        first <= most,
+        "the first read finished at {first} on {workers} workers"
+    );
 }
 
 #[test]

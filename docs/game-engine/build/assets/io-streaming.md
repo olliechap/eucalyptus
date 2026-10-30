@@ -242,6 +242,8 @@ the file as well as decode while the IO thread waits in `JobSystem::scope`.
   (additive).
 - `euc_asset_pipeline/src/content.rs`: `Content::open_with_jobs`. `euc_client/src/client.rs`: one
   `Arc<JobSystem>`, passed to `Content::open_with_jobs` and kept as `Client::jobs`.
+- `euc_kernel`: `JobSystem::drop` skips the worker it runs on. (Added by
+  `reviews/io12-pr241-review.md`, recheck R2.)
 - `tests/compression.rs`: `bench_zstd_parallel` through `Io`; the tests below.
 
 **API.**
@@ -338,9 +340,12 @@ impl Client {
    waits on these), the IO thread puts the read in the stage's own queue (by the request's
    priority, then admission order) and spawns a job with `JobSystem::spawn` (never `scope` on an
    IO thread) only while its class has fewer than `worker_count()` decode jobs outstanding; each
-   job takes the next read of its class from the queue in a loop and ends when none is left.
-   An outer job can then nest only the other outstanding decode jobs, so the depth stays below
-   2 × workers whatever the backlog. Jobs are named as `DECODE_JOB`, at the module spec's
+   job decodes the next read of its class from the queue, then, while more are queued, spawns a
+   successor at the same priority that takes its place, and otherwise gives its place back. An
+   outer job can then nest only the other outstanding decode jobs, each for one read, so the
+   depth stays below 2 × workers whatever the backlog, and `High` work queued meanwhile is
+   picked up first. (Recheck R1: a job that looped through its queue held a `Visible` read
+   behind the `Background` backlog.) Jobs are named as `DECODE_JOB`, at the module spec's
    mapping: `Critical` and `Visible` → `TaskPriority::High`; `Near`, `Prefetch` and `Background`
    → `TaskPriority::Background`. (Amended by `reviews/io12-pr241-review.md`, blocker 1: one job
    per request nested without limit on one worker's stack.) A one-block request decodes in that
@@ -361,10 +366,11 @@ impl Client {
    sizes (loose files, memory mounts) is admitted as today and charged its bytes when read.
    `Critical` reads keep their thread reserve and are admitted past both counters (rule 2).
 5. Cancel and shutdown. A request cancelled during decode stops before its next block, drops its
-   buffer and releases both charges. `Io::drop` marks requests in the stage `Cancelled` and waits
-   for the stage's jobs, which stop before their next block, so a job never holds the last
-   reference to the pool. (Amended by `reviews/io12-pr241-review.md`, blocker 2: the pool is one
-   of the `Arc`s a job holds, and dropping it on its own worker joins that worker.)
+   buffer and releases both charges. `Io::drop` marks the requests in the stage `Cancelled` and
+   finishes the ones no job has taken; it does not wait. A job that holds the last reference to
+   the pool drops it safely (`JobSystem::drop` never joins its own thread). (Amended by
+   `reviews/io12-pr241-review.md`, recheck R2, replacing blocker 2's "waits for the stage's
+   jobs", which could deadlock.)
 6. Deadline misses and `residency.admit` are recorded when the decode completes, since that is
    when the request finishes. `decode_ns` uses the wall clock on the decoding thread (IO owns
    real time).
@@ -402,8 +408,14 @@ impl Client {
   stage, the gate opened: its status is `Cancelled` and both counters are 0.
 - `decode_backlog_is_bounded`: a 1-worker pool held by a gate; 5,000 multi-block requests in the
   stage; then the gate opens. Every request completes with the right bytes (no overflow), and the
-  first request submitted is among the first two to complete. (Added by
-  `reviews/io12-pr241-review.md`, blocker 1.)
+  first request submitted is among the first two to complete. With 4 workers it is among the
+  first 64, since the OS schedules the workers (a looping job finished it 3,998th). (Added by
+  `reviews/io12-pr241-review.md`, blocker 1 and recheck R1.)
+- `visible_decode_is_not_held_behind_a_background_backlog`: both workers of a 2-worker pool held
+  by gates, 2,000 `Background` reads staged, then a 7-block `Visible` read; once the gates open
+  the `Visible` read is among the first 4 to finish. (Recheck R1.)
+- `io_dropped_on_its_pools_only_worker_returns`, and `dropping_io_cancels_reads_in_the_decode_stage`
+  with the drop on the test thread. (Recheck R2.)
 - `content_package_reads_decode_on_jobs` (euc_asset_pipeline): `Content::open_with_jobs` on a
   cooked package loads a texture and a scene byte-identical to `Content::open`'s; the `Io`'s
   stats show decodes and no IO-thread decodes.
@@ -460,13 +472,15 @@ sizes fit." The spec's row says the same.
   - A `Blocks` read goes to the stage's queue for its class (`High` or `Background`), by request
     priority, then admission order, when `stage_takes_jobs` finds workers and no shuffle mode;
     otherwise it decodes on the IO thread (`io_thread_decodes`). The IO thread spawns an
-    `euc.io.decode` job only while the class has fewer than `worker_count()` outstanding; each
-    job takes reads from the queue until none is left (review blocker 1).
+    `euc.io.decode` job only while the class has fewer than `worker_count()` outstanding. Each
+    job decodes one read, then hands its place to a successor while reads wait (review blocker
+    1, recheck R1). A job's place (`StageSlot`) is made before the spawn and moved into it, so a
+    job dropped unrun still gives it back.
   - A coalesced group decodes the union once and `split_group` cuts each request's part.
-  - `Io::drop` cancels the requests in the stage, finishes the ones no job has taken, and waits
-    for the jobs, which stop before their next block. A job drops its references to `Shared` and
-    the pool before it reports its end, so the pool is never dropped on its own worker (review
-    blocker 2). `Client::jobs` is declared after `content`.
+  - `Io::drop` cancels the requests in the stage and finishes the ones no job has taken; it does
+    not wait. `euc_kernel`'s `JobSystem::drop` skips the worker it runs on, so a decode job that
+    holds the last reference to the pool drops it safely (review blocker 2, recheck R2).
+    `Client::jobs` is declared after `content`.
   - `IoStats` and the `io_stats` tool gain `stored_bytes`, `decodes`, `io_thread_decodes` and
     `decode_ns`.
 - `Content::open_with_jobs`. The client builds `job_pool` from `kernel.workers`, opens its content
@@ -474,11 +488,15 @@ sizes fit." The spec's row says the same.
   `IoSettings`.
 
 Tests:
-- `tests/decode_stage.rs`, 10 tests: the review's six; `dropping_io_cancels_reads_in_the_decode_stage`;
-  and, from the PR review, `decode_backlog_is_bounded`,
-  `dropping_the_pool_first_does_not_join_a_worker_from_itself` and
-  `admission_charges_under_one_lock`. `read_everything` also reads a path range through the
-  package;
+- `tests/decode_stage.rs`, 11 tests: the review's six; `dropping_io_cancels_reads_in_the_decode_stage`;
+  and, from the PR review, `decode_backlog_is_bounded` (1 and 4 workers),
+  `admission_charges_under_one_lock`, `visible_decode_is_not_held_behind_a_background_backlog`
+  and `io_dropped_on_its_pools_only_worker_returns`. `read_everything` also reads a path range
+  through the package. `decode_priority_follows_the_request` builds a pool and an `Io` for each
+  priority;
+- `tests/decode_pool_drop.rs`: `dropping_the_pool_first_does_not_join_a_worker_from_itself`, in
+  its own file so its worker-panic counter sees no other test;
+- `a_job_can_drop_the_last_reference_to_its_pool` (`euc_kernel`);
 - `a_cancel_stops_the_decode_before_its_next_block` (`package.rs`) and
   `the_decode_stage_skips_pools_that_cannot_take_jobs` (`sched.rs`);
 - `content_package_reads_decode_on_jobs` in the cook tests;
@@ -498,7 +516,10 @@ fixes, the first PR head (`71da76b9`) and the fixed head ran in turn on one VM:
 
 The bench makes one request at a time, so the bounded stage does not change it. On this VM the
 numbers vary from run to run (the fixed head's runs ranged from 1.50 to 1.93 GB/s over nine
-runs); every run was at or above the 1.5 GB/s hard limit. The reviewer measured 2.60 and
+runs); every run was at or above the 1.5 GB/s hard limit. After the recheck fixes, two more runs on the
+same VM gave 1.60 and 1.53 GB/s (`bench_zstd_io_thread` 0.60 and 0.59 GB/s); the reviewer found
+main and the PR equal, at about 2.45 GB/s, on a faster VM. No cloud-VM samples go into
+`verify/baselines`. The reviewer measured 2.60 and
 2.63 GB/s on a faster VM, against 2.40 and 2.25 GB/s for main's old `PackageMount` path.
 
 Mutations:
