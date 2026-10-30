@@ -3,6 +3,7 @@ name = "euc_engine_mcp"
 description = "The engine's MCP server: every agent surface, served to any harness over stdio."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

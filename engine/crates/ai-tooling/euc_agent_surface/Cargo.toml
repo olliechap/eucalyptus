@@ -3,6 +3,7 @@ name = "euc_agent_surface"
 description = "One tool catalogue over the engine that any agent harness can drive."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
