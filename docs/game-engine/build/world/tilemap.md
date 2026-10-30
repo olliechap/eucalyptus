@@ -116,7 +116,7 @@ world editor.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | L | — | todo |
+| P3c | L | — | todo |
 
 **Goal.** A 2D game moves circles through a grid world, casts rays and checks sight against it,
 and reads speed and path costs from it, without writing its own DDA: the cells come from an image

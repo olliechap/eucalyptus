@@ -390,7 +390,7 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | REND-19 | todo |
+| P3c | S | REND-19 | todo |
 
 **Scope.** A small CPU particle helper for 2D games: emitters spawn particles with position,
 velocity, drag, life, tint over life and a texture rectangle from seeded streams; the game steps

@@ -340,7 +340,7 @@ cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | BUILD-15 | todo |
+| P3c | M | BUILD-15 | todo |
 
 **Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
 as its own repository, as AGENTS.md says games now live, instead of a folder under
@@ -359,7 +359,7 @@ Background (optional, outside this repository): 2D note 01.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12 | todo |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12 | todo |
 
 **Scope.** Starter templates become real crates under `engine/templates/<id>/`, members of the
 engine workspace (not shipped, not `euc_*`), built, linted and tested by `xtask ci`, so a starter

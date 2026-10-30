@@ -323,7 +323,7 @@ cooks stay in their modules.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | S | — | todo |
+| P3c | S | — | todo |
 
 **Goal.** An image that carries data rather than colour (a collision or cost map, a mask, a
 lookup table) reaches the game with every texel exactly as authored, in dev and packaged builds,
@@ -374,7 +374,7 @@ format (it already uploads RGBA8). Every `match` on `TextureUsage` in the worksp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | REND-22 | todo |
+| P3c | M | REND-22 | todo |
 
 **Scope.** Importers that turn sprite sheet descriptions into REND-22's `SpriteSheet` data
 (frame size, direction rows and their order, anchors, clips and frame events): Aseprite's JSON

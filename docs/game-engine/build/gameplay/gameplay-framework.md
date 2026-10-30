@@ -660,7 +660,7 @@ reduced-motion profile; player-settings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | L | TILE-06, NAV-14 | todo |
+| P3c | L | TILE-06, NAV-14 | todo |
 
 **Scope.** A new genre crate, `euc_gameplay_topdown` (L4, shared, beside `euc_gameplay_grid`),
 for free movement seen from above in 2D world metres (x right, y down): `Dir8` with conversions to

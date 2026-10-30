@@ -390,7 +390,7 @@ frame; the determinism double run is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | KERN-17 | todo |
+| P3c | M | KERN-17 | todo |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
@@ -464,7 +464,7 @@ integer scale; the overlay path is premultiplied end to end; a changed golden is
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | REND-18 | todo |
+| P3c | M | REND-18 | todo |
 
 **Scope.** Per-quad blend modes (alpha, additive, multiply) for glows, flashes and darkening; ink
 layers: stamps (any texture, transformed by REND-18's quad transform, such as a built-in disc or a
@@ -482,7 +482,7 @@ repository): 2D notes 10, 11 and 12.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | L | REND-19 | todo |
+| P3c | L | REND-19 | todo |
 
 **Scope.** A light buffer at canvas resolution: an ambient colour plus point lights (position,
 radius, colour, falloff) and emissive-mask quads added into it, multiplied with the canvas's lit
@@ -497,7 +497,7 @@ repository): 2D notes 11 and 12.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | REND-18 | todo |
+| P3c | M | REND-18 | todo |
 
 **Scope.** A canvas texture whose texels are indices into a small palette texture the game
 animates (palette cycling), so water, lights and signs shimmer by updating a 256-entry palette
@@ -511,7 +511,7 @@ repository): 2D note 11.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| 2D | M | REND-18 | todo |
+| P3c | M | REND-18 | todo |
 
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
