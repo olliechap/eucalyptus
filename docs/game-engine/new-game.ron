@@ -22,7 +22,7 @@
 //             saved in engine/games/<game>/config/<module>.ron only when it differs from the
 //             default and the engine reads the setting (live). Values the engine does not read
 //             yet wait in game.ron
-//   template  the starter template; its gameplay code arrives with gameplay framework v1
+//   template  the starter template: its starter code, or when that arrives
 //
 // Where an answer has no setting to set (no module declares a camera mode or a local player
 // count yet), the answer is kept in game.ron and the template, and no key is invented.
@@ -300,12 +300,30 @@
         ),
     ],
 
-    // Starter templates. A template's gameplay code arrives with `module` at version `version`;
-    // until then the game's plugin loads and does nothing.
+    // Starter templates. A template with a `source` has gameplay now (MCP-18): the new game starts
+    // with the starter crate in that repository at commit `rev`, copied with the game's names, and
+    // is pinned by default to `engine`, the engine commit that starter pins and was tested at. Its
+    // `settings` apply after the answers'. Today that is 2d_top_down. To move a starter, follow
+    // its README's bump steps, then change `rev` and `engine` here together. The others' gameplay
+    // code arrives with `module` at version `version`; until then the game's plugin loads and
+    // does nothing.
     templates: [
         (id: "2d_fixed", name: "2D fixed scene", starter: "A 2D camera that frames the whole scene.", module: "gameplay-framework", version: "v1"),
         (id: "2d_side", name: "2D side-scrolling", starter: "A 2D side-on scene with a camera that follows the player.", module: "gameplay-framework", version: "v1"),
-        (id: "2d_top_down", name: "2D top-down", starter: "A 2D map seen from above with a follow camera.", module: "gameplay-framework", version: "v1"),
+        (
+            id: "2d_top_down",
+            name: "2D top-down",
+            starter: "A walker on a map made from a seed, seen from above, with walls, slow ground and a follow camera, drawn on the pixel canvas.",
+            module: "gameplay-framework",
+            version: "v1",
+            source: Some((
+                git: "https://github.com/olliechap/eucalyptus-2d-starter",
+                rev: "67d70b5c1d6fe099bec723f22ad21ffe30b259cf",
+                engine: "580cad17967fb64f0e55b71ed3eeac85a1246846",
+            )),
+            // Its crate builds without Opus, so the cook must not write Opus for it (AUD-12).
+            settings: { "snd.cook_opus": false },
+        ),
         (id: "3d_third_person", name: "Third-person 3D", starter: "A third-person pawn and a follow camera.", module: "gameplay-framework", version: "v1"),
         (id: "3d_first_person", name: "First-person 3D", starter: "A first-person pawn and camera.", module: "gameplay-framework", version: "v1"),
         (id: "3d_top_down", name: "Top-down 3D", starter: "A pawn and a camera above it.", module: "gameplay-framework", version: "v1"),
@@ -356,7 +374,7 @@
         (
             title: "Plan the first milestone of {name}",
             kind: "doc",
-            intent: "In {folder}/docs/01-scope.md, describe the first playable milestone of {name}: what a person can do in it, and the check that says it is done. It starts from the {template} template, whose starter code arrives with gameplay framework v1. Keep the section's Status: Open.",
+            intent: "In {folder}/docs/01-scope.md, describe the first playable milestone of {name}: what a person can do in it, and the check that says it is done. It starts from the {template} template; the game's README says what starter code that gives it. Keep the section's Status: Open.",
             write_set: ["{folder}/docs/01-scope.md"],
         ),
         (

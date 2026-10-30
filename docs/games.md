@@ -93,6 +93,13 @@ at start with an error that names the `world` feature.
 euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false }
 ```
 
+A game made by `games_create` at an engine commit from after MCP-18 has `default-features = false`
+on its workspace's `euc_client` line and `features = ["default"]` on its crate's; to go lean,
+delete `features = ["default"]` and set `snd.cook_opus: false`. A game made from the
+`2d_top_down` template is already lean: its starter lives in
+`olliechap/eucalyptus-2d-starter`, and the game is pinned by default to the engine commit that
+starter pins, with the starter's own `Cargo.lock`.
+
 Cargo unifies features across a workspace. If any member of the game's workspace enables
 `euc_client`'s defaults, every member gets them, so keep `default-features = false` on every edge
 to `euc_client`.
