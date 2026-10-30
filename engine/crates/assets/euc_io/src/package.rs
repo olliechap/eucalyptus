@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_asset_db::{write_atomic, AssetId, ContentHash};
@@ -1365,7 +1365,8 @@ impl StoredBlocks {
 
     /// Decodes into one buffer: inline, or with `jobs` one block a job at `priority`, the
     /// calling thread helping while it waits. Stops before the next block once `cancelled`
-    /// says so or a block has failed; the error is the lowest-numbered failing block's.
+    /// says so, and is not asked again; after a failure it skips only higher-numbered blocks,
+    /// so the error is always the lowest-numbered failing block's.
     pub(crate) fn decode_on(
         self,
         jobs: Option<(&JobSystem, TaskPriority)>,
@@ -1537,19 +1538,21 @@ impl PackageReader {
             slices.push((index, bytes, slice));
             rest = tail;
         }
-        let stop = AtomicBool::new(false);
+        // A block is skipped only once a lower-numbered block has failed, so the lowest failing
+        // block always runs and its error is the one reported, whatever order jobs run in.
+        let failed_at = AtomicU32::new(u32::MAX);
+        let stopped = AtomicBool::new(false);
         let errors: Mutex<Vec<(u32, IoError)>> = Mutex::new(Vec::new());
         let decode = |index: u32, bytes: &[u8], slice: &mut [u8]| {
-            if stop.load(Ordering::Acquire) {
+            if stopped.load(Ordering::Acquire) || failed_at.load(Ordering::Acquire) < index {
                 return;
             }
             if cancelled() {
-                stop.store(true, Ordering::Release);
-                lock(&errors).push((u32::MAX, IoError::Cancelled));
+                stopped.store(true, Ordering::Release);
                 return;
             }
             if let Err(err) = self.decode_block(index, bytes, slice) {
-                stop.store(true, Ordering::Release);
+                failed_at.fetch_min(index, Ordering::AcqRel);
                 lock(&errors).push((index, err));
             }
         };
@@ -1572,9 +1575,10 @@ impl PackageReader {
                 }
             }
         }
-        // The first failing block's error, whatever order the jobs ran in.
+        // The lowest failing block's error; else a cancel.
         match lock(&errors).drain(..).min_by_key(|(index, _)| *index) {
             Some((_, err)) => Err(err),
+            None if stopped.load(Ordering::Acquire) => Err(IoError::Cancelled),
             None => Ok(()),
         }
     }
@@ -1652,6 +1656,31 @@ mod tests {
             writer.add(asset).unwrap();
         }
         writer.finish().unwrap()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_cancel_stops_the_decode_before_its_next_block() {
+        let mut writer = PackageWriter::new(7, 1);
+        writer.set_zstd_level(3).unwrap();
+        let big: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        writer.add(asset(1, "a.bin", vec![big])).unwrap();
+        let bytes = writer.finish().unwrap();
+        let reader =
+            Arc::new(PackageReader::from_bytes("t.mpak", bytes, VerifyMode::Always).unwrap());
+        let Ok(StoredRead::Blocks(blocks)) = reader.read_level_stored(AssetId(1), 0) else {
+            panic!("a compressed level");
+        };
+        assert!(blocks.block_count() >= 3);
+        // Not cancelled for the first block, cancelled from the second on.
+        let asked = AtomicU32::new(0);
+        let cancelled = || asked.fetch_add(1, Ordering::SeqCst) >= 1;
+        assert_eq!(blocks.decode_on(None, &cancelled), Err(IoError::Cancelled));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "not asked again after the cancel"
+        );
     }
 
     #[test]

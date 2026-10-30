@@ -449,6 +449,13 @@ struct SchedState {
     stored: u64,
     /// Requests in the decode stage, so shutdown can cancel them.
     decoding: BTreeMap<u64, Arc<Cell>>,
+    /// Reads waiting for a decode job, by class (`High`, then `Background`), each in request
+    /// priority order, then admission order.
+    stage: [BTreeMap<(std::cmp::Reverse<usize>, u64), Staged>; 2],
+    /// Decode jobs outstanding in each class, at most the pool's workers, so a job's `scope`
+    /// wait can nest only the other outstanding decode jobs, never the backlog.
+    stage_jobs: [usize; 2],
+    stage_seq: u64,
     paused: bool,
     shutdown: bool,
     next_seq: u64,
@@ -465,6 +472,53 @@ struct Shared {
     stats: Counters,
     /// The decode stage's pool ([`Io::with_jobs`]).
     jobs: RwLock<Option<Arc<JobSystem>>>,
+    /// Decode jobs not yet ended; `Io::drop` waits for them. Apart from `Shared`, so a job
+    /// signals its end after it has dropped its references to `Shared` and the pool.
+    outstanding: Arc<Outstanding>,
+}
+
+/// A count of decode jobs and a condition to wait for none.
+#[derive(Default)]
+struct Outstanding {
+    count: Mutex<usize>,
+    zero: Condvar,
+}
+
+impl Outstanding {
+    fn lock(&self) -> MutexGuard<'_, usize> {
+        self.count
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn add(&self) {
+        *self.lock() += 1;
+    }
+
+    fn done(&self) {
+        let mut count = self.lock();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.zero.notify_all();
+        }
+    }
+
+    fn wait_none(&self) {
+        let mut count = self.lock();
+        while *count > 0 {
+            count = self
+                .zero
+                .wait(count)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+}
+
+/// A read in the decode stage, waiting for a job.
+struct Staged {
+    items: Vec<Queued>,
+    blocks: StoredBlocks,
+    lo: Option<u64>,
 }
 
 impl Shared {
@@ -502,6 +556,9 @@ impl Io {
                 unclaimed: 0,
                 stored: 0,
                 decoding: BTreeMap::new(),
+                stage: [BTreeMap::new(), BTreeMap::new()],
+                stage_jobs: [0, 0],
+                stage_seq: 0,
                 paused: false,
                 shutdown: false,
                 next_seq: 0,
@@ -514,6 +571,7 @@ impl Io {
             config,
             stats: Counters::default(),
             jobs: RwLock::new(None),
+            outstanding: Arc::default(),
         });
         let threads = (0..config.threads.max(1))
             .map(|index| {
@@ -641,22 +699,39 @@ impl Drop for Io {
                 cell.status = RequestStatus::Cancelled;
                 item.cell.done.notify_all();
             }
-            // Decode jobs are not waited for: each holds what it uses and finishes harmlessly.
-            for (_, cell) in std::mem::take(&mut state.decoding) {
-                cell.lock().status = RequestStatus::Cancelled;
-                cell.done.notify_all();
-            }
+            cancel_stage(&self.shared, &mut state);
         }
         self.shared.work.notify_all();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
+        }
+        // A read the IO threads finished meanwhile; then the decode jobs, which stop before
+        // their next block, so no job holds the last reference to the pool.
+        cancel_stage(&self.shared, &mut self.shared.lock());
+        self.shared.outstanding.wait_none();
+    }
+}
+
+/// Marks every request in the decode stage `Cancelled`, and finishes the ones no job has
+/// taken yet, releasing their charges.
+fn cancel_stage(shared: &Shared, state: &mut SchedState) {
+    for (_, cell) in std::mem::take(&mut state.decoding) {
+        cell.lock().status = RequestStatus::Cancelled;
+        cell.done.notify_all();
+    }
+    let now = Instant::now();
+    for class in 0..2 {
+        for (_, staged) in std::mem::take(&mut state.stage[class]) {
+            for item in &staged.items {
+                finish(shared, state, item, Err(IoError::Cancelled), now);
+            }
         }
     }
 }
 
 fn io_thread(shared: &Arc<Shared>) {
     loop {
-        let (mut lead, mut group, contended) = {
+        let (lead, mut group, contended) = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
@@ -675,21 +750,32 @@ fn io_thread(shared: &Arc<Shared>) {
                     let held = state.stored + state.unclaimed;
                     let max = config.max_in_flight_bytes;
                     // IO-05 ruling 2: a request with known sizes runs when they fit with what is
-                    // held, or alone; one without runs while less than the limit is held.
+                    // held, or alone; one without runs while less than the limit is held. A
+                    // coalesced group is admitted as one read: its lead is checked, and its
+                    // neighbours are charged with it.
                     let admit = |item: &Queued| match item.sizes {
                         Some((stored, decoded)) => {
                             held.saturating_add(stored).saturating_add(decoded) <= max || held == 0
                         }
                         None => held < max,
                     };
-                    if let Some(lead) =
+                    if let Some(mut lead) =
                         state
                             .ready
                             .pop_admitted(now, others_allowed, prefetch_allowed, admit)
                     {
-                        let group = state
+                        let mut group = state
                             .ready
                             .take_neighbours(&lead, config.coalesce_gap_bytes);
+                        // Charged in the critical section that admitted them, so another IO
+                        // thread sees the charge before it decides.
+                        for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
+                            if let Some((stored, decoded)) = item.sizes {
+                                state.stored += stored;
+                                state.unclaimed += decoded;
+                                item.charged = (stored, decoded);
+                            }
+                        }
                         let contended = state.in_flight_urgent > 0;
                         state.in_flight += 1;
                         if lead.level != IoPriority::Critical {
@@ -716,17 +802,6 @@ fn io_thread(shared: &Arc<Shared>) {
                     .0;
             }
         };
-        {
-            // Admission charges what the tables say, so threads cannot overshoot together.
-            let mut state = shared.lock();
-            for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
-                if let Some((stored, decoded)) = item.sizes {
-                    state.stored += stored;
-                    state.unclaimed += decoded;
-                    item.charged = (stored, decoded);
-                }
-            }
-        }
         let level = lead.level;
         let mut items = vec![lead];
         items.append(&mut group);
@@ -790,24 +865,36 @@ fn io_thread(shared: &Arc<Shared>) {
         };
         match jobs {
             Some(jobs) => {
-                // The decode stage: this thread goes back to reading.
+                // The decode stage: this thread goes back to reading. A job is spawned only
+                // while the class has fewer than the pool's workers; the others take this read
+                // from the queue when they are free.
                 for item in &items {
                     state.decoding.insert(item.cell.seq, Arc::clone(&item.cell));
                 }
+                let priority = decode_priority(level);
+                let class = decode_class(priority);
+                let key = (std::cmp::Reverse(level.index()), state.stage_seq);
+                state.stage_seq += 1;
+                state.stage[class].insert(key, Staged { items, blocks, lo });
+                let spawn = state.stage_jobs[class] < jobs.worker_count();
+                if spawn {
+                    state.stage_jobs[class] += 1;
+                    shared.outstanding.add();
+                }
                 drop(state);
                 shared.work.notify_all();
-                let priority = decode_priority(level);
-                let job_shared = Arc::clone(shared);
-                let pool = Arc::clone(&jobs);
-                jobs.spawn(
-                    JobDesc {
-                        priority,
-                        ..DECODE_REQUEST_JOB
-                    },
-                    move || {
-                        decode_and_finish(&job_shared, items, blocks, lo, Some((&pool, priority)))
-                    },
-                );
+                if spawn {
+                    let job_shared = Arc::clone(shared);
+                    let pool = Arc::clone(&jobs);
+                    let outstanding = Arc::clone(&shared.outstanding);
+                    jobs.spawn(
+                        JobDesc {
+                            priority,
+                            ..DECODE_REQUEST_JOB
+                        },
+                        move || decode_job(job_shared, pool, class, outstanding),
+                    );
+                }
             }
             None => {
                 drop(state);
@@ -838,16 +925,95 @@ fn decode_priority(level: IoPriority) -> TaskPriority {
     }
 }
 
-/// The decode stage's pool, when it can take jobs nobody waits for: it has workers and is not
-/// a shuffle pool, which runs a job only when something waits on it.
+/// The stage class of a decode priority: 0 for `High`, 1 for `Background`.
+fn decode_class(priority: TaskPriority) -> usize {
+    usize::from(priority != TaskPriority::High)
+}
+
+/// The decode stage's pool, when it can take jobs nobody waits for.
 fn decode_pool(shared: &Shared) -> Option<Arc<JobSystem>> {
     let jobs = shared
         .jobs
         .read()
         .unwrap_or_else(|poison| poison.into_inner())
         .clone()?;
-    let usable = jobs.worker_count() > 0 && !matches!(jobs.mode(), JobMode::Shuffle { .. });
-    usable.then_some(jobs)
+    stage_takes_jobs(jobs.worker_count(), jobs.mode()).then_some(jobs)
+}
+
+/// Whether a pool can run the decode stage: it has workers and is not a shuffle pool, which
+/// runs a job only when something waits on it.
+fn stage_takes_jobs(workers: usize, mode: JobMode) -> bool {
+    workers > 0 && !matches!(mode, JobMode::Shuffle { .. })
+}
+
+/// One decode job: takes its class's next staged read until none is left. Ends by dropping
+/// its references to `Shared` and the pool, then telling `outstanding`, so `Io::drop`, which
+/// waits for it, holds the last reference and the pool is never dropped on its own worker.
+fn decode_job(
+    shared: Arc<Shared>,
+    pool: Arc<JobSystem>,
+    class: usize,
+    outstanding: Arc<Outstanding>,
+) {
+    /// Releases the job's slot if it panicked, then its references, then its count.
+    struct Exit {
+        shared: Option<Arc<Shared>>,
+        pool: Option<Arc<JobSystem>>,
+        class: usize,
+        ended: bool,
+        outstanding: Arc<Outstanding>,
+    }
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            if !self.ended
+                && let Some(shared) = &self.shared
+            {
+                let mut state = shared.lock();
+                state.stage_jobs[self.class] = state.stage_jobs[self.class].saturating_sub(1);
+                drop(state);
+                shared.work.notify_all();
+            }
+            self.shared = None;
+            self.pool = None;
+            self.outstanding.done();
+        }
+    }
+    let priority = if class == 0 {
+        TaskPriority::High
+    } else {
+        TaskPriority::Background
+    };
+    let mut exit = Exit {
+        shared: Some(shared),
+        pool: Some(pool),
+        class,
+        ended: false,
+        outstanding,
+    };
+    loop {
+        let (Some(shared), Some(pool)) = (exit.shared.as_deref(), exit.pool.as_deref()) else {
+            return;
+        };
+        let staged = {
+            let mut state = shared.lock();
+            let next = state.stage[class].pop_first().map(|(_, staged)| staged);
+            if next.is_none() {
+                state.stage_jobs[class] -= 1;
+            }
+            next
+        };
+        let Some(staged) = staged else {
+            exit.ended = true;
+            return;
+        };
+        decode_and_finish(
+            shared,
+            staged.items,
+            staged.blocks,
+            staged.lo,
+            Some((pool, priority)),
+        );
+    }
 }
 
 /// Decodes a read's blocks once, cuts each request's part and finishes them. A request
@@ -1308,6 +1474,19 @@ mod tests {
 
     fn order(queue: &mut ReadyQueue, now: Instant) -> Vec<u64> {
         std::iter::from_fn(|| queue.pop_next(now, true, true).map(|item| item.cell.seq)).collect()
+    }
+
+    #[test]
+    fn the_decode_stage_skips_pools_that_cannot_take_jobs() {
+        assert!(!stage_takes_jobs(4, JobMode::Shuffle { seed: 1 }));
+        assert!(!stage_takes_jobs(0, JobMode::Normal));
+        assert!(stage_takes_jobs(4, JobMode::Normal));
+        assert!(stage_takes_jobs(
+            3,
+            JobMode::Deterministic {
+                single_thread: false
+            }
+        ));
     }
 
     #[test]

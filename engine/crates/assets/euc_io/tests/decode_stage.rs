@@ -171,6 +171,19 @@ fn read_everything(io: &Io, expect: &PackageReader) {
         wait(&handle).unwrap(),
         expect.read_range(MULTI, 70_000, 100_000).unwrap()
     );
+    // A path range through the package reads only its part.
+    let handle = io.request(IoRequest {
+        source: IoSource::Path {
+            path: "multi.bin".into(),
+            offset: 30_000,
+            len: Some(150_000),
+        },
+        ..IoRequest::path("multi.bin", IoPriority::Visible)
+    });
+    assert_eq!(
+        wait(&handle).unwrap(),
+        expect.read_range(MULTI, 30_000, 150_000).unwrap()
+    );
     io.pause();
     let pair = [
         io.request(range(MULTI, 10_000, 5_000)),
@@ -201,8 +214,9 @@ fn io_threads_never_decode() {
     let io = io_over(bytes.clone(), config(), Some(Arc::new(JobSystem::new(4))));
     read_everything(&io, &expect);
     let stats = io.stats();
-    // MULTI, ONE, the range and the coalesced pair; the raw level needs no decode.
-    assert_eq!(stats.decodes, 4, "{stats:?}");
+    // MULTI, ONE, the range, the path range and the coalesced pair; the raw level needs no
+    // decode.
+    assert_eq!(stats.decodes, 5, "{stats:?}");
     assert_eq!(stats.io_thread_decodes, 0);
     assert_eq!((stats.stored_bytes, stats.unclaimed_bytes), (0, 0));
     drop(io);
@@ -220,7 +234,7 @@ fn io_threads_never_decode() {
         let io = io_over(bytes.clone(), config(), jobs);
         read_everything(&io, &expect);
         let stats = io.stats();
-        assert_eq!(stats.decodes, 4, "{stats:?}");
+        assert_eq!(stats.decodes, 5, "{stats:?}");
         assert_eq!(stats.io_thread_decodes, stats.decodes);
     }
 }
@@ -274,7 +288,10 @@ fn admission_counts_decoded_size() {
 
     let big = io.request(IoRequest::asset(BIG, 0, IoPriority::Visible));
     // 600 KiB held plus its stored bytes and 2 MiB decoded do not fit in 1 MiB.
-    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        big.wait_timeout(&LoadingScope::begin("test"), Duration::from_millis(50)),
+        Err(IoError::Timeout)
+    );
     assert_eq!(big.status(), RequestStatus::Queued);
     assert_eq!(io.stats().queued, 1);
 
@@ -394,8 +411,138 @@ fn dropping_io_cancels_reads_in_the_decode_stage() {
         let stats = io.stats();
         stats.queued == 0 && stats.in_flight == 0 && stats.stored_bytes > 0
     });
-    drop(io);
-    assert_eq!(handle.status(), RequestStatus::Cancelled);
+    // The drop waits for the decode job, which runs once the gate opens.
+    let dropping = std::thread::spawn(move || drop(io));
+    until("the cancel", || handle.status() == RequestStatus::Cancelled);
     assert_eq!(wait(&handle), Err(IoError::Cancelled));
     gate.open();
+    dropping.join().unwrap();
+}
+
+/// Assets of three blocks each, for many small ranges that each decode two blocks.
+fn backlog_assets(count: u128) -> Vec<PackageAsset> {
+    (0..count)
+        .map(|n| {
+            let id = 100 + n;
+            asset(id, &format!("b{n}.bin"), vec![content(140_000, id as u32)])
+        })
+        .collect()
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn decode_backlog_is_bounded() {
+    let bytes = pack(backlog_assets(50));
+    let expect = reader(bytes.clone());
+    assert_eq!(expect.level_block_count(AssetId(100), 0), 3);
+    let config = IoConfig {
+        threads: 2,
+        max_in_flight_bytes: u64::MAX,
+        ..IoConfig::default()
+    };
+    let jobs = Arc::new(JobSystem::new(1));
+    let io = io_over(bytes, config, Some(Arc::clone(&jobs)));
+    let gate = Gate::hold(&jobs);
+    // Ranges across the first block boundary of each asset in turn: two blocks each.
+    let source = |n: u128| (AssetId(100 + n % 50), 65_530, 16);
+    let handles: Vec<RequestHandle> = (0..5_000u128)
+        .map(|n| {
+            let (id, offset, len) = source(n);
+            io.request(IoRequest {
+                source: IoSource::AssetRange { id, offset, len },
+                ..IoRequest::asset(id, 0, IoPriority::Background)
+            })
+        })
+        .collect();
+    until("every read to reach the decode stage", || {
+        let stats = io.stats();
+        stats.queued == 0 && stats.in_flight == 0
+    });
+    gate.open();
+    for (n, handle) in handles.iter().enumerate() {
+        let (id, offset, len) = source(n as u128);
+        assert_eq!(
+            wait(handle).unwrap(),
+            expect.read_range(id, offset, len).unwrap(),
+            "read {n}"
+        );
+    }
+    // First in, first out within a class: the first read is not left to the end.
+    let first = handles[0].completion_index().unwrap();
+    assert!(first <= 1, "the first read finished at {first}");
+}
+
+/// Panics on pool workers since [`count_worker_panics`] was first called.
+static WORKER_PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn count_worker_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let worker = std::thread::current()
+                .name()
+                .is_some_and(|name| name.starts_with("euc-worker"));
+            if worker {
+                WORKER_PANICS.fetch_add(1, Ordering::SeqCst);
+            }
+            previous(info);
+        }));
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn dropping_the_pool_first_does_not_join_a_worker_from_itself() {
+    count_worker_panics();
+    let jobs = Arc::new(JobSystem::new(1));
+    let io = io_over(pack(assets()), config(), Some(Arc::clone(&jobs)));
+    let gate = Gate::hold(&jobs);
+    let handle = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    until("the read to reach the decode stage", || {
+        let stats = io.stats();
+        stats.queued == 0 && stats.in_flight == 0 && stats.stored_bytes > 0
+    });
+    // The client's order before the fix: the pool, then the content's `Io`, then the handle.
+    drop(jobs);
+    let dropping = std::thread::spawn(move || {
+        drop(io);
+        drop(handle);
+    });
+    gate.open();
+    dropping.join().unwrap();
+    assert_eq!(WORKER_PANICS.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn admission_charges_under_one_lock() {
+    const HUGE: AssetId = AssetId(9);
+    let mut all = assets();
+    all.push(asset(9, "huge.bin", vec![content(900 << 10, 9)]));
+    let config = IoConfig {
+        threads: 4,
+        critical_reserve_pct: 0,
+        max_in_flight_bytes: 1 << 20,
+        ..IoConfig::default()
+    };
+    let jobs = Arc::new(JobSystem::new(1));
+    let io = io_over(pack(all), config, Some(Arc::clone(&jobs)));
+    let gate = Gate::hold(&jobs);
+    io.pause();
+    let handles: Vec<RequestHandle> = (0..4)
+        .map(|_| io.request(IoRequest::asset(HUGE, 0, IoPriority::Visible)))
+        .collect();
+    io.resume();
+    until("one read to reach the decode stage", || {
+        let stats = io.stats();
+        stats.in_flight == 0 && stats.stored_bytes > 0
+    });
+    // 900 KiB each against 1 MiB: one runs alone, and its charge holds the other three.
+    let stats = io.stats();
+    assert_eq!(stats.queued, 3, "{stats:?}");
+    gate.open();
+    for handle in &handles {
+        assert_eq!(wait(handle).unwrap().len(), 900 << 10);
+    }
 }

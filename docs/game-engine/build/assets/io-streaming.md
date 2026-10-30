@@ -335,10 +335,16 @@ impl Client {
    request's part afterwards.
 2. The decode stage. With a job system whose `worker_count() > 0` and whose `mode()` is not
    `JobMode::Shuffle` (a shuffle pool runs a job only when something waits on it, and nothing
-   waits on these), the IO thread spawns one job per request with `JobSystem::spawn` (never
-   `scope` on an IO thread), named as `DECODE_JOB`, at the module spec's mapping: `Critical` and
-   `Visible` → `TaskPriority::High`; `Near`, `Prefetch` and `Background` →
-   `TaskPriority::Background`. A one-block request decodes in that job; a multi-block request
+   waits on these), the IO thread puts the read in the stage's own queue (by the request's
+   priority, then admission order) and spawns a job with `JobSystem::spawn` (never `scope` on an
+   IO thread) only while its class has fewer than `worker_count()` decode jobs outstanding; each
+   job takes the next read of its class from the queue in a loop and ends when none is left.
+   An outer job can then nest only the other outstanding decode jobs, so the depth stays below
+   2 × workers whatever the backlog. Jobs are named as `DECODE_JOB`, at the module spec's
+   mapping: `Critical` and `Visible` → `TaskPriority::High`; `Near`, `Prefetch` and `Background`
+   → `TaskPriority::Background`. (Amended by `reviews/io12-pr241-review.md`, blocker 1: one job
+   per request nested without limit on one worker's stack.) A one-block request decodes in that
+   job; a multi-block request
    decodes with `JobSystem::scope`, one job per block into disjoint slices of one output buffer,
    so blocks are never copied together and the waiting worker helps. Otherwise (tools,
    `Content::empty`, zero workers, a shuffle pool) the IO thread decodes and `io_thread_decodes`
@@ -355,15 +361,18 @@ impl Client {
    sizes (loose files, memory mounts) is admitted as today and charged its bytes when read.
    `Critical` reads keep their thread reserve and are admitted past both counters (rule 2).
 5. Cancel and shutdown. A request cancelled during decode stops before its next block, drops its
-   buffer and releases both charges. `Io::drop` marks requests in the stage `Cancelled` and does
-   not wait for their jobs; a job holds what it uses through `Arc`s and finishes harmlessly.
+   buffer and releases both charges. `Io::drop` marks requests in the stage `Cancelled` and waits
+   for the stage's jobs, which stop before their next block, so a job never holds the last
+   reference to the pool. (Amended by `reviews/io12-pr241-review.md`, blocker 2: the pool is one
+   of the `Arc`s a job holds, and dropping it on its own worker joins that worker.)
 6. Deadline misses and `residency.admit` are recorded when the decode completes, since that is
    when the request finishes. `decode_ns` uses the wall clock on the decoding thread (IO owns
    real time).
 7. Who passes the job system: `Io::with_jobs` and `Content::open_with_jobs`. The client builds
    one `Arc<JobSystem>` (`JobMode::Normal`, `kernel.workers` workers, 0 meaning the core count
    minus 2, as `AppDesc::from_settings` reads it), opens its content with it and keeps it as
-   `Client::jobs` (one pool per process is KERN-15). Under `Io` the stage decides; a
+   `Client::jobs` (one pool per process is KERN-15). The stage bounds its jobs as in Step 2.
+   Under `Io` the stage decides; a
    `PackageMount` built `with_jobs` uses its own pool only for direct `read_asset` calls.
 8. `bench_zstd_parallel` reads the 64 MiB level through `Io` with a 4-worker pool (the streaming
    path) and also records the IO-thread decode, as `bench_zstd_io_thread`, for comparison.
@@ -391,6 +400,10 @@ impl Client {
   `IoError::Corrupt` naming block 2; the next request succeeds; both counters return to 0.
 - `cancel_during_decode_releases_its_bytes`: the gate held, a request cancelled while in the
   stage, the gate opened: its status is `Cancelled` and both counters are 0.
+- `decode_backlog_is_bounded`: a 1-worker pool held by a gate; 5,000 multi-block requests in the
+  stage; then the gate opens. Every request completes with the right bytes (no overflow), and the
+  first request submitted is among the first two to complete. (Added by
+  `reviews/io12-pr241-review.md`, blocker 1.)
 - `content_package_reads_decode_on_jobs` (euc_asset_pipeline): `Content::open_with_jobs` on a
   cooked package loads a texture and a scene byte-identical to `Content::open`'s; the `Io`'s
   stats show decodes and no IO-thread decodes.
@@ -427,8 +440,9 @@ sizes fit." The spec's row says the same.
   calling thread. A package held in memory keeps its blocks borrowed through the reader's `Arc`.
   When every block is raw, the bytes are assembled and cut there as `Ready`.
   `StoredBlocks::decode_on` decodes into one buffer, inline or one block a job with `scope`. An
-  `AtomicBool` stops the other blocks after a failure or a cancel, and the error is the
-  lowest-numbered failing block's. `read_level_on` now reads the stored blocks on its calling
+  `AtomicBool` stops the other blocks after a cancel, and is not asked again. After a failure,
+  only higher-numbered blocks are skipped (the lowest failing index is kept in an `AtomicU32`),
+  so the error is always the lowest-numbered failing block's. `read_level_on` now reads the stored blocks on its calling
   thread and decodes them through the same path, so jobs no longer read the file.
 - `lib.rs`: `MountSource::read_stored` and `stored_sizes`, with defaults. `PackageMount` answers
   both for assets, ranges and path reads (level 0, clamped) and holds its reader in an `Arc`.
@@ -439,13 +453,20 @@ sizes fit." The spec's row says the same.
   - `Io::request` looks up the sizes.
   - `pop_admitted` holds a request that is not `Critical` until its sizes fit with
     `stored + unclaimed`, or both are 0. A request without sizes waits while the limit is held.
-  - Admission charges the lead and its coalesced neighbours. `finish` releases the stored charge
-    and swaps the decoded charge for the real bytes.
-  - A `Blocks` read goes to `decode_and_finish`: one `euc.io.decode` job when `decode_pool` finds
-    workers and no shuffle mode, otherwise on the IO thread (`io_thread_decodes`). The job runs
-    at `decode_priority(level)`.
+  - Admission charges the lead and its coalesced neighbours in the same critical section that
+    admits them, so IO threads cannot admit together (review blocker 3). A coalesced group is
+    admitted as one read. `finish` releases the stored charge and swaps the decoded charge for
+    the real bytes.
+  - A `Blocks` read goes to the stage's queue for its class (`High` or `Background`), by request
+    priority, then admission order, when `stage_takes_jobs` finds workers and no shuffle mode;
+    otherwise it decodes on the IO thread (`io_thread_decodes`). The IO thread spawns an
+    `euc.io.decode` job only while the class has fewer than `worker_count()` outstanding; each
+    job takes reads from the queue until none is left (review blocker 1).
   - A coalesced group decodes the union once and `split_group` cuts each request's part.
-  - `Io::drop` cancels the requests in `decoding`.
+  - `Io::drop` cancels the requests in the stage, finishes the ones no job has taken, and waits
+    for the jobs, which stop before their next block. A job drops its references to `Shared` and
+    the pool before it reports its end, so the pool is never dropped on its own worker (review
+    blocker 2). `Client::jobs` is declared after `content`.
   - `IoStats` and the `io_stats` tool gain `stored_bytes`, `decodes`, `io_thread_decodes` and
     `decode_ns`.
 - `Content::open_with_jobs`. The client builds `job_pool` from `kernel.workers`, opens its content
@@ -453,22 +474,32 @@ sizes fit." The spec's row says the same.
   `IoSettings`.
 
 Tests:
-- `tests/decode_stage.rs`, 7 tests: the review's six, plus `dropping_io_cancels_reads_in_the_decode_stage`;
+- `tests/decode_stage.rs`, 10 tests: the review's six; `dropping_io_cancels_reads_in_the_decode_stage`;
+  and, from the PR review, `decode_backlog_is_bounded`,
+  `dropping_the_pool_first_does_not_join_a_worker_from_itself` and
+  `admission_charges_under_one_lock`. `read_everything` also reads a path range through the
+  package;
+- `a_cancel_stops_the_decode_before_its_next_block` (`package.rs`) and
+  `the_decode_stage_skips_pools_that_cannot_take_jobs` (`sched.rs`);
 - `content_package_reads_decode_on_jobs` in the cook tests;
 - `client_job_pool_follows_kernel_workers`.
 
 Every earlier euc_io test passes unedited, apart from the bench.
 
 `bench_zstd_parallel` now reads through `Io` with a 4-worker pool, and `bench_zstd_io_thread`
-reads with no pool. Release build, 4-vCPU cloud VM, medians of 15 samples:
+reads with no pool. Release build, 4-vCPU cloud VM, medians of 15 samples. After the review
+fixes, the first PR head (`71da76b9`) and the fixed head ran in turn on one VM:
 
-| Bench | Run 1 | Run 2 |
-|---|---|---|
-| `bench_zstd_parallel` | 1.88 GB/s | 2.01 GB/s |
-| `bench_zstd_io_thread` | 0.64 GB/s | 0.61 GB/s |
+| Bench | Run 1 | Run 2 | Run 3 | Run 4 |
+|---|---|---|---|---|
+| `bench_zstd_parallel`, first PR head | 1.89 GB/s | 1.66 GB/s | 1.81 GB/s | 1.82 GB/s |
+| `bench_zstd_parallel`, fixed head | 1.89 GB/s | 1.85 GB/s | 1.84 GB/s | 1.83 GB/s |
+| `bench_zstd_io_thread`, fixed head | 0.63 GB/s | 0.65 GB/s | 0.64 GB/s | 0.63 GB/s |
 
-On the same machine, the old `PackageMount` bench measured 1.89 GB/s. Both `bench_zstd_parallel`
-runs are above the 1.5 GB/s hard limit.
+The bench makes one request at a time, so the bounded stage does not change it. On this VM the
+numbers vary from run to run (the fixed head's runs ranged from 1.50 to 1.93 GB/s over nine
+runs); every run was at or above the 1.5 GB/s hard limit. The reviewer measured 2.60 and
+2.63 GB/s on a faster VM, against 2.40 and 2.25 GB/s for main's old `PackageMount` path.
 
 Mutations:
 
@@ -478,9 +509,12 @@ Mutations:
 | Admission ignores sizes | `admission_counts_decoded_size` |
 | No stored charge | the critical, cancel and drop tests |
 | No decode stage | `io_threads_never_decode` and the priority test |
+| A decode job spawned for every read, uncapped | `decode_backlog_is_bounded` |
+| The cancel check removed from `decode_blocks` | `a_cancel_stops_the_decode_before_its_next_block` |
+| Shuffle pools allowed | `the_decode_stage_skips_pools_that_cannot_take_jobs` |
 
-Allowing shuffle pools is not caught on its own, because a shuffle pool has no workers, so the
-worker check already refuses it.
+Through `Io`, allowing shuffle pools is an equivalent mutant today (a shuffle pool has no
+workers), so the decision is unit-tested as `stage_takes_jobs`.
 
 Provisional on: IO-05 (review).
 

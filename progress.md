@@ -417,8 +417,8 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - A decode stage for game reads: IO threads read and check hashes, kernel jobs decode at the spec's priorities (the client's `kernel.workers` pool), and `io.max_in_flight_mb` admits a read when its stored and decoded sizes fit (IO-12, review). Provisional on IO-05.
 
 **To do**
-- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; one job pool per process (KERN-15, P4); zstd dictionary training in the cook and LZ4; `Content` mounting with a trusted key.
-- **P4 (v2):** streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
+- **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; zstd dictionary training in the cook and LZ4; `Content` mounting with a trusted key.
+- **P4 (v2):** one job pool per process (KERN-15); streaming texture mips and mesh levels by distance (today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.
 

@@ -205,9 +205,6 @@ struct WindowParts {
 /// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
 pub struct Client {
     program: String,
-    /// The client's job pool, from `kernel.workers`: package reads decode on it (IO-12). One
-    /// pool per process is KERN-15.
-    jobs: Arc<JobSystem>,
     window: Option<WindowParts>,
     /// The size an offscreen client with no window draws at.
     headless_size: (u32, u32),
@@ -219,6 +216,10 @@ pub struct Client {
     pub audio: Option<Audio>,
     /// The game's content, from [`ClientDesc::content`]; empty when it names none.
     pub content: Content,
+    /// The client's job pool, from `kernel.workers`: package reads decode on it (IO-12). One
+    /// pool per process is KERN-15. Declared after `content`, so the content and its reads drop
+    /// first.
+    jobs: Arc<JobSystem>,
     /// Telemetry with the engine's events and the content's `telemetry/events.ron`, on the
     /// player's `telemetry.*` settings. Each settings commit is forwarded as `settings.applied`.
     pub telemetry: TelemetryClient,
