@@ -73,7 +73,7 @@ impl EngineRef {
 }
 
 /// Why `git` is not a URL a new game may name, or `Ok`.
-fn check_git_url(git: &str) -> Result<(), String> {
+pub(crate) fn check_git_url(git: &str) -> Result<(), String> {
     if git
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')

@@ -12,7 +12,7 @@ use euc_agent_surface::{
 use euc_agents::{Task, TaskKind, TaskMeta, TaskStore};
 use euc_knowledge::new_game::{
     arrives, check_outside_engine, default_repository, slug, Answers, Created, EngineRef, NewGame,
-    NewGameError, QuestionKind, DATA_FILE, ENGINE_GIT,
+    NewGameError, QuestionKind, Starter, DATA_FILE, ENGINE_GIT,
 };
 use euc_knowledge::settings::games;
 use serde_json::{json, Value};
@@ -51,7 +51,28 @@ pub fn create_game(
     author: &str,
     target: &GameTarget,
 ) -> Result<CreatedGame, NewGameError> {
-    let game = NewGame::load(root)?;
+    create_game_from(root, answers, author, target, &StarterOverrides::default())
+}
+
+/// Another repository or commit to read a template's starter from than `new-game.ron` names:
+/// the `template_git` and `template_rev` inputs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StarterOverrides {
+    pub git: Option<String>,
+    pub rev: Option<String>,
+}
+
+/// [`create_game`] with the template's starter read from `overrides`.
+pub fn create_game_from(
+    root: &Path,
+    answers: &Answers,
+    author: &str,
+    target: &GameTarget,
+    overrides: &StarterOverrides,
+) -> Result<CreatedGame, NewGameError> {
+    let mut game = NewGame::load(root)?;
+    game.template_git.clone_from(&overrides.git);
+    game.template_rev.clone_from(&overrides.rev);
     let created = match target {
         GameTarget::Repository { path, engine } => {
             game.create_repository(answers, author, path, engine)?
@@ -104,6 +125,20 @@ impl GamesSurface {
     }
 
     fn load(&self) -> Result<NewGame, ToolError> {
+        self.load_with(None)
+    }
+
+    /// The new-game flow, with the starter overrides `args` names.
+    fn load_with(&self, args: Option<Args<'_>>) -> Result<NewGame, ToolError> {
+        let mut game = self.load_data()?;
+        if let Some(args) = args {
+            game.template_git = args.str("template_git").map(str::to_string);
+            game.template_rev = args.str("template_rev").map(str::to_string);
+        }
+        Ok(game)
+    }
+
+    fn load_data(&self) -> Result<NewGame, ToolError> {
         NewGame::load(&self.root).map_err(|err| match err {
             NewGameError::Io { .. } => ToolError::not_found(
                 DATA_FILE,
@@ -176,30 +211,44 @@ impl GamesSurface {
     }
 
     fn plan(&self, args: Args<'_>) -> Result<Value, ToolError> {
-        let game = self.load()?;
+        let game = self.load_with(Some(args))?;
         let answers = answers(args)?;
-        let mut plan = game.plan(&answers).map_err(answer_error)?;
+        let mut plan = game.plan(&answers).map_err(starter_error)?;
         let repository = self.repository(args, &answers)?;
         let mut engine = Value::Null;
+        let mut warnings = Vec::new();
+        let starter = game.starter(&plan.template.id).map_err(starter_error)?;
         if let Some(path) = &repository {
             // A game in its own repository is refused by a folder with files in it, a folder in
             // the engine, or an engine commit it could not fetch, as games_create refuses them.
+            // Planning never fetches a starter: the engine commit it pins comes from
+            // new-game.ron, or from the cache.
             let has_files = std::fs::read_dir(path).is_ok_and(|mut dir| dir.next().is_some());
             plan.blocked = has_files.then(|| format!("{} already exists.", path.display()));
             let checked = check_outside_engine(&self.root, path)
                 .map_err(engine_error)
-                .and_then(|()| self.engine(args));
+                .and_then(|()| self.engine(&game, starter.as_ref(), args, false));
             match checked {
-                Ok(found) => engine = json!({ "git": found.git, "rev": found.rev }),
+                Ok((found, warning)) => {
+                    engine = json!({ "git": found.git, "rev": found.rev });
+                    warnings.extend(warning);
+                }
                 Err(err) => plan.blocked = Some(err.to_string()),
             }
             plan.in_repository();
+        } else if let Some(starter) = &starter {
+            warnings.push(format!(
+                "A game in the engine's workspace builds against its working tree; the {} starter was tested only at engine commit {}.",
+                starter.template,
+                plan.template.engine.as_deref().unwrap_or("its manifest pins")
+            ));
         }
         let can_create = plan.blocked.is_none();
         let mut value = serde_json::to_value(&plan)
             .map_err(|err| ToolError::failed(format!("the plan does not serialise: {err}")))?;
         value["repository"] = json!(repository.map(|path| path.display().to_string()));
         value["engine"] = engine;
+        value["warnings"] = json!(warnings);
         value["can_create"] = json!(can_create);
         value["next"] = json!(if can_create {
             "games_create with the same arguments makes this game. Nothing has been written."
@@ -216,18 +265,52 @@ impl GamesSurface {
             return Ok(GameTarget::Workspace);
         };
         check_outside_engine(&self.root, &path).map_err(engine_error)?;
-        let engine = self.engine(args)?;
+        let game = self.load_with(Some(args))?;
+        let plan = game.plan(answers).map_err(starter_error)?;
+        let starter = game.starter(&plan.template.id).map_err(starter_error)?;
+        let (engine, _) = self.engine(&game, starter.as_ref(), args, true)?;
         Ok(GameTarget::Repository { path, engine })
     }
 
-    /// The engine commit `args` names, or the pushed commit the project is on.
-    fn engine(&self, args: Args<'_>) -> Result<EngineRef, ToolError> {
+    /// The engine commit `args` names, or by default the one the template's starter pins, or
+    /// for a template with no repository the pushed commit the project is on. With a warning
+    /// when a named commit is newer than the starter's; one the starter's does not lead to is
+    /// refused. `fetch` lets a starter whose engine commit is not known yet be fetched.
+    fn engine(
+        &self,
+        game: &NewGame,
+        starter: Option<&Starter>,
+        args: Args<'_>,
+        fetch: bool,
+    ) -> Result<(EngineRef, Option<String>), ToolError> {
         let git = args.str("engine_git").unwrap_or(ENGINE_GIT);
-        match args.str("engine_rev") {
-            Some(rev) => EngineRef::new(git, rev),
-            None => EngineRef::current(&self.root, git),
+        let pinned = match starter {
+            Some(starter) => match game.starter_engine(starter) {
+                Some(pinned) => Some(pinned),
+                None if fetch => Some(game.starter_files(starter).map_err(starter_error)?.engine),
+                None => None,
+            },
+            None => None,
+        };
+        let engine = match (args.str("engine_rev"), &pinned) {
+            (Some(rev), _) => EngineRef::new(git, rev),
+            (None, Some(pinned)) => EngineRef::new(git, pinned),
+            (None, None) if starter.is_some() => {
+                return Err(ToolError::invalid(
+                    "/template_rev",
+                    "the engine commit this starter pins is not known until it is fetched: games_create fetches it, or name engine_rev",
+                ))
+            }
+            (None, None) => EngineRef::current(&self.root, git),
         }
-        .map_err(engine_error)
+        .map_err(engine_error)?;
+        let warning = match (starter, &pinned) {
+            (Some(starter), Some(pinned)) => game
+                .check_starter_engine(starter, pinned, &engine)
+                .map_err(engine_error)?,
+            _ => None,
+        };
+        Ok((engine, warning))
     }
 
     /// The repository folder `args` names or its default; `None` for `in_workspace`.
@@ -263,7 +346,12 @@ impl GamesSurface {
         self.load()?;
         let answers = answers(args)?;
         let target = self.target(args, &answers)?;
-        let made = create_game(&self.root, &answers, &ctx.client, &target).map_err(answer_error)?;
+        let overrides = StarterOverrides {
+            git: args.str("template_git").map(str::to_string),
+            rev: args.str("template_rev").map(str::to_string),
+        };
+        let made = create_game_from(&self.root, &answers, &ctx.client, &target, &overrides)
+            .map_err(starter_error)?;
         let plan = &made.created.plan;
         let (folder, engine, next) = match &target {
             GameTarget::Repository { path, engine } => (
@@ -302,6 +390,8 @@ impl GamesSurface {
             "waiting_settings": plan.waiting().map(|s| s.key.clone()).collect::<Vec<_>>(),
             "tasks": tasks,
             "task_problem": made.task_problem,
+            "template_source": made.created.manifest.template_source.as_ref().map(|source| json!({ "git": source.git, "rev": source.rev })),
+            "warnings": made.created.warnings,
             "next": next,
         }))
     }
@@ -360,6 +450,21 @@ fn engine_error(err: NewGameError) -> ToolError {
     ToolError::invalid(pointer, err.to_string())
 }
 
+/// An answer error, or an unusable starter (its URL, commit or fetch) as the input that names it.
+fn starter_error(err: NewGameError) -> ToolError {
+    match &err {
+        NewGameError::Engine(why) if why.starts_with("template_git") => {
+            ToolError::invalid("/template_git", err.to_string())
+        }
+        NewGameError::Engine(why)
+            if why.starts_with("template_rev") || why.contains("template_git and template_rev") =>
+        {
+            ToolError::invalid("/template_rev", err.to_string())
+        }
+        _ => answer_error(err),
+    }
+}
+
 fn answer_error(err: NewGameError) -> ToolError {
     match err {
         NewGameError::Answer { question, message } => {
@@ -380,8 +485,10 @@ fn answer_schema() -> Value {
         .as_object_mut()
         .expect("an object schema");
     properties.insert("repository".into(), json!({ "type": "string", "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout." }));
-    properties.insert("engine_rev".into(), json!({ "type": "string", "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be on a remote branch." }));
+    properties.insert("engine_rev".into(), json!({ "type": "string", "description": "The full engine commit the game depends on. For a template with starter code it defaults to the engine commit the starter pins; a commit that does not descend from that one is refused, and a newer one gives a warning. Otherwise it defaults to the commit the engine checkout is on, which must be on a remote branch." }));
     properties.insert("engine_git".into(), json!({ "type": "string", "description": "The engine's git URL, without credentials. Defaults to the engine's repository." }));
+    properties.insert("template_git".into(), json!({ "type": "string", "description": "Another repository to read the template's starter from than new-game.ron names: an https URL without credentials, or file:// for a local clone. Only for a template with starter code." }));
+    properties.insert("template_rev".into(), json!({ "type": "string", "description": "Another full starter commit than new-game.ron names, such as a branch tried before a bump. The game is then pinned to the engine commit that starter commit pins, unless engine_rev names one." }));
     properties.insert("in_workspace".into(), json!({ "type": "boolean", "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do." }));
     schema
 }
@@ -432,16 +539,16 @@ impl AgentSurface for GamesSurface {
                 "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
                 Permission::CatalogueRead,
             )
-            .version(2)
+            .version(3)
             .example("What creating a game would do", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
             ToolDesc::new(
                 "games_create",
                 "Make a new game",
-                "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. The engine commit defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
+                "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate (or a template's starter code, fetched from the starter's repository at the commit new-game.ron names, or read from the cache), game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. For a template with starter code the engine commit defaults to the one the starter pins, and the game gets the starter's lock; otherwise it defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
                 Permission::AssetWrite,
             )
-            .version(2)
+            .version(3)
             .example("A new game", serde_json::json!({"name": "Harbour Run"}))
             .input(answer_schema()),
         ]
@@ -607,6 +714,130 @@ mod tests {
         assert!(wrong.to_string().contains("/choices/players"), "{wrong}");
         assert!(wrong.to_string().contains("phase 7"), "{wrong}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Runs git in `dir`; panics when it fails.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_template_with_starter_code_pins_its_starters_engine_commit() {
+        let root = project("starter");
+        let older = commit_all(&root);
+        fs::write(root.join("engine/x.md"), "x\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "pinned"]);
+        let pinned = git(&root, &["rev-parse", "HEAD"]);
+        fs::write(root.join("engine/y.md"), "y\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "newer"]);
+        let newer = git(&root, &["rev-parse", "HEAD"]);
+        // A local starter pinning `pinned`, recorded so in the project's new-game.ron.
+        let starter = root.with_file_name(format!(
+            "{}_starter",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&starter);
+        fs::create_dir_all(starter.join("src")).unwrap();
+        fs::write(
+            starter.join("Cargo.toml"),
+            format!("[package]\nname = \"template_2d_top_down\"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\neuc_kernel = {{ workspace = true }}\n\n[workspace]\nresolver = \"3\"\n\n[workspace.dependencies]\neuc_kernel = {{ git = \"{ENGINE_GIT}\", rev = \"{pinned}\" }}\n"),
+        )
+        .unwrap();
+        fs::write(
+            starter.join("src/lib.rs"),
+            "pub struct Template2dTopDownPlugin;\n",
+        )
+        .unwrap();
+        git(&starter, &["init", "-q"]);
+        git(
+            &starter,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        git(&starter, &["add", "-A"]);
+        git(&starter, &["commit", "-q", "-m", "starter"]);
+        let starter_rev = git(&starter, &["rev-parse", "HEAD"]);
+        let data = root.join(DATA_FILE);
+        let text = fs::read_to_string(&data).unwrap();
+        let recorded = NewGame::load(&root).unwrap();
+        let source = recorded
+            .data
+            .template("2d_top_down")
+            .unwrap()
+            .source
+            .clone()
+            .unwrap();
+        fs::write(
+            &data,
+            text.replace(&source.rev, &starter_rev)
+                .replace(&source.engine, &pinned),
+        )
+        .unwrap();
+
+        let mut registry = Registry::new(Grants::all());
+        registry.register(GamesSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+        let out = root.with_file_name(format!(
+            "{}_out",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&out);
+        let args = |name: &str, extra: Value| {
+            let mut args = json!({
+                "name": name,
+                "choices": { "dimension": "2d", "camera": "top_down_2d" },
+                "repository": out.join(name).display().to_string(),
+                "template_git": format!("file://{}", starter.display()),
+            });
+            if let (Some(args), Value::Object(extra)) = (args.as_object_mut(), extra) {
+                args.extend(extra);
+            }
+            args
+        };
+        // By default the game builds against the commit the starter pins, with no warning.
+        let plan = call("games_plan", args("Kite", json!({}))).unwrap();
+        assert_eq!(plan["engine"]["rev"], json!(pinned), "{plan}");
+        assert_eq!(plan["template"]["engine"], json!(pinned));
+        assert_eq!(plan["template"]["cached"], false);
+        assert_eq!(plan["warnings"], json!([]));
+        // A newer commit warns, and an older one is blocked.
+        let plan = call("games_plan", args("Kite", json!({ "engine_rev": newer }))).unwrap();
+        assert!(
+            plan["warnings"][0].as_str().unwrap().contains(&pinned),
+            "{plan}"
+        );
+        let plan = call("games_plan", args("Kite", json!({ "engine_rev": older }))).unwrap();
+        assert_eq!(plan["can_create"], false);
+        assert!(
+            plan["blocked"]
+                .as_str()
+                .unwrap()
+                .contains("does not descend"),
+            "{plan}"
+        );
+        // A short starter commit is the template_rev input's error.
+        let wrong = call("games_plan", args("Kite", json!({ "template_rev": "abc" }))).unwrap_err();
+        assert!(wrong.to_string().contains("/template_rev"), "{wrong}");
+        // Making it fetches the starter and records where it came from.
+        let made = call("games_create", args("Kite", json!({}))).unwrap();
+        assert_eq!(made["engine"]["rev"], json!(pinned), "{made}");
+        assert_eq!(made["template_source"]["rev"], json!(starter_rev));
+        let lib = fs::read_to_string(out.join("Kite/src/lib.rs")).unwrap();
+        assert_eq!(lib, "pub struct KitePlugin;\n");
+        for dir in [&root, &out, &starter] {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
