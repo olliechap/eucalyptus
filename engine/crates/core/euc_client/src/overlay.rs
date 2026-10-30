@@ -8,9 +8,9 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use euc_diagnostics::{
-    publish_frame, publish_latency, publish_memory_system, MetricRegistry, Metrics, OverlayPageId,
-    OverlayPages, OverlayRow, OverlaySettings, PageView, FRAME_METRICS, JOB_METRICS,
-    LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
+    publish_frame, publish_gpu_frame, publish_latency, publish_memory_system, MetricRegistry,
+    Metrics, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView, FRAME_METRICS,
+    JOB_METRICS, LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
 };
 use euc_kernel::LatencyMarkers;
 use euc_platform::{KeyCode, RawInputEvent, RawInputKind};
@@ -124,9 +124,10 @@ impl Overlay {
     }
 
     /// Publishes this frame's gauges and samples every page, so a page has its history when
-    /// it is shown.
-    pub(crate) fn frame(&mut self, dt: f32, latency: &LatencyMarkers) {
+    /// it is shown. `gpu_ms` is the GPU time of the newest timed frame, while passes are timed.
+    pub(crate) fn frame(&mut self, dt: f32, latency: &LatencyMarkers, gpu_ms: Option<f64>) {
         publish_frame(&self.metrics, f64::from(dt));
+        publish_gpu_frame(&self.metrics, gpu_ms);
         publish_latency(&self.metrics, latency);
         self.since_memory += dt;
         if self.page == Some(OverlayPageId::Memory) && self.since_memory >= MEMORY_PERIOD_S {
@@ -319,7 +320,7 @@ mod tests {
         let mut ui = tree();
         let mut cx = ReactiveCx::new();
         for _ in 0..3 {
-            overlay.frame(1.0 / 60.0, &LatencyMarkers::default());
+            overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
         }
         overlay.apply(&mut ui);
         ui.update(&mut cx, &UiFrameInput::default());
@@ -348,7 +349,7 @@ mod tests {
         assert!(overlay.key_event(&key(KeyCode::F3, true)));
         assert!(overlay.key_event(&key(KeyCode::F3, false)));
         assert_eq!(overlay.page(), Some(OverlayPageId::Memory));
-        overlay.frame(1.0 / 60.0, &LatencyMarkers::default());
+        overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
         overlay.apply(&mut ui);
         assert_eq!(ui.find(&format!("#{OVERLAY_NODE_ID}")), vec![node]);
         overlay.set_page(None);

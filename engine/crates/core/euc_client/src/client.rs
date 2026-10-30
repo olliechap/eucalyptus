@@ -467,7 +467,13 @@ impl Client {
         }
         self.time += dt;
         self.frame_dt = Some(dt);
-        self.overlay.frame(dt, self.latency.last());
+        let gpu_ms = self
+            .renderer
+            .timing_passes()
+            .then(|| self.renderer.pass_timings())
+            .flatten()
+            .map(|(_, passes)| passes.iter().map(|(_, ms)| ms).sum());
+        self.overlay.frame(dt, self.latency.last(), gpu_ms);
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }
@@ -907,7 +913,13 @@ impl Client {
             },
         )
         .map_err(|e| e.to_string())?;
-        self.features = Features::add(&mut renderer, self.pipeline, self.canvas)?;
+        // The game's canvas handle stays valid: the new feature draws through it, and its
+        // textures upload again from their CPU copies.
+        let canvas = self.features.canvas.clone();
+        self.features = Features::add_with(&mut renderer, self.pipeline, self.canvas, canvas)?;
+        if let Some(canvas) = &self.features.canvas {
+            canvas.reupload_all();
+        }
         self.renderer = renderer;
         let low_latency = Arc::new(FallbackLatency::for_device(&device));
         low_latency.set_enabled(self.low_latency.enabled());

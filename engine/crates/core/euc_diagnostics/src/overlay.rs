@@ -19,8 +19,13 @@ pub const SPARK_LEN: usize = 120;
 pub const MAX_PAGE_ROWS: usize = 16;
 
 /// The client's frame gauges.
-pub const FRAME_METRICS: [MetricDesc; 2] = [
+pub const FRAME_METRICS: [MetricDesc; 3] = [
     MetricDesc::gauge("euc.frame.time_us", "us", "Frame time, last frame"),
+    MetricDesc::gauge(
+        "euc.frame.gpu_us",
+        "us",
+        "GPU frame time: the passes of the last frame whose timings came back, while timed",
+    ),
     MetricDesc::gauge(
         "euc.frame.fps",
         "fps",
@@ -37,7 +42,16 @@ pub fn publish_frame(metrics: &Metrics, dt_s: f64) {
     } else {
         0.0
     };
-    metrics.set_gauge(FRAME_METRICS[1].name, fps as i64);
+    metrics.set_gauge(FRAME_METRICS[2].name, fps as i64);
+}
+
+/// Sets the GPU frame gauge from the sum of a frame's pass timings in milliseconds, or removes
+/// it when passes are not timed, so a frame page never shows a stale or made-up GPU time.
+pub fn publish_gpu_frame(metrics: &Metrics, gpu_ms: Option<f64>) {
+    match gpu_ms {
+        Some(ms) => metrics.set_gauge(FRAME_METRICS[1].name, (ms.max(0.0) * 1e3).round() as i64),
+        None => metrics.remove_gauge(FRAME_METRICS[1].name),
+    }
 }
 
 /// A page of the overlay.
@@ -347,7 +361,7 @@ mod tests {
         }
         let page = pages.view(OverlayPageId::Frame);
         assert_eq!(page.title, "Frame");
-        assert_eq!(page.rows.len(), 2 + LATENCY_METRICS.len());
+        assert_eq!(page.rows.len(), FRAME_METRICS.len() + LATENCY_METRICS.len());
         let row = |label: &str| page.rows.iter().find(|r| r.label == label).unwrap();
         let time = row("euc.frame.time_us");
         assert_eq!(time.unit, "us");
@@ -357,9 +371,16 @@ mod tests {
         assert_eq!(time.spark.iter().filter(|v| **v > 20_000.0).count(), 12);
         assert_eq!(row("euc.frame.fps").value, 30.0);
         // The frame's own rows come before the kernel's latency rows.
-        assert!(page.rows[..2]
+        assert!(page.rows[..FRAME_METRICS.len()]
             .iter()
             .all(|r| r.label.starts_with("euc.frame.")));
+
+        // The GPU frame time shows only while passes are timed.
+        assert!(!metrics.has_gauge("euc.frame.gpu_us"));
+        publish_gpu_frame(&metrics, Some(4.25));
+        assert_eq!(metrics.gauge("euc.frame.gpu_us"), 4_250);
+        publish_gpu_frame(&metrics, None);
+        assert!(!metrics.has_gauge("euc.frame.gpu_us"));
 
         // Jobs from the kernel's counts; a page with nothing registered says so.
         publish_jobs(
