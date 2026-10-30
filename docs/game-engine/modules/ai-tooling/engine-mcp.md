@@ -802,7 +802,7 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
   subscriptions or a separate binary channel for bandwidth? Lean: MCP subscriptions for v2,
   binary side channel only if measurements demand it.
 - **Open question: how starters stay correct** (MCP-18).
-  - **Resolution (delegated review, 2026-10-30):** starter templates are crates under `engine/templates/`, built and tested on their own by `xtask ci`, and `euc_knowledge` embeds their files for the scaffold. Templates without a crate keep today's empty scenes until they get one. See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.
+  - **Resolution (delegated review, 2026-10-30):** starter templates are crates under `engine/templates/`, built and tested on their own by `xtask ci`. The scaffold reads a template's files from the engine checkout: from the working tree for a game in the engine workspace, and from the pinned commit for a game in its own repository, as it reads the toolchain and lockfile (MCP-17). A game therefore starts from the template its engine commit was tested with, and a template can later move to a repository of its own with the same mechanism. Templates without a crate keep today's empty scenes until they get one. See `reviews/loop-run-recommendations-decision.md` and `reviews/mcp18-expansion-pr258-review.md`. Ollie marks this Decided.
 
 ## Design decisions
 

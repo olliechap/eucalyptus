@@ -370,31 +370,200 @@ worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,
 `games_are_made_as_their_own_repositories`.
 A repository made this way from a local copy of the engine passed `cargo check --all-targets`.
 
-### MCP-18 Templates as compiled crates, and the `2d_top_down` starter
+### MCP-18 Templates as tested crates, and the `2d_top_down` starter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12 | todo |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | todo |
 
-**Scope.** Starter templates become real crates under `engine/templates/<id>/`, members of the
-engine workspace (not shipped, not `euc_*`), built, linted and tested by `xtask ci`, so a starter
-cannot rot (each template on its own with `-p`, since a workspace build unifies features and would
-turn `world` back on). Template crates are `publish = false`, `ships = false`, and get
-`engine/layers.ron` rows (protected: architect). The scaffold copies a template's files (compiled
-into `euc_knowledge` with `include_str!`) and replaces one documented placeholder per kind with
-the game's names; a test checks that a scaffolded copy has none left. Templates without a crate
-keep today's empty scenes. Ollie plans to move the starters into repositories of their own later
-(2026-10-30), so a template depends only on engine crates by workspace dependency and holds
-nothing the engine's own crates use, so it can move out without changes. The first is `2d_top_down`: a generated greybox map (no art), a TILE-06 world from
-it, a GAME-33 walker driven by an `axis2d` action, a follow camera, the canvas drawing with
-REND-22's sheets and debug font, a sim on a fixed tick that the plugin (Play's Simulate) and the
-window both step, a `--shot` that works headless, and tests that run the sim without a GPU. The
-starter turns off `world` (KERN-16) and `opus` (AUD-12) and writes `snd.cook_opus: false`, so it
-is CI's end-to-end proof of both opt-outs. A pure sim crate tested without a GPU and a thin `Game`
-is the shape. `new-game.ron`'s template note says which templates have gameplay.
+**Goal.** A starter template is a real crate in the engine workspace that `xtask ci` builds,
+lints and tests, so it cannot rot, and `games_create` copies it into a new game with the game's
+names, from the engine commit the game is made at. The first, `2d_top_down`, is a playable
+greybox: a walker on a generated map with a follow camera, drawn on the pixel canvas, with a sim
+on the fixed tick that both Play's Simulate and the window step. It builds without the 3D world
+(KERN-16) and without Opus (AUD-12), so while it lives in the engine it is CI's end-to-end proof
+of both opt-outs.
+
+**Read first.** `euc_knowledge/src/new_game/` (`scaffold.rs`: `create`, `create_repository`,
+`cargo_toml`, `repository_cargo_toml`, `lean_crates`, `game_progress`; `repository.rs`:
+`git_file`, `check_commit`; `data.rs`: `Template`; `check.rs`); `docs/game-engine/new-game.ron`
+(`templates`); `euc_client/src/starter.rs` (`EmptyCanvas`, the shape of a `Game` with `--shot`);
+`euc_client/tests/client_2d.rs` (a headless 2D client in a test); `euc_gameplay_topdown`
+(`Walker`, `WalkerParams`, `FollowCamera2d`, `world_to_px`, `Dir8`); `euc_tilemap/src/collision.rs`
+(`CellClasses`, `CellGrid`, `CollisionWorld::single`); REND-22's `euc_renderer/src/canvas/sheet.rs`
+(`SpriteSheet::new`, `quad`, `direction_for`, `DirectionOrder`) and `font.rs`
+(`BitmapFont::debug`, `quads`), as PR #257 builds them; `euc_kernel`
+(`FrameLoop::add_phase_callback`, `FramePhase::Tick`, `TickClock::alpha`); `euc_input`'s
+`InputAction::axis2d`; `xtask/src/server.rs` (`LEAN`); `xtask/src/layers.rs`;
+`engine/ci/pre-merge.ron`; `docs/games.md` ("2D games").
+
+**Change.**
+- New crate `engine/templates/2d_top_down/` (package `template_2d_top_down`, `publish = false`,
+  `[package.metadata.euc] side = "client"`, `ships = false`), a member of the engine workspace.
+  It depends only on engine crates by `{ workspace = true }`, has no `path` dependencies, no
+  `include_str!` or `include_bytes!` outside its folder and no assets (its map and sprites are
+  made in code; `content/` holds only `.gitkeep`), and holds nothing an engine crate uses, so it
+  can later move to its own repository unchanged. Not `euc_*`, so `layers.ron` does not list it,
+  as it lists no game, because `layers.ron` and `check-deps` cover only `euc_*` crates
+  (deviation from the outline, which named layer rows).
+- `xtask check-deps` (`xtask/src/layers.rs`) also refuses any workspace member with a
+  dependency of any kind on a package whose manifest is under `templates/`. This is what a
+  `layers.ron` row would have guarded, and it keeps a template movable.
+- `engine/Cargo.toml`: the member; `euc_client`'s `[workspace.dependencies]` line gains
+  `default-features = false`. Under edition 2024 a member's `default-features = false` against a
+  workspace line that keeps defaults is an error, so the flag has to be on the workspace line.
+  Nothing in the workspace depends on `euc_client` today but games and the template.
+- `euc_knowledge::new_game`: `cargo_toml` writes
+  `euc_client = { workspace = true, features = ["default"] }` when the engine's workspace line
+  for `euc_client` is lean, so a game made from a template without a crate has the features it
+  has today. `euc_client` is the only crate whose workspace line this WP makes lean. The crates
+  that were lean already (`euc_platform`, `euc_asset_pipeline`, `euc_audio`, `euc_audio_codec`,
+  `euc_input`) keep their bare `{ workspace = true }` lines, as today. In repository mode the
+  rule reads the pinned commit's manifest, so at a commit from before this WP nothing is added.
+- `Template` gains `crate_dir: Option<String>` (relative to `engine/`) and `settings:
+  BTreeMap<String, SettingValue>`, both `#[serde(default)]` (`Template` is
+  `deny_unknown_fields`). A template's settings apply after the answers'.
+- New `templates.rs`: a template crate's files are every file under `engine/<crate_dir>/` but
+  `target/`, read from the engine checkout. A game in the engine workspace takes them from the
+  working tree, as `new-game.ron` is read. A game in its own repository takes them from the
+  pinned commit (`git ls-tree -r --name-only <rev> -- engine/<crate_dir>`, then `git_file`), as
+  MCP-17 reads the toolchain and lockfile. A commit that has no such crate is refused with a
+  message that names the commit and the template.
+- The scaffold, for a template with a crate, writes the template's `Cargo.toml`, `src/` and
+  any other files instead of the empty plugin and program, filled by `fill_template`, without
+  the engine-workspace `[package.metadata.euc]` table. `repository_cargo_toml` becomes
+  `pin_manifest`, which re-pins any crate manifest (the template's included) by adding the
+  workspace section for every `{ workspace = true }` dependency it names. `game_progress`
+  compares `src/` with what the scaffold wrote for the game's template. The README's template
+  section says the game starts with starter code instead of "arrives with".
+- `slug` refuses a name whose crate starts with `template_`, as it refuses `euc_`.
+- `check.rs` refuses a `crate_dir` that is not under `templates/` or has no `Cargo.toml` in the
+  working tree, a template setting that is not in the catalogue, and a key that both a template
+  and an answer option able to pick that template set.
+- `docs/game-engine/new-game.ron`: `2d_top_down` gains `crate_dir: Some("templates/2d_top_down")`,
+  `settings: { "snd.cook_opus": false }` and a `starter` line saying what it plays; the
+  templates comment says which templates have gameplay; the "Plan the first milestone" task is
+  worded for templates with and without starter code.
+- `xtask/src/server.rs`: a `LEAN` row for `template_2d_top_down` with the `euc_client` row's
+  world crates, `opus` and `opusic-sys`.
+- `engine/ci/pre-merge.ron` (qa-lead sign-off): after `test no opus cook`,
+  `(name: "test templates", step: Cargo(["test", "-p", "template_2d_top_down"]))`, commented
+  "Each starter template on its own, with `world` and Opus off as a game made from it builds
+  (MCP-18). A workspace build unifies features and would turn `world` back on. The `clippy` step
+  already lints the template's code." The `euc_build` step-order test follows.
+- Docs: the engine-mcp spec's Implementation status; `docs/games.md` "2D games": a game made by
+  `games_create` at an engine commit from after MCP-18 has `default-features = false` on its
+  workspace's `euc_client` line and `features = ["default"]` on its crate's; to go lean, delete
+  `features = ["default"]` and set `snd.cook_opus: false`. A game made from `2d_top_down` is
+  already lean. `docs/agents.md` if the tool text changes; `progress.md` row 48;
+  `engine/README.md`'s tree gains `templates/`: "generic starter crates for new games:
+  placeholders, generated data, no assets; to move to their own repositories later".
+
+**API.**
+
+```rust
+// euc_knowledge::new_game
+/// What the scaffold replaces in template `id`'s files, longest first, each with its
+/// replacement for `plan`. Each is valid where it stands, so the template builds in place:
+/// - `TEMPLATE_<ID>` (upper case): `plan.crate_name` upper case (the content variable);
+/// - `plugin_name("template-<id>")`, e.g. `Template2dTopDownPlugin`: `plan.plugin`;
+/// - `template_<id>`, the template's package name, so `-p template_<id>` builds it:
+///   `plan.crate_name`;
+/// - `template-<id>` (underscores as hyphens), its program: `plan.slug`;
+/// - `"Template Game Name"`, only as a whole Rust string literal, quotes included: `plan.name`
+///   written as a Rust string literal (`{:?}`), so a name with `"` or `\` stays valid.
+pub fn template_placeholders(id: &str, plan: &Plan) -> [(String, String); 5];
+/// `text` with every placeholder of template `id` replaced.
+pub fn fill_template(text: &str, id: &str, plan: &Plan) -> String;
+/// Template `template`'s crate files (paths relative to its folder, and contents) from the
+/// engine checkout at `root`: the working tree when `rev` is `None`, else that commit.
+pub fn template_files(root: &Path, template: &Template, rev: Option<&str>)
+    -> Result<Vec<(String, String)>, NewGameError>;
+/// A crate manifest whose `{ workspace = true }` dependencies (normal, dev and build) come from
+/// `engine`, each `<key>.workspace = true` package line written out from the engine's
+/// `[workspace.package]` (`license` dropped, as MCP-17 does). Refuses a `workspace = true`
+/// dependency that is not an engine crate. Replaces `repository_cargo_toml`.
+pub fn pin_manifest(crate_toml: &str, engine: &EngineRef, engine_manifest: &str)
+    -> Result<String, String>;
+```
+
+The template crate (`engine/templates/2d_top_down`):
+
+```rust
+// src/sim.rs: deterministic, no client, no GPU.
+pub const TILE_M: f32 = 1.0;
+pub struct Sim { pub world: CollisionWorld, pub walker: Walker, pub prev: Vec2, pub tick: u64 }
+impl Sim {
+    /// The greybox map made from `seed` (border walls, blocks, a patch of slow ground).
+    pub fn new(seed: u64) -> Sim;
+    /// One fixed tick: `wish` is the `move` action's `axis2d` value.
+    pub fn step(&mut self, wish: Vec2, dt: f32);
+    /// The walker between the last two ticks, for the camera and drawing.
+    pub fn presented(&self, alpha: f32) -> Vec2;
+}
+// src/lib.rs: the plugin; `build` adds a `FramePhase::Tick` callback stepping the plugin's own
+// `Sim` with the app's `move` input if it has any, else zero (Play's Simulate has no window).
+pub struct Template2dTopDownPlugin;
+// src/view.rs: the canvas drawing (map quads, the walker from an 8-direction `SpriteSheet` made
+// in code, the debug font's status line) and the `Game` that owns its own `Sim` and a
+// `TickClock`. The view and the plugin share only `Sim::step`.
+// src/main.rs: the program, as the scaffold's today, opening `View` instead of `EmptyCanvas`.
+```
+
+**Steps.**
+1. The workspace `euc_client` line and `cargo_toml`'s `euc_client` `features = ["default"]`;
+   existing new-game tests still pass, and a made 3D game still builds `world`.
+2. The template crate: `sim.rs` first (the map from a seed with integer hashing only, the
+   classes `0` open, `1` wall, `2` slow ground at half speed; the walker from
+   `euc_gameplay_topdown`), with the determinism lints denied as in `euc_gameplay_topdown`;
+   then the plugin, the view and the program. The code-made walker sheet has its 8 rows in
+   `Dir8::ALL` order with `DirectionOrder { first: 0.0, clockwise: true }` (E first, clockwise,
+   y down) and picks the row by the walker's `Dir8`. Input: `move` (`axis2d`: WASD, arrows,
+   left stick) and `quit` (Esc, Start). The window steps the sim from its own `TickClock` and
+   draws with `presented(alpha)`; `--shot` draws one settled frame offscreen and quits. The
+   build is provisional on REND-22 and REND-18 until they are `done`.
+3. `templates.rs`, `template_placeholders`, `fill_template`, `template_files`, the scaffold and
+   `pin_manifest`, then `new-game.ron` and `check.rs`.
+4. `check-deps`, `LEAN`, `pre-merge.ron`, docs.
+
+**Tests.** In the template: `walker_crosses_open_ground`, `walls_stop_the_walker`,
+`slow_ground_slows_the_walker`, `the_same_seed_makes_the_same_run` (two sims, 600 ticks of a
+fixed input script, bit-equal positions), `the_plugin_steps_the_sim_on_the_tick` (an `App`, no
+window), `the_view_draws_offscreen` (headless client, `render_2d`, no validation errors, the
+walker's pixels where `world_to_px` says). In `euc_knowledge`, written against every template
+with a `crate_dir` plus a small fixture template, not hard-coded `2d_top_down` paths:
+`a_repository_game_takes_the_template_from_its_pinned_commit` (a temporary `git init`
+repository with two commits whose template text differs; the game gets the pinned commit's),
+`a_commit_without_the_template_is_refused`, `a_game_from_a_template_has_no_placeholders_left`
+(in-workspace and repository, every file, from a name holding a quote and a backslash; `NAME`
+in the program is that name as a Rust string literal), `template_settings_are_saved`
+(`snd.cook_opus: false` in `config/audio-engine.ron`), `pin_manifest_keeps_features` (with a
+dev-dependency) and `non_template_games_keep_default_features` (a made 3D game's and a made 2D
+game's `Cargo.toml`, in the workspace and as a repository, equal what the scaffold wrote before
+this WP except for the `euc_client` line). In `xtask`: `no_crate_depends_on_a_template` (the
+real workspace passes, and a metadata fixture where an `euc_*` crate depends on a template
+fails, with an error naming both). `check-server` passes with the new `LEAN` row and fails for
+a mutant that gives the template's `euc_client` line `features = ["default"]`.
+
+**Settings.** None new; the template sets `snd.cook_opus`.
+
+**Done when.** `cargo test -p template_2d_top_down`; `cargo clippy -p template_2d_top_down
+--all-targets -- -D warnings` (a local check); `cargo tree -p template_2d_top_down -e
+normal,dev | grep -c "opusic\|euc_lighting"` is 0; `cargo test -p euc_knowledge -p
+euc_engine_mcp`; `cargo run -p template_2d_top_down -- --shot /tmp/shot.png` on lavapipe. A game
+made from `2d_top_down` with a name holding a quote and a backslash, as its own repository from
+a local engine commit (as MCP-17 was checked), passes `cargo test`, `cargo clippy --all-targets
+-- -D warnings` and `cargo run -- --shot shot.png` on lavapipe, and `cargo tree -e normal,dev`
+in it lists no `opusic-sys` and no `euc_lighting`. `cargo run -p xtask -- ci`.
+
+**Review.** No game's content, names, text or art in the template, only placeholders and data
+made in code; the template depends only on engine crates by workspace dependency and nothing
+depends on it; the sim uses no platform float functions; `pre-merge.ron` changes have qa-lead
+sign-off; games made without a template crate build with the same features as before.
 
 **Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; GAME-33;
-REND-22. Background (optional, outside this repository): 2D note 03.
+REND-22; KERN-16; AUD-12; MCP-17.
+Background (optional, outside this repository): 2D note 03.
 
 ### MCP-19 Settings tools for a game in its own repository
 
