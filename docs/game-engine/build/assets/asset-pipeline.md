@@ -25,7 +25,7 @@
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
-  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 8 keys, 6 live.
+  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, 7 live.
 - APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
@@ -673,7 +673,8 @@ pub fn texture_usage_in(path: &str, importer: Option<&ImporterMeta>, color_image
    cook warns where a `filtered` cook does not (the warning is stored with the artifact and
    replayed from the cache, so it needs its own key). Every key of a `filtered` project, and so
    every cached artifact, stays as it is. A `.meta` that already says `usage: "pixel"` (cached as
-   BC7 before this WP) gets a new key.
+   BC7 before this WP) gets a new key. A KTX2 keeps its own levels whatever the project default, so
+   the default never changes its key.
 5. **The folder read.** `Content::texture` and `Content::cooked_texture` read a pixel image as one
    level of sRGB RGBA8, through `is_srgb()`, and refuse what the cook refuses for `Pixel`: HDR
    (EXR) and KTX2, with the cook's message. `Content` reads no project settings, so a folder read
@@ -728,6 +729,8 @@ changes only standalone images that fall back to colour. The renderer needs no c
 - Mips for pixel textures on meshes.
 - Not cooking, as a standalone texture, a PNG that only an APIPE-17 sprite sheet reads.
 - Refusing an unknown `usage` string, such as `"pixle"`, instead of falling back.
+- A golden-key test with fixed `.meta` ids that pins one key each for a PNG, a scene and a sound,
+  so an input added to every key fails a test (AUD-12 has the same gap).
 
 **Built.** `TextureUsage::Pixel` (wire value 4) with `is_srgb()`, `ColorImages` and
 `PipelineSettings::color_images` read from `cook.color_images`, `texture_usage_in`, and

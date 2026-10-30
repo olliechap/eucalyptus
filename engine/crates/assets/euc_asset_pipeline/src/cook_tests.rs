@@ -2293,6 +2293,24 @@ fn exact_projects_cook_colour_images_exactly() {
 fn color_images_leaves_filtered_keys_alone() {
     let project = Project::new("pixel-keys");
     fill(&project);
+    let bricks = crate::TextureIr {
+        name: "bricks".into(),
+        width: 4,
+        height: 4,
+        pixels: crate::Pixels::Rgba8(vec![90; 64]),
+        srgb: true,
+    };
+    let cooked = crate::cook_texture(
+        &bricks,
+        crate::TextureUsage::Color,
+        crate::Compression::Uncompressed,
+        false,
+    )
+    .unwrap();
+    project.write(
+        "textures/bricks.ktx2",
+        &crate::encode_ktx2(&cooked).unwrap(),
+    );
     let cook = |color_images| {
         cooker_with(&project, color_images)
             .cook(
@@ -2317,7 +2335,8 @@ fn color_images_leaves_filtered_keys_alone() {
         .unwrap();
     assert_eq!(default.ddc.misses, 0);
     // Exact changes the keys of the plain colour image, which cooks as pixel, and of the
-    // name-rule normal map, whose cook now warns; the scenes and the sound keep theirs.
+    // name-rule normal map, whose cook now warns; the scenes, the sound and a KTX2 (which keeps
+    // its own levels) keep theirs.
     let exact = cook(crate::ColorImages::Exact);
     assert_eq!(exact.ddc.misses, 2);
     let wall = CookedTexture::decode(&artifact(&exact, "textures/wall.png").bytes).unwrap();

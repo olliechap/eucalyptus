@@ -1057,8 +1057,9 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("audio", audio_key(ctx, job).as_bytes())
         .input("collider", scene_collider_key(ctx, job).as_bytes());
     // Only a pixel image, and a name-rule normal map in an exact project (whose cook warns),
-    // add an input, so every key of a filtered project stays as it was (APIPE-19).
-    if job.type_id == types::TEXTURE {
+    // add an input, so every key of a filtered project stays as it was (APIPE-19). A KTX2 keeps
+    // its own levels whatever the project default, so the default never changes its key.
+    if job.type_id == types::TEXTURE && !is_ktx2(&job.bytes) {
         let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
         if usage == TextureUsage::Pixel {
             key = key.input("texture-usage", b"pixel");
