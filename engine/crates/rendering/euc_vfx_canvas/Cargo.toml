@@ -1,0 +1,31 @@
+[package]
+name = "euc_vfx_canvas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = true
+
+[dependencies]
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+# Particles draw as the canvas's quads (VFX-19); a 2D build links it without the 3D stack.
+euc_renderer = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+# The top-down camera's floor rule, which canvas particles must snap by (VFX-19 review R3).
+euc_gameplay_topdown = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# A client crate, but its stepping (`sim.rs`) is meant to move to a server-linkable crate if a
+# game needs it there, so it keeps the determinism lints in clippy.toml.
+disallowed_methods = "deny"
+disallowed_types = "deny"

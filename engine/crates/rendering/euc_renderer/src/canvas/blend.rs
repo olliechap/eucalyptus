@@ -1,7 +1,18 @@
 //! How a canvas quad's colour combines with the canvas under it.
 
 /// How a quad's colour combines with the canvas under it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    euc_reflect::Reflect,
+)]
 pub enum CanvasBlend {
     /// Straight alpha over (today's behaviour).
     #[default]
