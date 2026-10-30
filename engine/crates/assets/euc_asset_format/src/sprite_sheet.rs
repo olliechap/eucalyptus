@@ -720,8 +720,9 @@ mod tests {
     #[test]
     fn a_version_1_record_decodes_as_a_grid() {
         // APIPE-17's layout: size, frame, directions, first, clockwise, anchor, clips, RGBA.
+        // Every pair differs in its two halves, so a swapped width and height shows.
         let mut w = Writer::with_magic(b"MSPR", 1);
-        for v in [2, 1, 1, 1, 1, 0.5f32.to_bits()] {
+        for v in [6, 2, 3, 2, 1, 0.5f32.to_bits()] {
             w.u32(v);
         }
         w.bool(true);
@@ -729,8 +730,17 @@ mod tests {
         w.u32(2);
         w.len(1);
         put_clip(&mut w, &idle());
-        w.blob(&(0..8).collect::<Vec<u8>>());
-        assert_eq!(SpriteSheetIr::decode(&w.finish()).unwrap(), grid());
+        w.blob(&(0..48).collect::<Vec<u8>>());
+        let expected = SpriteSheetIr {
+            rgba: (0..48).collect(),
+            texture_size: [6, 2],
+            layout: SheetLayout::Grid {
+                frame: [3, 2],
+                anchor: [-1, 2],
+            },
+            ..grid()
+        };
+        assert_eq!(SpriteSheetIr::decode(&w.finish()).unwrap(), expected);
     }
 
     #[test]

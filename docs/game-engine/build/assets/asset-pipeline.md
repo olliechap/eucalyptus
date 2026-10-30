@@ -861,8 +861,9 @@ a sheet is; the table check exists once; non-sheet cache keys are unchanged; no 
 
 **Built.** As the Steps say. `euc_asset_format` gains `SheetFrame`, `SheetClip`, `SheetLayout`,
 `check_sheet_table`, `SpriteSheetIr::check`, `MAX_SHEET_ANCHOR`, `MAX_SHEET_TABLE_FRAMES` and
-`MAX_SHEET_RUN_ENTRIES`, all re-exported by the pipeline; the renderer re-exports the first two
-and `MAX_SHEET_ANCHOR`. `Cooker::context` holds what a cook's jobs read, and a test-only
+`MAX_SHEET_RUN_ENTRIES`. The pipeline's `sprite_sheet` module re-exports all but
+`check_sheet_table` (the crate root all but that and `MAX_SHEET_ANCHOR`); the renderer re-exports
+`SheetFrame`, `SheetClip` and `MAX_SHEET_ANCHOR`. `Cooker::context` holds what a cook's jobs read, and a test-only
 `source_key_hex` reads one source's key.
 
 **Follow-ups (named, not in this WP).**
