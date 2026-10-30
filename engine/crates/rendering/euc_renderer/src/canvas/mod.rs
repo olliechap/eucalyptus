@@ -18,7 +18,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use euc_math::GlyphGrid;
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, BufferDesc, BufferUsage, ColorTarget, Device, Format,
@@ -32,6 +31,12 @@ use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, U
 use crate::graph::{GraphTextureDesc, InsertionPoint, PassKind, RenderGraph, TextureRead};
 use crate::view::{View, ViewKind};
 use crate::RenderError;
+
+mod font;
+mod sheet;
+
+pub use font::BitmapFont;
+pub use sheet::{DirectionOrder, SpriteSheet};
 
 /// A texture the canvas keeps on the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -843,76 +848,6 @@ fn fs_premultiplied(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Text drawn from a grid of fixed-size glyphs in one canvas texture.
-#[derive(Clone, Debug)]
-pub struct BitmapFont {
-    pub texture: CanvasTexture,
-    pub glyph_width: u32,
-    pub glyph_height: u32,
-    /// Glyphs per row of the texture.
-    pub columns: u32,
-    /// Extra pixels between lines.
-    pub line_gap: u32,
-    glyphs: HashMap<char, u32>,
-    /// Drawn for a character with no glyph; `None` skips it.
-    pub fallback: Option<u32>,
-}
-
-impl BitmapFont {
-    pub fn new(texture: CanvasTexture, glyph_width: u32, glyph_height: u32, columns: u32) -> Self {
-        Self {
-            texture,
-            glyph_width,
-            glyph_height,
-            columns: columns.max(1),
-            line_gap: 0,
-            glyphs: HashMap::new(),
-            fallback: None,
-        }
-    }
-
-    /// Maps `ch` to glyph `index` (row by row in the texture).
-    pub fn map(&mut self, ch: char, index: u32) {
-        self.glyphs.insert(ch, index);
-    }
-
-    pub fn glyph(&self, ch: char) -> Option<u32> {
-        self.glyphs.get(&ch).copied().or(self.fallback)
-    }
-
-    /// Whether every character of `text` has a glyph.
-    pub fn covers(&self, text: &str) -> bool {
-        text.chars()
-            .all(|c| c == '\n' || self.glyphs.contains_key(&c))
-    }
-
-    /// The grid layout this font shares with the UI's bitmap fonts.
-    pub fn grid(&self) -> GlyphGrid {
-        GlyphGrid {
-            glyph_width: self.glyph_width,
-            glyph_height: self.glyph_height,
-            columns: self.columns,
-            line_gap: self.line_gap,
-        }
-    }
-
-    /// Quads for `text` with its top-left at `x`, `y`; `\n` starts a new line.
-    pub fn quads(&self, text: &str, x: i32, y: i32, tint: [f32; 4]) -> Vec<CanvasQuad> {
-        let grid = self.grid();
-        grid.place(text, |ch| self.glyph(ch))
-            .into_iter()
-            .map(|g| {
-                CanvasQuad::new(self.texture, grid.cell(g.index), [x + g.x, y + g.y]).tinted(tint)
-            })
-            .collect()
-    }
-
-    /// The width of the longest line of `text`, in pixels.
-    pub fn width(&self, text: &str) -> u32 {
-        self.grid().width(text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,21 +1031,5 @@ mod tests {
         canvas.remove_texture(t);
         assert_eq!(canvas.texture_size(t), None);
         assert!(canvas.update_texture(t, 1, 1, vec![0; 4]).is_err());
-    }
-
-    #[test]
-    fn a_bitmap_font_lays_out_glyphs_and_lines() {
-        let mut font = BitmapFont::new(CanvasTexture(3), 8, 8, 16);
-        font.map('A', 0);
-        font.map('B', 17);
-        let quads = font.quads("AB\nA?", 10, 20, [1.0; 4]);
-        assert_eq!(quads.len(), 3);
-        assert_eq!(quads[1].src, [8, 8, 8, 8]);
-        assert_eq!(quads[1].dst, [18, 20]);
-        assert_eq!(quads[2].dst, [10, 28]);
-        assert_eq!(font.width("AB\nA?"), 16);
-        assert!(!font.covers("A?"));
-        font.fallback = Some(0);
-        assert_eq!(font.quads("?", 0, 0, [1.0; 4]).len(), 1);
     }
 }

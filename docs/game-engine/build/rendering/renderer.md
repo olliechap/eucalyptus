@@ -518,7 +518,7 @@ repository): 2D note 11.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | todo |
+| P3c | M | REND-18 | review |
 
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
