@@ -10,19 +10,27 @@ Pin one engine commit in the game's `[workspace.dependencies]`, one line per eng
 uses:
 
 ```toml
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
 [workspace.dependencies]
 euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>" }
 euc_math = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>" }
 ```
 
 Each member crate then names them with `euc_client = { workspace = true }`. Use the same `rev` on
-every line, so the game builds against one engine.
+every line, so the game builds against one engine. Set the workspace's `resolver` as shown: a
+virtual workspace otherwise uses resolver 1, which turns dev-dependency features on in normal
+builds. Copy the engine's `engine/Cargo.lock` into a new game before its first build, so it starts
+from the crates.io versions the engine is tested with.
 
 Cargo finds a package by name anywhere in a git repository (the Cargo book, "Specifying
 dependencies from git repositories"). That is why the crates resolve from `engine/crates/...`
 with no manifest at the repository root, and there will not be one.
 
-To move to a newer engine, change the `rev` on every line and run `cargo update`. Read the
+To move to a newer engine, change the `rev` on every line; the next build fetches it. Do not run a
+bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 
 ## Toolchain
@@ -36,8 +44,9 @@ a dependency.
 
 These steps are temporary. They go away if the engine repository is made public.
 
-1. Cargo's built-in git does not apply git's `insteadOf` rewrites or credential helpers, so the
-   game tells Cargo to fetch with the git command line. Put this in the game's
+1. Cargo's built-in git supports only part of git's configuration and authentication (the Cargo
+   book, "Git Authentication"). Tell Cargo to fetch with the git command line, so a fetch works
+   exactly as `git clone` does with your configuration. Put this in the game's
    `.cargo/config.toml`:
 
    ```toml
@@ -45,11 +54,13 @@ These steps are temporary. They go away if the engine repository is made public.
    git-fetch-with-cli = true
    ```
 
-2. Give git a read-only credential for the engine repository through git's own configuration: a
-   credential helper, or an `insteadOf` rewrite in your global git config that reads the token
-   from an environment variable. The token stays in your environment and your git config. Never
-   write it into the game's repository, and never print it.
-3. The game's CI does the same with the token from a repository secret.
+2. Give git a read-only credential for the engine repository through git's own configuration:
+   `gh auth setup-git`, Git Credential Manager, or a credential helper that reads the token from
+   an environment variable when git asks. Git does not expand environment variables in its
+   config, so do not put the token in an `insteadOf` URL on your own machine. Never write the
+   token into the game's repository, and never print it.
+3. The game's CI gives git the same read-only credential from a repository secret, through a
+   credential helper or a URL rewrite that exists only for that job.
 
 ## System packages
 
@@ -70,7 +81,7 @@ GPU tests and offscreen screenshots on a machine without a GPU. Windows and macO
 
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,
 and its client then links the canvas, the UI, input, sound and settings, and no characters,
-materials, lighting, sky, particles or physics (KERN-16). Such a client refuses the 3D pipelines
+materials, lighting, sky, particles or physics engine (KERN-16). Such a client refuses the 3D pipelines
 at start with an error that names the `world` feature.
 
 ```toml

@@ -354,8 +354,8 @@ inherits package keys one by one, and no member inherits `rust-version` today.
 2. Toolchain: the engine's `rust-toolchain.toml` version in the game's own; edition 2024 needs
    1.85 at least, and `rust-version` makes Cargo say so.
 3. While the engine repository is private: `net.git-fetch-with-cli = true` in the game's
-   `.cargo/config.toml` (Cargo's built-in git does not apply git's `insteadOf` rewrites or
-   credential helpers), a read-only credential through git's own configuration, and the same in
+   `.cargo/config.toml` (Cargo's built-in git supports only part of git's configuration and
+   authentication), a read-only credential through git's own configuration, and the same in
    CI from a repository secret. No token is ever written into the repository.
 4. System packages: the C and C++ compiler the asset pipeline's native crates need, CMake for
    libopus unless the game turns Opus off (AUD-12), and the Linux packages `CONTRIBUTING.md`
