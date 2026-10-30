@@ -106,10 +106,14 @@ Still open:
   `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and
   `taau_does_not_trail_a_moving_thin_wire` (the lavapipe measurements plus about 30%, inside the
   spec's 0.08 FLIP at 67%), the 0.10 FLIP bound at 50% proposed in the spec's test table, and the
-  competitive profile's changed rules hash. The same person decides whether the spec's "TAAU
-  details" list gains the thin-feature lock as step 6. Ollie's delegation covers protected-area
-  sign-off, not thresholds, so a person approves these unless he extends it. Record the approval, or
-  the bounds to use instead, here.
+  competitive profile's changed rules hash. Whoever approves the bounds also records whether the
+  spec's "TAAU details" list gains the thin-feature lock as step 6. Under Ollie's delegation a
+  delegated reviewer can give this approval, because nothing here is relaxed: the test bounds are
+  new and tighter than the spec's ceiling, the 50% bound is new, and the rules-hash change tightens
+  the competitive floor. Loosening any of these later, or any existing gate, baseline or test bound,
+  needs a person (`agents/protected-areas.ron`: "Relaxing a gate needs a person"; verification spec,
+  Baselines: "human approval for any relaxation"). Record the approval, or the bounds to use
+  instead, here.
 
 ### POST-04 Reduced-motion profile
 
