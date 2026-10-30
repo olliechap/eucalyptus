@@ -1,6 +1,6 @@
 //! The canvas's vertices: quads, ink stamps, the grade and the scale pass as batches.
 
-use super::light::snapped_centre;
+use super::light::{drawn, snapped_centre};
 use super::*;
 
 /// Bytes per vertex: position (2), UV (2) and tint (4) as floats.
@@ -215,18 +215,23 @@ pub(super) const LIGHT_VERTEX_BYTES: usize = 40;
 /// centre has the distance [`light_at`] uses.
 pub(super) fn light_vertices(frame: &CanvasFrame, lighting: &CanvasLighting) -> Vec<f32> {
     let to_clip = canvas_clip(frame);
+    let (w, h) = (frame.width as f32, frame.height as f32);
     let mut verts = Vec::with_capacity(lighting.lights.len() * 6 * 10);
-    for light in &lighting.lights {
-        if light.radius.is_nan() || light.radius <= 0.0 {
-            continue;
-        }
+    for light in lighting.lights.iter().filter(|l| drawn(l)) {
         let [cx, cy] = snapped_centre(light.at);
         let r = light.radius;
-        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        // The light's square clipped to the canvas, so a huge radius keeps its clip coordinates
+        // small; the offset over the radius stays affine, so it is exact at every pixel centre.
+        let (x0, x1) = ((cx - r).max(0.0), (cx + r).min(w));
+        let (y0, y1) = ((cy - r).max(0.0), (cy + r).min(h));
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         for i in [0usize, 1, 2, 0, 2, 3] {
-            let [ux, uy]: [f32; 2] = corners[i];
-            verts.extend_from_slice(&to_clip([cx + ux * r, cy + uy * r]));
-            verts.extend_from_slice(&[ux, uy]);
+            let [x, y]: [f32; 2] = corners[i];
+            verts.extend_from_slice(&to_clip([x, y]));
+            verts.extend_from_slice(&[(x - cx) / r, (y - cy) / r]);
             let [lr, lg, lb] = light.colour;
             verts.extend_from_slice(&[lr, lg, lb, 1.0]);
             verts.extend_from_slice(&[light.falloff.max(1e-3), light.bands as f32]);

@@ -7,7 +7,7 @@ use euc_renderer::{
     CanvasLighting, CanvasQuad, InkLayer, InstanceDesc, MaterialParams, MeshData, PipelineKind,
     Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
 };
-use euc_rhi::Device;
+use euc_rhi::{Device, Format};
 
 #[test]
 fn the_canvas_draws_pixel_art_scaled_by_whole_pixels_with_borders() {
@@ -610,15 +610,90 @@ fn light_never_brightens_past_full() {
     let Ok(device) = Device::headless() else {
         return;
     };
+    let lit = |canvas: &Canvas2d| {
+        let grey_texel = canvas.add_texture(1, 1, vec![128, 128, 128, 255]).unwrap();
+        let mut frame = CanvasFrame::new(1, 1);
+        frame.push(CanvasQuad::new(grey_texel, [0, 0, 1, 1], [0, 0]));
+        frame.lighting = Some(CanvasLighting {
+            ambient: [3.0; 3],
+            lights: vec![CanvasLight::new([0.5, 0.5], 4.0, [2.0; 3])],
+        });
+        canvas.submit(frame);
+    };
     let (mut r, canvas, view) = canvas_2d(&device, 1, 1);
-    let grey_texel = canvas.add_texture(1, 1, vec![128, 128, 128, 255]).unwrap();
-    let mut frame = CanvasFrame::new(1, 1);
-    frame.push(CanvasQuad::new(grey_texel, [0, 0, 1, 1], [0, 0]));
-    frame.lighting = Some(CanvasLighting {
-        ambient: [3.0; 3],
-        lights: vec![CanvasLight::new([0.5, 0.5], 4.0, [2.0; 3])],
-    });
-    canvas.submit(frame);
+    lit(&canvas);
     let image = capture(&mut r, &view);
     assert_eq!(rgb(&image, 1, 0, 0), [128; 3], "the light is clamped to 1");
+    // An 8-bit output clamps in hardware; an scRGB one does not, so the shader must.
+    let desc = RendererDesc {
+        output_format: Format::Rgba16Float,
+        settings: RendererSettings {
+            pipeline: PipelineKind::Forward2d,
+            ..RendererSettings::default()
+        },
+    };
+    let mut r = Renderer::new(&device, desc).expect("renderer");
+    let feature = Canvas2dFeature::new();
+    let canvas = feature.canvas();
+    r.add_feature(Box::new(feature)).expect("canvas");
+    lit(&canvas);
+    let texels = r
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .expect("frame")
+        .to_f32()
+        .expect("floats");
+    for (k, got) in texels[0][..3].iter().enumerate() {
+        assert!(
+            (got - linear(128)).abs() < 0.01,
+            "scRGB channel {k}: {got} vs {}",
+            linear(128)
+        );
+    }
+}
+
+#[test]
+fn bad_lights_are_skipped_like_light_at() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 16, 16);
+    let mut nan_falloff = CanvasLight::new([4.0, 4.0], 6.0, [1.0; 3]);
+    nan_falloff.falloff = f32::NAN;
+    let frames = [
+        vec![
+            CanvasLight::new([8.0, 8.0], f32::INFINITY, [1.0; 3]),
+            CanvasLight::new([f32::NAN, 8.0], 6.0, [1.0; 3]),
+            CanvasLight::new([8.0, 8.0], 6.0, [f32::INFINITY; 3]),
+            CanvasLight::new([8.0, 8.0], 6.0, [f32::NAN; 3]),
+            nan_falloff,
+            CanvasLight::new([5.0, 11.0], 7.0, [0.6, 0.4, 0.2]),
+        ],
+        // A finite but huge radius lights every pixel fully.
+        vec![CanvasLight::new([8.0, 8.0], 1e30, [1.0; 3])],
+        // Far off the canvas: nothing.
+        vec![CanvasLight::new([-1e20, 8.0], 10.0, [1.0; 3])],
+    ];
+    for lights in frames {
+        let lighting = CanvasLighting {
+            ambient: [0.2, f32::NAN, 0.2],
+            lights,
+        };
+        let mut frame = CanvasFrame::new(16, 16);
+        frame.clear = [1.0; 4];
+        frame.lighting = Some(lighting.clone());
+        canvas.submit(frame);
+        let image = capture(&mut r, &view);
+        for y in 0..16 {
+            for x in 0..16 {
+                let want = light_at(&lighting, [x, y]).map(srgb);
+                let got = rgb(&image, 16, x, y);
+                for k in 0..3 {
+                    assert!(
+                        got[k].abs_diff(want[k]) <= 2,
+                        "({x}, {y}): {got:?} vs {want:?}"
+                    );
+                }
+            }
+        }
+    }
 }

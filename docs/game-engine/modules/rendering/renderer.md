@@ -150,8 +150,10 @@ insertion point:
    clears an `R8Unorm` canvas-sized mask (`renderer.canvas2d.ink<i>`) to 0 and draws its stamps'
    coverage (texel alpha times tint alpha) with `BlendMode::Max`.
 2. **The light pass**, when `CanvasFrame::lighting` is set: an `Rgba16Float` canvas-sized buffer
-   (`renderer.canvas2d.light`) cleared to the ambient. Each light adds one quad over its bounding
-   square with `light_at`'s formula, and each lit quad with an emissive mask then adds the mask
+   (`renderer.canvas2d.light`) cleared to the ambient (a non-finite component counts as 0). Each
+   light adds one quad over its bounding square, clipped to the canvas, with `light_at`'s formula;
+   a light with a non-finite position, radius, colour or falloff, or a radius not above 0, is
+   skipped on the GPU and in `light_at` alike, and each lit quad with an emissive mask then adds the mask
    (its colour times its alpha times the quad's tint) with the quad's own corners. HUD quads'
    masks and masks whose size differs from the colour texture's are skipped.
 3. **The canvas pass**, into the canvas-sized target (`renderer.canvas2d.target`). It draws the
@@ -184,7 +186,10 @@ Lighting has two limits. The light buffer is clamped to [0, 1] before it multipl
 so a light never brightens a pixel past its own colour, on an 8-bit output and on an scRGB one
 alike; a game that needs a glow adds an `Additive` quad. Emissive masks are not depth-tested: a
 mask lights whatever lit quad ends up on its pixels, including one drawn over it later; a game
-that needs it covered draws the cover as a HUD quad.
+that needs it covered draws the cover as a HUD quad. A white mask draws its quad at full
+brightness; a quad that names its own texture is lit by its own colour, so a channel reaches full
+brightness only where it is 1. Light colours add in linear RGB in an `f16` buffer: a sum past
+about 65,000 saturates (and still lights fully), and negative colours subtract.
 
 A sprite's emissive mask is usually a second texture in the colour sheet's layout. A game clones
 the sheet and swaps its texture (`let mut mask = sheet.clone(); mask.texture = mask_tex;`), and

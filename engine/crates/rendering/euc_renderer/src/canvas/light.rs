@@ -1,6 +1,9 @@
 //! Canvas lighting: an ambient colour and point lights in a light buffer at canvas resolution.
 
-/// A point light on the canvas.
+/// A point light on the canvas. A light whose `at`, `radius`, `colour` or `falloff` is not
+/// finite, or whose radius is not above 0, is skipped. Colours add in linear RGB in an `f16`
+/// buffer: a sum past about 65,000 saturates (and still lights fully), and negative colours
+/// subtract.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasLight {
     /// Centre in canvas pixels; it is snapped to the centre of the pixel it falls in.
@@ -29,7 +32,8 @@ impl CanvasLight {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasLighting {
-    /// The light everywhere, in linear RGB; `[1; 3]` is fully lit.
+    /// The light everywhere, in linear RGB; `[1; 3]` is fully lit. A component that is not
+    /// finite counts as 0.
     pub ambient: [f32; 3],
     pub lights: Vec<CanvasLight>,
 }
@@ -37,6 +41,21 @@ pub struct CanvasLighting {
 /// The centre of the pixel `at` falls in.
 pub(super) fn snapped_centre(at: [f32; 2]) -> [f32; 2] {
     [at[0].floor() + 0.5, at[1].floor() + 0.5]
+}
+
+/// The ambient with non-finite components as 0, as the light pass clears to it.
+pub(super) fn ambient(lighting: &CanvasLighting) -> [f32; 3] {
+    lighting
+        .ambient
+        .map(|c| if c.is_finite() { c } else { 0.0 })
+}
+
+/// Whether a light is drawn: every input finite and the radius above 0.
+pub(super) fn drawn(light: &CanvasLight) -> bool {
+    light.at.iter().chain(&light.colour).all(|v| v.is_finite())
+        && light.radius.is_finite()
+        && light.radius > 0.0
+        && light.falloff.is_finite()
 }
 
 /// One light's share at a distance over its radius.
@@ -53,11 +72,8 @@ fn falloff(light: &CanvasLight, d: f32) -> f32 {
 /// clamped to [0, 1] per channel.
 pub fn light_at(lighting: &CanvasLighting, pixel: [u32; 2]) -> [f32; 3] {
     let p = [pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5];
-    let mut sum = lighting.ambient;
-    for light in &lighting.lights {
-        if light.radius.is_nan() || light.radius <= 0.0 {
-            continue;
-        }
+    let mut sum = ambient(lighting);
+    for light in lighting.lights.iter().filter(|l| drawn(l)) {
         let [cx, cy] = snapped_centre(light.at);
         let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt() / light.radius;
         let t = falloff(light, d);

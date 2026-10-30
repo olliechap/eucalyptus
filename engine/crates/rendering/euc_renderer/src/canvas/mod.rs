@@ -50,6 +50,9 @@ pub use light::{light_at, CanvasLight, CanvasLighting};
 pub use sheet::{DirectionOrder, SpriteSheet};
 use vertices::*;
 
+/// Where every canvas pass goes in the graph, until REND-23 gives the canvas a point of its own.
+const CANVAS_POINT: InsertionPoint = InsertionPoint::Ui;
+
 /// A texture the canvas keeps on the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanvasTexture(pub u32);
@@ -80,8 +83,9 @@ pub struct CanvasQuad {
     pub pivot: [f32; 2],
     pub blend: CanvasBlend,
     /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
-    /// times the quad's tint is added to the light buffer under the quad. A quad that names its
-    /// own texture here is drawn at full brightness. Ignored on HUD quads; a mask whose size
+    /// times the quad's tint is added to the light buffer under the quad. A white mask draws the
+    /// quad at full brightness; a quad that names its own texture is lit by its own colour, so a
+    /// channel reaches full brightness only where it is 1. Ignored on HUD quads; a mask whose size
     /// differs from the colour texture's is skipped.
     pub emissive: Option<CanvasTexture>,
 }
@@ -518,7 +522,7 @@ impl RenderFeature for Canvas2dFeature {
 
     /// Writes the whole output, before the UI draws over it; over a world, draws on it.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(InsertionPoint::Ui, OUTPUT, self.use_kind)]
+        vec![ResourceUse::new(CANVAS_POINT, OUTPUT, self.use_kind)]
     }
 
     fn replaces(&self) -> &'static [&'static str] {
@@ -739,7 +743,7 @@ impl RenderFeature for Canvas2dFeature {
             let ink_gpu = gpu.clone();
             graph.add_pass(
                 &format!("renderer.canvas2d.ink{slot}"),
-                InsertionPoint::Ui,
+                CANVAS_POINT,
                 PassKind::Raster,
                 move |pass| {
                     pass.color_target(0, mask, LoadOp::Clear([0.0; 4]), StoreOp::Store);
@@ -763,46 +767,41 @@ impl RenderFeature for Canvas2dFeature {
                 Self::LIGHT,
                 GraphTextureDesc::new(frame.width, frame.height, Format::Rgba16Float),
             );
-            let [r, g, b] = lighting.ambient.map(f64::from);
+            let [r, g, b] = light::ambient(lighting).map(f64::from);
             let lights = light_vertices(&frame, lighting);
             let (emissive, emissive_batches) = emissive_vertices(&frame, &sizes);
             let light_gpu = gpu.clone();
-            graph.add_pass(
-                Self::LIGHT,
-                InsertionPoint::Ui,
-                PassKind::Raster,
-                move |pass| {
-                    pass.color_target(0, light, LoadOp::Clear([r, g, b, 1.0]), StoreOp::Store);
-                    Box::new(move |ctx| {
-                        if !ctx.begin_render_pass() {
-                            return;
+            graph.add_pass(Self::LIGHT, CANVAS_POINT, PassKind::Raster, move |pass| {
+                pass.color_target(0, light, LoadOp::Clear([r, g, b, 1.0]), StoreOp::Store);
+                Box::new(move |ctx| {
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    if let Ok(gpu) = light_gpu.lock() {
+                        if !lights.is_empty() {
+                            let batch = [Batch {
+                                source: Source::White,
+                                draw: Draw::Light,
+                                first: 0,
+                                count: (lights.len() * 4 / LIGHT_VERTEX_BYTES) as u32,
+                            }];
+                            record(&gpu, ctx.encoder, false, &lights, &batch, &[], None);
                         }
-                        if let Ok(gpu) = light_gpu.lock() {
-                            if !lights.is_empty() {
-                                let batch = [Batch {
-                                    source: Source::White,
-                                    draw: Draw::Light,
-                                    first: 0,
-                                    count: (lights.len() * 4 / LIGHT_VERTEX_BYTES) as u32,
-                                }];
-                                record(&gpu, ctx.encoder, false, &lights, &batch, &[], None);
-                            }
-                            if !emissive.is_empty() {
-                                record(
-                                    &gpu,
-                                    ctx.encoder,
-                                    false,
-                                    &emissive,
-                                    &emissive_batches,
-                                    &[],
-                                    None,
-                                );
-                            }
+                        if !emissive.is_empty() {
+                            record(
+                                &gpu,
+                                ctx.encoder,
+                                false,
+                                &emissive,
+                                &emissive_batches,
+                                &[],
+                                None,
+                            );
                         }
-                        ctx.end_render_pass();
-                    })
-                },
-            );
+                    }
+                    ctx.end_render_pass();
+                })
+            });
             masks.push(light);
         }
         let (vertices, batches) = build_vertices(&frame, &sizes);
@@ -817,42 +816,36 @@ impl RenderFeature for Canvas2dFeature {
         // did when the quads drew into it, so a translucent background blends the same.
         let target_clear = if overlay { [0.0; 4] } else { border };
         let draw_gpu = gpu.clone();
-        graph.add_pass(
-            Self::NAME,
-            InsertionPoint::Ui,
-            PassKind::Raster,
-            move |pass| {
-                let masks: Vec<_> = masks
-                    .iter()
-                    .map(|m| pass.read_texture(pass.latest(*m), TextureRead::Sampled))
-                    .collect();
-                pass.color_target(0, target, LoadOp::Clear(target_clear), StoreOp::Store);
-                Box::new(move |ctx| {
-                    let masks: Vec<Option<Texture>> =
-                        masks.iter().map(|m| ctx.texture(*m)).collect();
-                    if !ctx.begin_render_pass() {
-                        return;
-                    }
-                    if let Ok(gpu) = draw_gpu.lock()
-                        && !vertices.is_empty()
-                    {
-                        record(
-                            &gpu,
-                            ctx.encoder,
-                            overlay,
-                            &vertices,
-                            &batches,
-                            &masks,
-                            None,
-                        );
-                    }
-                    ctx.end_render_pass();
-                })
-            },
-        );
+        graph.add_pass(Self::NAME, CANVAS_POINT, PassKind::Raster, move |pass| {
+            let masks: Vec<_> = masks
+                .iter()
+                .map(|m| pass.read_texture(pass.latest(*m), TextureRead::Sampled))
+                .collect();
+            pass.color_target(0, target, LoadOp::Clear(target_clear), StoreOp::Store);
+            Box::new(move |ctx| {
+                let masks: Vec<Option<Texture>> = masks.iter().map(|m| ctx.texture(*m)).collect();
+                if !ctx.begin_render_pass() {
+                    return;
+                }
+                if let Ok(gpu) = draw_gpu.lock()
+                    && !vertices.is_empty()
+                {
+                    record(
+                        &gpu,
+                        ctx.encoder,
+                        overlay,
+                        &vertices,
+                        &batches,
+                        &masks,
+                        None,
+                    );
+                }
+                ctx.end_render_pass();
+            })
+        });
         graph.add_pass(
             Self::SCALE_PASS,
-            InsertionPoint::Ui,
+            CANVAS_POINT,
             PassKind::Raster,
             move |pass| {
                 let source = pass.read_texture(pass.latest(target), TextureRead::Sampled);
@@ -1127,6 +1120,37 @@ mod tests {
             [Draw::Alpha, Draw::Alpha, Draw::LightMultiply, Draw::Alpha]
         );
         assert_eq!(lit[2].source, Source::Pass(0));
+    }
+
+    #[test]
+    fn a_trailing_ink_layer_is_lit() {
+        let t = CanvasTexture(0);
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        // An ink layer after the last lit quad still comes before the light multiply.
+        frame
+            .ink([0.0, 0.0, 0.0, 0.5])
+            .stamp(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+        frame.begin_hud();
+        frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [1, 0]));
+        frame.lighting = Some(CanvasLighting {
+            ambient: [0.5; 3],
+            lights: Vec::new(),
+        });
+        let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
+        let order: Vec<_> = batches.iter().map(|b| (b.source, b.draw)).collect();
+        let sources: Vec<_> = order.iter().map(|o| o.0).collect();
+        assert_eq!(
+            sources,
+            [
+                Source::White,
+                Source::Texture(0),
+                Source::Pass(0),
+                Source::Pass(1),
+                Source::Texture(0),
+            ]
+        );
+        assert_eq!(order[3].1, Draw::LightMultiply);
     }
 
     #[test]

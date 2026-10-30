@@ -756,8 +756,9 @@ pub struct CanvasFrame {
 pub struct CanvasQuad {
     // existing fields, and:
     /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
-    /// times the quad's tint is added to the light buffer under the quad. A quad that names its
-    /// own texture here is drawn at full brightness. Ignored on HUD quads; a mask whose size
+    /// times the quad's tint is added to the light buffer under the quad. A white mask draws the
+    /// quad at full brightness; a quad that names its own texture is lit by its own colour, so a
+    /// channel reaches full brightness only where it is 1. Ignored on HUD quads; a mask whose size
     /// differs from the colour texture's is skipped.
     pub emissive: Option<CanvasTexture>,
 }
@@ -808,7 +809,18 @@ past the base colour, masks not occluded) are in the spec; pixel snapping matche
 reference. No golden is added or changed; a golden that must change is its own commit and needs
 qa-lead approval (`goldens` is protected).
 
-No golden changed. Provisional on: REND-19 (review).
+**Built.** `canvas/light.rs` holds `CanvasLight`, `CanvasLighting` and `light_at`; the move-only
+commit before it split `canvas/mod.rs` into `gpu.rs`, `vertices.rs` and `grade.rs`. A frame with
+`lighting` adds the `light` pass: an `Rgba16Float` transient cleared to the ambient, one quad per
+light clipped to the canvas (`fs_light`, `Additive`), then the lit quads' emissive masks (`fs_add`,
+`Additive`). The canvas pass reads it as the `Source::Pass` slot after the ink masks
+(`Source::Ink` became `Source::Pass`) and multiplies by it, clamped to [0, 1] in `fs_lit`, after
+the inks at the end of the lit quads and before the grade; the HUD is unlit. A light with a
+non-finite input, or a radius not above 0, is skipped on the GPU and in `light_at`, and a
+non-finite ambient component counts as 0. The canvas passes share one insertion-point constant.
+Beyond the tests above: `light_never_brightens_past_full` (on an 8-bit and an `Rgba16Float`
+output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` and
+`lights_snap_to_pixel_centres`. No golden changed. Provisional on: REND-19 (review).
 
 ### REND-21 Palette-animated canvas textures
 
