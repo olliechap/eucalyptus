@@ -9,6 +9,11 @@
 //! Textures are uploaded once ([`Canvas2d::add_texture`]) and kept on the GPU. Each frame the
 //! game submits a [`CanvasFrame`]: quads cut from those textures, placed in canvas pixels, in
 //! the order they draw. [`BitmapFont`] lays text out as quads from a grid of glyphs.
+//!
+//! The quads draw into a target of the canvas's own size, which a second pass scales to the
+//! output, so a rotated or squashed quad still lands on the canvas's pixel grid. An overlay
+//! frame draws into a transparent target with premultiplied alpha and composites over the
+//! world. [`window_to_canvas`] and [`canvas_to_window`] map the cursor between the two.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -24,13 +29,16 @@ use euc_rhi::{
 
 use crate::deferred::{SpriteFeature, OUTPUT};
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
-use crate::graph::{InsertionPoint, PassKind, RenderGraph};
+use crate::graph::{GraphTextureDesc, InsertionPoint, PassKind, RenderGraph, TextureRead};
 use crate::view::{View, ViewKind};
 use crate::RenderError;
 
 /// A texture the canvas keeps on the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanvasTexture(pub u32);
+
+/// The 2x2 identity, column-major.
+const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// One rectangle cut from a texture and placed on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +54,12 @@ pub struct CanvasQuad {
     pub flip_y: bool,
     /// Multiplies the texel colour, in linear RGBA.
     pub tint: [f32; 4],
+    /// A 2x2 matrix, column-major (image of the x axis, then of the y axis), applied about
+    /// `pivot` in canvas pixels; identity by default.
+    pub transform: [f32; 4],
+    /// The point `transform` turns about, in pixels from the quad's top-left; its centre by
+    /// default.
+    pub pivot: [f32; 2],
 }
 
 impl CanvasQuad {
@@ -59,6 +73,8 @@ impl CanvasQuad {
             flip_x: false,
             flip_y: false,
             tint: [1.0; 4],
+            transform: IDENTITY,
+            pivot: [src[2] as f32 * 0.5, src[3] as f32 * 0.5],
         }
     }
 
@@ -72,9 +88,51 @@ impl CanvasQuad {
         self
     }
 
+    /// Its size on the canvas. The pivot moves to the new centre; set another after.
     pub fn sized(mut self, size: [u32; 2]) -> Self {
         self.size = size;
+        self.pivot = [size[0] as f32 * 0.5, size[1] as f32 * 0.5];
         self
+    }
+
+    /// Turns by `radians` from +x toward +y: clockwise as seen, since y grows down.
+    pub fn rotated(self, radians: f32) -> Self {
+        let (sin, cos) = radians.sin_cos();
+        self.transformed([cos, sin, -sin, cos])
+    }
+
+    pub fn scaled(self, x: f32, y: f32) -> Self {
+        self.transformed([x, 0.0, 0.0, y])
+    }
+
+    /// Applies `matrix` after the current transform.
+    pub fn transformed(mut self, matrix: [f32; 4]) -> Self {
+        let [a, b, c, d] = matrix;
+        let [e, f, g, h] = self.transform;
+        self.transform = [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h];
+        self
+    }
+
+    pub fn pivoted(mut self, pivot: [f32; 2]) -> Self {
+        self.pivot = pivot;
+        self
+    }
+
+    /// The corners in canvas pixels: top-left, top-right, bottom-right and bottom-left of the
+    /// untransformed quad, after the transform.
+    fn corners(&self) -> [[f32; 2]; 4] {
+        let (x0, y0) = (self.dst[0] as f32, self.dst[1] as f32);
+        let (w, h) = (self.size[0] as f32, self.size[1] as f32);
+        let local = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        if self.transform == IDENTITY {
+            return local.map(|[x, y]| [x0 + x, y0 + y]);
+        }
+        let [a, b, c, d] = self.transform;
+        let [px, py] = self.pivot;
+        local.map(|[x, y]| {
+            let (rx, ry) = (x - px, y - py);
+            [x0 + px + a * rx + c * ry, y0 + py + b * rx + d * ry]
+        })
     }
 }
 
@@ -151,6 +209,27 @@ pub fn canvas_viewport(frame: &CanvasFrame, out_w: u32, out_h: u32) -> [f32; 4] 
     };
     let (w, h) = (cw * sx, ch * sy);
     [((ow - w) * 0.5).floor(), ((oh - h) * 0.5).floor(), w, h]
+}
+
+/// The cursor (window pixels) as a canvas pixel, or `None` in the borders.
+pub fn window_to_canvas(
+    frame: &CanvasFrame,
+    out_w: u32,
+    out_h: u32,
+    cursor: [f32; 2],
+) -> Option<[f32; 2]> {
+    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
+    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
+    let x = (cursor[0] - vx) * cw / vw;
+    let y = (cursor[1] - vy) * ch / vh;
+    (x >= 0.0 && y >= 0.0 && x < cw && y < ch).then_some([x, y])
+}
+
+/// A canvas pixel position as a window position, in output pixels.
+pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32; 2]) -> [f32; 2] {
+    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
+    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
+    [vx + pixel[0] * vw / cw, vy + pixel[1] * vh / ch]
 }
 
 struct PendingTexture {
@@ -271,7 +350,14 @@ fn check_size(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
 
 struct Gpu {
     device: Device,
-    pipeline: PipelineHandle,
+    /// Quads into the canvas target, straight alpha.
+    draw: PipelineHandle,
+    /// Quads into an overlay's transparent target, premultiplied.
+    draw_premultiplied: PipelineHandle,
+    /// The target to the output, replacing what is there.
+    scale: PipelineHandle,
+    /// An overlay's target over the output, premultiplied.
+    composite: PipelineHandle,
     layout: BindGroupLayout,
     sampler: Sampler,
     /// One white texel, for the solid background.
@@ -296,6 +382,10 @@ impl Default for Canvas2dFeature {
 
 impl Canvas2dFeature {
     pub const NAME: &'static str = "renderer.canvas2d";
+    /// The pass that scales the canvas target to the output.
+    pub const SCALE_PASS: &'static str = "renderer.canvas2d.scale";
+    /// The canvas-sized target the quads draw into.
+    pub const TARGET: &'static str = "renderer.canvas2d.target";
 
     pub fn new() -> Self {
         Self {
@@ -318,6 +408,54 @@ impl Canvas2dFeature {
     pub fn canvas(&self) -> Canvas2d {
         self.canvas.clone()
     }
+}
+
+/// A canvas pipeline: the one shader, its fragment entry `fs` and blend into `format`.
+fn pipeline(
+    device: &Device,
+    library: &ShaderLibrary,
+    layout: BindGroupLayout,
+    label: &str,
+    fs: &str,
+    target: ColorTarget,
+) -> Result<PipelineHandle, RenderError> {
+    let mut desc = GraphicsPipelineDesc::new(label, library.stage(SHADER, "vs"));
+    desc.fragment = Some(library.stage(SHADER, fs));
+    desc.vertex_buffers = vec![VertexBufferLayout {
+        stride: VERTEX_BYTES as u64,
+        step: VertexStepMode::Vertex,
+        attributes: vec![
+            VertexAttribute {
+                location: 0,
+                format: VertexFormat::Float32x2,
+                offset: 0,
+            },
+            VertexAttribute {
+                location: 1,
+                format: VertexFormat::Float32x2,
+                offset: 8,
+            },
+            VertexAttribute {
+                location: 2,
+                format: VertexFormat::Float32x4,
+                offset: 16,
+            },
+        ],
+    }];
+    desc.color_targets = vec![target];
+    desc.layouts = vec![layout];
+    let pipeline = device
+        .pipeline_cache()
+        .get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
+    if device.pipeline_cache().status(pipeline) != PipelineStatus::Ready {
+        return Err(RenderError::Rhi(euc_rhi::RhiError::Pipeline(
+            device
+                .pipeline_cache()
+                .error(pipeline)
+                .unwrap_or_else(|| "canvas pipeline failed".into()),
+        )));
+    }
+    Ok(pipeline)
 }
 
 impl RenderFeature for Canvas2dFeature {
@@ -348,42 +486,39 @@ impl RenderFeature for Canvas2dFeature {
             ],
         ))?;
         let library = ShaderLibrary::new();
-        let mut desc = GraphicsPipelineDesc::new("renderer.canvas2d", library.stage(SHADER, "vs"));
-        desc.fragment = Some(library.stage(SHADER, "fs"));
-        desc.vertex_buffers = vec![VertexBufferLayout {
-            stride: VERTEX_BYTES as u64,
-            step: VertexStepMode::Vertex,
-            attributes: vec![
-                VertexAttribute {
-                    location: 0,
-                    format: VertexFormat::Float32x2,
-                    offset: 0,
-                },
-                VertexAttribute {
-                    location: 1,
-                    format: VertexFormat::Float32x2,
-                    offset: 8,
-                },
-                VertexAttribute {
-                    location: 2,
-                    format: VertexFormat::Float32x4,
-                    offset: 16,
-                },
-            ],
-        }];
-        desc.color_targets = vec![ColorTarget::blended(ctx.output_format, BlendMode::Alpha)];
-        desc.layouts = vec![layout];
-        let pipeline = device
-            .pipeline_cache()
-            .get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
-        if device.pipeline_cache().status(pipeline) != PipelineStatus::Ready {
-            return Err(RenderError::Rhi(euc_rhi::RhiError::Pipeline(
-                device
-                    .pipeline_cache()
-                    .error(pipeline)
-                    .unwrap_or_else(|| "canvas pipeline failed".into()),
-            )));
-        }
+        let format = ctx.output_format;
+        let draw = pipeline(
+            device,
+            &library,
+            layout,
+            "renderer.canvas2d",
+            "fs",
+            ColorTarget::blended(format, BlendMode::Alpha),
+        )?;
+        let draw_premultiplied = pipeline(
+            device,
+            &library,
+            layout,
+            "renderer.canvas2d.premultiplied",
+            "fs_premultiplied",
+            ColorTarget::blended(format, BlendMode::Premultiplied),
+        )?;
+        let scale = pipeline(
+            device,
+            &library,
+            layout,
+            "renderer.canvas2d.scale",
+            "fs",
+            ColorTarget::new(format),
+        )?;
+        let composite = pipeline(
+            device,
+            &library,
+            layout,
+            "renderer.canvas2d.composite",
+            "fs",
+            ColorTarget::blended(format, BlendMode::Premultiplied),
+        )?;
         let sampler = device.create_sampler(&SamplerDesc::nearest("renderer.canvas2d"))?;
         let white = device.create_texture(&TextureDesc::d2(
             "renderer.canvas2d.white",
@@ -395,7 +530,10 @@ impl RenderFeature for Canvas2dFeature {
         device.write_texture(white, &TextureRegion::full(1, 1), &[255; 4], None)?;
         self.gpu = Some(Arc::new(Mutex::new(Gpu {
             device: device.clone(),
-            pipeline,
+            draw,
+            draw_premultiplied,
+            scale,
+            composite,
             layout,
             sampler,
             white,
@@ -446,7 +584,8 @@ impl RenderFeature for Canvas2dFeature {
         Ok(())
     }
 
-    fn build(&mut self, view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+    /// Two passes: the quads into a canvas-sized target, then the target scaled to the output.
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         if view.kind != ViewKind::Main {
             return;
         }
@@ -460,15 +599,48 @@ impl RenderFeature for Canvas2dFeature {
             Ok(s) => s.sizes.clone(),
             Err(_) => return,
         };
-        let (vertices, batches) =
-            build_vertices(&frame, &sizes, view.output_width, view.output_height);
+        let (vertices, batches) = build_vertices(&frame, &sizes);
+        let scale = scale_vertices(&frame, view.output_width, view.output_height);
         let border = frame.border.map(f64::from);
         let overlay = frame.overlay;
+        let target = graph.create_texture(
+            Self::TARGET,
+            GraphTextureDesc::new(frame.width, frame.height, ctx.output_format),
+        );
+        // An overlay starts transparent; a full frame starts from the border, as the output
+        // did when the quads drew into it, so a translucent background blends the same.
+        let target_clear = if overlay { [0.0; 4] } else { border };
+        let draw_gpu = gpu.clone();
         graph.add_pass(
             Self::NAME,
             InsertionPoint::Ui,
             PassKind::Raster,
             move |pass| {
+                pass.color_target(0, target, LoadOp::Clear(target_clear), StoreOp::Store);
+                Box::new(move |ctx| {
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    if let Ok(gpu) = draw_gpu.lock()
+                        && !vertices.is_empty()
+                    {
+                        let pipeline = if overlay {
+                            gpu.draw_premultiplied
+                        } else {
+                            gpu.draw
+                        };
+                        record(&gpu, ctx.encoder, pipeline, &vertices, &batches, None);
+                    }
+                    ctx.end_render_pass();
+                })
+            },
+        );
+        graph.add_pass(
+            Self::SCALE_PASS,
+            InsertionPoint::Ui,
+            PassKind::Raster,
+            move |pass| {
+                let source = pass.read_texture(pass.latest(target), TextureRead::Sampled);
                 if let Some(output) = pass.texture(OUTPUT) {
                     let load = if overlay && pass.has_contents(output) {
                         LoadOp::Load
@@ -478,13 +650,20 @@ impl RenderFeature for Canvas2dFeature {
                     pass.color_target(0, output, load, StoreOp::Store);
                 }
                 Box::new(move |ctx| {
+                    let Some(source) = ctx.texture(source) else {
+                        return;
+                    };
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    if let Ok(gpu) = gpu.lock()
-                        && !vertices.is_empty()
-                    {
-                        record(&gpu, ctx.encoder, &vertices, &batches);
+                    if let Ok(gpu) = gpu.lock() {
+                        let pipeline = if overlay { gpu.composite } else { gpu.scale };
+                        let batch = [Batch {
+                            texture: None,
+                            first: 0,
+                            count: 6,
+                        }];
+                        record(&gpu, ctx.encoder, pipeline, &scale, &batch, Some(source));
                     }
                     ctx.end_render_pass();
                 })
@@ -504,34 +683,20 @@ struct Batch {
     count: u32,
 }
 
-/// The frame's vertices in clip space, and the runs that share a texture.
-fn build_vertices(
-    frame: &CanvasFrame,
-    sizes: &HashMap<u32, (u32, u32)>,
-    out_w: u32,
-    out_h: u32,
-) -> (Vec<f32>, Vec<Batch>) {
-    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
-    let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
-    let (sx, sy) = (
-        vw / frame.width.max(1) as f32,
-        vh / frame.height.max(1) as f32,
-    );
-    let to_clip = |px: f32, py: f32| {
-        let x = vx + px * sx;
-        let y = vy + py * sy;
-        [x / ow * 2.0 - 1.0, 1.0 - y / oh * 2.0]
-    };
+fn push_quad(verts: &mut Vec<f32>, corners: [[f32; 2]; 4], uvs: [[f32; 2]; 4], tint: [f32; 4]) {
+    for i in [0usize, 1, 2, 0, 2, 3] {
+        verts.extend_from_slice(&corners[i]);
+        verts.extend_from_slice(&uvs[i]);
+        verts.extend_from_slice(&tint);
+    }
+}
+
+/// The frame's vertices in the canvas target's clip space, and the runs that share a texture.
+fn build_vertices(frame: &CanvasFrame, sizes: &HashMap<u32, (u32, u32)>) -> (Vec<f32>, Vec<Batch>) {
+    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
+    let to_clip = |[px, py]: [f32; 2]| [px / cw * 2.0 - 1.0, 1.0 - py / ch * 2.0];
     let mut verts = Vec::with_capacity((frame.quads.len() + 1) * 6 * 8);
     let mut batches: Vec<Batch> = Vec::new();
-    let push_quad =
-        |verts: &mut Vec<f32>, corners: [[f32; 2]; 4], uvs: [[f32; 2]; 4], tint: [f32; 4]| {
-            for i in [0usize, 1, 2, 0, 2, 3] {
-                verts.extend_from_slice(&corners[i]);
-                verts.extend_from_slice(&uvs[i]);
-                verts.extend_from_slice(&tint);
-            }
-        };
     let add = |batches: &mut Vec<Batch>, texture: Option<u32>, first: u32| match batches.last_mut()
     {
         Some(b) if b.texture == texture => b.count += 6,
@@ -547,12 +712,7 @@ fn build_vertices(
         let (w, h) = (frame.width as f32, frame.height as f32);
         push_quad(
             &mut verts,
-            [
-                to_clip(0.0, 0.0),
-                to_clip(w, 0.0),
-                to_clip(w, h),
-                to_clip(0.0, h),
-            ],
+            [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(to_clip),
             [[0.5; 2]; 4],
             frame.clear,
         );
@@ -575,17 +735,10 @@ fn build_vertices(
         if quad.flip_y {
             std::mem::swap(&mut v0, &mut v1);
         }
-        let (x0, y0) = (quad.dst[0] as f32, quad.dst[1] as f32);
-        let (x1, y1) = (x0 + quad.size[0] as f32, y0 + quad.size[1] as f32);
         let first = (verts.len() / 8) as u32;
         push_quad(
             &mut verts,
-            [
-                to_clip(x0, y0),
-                to_clip(x1, y0),
-                to_clip(x1, y1),
-                to_clip(x0, y1),
-            ],
+            quad.corners().map(to_clip),
             [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
             quad.tint,
         );
@@ -594,7 +747,32 @@ fn build_vertices(
     (verts, batches)
 }
 
-fn record(gpu: &Gpu, encoder: &mut euc_rhi::CommandEncoder, vertices: &[f32], batches: &[Batch]) {
+/// One quad covering the canvas's viewport in the output's clip space, sampling the whole
+/// target.
+fn scale_vertices(frame: &CanvasFrame, out_w: u32, out_h: u32) -> Vec<f32> {
+    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
+    let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
+    let to_clip = |[x, y]: [f32; 2]| [x / ow * 2.0 - 1.0, 1.0 - y / oh * 2.0];
+    let mut verts = Vec::with_capacity(6 * 8);
+    push_quad(
+        &mut verts,
+        [[vx, vy], [vx + vw, vy], [vx + vw, vy + vh], [vx, vy + vh]].map(to_clip),
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        [1.0; 4],
+    );
+    verts
+}
+
+/// Draws `batches` of `vertices` with `pipeline`. A batch with no texture samples `background`,
+/// or the white texel when there is none.
+fn record(
+    gpu: &Gpu,
+    encoder: &mut euc_rhi::CommandEncoder,
+    pipeline: PipelineHandle,
+    vertices: &[f32],
+    batches: &[Batch],
+    background: Option<Texture>,
+) {
     let bytes: Vec<u8> = vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
     let Ok(buffer) = gpu.device.create_buffer_init(
         &BufferDesc::new(
@@ -606,13 +784,13 @@ fn record(gpu: &Gpu, encoder: &mut euc_rhi::CommandEncoder, vertices: &[f32], ba
     ) else {
         return;
     };
-    encoder.set_pipeline(gpu.pipeline);
+    encoder.set_pipeline(pipeline);
     encoder.set_vertex_buffer(0, buffer, 0);
     for batch in batches {
         // The background is the white texel tinted with the clear colour.
         let texture = match batch.texture {
             Some(t) => gpu.textures.get(&t).copied(),
-            None => Some(gpu.white),
+            None => Some(background.unwrap_or(gpu.white)),
         };
         let Some(texture) = texture else {
             continue;
@@ -657,6 +835,11 @@ fn vs(in: VsIn) -> VsOut {
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return textureSample(tex, samp, in.uv) * in.tint;
+}
+@fragment
+fn fs_premultiplied(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, in.uv) * in.tint;
+    return vec4<f32>(c.rgb * c.a, c.a);
 }
 "#;
 
@@ -768,7 +951,7 @@ mod tests {
         frame.push(CanvasQuad::new(b, [0, 0, 8, 8], [0, 8]));
         frame.push(CanvasQuad::new(CanvasTexture(9), [0, 0, 8, 8], [0, 8]));
         let sizes = HashMap::from([(0, (16, 8)), (1, (8, 8))]);
-        let (verts, batches) = build_vertices(&frame, &sizes, 16, 16);
+        let (verts, batches) = build_vertices(&frame, &sizes);
         assert_eq!(
             batches,
             vec![
@@ -795,11 +978,11 @@ mod tests {
     }
 
     #[test]
-    fn an_overlay_draws_only_its_quads() {
+    fn overlay_still_draws_only_its_quads() {
         let mut frame = CanvasFrame::new(16, 16).over_world();
         frame.push(CanvasQuad::new(CanvasTexture(0), [0, 0, 8, 8], [0, 0]));
         let sizes = HashMap::from([(0, (8, 8))]);
-        let (verts, batches) = build_vertices(&frame, &sizes, 16, 16);
+        let (verts, batches) = build_vertices(&frame, &sizes);
         assert_eq!(
             batches,
             vec![Batch {
@@ -814,6 +997,92 @@ mod tests {
             UseKind::Modify
         );
         assert_eq!(Canvas2dFeature::new().uses()[0].kind, UseKind::Write);
+    }
+
+    #[test]
+    fn identity_transform_matches_todays_vertices() {
+        let quad = CanvasQuad::new(CanvasTexture(0), [0, 0, 3, 5], [-7, 11]).sized([6, 9]);
+        assert_eq!(quad.transform, IDENTITY);
+        // Today's corners: dst, and dst plus size, in canvas pixels, bit for bit.
+        assert_eq!(
+            quad.corners(),
+            [[-7.0, 11.0], [-1.0, 11.0], [-1.0, 20.0], [-7.0, 20.0]]
+        );
+        // A frame of axis-aligned quads gives the same clip-space vertices as before: the
+        // canvas pixel over the canvas size.
+        let mut frame = CanvasFrame::new(32, 32);
+        frame.push(quad);
+        let (verts, _) = build_vertices(&frame, &HashMap::from([(0, (3, 5))]));
+        let first = &verts[6 * 8..6 * 8 + 2];
+        assert_eq!(first, [-7.0 / 32.0 * 2.0 - 1.0, 1.0 - 11.0 / 32.0 * 2.0]);
+    }
+
+    #[test]
+    fn rotated_quad_turns_clockwise_about_its_pivot() {
+        let near =
+            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+        // A quarter turn maps +x to +y: clockwise as seen, since y grows down.
+        let quad = CanvasQuad::new(CanvasTexture(0), [0, 0, 4, 2], [10, 10])
+            .rotated(std::f32::consts::FRAC_PI_2);
+        let [a, b, c, d] = quad.transform;
+        assert!(near([a, b], [0.0, 1.0]) && near([c, d], [-1.0, 0.0]));
+        // About the centre (2, 1) of a 4x2 quad at (10, 10): the top-left corner (10, 10) is
+        // (-2, -1) from (12, 11) and turns to (1, -2), so (13, 9).
+        let corners = quad.corners();
+        assert!(near(corners[0], [13.0, 9.0]), "{corners:?}");
+        assert!(near(corners[1], [13.0, 13.0]), "{corners:?}");
+        // About its top-left instead, the top-right corner lands below it.
+        let quad = CanvasQuad::new(CanvasTexture(0), [0, 0, 4, 2], [10, 10])
+            .pivoted([0.0, 0.0])
+            .rotated(std::f32::consts::FRAC_PI_2);
+        assert!(near(quad.corners()[1], [10.0, 14.0]));
+        // Transforms compose: scale, then a turn, applies the scale first.
+        let quad = CanvasQuad::new(CanvasTexture(0), [0, 0, 2, 2], [0, 0])
+            .pivoted([0.0, 0.0])
+            .scaled(2.0, 1.0)
+            .rotated(std::f32::consts::FRAC_PI_2);
+        assert!(near(quad.corners()[1], [0.0, 4.0]));
+    }
+
+    #[test]
+    fn window_to_canvas_round_trips() {
+        for scale in [CanvasScale::Integer, CanvasScale::Fit, CanvasScale::Stretch] {
+            let mut frame = CanvasFrame::new(160, 144);
+            frame.scale = scale;
+            for (w, h) in [(1280, 720), (160, 144), (333, 1000)] {
+                let [vx, vy, vw, vh] = canvas_viewport(&frame, w, h);
+                for pixel in [[0.0, 0.0], [12.5, 80.25], [159.5, 143.5]] {
+                    let window = canvas_to_window(&frame, w, h, pixel);
+                    let back = window_to_canvas(&frame, w, h, window).expect("inside");
+                    assert!(
+                        (back[0] - pixel[0]).abs() < 1e-3 && (back[1] - pixel[1]).abs() < 1e-3,
+                        "{scale:?} {w}x{h} {pixel:?} -> {window:?} -> {back:?}"
+                    );
+                }
+                // The borders, and the far edges, give `None`.
+                if vx >= 1.0 {
+                    assert_eq!(window_to_canvas(&frame, w, h, [vx - 0.5, vy + 1.0]), None);
+                }
+                if vy >= 1.0 {
+                    assert_eq!(window_to_canvas(&frame, w, h, [vx + 1.0, vy - 0.5]), None);
+                }
+                assert_eq!(
+                    window_to_canvas(&frame, w, h, [vx + vw + 0.01, vy + 1.0]),
+                    None
+                );
+                assert_eq!(
+                    window_to_canvas(&frame, w, h, [vx + 1.0, vy + vh + 0.01]),
+                    None
+                );
+            }
+        }
+        // 1280x720 at 5x: window (240, 0) is canvas (0, 0), and (244, 4) still is.
+        let frame = CanvasFrame::new(160, 144);
+        assert_eq!(
+            window_to_canvas(&frame, 1280, 720, [244.0, 4.0]),
+            Some([0.8, 0.8])
+        );
+        assert_eq!(window_to_canvas(&frame, 1280, 720, [239.0, 4.0]), None);
     }
 
     #[test]

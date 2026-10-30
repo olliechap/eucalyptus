@@ -13,7 +13,7 @@
 - 9,958 lines, 48 tests. `graph.rs` (ordering, culling, hazards, transient aliasing, split barriers,
   heap limit), `view.rs` (reverse-Z, `ViewUniforms`), `scene.rs` (`GpuScene` with delta uploads),
   `mesh.rs` (`MeshPool`, discrete LODs), `feature.rs` (`RenderFeature` with `uses` and
-  `order_features`), `deferred.rs`, `canvas.rs` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
+  `order_features`), `deferred.rs`, `canvas/` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
   (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
 - Extraction copies into an owned `RenderWorld` (`render_world.rs`, REND-03); `prepare` and
   `build` read only that, so the `World` can move on or be dropped before the frame renders.
