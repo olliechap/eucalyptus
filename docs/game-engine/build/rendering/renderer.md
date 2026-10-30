@@ -986,6 +986,25 @@ anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves
 the ban. `euc_package`'s notices take the MIT text from the crate's own `LICENSE` file. `new` also
 refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (review).
 
+### REND-24 Sprite sheets from a frame table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | REND-22 | todo |
+
+**Scope.** REND-22's `SpriteSheet` is one grid: frames of one size, one row per facing, clips
+stacked down the texture with equal frame counts. Packed atlases, clips of different lengths and
+frames of different sizes must be padded into it. Make the sheet's core a table of frame
+rectangles with an anchor each, grouped into named clips with one run of frames per facing, and
+keep today's grid as a constructor over that table with the same public names (`new`, `quad`,
+`direction_for`, `opaque_bounds`, `with_bounds`), so REND-22's callers, inside this repository
+and out, compile unchanged. APIPE-17 can then keep a packed Aseprite layout instead of regridding
+it; if APIPE-17 is built first, its regrid stays and this WP adds a table path beside it. Tests: a
+grid sheet gives the same quads through the table, and a packed sheet with two clips of different
+lengths draws each frame from its own rectangle.
+
+**Spec.** The renderer spec's Pixel canvas subsection; REND-22; APIPE-17.
+
 ### REND-23 Overlay insertion point
 
 | Milestone | Size | Depends on | Status |

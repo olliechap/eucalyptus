@@ -383,7 +383,7 @@ stress.
 | P5 | M | GAME-17, POP-07 | todo |
 
 **Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale. When
-expanding, read the 2D recommendations record (`reviews/loop-run-recommendations-decision.md` on
+expanding, read the 2D recommendations record (`reviews/2d-engine-recommendations-decision.md` on
 the project mount) for a game-side reference of wanted levels.
 
 **Spec.** Evolution path v2.
@@ -941,6 +941,27 @@ truncates it and reports it blocked): clamp the delta there and document it, or 
 Add cheap asserts for three guards no test pins yet: fallback ties go to the earlier neighbour in
 STEPS order, grip and drag clamp at zero when `rate × dt > 1`, and the walker's wish is clamped to
 length 1.
+
+### GAME-34 Top-down movement over any collision
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | GAME-33, TILE-06 | todo |
+
+**Scope.** `Walker`, `ArcadeCar` and `GridPathFollower` take `&euc_tilemap::CollisionWorld`, so a
+top-down game that collides another way (free polygons, a physics world, a hex grid) cannot reuse
+them. Add a trait in `euc_gameplay_topdown`, `TopDownWorld`, with the queries movement uses:
+`move_circle`, the ground speed at a point, a swept sight test for a radius, and what the follower
+needs to plan (the cell size and a cell's path cost). `CollisionWorld` implements it in the same
+crate, and the three movers take `&impl TopDownWorld`, so today's callers compile unchanged.
+`euc_tilemap` stays a dependency for that impl; the follower keeps `euc_nav`'s grid paths, which
+already take closures. A game or starter outside this repository that calls the movers keeps
+compiling, since `CollisionWorld` still fits. Tests: the existing `tests.rs` passes as is, and one test moves a walker through a stub
+world that is not a `CollisionWorld`. Bodies stay circles; an oriented-box body is a later TILE WP
+when a game asks.
+
+**Spec.** The gameplay-framework spec's top-down section; the tilemap spec's collision queries;
+GAME-33's Review (no renderer, input or ECS dependency still holds).
 
 ## Module rules for implementers
 

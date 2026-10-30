@@ -392,7 +392,7 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 |---|---|---|---|
 | P3c | S | REND-19 | todo |
 
-**Goal.** A 2D game spawns and steps sparks, casings, dust and smoke on its own tick from seeded
+**Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
 streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
 crate a 2D build links without the 3D stack.
 
@@ -405,8 +405,8 @@ edge is the pattern); `euc_renderer`'s canvas after REND-19 (`CanvasQuad`, `Canv
 Background (optional, outside this repository): 2D note 11.
 
 **Change.** A new crate `engine/crates/rendering/euc_vfx_canvas` (`side = "client"`, `ships =
-true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math` and `euc_renderer`
-only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
+true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math`, `euc_reflect`,
+`serde` and `euc_renderer` only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
 (`"euc_vfx_canvas": 3` and the peer `("euc_vfx_canvas", "euc_renderer")`, with a comment naming
 VFX-19); the VFX spec's Crate(s), Depends on, scope paragraph and Implementation status; the
 renderer spec's Used by (the new edge); `progress.md` VFX row.
@@ -415,11 +415,13 @@ renderer spec's Used by (the new edge); `progress.md` VFX row.
 
 ```rust
 // euc_vfx_canvas
-/// What one kind of particle looks like and how it moves. Distances are canvas pixels, times
-/// seconds, angles radians from +x toward +y (clockwise on screen).
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasParticleKind {
-    pub texture: CanvasTexture,
+/// How one kind of particle moves and looks over its life, as data: a game keeps it in a RON
+/// file or an asset and the studio can edit it, so it holds no GPU handle (the texture is given
+/// to `add_kind`). Distances are canvas pixels, times seconds, angles radians from +x toward +y
+/// (clockwise on screen). A game whose world is in metres converts at the emitter with its own
+/// pixels-per-metre, as it does for every canvas position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CanvasParticleDesc {
     /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
     /// sprite.
     pub frames: Vec<[u32; 4]>,
@@ -439,6 +441,13 @@ pub struct CanvasParticleKind {
     /// Tint over life: evenly spaced keys in linear RGBA, interpolated.
     pub tint: Vec<[f32; 4]>,
     pub blend: CanvasBlend,
+}
+
+/// A kind ready to draw: its description and the canvas texture its frames are in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasParticleKind {
+    pub desc: CanvasParticleDesc,
+    pub texture: CanvasTexture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -480,6 +489,11 @@ impl CanvasEmitter {
 **Steps.**
 1. The crate and its edges, as in Change. `euc_vfx_canvas` never depends on `euc_vfx`, and
    `euc_vfx` does not depend on it.
+   Stepping (`burst`, `step`, the emitter) uses `euc_math` types only and lives in its own
+   module; only `push_quads` and `CanvasParticleKind` touch `euc_renderer`, so the stepping can
+   later move to a crate without the renderer if a game needs it on a server. `CanvasBlend`
+   derives `Serialize`, `Deserialize` and `Reflect` in REND-19 (or here, if REND-19 has merged
+   without them).
 2. Each spawn draws its life, speed, angle and spin from `HashRng::new(seed)`, with `a` the spawn
    index (counted over the system's life, dropped spawns included) and one `StreamId` per field as
    `purpose`. So a dropped or retired particle never shifts another's values.
@@ -505,6 +519,7 @@ impl CanvasEmitter {
 - `full_capacity_drops_and_counts`.
 - `quads_snap_to_whole_pixels_and_carry_blend`.
 - `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
+- `desc_round_trips_through_ron` (a `CanvasParticleDesc` written and read back is equal).
 
 **Settings.** None.
 

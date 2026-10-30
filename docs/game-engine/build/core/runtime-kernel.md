@@ -551,6 +551,30 @@ CPU copies are freed on `remove_texture` and not duplicated per update; the gaug
 when timing is off. The renderer spec states that the canvas keeps a CPU copy of each live texture
 (RAM equal to the textures' size) so it survives a device loss.
 
+### KERN-18 2D clients without the 3D importers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-16, AUD-12 | todo |
+
+**Scope.** With `world` and `opus` off, `cargo tree -p euc_client --no-default-features -e
+normal` still lists `gltf`, `meshopt`, `ufbx`, `parry3d` and `euc_physics_cook`: `euc_client`
+depends on all of `euc_asset_pipeline`, and so does `euc_renderer`, which needs only
+`CookedTexture`, `TextureFormat` and `encode_png` at run time and the source loader for its 3D
+mesh previews. KERN-16's closure check passes because its list names `euc_physics` but none of
+these. Give `euc_asset_pipeline` a default `mesh` feature that holds the glTF, FBX and OBJ
+importers, mesh optimisation and meshlets, and the collider cook (with `euc_physics_cook`); a build
+without it refuses a mesh or scene source with an error naming the feature, as `opus` does for
+Opus. `euc_renderer` turns the pipeline's default features off and puts its mesh previews behind a
+`mesh-preview` feature of its own; `euc_client`'s `world` turns both on. Add `gltf`, `meshopt`,
+`ufbx`, `parry3d` and `euc_physics_cook` to KERN-16's 2D-forbidden list. A cook without `mesh`
+gives the same build id as one with it for content that has no meshes, so the physics cook's
+fingerprint joins the build id only when a collider was cooked. Commit the `Cargo.lock` change
+(BUILD-17).
+
+**Spec.** The runtime-kernel spec's Game client section; the asset-pipeline spec's cook targets
+and features; KERN-16; AUD-12 (the pattern for a default feature and its refusal message).
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
