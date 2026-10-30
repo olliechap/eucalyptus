@@ -589,6 +589,12 @@ preview tests turn it on as a dev-dependency), so no renderer feature or type mo
 features, and the client's row covers its closure. The pre-merge pipeline gains `test no mesh
 cook`, which runs `no_mesh_build_refuses_scenes`.
 
+**Follow-ups.** `euc_renderer` still depends on `euc_asset_pipeline`, now without the importers,
+for `CookedTexture`, `TextureFormat` and `encode_png`; APIPE-17 (#263) adds `SpriteSheetIr` and
+`ClipIr` to that list, and `ClipIr`'s timing is meant for simulation code too. When a simulation or
+server crate needs them, move these runtime types into a format crate with no cook code, as
+`euc_physics_format` is for colliders (see `reviews/apipe17-pr263-review.md`, "For later WPs").
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
