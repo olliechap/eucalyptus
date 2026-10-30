@@ -1042,20 +1042,163 @@ refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | REND-22 | todo |
+| P3c | M | REND-22, APIPE-17 | review |
 
-**Scope.** REND-22's `SpriteSheet` is one grid: frames of one size, one row per facing, clips
-stacked down the texture with equal frame counts. Packed atlases, clips of different lengths and
-frames of different sizes must be padded into it. Make the sheet's core a table of frame
-rectangles with an anchor each, grouped into named clips with one run of frames per facing, and
-keep today's grid as a constructor over that table with the same public names (`new`, `quad`,
-`direction_for`, `opaque_bounds`, `with_bounds`), so REND-22's callers, inside this repository
-and out, compile unchanged. APIPE-17 can then keep a packed Aseprite layout instead of regridding
-it; if APIPE-17 is built first, its regrid stays and this WP adds a table path beside it. Tests: a
-grid sheet gives the same quads through the table, and a packed sheet with two clips of different
-lengths draws each frame from its own rectangle.
+**Goal.** A sprite sheet can be any packed atlas: frames of different sizes, each with its own anchor, grouped into named clips. Each clip has one run of frames per facing, with clips of different lengths. REND-22's grid, with one frame size and equal rows, becomes one constructor over that table. Every caller in this repository, and the `2d_top_down` starter at its next bump, compiles and draws unchanged. The pub fields become private, with accessors where they still mean something.
 
-**Spec.** The renderer spec's Pixel canvas subsection; REND-22; APIPE-17.
+**Read first.**
+- `euc_renderer/src/canvas/sheet.rs`: `SpriteSheet`, `DirectionOrder`, `from_ir` and its test (APIPE-17), and the REND-22 tests.
+- `euc_asset_pipeline/src/sprite_sheet.rs`: `SpriteSheetIr` and `ClipIr`.
+- The renderer spec's Implementation status paragraph on sprite sheets (REND-22).
+
+**Change.**
+- Code: `euc_renderer/src/canvas/sheet.rs`, and the exports in `canvas/mod.rs` and `lib.rs`.
+- The renderer spec's Implementation status paragraph on sheets: the table, and the fields that became accessors.
+- `docs/game-engine/build/assets/asset-pipeline.md`: the new outline WP APIPE-20.
+- `progress.md`: the renderer row.
+
+There is no new crate, no new dependency and no protected file.
+
+**API.**
+```rust
+/// One frame of a sheet: where it is in the texture, and the pixel in it that sits on the point
+/// a quad is placed at (the feet; it may lie outside a trimmed frame's rect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetFrame {
+    /// x, y, width and height in texels.
+    pub rect: [u32; 4],
+    pub anchor: [i32; 2],
+}
+impl SheetFrame {
+    pub const fn new(rect: [u32; 4], anchor: [i32; 2]) -> Self;
+}
+
+/// A clip: one run of frame indices per direction index (as `direction_for` numbers them), every
+/// run the same length. An empty name is unnamed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetClip {
+    pub name: String,
+    pub runs: Vec<Vec<u32>>,
+}
+
+impl SpriteSheet {
+    /// REND-22's grid, unchanged in signature, checks and messages; its clips are unnamed.
+    pub fn new(texture, texture_size, frame, directions, order, anchor) -> Result<Self, String>;
+    /// Any packed layout, checked as Step 3 says.
+    pub fn from_table(
+        texture: CanvasTexture,
+        texture_size: [u32; 2],
+        frames: Vec<SheetFrame>,
+        clips: Vec<SheetClip>,
+        directions: u32,
+        order: DirectionOrder,
+    ) -> Result<Self, String>;
+    pub fn texture(&self) -> CanvasTexture;
+    /// The same layout drawn from another texture (a recoloured copy).
+    pub fn with_texture(self, texture: CanvasTexture) -> Self;
+    pub fn directions(&self) -> u32;
+    pub fn order(&self) -> DirectionOrder;
+    pub fn clips(&self) -> u32;
+    /// The clip with this name; `None` for `""`.
+    pub fn clip_named(&self, name: &str) -> Option<u32>;
+    /// Frames in each of a clip's runs (the clip clamped as `quad` clamps).
+    pub fn frame_count(&self, clip: u32) -> u32;
+    /// The index into `frames()` that `quad` draws, clamped as it clamps.
+    pub fn frame_index(&self, clip: u32, direction: u32, frame: u32) -> u32;
+    pub fn frames(&self) -> &[SheetFrame];
+    pub fn clip_table(&self) -> &[SheetClip];
+    // Unchanged: with_bounds, direction_for, quad, opaque_bounds, and from_ir (APIPE-17).
+}
+```
+
+**Steps.**
+1. **The table is the sheet.** Every field of `SpriteSheet` is private: `texture`, `texture_size`, `directions`, `order`, `frames`, `clips` and the per-frame bounds.
+   - `quad(clip, direction, frame, at)` draws `frames[frame_index(..)]` as `CanvasQuad::new(texture, rect, at.saturating_sub(anchor)).pivoted(anchor)`. The clip, direction and frame clamp to the last, as REND-22 clamps.
+   - `opaque_bounds` returns `None` for a frame past the run, as REND-22 did past `columns`, while `quad` clamps. The doc says so.
+   - `direction_for` and `DirectionOrder` are unchanged, and `direction_for` keeps the platform `atan2`.
+2. **The grid is a constructor.** `new` checks what it checks today, with the same messages. It then builds the table:
+   - frame `row * columns + column` at `[column * fw, row * fh, fw, fh]`, each with the sheet's anchor;
+   - clip `c`, unnamed, whose run `d` is the `columns` frames of row `c * directions + d`.
+
+   It then runs the table checks of Step 3. Their one new refusal for a grid is an anchor with a magnitude above 2²⁴, and Steps says so.
+3. **Checks** (`from_table`, and `new` through the same validator). Each error names the first failing clip or frame in table order:
+   1. `directions` and `order` as `new` checks them today.
+   2. Every rect has a non-zero size and lies inside the texture. The check uses `x.checked_add(w)` and `y.checked_add(h)`, and an overflow is refused.
+   3. At least one clip.
+   4. `frames.len()` and every run's length fit `u32`, checked through one helper.
+   5. Each clip has `directions` runs. Every run is non-empty, every run has the same length as the clip's first run, and every index names a frame.
+   6. Clip names are unique, checked with a `BTreeSet` (O(n log n)). Empty names may repeat.
+   7. Anchor magnitudes are at most 2²⁴, so `anchor as f32` is exact.
+
+   No `HashMap` or `HashSet` is used anywhere.
+4. **Bounds.**
+   - `with_bounds(rgba)` computes `tw × th × 4` in `u64` with `checked_mul`, then `usize::try_from`, and refuses a length that doesn't match, with REND-22's message.
+   - It finds the distinct rects by sorting, so a shared frame is scanned once.
+   - It refuses a table whose distinct rects' areas sum to more than `MAX_BOUNDS_COVERAGE` (4) times the texture's texels, with a message naming the cap. A grid's sum to exactly 1×.
+5. **`from_ir` (APIPE-17).** The regrid stays. `from_ir` builds the grid table as `new` does, and names clip `c` from `ir.clips[c].name`. It keeps its other checks and its texture cleanup on error.
+
+**Tests.**
+- `a_grid_sheet_gives_the_same_quads_through_the_table`: for 1, 4 and 8 directions and 2 clips:
+  - `new` and a `from_table` built with the grid's frames give equal `quad`s and `opaque_bounds` for every clip, direction and frame, out-of-range indices included;
+  - the quads equal REND-22's formula (`src` at `[column * fw, row * fh, fw, fh]`, row `clip * directions + direction`);
+  - grid clips are unnamed, so `clip_named("")` is `None`.
+- `a_packed_sheet_draws_each_frame_from_its_own_rectangle`: two clips of 2 directions, with runs of 3 and 5 frames of different sizes and anchors, packed unevenly in one texture:
+  - each `quad` has its frame's rect, `dst` at `at - anchor`, and its pivot at the anchor;
+  - a frame past a run clamps to the run's last frame;
+  - `frame_count`, `frame_index` and `clip_named` give the right values;
+  - `opaque_bounds` is measured within each rect, and a frame shared by two runs is scanned once.
+- `a_frame_table_is_checked`: one case for each refusal in Step 3, each naming the clip or frame. Among them:
+  - the rect `[u32::MAX - 1, 0, 4, 4]`;
+  - zero clips;
+  - unequal runs within one clip;
+  - a duplicate name, while repeated empty names are accepted;
+  - an anchor of 2²⁴ + 1;
+  - with two errors in a table, the first in table order is reported.
+- `with_bounds_is_bounded`: a table covering exactly 4× the texels is accepted, and one texel more is refused. A wrong `rgba` length is refused.
+- `quad_does_not_overflow`: `quad(.., [i32::MIN, i32::MIN])` with an anchor of 2²⁴, and `quad(u32::MAX, u32::MAX, u32::MAX, ..)`, do not panic in a debug build.
+- `accessors_and_with_texture`: `texture`, `directions` and `order` round-trip, and `with_texture` changes only the quads' texture.
+- `from_ir_matches_new_and_bounds` (APIPE-17): its expected sheet is now built with the IR's clip names. The expected value changes; the test is not weakened.
+- REND-22's other tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_renderer`
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- REND-22's callers and the starter compile unchanged, and the grid draws the same quads.
+- No `SpriteSheet` field is pub.
+- No panic for any `u32` or `i32` input to `quad`, `frame_count`, `frame_index` or `opaque_bounds`.
+- `with_bounds` reads each distinct rect once and refuses past the area cap.
+- No allocation in `quad`.
+- No game's content.
+
+**Follow-ups (named, not in this WP).**
+- APIPE-20, the packed Aseprite layout (in `asset-pipeline.md`).
+- Direction counts other than 1, 2, 4, 8 and 16. The table doesn't need the restriction, and relaxing it later is non-breaking.
+
+**Built.** `euc_renderer/src/canvas/sheet.rs`. `SheetFrame` (a rect and an anchor) and `SheetClip`
+(a name and one run per direction index) are the table; every `SpriteSheet` field is private.
+`from_table` checks a table in `check_table` (directions and order, rects inside the texture with
+`checked_add`, at least one clip, counts that fit `u32` through `fits_u32`, `directions` runs per
+clip, non-empty and of one length, with in-range indices, unique non-empty names through a
+`BTreeSet`, anchors
+within `MAX_SHEET_ANCHOR` (2²⁴)). `new` keeps REND-22's checks and messages, refuses a grid of more than `MAX_GRID_FRAMES` (2²⁰)
+frames before allocating, builds the grid's table
+in `grid_table` with unnamed clips and runs the same check. `quad` draws `frames[frame_index(..)]`
+at `at.saturating_sub(anchor)`, pivoted at the anchor, with no allocation. `with_bounds` sorts and
+dedups the rects, refuses past `MAX_BOUNDS_COVERAGE` (4) times the texels, and maps each frame to
+its rect's bounds by binary search. `from_ir` builds the grid as `new` does, names clip `c` from
+`ir.clips[c].name`, and is checked again before the upload. The new names are exported from
+`canvas` and the crate root. Tests: REND-22's, `from_ir_matches_new_and_bounds` (its expected sheet
+now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads_through_the_table`,
+`a_packed_sheet_draws_each_frame_from_its_own_rectangle`, `a_frame_table_is_checked`,
+`with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
+`a_grid_is_bounded_before_it_is_built` (review R1).
+
+Provisional on: REND-22, APIPE-17 (while they are at `review`).
 
 ### REND-23 Overlay insertion point
 
