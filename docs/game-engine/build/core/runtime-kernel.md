@@ -428,8 +428,8 @@ blank frame.
    `euc_lighting`, `euc_env_render`, `euc_materials`, `euc_post`, `euc_vfx`, `euc_physics`,
    `euc_geometry`, `euc_weather`, `rapier3d`. The list is a constant beside `FORBIDDEN`, with this
    WP's id.
-4. Add a pre-merge step after clippy: `cargo clippy -p euc_client --no-default-features
-   --all-targets -- -D warnings`, so the 2D build compiles in CI.
+4. Add a pre-merge step after clippy, named `clippy 2d client`: `cargo clippy -p euc_client
+   --no-default-features --all-targets -- -D warnings`, so the 2D build compiles in CI.
 5. The Game client section says that Cargo unifies features across a workspace: if any member of
    a game's workspace enables `euc_client`'s defaults, every member gets `world`.
 

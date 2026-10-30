@@ -239,7 +239,9 @@ settings and the audio engine, which sit from L0 to L4, so it sits at **L5**. It
 (`euc_package::prewarm::warm_pipelines`), a same-layer edge both specs list and `PEERS` records.
 Nothing below L5 may depend on it, so a dedicated server leaves it out. The world features sit
 behind its `world` feature (on by default), so a 2D game that turns it off links only the canvas,
-the UI, input, sound and settings (KERN-16).
+the UI, input, sound and settings (KERN-16). Cargo unifies features across a workspace: if any
+member of a game's workspace enables `euc_client`'s defaults, every member gets `world`, so a 2D
+game keeps `default-features = false` on every edge to `euc_client`.
 
 A game supplies only what is its own, as a `euc_client::Game`: it makes its world or session and
 its scene in the client (`make`), starts where its command line asks (`start`), and each frame
