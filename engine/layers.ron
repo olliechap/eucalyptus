@@ -82,6 +82,10 @@
         "euc_settings": 4,
         "euc_gameplay": 4,
         "euc_gameplay_grid": 4,
+        // Free top-down movement for 2D games, in metres, over euc_tilemap's collision grid and
+        // euc_nav's grid paths; a genre crate beside euc_gameplay_grid (gameplay framework spec,
+        // Crate(s); GAME-33).
+        "euc_gameplay_topdown": 4,
         "euc_gameplay_camera": 4,
         "euc_gameplay_weapons": 4,
         "euc_script": 4,

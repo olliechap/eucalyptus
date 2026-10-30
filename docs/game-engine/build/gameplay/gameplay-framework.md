@@ -660,7 +660,7 @@ reduced-motion profile; player-settings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | TILE-06, NAV-14 | todo |
+| P3c | L | TILE-06, NAV-14 | review |
 
 **Goal.** A 2D game seen from above gets free movement in world metres (x right, y down) without
 writing its own: a walker that accelerates, brakes, slows on slow ground and faces one of eight
