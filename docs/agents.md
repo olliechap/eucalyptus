@@ -153,6 +153,9 @@ Settings come from the `.settings.ron` file beside each module spec
 read yet and says which phase brings it, and it returns any rule the new values break. The
 studio's Settings page saves through the same tool.
 
+A game lives in its own repository and depends on the engine by git; [games.md](games.md) says how
+to set that up, from the `rev` pin to the system packages.
+
 Every tool checks its arguments against its JSON Schema first. Errors name the field and say what
 to do next, for example ``invalid input at `/components/Health`: unknown field; expected one of:
 Name, Transform, Velocity``.

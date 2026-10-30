@@ -81,6 +81,7 @@ every tool, and the task board. [`AGENTS.md`](AGENTS.md) is the short brief agen
 The studio (a desktop editor where people direct agents and review their work) and the games built
 on the engine are developed in separate repositories. Each phase of the plan is proven by a game,
 and those games are kept generic in the plan: each is chosen when its phase is built.
+[`docs/games.md`](docs/games.md) says how a game in its own repository depends on the engine.
 
 ## Contributing
 

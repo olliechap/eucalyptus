@@ -3,6 +3,7 @@ name = "euc_client"
 description = "The game client: a game's window, GPU, render feature stack, input, sound and frame loop."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

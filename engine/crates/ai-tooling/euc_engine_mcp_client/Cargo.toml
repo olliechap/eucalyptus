@@ -3,6 +3,7 @@ name = "euc_engine_mcp_client"
 description = "Typed Rust calls to the engine's agent tools, generated from the tool catalogue."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
