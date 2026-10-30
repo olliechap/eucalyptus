@@ -421,7 +421,7 @@ impl Content {
             Found::Asset(id) => {
                 let scope = LoadingScope::begin(format!("texture {path}"));
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                CookedTexture::decode(&bytes).map_err(|e| context(path, e))
+                CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))
             }
         }
     }
@@ -452,7 +452,7 @@ impl Content {
             Found::Folder => self.load_folder_texture(path).map(|(texture, _)| texture),
             Found::Asset(id) => {
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e))?;
+                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
                 texture_ir(&cooked).map_err(|e| context(path, e))
             }
         }
@@ -474,7 +474,7 @@ impl Content {
             }
             Found::Asset(id) => {
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                SpriteSheetIr::decode(&bytes).map_err(|e| context(path, e))
+                SpriteSheetIr::decode(&bytes).map_err(|e| context(path, e.into()))
             }
         }
     }
@@ -736,7 +736,8 @@ impl Content {
                 Some(external) => TextureSource::External(external.clone()),
                 None => {
                     let read = textures.next().expect("one read per embedded texture");
-                    let image = CookedTexture::decode(&part(read)?).map_err(decoded)?;
+                    let image =
+                        CookedTexture::decode(&part(read)?).map_err(|e| decoded(e.into()))?;
                     TextureSource::Embedded(texture_ir(&image).map_err(decoded)?)
                 }
             };

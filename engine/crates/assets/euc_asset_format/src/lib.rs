@@ -1,0 +1,32 @@
+//! The cooked runtime formats (APIPE-21): textures (`MTEX`), sprite sheets (`MSPR`) and the
+//! little-endian wire codec they and the asset pipeline's other records use.
+//!
+//! The asset pipeline writes these records and re-exports every type here at its old path; a
+//! runtime crate that reads them (the renderer, the client, simulation code) depends on this
+//! crate alone, with no importer, encoder or cook code. It depends on no `euc_*` crate.
+
+#![forbid(unsafe_code)]
+
+#[doc(hidden)]
+pub mod bc;
+mod half;
+mod sprite_sheet;
+mod texture;
+pub mod wire;
+
+pub use bc::{bc4_decode_block, bc6h_decode_block, bc7_decode_block};
+pub use half::{f16_to_f32, f32_to_f16};
+pub use sprite_sheet::{ClipEvent, ClipIr, ClipMode, SpriteSheetIr};
+pub use texture::{CookedTexture, TextureFormat, TextureUsage};
+
+/// Why a record or a texture level cannot be read. The asset pipeline turns it into the
+/// `AssetError` variant of the same name, with the same text.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// A malformed record: bad magic, version, length or field.
+    #[error("{0}")]
+    Format(String),
+    /// A texture level that cannot be read: a missing level, or block data of the wrong size.
+    #[error("{0}")]
+    Texture(String),
+}

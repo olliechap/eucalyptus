@@ -772,7 +772,7 @@ Provisional on: APIPE-16 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-24, APIPE-17 | todo |
+| P3c | M | REND-24, APIPE-17, APIPE-21 | todo |
 
 **Scope.**
 - **IR.** `SpriteSheetIr` gains a frame table. A layout enum is recommended, for example `SheetLayout::Grid { frame } | SheetLayout::Table { frames }`. `MSPR` moves to version 2, and a version 1 record decodes as a grid, with no information lost, following the `MSH2` precedent.
@@ -782,6 +782,138 @@ Provisional on: APIPE-16 (review).
 - **Retired:** the growth cap (`SHEET_GROWTH`, `SHEET_PIXEL_FLOOR`), with its tests and error, because the texture is then the decoded PNG, which is already bounded. The cap stays until this WP lands.
 
 **Spec.** The asset-pipeline spec's sprite sheet paragraph; APIPE-17; REND-24.
+
+### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-18, APIPE-17, REND-24 | review |
+
+**Goal.** A new L0 crate, `euc_asset_format`, holds the cooked records that runtime crates read, with no cook code. `euc_renderer` depends on it and stops depending on `euc_asset_pipeline` outside `tools` and tests. No cooked byte, cache key or build id changes.
+
+**Decision.** `reviews/cooked-types-move-decision.md` (Decision Maker, delegated, 2026-10-30). It supersedes KERN-18's deferral of item 2 of the P3c genericity changes.
+
+**Read first.**
+- `euc_asset_pipeline/src/texture.rs`, `sprite_sheet.rs`, `codec.rs`, `ir.rs` (`TextureUsage`), and the `AssetError` variants in `lib.rs`.
+- `euc_renderer/src/texture.rs`, `canvas/sheet.rs` and `Cargo.toml`.
+- `euc_physics_format` as the pattern: its manifest, error type and lints.
+- `xtask/src/server.rs` (`LEAN`, `check_lean`).
+- KERN-18's Built and Follow-ups.
+
+**Change.**
+- New `engine/crates/assets/euc_asset_format/`: `Cargo.toml` with `side = "shared"`, `ships = true`, `unsafe_code = "forbid"` and the shared-crate clippy denies; dependencies `thiserror` only.
+- `engine/Cargo.toml`: member and `[workspace.dependencies]` entry.
+- `engine/layers.ron`: a row, with the sign-off below.
+- `euc_asset_pipeline`: `texture.rs`, `sprite_sheet.rs`, `codec.rs`, `ir.rs`, `lib.rs`, `Cargo.toml`.
+- `euc_renderer`: `Cargo.toml`, `texture.rs`, `canvas/sheet.rs`.
+- `xtask/src/server.rs`: two `LEAN` rows and the dev-dependency rule (step 5).
+- Docs: the asset-pipeline spec's Crate(s) row and Implementation status; the renderer spec's Depends on row and the APIPE-01 and APIPE-17 sentences that name the pipeline; KERN-18's Follow-ups, which point to APIPE-21 without marking anything Decided; APIPE-20's Depends on, which gains APIPE-21; `progress.md`, the asset pipeline and renderer rows.
+
+**What moves** (into `euc_asset_format`, public):
+- `TextureFormat` (all of it).
+- `CookedTexture` with `level_size`, `encode`, `decode` (`MTEX` v1), `level_rgba8` and `level_rgba16f`.
+- `TextureUsage` with `as_str`, `is_srgb`, its string parse and its `Wire` impl.
+- The decoders `bc7_decode_block`, `bc6h_decode_block` and `bc4_decode_block`, with the bit reader and the mode tables they read. The tables are shared with the encoders, which import them from here.
+- `f16_to_f32` and `f32_to_f16`.
+- The wire codec (`Reader`, `Writer`, `Wire` and its impls for std types) as the module `euc_asset_format::wire`, so the pipeline's other records keep one codec.
+- `SpriteSheetIr`, `ClipIr`, `ClipMode`, `ClipEvent`, `ClipIr::frame_at`, `events_between`, and `SpriteSheetIr::encode` and `decode` (`MSPR` v1) with the bounds the decoder reads.
+
+**What stays in the pipeline:**
+- Every encoder (`cook_texture`, `bc7_encode_block`, `bc6h_encode_block`, `bc4_encode_block`, `Compression`, `psnr`).
+- `TEXTURE_PROCESSOR_VERSION` and `SPRITE_SHEET_IMPORTER_VERSION`.
+- The importer (`import_sprite_sheet`, `SheetSettings`, `MAX_SHEET_JSON_BYTES`, `SHEET_GROWTH`, `SHEET_PIXEL_FLOOR`).
+- Source decoders (`decode_texture`, `decode_pixel_texture`, `decode_data_texture`, `decode_png`, `encode_png`).
+- `TextureIr` and `Pixels`, and `Content`.
+
+**Compatibility.** `euc_asset_pipeline` re-exports every moved item at its current path (`pub use euc_asset_format::{...}`, and `pub use euc_asset_format::wire` for the codec). These are not deprecated: the pipeline's own signatures (`Content::cooked_texture`, `Content::sprite_sheet`, `cook_texture`, `import_sprite_sheet`) return the types, so a caller of the pipeline needs no second dependency. `euc_client`, `euc_engine_mcp`, `euc_verify`, every test and the starter compile unchanged. Runtime crates that do not use the cook import from `euc_asset_format`. The engine is pre-1.0 with no external users. The starter names no pipeline type, so it needs no change at its next bump. Its `Cargo.lock` gains `euc_asset_format` then.
+
+**API.**
+```rust
+// euc_asset_format
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// A malformed record: bad magic, version, length or field.
+    #[error("{0}")]
+    Format(String),
+    /// A texture level that cannot be read: a missing level, or block data of the wrong size.
+    #[error("{0}")]
+    Texture(String),
+}
+pub mod wire; // Reader, Writer, Wire
+pub use texture::{CookedTexture, TextureFormat, TextureUsage,
+    bc4_decode_block, bc6h_decode_block, bc7_decode_block};
+pub use half::{f16_to_f32, f32_to_f16};
+pub use sprite_sheet::{ClipEvent, ClipIr, ClipMode, SpriteSheetIr};
+
+// euc_asset_pipeline
+impl From<FormatError> for AssetError; // Format -> AssetError::Format, Texture -> AssetError::Texture, text unchanged
+```
+Fallible functions that moved return `FormatError`. Pipeline callers convert with `?`, so every `AssetError` variant and message a test or caller sees today is unchanged.
+
+**Steps.**
+1. Create the crate and move the items above with their unit tests: the `MTEX` and `MSPR` round trips, `texture_usage_wire_round_trip`, `frame_at_and_events_between`, the decoder halves of the BC tests, and the codec tests. Tests that need an encoder stay in the pipeline. Move code; do not change behaviour.
+2. In the pipeline, re-export, add `From<FormatError>`, and have the encoders import the shared tables. Leave every version constant, cache-key input and wire value unchanged.
+3. In the renderer, depend on `euc_asset_format` and import `CookedTexture`, `TextureFormat` and `SpriteSheetIr` from it. Make `euc_asset_pipeline` an optional dependency turned on by `tools` (for `encode_png`), as `euc_post` and `euc_vfx` do. The dev-dependency with `mesh` stays for the preview and texture tests.
+4. `layers.ron`: `"euc_asset_format": 0`, with a comment in the style of `euc_physics_format`: the cooked texture (`MTEX`) and sprite sheet (`MSPR`) formats and the wire codec; written by the cook, read by the renderer, the client and any simulation code; depends on no `euc_*` crate; owned by the asset-pipeline spec (APIPE-21). No peer edge is needed: every edge onto it is downward.
+5. `xtask` `LEAN`:
+   - Add a row `euc_asset_format` forbidding `euc_asset_pipeline`, `euc_asset_db`, `euc_io`, `image`, `png`, `exr`, `ktx2`, `zstd-sys`, `gltf`, `meshopt`, `ufbx`, `parry3d`, `opus` and `opusic-sys`.
+   - Add a row `euc_renderer` forbidding `euc_asset_pipeline`, `euc_physics_cook`, `gltf`, `meshopt`, `parry3d`, `ufbx`, `opus` and `opusic-sys`.
+   - So that the renderer row can exist, narrow `check_lean`'s dev-dependency rule. A dev-dependency that turns on one of the crate's features fails only when that feature enables a dependency or another feature. A feature that enables nothing, like `test-scene = []`, cannot widen the closure. Add a unit test for both cases, using a fixture metadata document.
+   - Update the `LEAN` doc comment, which today says the client's row covers the renderer.
+6. Docs as listed in Change. The asset-pipeline spec's Crate(s) row names `euc_asset_format` (L0, the runtime formats). The renderer spec's Depends on row adds it beside "asset-pipeline (processor registration only)". KERN-18's Follow-ups bullet becomes "Done by APIPE-21". Do not edit its Resolution line.
+
+**Tests.** The moved tests pass in the new crate. Every pipeline test passes unchanged, with and without default features. The new tests are the `check_lean` unit tests from step 5. The renderer's `LEAN` row is the regression guard that keeps the pipeline out of its normal build.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_format`
+- `cargo test -p euc_asset_pipeline` and `cargo test -p euc_asset_pipeline --no-default-features --lib`
+- `cargo test -p euc_renderer`
+- `cargo tree -p euc_renderer -e normal | grep -c euc_asset_pipeline` prints 0
+- `cargo tree -p euc_asset_format -e normal --prefix none | grep -c '^euc_'` prints 1 (the crate itself)
+- `cargo run -p xtask -- check-deps`
+- `cargo run -p xtask -- check-server`, with both new `LEAN` rows passing and the existing `euc_client` and `euc_asset_pipeline` rows unchanged
+- The golden and identity tests pass with no expected value changed: `bc6h_format_golden`, `cook_twice_identical`, `no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders`, `texture_usage_wire_round_trip`. `git diff` shows no change to any `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION`.
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- Code was moved, not changed: diff the moved functions against their originals (`git diff --color-moved`).
+- No encoder, importer, cache key or cook code is in `euc_asset_format`.
+- Its only dependency is `thiserror`.
+- `AssetError` messages are unchanged.
+- The renderer's normal build has no pipeline edge, and `tools` restores it.
+- The narrowed lean rule still fails a dev-dependency that turns on a feature enabling a dependency.
+- No game's content.
+
+**Follow-ups (named, not in this WP).**
+- APIPE-20 writes `MSPR` v2 and `SheetLayout` in `euc_asset_format`.
+- `Content`'s package reader and its folder importer are still one type in the pipeline, which is why `euc_client` links the cook. The io-streaming spec puts package reading outside the pipeline. Trigger: a client or server that must load cooked content without the cook, such as a dedicated server reading `MSPR` clips, or a shipping build that wants the folder mode behind a feature.
+- The 3D runtime records (`MSH2`, `MSCN`, `MMAT`, `MSKL`, `MANI`) can join the crate when a runtime crate other than a `mesh` cook consumer reads them.
+
+**Built.** `engine/crates/assets/euc_asset_format` (L0, shared, depends on `thiserror` only):
+`wire` (`Reader`, `Writer`, `Wire`), `f16_to_f32` and `f32_to_f16`, `TextureFormat`,
+`TextureUsage` with its `Wire` impl, `CookedTexture` (`MTEX` v1, `level_rgba8`,
+`level_rgba16f`), the BC7, BC6H and BC4 decoders in `bc` with the palettes and bit reader the
+pipeline's encoders import, `SpriteSheetIr`, `ClipIr`, `ClipMode` and `ClipEvent` (`MSPR` v1,
+`frame_at`, `events_between`), and `FormatError`. The code was moved, with only its error type
+changed. `euc_asset_pipeline` re-exports every item at its old path (the crate root, `ir`,
+`sprite_sheet` and `wire`), and `From<FormatError> for AssetError` keeps each variant and its
+text. Its own `Wire` impls return `FormatError`, so `MeshIr` and embedded `TextureIr` checks moved
+out of their `Wire::get` into `SceneIr::decode`, which runs them after reading the scene and
+before its trailing-bytes check. `euc_renderer` depends on `euc_asset_format`, and on the
+pipeline only under `tools` (for `encode_png`) and as a dev-dependency.
+`cargo tree -p euc_renderer -e normal` has no `euc_asset_pipeline`. `server::LEAN` gains the
+`euc_asset_format` and `euc_renderer` rows. `check_lean`'s dev-dependency rule counts only
+features that turn on a dependency or another feature
+(`a_dev_dependency_feature_that_enables_nothing_passes`). Moved tests: the codec and half-float
+tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New tests:
+`mtex_round_trips_and_checks_its_levels`, `sheet_records_round_trip_and_hostile_bytes_error`
+and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
+No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
+
+Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
 
 ## Module rules for implementers
 

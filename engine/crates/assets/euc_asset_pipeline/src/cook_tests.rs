@@ -2537,26 +2537,6 @@ fn pixel_refuses_hdr_and_ktx2() {
 }
 
 #[test]
-fn texture_usage_wire_round_trip() {
-    use crate::codec::{Reader, Wire, Writer};
-    for (value, usage) in [
-        (0u8, crate::TextureUsage::Color),
-        (1, crate::TextureUsage::Normal),
-        (2, crate::TextureUsage::Linear),
-        (3, crate::TextureUsage::Data),
-        (4, crate::TextureUsage::Pixel),
-    ] {
-        let mut w = Writer::default();
-        usage.put(&mut w);
-        let bytes = w.finish();
-        assert_eq!(bytes, [value]);
-        let mut r = Reader::new(&bytes, "usage");
-        assert_eq!(crate::TextureUsage::get(&mut r).unwrap(), usage);
-        assert_eq!(crate::TextureUsage::parse(usage.as_str()), Some(usage));
-    }
-}
-
-#[test]
 fn color_images_setting_reads() {
     use euc_reflect::settings::Values;
     for (text, expected) in [

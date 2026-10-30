@@ -1,9 +1,9 @@
-//! Little-endian binary encoding for IR and cooked formats, and half-float conversion.
+//! Little-endian binary encoding for IR and cooked formats.
 //!
 //! Every read is bounds-checked, and no length read from a file allocates more than the bytes
 //! that remain, so a hostile blob errors instead of exhausting memory.
 
-use crate::AssetError;
+use crate::FormatError;
 
 /// Appends little-endian values.
 #[derive(Default)]
@@ -78,7 +78,7 @@ impl<'a> Reader<'a> {
         magic: &[u8; 4],
         max: u16,
         what: &'static str,
-    ) -> Result<(Self, u16), AssetError> {
+    ) -> Result<(Self, u16), FormatError> {
         let mut r = Self::new(bytes, what);
         if r.take(4)? != magic {
             return Err(r.err("bad magic"));
@@ -90,15 +90,15 @@ impl<'a> Reader<'a> {
         Ok((r, version))
     }
 
-    pub fn err(&self, why: &str) -> AssetError {
-        AssetError::Format(format!("{}: {why} at byte {}", self.what, self.at))
+    pub fn err(&self, why: &str) -> FormatError {
+        FormatError::Format(format!("{}: {why} at byte {}", self.what, self.at))
     }
 
     pub fn remaining(&self) -> usize {
         self.bytes.len() - self.at
     }
 
-    pub fn take(&mut self, n: usize) -> Result<&'a [u8], AssetError> {
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], FormatError> {
         let end = self
             .at
             .checked_add(n)
@@ -109,22 +109,22 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    pub fn u8(&mut self) -> Result<u8, AssetError> {
+    pub fn u8(&mut self) -> Result<u8, FormatError> {
         Ok(self.take(1)?[0])
     }
-    pub fn u16(&mut self) -> Result<u16, AssetError> {
+    pub fn u16(&mut self) -> Result<u16, FormatError> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
     }
-    pub fn u32(&mut self) -> Result<u32, AssetError> {
+    pub fn u32(&mut self) -> Result<u32, FormatError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
     }
-    pub fn u64(&mut self) -> Result<u64, AssetError> {
+    pub fn u64(&mut self) -> Result<u64, FormatError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
     }
-    pub fn f32(&mut self) -> Result<f32, AssetError> {
+    pub fn f32(&mut self) -> Result<f32, FormatError> {
         Ok(f32::from_le_bytes(self.take(4)?.try_into().expect("4")))
     }
-    pub fn bool(&mut self) -> Result<bool, AssetError> {
+    pub fn bool(&mut self) -> Result<bool, FormatError> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -132,27 +132,27 @@ impl<'a> Reader<'a> {
         }
     }
     /// A length whose items take at least `min_item` bytes each; checked against what is left.
-    pub fn len(&mut self, min_item: usize) -> Result<usize, AssetError> {
+    pub fn len(&mut self, min_item: usize) -> Result<usize, FormatError> {
         let n = self.u32()? as usize;
         if n.saturating_mul(min_item.max(1)) > self.remaining() {
             return Err(self.err("length past the end"));
         }
         Ok(n)
     }
-    pub fn str(&mut self) -> Result<String, AssetError> {
+    pub fn str(&mut self) -> Result<String, FormatError> {
         let n = self.len(1)?;
         let bytes = self.take(n)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| self.err("bad UTF-8"))
     }
-    pub fn blob(&mut self) -> Result<Vec<u8>, AssetError> {
+    pub fn blob(&mut self) -> Result<Vec<u8>, FormatError> {
         let n = self.len(1)?;
         Ok(self.take(n)?.to_vec())
     }
-    pub fn get<T: Wire>(&mut self) -> Result<T, AssetError> {
+    pub fn get<T: Wire>(&mut self) -> Result<T, FormatError> {
         T::get(self)
     }
     /// Errors unless every byte was read.
-    pub fn end(&self) -> Result<(), AssetError> {
+    pub fn end(&self) -> Result<(), FormatError> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
@@ -166,7 +166,7 @@ pub trait Wire: Sized {
     /// The fewest bytes one value takes, for allocation checks.
     const MIN: usize = 1;
     fn put(&self, w: &mut Writer);
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError>;
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError>;
 }
 
 macro_rules! wire_num {
@@ -174,7 +174,7 @@ macro_rules! wire_num {
         impl Wire for $t {
             const MIN: usize = $n;
             fn put(&self, w: &mut Writer) { w.$put(*self) }
-            fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> { r.$get() }
+            fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> { r.$get() }
         }
     )*};
 }
@@ -193,7 +193,7 @@ impl Wire for String {
     fn put(&self, w: &mut Writer) {
         w.str(self)
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         r.str()
     }
 }
@@ -208,7 +208,7 @@ impl<T: Wire> Wire for Option<T> {
             None => w.u8(0),
         }
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         match r.u8()? {
             0 => Ok(None),
             1 => Ok(Some(T::get(r)?)),
@@ -225,7 +225,7 @@ impl<T: Wire> Wire for Vec<T> {
             v.put(w);
         }
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let n = r.len(T::MIN)?;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
@@ -242,76 +242,13 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
             v.put(w);
         }
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let mut out = [T::default(); N];
         for v in &mut out {
             *v = T::get(r)?;
         }
         Ok(out)
     }
-}
-
-/// IEEE 754 binary16 from f32, rounding to nearest even.
-pub fn f32_to_f16(value: f32) -> u16 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xff) as i32;
-    let mant = bits & 0x007f_ffff;
-    if exp == 0xff {
-        // Inf or NaN.
-        return sign | 0x7c00 | if mant != 0 { 0x200 } else { 0 };
-    }
-    let unbiased = exp - 127;
-    if unbiased > 15 {
-        return sign | 0x7c00;
-    }
-    if unbiased >= -14 {
-        let half_exp = ((unbiased + 15) as u32) << 10;
-        let half_mant = mant >> 13;
-        let rest = mant & 0x1fff;
-        let mut out = half_exp | half_mant;
-        if rest > 0x1000 || (rest == 0x1000 && (half_mant & 1) == 1) {
-            out += 1;
-        }
-        return sign | out as u16;
-    }
-    if unbiased < -25 {
-        return sign;
-    }
-    // Subnormal.
-    let mant = mant | 0x0080_0000;
-    let shift = (-14 - unbiased + 13) as u32;
-    let half_mant = mant >> shift;
-    let rest = mant & ((1 << shift) - 1);
-    let halfway = 1 << (shift - 1);
-    let mut out = half_mant;
-    if rest > halfway || (rest == halfway && (half_mant & 1) == 1) {
-        out += 1;
-    }
-    sign | out as u16
-}
-
-/// f32 from IEEE 754 binary16.
-pub fn f16_to_f32(half: u16) -> f32 {
-    let sign = u32::from(half & 0x8000) << 16;
-    let exp = u32::from((half >> 10) & 0x1f);
-    let mant = u32::from(half & 0x3ff);
-    let bits = match exp {
-        0 if mant == 0 => sign,
-        0 => {
-            // Subnormal: normalise.
-            let mut e = 127 - 15 + 1;
-            let mut m = mant;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            sign | (e << 23) | ((m & 0x3ff) << 13)
-        }
-        0x1f => sign | 0x7f80_0000 | (mant << 13),
-        _ => sign | ((exp + 127 - 15) << 23) | (mant << 13),
-    };
-    f32::from_bits(bits)
 }
 
 #[cfg(test)]
@@ -336,26 +273,5 @@ mod tests {
         hostile.u32(u32::MAX);
         let bytes = hostile.finish();
         assert!(Reader::new(&bytes, "x").get::<Vec<u64>>().is_err());
-    }
-
-    #[test]
-    fn half_floats_round_trip() {
-        for value in [
-            0.0f32, -0.0, 1.0, -2.5, 0.333, 65504.0, 6.1e-5, 1e-7, 3.0e-8,
-        ] {
-            let back = f16_to_f32(f32_to_f16(value));
-            assert!(
-                (back - value).abs() <= value.abs() * 1e-3 + 6e-8,
-                "{value} -> {back}"
-            );
-        }
-        assert!(f16_to_f32(f32_to_f16(1e6)).is_infinite());
-        assert!(f16_to_f32(f32_to_f16(f32::NAN)).is_nan());
-        for half in 0..=u16::MAX {
-            let value = f16_to_f32(half);
-            if !value.is_nan() {
-                assert_eq!(f32_to_f16(value), half, "{half:#x}");
-            }
-        }
     }
 }

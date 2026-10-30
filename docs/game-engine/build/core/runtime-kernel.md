@@ -599,11 +599,11 @@ cooked-texture types the renderer reads out of `euc_asset_pipeline`, in
 waits for the Follow-up below, when a simulation or server crate needs those types. Ollie marks
 this Decided.
 
-**Follow-ups.** `euc_renderer` still depends on `euc_asset_pipeline`, now without the importers,
-for `CookedTexture`, `TextureFormat` and `encode_png`; APIPE-17 (#263) adds `SpriteSheetIr` and
-`ClipIr` to that list, and `ClipIr`'s timing is meant for simulation code too. When a simulation or
-server crate needs them, move these runtime types into a format crate with no cook code, as
-`euc_physics_format` is for colliders (see `reviews/apipe17-pr263-review.md`, "For later WPs").
+**Follow-ups.** Done by APIPE-21: `CookedTexture`, `TextureFormat`, `SpriteSheetIr`, `ClipIr` and
+the wire codec moved into `euc_asset_format`, a format crate with no cook code, as
+`euc_physics_format` is for colliders. `euc_renderer` links the pipeline only under `tools`. The
+move was decided ahead of the trigger above in `reviews/cooked-types-move-decision.md`, which
+supersedes this WP's deferral; the Resolution line above is unchanged.
 
 ## Module rules for implementers
 
