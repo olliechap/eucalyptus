@@ -30,6 +30,7 @@ mod obj_import;
 pub mod placeholder;
 mod raster;
 mod settings;
+pub mod sprite_sheet;
 mod texture;
 
 #[cfg(feature = "tools")]
@@ -74,6 +75,10 @@ pub use raster::{
     MAX_IMAGE_PIXELS,
 };
 pub use settings::{CookExecution, PipelineSettings, FARM_BATCH_MISSES};
+pub use sprite_sheet::{
+    import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SpriteSheetIr, MAX_SHEET_FRAMES,
+    MAX_SHEET_JSON_BYTES, MAX_SHEET_SIDE, SPRITE_SHEET_IMPORTER_VERSION,
+};
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block, bc7_decode_block,
     bc7_encode_block, cook_texture, psnr, Compression, CookedTexture, TextureFormat,
@@ -442,10 +447,14 @@ pub enum AssetFormat {
     AnimGraph,
     /// `.mui`: a UI template, a widget tree with classes and bindings, in RON (ui-runtime).
     UiTemplate,
+    /// `.json`: plain JSON data, packed as it is. No importer reads a file by this extension.
+    Json,
+    /// `.sheet.json`: a sprite sheet description, read by the sprite sheet importer (APIPE-17).
+    SpriteSheet,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 21] = [
+    pub const ALL: [AssetFormat; 23] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -467,10 +476,21 @@ impl AssetFormat {
         AssetFormat::Graph,
         AssetFormat::AnimGraph,
         AssetFormat::UiTemplate,
+        AssetFormat::Json,
+        AssetFormat::SpriteSheet,
     ];
 
-    /// The format for a file's extension, ignoring case.
+    /// The format for a file's extension, ignoring case. `.sheet.json` is a sprite sheet, and
+    /// any other `.json` plain JSON.
     pub fn of(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        if name.len() > ".sheet.json".len()
+            && name
+                .get(name.len() - ".sheet.json".len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(".sheet.json"))
+        {
+            return Some(AssetFormat::SpriteSheet);
+        }
         let ext = path.extension()?.to_str()?;
         if ext.eq_ignore_ascii_case("jpeg") {
             return Some(AssetFormat::Jpeg);
@@ -504,6 +524,8 @@ impl AssetFormat {
             AssetFormat::Graph => "mgraph",
             AssetFormat::AnimGraph => "magraph",
             AssetFormat::UiTemplate => "mui",
+            AssetFormat::Json => "json",
+            AssetFormat::SpriteSheet => "sheet.json",
         }
     }
 
@@ -535,6 +557,7 @@ impl AssetFormat {
                 | AssetFormat::Jpeg
                 | AssetFormat::Ktx2
                 | AssetFormat::Obj
+                | AssetFormat::SpriteSheet
         )
     }
 
@@ -576,6 +599,8 @@ impl AssetFormat {
             AssetFormat::Graph => "Graph",
             AssetFormat::AnimGraph => "Animation graph",
             AssetFormat::UiTemplate => "UI template",
+            AssetFormat::Json => "JSON data",
+            AssetFormat::SpriteSheet => "Sprite sheet",
         }
     }
 }
