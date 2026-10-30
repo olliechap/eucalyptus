@@ -2,12 +2,19 @@
 //! 16-bit PCM (or IMA ADPCM when an asset asks); music, dialogue, ambiences and anything past
 //! `snd.opus_min_ms` cook to Opus at 48 kHz. Every output is `EAM1` media, which `Content` hands
 //! to the audio engine as it is.
+//!
+//! A project that ships no Opus sets `snd.cook_opus: false`: `Auto` then cooks long sounds to IMA
+//! ADPCM, and an asset that asks for Opus is an error. Encoding Opus needs this crate's `opus`
+//! feature (on by default); a build without it refuses a sound that resolves to Opus rather than
+//! cook something else than the release cook would (AUD-12).
 
 use std::path::Path;
 use std::sync::OnceLock;
 
 use euc_asset_db::ImporterMeta;
-use euc_audio_codec::{setting_keys as keys, MediaCodec, OpusEncodeSettings, OpusSignal};
+use euc_audio_codec::{setting_keys as keys, MediaCodec};
+#[cfg(feature = "opus")]
+use euc_audio_codec::{OpusEncodeSettings, OpusSignal};
 use euc_reflect::settings::{SettingValue, Values};
 
 use crate::{AssetError, PcmWav};
@@ -101,7 +108,7 @@ impl AudioCookSettings {
 }
 
 /// The project's Opus settings (`audio-engine.settings.ron`, "Data formats and schemas").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OpusCookSettings {
     /// `snd.opus_min_ms`: the shortest sound `Auto` cooks to Opus.
     pub min_ms: u32,
@@ -111,6 +118,8 @@ pub struct OpusCookSettings {
     pub ambience_kbps: u16,
     pub dialogue_kbps: u16,
     pub sfx_kbps: u16,
+    /// `snd.cook_opus`: whether the cook may write Opus at all (AUD-12).
+    pub cook_opus: bool,
 }
 
 impl Default for OpusCookSettings {
@@ -121,7 +130,25 @@ impl Default for OpusCookSettings {
             ambience_kbps: 96,
             dialogue_kbps: 64,
             sfx_kbps: 96,
+            cook_opus: true,
         }
+    }
+}
+
+impl std::fmt::Debug for OpusCookSettings {
+    /// The audio steps' cache key reads this. `cook_opus` shows only when it is off, so the
+    /// keys of projects that cook Opus are the same as before the setting existed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("OpusCookSettings");
+        out.field("min_ms", &self.min_ms)
+            .field("music_kbps", &self.music_kbps)
+            .field("ambience_kbps", &self.ambience_kbps)
+            .field("dialogue_kbps", &self.dialogue_kbps)
+            .field("sfx_kbps", &self.sfx_kbps);
+        if !self.cook_opus {
+            out.field("cook_opus", &false);
+        }
+        out.finish()
     }
 }
 
@@ -152,6 +179,9 @@ impl OpusCookSettings {
         }
         if let Some(v) = int(keys::OPUS_SFX_KBPS, 32.0, 256.0) {
             out.sfx_kbps = v as u16;
+        }
+        if let Some(on) = values.get(keys::COOK_OPUS).and_then(SettingValue::as_bool) {
+            out.cook_opus = on;
         }
         out
     }
@@ -186,10 +216,12 @@ pub fn choose_codec(
             );
             let frames = wav.samples.len() as u64 / u64::from(wav.channels.max(1));
             let ms = frames * 1000 / u64::from(wav.sample_rate.max(1));
-            if long_form || ms >= u64::from(opus.min_ms) {
+            if !(long_form || ms >= u64::from(opus.min_ms)) {
+                MediaCodec::Pcm16
+            } else if opus.cook_opus {
                 MediaCodec::Opus
             } else {
-                MediaCodec::Pcm16
+                MediaCodec::ImaAdpcm
             }
         }
     }
@@ -219,6 +251,37 @@ pub fn cook_sound(
         return euc_audio_codec::encode_media(codec, &wav.samples, channels, wav.sample_rate)
             .map_err(fail);
     }
+    if !opus.cook_opus {
+        return Err(AssetError::Format(format!(
+            "audio: the asset asks for Opus, but `{}` is false for this project",
+            keys::COOK_OPUS
+        )));
+    }
+    cook_opus(wav, settings, opus)
+}
+
+/// What cooking a sound to Opus says in a build without the `opus` feature.
+pub const NO_OPUS_COOK: &str = "audio: this sound cooks to Opus, but this build has no Opus \
+     encoder; enable the `opus` feature of euc_asset_pipeline (on by default), or set \
+     `snd.cook_opus: false` in config/audio-engine.ron so the project cooks no Opus";
+
+#[cfg(not(feature = "opus"))]
+fn cook_opus(
+    _wav: &PcmWav,
+    _settings: &AudioCookSettings,
+    _opus: &OpusCookSettings,
+) -> Result<Vec<u8>, AssetError> {
+    Err(AssetError::Format(NO_OPUS_COOK.into()))
+}
+
+#[cfg(feature = "opus")]
+fn cook_opus(
+    wav: &PcmWav,
+    settings: &AudioCookSettings,
+    opus: &OpusCookSettings,
+) -> Result<Vec<u8>, AssetError> {
+    let fail = |e: euc_audio_codec::CodecError| AssetError::Format(format!("audio: {}", e.0));
+    let channels = usize::from(wav.channels);
     // Stereo whose channels are identical cooks as mono.
     let (samples, channels) = if channels == 2
         && wav
@@ -266,6 +329,7 @@ pub fn opus_kbps(settings: &AudioCookSettings, opus: &OpusCookSettings, channels
 }
 
 /// Whether every sample is a 16-bit value, so the source had 16 bits.
+#[cfg(feature = "opus")]
 fn is_16_bit(samples: &[f32]) -> bool {
     samples
         .iter()
@@ -286,14 +350,19 @@ pub fn audio_host_key() -> &'static str {
     })
 }
 
-/// The host math fingerprint, in hex; computed once per process.
+/// The host math fingerprint, in hex; computed once per process. A build without the `opus`
+/// feature encodes no Opus, so the host's maths cannot change its output: `none`.
 pub fn host_math_hex() -> &'static str {
     static HEX: OnceLock<String> = OnceLock::new();
     HEX.get_or_init(|| {
-        euc_audio_codec::host_math_fingerprint()
+        #[cfg(feature = "opus")]
+        let hex = euc_audio_codec::host_math_fingerprint()
             .iter()
             .map(|b| format!("{b:02x}"))
-            .collect()
+            .collect();
+        #[cfg(not(feature = "opus"))]
+        let hex = "none".to_string();
+        hex
     })
 }
 

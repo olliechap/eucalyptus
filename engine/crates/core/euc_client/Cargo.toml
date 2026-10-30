@@ -12,7 +12,7 @@ side = "client"
 ships = true
 
 [features]
-default = ["world"]
+default = ["world", "opus"]
 # The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
 # particles and post (`WorldFeatures`, `EmptyScene`). A 2D game turns default features off and
 # links only the pixel canvas, the UI, input, sound and settings (KERN-16).
@@ -26,10 +26,13 @@ world = [
     "dep:euc_post",
     "dep:euc_vfx",
 ]
+# Opus sound: the mixer's decoder and the dev cook's encoder, through libopus, which CMake builds
+# (AUD-12). A game that ships no Opus turns default features off and sets `snd.cook_opus: false`.
+opus = ["euc_audio/opus", "euc_asset_pipeline/opus"]
 
 [dependencies]
 euc_asset_pipeline = { workspace = true }
-euc_audio = { workspace = true }
+euc_audio = { workspace = true, features = ["device"] }
 euc_char_render = { workspace = true, optional = true }
 # The crash folder a lost device's report goes to (`crash_dir`, RHI-08).
 euc_diagnostics = { workspace = true }
@@ -57,6 +60,8 @@ winit = { workspace = true }
 [dev-dependencies]
 # content_plays_cooked_opus writes a sound's .meta and cooks it.
 euc_asset_db = { workspace = true }
+# client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
+euc_audio_codec = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
