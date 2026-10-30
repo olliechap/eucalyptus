@@ -60,6 +60,10 @@ parser and codec plan in `euc_transport_attrs`, and the runtime parser and `chec
 `euc_transport`, as `reviews/tran01-design-decision.md` sets out; wire goldens pin the full and
 delta layouts. Provisional on: REFL-04 (review), REFL-02 (review).
 
+**Wire-format review.** Delegated review approved (`reviews/tran01-pr236-review.md`, the wire-format
+verdict, APPROVED at the recheck, with the full and delta goldens pinned); Ollie accepted the
+delegated review as the person review, 2026-10-30. A later wire change needs its own review.
+
 ### TRAN-02 Batched server IO
 
 | Milestone | Size | Depends on | Status |

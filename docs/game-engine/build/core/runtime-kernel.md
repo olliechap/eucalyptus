@@ -245,6 +245,12 @@ a game in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
 **Review.** A game's headless bot run still passes against the changed engine.
 
+Still open:
+- Person check: the manual check from Done when, on a machine with a display. In the studio (its own
+  repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing
+  and responding, Step advances exactly one step, Resume carries on, and Stop closes the window.
+  Record the game, the studio commit and the OS here.
+
 ### KERN-08 App state machine
 
 | Milestone | Size | Depends on | Status |

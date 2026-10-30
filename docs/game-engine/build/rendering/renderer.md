@@ -132,6 +132,13 @@ vertices carry the tangent for when it does.
 
 **Review.** Old skinned mesh data without tangents still loads.
 
+Still open:
+- Person check: approval into `goldens` (a protected area; `qa-lead` owns it) of the character
+  golden with a normal map that Tests asks for. The golden does not exist yet and cannot until
+  character rendering's draw uses normal maps; making it is agent work, and approving it is this
+  check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
+  approval naming the golden.
+
 ### REND-06 Visibility buffer and material binning
 
 | Milestone | Size | Depends on | Status |
