@@ -2,30 +2,49 @@
 //! A 3D game (the `deferred` pipeline) gets the world features; a 2D game (`forward2d`) gets
 //! the pixel canvas; a game with both views gets the world features and the canvas over them.
 //! All get the UI on top.
+//!
+//! The world features need the `world` feature (on by default). A client built without it is a
+//! 2D client: it links only the canvas and the UI, and refuses the 3D pipelines (KERN-16).
 
+#[cfg(feature = "world")]
 use std::time::Duration;
 
+#[cfg(feature = "world")]
 use euc_char_render::{CharacterFeature, Characters};
+#[cfg(feature = "world")]
 use euc_env_render::{EnvironmentFeature, EnvironmentHandle};
+#[cfg(feature = "world")]
 use euc_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
+#[cfg(feature = "world")]
 use euc_materials::{
     standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
     SharedRuntime,
 };
+#[cfg(feature = "world")]
 use euc_post::{PostFeature, PostHandle};
-use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer, ShadingModelDesc};
+#[cfg(feature = "world")]
+use euc_renderer::ShadingModelDesc;
+use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer};
 use euc_ui::{UiFeature, UiFrameHandle};
+#[cfg(feature = "world")]
 use euc_vfx::{Vfx, VfxFeature};
+
+/// What a 2D client (built without the `world` feature) says when asked for the 3D pipelines or
+/// features.
+pub const NO_WORLD: &str = "this client was built without the `world` feature of euc_client; \
+                             it draws only the 2D pipeline (forward2d)";
 
 /// The shading models besides the standard one that the world features register, for lighting
 /// to evaluate and material graphs to name: the skin, eye and teeth models characters write
 /// (CHAR-02, CHAR-03).
+#[cfg(feature = "world")]
 pub fn shading_models() -> Vec<ShadingModelDesc> {
     euc_char_render::shading_models()
 }
 
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
 /// it adds them.
+#[cfg(feature = "world")]
 pub const FEATURES: [&str; 7] = [
     CharacterFeature::NAME,
     MaterialFeature::NAME,
@@ -41,6 +60,7 @@ pub const FEATURES_2D: [&str; 2] = [Canvas2dFeature::NAME, UiFeature::NAME];
 
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline with the canvas
 /// over the world, in the order it adds them.
+#[cfg(feature = "world")]
 pub const FEATURES_WORLD_2D: [&str; 8] = [
     CharacterFeature::NAME,
     MaterialFeature::NAME,
@@ -55,6 +75,7 @@ pub const FEATURES_WORLD_2D: [&str; 8] = [
 /// Handles to a 3D game's render features. A game builds its scene with them and sets its look
 /// through them; each reads its own settings from the module settings files when the client
 /// applies the player's settings.
+#[cfg(feature = "world")]
 #[derive(Clone)]
 pub struct WorldFeatures {
     /// Skinned characters, drawn into the G-buffer (`euc_char_render`).
@@ -77,6 +98,7 @@ pub struct WorldFeatures {
 #[derive(Clone)]
 pub struct Features {
     /// The 3D features, on the `deferred` pipeline.
+    #[cfg(feature = "world")]
     pub world: Option<WorldFeatures>,
     /// The pixel canvas (`euc_renderer::canvas`): the frame on `forward2d`, or drawn after
     /// post over the world when the client asks for both.
@@ -86,46 +108,64 @@ pub struct Features {
     pub ui: UiFrameHandle,
 }
 
+/// Whether this build draws `pipeline`: a client without the `world` feature draws only
+/// `forward2d`. The client checks before it opens a window, so a 2D build asked for a 3D client
+/// fails at once with [`NO_WORLD`].
+pub(crate) fn check_pipeline(pipeline: PipelineKind) -> Result<(), String> {
+    if cfg!(feature = "world") || pipeline == PipelineKind::Forward2d {
+        Ok(())
+    } else {
+        Err(NO_WORLD.to_string())
+    }
+}
+
 impl Features {
     /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred` and
     /// `visbuffer`: characters,
     /// materials with the standard surface material, lighting, the sky and fog, particles and
     /// post, and with `canvas` the pixel canvas over them. On `forward2d`: the pixel canvas.
     /// The renderer orders them by the resources they share; features that share nothing keep
-    /// this order.
+    /// this order. Without the `world` feature, `deferred` and `visbuffer` are an error
+    /// ([`NO_WORLD`]).
     pub fn add(
         renderer: &mut Renderer,
         pipeline: PipelineKind,
         canvas: bool,
     ) -> Result<Self, String> {
         let err = |e: euc_renderer::RenderError| e.to_string();
-        let (world, canvas) = match pipeline {
-            PipelineKind::Deferred | PipelineKind::VisBuffer => {
-                let world = WorldFeatures::add(renderer)?;
-                let canvas = if canvas {
-                    let feature = Canvas2dFeature::over_world();
-                    let handle = feature.canvas();
-                    renderer.add_feature(Box::new(feature)).map_err(err)?;
-                    Some(handle)
-                } else {
-                    None
-                };
-                (Some(world), canvas)
-            }
-            PipelineKind::Forward2d => {
-                let feature = Canvas2dFeature::new();
-                let canvas = feature.canvas();
-                renderer.add_feature(Box::new(feature)).map_err(err)?;
-                (None, Some(canvas))
-            }
+        check_pipeline(pipeline)?;
+        let two_d = pipeline == PipelineKind::Forward2d;
+        #[cfg(feature = "world")]
+        let world = if two_d {
+            None
+        } else {
+            Some(WorldFeatures::add(renderer)?)
+        };
+        let canvas = if two_d || canvas {
+            let feature = if two_d {
+                Canvas2dFeature::new()
+            } else {
+                Canvas2dFeature::over_world()
+            };
+            let handle = feature.canvas();
+            renderer.add_feature(Box::new(feature)).map_err(err)?;
+            Some(handle)
+        } else {
+            None
         };
         let ui_feature = UiFeature::new();
         let ui = ui_feature.handle();
         renderer.add_feature(Box::new(ui_feature)).map_err(err)?;
-        Ok(Self { world, canvas, ui })
+        Ok(Self {
+            #[cfg(feature = "world")]
+            world,
+            canvas,
+            ui,
+        })
     }
 
     /// The 3D features, or an error naming what needs them.
+    #[cfg(feature = "world")]
     pub fn world(&self) -> Result<&WorldFeatures, String> {
         self.world
             .as_ref()
@@ -144,12 +184,14 @@ impl Features {
     /// Waits for every material pipeline to compile, up to five minutes, so a capture shows
     /// each material rather than its fallback. A 2D client has none to wait for.
     pub fn wait_for_materials(&self) {
+        #[cfg(feature = "world")]
         if let Some(world) = &self.world {
             world.wait_for_materials();
         }
     }
 }
 
+#[cfg(feature = "world")]
 impl WorldFeatures {
     fn add(renderer: &mut Renderer) -> Result<Self, String> {
         let err = |e: euc_renderer::RenderError| e.to_string();
@@ -232,7 +274,7 @@ impl WorldFeatures {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "world"))]
 mod tests {
     use euc_materials::ShadingModelRegistry;
     use euc_renderer::{decode_model_word, model_word, MODEL_PARAM_BITS};
