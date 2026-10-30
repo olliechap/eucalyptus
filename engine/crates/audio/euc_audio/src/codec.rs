@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub(crate) use euc_audio_codec::{decode_adpcm_block, media_data};
 use euc_audio_codec::{CodecError, OpusStream, HEADER_BYTES};
-pub use euc_audio_codec::{MediaCodec, StreamFormat, ADPCM_BLOCK_FRAMES};
+pub use euc_audio_codec::{MediaCodec, StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS, OPUS};
 
 use crate::AudioError;
 
