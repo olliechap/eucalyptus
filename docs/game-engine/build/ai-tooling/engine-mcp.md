@@ -569,7 +569,7 @@ pinned commit, beside `rust-toolchain.toml`, so the determinism lists a starter'
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | MCP-18 | todo |
+| P3c | S | MCP-18 | review |
 
 **Scope.** A starter is tested only at the engine commit it pins, so a breaking engine change is
 otherwise found only when someone makes a game. `xtask starter-check <id>` fetches the starter
@@ -587,6 +587,22 @@ its check script and merge; then an engine PR moves `new-game.ron`'s `rev` and `
 
 **Spec.** The engine-mcp spec's "Open question: how starters stay correct";
 `reviews/mcp18-starter-repo-decision.md`; MCP-18.
+
+**Built.** `xtask/src/starter.rs`: `starter-check <id> [--template-git URL] [--template-rev REV]
+[--skip-offline]` writes the starter's copied files to `target/starter-check/<id>/` with a
+`[patch."<engine git>"]` table for every engine crate in `engine/Cargo.toml`, the engine's lock
+and a `.cargo/config.toml` with `[net] git-fetch-with-cli = true`, and runs (each cargo step with
+`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and null stdin) `test`, `clippy --all-targets -D warnings`, `run -- --shot` and `tree -e normal,dev`
+against the `euc_client` `LEAN` row. `ci/nightly.ron` runs it for `2d_top_down` with
+`--skip-offline`. A skipped run proves nothing: the P3c gate and every bump run starter-check
+without --skip-offline, and only `starter-check <id>: ok` counts. --skip-offline covers only
+fetching the starter; a Cargo network failure still fails the check. `docs/starters.md` has the check and the bump procedure, linked from
+`docs/games.md`. Tests cover the manifest patching, the arguments, the lean check, the no-prompt
+environment, preparing the check folder from a `file://` starter, a starter that cannot be
+fetched (failed, or skipped with `--skip-offline`) and a template with no starter;
+the real run against the working tree passed in about two minutes. Deviation: the cargo steps are not
+run on a `file://` fixture in a test, since a build of the engine inside a test would take
+minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
 
 ## Module rules for implementers
 
