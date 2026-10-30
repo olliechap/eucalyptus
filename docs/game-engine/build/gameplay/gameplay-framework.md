@@ -935,6 +935,13 @@ the frame clock. `tests.rs` covers each step rule, the guards, the follower's pl
 and early re-plan limit, and `ticks_repeat_exactly` against bits recorded in strict mode.
 Provisional on: TILE-06 (review), NAV-14 (review).
 
+**Follow-ups.** `move_body` and the follower's sight sweep stop splitting at 1024 pieces, so a move
+longer than 1024 × 16 radii in one tick can still reach `move_circle`'s debug assert (release
+truncates it and reports it blocked): clamp the delta there and document it, or document the limit.
+Add cheap asserts for three guards no test pins yet: fallback ties go to the earlier neighbour in
+STEPS order, grip and drag clamp at zero when `rate × dt > 1`, and the walker's wish is clamped to
+length 1.
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.
