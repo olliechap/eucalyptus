@@ -397,7 +397,7 @@ frame; the determinism double run is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | doing |
+| P3c | M | KERN-17 | review |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
@@ -466,6 +466,10 @@ recovery test).
 **Review.** One extra full-screen pass at most; the scale pass is nearest and pixel-exact at
 integer scale; the overlay path is premultiplied end to end; a changed golden is its own commit and
 `goldens` is a protected area (qa-lead approves).
+
+No golden changed. The spec's line on the overlay's order is corrected: the overlay builds after
+post, and under the UI only when it is added before the UI feature, since both modify the output at
+the UI point. Provisional on: KERN-17 (review).
 
 ### REND-19 Canvas blend modes, ink layers and grade
 

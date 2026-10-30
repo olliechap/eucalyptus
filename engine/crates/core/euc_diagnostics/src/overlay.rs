@@ -19,12 +19,17 @@ pub const SPARK_LEN: usize = 120;
 pub const MAX_PAGE_ROWS: usize = 16;
 
 /// The client's frame gauges.
-pub const FRAME_METRICS: [MetricDesc; 2] = [
+pub const FRAME_METRICS: [MetricDesc; 3] = [
     MetricDesc::gauge("euc.frame.time_us", "us", "Frame time, last frame"),
     MetricDesc::gauge(
         "euc.frame.fps",
         "fps",
         "Frames per second at the last frame's time",
+    ),
+    MetricDesc::gauge(
+        "euc.frame.gpu_us",
+        "us",
+        "GPU frame time: the passes of the last frame whose timings came back, while timed",
     ),
 ];
 
@@ -38,6 +43,15 @@ pub fn publish_frame(metrics: &Metrics, dt_s: f64) {
         0.0
     };
     metrics.set_gauge(FRAME_METRICS[1].name, fps as i64);
+}
+
+/// Sets the GPU frame gauge from the sum of a frame's pass timings in milliseconds, or removes
+/// it when passes are not timed, so a frame page never shows a stale or made-up GPU time.
+pub fn publish_gpu_frame(metrics: &Metrics, gpu_ms: Option<f64>) {
+    match gpu_ms {
+        Some(ms) => metrics.set_gauge(FRAME_METRICS[2].name, (ms.max(0.0) * 1e3).round() as i64),
+        None => metrics.remove_gauge(FRAME_METRICS[2].name),
+    }
 }
 
 /// A page of the overlay.
@@ -158,6 +172,9 @@ pub struct OverlayRow {
     /// The metric's name, or a note such as "No data".
     pub label: &'static str,
     pub value: f64,
+    /// False for a gauge with no value right now (the GPU frame time while passes are not
+    /// timed): the row keeps its place, and shows as not measured, with no sparkline.
+    pub measured: bool,
     pub unit: &'static str,
     /// The last [`SPARK_LEN`] values, oldest first; zeros before the first sample.
     pub spark: [f32; SPARK_LEN],
@@ -191,6 +208,7 @@ struct Row {
     unit: &'static str,
     kind: MetricKind,
     value: f64,
+    measured: bool,
 }
 
 struct Page {
@@ -247,6 +265,7 @@ impl OverlayPages {
                             unit: desc.unit,
                             kind: desc.kind,
                             value: 0.0,
+                            measured: false,
                         });
                         page.spark.push([0.0; SPARK_LEN]);
                     }
@@ -257,7 +276,7 @@ impl OverlayPages {
         let head = self.head;
         for page in &mut self.pages {
             for (row, spark) in page.rows.iter_mut().zip(&mut page.spark) {
-                row.value = read(registry, metrics, row);
+                (row.value, row.measured) = read(registry, metrics, row);
                 spark[head] = row.value as f32;
             }
         }
@@ -284,6 +303,7 @@ impl OverlayPages {
                     "No data"
                 },
                 value: 0.0,
+                measured: true,
                 unit: "",
                 spark: [0.0; SPARK_LEN],
             });
@@ -291,13 +311,16 @@ impl OverlayPages {
         }
         for (row, ring) in page.rows.iter().zip(&page.spark) {
             let mut spark = [0.0; SPARK_LEN];
-            // Oldest first: the ring's head is the oldest slot.
-            for (k, value) in spark.iter_mut().enumerate() {
-                *value = ring[(self.head + k) % SPARK_LEN];
+            // Oldest first: the ring's head is the oldest slot. A row not measured now has none.
+            if row.measured {
+                for (k, value) in spark.iter_mut().enumerate() {
+                    *value = ring[(self.head + k) % SPARK_LEN];
+                }
             }
             out.rows.push(OverlayRow {
                 label: row.name,
                 value: row.value,
+                measured: row.measured,
                 unit: row.unit,
                 spark,
             });
@@ -312,13 +335,17 @@ impl OverlayPages {
     }
 }
 
-/// A metric's current value, as [`MetricRegistry::snapshot`] reads it.
-fn read(registry: &MetricRegistry, metrics: &Metrics, row: &Row) -> f64 {
+/// A metric's current value, as [`MetricRegistry::snapshot`] reads it, and whether it has one: a
+/// gauge with no value is not measured right now.
+fn read(registry: &MetricRegistry, metrics: &Metrics, row: &Row) -> (f64, bool) {
     let recorded = || registry.key(row.name).map(|key| metrics.recorded(key));
     match row.kind {
-        MetricKind::Counter => metrics.get(row.name) as f64 + recorded().map_or(0.0, |r| r.sum),
-        MetricKind::Gauge => metrics.gauge(row.name) as f64,
-        MetricKind::Histogram => recorded().map_or(0.0, |r| r.count as f64),
+        MetricKind::Counter => (
+            metrics.get(row.name) as f64 + recorded().map_or(0.0, |r| r.sum),
+            true,
+        ),
+        MetricKind::Gauge => (metrics.gauge(row.name) as f64, metrics.has_gauge(row.name)),
+        MetricKind::Histogram => (recorded().map_or(0.0, |r| r.count as f64), true),
     }
 }
 
@@ -347,7 +374,7 @@ mod tests {
         }
         let page = pages.view(OverlayPageId::Frame);
         assert_eq!(page.title, "Frame");
-        assert_eq!(page.rows.len(), 2 + LATENCY_METRICS.len());
+        assert_eq!(page.rows.len(), FRAME_METRICS.len() + LATENCY_METRICS.len());
         let row = |label: &str| page.rows.iter().find(|r| r.label == label).unwrap();
         let time = row("euc.frame.time_us");
         assert_eq!(time.unit, "us");
@@ -357,9 +384,33 @@ mod tests {
         assert_eq!(time.spark.iter().filter(|v| **v > 20_000.0).count(), 12);
         assert_eq!(row("euc.frame.fps").value, 30.0);
         // The frame's own rows come before the kernel's latency rows.
-        assert!(page.rows[..2]
+        assert!(page.rows[..FRAME_METRICS.len()]
             .iter()
             .all(|r| r.label.starts_with("euc.frame.")));
+
+        // The GPU frame time is a number only while passes are timed; otherwise its row keeps
+        // its place and shows as not measured, with no sparkline.
+        let gpu = |pages: &OverlayPages| {
+            let page = pages.view(OverlayPageId::Frame);
+            page.rows
+                .into_iter()
+                .find(|r| r.label == "euc.frame.gpu_us")
+                .unwrap()
+        };
+        assert!(!gpu(&pages).measured);
+        assert!(gpu(&pages).spark.iter().all(|v| *v == 0.0));
+        assert!(row("euc.frame.time_us").measured);
+        publish_gpu_frame(&metrics, Some(4.25));
+        pages.sample(&registry, &metrics);
+        assert!(gpu(&pages).measured);
+        assert_eq!(gpu(&pages).value, 4_250.0);
+        publish_gpu_frame(&metrics, None);
+        pages.sample(&registry, &metrics);
+        assert!(!gpu(&pages).measured);
+        let snapshot = registry.snapshot(&metrics, "euc.frame.");
+        let snap = |name: &str| snapshot.iter().find(|r| r.name == name).unwrap().measured;
+        assert!(!snap("euc.frame.gpu_us"));
+        assert!(snap("euc.frame.time_us"));
 
         // Jobs from the kernel's counts; a page with nothing registered says so.
         publish_jobs(
