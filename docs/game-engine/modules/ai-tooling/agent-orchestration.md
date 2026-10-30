@@ -687,6 +687,13 @@ people can approve a protected change in under two minutes with confidence.
   contract for telemetry intake (no crate edge from L5 to L6).
 - **Open question**: should agents keep notes per crate across tasks (v3)? Lean: yes, as curated
   notes in the repo, reviewed like docs, never as hidden state.
+- **Open question (the committed lock, BUILD-17)**: the engine commits `engine/Cargo.lock`, so a
+  task that adds a crate or any dependency edge, between workspace crates too, changes it, while
+  invariant 2 and `NEVER_WRITTEN` keep the lock out of every write set. Nothing calls
+  `Workspace::check_write_set` yet, and the `dependency` gate already fires on the manifest change,
+  so nothing breaks today. Lean, for AGENT-16 to apply: the lock may be in a write set only
+  together with a `Cargo.toml`; a lock change keeps raising the `dependency` gate; and a lock-only
+  change stays a dedicated task with a person's approval.
 
 ## Design decisions
 

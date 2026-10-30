@@ -6,6 +6,9 @@
 (
     id: "ci.pre-merge",
     steps: [
+        // The committed lock is the one Cargo resolves (BUILD-17). First, so a stale lock fails
+        // before anything builds on it.
+        (name: "lockfile", step: Xtask(["check-lockfile"])),
         (name: "format", step: Cargo(["fmt", "--all", "--", "--check"])),
         (name: "clippy", step: Cargo(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])),
         // A 2D client builds without the world features (KERN-16).

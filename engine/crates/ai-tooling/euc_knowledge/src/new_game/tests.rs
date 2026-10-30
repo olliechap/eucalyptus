@@ -350,7 +350,6 @@ fn temp_project(name: &str) -> PathBuf {
         out.push('\n');
     }
     fs::write(root.join("engine/Cargo.toml"), out).unwrap();
-    // The engine's `.gitignore` too: it leaves `Cargo.lock` out of the engine's commits.
     for file in ["Cargo.lock", "rust-toolchain.toml", ".gitignore"] {
         fs::copy(
             real.join("engine").join(file),
@@ -358,6 +357,11 @@ fn temp_project(name: &str) -> PathBuf {
         )
         .unwrap();
     }
+    // The engine commits its lock (BUILD-17), but the fixture's own `.gitignore` leaves it out,
+    // as an engine commit from before that did: the no-lock case. The lock case adds it with -f.
+    let mut ignore = fs::read_to_string(root.join("engine/.gitignore")).unwrap();
+    ignore.push_str("Cargo.lock\n");
+    fs::write(root.join("engine/.gitignore"), ignore).unwrap();
     root
 }
 
@@ -559,7 +563,8 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     for file in REPOSITORY_FILES {
         assert!(repository.join(file).is_file(), "{file}");
     }
-    // The engine commits no lockfile, and the working tree's is never used.
+    // A commit with no lockfile (from before BUILD-17) hands none on, and the working tree's is
+    // never used.
     assert!(root.join("engine/Cargo.lock").is_file());
     assert!(!repository.join("Cargo.lock").exists());
     assert_eq!(

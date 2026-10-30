@@ -48,6 +48,13 @@ Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and
 - Third-party notices a crate's own files miss go in `engine/licence_texts/<crate>.txt`. Package
   a game with `euc-package ... --licence-texts engine/licence_texts`, so they ship: parry3d's,
   for one, carries the V-HACD BSD-3-Clause notice its crate leaves out.
+- `engine/Cargo.lock` is committed. A change that edits a manifest commits the lock change Cargo
+  makes with it: a new crate and a new dependency between workspace crates too, not only
+  third-party ones. Bump one crate with `cargo update -p <crate>`; a bare `cargo update` is a
+  change of its own, made only to refresh dependencies. A change to third-party entries in the lock
+  runs cargo-deny (installed, not skipped) and says so in the pull request. Never merge a conflict
+  in `Cargo.lock` by hand: from `engine/`, take `main`'s lock (`git checkout origin/main --
+  Cargo.lock`) and run `cargo metadata` to add the branch's changes back. Never hand-edit it.
 
 ## Checks
 
@@ -57,7 +64,8 @@ From `engine/`:
 cargo run -p xtask -- ci
 ```
 
-It stops at the first failure: format, clippy with warnings as errors, every test, the determinism
+It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
+resolves), format, clippy with warnings as errors, every test, the determinism
 double run, the layer, server, settings and build plan checks, and cargo-deny when it is installed
 (`cargo install cargo-deny --locked`). GitHub Actions does not run on pull requests here, so say in
 the pull request that `xtask ci` passed and on which system.

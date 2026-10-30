@@ -445,6 +445,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "lockfile",
                 "format",
                 "clippy",
                 "clippy 2d client",

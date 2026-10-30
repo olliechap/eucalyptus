@@ -395,7 +395,7 @@ feature on through its dev-dependency on itself and never compiles the stub.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | MCP-17 | todo |
+| P3c | S | MCP-17 | review |
 
 **Goal.** The engine commits `engine/Cargo.lock`, `xtask ci` fails when a change leaves the lock
 different from the committed one, and a game made by `games_create` starts from the crates.io
@@ -485,6 +485,15 @@ pins the PR names, with `xtask ci` and cargo-deny passing on it. The new step ad
 network access beyond what the build steps already make. Run the step yourself, from `engine/`,
 with a stale lock and with an ignored lock. `engine/ci/pre-merge.ron` is a protected area: qa-lead
 approves the new step. The lock change raises the `dependency` gate (licence-owner).
+
+**Built.** `xtask check-lockfile` in `xtask/src/lockfile.rs`, first in `engine/ci/pre-merge.ron`
+as `lockfile`, with the four tests above in temporary git repositories. `engine/Cargo.lock` comes
+from a fresh `cargo generate-lockfile` of `main` with no `--precise` pins, and `xtask ci` and
+cargo-deny pass on it. The `.gitignore` line, `CONTRIBUTING.md`, `docs/games.md`, the engine-mcp
+spec and MCP-17's Built paragraph, the README text and comment in `scaffold.rs`, the
+`euc_knowledge` fixture's own `.gitignore` for the no-lock case, and the agent-orchestration
+Open question are as Change and Steps say. `euc_agents` is unchanged.
+Provisional on: MCP-17 (review).
 
 ## Module rules for implementers
 
