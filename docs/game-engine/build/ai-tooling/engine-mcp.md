@@ -358,9 +358,9 @@ Background (optional, outside this repository): 2D note 01.
 **Built.** `NewGame::create_repository` and `Plan::in_repository` (`euc_knowledge`),
 `GameTarget` and `create_game`'s target (`euc_engine_mcp`), and `games_create`'s `repository`,
 `engine_rev`, `engine_git` and `in_workspace` (both tools at version 2). Files at the repository
-root: the game crate's as before, `Cargo.toml` (also the workspace), `Cargo.lock`,
-`rust-toolchain.toml`, `.cargo/config.toml` and `.gitignore` (`REPOSITORY_FILES`), the engine's
-files read from the pinned commit. `game.ron`'s `engine` field records `git` and `rev`. Starter
+root: the game crate's as before, `Cargo.toml` (also the workspace), `rust-toolchain.toml`,
+`.cargo/config.toml` and `.gitignore` (`REPOSITORY_FILES`), the engine's files read from the
+pinned commit, and its `Cargo.lock` when that commit has one. `game.ron`'s `engine` field records `git` and `rev`. Starter
 tasks go on the repository's own board. `new_game::repository` checks the URL, the default
 commit (on a remote-tracking branch), and that the folder is outside the engine checkout and its
 worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,

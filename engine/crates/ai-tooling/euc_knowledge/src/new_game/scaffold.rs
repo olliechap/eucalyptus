@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::plan::{Answers, Plan};
 use super::play::PlaySpec;
-use super::repository::{check_outside_engine, git_file, EngineRef};
+use super::repository::{check_commit, check_outside_engine, git_file, EngineRef};
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
 
@@ -74,9 +74,9 @@ const NO_GAMEPLAY_CODE: &str = " Until then the game has no gameplay code.";
 const ALL_OPEN: &str = "The design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.";
 
 /// Files a game in its own repository holds beside the game crate's (MCP-17), at its root.
+/// A `Cargo.lock` is there too when the engine commit has one.
 pub const REPOSITORY_FILES: &[&str] = &[
     "Cargo.toml",
-    "Cargo.lock",
     "rust-toolchain.toml",
     ".cargo/config.toml",
     ".gitignore",
@@ -107,9 +107,11 @@ impl Plan {
                 .push_str(", and the workspace that pins the engine by git");
         }
         let extra = [
-            ("Cargo.lock", "The engine's lockfile, so the game starts from the versions the engine is tested with"),
             ("rust-toolchain.toml", "The engine's Rust toolchain"),
-            (".cargo/config.toml", "Fetches the engine with the git command line"),
+            (
+                ".cargo/config.toml",
+                "Fetches the engine with the git command line",
+            ),
             (".gitignore", "Leaves out target/"),
         ];
         for (path, what) in extra {
@@ -203,9 +205,16 @@ impl NewGame {
         check_outside_engine(&self.root, repository)?;
         // From the pinned commit, not the working tree: the game starts from what that commit
         // was tested with.
-        let toolchain = git_file(&self.root, &engine.rev, TOOLCHAIN_FILE)?;
+        // The engine does not commit its lockfile today; a commit that has one hands it on, and
+        // the working tree's is never used.
+        check_commit(&self.root, &engine.rev)?;
+        let required = |path: &str| {
+            git_file(&self.root, &engine.rev, path)?
+                .ok_or_else(|| NewGameError::Engine(format!("commit {} has no {path}", engine.rev)))
+        };
+        let toolchain = required(TOOLCHAIN_FILE)?;
+        let engine_manifest = required(WORKSPACE_MANIFEST)?;
         let lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
-        let engine_manifest = git_file(&self.root, &engine.rev, WORKSPACE_MANIFEST)?;
         let has_files = fs::read_dir(repository).is_ok_and(|mut dir| dir.next().is_some());
         if has_files {
             return Err(NewGameError::Exists(shown));
@@ -222,8 +231,10 @@ impl NewGame {
                     ("rust-toolchain.toml", toolchain),
                     (".cargo/config.toml", CARGO_CONFIG.to_string()),
                     (".gitignore", GITIGNORE.to_string()),
-                    ("Cargo.lock", lock),
                 ];
+                let extra = extra
+                    .into_iter()
+                    .chain(lock.map(|lock| ("Cargo.lock", lock)));
                 for (relative, text) in extra {
                     let path = repository.join(relative);
                     if let Some(parent) = path.parent() {
@@ -479,7 +490,7 @@ git-fetch-with-cli = true
 /// The README's Building section for a game in its own repository: BUILD-15's prerequisites.
 fn building_text(engine: &EngineRef) -> String {
     format!(
-        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. Commit the `Cargo.lock` the first build writes: it starts as the engine's lockfile at that commit, and the build trims it to what the game uses. To move to a newer engine, change the `rev` on every line and in `game.ron`, and take the engine's `engine/Cargo.lock` at the new commit; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
+        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. Commit the `Cargo.lock` the first build writes, so every build of the game uses the same versions. (When the engine commit has an `engine/Cargo.lock`, the game starts from it, and the build trims it to what the game uses.) To move to a newer engine, change the `rev` on every line and in `game.ron`, and take the engine's `engine/Cargo.lock` at the new commit if it has one; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
         git = engine.git,
         rev = engine.rev,
         guide = "docs/games.md",

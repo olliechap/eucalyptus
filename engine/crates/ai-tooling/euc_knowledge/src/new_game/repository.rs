@@ -120,21 +120,32 @@ pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// `path` (relative to the project root) at `rev`, read from the engine's history rather than the
-/// working tree, so a new game gets the file the commit it pins was tested with.
-pub(crate) fn git_file(root: &Path, rev: &str, path: &str) -> Result<String, NewGameError> {
+/// Refuses a commit the engine checkout at `root` does not have.
+pub(crate) fn check_commit(root: &Path, rev: &str) -> Result<(), NewGameError> {
+    run_git(root, &["cat-file", "-e", &format!("{rev}^{{commit}}")])
+        .map(|_| ())
+        .ok_or_else(|| {
+            NewGameError::Engine(format!(
+                "commit {rev} is not in the engine checkout at {}: fetch it first",
+                root.display()
+            ))
+        })
+}
+
+/// `path` (relative to the project root) at `rev`, read from the engine's history rather than
+/// the working tree, so a new game gets the file the commit it pins has. `None` when the commit
+/// has no such file; check the commit itself first with [`check_commit`].
+pub(crate) fn git_file(root: &Path, rev: &str, path: &str) -> Result<Option<String>, NewGameError> {
     let output = Command::new("git")
         .args(["show", &format!("{rev}:./{path}")])
         .current_dir(root)
         .output()
         .map_err(|err| NewGameError::Engine(format!("git show: {err}")))?;
     if !output.status.success() {
-        return Err(NewGameError::Engine(format!(
-            "{path} at {rev} is not in the engine checkout at {}: fetch that commit first",
-            root.display()
-        )));
+        return Ok(None);
     }
     String::from_utf8(output.stdout)
+        .map(Some)
         .map_err(|_| NewGameError::Engine(format!("{path} at {rev} is not UTF-8")))
 }
 

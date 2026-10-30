@@ -350,7 +350,8 @@ fn temp_project(name: &str) -> PathBuf {
         out.push('\n');
     }
     fs::write(root.join("engine/Cargo.toml"), out).unwrap();
-    for file in ["Cargo.lock", "rust-toolchain.toml"] {
+    // The engine's `.gitignore` too: it leaves `Cargo.lock` out of the engine's commits.
+    for file in ["Cargo.lock", "rust-toolchain.toml", ".gitignore"] {
         fs::copy(
             real.join("engine").join(file),
             root.join("engine").join(file),
@@ -513,14 +514,6 @@ fn outside(root: &Path, name: &str) -> PathBuf {
 fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     let root = temp_project("repository");
     let rev = commit_all(&root);
-    // The working tree's lockfile is not what the commit was tested with; the game gets the
-    // commit's.
-    let committed_lock = fs::read_to_string(root.join("engine/Cargo.lock")).unwrap();
-    fs::write(
-        root.join("engine/Cargo.lock"),
-        "# changed after the commit\n",
-    )
-    .unwrap();
     let game = NewGame::load(&root).unwrap();
     let answers = Answers::new("Rooftop Run");
     let engine = EngineRef::new(ENGINE_GIT, &rev).unwrap();
@@ -566,10 +559,9 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     for file in REPOSITORY_FILES {
         assert!(repository.join(file).is_file(), "{file}");
     }
-    assert_eq!(
-        fs::read_to_string(repository.join("Cargo.lock")).unwrap(),
-        committed_lock
-    );
+    // The engine commits no lockfile, and the working tree's is never used.
+    assert!(root.join("engine/Cargo.lock").is_file());
+    assert!(!repository.join("Cargo.lock").exists());
     assert_eq!(
         fs::read_to_string(repository.join("rust-toolchain.toml")).unwrap(),
         fs::read_to_string(root.join("engine/rust-toolchain.toml")).unwrap()
@@ -660,8 +652,27 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     let err = game
         .create_repository(&answers, "test", &out.join("missing"), &missing)
         .unwrap_err();
-    assert!(err.to_string().contains("fetch that commit first"), "{err}");
+    assert!(err.to_string().contains("fetch it first"), "{err}");
     assert!(!out.join("missing").exists());
+
+    // A commit that has a lockfile hands it on, not the working tree's.
+    git(&root, &["add", "-f", "engine/Cargo.lock"]);
+    git(&root, &["commit", "-q", "-m", "lock"]);
+    let locked = EngineRef::new(ENGINE_GIT, &git(&root, &["rev-parse", "HEAD"])).unwrap();
+    let committed_lock = fs::read_to_string(root.join("engine/Cargo.lock")).unwrap();
+    fs::write(
+        root.join("engine/Cargo.lock"),
+        "# changed after the commit\n",
+    )
+    .unwrap();
+    let made = game
+        .create_repository(&answers, "test", &out.join("locked"), &locked)
+        .unwrap();
+    assert!(made.files.contains(&"Cargo.lock".to_string()));
+    assert_eq!(
+        fs::read_to_string(out.join("locked/Cargo.lock")).unwrap(),
+        committed_lock
+    );
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&out);
 }

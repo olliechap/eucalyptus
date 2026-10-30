@@ -484,7 +484,12 @@ mod tests {
             &root.join("docs/game-engine"),
         );
         fs::create_dir_all(root.join("engine/games")).unwrap();
-        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".gitignore",
+        ] {
             fs::copy(
                 engine_root().join("engine").join(file),
                 root.join("engine").join(file),
