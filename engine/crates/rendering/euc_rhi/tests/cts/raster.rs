@@ -231,14 +231,28 @@ fn wireframe_draws_edges_only() {
 
 /// Draws `color` with `target` state over `dst`, returning pixel (1, 1).
 fn blended(device: &Device, target_state: ColorTarget, dst: [f64; 4], color: [f32; 4]) -> [u8; 4] {
+    let texel = blended_texel(device, target_state, dst, color);
+    [texel[0], texel[1], texel[2], texel[3]]
+}
+
+/// Like [`blended`], on a target of the state's own format: the texel's bytes as stored.
+fn blended_texel(
+    device: &Device,
+    target_state: ColorTarget,
+    dst: [f64; 4],
+    color: [f32; 4],
+) -> Vec<u8> {
     let library = ShaderLibrary::new();
-    let mut desc = fullscreen_desc(&library, color, 0.5, Format::Rgba8Unorm);
+    let mut desc = fullscreen_desc(&library, color, 0.5, target_state.format);
     desc.color_targets = vec![target_state];
     let pipeline = ready(device, &library, PipelineDesc::Graphics(desc));
-    let texture = target(device, 4, 4, Format::Rgba8Unorm);
+    let texture = target(device, 4, 4, target_state.format);
     clear(device, texture, dst);
     draw_fullscreen(device, pipeline, texture);
-    pixel(&device.read_texture_rgba8(texture).unwrap(), 4, 1, 1)
+    let data = device.read_texture(texture, 0, 0).unwrap();
+    let texel = target_state.format.block_bytes() as usize;
+    let at = (4 + 1) * texel;
+    data.bytes[at..at + texel].to_vec()
 }
 
 fn near(got: [u8; 4], want: [u8; 3]) {
@@ -281,6 +295,57 @@ fn additive_blending_sums() {
         [0.5, 0.25, 0.0, 0.0],
     );
     near(got, [191, 128, 64]);
+}
+
+#[test]
+fn multiply_blending_scales_the_destination() {
+    let Some(device) = device() else { return };
+    // Unorm: 0.5 * (1.0, 0.5, 0.25) per channel; the destination's alpha is kept.
+    let got = blended(
+        &device,
+        ColorTarget::blended(Format::Rgba8Unorm, BlendMode::Multiply),
+        [1.0, 0.5, 0.25, 0.75],
+        [0.5, 0.5, 1.0, 0.0],
+    );
+    near(got, [128, 64, 64]);
+    assert!(got[3].abs_diff(191) <= 1, "{got:?}");
+    // sRGB blends in linear: a linear 0.5 times a linear 0.5 is a linear 0.25, which is
+    // sRGB byte 137; the clear and the source are linear values too.
+    let got = blended_texel(
+        &device,
+        ColorTarget::blended(Format::Rgba8UnormSrgb, BlendMode::Multiply),
+        [0.5, 1.0, 0.0, 1.0],
+        [0.5, 0.5, 1.0, 1.0],
+    );
+    near([got[0], got[1], got[2], got[3]], [137, 188, 0]);
+    assert_eq!(got[3], 255);
+}
+
+#[test]
+fn max_blending_keeps_the_larger() {
+    let Some(device) = device() else { return };
+    let got = blended(
+        &device,
+        ColorTarget::blended(Format::Rgba8Unorm, BlendMode::Max),
+        [0.25, 0.75, 0.5, 0.5],
+        [0.5, 0.25, 0.5, 0.25],
+    );
+    near(got, [128, 191, 128]);
+    assert!(got[3].abs_diff(128) <= 1, "{got:?}");
+    let got = blended_texel(
+        &device,
+        ColorTarget::blended(Format::R8Unorm, BlendMode::Max),
+        [0.25, 0.0, 0.0, 0.0],
+        [0.75, 0.0, 0.0, 0.0],
+    );
+    assert!(got[0].abs_diff(191) <= 1, "{got:?}");
+    let got = blended_texel(
+        &device,
+        ColorTarget::blended(Format::R8Unorm, BlendMode::Max),
+        [0.75, 0.0, 0.0, 0.0],
+        [0.25, 0.0, 0.0, 0.0],
+    );
+    assert!(got[0].abs_diff(191) <= 1, "{got:?}");
 }
 
 #[test]
