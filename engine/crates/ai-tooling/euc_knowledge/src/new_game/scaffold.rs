@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::plan::{Answers, Plan};
 use super::play::PlaySpec;
+use super::repository::{check_outside_engine, git_file, EngineRef};
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
 
@@ -54,62 +55,6 @@ pub struct GameManifest {
     pub engine: Option<EngineRef>,
 }
 
-/// Where a game in its own repository gets the engine: one git repository at one commit, the
-/// `git` and `rev` of every engine line in its `[workspace.dependencies]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineRef {
-    pub git: String,
-    /// A full 40-character commit id.
-    pub rev: String,
-}
-
-/// The engine's repository, which a game in its own repository depends on by default.
-pub const ENGINE_GIT: &str = "https://github.com/olliechap/eucalyptus";
-
-impl EngineRef {
-    /// `rev` of the engine at [`ENGINE_GIT`]. Refuses anything but a full commit id, so every
-    /// engine line of the game names the same commit and the lockfile cannot drift.
-    pub fn new(git: &str, rev: &str) -> Result<Self, NewGameError> {
-        let full = rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !full {
-            return Err(NewGameError::Engine(format!(
-                "`{rev}` is not a full commit id: give the 40 lower-case hex digits"
-            )));
-        }
-        // An `https://user:token@host` URL would write a credential into the game's manifest.
-        let authority = git
-            .split_once("://")
-            .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
-        let credential = git.starts_with("http") && authority.contains('@');
-        if git.is_empty() || git.contains(char::is_whitespace) || credential {
-            return Err(NewGameError::Engine(format!(
-                "`{git}` is not a git URL without credentials"
-            )));
-        }
-        Ok(Self {
-            git: git.to_string(),
-            rev: rev.to_string(),
-        })
-    }
-
-    /// The commit the engine checkout at `root` is on, at [`ENGINE_GIT`].
-    pub fn current(root: &Path) -> Result<Self, NewGameError> {
-        let output = std::process::Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(root)
-            .output()
-            .map_err(|err| NewGameError::Engine(format!("git rev-parse HEAD: {err}")))?;
-        if !output.status.success() {
-            return Err(NewGameError::Engine(format!(
-                "{} is not a git checkout, so name the engine commit",
-                root.display()
-            )));
-        }
-        Self::new(ENGINE_GIT, String::from_utf8_lossy(&output.stdout).trim())
-    }
-}
-
 /// A game that was made.
 #[derive(Clone, Debug)]
 pub struct Created {
@@ -142,6 +87,14 @@ impl Plan {
     /// repository, with its workspace files and without the engine's workspace manifest.
     pub fn in_repository(&mut self) {
         let prefix = format!("{}/", self.folder);
+        for task in &mut self.tasks {
+            task.intent = task.intent.replace(&prefix, "");
+            for path in &mut task.write_set {
+                if let Some(rest) = path.strip_prefix(&prefix) {
+                    *path = rest.to_string();
+                }
+            }
+        }
         self.files.retain(|file| file.path != WORKSPACE_MANIFEST);
         for file in &mut self.files {
             if let Some(rest) = file.path.strip_prefix(&prefix) {
@@ -167,6 +120,10 @@ impl Plan {
         }
     }
 }
+
+/// The new repository's `.gitignore`: build output, and the task board and audit log the
+/// engine's tools keep in `.eucalyptus/`.
+const GITIGNORE: &str = "/target\n/.eucalyptus/\n";
 
 /// The engine's toolchain and lockfile, relative to the project root, which a new repository
 /// starts from.
@@ -240,15 +197,15 @@ impl NewGame {
         repository: &Path,
         engine: &EngineRef,
     ) -> Result<Created, NewGameError> {
-        let plan = self.plan(answers)?;
+        let mut plan = self.plan(answers)?;
+        plan.in_repository();
         let shown = repository.display().to_string();
-        let toolchain = self.root.join(TOOLCHAIN_FILE);
-        let toolchain =
-            fs::read_to_string(&toolchain).map_err(|err| NewGameError::io(&toolchain, err))?;
-        let lock = fs::read_to_string(self.root.join(LOCK_FILE)).ok();
-        let engine_manifest = self.root.join(WORKSPACE_MANIFEST);
-        let engine_manifest = fs::read_to_string(&engine_manifest)
-            .map_err(|err| NewGameError::io(&engine_manifest, err))?;
+        check_outside_engine(&self.root, repository)?;
+        // From the pinned commit, not the working tree: the game starts from what that commit
+        // was tested with.
+        let toolchain = git_file(&self.root, &engine.rev, TOOLCHAIN_FILE)?;
+        let lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
+        let engine_manifest = git_file(&self.root, &engine.rev, WORKSPACE_MANIFEST)?;
         let has_files = fs::read_dir(repository).is_ok_and(|mut dir| dir.next().is_some());
         if has_files {
             return Err(NewGameError::Exists(shown));
@@ -260,15 +217,13 @@ impl NewGame {
             .write_game(&plan, &manifest, repository, "")
             .and_then(|mut files| {
                 let cargo = repository_cargo_toml(&plan, engine, &engine_manifest);
-                let mut extra = vec![
+                let extra = vec![
                     ("Cargo.toml", cargo),
                     ("rust-toolchain.toml", toolchain),
                     (".cargo/config.toml", CARGO_CONFIG.to_string()),
-                    (".gitignore", "/target\n".to_string()),
+                    (".gitignore", GITIGNORE.to_string()),
+                    ("Cargo.lock", lock),
                 ];
-                if let Some(lock) = lock {
-                    extra.push(("Cargo.lock", lock));
-                }
                 for (relative, text) in extra {
                     let path = repository.join(relative);
                     if let Some(parent) = path.parent() {
@@ -364,10 +319,14 @@ impl NewGame {
         write("src/lib.rs".into(), lib_rs(plan))?;
         write("src/main.rs".into(), main_rs(plan))?;
         write("README.md".into(), self.readme(plan, manifest))?;
+        let questions = if manifest.engine.is_some() {
+            format!("{} in the engine repository", super::DATA_FILE)
+        } else {
+            super::DATA_FILE.to_string()
+        };
         let header = format!(
-            "{} was made in the new-game flow ({}). The studio and the games_* tools read this file.\nSettings the engine reads are saved in config/; `waiting` lists the ones it does not read yet.\n",
+            "{} was made in the new-game flow ({questions}). The studio and the games_* tools read this file.\nSettings the engine reads are saved in config/; `waiting` lists the ones it does not read yet.\n",
             plan.name,
-            super::DATA_FILE
         );
         let body = euc_reflect::to_ron(manifest)
             .map_err(|err| NewGameError::Data(format!("game.ron does not write: {err}")))?;
@@ -520,7 +479,7 @@ git-fetch-with-cli = true
 /// The README's Building section for a game in its own repository: BUILD-15's prerequisites.
 fn building_text(engine: &EngineRef) -> String {
     format!(
-        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. To move to a newer engine, change the `rev` on every line and in `game.ron`; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
+        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. Commit the `Cargo.lock` the first build writes: it starts as the engine's lockfile at that commit, and the build trims it to what the game uses. To move to a newer engine, change the `rev` on every line and in `game.ron`, and take the engine's `engine/Cargo.lock` at the new commit; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
         git = engine.git,
         rev = engine.rev,
         guide = "docs/games.md",
@@ -546,11 +505,39 @@ pub fn repository_cargo_toml(plan: &Plan, engine: &EngineRef, engine_manifest: &
     );
     let mut out = crate_toml;
     out.push_str("\n[workspace]\nresolver = \"3\"\n\n# Every engine crate at the same commit.\n[workspace.dependencies]\n");
+    let lean = lean_crates(engine_manifest);
     for name in &plan.crates {
+        let features = if lean.contains(name) {
+            ", default-features = false"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "{name} = {{ git = \"{}\", rev = \"{}\" }}\n",
+            "{name} = {{ git = \"{}\", rev = \"{}\"{features} }}\n",
             engine.git, engine.rev
         ));
+    }
+    out
+}
+
+/// Engine crates whose line in the engine's `[workspace.dependencies]` sets
+/// `default-features = false`. A game's workspace line keeps that, so a member can leave the
+/// defaults out as one in the engine's workspace can (KERN-16, AUD-12).
+fn lean_crates(manifest: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[workspace.dependencies]";
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=')
+            && inside
+            && value.replace(' ', "").contains("default-features=false")
+        {
+            out.push(name.trim().to_string());
+        }
     }
     out
 }

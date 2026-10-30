@@ -478,13 +478,54 @@ fn create_writes_the_game_and_refuses_it_twice() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Runs git in `dir` with a fixed identity; panics when it fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Makes `root` a git repository with everything in it committed, and returns the commit.
+fn commit_all(root: &Path) -> String {
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "engine"]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+/// A folder beside the temporary project, outside its checkout.
+fn outside(root: &Path, name: &str) -> PathBuf {
+    let dir = root.with_file_name(format!(
+        "{}_{name}",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
 #[test]
 fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     let root = temp_project("repository");
+    let rev = commit_all(&root);
+    // The working tree's lockfile is not what the commit was tested with; the game gets the
+    // commit's.
+    let committed_lock = fs::read_to_string(root.join("engine/Cargo.lock")).unwrap();
+    fs::write(
+        root.join("engine/Cargo.lock"),
+        "# changed after the commit\n",
+    )
+    .unwrap();
     let game = NewGame::load(&root).unwrap();
     let answers = Answers::new("Rooftop Run");
-    let engine = EngineRef::new(ENGINE_GIT, "89abcdef0123456789abcdef0123456789abcdef").unwrap();
-    let repository = root.join("elsewhere/rooftop-run");
+    let engine = EngineRef::new(ENGINE_GIT, &rev).unwrap();
+    let out = outside(&root, "out");
+    let repository = out.join("rooftop-run");
     let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
     let created = game
         .create_repository(&answers, "test", &repository, &engine)
@@ -504,14 +545,31 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     let plan = game.plan(&answers).unwrap();
     for name in &plan.crates {
         assert!(cargo.contains(&format!("{name} = {{ workspace = true }}\n")));
-        assert!(cargo.contains(&format!(
-            "{name} = {{ git = \"{ENGINE_GIT}\", rev = \"{}\" }}\n",
-            engine.rev
-        )));
+        // The engine's own `default-features = false` lines keep it, as KERN-16 and AUD-12 need.
+        let lean = workspace.lines().any(|line| {
+            line.starts_with(&format!("{name} = ")) && line.contains("default-features = false")
+        });
+        let features = if lean {
+            ", default-features = false"
+        } else {
+            ""
+        };
+        assert!(
+            cargo.contains(&format!(
+                "{name} = {{ git = \"{ENGINE_GIT}\", rev = \"{rev}\"{features} }}\n"
+            )),
+            "{name}: {cargo}"
+        );
     }
+    assert!(plan.crates.contains(&"euc_audio".to_string()));
+    assert!(cargo.contains("euc_audio = { git"), "{cargo}");
     for file in REPOSITORY_FILES {
         assert!(repository.join(file).is_file(), "{file}");
     }
+    assert_eq!(
+        fs::read_to_string(repository.join("Cargo.lock")).unwrap(),
+        committed_lock
+    );
     assert_eq!(
         fs::read_to_string(repository.join("rust-toolchain.toml")).unwrap(),
         fs::read_to_string(root.join("engine/rust-toolchain.toml")).unwrap()
@@ -521,25 +579,47 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
         config.contains("[net]\ngit-fetch-with-cli = true\n"),
         "{config}"
     );
+    let ignore = fs::read_to_string(repository.join(".gitignore")).unwrap();
+    assert!(ignore.contains("/.eucalyptus/"), "{ignore}");
     assert!(repository.join("src/main.rs").is_file());
     assert!(repository.join("docs/engine-improvements.md").is_file());
     assert!(repository.join("content/.gitkeep").is_file());
 
     // game.ron records the engine, and the README how to build.
-    let manifest: GameManifest =
-        euc_reflect::from_ron(&fs::read_to_string(repository.join("game.ron")).unwrap()).unwrap();
+    let manifest_text = fs::read_to_string(repository.join("game.ron")).unwrap();
+    assert!(
+        manifest_text.contains("in the engine repository"),
+        "{manifest_text}"
+    );
+    let manifest: GameManifest = euc_reflect::from_ron(&manifest_text).unwrap();
     assert_eq!(manifest.engine.as_ref(), Some(&engine));
     assert_eq!(manifest, created.manifest);
     let readme = fs::read_to_string(repository.join("README.md")).unwrap();
     assert!(readme.contains("From the repository root:"), "{readme}");
     assert!(
-        readme.contains("## Building") && readme.contains(&engine.rev),
+        readme.contains("## Building") && readme.contains(&rev),
         "{readme}"
     );
+    assert!(readme.contains("Commit the `Cargo.lock` the first build writes"));
 
-    // The plan names the same files, and the engine's workspace is untouched.
+    // The plan names the same files, its tasks name nothing in the engine, and the engine's
+    // workspace is untouched.
     let mut planned = plan.clone();
     planned.in_repository();
+    for task in &planned.tasks {
+        assert!(!task.intent.contains("engine/"), "{}", task.intent);
+        assert!(
+            task.write_set
+                .iter()
+                .all(|path| !path.starts_with("engine/")),
+            "{task:?}"
+        );
+    }
+    assert!(planned
+        .tasks
+        .iter()
+        .any(|task| task.write_set.contains(&"docs/00-promise.md".to_string())));
+    assert_eq!(created.plan.tasks, planned.tasks);
     let mut planned: Vec<&str> = planned
         .files
         .iter()
@@ -560,25 +640,106 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
         .create_repository(&answers, "test", &repository, &engine)
         .unwrap_err();
     assert!(matches!(err, NewGameError::Exists(_)), "{err}");
-    // An empty folder is used.
-    let empty = root.join("empty");
+    // An empty folder is used, and a name with spaces and accents is fine.
+    let empty = out.join("dossier vidé");
     fs::create_dir_all(&empty).unwrap();
     game.create_repository(&answers, "test", &empty, &engine)
         .unwrap();
     assert!(empty.join("game.ron").is_file());
+
+    // A folder inside the engine checkout is refused, and so is a commit the checkout lacks.
+    let inside = game
+        .create_repository(&answers, "test", &root.join("games/inside"), &engine)
+        .unwrap_err();
+    assert!(
+        inside.to_string().contains("inside the engine checkout"),
+        "{inside}"
+    );
+    assert!(!root.join("games/inside").exists());
+    let missing = EngineRef::new(ENGINE_GIT, "0123456789abcdef0123456789abcdef01234567").unwrap();
+    let err = game
+        .create_repository(&answers, "test", &out.join("missing"), &missing)
+        .unwrap_err();
+    assert!(err.to_string().contains("fetch that commit first"), "{err}");
+    assert!(!out.join("missing").exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn the_default_engine_commit_must_be_on_a_remote_branch() {
+    let root = temp_project("current");
+    let not_git = EngineRef::current(&root, ENGINE_GIT).unwrap_err();
+    assert!(
+        not_git.to_string().contains("not a git checkout"),
+        "{not_git}"
+    );
+    let rev = commit_all(&root);
+    let unpushed = EngineRef::current(&root, ENGINE_GIT).unwrap_err();
+    assert!(
+        unpushed.to_string().contains("no remote branch"),
+        "{unpushed}"
+    );
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let pushed = EngineRef::current(&root, ENGINE_GIT).unwrap();
+    assert_eq!(pushed.rev, rev);
+    assert_eq!(pushed.git, ENGINE_GIT);
+
+    // From a worktree, the default folder is beside the main checkout, and folders inside the
+    // checkout or any worktree are refused.
+    let tree = outside(&root, "tree");
+    git(
+        &root,
+        &["worktree", "add", "-q", &tree.display().to_string()],
+    );
+    let main = root.canonicalize().unwrap();
+    assert_eq!(
+        default_repository(&tree, "lift-shaft"),
+        main.parent().unwrap().join("lift-shaft")
+    );
+    for inside in [tree.join("x"), root.join("y/z"), tree.join("a/../b")] {
+        assert!(
+            check_outside_engine(&tree, &inside).is_err(),
+            "{}",
+            inside.display()
+        );
+    }
+    assert!(check_outside_engine(&tree, &main.parent().unwrap().join("lift-shaft")).is_ok());
+    let _ = fs::remove_dir_all(&tree);
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn engine_refs_are_full_commits_without_credentials() {
+fn engine_refs_are_full_commits_at_urls_without_credentials() {
     let rev = "0123456789abcdef0123456789abcdef01234567";
     assert!(EngineRef::new(ENGINE_GIT, rev).is_ok());
-    assert!(EngineRef::new("ssh://git@example.com/engine.git", rev).is_ok());
+    for good in [
+        "ssh://git@example.com/engine.git",
+        "file:///C:/src/eucalyptus",
+        "HTTPS://example.com/engine",
+    ] {
+        assert!(EngineRef::new(good, rev).is_ok(), "{good}");
+    }
     for bad in ["abc123", "main", &rev.to_uppercase(), &format!("{rev}0")] {
         assert!(EngineRef::new(ENGINE_GIT, bad).is_err(), "{bad}");
     }
-    let err = EngineRef::new("https://user:token@example.com/engine", rev).unwrap_err();
-    assert!(err.to_string().contains("without credentials"), "{err}");
+    for (url, why) in [
+        ("https://user:token@example.com/engine", "credential"),
+        ("HTTPS://user:tok@example.com/e", "credential"),
+        ("http://token@example.com/e", "credential"),
+        ("ssh://git:password@example.com/e", "credential"),
+        ("https://example.com/e\"x", "quotes"),
+        ("file:///C:\\src\\eucalyptus", "backslashes"),
+        ("https://example.com/e?token=1", "query"),
+        ("https://example.com/e#frag", "query"),
+        ("git@example.com:engine.git", "not a URL"),
+        ("../eucalyptus", "not a URL"),
+        ("ftp://example.com/e", "scheme"),
+    ] {
+        let err = EngineRef::new(url, rev).unwrap_err().to_string();
+        assert!(err.contains(why), "{url}: {err}");
+        assert!(err.starts_with("engine: engine_git"), "{err}");
+    }
 }
 
 #[test]

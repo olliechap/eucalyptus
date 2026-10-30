@@ -20,6 +20,7 @@ mod check;
 mod data;
 mod plan;
 pub mod play;
+mod repository;
 mod scaffold;
 #[cfg(test)]
 mod tests;
@@ -33,10 +34,13 @@ pub use plan::{
     first_phase, layer_number, plugin_name, slug, AnswerEffect, Answers, Plan, PlannedFile,
     PlannedModule, PlannedSetting, PlannedTask, PlannedTemplate,
 };
+pub use repository::{
+    check_outside_engine, default_repository, engine_checkouts, EngineRef, ENGINE_GIT,
+};
 pub use scaffold::{
     game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme,
-    repository_cargo_toml, today, Created, EngineRef, GameManifest, GameProgress, ENGINE_GIT,
-    MANIFEST_FILE, REPOSITORY_FILES,
+    repository_cargo_toml, today, Created, GameManifest, GameProgress, MANIFEST_FILE,
+    REPOSITORY_FILES,
 };
 
 /// Why a game could not be planned or made.

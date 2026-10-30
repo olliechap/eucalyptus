@@ -30,7 +30,8 @@ Cargo finds a package by name anywhere in a git repository (the Cargo book, "Spe
 dependencies from git repositories"). That is why the crates resolve from `engine/crates/...`
 with no manifest at the repository root, and there will not be one.
 
-To move to a newer engine, change the `rev` on every line; the next build fetches it. Do not run a
+To move to a newer engine, change the `rev` on every line and take the engine's `engine/Cargo.lock`
+at the new commit; the next build fetches it. Do not run a
 bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 

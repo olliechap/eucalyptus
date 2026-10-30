@@ -1889,7 +1889,7 @@
                 "type": "string"
               },
               "engine_rev": {
-                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be pushed.",
+                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be on a remote branch.",
                 "type": "string"
               },
               "in_workspace": {
@@ -1901,7 +1901,7 @@
                 "type": "string"
               },
               "repository": {
-                "description": "Absolute path of the game's new repository: a folder that does not exist or is empty. Defaults to a folder named after the game beside the engine checkout.",
+                "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
                 "type": "string"
               }
             },
@@ -1912,9 +1912,9 @@
           },
           "name": "games_create",
           "permission": "asset.write",
-          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that has files in it. in_workspace makes it under engine/games/ instead.",
+          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. The engine commit defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
           "title": "Make a new game",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
@@ -1954,7 +1954,7 @@
                 "type": "string"
               },
               "engine_rev": {
-                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be pushed.",
+                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be on a remote branch.",
                 "type": "string"
               },
               "in_workspace": {
@@ -1966,7 +1966,7 @@
                 "type": "string"
               },
               "repository": {
-                "description": "Absolute path of the game's new repository: a folder that does not exist or is empty. Defaults to a folder named after the game beside the engine checkout.",
+                "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
                 "type": "string"
               }
             },
@@ -1979,7 +1979,7 @@
           "permission": "catalogue.read",
           "summary": "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
           "title": "Plan a new game",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
