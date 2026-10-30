@@ -17,6 +17,10 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 serde = { workspace = true }
 
+[dev-dependencies]
+# The top-down camera's floor rule, which canvas particles must snap by (VFX-19 review R3).
+euc_gameplay_topdown = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

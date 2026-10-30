@@ -129,10 +129,13 @@ impl CanvasParticles {
     /// world point, in metres, at the canvas's top-left (the camera). Positions snap in world
     /// space, `floor(position * ppm) - floor(origin * ppm)`, as the top-down camera and sprites
     /// do, so particles move with the tiles when the camera slides by part of a pixel. Nothing is
-    /// drawn for a `pixels_per_metre` that is not finite and positive, or a particle whose
+    /// drawn for a `pixels_per_metre` that is not finite and positive, an origin that is not
+    /// finite, or a particle whose
     /// position is not finite.
     pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32) {
-        if !(pixels_per_metre.is_finite() && pixels_per_metre > 0.0) {
+        if !(pixels_per_metre.is_finite() && pixels_per_metre > 0.0)
+            || !(origin[0].is_finite() && origin[1].is_finite())
+        {
             return;
         }
         let origin_px = origin.map(|o| (o * pixels_per_metre).floor());

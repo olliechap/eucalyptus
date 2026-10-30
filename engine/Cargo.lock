@@ -1649,6 +1649,7 @@ dependencies = [
 name = "euc_vfx_canvas"
 version = "0.1.0"
 dependencies = [
+ "euc_gameplay_topdown",
  "euc_math",
  "euc_reflect",
  "euc_renderer",

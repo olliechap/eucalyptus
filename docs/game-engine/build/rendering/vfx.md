@@ -554,7 +554,7 @@ Review fixes (`reviews/vfx19-pr267-review.md`): quads snap in world space, as GA
 `FollowCamera2d` does (R1; the plan's `round((position - origin) × pixels_per_metre)` drifted a
 pixel against tiles in 15 of 32 sub-pixel camera positions); `burst` spawns up to the free space
 and counts the rest as dropped at once, and an emitter skips a rate times step that is not finite
-and positive (R2); `push_quads` skips broken scales and positions (N1); the crate denies the
+and positive (R2); `push_quads` skips broken scales, origins and positions (N1); the slide test compares against `euc_gameplay_topdown::world_to_px` (a dev-dependency) at three positions on both axes with an odd frame, and fails with the old rounding put back (R3); the crate denies the
 determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
 `quads_snap_with_the_camera_when_it_slides_by_part_of_a_pixel`,
 `a_huge_burst_into_a_full_set_is_counted_at_once`, `an_emitter_ignores_a_broken_rate_or_step`,

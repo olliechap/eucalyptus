@@ -265,20 +265,32 @@ fn desc_round_trips_through_ron() {
 
 #[test]
 fn quads_snap_with_the_camera_when_it_slides_by_part_of_a_pixel() {
+    use euc_gameplay_topdown::world_to_px;
+    use euc_math::Vec2;
     let mut particles = CanvasParticles::new(10, 8);
+    // An odd frame, so half its size rounds down.
     let k = particles.add_kind(kind(CanvasParticleDesc {
+        frames: vec![[0, 0, 5, 3]],
         speed: [0.0, 0.0],
         ..steady(0.0, [0.0, 0.0])
     }));
-    particles.burst(k, [3.03, 2.0], 1, None);
-    // A tile at the same place, snapped as the top-down camera snaps: floor(pos * ppm) -
-    // floor(origin * ppm).
-    for step in 0..=200 {
-        let origin = [step as f32 * 0.01, 0.0];
+    let at = [[3.0, -1.37], [-1.37, 12.345], [12.345, 3.0]];
+    for p in at {
+        particles.burst(k, p, 1, None);
+    }
+    // The camera slides across two pixels on both axes, a sixty-fourth of a pixel at a time, so
+    // its fraction of a pixel takes every value the floor rule and rounding disagree on.
+    for step in 0..=128 {
+        let slide = step as f32 / (64.0 * PPM);
+        let origin = [-0.9 + slide, 0.4 + slide * 0.5];
         let mut out = frame();
         particles.push_quads(&mut out, origin, PPM);
-        let tile = (3.03f32 * PPM).floor() - (origin[0] * PPM).floor();
-        assert_eq!(out.quads[0].dst[0], tile as i32 - 2, "origin {origin:?}");
+        let camera = world_to_px(Vec2::new(origin[0], origin[1]), PPM);
+        for (quad, p) in out.quads.iter().zip(at) {
+            let tile = world_to_px(Vec2::new(p[0], p[1]), PPM);
+            let want = [tile[0] - camera[0] - 2, tile[1] - camera[1] - 1];
+            assert_eq!(quad.dst, want, "particle {p:?}, origin {origin:?}");
+        }
     }
 }
 
@@ -339,6 +351,9 @@ fn broken_positions_and_scales_draw_nothing() {
         particles.push_quads(&mut out, [0.0, 0.0], ppm);
         assert!(out.quads.is_empty(), "{ppm}");
     }
+    let mut out = frame();
+    particles.push_quads(&mut out, [f32::NAN, 0.0], PPM);
+    assert!(out.quads.is_empty(), "a NaN origin");
 }
 
 #[test]
