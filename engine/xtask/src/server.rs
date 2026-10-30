@@ -23,21 +23,27 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 /// Lean builds: a workspace crate built with no default features, and the packages that build
 /// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
 /// the 3D world stack (KERN-16). `euc_post` is not listed: the player settings' session locks
-/// read its profile rules, and it links no other world crate.
-pub const LEAN: &[(&str, &[&str])] = &[(
-    "euc_client",
-    &[
-        "euc_char_render",
-        "euc_env_render",
-        "euc_geometry",
-        "euc_lighting",
-        "euc_materials",
-        "euc_physics",
-        "euc_vfx",
-        "euc_weather",
-        "rapier3d",
-    ],
-)];
+/// read its profile rules, and it links no other world crate. Neither the client nor the cook
+/// links libopus without default features (AUD-12).
+pub const LEAN: &[(&str, &[&str])] = &[
+    (
+        "euc_client",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    ("euc_asset_pipeline", &["opus", "opusic-sys"]),
+];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
 /// lean builds. `Ok` carries the number of shared and server crates and of lean builds checked.

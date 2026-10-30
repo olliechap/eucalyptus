@@ -1,7 +1,7 @@
 //! The 2D game client on a headless GPU device, in both builds: with the default features, and
 //! as a 2D game builds it, without the `world` feature (KERN-16), where the 3D pipelines are
-//! refused at start. KERN-17's offscreen run, canvas restore and GPU frame gauge are checked here
-//! too, in both builds.
+//! refused at start, and without `opus` (AUD-12), where Opus media is refused by name. KERN-17's
+//! offscreen run, canvas restore and GPU frame gauge are checked here too, in both builds.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -179,4 +179,63 @@ fn gpu_frame_gauge_is_published() {
     client.begin_frame();
     assert!(!client.metrics().has_gauge(GPU));
     assert!(!measured(&client));
+}
+
+/// Mono Opus media of one packet whose payload is never decoded: valid to the container, so a
+/// build without the decoder reads its header and refuses only the decode.
+#[cfg(not(feature = "opus"))]
+fn one_packet_opus_media() -> Vec<u8> {
+    let pre_skip: u16 = 312;
+    let frames = 960 - u64::from(pre_skip);
+    let mut out = Vec::new();
+    out.extend(euc_audio_codec::MAGIC);
+    out.extend([euc_audio_codec::MediaCodec::Opus.id(), 1, 0, 0]);
+    out.extend(euc_audio_codec::OPUS_RATE.to_le_bytes());
+    out.extend(frames.to_le_bytes());
+    out.extend(pre_skip.to_le_bytes());
+    out.extend(960u16.to_le_bytes());
+    out.extend(euc_audio_codec::SEEK_INTERVAL.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend(1u32.to_le_bytes()); // packets
+    out.extend(1u32.to_le_bytes()); // index entries
+    out.extend(u64::MAX.to_le_bytes()); // no loop
+    out.extend(0u64.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // the index
+    out.extend(1u16.to_le_bytes());
+    out.push(0xf8);
+    out
+}
+
+#[cfg(not(feature = "opus"))]
+#[test]
+fn no_opus_build_names_the_feature() {
+    // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
+    const { assert!(!euc_audio::OPUS, "this build links the Opus decoder") };
+    let media = one_packet_opus_media();
+    let format = euc_audio_codec::media_format(&media).unwrap();
+    assert_eq!(format.codec, euc_audio_codec::MediaCodec::Opus);
+    let err = euc_audio_codec::decode_media(&media).unwrap_err();
+    assert_eq!(err.0, euc_audio_codec::NO_OPUS);
+    // The mixer refuses it the same way, and still plays PCM16 and IMA ADPCM.
+    let mut audio = euc_client::Audio::headless(Default::default()).unwrap();
+    let err = audio
+        .engine
+        .load_media_encoded("theme", media.clone(), 0)
+        .unwrap_err();
+    assert!(err.to_string().contains("`opus` feature"), "{err}");
+    // Streamed media, as the client loads cooked Opus, is refused at load too, not played as
+    // silence when a voice starts.
+    let err = audio
+        .engine
+        .load_media_streamed("theme", media, 0)
+        .unwrap_err();
+    assert!(err.to_string().contains("`opus` feature"), "{err}");
+    let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    for codec in [
+        euc_audio_codec::MediaCodec::Pcm16,
+        euc_audio_codec::MediaCodec::ImaAdpcm,
+    ] {
+        let bytes = euc_audio_codec::encode_media(codec, &tone, 1, 48_000).unwrap();
+        assert!(audio.engine.load_media_encoded("tone", bytes, 0).is_ok());
+    }
 }

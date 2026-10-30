@@ -13,16 +13,23 @@ ships = true
 [[bin]]
 name = "eucalyptus-cook"
 path = "src/bin/eucalyptus-cook.rs"
+# The release cook always encodes Opus.
+required-features = ["opus"]
 
 [features]
+default = ["opus"]
+# Cooks sounds to Opus (the encoder and the 48 kHz resampler; AUD-12). Without it, a sound that
+# resolves to Opus is a cook error that names this feature and `snd.cook_opus`.
+opus = ["euc_audio_codec/encode"]
 # The `asset_*` agent surface (APIPE-13): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
-# Cooks sounds to EAM1 media: PCM16, IMA ADPCM and Opus with the 48 kHz resampler (APIPE-08).
-euc_audio_codec = { workspace = true, features = ["encode"] }
+# Cooks sounds to EAM1 media: PCM16, IMA ADPCM and, with `opus`, Opus with the 48 kHz resampler
+# (APIPE-08).
+euc_audio_codec = { workspace = true }
 # Cooks mesh colliders to .mphys (APIPE-15, PHYS-04 decision).
 euc_physics_cook = { workspace = true }
 euc_physics_format = { workspace = true }

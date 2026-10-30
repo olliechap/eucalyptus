@@ -2250,6 +2250,7 @@ impl AudioEngine {
         stats
     }
 
+    #[cfg(feature = "device")]
     pub(crate) fn shared(&self) -> &Arc<RtShared> {
         &self.shared
     }

@@ -175,6 +175,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "opus")]
     #[cfg_attr(miri, ignore)]
     fn content_plays_cooked_opus() {
         use euc_asset_pipeline::{CookMode, CookTarget, Cooker, PipelineSettings};

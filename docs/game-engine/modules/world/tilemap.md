@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_tilemap` |
 | Depends on | `euc_math` |
-| Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first was a 2D game in its own repository |
+| Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the [gameplay framework](../gameplay/gameplay-framework.md)'s `euc_gameplay_topdown` (a crate edge: its collision grid); the first was a 2D game in its own repository |
 | Phase first needed | P1 (v1: 2D games), v2 when a 2D game needs streamed maps |
 | Status | Design |
 

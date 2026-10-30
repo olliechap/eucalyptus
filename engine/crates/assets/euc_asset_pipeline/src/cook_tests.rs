@@ -13,6 +13,7 @@ use euc_io::package::VerifyMode;
 use euc_io::{PackageMount, Vfs};
 
 use crate::cook::{decode_audio, CookMode, CookTarget, Cooker};
+use crate::decode_wav;
 use crate::hot_reload::{ChangeKind, HotReload};
 use crate::texture::CookedTexture;
 use crate::{
@@ -1368,7 +1369,91 @@ fn short_sounds_stay_pcm() {
     );
 }
 
+/// `snd.cook_opus: false` (AUD-12): long sounds cook to IMA ADPCM, and an asset that asks for
+/// Opus fails to cook with a message naming the setting. Runs with and without `opus`.
 #[test]
+#[cfg_attr(miri, ignore)]
+fn cook_opus_off_picks_adpcm_for_long_sounds() {
+    let project = Project::new("audio-no-opus");
+    project.write("sounds/wind.wav", &tone_wav(44_100 * 11, 44_100, 2, true));
+    project.write("music/theme.wav", &tone_wav(4_410, 44_100, 1, false));
+    audio_meta(&project, "music/theme.wav", &[("category", text("music"))]);
+    project.write("sounds/click.wav", &tone_wav(4_410, 44_100, 1, false));
+    let mut cooker = project.cooker();
+    cooker.set_opus_settings(crate::audio_cook::OpusCookSettings {
+        cook_opus: false,
+        ..Default::default()
+    });
+    let report = cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    for long in ["sounds/wind.wav", "music/theme.wav"] {
+        assert_eq!(
+            cooked_format(&report, long).codec,
+            euc_audio_codec::MediaCodec::ImaAdpcm,
+            "{long}"
+        );
+    }
+    assert_eq!(
+        cooked_format(&report, "sounds/click.wav").codec,
+        euc_audio_codec::MediaCodec::Pcm16
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn cook_opus_off_rejects_an_opus_asset() {
+    let settings = crate::audio_cook::AudioCookSettings {
+        codec: crate::audio_cook::AudioCodecChoice::Opus,
+        ..Default::default()
+    };
+    let opus = crate::audio_cook::OpusCookSettings {
+        cook_opus: false,
+        ..Default::default()
+    };
+    let wav = decode_wav(&tone_wav(4_800, 48_000, 1, false)).unwrap();
+    let err = crate::audio_cook::cook_sound(&wav, &settings, &opus).unwrap_err();
+    assert!(err.to_string().contains("snd.cook_opus"), "{err}");
+    // The setting is read from the project's values, and only an off value shows in the key.
+    let values = euc_reflect::settings::Values::from_ron("{\"snd.cook_opus\": false}").unwrap();
+    let read = crate::audio_cook::OpusCookSettings::from_values(&values);
+    assert!(!read.cook_opus);
+    assert!(format!("{read:?}").contains("cook_opus"));
+    let on = crate::audio_cook::OpusCookSettings::default();
+    assert!(!format!("{on:?}").contains("cook_opus"));
+}
+
+/// A build without `opus` refuses a sound that resolves to Opus instead of cooking it as
+/// something else, and still writes PCM and ADPCM.
+#[test]
+#[cfg(not(feature = "opus"))]
+#[cfg_attr(miri, ignore)]
+fn no_opus_build_refuses_opus_cook() {
+    // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
+    const { assert!(!euc_audio_codec::OPUS, "this build links the Opus encoder") };
+    let opus = crate::audio_cook::OpusCookSettings::default();
+    let long = decode_wav(&tone_wav(48_000 * 11, 48_000, 1, false)).unwrap();
+    let err = crate::audio_cook::cook_sound(&long, &Default::default(), &opus).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("format: {}", crate::audio_cook::NO_OPUS_COOK)
+    );
+    let short = decode_wav(&tone_wav(4_800, 48_000, 1, false)).unwrap();
+    let pcm = crate::audio_cook::cook_sound(&short, &Default::default(), &opus).unwrap();
+    assert_eq!(
+        euc_audio_codec::media_format(&pcm).unwrap().codec,
+        euc_audio_codec::MediaCodec::Pcm16
+    );
+}
+
+#[test]
+#[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn long_sounds_cook_to_opus() {
     let project = Project::new("audio-long");
@@ -1397,6 +1482,7 @@ fn long_sounds_cook_to_opus() {
 }
 
 #[test]
+#[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn dialogue_cooks_to_opus_at_any_length() {
     let project = Project::new("audio-dialogue");
@@ -1429,6 +1515,7 @@ fn dialogue_cooks_to_opus_at_any_length() {
 }
 
 #[test]
+#[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn audio_cache_key_tracks_settings_and_fingerprint() {
     let project = Project::new("audio-key");
@@ -1486,6 +1573,7 @@ fn audio_cache_key_tracks_settings_and_fingerprint() {
 }
 
 #[test]
+#[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn cook_twice_identical() {
     // Two projects, so the second cook shares no cache with the first.

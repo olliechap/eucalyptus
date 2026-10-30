@@ -92,8 +92,19 @@ Cargo unifies features across a workspace. If any member of the game's workspace
 `euc_client`'s defaults, every member gets them, so keep `default-features = false` on every edge
 to `euc_client`.
 
-A game that never plays Opus will also be able to build without libopus and CMake once AUD-12
-lands; this section will then show how.
+The same edge also turns off `opus` (AUD-12), which is on by default: a game that never plays
+Opus then builds without libopus and CMake. It also turns off the cook's Opus in its project
+settings, so the packaged cook writes no media the game cannot decode. In
+`config/audio-engine.ron`:
+
+```ron
+{ "snd.cook_opus": false }
+```
+
+Long sounds then cook to IMA ADPCM instead of Opus. A game that names `euc_audio` or
+`euc_asset_pipeline` itself also sets `default-features = false` on them, keeping `euc_audio`'s
+`device` feature. Opus media in such a build fails with an error that names the feature, and a
+cook that would write Opus fails with one that names the feature and the setting.
 
 ## Engine changes a game needs
 
