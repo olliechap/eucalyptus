@@ -341,7 +341,7 @@ engine/
 │   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots)
 │   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
-├── games/                      # game plugin crates, made by the games_create tool; none are kept in this repository
+├── games/                      # games made by games_create with in_workspace, for the engine's own tests; none are kept here
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
 └── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
