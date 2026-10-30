@@ -801,7 +801,7 @@ features against a stable insertion-point contract and the budget scheduler.
 - **Open question**: who owns the render-world ECS: a second `World` (current lean, matching
   `WorldKind::Preview`-style separation) or plain renderer structs? Decide in P2 with a benchmark.
 - **Open question: canvas resolution** (REND-18). Rotation at window resolution breaks the pixel look.
-  - **Resolution (delegated review, 2026-10-30):** the canvas draws into a transient target of its own size, in the output's format, and a nearest scale pass places it; overlays are premultiplied and composite with `BlendMode::Premultiplied`. The built-in debug font is `font8x8` (MIT), reached only from `euc_renderer` (deny.toml wrapper ban). See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.
+  - **Resolution (delegated review, 2026-10-30):** the canvas draws into a transient target of its own size, in the output's format, and a nearest scale pass places it; overlays are premultiplied and composite with `BlendMode::Premultiplied`. The built-in debug font is `font8x8` (MIT), reached only from `euc_renderer` (deny.toml wrapper ban). See `reviews/2d-engine-recommendations-decision.md`. Ollie marks this Decided.
 
 ## Design decisions
 

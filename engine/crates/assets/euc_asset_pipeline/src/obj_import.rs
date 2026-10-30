@@ -17,8 +17,6 @@ use crate::ir::{
 };
 use crate::{mesh, AssetError, TextureUsage};
 
-/// The OBJ importer's version, part of every cooked OBJ's cache key.
-pub const OBJ_IMPORTER_VERSION: u32 = 1;
 /// The largest OBJ or MTL file read.
 pub const MAX_OBJ_BYTES: usize = 1 << 30;
 /// The most triangle corners one OBJ may make.

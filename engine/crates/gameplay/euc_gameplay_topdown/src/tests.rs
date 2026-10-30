@@ -1068,3 +1068,103 @@ const RECORDED: [u32; 9] = [
     1098683220, 1078992263, 1081521578, 3213405713, 1092029528, 1082969083, 1059742784, 0,
     1064289991,
 ];
+
+/// A world that is not a `CollisionWorld`: open ground at half speed for x < 10, and a wall
+/// at x = 10 that stops a circle at its edge.
+struct HalfPlane;
+
+impl TopDownWorld for HalfPlane {
+    fn move_circle(&self, pos: Vec2, radius: f32, delta: Vec2) -> Moved {
+        let to = pos + delta;
+        let limit = 10.0 - radius;
+        if to.x > limit {
+            Moved {
+                pos: Vec2::new(limit, to.y),
+                blocked: true,
+                normal: Some(Vec2::new(-1.0, 0.0)),
+            }
+        } else {
+            Moved {
+                pos: to,
+                blocked: false,
+                normal: None,
+            }
+        }
+    }
+
+    fn ground_speed(&self, _pos: Vec2) -> f32 {
+        0.5
+    }
+}
+
+impl TopDownGrid for HalfPlane {
+    fn cell_at(&self, pos: Vec2) -> (i32, i32) {
+        (pos.x.floor() as i32, pos.y.floor() as i32)
+    }
+
+    fn cell_center(&self, cell: (i32, i32)) -> Vec2 {
+        Vec2::new(cell.0 as f32 + 0.5, cell.1 as f32 + 0.5)
+    }
+
+    fn path_cost(&self, cell: (i32, i32)) -> Option<f32> {
+        (cell.0 < 10).then_some(1.0)
+    }
+
+    fn min_path_cost(&self) -> f32 {
+        1.0
+    }
+}
+
+#[test]
+fn movers_take_any_top_down_world() {
+    let params = walker_params();
+    let mut walker = Walker::new(Vec2::new(5.0, 5.0), Dir8::E);
+    let mut blocked = false;
+    for _ in 0..600 {
+        blocked |= walker
+            .step(&params, Vec2::new(1.0, 0.0), DT, &HalfPlane)
+            .blocked;
+    }
+    assert!(blocked, "the wall stops the walker");
+    assert!(
+        (walker.pos.x - (10.0 - params.radius)).abs() < 1e-4,
+        "{}",
+        walker.pos.x
+    );
+    // Half-speed ground caps the walker at half its top speed before the wall.
+    let mut free = Walker::new(Vec2::new(0.0, 5.0), Dir8::E);
+    for _ in 0..120 {
+        free.step(&params, Vec2::new(1.0, 0.0), DT, &HalfPlane);
+    }
+    assert!(
+        free.vel.length() <= params.max_speed * 0.5 + 1e-4,
+        "{}",
+        free.vel.length()
+    );
+
+    let mut car = ArcadeCar::new(Vec2::new(5.0, 5.0), 0.0);
+    let input = CarInput {
+        throttle: 1.0,
+        steer: 0.0,
+        handbrake: false,
+    };
+    for _ in 0..600 {
+        car.step(&car_params(), input, DT, &HalfPlane);
+    }
+    assert!(
+        car.pos.x <= 10.0 - car_params().radius + 1e-4,
+        "{}",
+        car.pos.x
+    );
+
+    let mut follower = GridPathFollower::new(30);
+    let dyn_world: &dyn TopDownGrid = &HalfPlane;
+    let path = follower.plan(
+        dyn_world,
+        Vec2::new(1.5, 1.5),
+        Vec2::new(8.5, 6.5),
+        0.3,
+        1000,
+    );
+    assert!(matches!(path, GridPath::Found(_)), "{path:?}");
+}

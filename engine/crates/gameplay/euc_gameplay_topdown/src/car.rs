@@ -1,10 +1,12 @@
 use std::f32::consts::{PI, TAU};
 
 use euc_math::Vec2;
-use euc_tilemap::{CollisionWorld, Moved};
+use euc_tilemap::Moved;
 use serde::{Deserialize, Serialize};
 
-use crate::{body_radius, finite_or_zero, move_body, rate, remove_into, stay, valid_dt};
+use crate::{
+    body_radius, finite_or_zero, move_body, rate, remove_into, stay, valid_dt, TopDownWorld,
+};
 
 /// One tick's controls, each -1..=1 (clamped; not finite counts as 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,7 +92,7 @@ impl ArcadeCar {
         params: &CarParams,
         input: CarInput,
         dt: f32,
-        world: &CollisionWorld,
+        world: &(impl TopDownWorld + ?Sized),
     ) -> Moved {
         debug_assert!(
             [
@@ -114,7 +116,7 @@ impl ArcadeCar {
         }
         let throttle = finite_or_zero(input.throttle).clamp(-1.0, 1.0);
         let steer = finite_or_zero(input.steer).clamp(-1.0, 1.0);
-        let ground = rate(world.class_at(self.pos).speed);
+        let ground = rate(world.ground_speed(self.pos));
         let (accel, brake) = (rate(params.accel), rate(params.brake));
 
         // Yaw by the forward speed on the old heading.

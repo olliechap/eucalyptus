@@ -574,7 +574,7 @@ Leaving `cpal` in past P3 is a trigger of its own: any underrun attributed to de
 - **Open question**: GPU acoustics (v3) need an rhi feature. This crate should consume a baked blob first. A GPU path is a render feature that writes the same probe struct, not a second propagation model.
 - **Proposed**: no new module. `euc_audio_types` and `euc_audio_world` are the sub-crates the header and README §6 already name.
 - **Open question: games without libopus** (AUD-12).
-  - **Resolution (delegated review, 2026-10-30):** `opus` is a default feature of `euc_audio_codec`, `euc_audio`, `euc_asset_pipeline` and `euc_client`; a game opts out with `default-features = false` and `snd.cook_opus: false`, so dev and packaged cooks agree, and Opus media meeting a build without the feature is an error naming both. `opus` means decode and `encode` means encode, so a later pure-Rust decoder (APIPE-08 follow-up 1) changes no names. See `reviews/loop-run-recommendations-decision.md`. Ollie marks this Decided.
+  - **Resolution (delegated review, 2026-10-30):** `opus` is a default feature of `euc_audio_codec`, `euc_audio`, `euc_asset_pipeline` and `euc_client`; a game opts out with `default-features = false` and `snd.cook_opus: false`, so dev and packaged cooks agree, and Opus media meeting a build without the feature is an error naming both. `opus` means decode and `encode` means encode, so a later pure-Rust decoder (APIPE-08 follow-up 1) changes no names. See `reviews/2d-engine-recommendations-decision.md`. Ollie marks this Decided.
 
 ## Design decisions
 

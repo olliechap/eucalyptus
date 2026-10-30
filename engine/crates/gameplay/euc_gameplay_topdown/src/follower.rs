@@ -1,8 +1,8 @@
 use euc_math::Vec2;
 use euc_nav::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
-use euc_tilemap::{CollisionWorld, Moved};
+use euc_tilemap::Moved;
 
-use crate::{body_radius, rate, remove_into, PIECE_RADII};
+use crate::{body_radius, rate, remove_into, TopDownGrid, TopDownWorld, PIECE_RADII};
 
 /// NAV-14's neighbour order: orthogonal, then diagonal.
 const STEPS: [(i32, i32); 8] = [
@@ -51,7 +51,7 @@ impl GridPathFollower {
     /// Keeps the old path when the new one is `Unreachable`. Returns the search's answer.
     pub fn plan(
         &mut self,
-        world: &CollisionWorld,
+        world: &(impl TopDownGrid + ?Sized),
         from: Vec2,
         to: Vec2,
         radius: f32,
@@ -88,11 +88,7 @@ impl GridPathFollower {
                 None => return GridPath::Unreachable,
             }
         };
-        let classes = world.classes();
-        let min_cost = (0..=255u8)
-            .filter_map(|v| classes.get(v).path_cost)
-            .filter(|c| c.is_finite() && *c >= 0.0)
-            .fold(f32::INFINITY, f32::min);
+        let min_cost = world.min_path_cost();
         let query = GridPathQuery {
             start,
             goal,
@@ -193,7 +189,7 @@ impl GridPathFollower {
 
 /// True only when a circle of `radius` can travel from `a` to `b` without touching a solid
 /// cell or any blocker: `move_circle` in pieces of at most [`PIECE_RADII`] radii.
-fn clear(world: &CollisionWorld, a: Vec2, b: Vec2, radius: f32) -> bool {
+fn clear(world: &(impl TopDownWorld + ?Sized), a: Vec2, b: Vec2, radius: f32) -> bool {
     let delta = b - a;
     let pieces = (delta.length() / (PIECE_RADII * radius))
         .ceil()
