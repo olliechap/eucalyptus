@@ -892,7 +892,7 @@ qa-lead approval (`goldens` is protected).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | todo |
+| P3c | M | REND-18 | review |
 
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
@@ -975,6 +975,15 @@ a zero heading); `direction_order_is_clockwise_on_screen` (with `clockwise: true
 
 **Review.** No game's direction order beyond `DOWN_CCW` as a named convenience; `font8x8` is
 reached only from `euc_renderer` (the deny ban); its MIT text reaches `euc_package`'s notices.
+
+**Built.** `canvas/sheet.rs` holds `DirectionOrder` (with `DOWN_CCW`) and `SpriteSheet`: `new`
+checks the frame against the texture and the direction count, `with_bounds` scans each frame's
+alpha, `direction_for` picks the nearest row in `rotated`'s angle convention, and `quad` places the
+anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves to
+`canvas/font.rs` and gains `BitmapFont::debug`, a 128x48 texture of `font8x8`'s basic table.
+`font8x8` is pinned at `=0.3.1` with no default features, and `deny.toml` bans it outside
+`euc_renderer`; `euc_package`'s notices take its MIT text through the standard texts. No golden
+changed. Provisional on: REND-18 (review).
 
 ### REND-23 Overlay insertion point
 
