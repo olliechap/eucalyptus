@@ -42,8 +42,8 @@ use crate::placeholder::{
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
     decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
-    f16_to_f32, f32_to_f16, AssetError, CompressedClip, PcmWav, Pixels, SceneIr, TextureIr,
-    TextureUsage,
+    f16_to_f32, f32_to_f16, import_sprite_sheet, AssetError, CompressedClip, PcmWav, Pixels,
+    SceneIr, SpriteSheetIr, TextureIr, TextureUsage,
 };
 #[cfg(feature = "mesh")]
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
@@ -458,6 +458,27 @@ impl Content {
         }
     }
 
+    /// A sprite sheet (APIPE-17): from a folder, imported from its `.sheet.json` and PNG as the
+    /// cook imports it; from a package, its cooked record.
+    pub fn sprite_sheet(&self, path: &str) -> Result<SpriteSheetIr, AssetError> {
+        let scope = LoadingScope::begin(format!("sprite sheet {path}"));
+        match self.locate(path, &[types::SPRITE_SHEET], "sprite_sheet")? {
+            Found::Folder => {
+                let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
+                let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+                let (sheet, _) =
+                    import_sprite_sheet(path, &bytes, importer.as_ref(), &mut |rel: &str| {
+                        self.fetch_path(rel, StreamCategory::Textures, &scope)
+                    })?;
+                Ok(sheet)
+            }
+            Found::Asset(id) => {
+                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
+                SpriteSheetIr::decode(&bytes).map_err(|e| context(path, e))
+            }
+        }
+    }
+
     /// A sound's PCM.
     pub fn sound(&self, path: &str) -> Result<PcmWav, AssetError> {
         Ok(self.sounds(&[path])?.remove(0))
@@ -536,6 +557,7 @@ impl Content {
                 types::SCENE => "scene",
                 types::TEXTURE => "texture",
                 types::AUDIO => "sound",
+                types::SPRITE_SHEET => "sprite_sheet",
                 _ => "read",
             };
             AssetError::Format(format!(
@@ -568,6 +590,7 @@ impl Content {
                     types::SCENE,
                     types::TEXTURE,
                     types::AUDIO,
+                    types::SPRITE_SHEET,
                     types::DATA,
                     types::FILE,
                 ];

@@ -48,9 +48,9 @@ use crate::mesh::{
 use crate::settings::{ColorImages, CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav, is_ktx2,
-    scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
-    OBJ_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav,
+    import_sprite_sheet, is_ktx2, scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION,
+    GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
 #[cfg(feature = "mesh")]
 use crate::{gltf_import, FbxWorker};
@@ -365,6 +365,11 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
         AssetFormat::Obj => Some((types::SCENE, "obj", OBJ_IMPORTER_VERSION)),
         AssetFormat::Wav => Some((types::AUDIO, "wav", AUDIO_IMPORTER_VERSION)),
         AssetFormat::Ron => Some((types::DATA, "ron", DATA_IMPORTER_VERSION)),
+        AssetFormat::SpriteSheet => Some((
+            types::SPRITE_SHEET,
+            "sprite_sheet",
+            SPRITE_SHEET_IMPORTER_VERSION,
+        )),
         _ => None,
     }
 }
@@ -928,6 +933,10 @@ impl Cooker {
                 );
             }
             db.retain_sub_assets(result.id, &keep);
+            // A sprite sheet's image is an input to its cook, never loaded through the sheet.
+            let builds_only = db
+                .get(result.id)
+                .is_some_and(|record| record.type_id == types::SPRITE_SHEET);
             let mut edges = Vec::new();
             for path in &result.references {
                 let id = match db.by_path(path) {
@@ -944,8 +953,8 @@ impl Cooker {
                     None => AssetId::from_path(path),
                 };
                 let kind = match importer_for(path) {
-                    Some(_) => EdgeKind::Hard,
-                    None => EdgeKind::Build,
+                    Some(_) if !builds_only => EdgeKind::Hard,
+                    _ => EdgeKind::Build,
                 };
                 edges.push((id, kind));
             }
@@ -1061,7 +1070,8 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
             format!(
                 "{GLTF_IMPORTER_VERSION}.{FBX_IMPORTER_VERSION}.{IMAGE_IMPORTER_VERSION}.\
                  {AUDIO_IMPORTER_VERSION}.{DATA_IMPORTER_VERSION}.{MESH_PROCESSOR_VERSION}.\
-                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}"
+                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}.\
+                 {SPRITE_SHEET_IMPORTER_VERSION}"
             )
             .as_bytes(),
         )
@@ -1357,6 +1367,31 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 &stem(&job.path),
                 job.bytes.clone(),
             ));
+        }
+        // A sprite sheet's PNG is read here, so it is a reference of the sheet. The texture is
+        // never block-compressed: pixel art keeps its exact texels.
+        types::SPRITE_SHEET => {
+            let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
+                let bytes = std::fs::read(ctx.content_root.join(rel))
+                    .map_err(|e| AssetError::Format(format!("{rel}: {e}")))?;
+                read_files.push((rel.to_string(), ContentHash::of(&bytes)));
+                Ok(bytes)
+            };
+            let (sheet, warnings) =
+                import_sprite_sheet(&job.path, &job.bytes, Some(&job.importer), &mut read)?;
+            out.warnings.extend(warnings);
+            let [w, h] = sheet.texture_size;
+            metrics.push((metrics::TEXTURE_PX.into(), f64::from(w.max(h))));
+            metrics.push((metrics::WIDTH.into(), f64::from(w)));
+            metrics.push((metrics::HEIGHT.into(), f64::from(h)));
+            if ctx.target.textures {
+                outputs.push(Output::main(
+                    job.id,
+                    types::SPRITE_SHEET,
+                    &stem(&job.path),
+                    sheet.encode(),
+                ));
+            }
         }
         // A plain file (a font, a script, a style sheet) is packed as it is.
         types::FILE => {

@@ -22,6 +22,8 @@ pub mod types {
     pub const DATA: &str = "euc.data";
     /// A cooked `.mphys` collider, a sub-asset of a scene beside its mesh (APIPE-15).
     pub const COLLIDER: &str = "euc.collider";
+    /// A cooked sprite sheet: a regridded RGBA8 texture and its clips (APIPE-17).
+    pub const SPRITE_SHEET: &str = "euc.sprite_sheet";
     /// A file the database tracks without knowing its type, such as a glTF's `.bin` buffer.
     pub const FILE: &str = "euc.file";
 }
