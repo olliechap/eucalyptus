@@ -19,6 +19,7 @@ use std::time::Instant;
 use crate::command::{ComputePassDesc, PassTimestamps};
 use crate::device::{Device, Readback};
 use crate::query::TimestampPool;
+use crate::queue::QueueKind;
 
 /// Timed passes per frame. Past it, [`Device::timed_pass`] returns `None` for the frame.
 pub const MAX_TIMED_PASSES: u32 = 64;
@@ -169,10 +170,9 @@ impl Device {
             return;
         };
         let bytes = u64::from(size) * 8;
-        let mut calibrated_at = None;
-        let mut slice = None;
-        // The copy rides in the resolve's own submit, in a slice pinned to the frame's end.
-        let serial = self.submit_with("euc_rhi.pass_timings", |encoder| {
+        let mut encoder = self.encoder_labeled(QueueKind::Graphics, "euc_rhi.pass_timings");
+        {
+            let encoder = &mut encoder;
             if calibrate {
                 // An empty pass is the one timestamp every adapter with timestamps can write.
                 encoder.begin_compute_pass(&ComputePassDesc {
@@ -186,14 +186,19 @@ impl Device {
                 encoder.resolve_timestamps(pool, CALIBRATION_SLOT, 1);
             }
             encoder.resolve_timestamps(pool, 0, slots);
-            slice = self
-                .readback_ring()
-                .alloc(bytes, Some(encoder.wgpu_encoder_mut()), |raw, dst, at| {
-                    raw.copy_buffer_to_buffer(&resolve, 0, dst, at, bytes);
-                })
-                .ok();
-            calibrated_at = calibrate.then(|| clock());
-        });
+        }
+        let calibrated_at = calibrate.then(|| clock());
+        let list = encoder.finish();
+        // The copy rides in the resolve's own submit, in a slice pinned to the frame's end and
+        // placed under the submit lock, so no frame end maps its chunk before the copy is in.
+        let mut copy = |raw: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, at: u64| {
+            raw.copy_buffer_to_buffer(&resolve, 0, dst, at, bytes);
+        };
+        let (serial, slice) = self.shared.timeline.submit_marked_reading(
+            vec![list.raw],
+            list.passes,
+            Some((bytes, &mut copy)),
+        );
         match slice {
             Some(slice) if serial != 0 => {
                 let readback = self.ring_readback(slice, bytes, serial);

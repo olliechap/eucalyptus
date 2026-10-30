@@ -359,6 +359,33 @@ fn readbacks_reuse_chunks() {
 }
 
 #[test]
+fn dropped_reads_release_their_chunks() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[3; 256]);
+    let mut grows_at_10 = None;
+    for frame in 0..100u64 {
+        let mut keep = device.read_buffer_async(buffer, 0, 64).unwrap();
+        // Dropped before its map lands.
+        drop(device.read_buffer_async(buffer, 64, 64).unwrap());
+        let late = device.read_buffer_async(buffer, 128, 64).unwrap();
+        assert_eq!(take(&device, &mut keep), vec![3; 64], "frame {frame}");
+        device.wait_idle().unwrap();
+        device.poll();
+        // Dropped after its map landed.
+        drop(late);
+        device.end_frame(frame);
+        device.wait_idle().unwrap();
+        let grows = device.readback_stats().grows;
+        match frame {
+            10 => grows_at_10 = Some(grows),
+            11.. => assert_eq!(Some(grows), grows_at_10, "frame {frame}"),
+            _ => {}
+        }
+    }
+    no_errors(&device);
+}
+
+#[test]
 fn readback_future_wakes_on_poll() {
     use std::future::Future;
     use std::sync::atomic::Ordering;

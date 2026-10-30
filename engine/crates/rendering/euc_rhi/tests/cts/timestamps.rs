@@ -400,7 +400,6 @@ fn pass_timer_makes_no_buffers() {
         return;
     };
     let mut after_first = None;
-    let mut resolved = 0;
     for frame in 0..300u64 {
         let before = device.submitted_serial();
         submit(&device, |encoder| {
@@ -415,15 +414,12 @@ fn pass_timer_makes_no_buffers() {
         device.end_frame(frame);
         // The test's own submit plus one for the frame's resolve and its readback copy.
         assert_eq!(device.submitted_serial(), before + 2, "frame {frame}");
-        resolved += device.take_resolved_passes().len();
-        // The frame pacing wait lands every frame but the newest `max_frames_in_flight`, so
-        // the ring holds at most that many frames' chunks plus the one being filled.
-        let grows = device.readback_stats().grows;
-        let most = u32::from(device.max_frames_in_flight()) + 2;
-        assert!(
-            grows <= most,
-            "frame {frame}: {grows} chunks, at most {most}"
-        );
+        // Retire the frame's chunk before the next frame: the copy completes and its map
+        // lands, taking the timings releases and unmaps it, and the next wait retires it.
+        device.wait_idle().unwrap();
+        assert_eq!(device.take_resolved_passes().len(), 2, "frame {frame}");
+        device.wait_idle().unwrap();
+        assert_eq!(device.readback_stats().grows, 1, "frame {frame}");
         let buffers = device.memory_report().buffers;
         assert_eq!(
             *after_first.get_or_insert(buffers),
@@ -431,6 +427,5 @@ fn pass_timer_makes_no_buffers() {
             "frame {frame}"
         );
     }
-    assert!(resolved > 0, "the timings landed");
     no_errors(&device);
 }

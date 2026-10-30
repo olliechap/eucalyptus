@@ -9,9 +9,11 @@
 //! A device-path read records its copy in the ring's pending list, which the next submit runs
 //! right after the staging ring's pending uploads, and then submits, so the copy is on the GPU
 //! before the call returns. A submit closes every open chunk; an unpinned chunk takes the
-//! submit's serial and is mapped once, whole. An in-stream slice (the pass timer's) is copied
-//! by the caller's encoder and pins its chunk until the frame's end, which gives it the newest
-//! serial and maps it.
+//! submit's serial and is mapped once, whole. An in-stream slice (the pass timer's) bumps from
+//! a chunk of its own, which device-path reads never share, is placed and copied under the
+//! submit lock as the submit's last command buffer, and pins its chunk until the frame's end,
+//! which gives it the newest serial and maps it. So no pinned chunk is mapped while a copy into
+//! it is still unsubmitted.
 //!
 //! This is the staging ring's rule with the mapping reversed: a chunk goes back to the free
 //! list only when its serial has completed, every slice in it has been taken or dropped, and it
@@ -180,14 +182,11 @@ impl Wakers {
         }
     }
 
-    /// Wakes every read once (a device loss). The lock is only tried, since the driver can
-    /// report the loss from inside a call that holds it.
+    /// Wakes every read once (a device loss). The lock is taken, not tried: it is held only to
+    /// insert, remove or collect, never across a driver call, so a loss reported from any call
+    /// can wait for it, and a tried lock would lose the wake.
     pub(crate) fn wake_all(&self) {
-        let Ok(slots) = self.slots.try_lock() else {
-            return;
-        };
-        let woken: Vec<Waker> = slots.values().map(|(_, w)| w.clone()).collect();
-        drop(slots);
+        let woken: Vec<Waker> = self.lock().values().map(|(_, w)| w.clone()).collect();
         woken.into_iter().for_each(Waker::wake);
     }
 
@@ -267,8 +266,10 @@ pub(crate) struct ReadbackCore {
     /// LIFO, so the hot set stays hot and the excess idles and trims.
     free: Vec<u32>,
     open: Vec<u32>,
-    /// The open pooled chunk new slices bump from.
+    /// The open pooled chunk device-path slices bump from.
     bump: Option<u32>,
+    /// The open pooled chunk in-stream slices bump from; device-path reads never share it.
+    pin_bump: Option<u32>,
     closing: Vec<u32>,
     pinned: Vec<u32>,
     in_flight: Vec<u32>,
@@ -295,6 +296,7 @@ impl ReadbackCore {
             free: Vec::new(),
             open: Vec::new(),
             bump: None,
+            pin_bump: None,
             closing: Vec::new(),
             pinned: Vec::new(),
             in_flight: Vec::new(),
@@ -318,24 +320,26 @@ impl ReadbackCore {
         self.pooled_bytes + self.dedicated_bytes
     }
 
-    fn fits(&self, padded: u64) -> bool {
-        self.bump.is_some_and(|id| {
+    fn fits(&self, bump: Option<u32>, padded: u64) -> bool {
+        bump.is_some_and(|id| {
             let chunk = &self.chunks[id as usize];
             round_up(chunk.used, READBACK_ALIGN) + padded <= chunk.size
         })
     }
 
-    /// Places a slice of `bytes` (at least 1). `in_stream` pins its chunk to the frame's end.
+    /// Places a slice of `bytes` (at least 1). `in_stream` pins its chunk to the frame's end;
+    /// in-stream and device-path slices bump from different chunks.
     pub fn alloc(&mut self, bytes: u64, in_stream: bool) -> Placement {
         let padded = round_up(bytes.max(1), 4);
         let mut created = None;
+        let bump = if in_stream { self.pin_bump } else { self.bump };
         let (id, offset) = if padded > READBACK_CHUNK_BYTES {
             let size = round_up(padded, DEDICATED_ROUND);
             let id = self.create(ChunkClass::Dedicated, size);
             created = Some(size);
             self.open.push(id);
             (id, 0)
-        } else if let Some(id) = self.bump.filter(|_| self.fits(padded)) {
+        } else if let Some(id) = bump.filter(|_| self.fits(bump, padded)) {
             (id, round_up(self.chunks[id as usize].used, READBACK_ALIGN))
         } else {
             let id = match self.free.pop() {
@@ -351,7 +355,11 @@ impl ReadbackCore {
                 }
             };
             self.open.push(id);
-            self.bump = Some(id);
+            if in_stream {
+                self.pin_bump = Some(id);
+            } else {
+                self.bump = Some(id);
+            }
             (id, 0)
         };
         let frame = self.frame;
@@ -436,6 +444,9 @@ impl ReadbackCore {
         if self.bump == Some(id) {
             self.bump = None;
         }
+        if self.pin_bump == Some(id) {
+            self.pin_bump = None;
+        }
         self.frame_reads = self.frame_reads.saturating_sub(1);
         self.destroy(id);
     }
@@ -447,6 +458,7 @@ impl ReadbackCore {
     /// Closes every open chunk ahead of a submit.
     pub fn begin_submit(&mut self) {
         self.bump = None;
+        self.pin_bump = None;
         for &id in &self.open {
             self.chunks[id as usize].state = ChunkState::Closing;
         }
@@ -672,6 +684,8 @@ impl ReadbackRing {
     /// Places a `bytes` slice and lets `record` copy into it (the chunk buffer, the slice's
     /// offset) under the ring lock: into the ring's pending list (`encoder` `None`), which the
     /// next submit runs, or into the caller's encoder, which pins the chunk to the frame's end.
+    /// An in-stream caller holds the submit lock and submits `encoder` in that same submit
+    /// (`Timeline::submit_marked_reading`), so no frame end maps the chunk first.
     pub(crate) fn alloc(
         &self,
         bytes: u64,
@@ -716,6 +730,22 @@ impl ReadbackRing {
             offset: placement.offset,
             gpu,
         })
+    }
+
+    /// Places an in-stream slice and records `record`'s copy into it in a command buffer of its
+    /// own. Called only by the timeline under the submit lock, which submits the buffer at once.
+    pub(crate) fn alloc_in_stream(
+        &self,
+        bytes: u64,
+        record: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer, u64),
+    ) -> Result<(RingSlice, wgpu::CommandBuffer), RhiError> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("euc_rhi.readback.in_stream"),
+            });
+        let slice = self.alloc(bytes, Some(&mut encoder), record)?;
+        Ok((slice, encoder.finish()))
     }
 
     fn create_chunk(&self, size: u64) -> Result<GpuChunk, RhiError> {
@@ -1027,6 +1057,30 @@ mod tests {
     }
 
     #[test]
+    fn in_stream_slices_never_share_a_chunk_with_device_path_reads() {
+        for in_stream_first in [false, true] {
+            let mut core = ReadbackCore::new();
+            let (read, timer) = if in_stream_first {
+                let timer = core.alloc(16, true);
+                (core.alloc(64, false), timer)
+            } else {
+                let read = core.alloc(64, false);
+                (read, core.alloc(16, true))
+            };
+            assert_ne!(
+                read.chunk, timer.chunk,
+                "in-stream first: {in_stream_first}"
+            );
+            assert_eq!(
+                submit(&mut core, 1),
+                vec![read.chunk],
+                "the device-path read maps at its submit (in-stream first: {in_stream_first})"
+            );
+            assert_eq!(core.end_frame(1).map, vec![timer.chunk]);
+        }
+    }
+
+    #[test]
     fn idle_readback_chunks_trim_after_300_frames() {
         let mut core = ReadbackCore::new();
         let slice = core.alloc(16, false);
@@ -1083,8 +1137,10 @@ mod tests {
         for seed in 0..2_000u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let mut core = ReadbackCore::new();
-            // Live slices: (chunk, generation, offset, size).
-            let mut live: Vec<(u32, u32, u64, u64)> = Vec::new();
+            // Live slices: (chunk, generation, offset, size, in-stream).
+            let mut live: Vec<(u32, u32, u64, u64, bool)> = Vec::new();
+            // Chunks with an in-stream copy recorded and not yet submitted.
+            let mut unsubmitted: Vec<u32> = Vec::new();
             let mut unmapped_owed: Vec<u32> = Vec::new();
             let (mut submitted, mut completed) = (0u64, 0u64);
             for _ in 0..60 {
@@ -1095,16 +1151,21 @@ mod tests {
                         } else {
                             4 + u64::from(rng.next_u32() % 8192)
                         };
-                        let p = core.alloc(bytes, rng.next_u32().is_multiple_of(5));
-                        for &(c, g, o, s) in &live {
+                        let in_stream = rng.next_u32().is_multiple_of(5);
+                        let p = core.alloc(bytes, in_stream);
+                        for &(c, g, o, s, _) in &live {
                             let overlap = c == p.chunk && o < p.offset + bytes && p.offset < o + s;
                             assert!(!(overlap && g == p.generation), "seed {seed}: slice reused");
                         }
-                        live.push((p.chunk, p.generation, p.offset, bytes));
+                        live.push((p.chunk, p.generation, p.offset, bytes, in_stream));
+                        if in_stream {
+                            unsubmitted.push(p.chunk);
+                        }
                     }
                     2 => {
                         submitted += 1;
                         submit(&mut core, submitted);
+                        unsubmitted.clear();
                     }
                     3 => {
                         core.end_frame(submitted);
@@ -1125,7 +1186,7 @@ mod tests {
                     }
                     5 if !live.is_empty() => {
                         let at = (rng.next_u32() as usize) % live.len();
-                        let (c, g, _, _) = live.swap_remove(at);
+                        let (c, g, _, _, _) = live.swap_remove(at);
                         if core.release(c, g) {
                             unmapped_owed.push(c);
                         }
@@ -1142,10 +1203,30 @@ mod tests {
                     let c = core.chunks[id as usize];
                     assert!(
                         live.iter()
-                            .all(|&(lc, lg, _, _)| lc != id || lg != c.generation),
+                            .all(|&(lc, lg, _, _, _)| lc != id || lg != c.generation),
                         "seed {seed}: a held chunk was freed"
                     );
                     assert_eq!(c.map, MapState::Idle, "seed {seed}: freed while mapped");
+                }
+                // A chunk holding a device-path slice is never pinned.
+                for &(lc, lg, _, _, in_stream) in &live {
+                    let c = core.chunks[lc as usize];
+                    if !in_stream && c.generation == lg {
+                        assert!(
+                            !c.pinned,
+                            "seed {seed}: a device-path read's chunk is pinned"
+                        );
+                    }
+                }
+                // No chunk is mapped while an in-stream copy into it is unsubmitted.
+                for &id in &unsubmitted {
+                    let c = core.chunks[id as usize];
+                    assert_eq!(c.map, MapState::Idle, "seed {seed}: mapped before its copy");
+                    assert_eq!(
+                        c.state,
+                        ChunkState::Open,
+                        "seed {seed}: closed before its copy"
+                    );
                 }
                 let stats = core.stats();
                 let pooled = core

@@ -161,21 +161,57 @@ fn a_new_device_after_loss_works() {
     assert!(device.lost_info().is_none());
 }
 
+/// Counts its wakes.
+struct CountWakes(std::sync::atomic::AtomicU32);
+
+impl std::task::Wake for CountWakes {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn a_pending_read_fails_when_the_device_is_lost() {
     use std::future::Future;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
     let Some(device) = device() else { return };
     let target = buffer(&device, "target");
     let mut read = device.read_buffer_async(target, 0, 16).expect("read");
     let mut awaited = device.read_buffer_async(target, 16, 16).expect("read");
+    let count = Arc::new(CountWakes(AtomicU32::new(0)));
+    let waker = Waker::from(Arc::clone(&count));
+    let mut cx = Context::from_waker(&waker);
+    // Polled before the GPU has run it, so its waker is stored.
+    let first = std::pin::Pin::new(&mut awaited).poll(&mut cx);
+    if first.is_ready() {
+        // The copy already landed on a fast adapter; the wake is then not owed.
+        return;
+    }
+    let before = count.0.load(Ordering::SeqCst);
     device.simulate_loss("driver reset (test)");
+    assert!(
+        count.0.load(Ordering::SeqCst) > before,
+        "the loss woke the waiting future"
+    );
     let got = read.try_take();
     assert!(matches!(got, Some(Err(RhiError::DeviceLost(_)))), "{got:?}");
     assert!(read.try_take().is_none(), "taken once");
-    let waker = std::task::Waker::noop();
-    let mut cx = std::task::Context::from_waker(waker);
     assert!(matches!(
         std::pin::Pin::new(&mut awaited).poll(&mut cx),
-        std::task::Poll::Ready(Err(RhiError::DeviceLost(_)))
+        Poll::Ready(Err(RhiError::DeviceLost(_)))
     ));
+}
+
+#[test]
+fn a_landed_read_is_refused_after_a_loss() {
+    let Some(device) = device() else { return };
+    let target = buffer(&device, "target");
+    let mut read = device.read_buffer_async(target, 0, 16).expect("read");
+    device.wait_idle().expect("idle");
+    device.poll();
+    device.simulate_loss("driver reset (test)");
+    let got = read.try_take();
+    assert!(matches!(got, Some(Err(RhiError::DeviceLost(_)))), "{got:?}");
 }

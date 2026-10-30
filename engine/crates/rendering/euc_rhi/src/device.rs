@@ -588,7 +588,9 @@ impl std::future::Future for Readback {
     type Output = Result<Vec<u8>, RhiError>;
 
     /// `Pending` until [`Readback::try_take`] would give `Some`; the chunk's map callback (or a
-    /// device loss) wakes the newest waker. A poll after `Ready` gives an error.
+    /// device loss) wakes the newest waker. A poll after `Ready` gives an error. A map callback can
+    /// run inside a submit, so the waker must only schedule its task, as every mainstream
+    /// executor's does, never poll it inline.
     fn poll(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,

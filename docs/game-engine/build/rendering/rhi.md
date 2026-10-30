@@ -32,7 +32,7 @@
   place takes a slice of pooled 256 KiB `MAP_READ` chunks, retired by the staging ring's rule with
   the mapping reversed; `Readback` and `TimestampReadback` are futures; the pass timer's copy rides
   in its resolve submit.
-- The conformance suite (RHI-09, review): 421 tests in `tests/cts/` against the public API only,
+- The conformance suite (RHI-09, review): 425 tests in `tests/cts/` against the public API only,
   on the software driver.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
@@ -710,6 +710,10 @@ impl std::future::Future for TimestampReadback {
 3. In-stream slices (crate-private; only the pass timer uses one here): the copy is recorded in
    the caller's encoder and the slice pins its chunk; `end_frame` and `wait_idle` give pinned
    chunks the newest submitted serial and map them, as staging does with in-stream slices.
+   An in-stream slice's chunk holds only in-stream slices; device-path reads never share it. A
+   pinned chunk is mapped at `end_frame` or `wait_idle` only once every in-stream copy into it
+   has been submitted; one whose copy is still unsubmitted waits for the next frame end.
+   (Added by `reviews/rhi22-pr239-review.md`, B1.)
 4. Retire: a chunk returns to the free list only when its serial has completed, every slice in
    it has been taken or dropped, and it has been unmapped. A mapping that fails destroys the
    chunk and counts `lost`.
@@ -724,9 +728,12 @@ impl std::future::Future for TimestampReadback {
    waker. Callbacks run inside `Device::poll`, `end_frame`, `wait_idle` and `wait`, so a future
    resolves only when the device is polled, and nothing spawns a thread or blocks. A poll after
    `Ready` returns `Ready(Err(RhiError::Readback("already taken")))`.
-7. Device loss: from the loss on, `try_take` and `poll` of a read whose bytes have not landed
-   return `Err(RhiError::DeviceLost(..))` instead of `None` forever, and every stored waker is
-   woken once.
+7. Device loss: from the loss on, `try_take` and `poll` of every read not yet taken return
+   `Err(RhiError::DeviceLost(..))`, whether or not its bytes had landed, instead of `None`
+   forever, and every stored waker is woken once. (Note, `reviews/rhi22-pr239-review.md` R2: the
+   module's contract is that every call after a loss returns `DeviceLost` or does nothing; after
+   a real loss `wgpu` runs no more map callbacks, and no backend promises what a lost device's
+   mapped memory holds.)
 8. The pass timer records its copy into a pinned in-stream slice inside its
    `submit_with("euc_rhi.pass_timings", ..)`, so a frame's timings take one submit, not two, and
    make no buffer after the first frame.
@@ -756,11 +763,23 @@ impl std::future::Future for TimestampReadback {
     woken by `Device::poll` after its serial completes, and resolves to the bytes. Values only,
     never a duration.
 - In `tests/cts/timestamps.rs`: `pass_timer_makes_no_buffers`: 300 frames of two timed passes;
+  each frame calls `end_frame`, then `wait_idle`, `take_resolved_passes` (which returns the
+  frame's two passes) and `wait_idle` again, so the frame's chunk is retired before the next;
   after the first frame `readback_stats().grows` and `memory_report().buffers` do not change,
-  and each frame's `submitted_serial` rises by the test's own submit plus one.
-- In `tests/lost.rs`: `a_pending_read_fails_when_the_device_is_lost`: start an async read,
-  `simulate_loss`, then `try_take` gives `Some(Err(RhiError::DeviceLost(_)))` and the future
-  resolves to the same.
+  and each frame's `submitted_serial` rises by the test's own submit plus one. (Note,
+  `reviews/rhi22-pr239-review.md` R1: without the explicit waits, how many frames' chunks are
+  held depends on when map callbacks land, so the count is bounded but not flat.)
+- In `tests/lost.rs`: `a_pending_read_fails_when_the_device_is_lost`: start two async reads and
+  poll one as a future with a counting waker; `simulate_loss`; the waker has been woken,
+  `try_take` of the other gives `Some(Err(RhiError::DeviceLost(_)))`, and the future resolves to
+  the same. `a_landed_read_is_refused_after_a_loss`: a read whose bytes landed before the loss
+  and that was not taken gives `DeviceLost` too.
+- In `src/readback.rs`: `in_stream_slices_never_share_a_chunk_with_device_path_reads` (a
+  device-path read then an in-stream slice, and the reverse, before one submit: the device-path
+  read's chunk is mapped at that submit).
+- In `tests/cts/readback.rs`: `dropped_reads_release_their_chunks`: every frame one read taken,
+  one dropped before its map lands and one after; `end_frame` and `wait_idle`;
+  `readback_stats().grows` does not rise after frame 10.
 - Unchanged and passing, files not edited: every test in `tests/cts/readback.rs` (including
   `an_async_read_carries_its_submit_serial`, `an_async_read_does_not_see_later_work` and
   `dropping_an_unfinished_read_is_harmless`), `tests/cts/timestamps.rs`, `tests/gpu.rs`,
@@ -805,7 +824,10 @@ Still open:
   outside the ring lock.
 - **Pass timer.** Its copy goes into a pinned slice inside its resolve submit, so a frame's
   timings take one submit. `end_frame` (through `end_staging_frame`) maps the pinned chunks at the
-  newest serial.
+  newest serial. In-stream slices bump from a chunk of their own, which device-path reads never
+  share, and `Timeline::submit_marked_reading` places the slice and records its copy under the
+  submit lock as the submit's last command buffer, so no other submit or frame end can map the
+  chunk before the copy is in (review B1).
 - **Taking and releasing.** A `Readback` holds its slice. `try_take` reads the chunk's map flag
   (set by the map callback), copies the range out, drops the view and releases the slice. The
   last release unmaps the chunk outside the lock, and a slice dropped before its mapping lands
@@ -815,27 +837,27 @@ Still open:
 - **Futures.** `Readback` and `TimestampReadback` are `Future`s. Wakers live in one `Wakers`
   table owned by the device's `LossState`: a chunk's map callback wakes its reads, and a loss
   wakes every read.
-- **Device loss.** From the loss on, a read not yet taken gives `RhiError::DeviceLost`. A read
-  whose map landed during the loss is refused too, since `simulate_loss`'s `destroy` completes
-  the maps.
+- **Device loss.** From the loss on, every read not yet taken gives `RhiError::DeviceLost`,
+  including one whose bytes had landed (R2). The loss wakes every stored waker under the
+  wakers' lock, taken rather than tried, so no wake is lost (review B2). After a loss nothing
+  retires; the ring's chunks are freed with the `Device` and the last `Readback`.
 - **In place.** `MemoryLocation::Readback` buffers are still mapped in place, and dropping such a
   read still cancels its map.
 - **Reporting.** `read_timestamp_pool_async` is gone. `ReadbackStats`, `READBACK_METRICS`,
   `publish_readback`, `Device::readback_stats` and the two `memory_report` rows are new.
 
 Tests:
-- 11 CPU-model tests in `src/readback.rs`;
-- `readbacks_reuse_chunks` and `readback_future_wakes_on_poll` in `cts/readback.rs`;
-- `pass_timer_makes_no_buffers` in `cts/timestamps.rs`;
-- `a_pending_read_fails_when_the_device_is_lost` in `tests/lost.rs`.
+- 12 CPU-model tests in `src/readback.rs`, including
+  `in_stream_slices_never_share_a_chunk_with_device_path_reads`; the invariant test also checks
+  that a chunk holding a device-path slice is never pinned and that no chunk is mapped while an
+  in-stream copy into it is unsubmitted;
+- `readbacks_reuse_chunks`, `readback_future_wakes_on_poll` and
+  `dropped_reads_release_their_chunks` in `cts/readback.rs`;
+- `pass_timer_makes_no_buffers` in `cts/timestamps.rs`, flat at one chunk over 300 frames;
+- `a_pending_read_fails_when_the_device_is_lost` and `a_landed_read_is_refused_after_a_loss` in
+  `tests/lost.rs`.
 
 Every earlier test in those files passes with nothing in it edited.
-
-One deviation from the Tests line. `pass_timer_makes_no_buffers` asserts `grows` stays at most
-`max_frames_in_flight + 2`, not that it is flat after the first frame. How many frames' chunks
-are held depends on when the map callbacks land, and in a full parallel run that varied over the
-first frames. The bound is what frame pacing guarantees: `end_frame`'s wait lands every frame but
-the newest `max_frames_in_flight`.
 
 Mutations:
 
@@ -846,6 +868,9 @@ Mutations:
 | Retire ignores the serial | 2 model tests |
 | Pinned chunks mapped at submit | `pinned_readback_chunks_wait_for_the_frame_end` |
 | 4-byte slice alignment | `shared_chunk_frees_after_its_last_slice` |
+| `Drop` does not release the ring slice (M2) | `dropped_reads_release_their_chunks` |
+| The loss wakes nobody (M13) | `a_pending_read_fails_when_the_device_is_lost` |
+| In-stream and device-path slices share one bump chunk (B1) | `in_stream_slices_never_share_a_chunk_with_device_path_reads`, `readback_alloc_and_retire_hold_their_invariants` |
 
 The `readback::` and `staging::` CTS tests and `tests/staging.rs` ran 5 times under `--release`
 with no failure.
