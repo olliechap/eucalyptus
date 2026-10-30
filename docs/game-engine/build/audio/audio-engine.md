@@ -283,7 +283,8 @@ step already builds the client without Opus; a pre-merge step `clippy no opus` (
 euc_audio_codec -p euc_audio -p euc_asset_pipeline --no-default-features -- -D warnings`) lints
 the libraries (not `--all-targets`, whose dev-dependencies turn Opus back on), and `test 2d
 client` (`cargo test -p euc_client --no-default-features --test client_2d`) and `test no opus
-cook` (`cargo test -p euc_asset_pipeline --no-default-features --lib -- opus`) run the no-Opus tests.
+cook` (`cargo test -p euc_asset_pipeline --no-default-features --lib -- opus`)
+run the no-Opus tests.
 
 **Settings.** `snd.cook_opus` (Project scope, live).
 
