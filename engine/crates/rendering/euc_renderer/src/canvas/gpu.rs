@@ -20,6 +20,12 @@ pub(super) enum Draw {
     Scale,
     /// An overlay's target over the output, premultiplied.
     Composite,
+    /// A point light into the light buffer (its own vertex layout).
+    Light,
+    /// An emissive mask into the light buffer.
+    Emissive,
+    /// The light buffer over the lit quads.
+    LightMultiply,
 }
 
 impl Draw {
@@ -47,8 +53,9 @@ pub(super) enum Source {
     White,
     /// A canvas texture.
     Texture(u32),
-    /// The coverage mask of the frame's `n`th drawn ink layer.
-    Ink(usize),
+    /// A texture an earlier canvas pass drew this frame: the drawn ink layers' coverage masks
+    /// by slot, then the light buffer.
+    Pass(usize),
     /// The texture the pass was handed: the canvas target, for the scale pass.
     Input,
 }
@@ -82,28 +89,45 @@ pub(super) fn pipeline(
     fs: &str,
     target: ColorTarget,
 ) -> Result<PipelineHandle, RenderError> {
-    let mut desc = GraphicsPipelineDesc::new(label, library.stage(SHADER, "vs"));
+    // Lights carry their falloff and bands after the tint.
+    let light = fs == "fs_light";
+    let mut desc = GraphicsPipelineDesc::new(
+        label,
+        library.stage(SHADER, if light { "vs_light" } else { "vs" }),
+    );
     desc.fragment = Some(library.stage(SHADER, fs));
+    let mut attributes = vec![
+        VertexAttribute {
+            location: 0,
+            format: VertexFormat::Float32x2,
+            offset: 0,
+        },
+        VertexAttribute {
+            location: 1,
+            format: VertexFormat::Float32x2,
+            offset: 8,
+        },
+        VertexAttribute {
+            location: 2,
+            format: VertexFormat::Float32x4,
+            offset: 16,
+        },
+    ];
+    if light {
+        attributes.push(VertexAttribute {
+            location: 3,
+            format: VertexFormat::Float32x2,
+            offset: 32,
+        });
+    }
     desc.vertex_buffers = vec![VertexBufferLayout {
-        stride: VERTEX_BYTES as u64,
+        stride: if light {
+            LIGHT_VERTEX_BYTES
+        } else {
+            VERTEX_BYTES
+        } as u64,
         step: VertexStepMode::Vertex,
-        attributes: vec![
-            VertexAttribute {
-                location: 0,
-                format: VertexFormat::Float32x2,
-                offset: 0,
-            },
-            VertexAttribute {
-                location: 1,
-                format: VertexFormat::Float32x2,
-                offset: 8,
-            },
-            VertexAttribute {
-                location: 2,
-                format: VertexFormat::Float32x4,
-                offset: 16,
-            },
-        ],
+        attributes,
     }];
     desc.color_targets = vec![target];
     desc.layouts = vec![layout];
@@ -149,7 +173,7 @@ pub(super) fn record(
         let texture = match batch.source {
             Source::White => Some(gpu.white),
             Source::Texture(t) => gpu.textures.get(&t).copied(),
-            Source::Ink(slot) => masks.get(slot).copied().flatten(),
+            Source::Pass(slot) => masks.get(slot).copied().flatten(),
             Source::Input => input,
         };
         let (Some(texture), Some(pipeline)) = (texture, gpu.pipeline(batch.draw, overlay)) else {
@@ -245,6 +269,42 @@ fn fs_ink_add(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_ink_mul(in: VsOut) -> @location(0) vec4<f32> {
     return multiply(ink(in));
+}
+struct LightIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) offset: vec2<f32>,
+    @location(2) colour: vec4<f32>,
+    @location(3) shape: vec2<f32>,
+}
+struct LightOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) offset: vec2<f32>,
+    @location(1) colour: vec4<f32>,
+    @location(2) shape: vec2<f32>,
+}
+@vertex
+fn vs_light(in: LightIn) -> LightOut {
+    var out: LightOut;
+    out.clip = vec4<f32>(in.pos, 0.0, 1.0);
+    out.offset = in.offset;
+    out.colour = in.colour;
+    out.shape = in.shape;
+    return out;
+}
+// A point light at a pixel: (1 - d / r) to the falloff, stepped into bands when asked.
+@fragment
+fn fs_light(in: LightOut) -> @location(0) vec4<f32> {
+    var t = clamp(1.0 - length(in.offset), 0.0, 1.0);
+    if (in.shape.y > 0.0) {
+        t = ceil(t * in.shape.y) / in.shape.y;
+    }
+    return vec4<f32>(in.colour.rgb * pow(t, in.shape.x), 0.0);
+}
+// The light buffer as a factor over the lit quads, clamped to 1 so a light never brightens past
+// a pixel's colour, even on an scRGB target.
+@fragment
+fn fs_lit(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(clamp(textureSample(tex, samp, in.uv).rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 @fragment
 fn fs_coverage(in: VsOut) -> @location(0) vec4<f32> {

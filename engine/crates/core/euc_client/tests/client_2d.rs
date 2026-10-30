@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use euc_client::{frame, run, start_game, Client, ClientDesc, EmptyCanvas, Game, FEATURES_2D};
-use euc_renderer::{CanvasFrame, CanvasQuad};
+use euc_renderer::{CanvasFrame, CanvasLight, CanvasLighting, CanvasQuad};
 
 fn desc() -> ClientDesc {
     let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
@@ -185,6 +185,74 @@ fn canvas_survives_device_loss_with_its_target() {
         at([1.5, 16.5]),
         [0, 0, 0],
         "the background outside the quad"
+    );
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    canvas.submit(frame);
+    client.render_2d(None).unwrap();
+    assert_eq!(client.capture().unwrap(), before);
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
+
+/// REND-20: the light buffer is a graph transient too, so a lit frame with an emissive mask draws
+/// the same after a device loss.
+#[test]
+fn lighting_survives_device_loss() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mask = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
+    let mut frame = CanvasFrame::new(32, 18);
+    frame.push(CanvasQuad::new(white, [0, 0, 1, 1], [0, 0]).sized([32, 18]));
+    frame.push(
+        CanvasQuad::new(white, [0, 0, 1, 1], [2, 2])
+            .sized([4, 4])
+            .with_emissive(mask),
+    );
+    frame.lighting = Some(CanvasLighting {
+        ambient: [0.1; 3],
+        lights: vec![CanvasLight::new([20.0, 9.0], 8.0, [0.8, 0.5, 0.2])],
+    });
+    canvas.submit(frame.clone());
+    client.render_2d(None).unwrap();
+    let before = client.capture().unwrap();
+    assert!(client
+        .renderer
+        .graph_json()
+        .unwrap()
+        .contains(euc_renderer::Canvas2dFeature::LIGHT));
+    // The lit frame is really lit before the loss, so the comparison after it is not two blanks.
+    let (w, h, rgba) = &before;
+    let scale = (w / 32).min(h / 18);
+    let (ox, oy) = ((w - 32 * scale) / 2, (h - 18 * scale) / 2);
+    let px = |x: u32, y: u32| {
+        let i = (((oy + y * scale + scale / 2) * w + ox + x * scale + scale / 2) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let ambient = px(30, 1);
+    assert!(
+        ambient[0] == ambient[1] && ambient[1] == ambient[2],
+        "{ambient:?}"
+    );
+    assert!(
+        ambient[0] > 0 && ambient[0] < 128,
+        "ambient only: {ambient:?}"
+    );
+    let lit = px(20, 9);
+    assert!(
+        lit[0] > lit[1] && lit[1] > lit[2],
+        "the light's colour: {lit:?}"
+    );
+    assert!(lit[0] > ambient[0] && lit[0] < 255, "{lit:?}");
+    assert_eq!(
+        px(3, 3),
+        [255; 3],
+        "the emissive mask lights its pixels fully"
     );
 
     client

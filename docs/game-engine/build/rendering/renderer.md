@@ -706,7 +706,7 @@ The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-19 | todo |
+| P3c | L | REND-19 | review |
 
 **Goal.** A canvas frame can be lit: a light buffer at canvas resolution holds an ambient colour,
 point lights and emissive masks, and multiplies the lit quads; HUD quads draw unlit after it.
@@ -778,8 +778,8 @@ pub fn light_at(lighting: &CanvasLighting, pixel: [u32; 2]) -> [f32; 3];
    square with the same formula in the shader; then each lit quad with an emissive mask draws
    the mask additively with the quad's own corners (REND-18's transform applies).
 3. Composite: at the HUD marker, before the grade, one full-canvas `Multiply` draw that samples
-   the light buffer clamped to [0, 1]. The canvas target is 8-bit, so lights brighten nothing
-   above its own colour; the spec says so.
+   the light buffer clamped to [0, 1], so lights brighten nothing above its own colour, whatever
+   the output's format (the canvas target is scRGB on an HDR output); the spec says so.
 4. Emissive masks are not depth-tested: a mask lights whatever lit quad ends up on its pixels,
    including one drawn over it later. The spec says so, and a game that needs it uses a HUD
    quad.
@@ -807,6 +807,8 @@ frame without lighting records what it did after REND-19; the two limitations (n
 past the base colour, masks not occluded) are in the spec; pixel snapping matches the CPU
 reference. No golden is added or changed; a golden that must change is its own commit and needs
 qa-lead approval (`goldens` is protected).
+
+No golden changed. Provisional on: REND-19 (review).
 
 ### REND-21 Palette-animated canvas textures
 

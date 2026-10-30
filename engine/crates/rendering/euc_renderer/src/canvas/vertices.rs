@@ -1,5 +1,6 @@
 //! The canvas's vertices: quads, ink stamps, the grade and the scale pass as batches.
 
+use super::light::snapped_centre;
 use super::*;
 
 /// Bytes per vertex: position (2), UV (2) and tint (4) as floats.
@@ -156,7 +157,7 @@ pub(super) fn build_vertices(
                     full,
                     whole,
                     layer.colour,
-                    Source::Ink(slot),
+                    Source::Pass(slot),
                     Draw::ink(layer.blend),
                 );
             }
@@ -167,6 +168,16 @@ pub(super) fn build_vertices(
         out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
     }
     inks_at(&mut out, lit);
+    // The light buffer comes after the ink masks among the pass inputs.
+    if frame.lighting.is_some() {
+        out.push(
+            full,
+            whole,
+            [1.0; 4],
+            Source::Pass(layers.len()),
+            Draw::LightMultiply,
+        );
+    }
     if let Some(grade) = frame.grade {
         if grade.multiply != [1.0; 3] {
             let [r, g, b] = grade.multiply;
@@ -192,6 +203,61 @@ pub(super) fn build_vertices(
     }
     for quad in &frame.quads[lit..] {
         out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
+    }
+    out.into_parts()
+}
+
+/// Bytes per light vertex: a vertex, then the falloff and the bands.
+pub(super) const LIGHT_VERTEX_BYTES: usize = 40;
+
+/// One quad per light over its bounding square, in the canvas target's clip space. The UV is
+/// the offset from the light's snapped centre over its radius, so the fragment at a pixel's
+/// centre has the distance [`light_at`] uses.
+pub(super) fn light_vertices(frame: &CanvasFrame, lighting: &CanvasLighting) -> Vec<f32> {
+    let to_clip = canvas_clip(frame);
+    let mut verts = Vec::with_capacity(lighting.lights.len() * 6 * 10);
+    for light in &lighting.lights {
+        if light.radius.is_nan() || light.radius <= 0.0 {
+            continue;
+        }
+        let [cx, cy] = snapped_centre(light.at);
+        let r = light.radius;
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        for i in [0usize, 1, 2, 0, 2, 3] {
+            let [ux, uy]: [f32; 2] = corners[i];
+            verts.extend_from_slice(&to_clip([cx + ux * r, cy + uy * r]));
+            verts.extend_from_slice(&[ux, uy]);
+            let [lr, lg, lb] = light.colour;
+            verts.extend_from_slice(&[lr, lg, lb, 1.0]);
+            verts.extend_from_slice(&[light.falloff.max(1e-3), light.bands as f32]);
+        }
+    }
+    verts
+}
+
+/// The emissive masks of the lit quads, into the light buffer. A HUD quad's mask, a missing
+/// mask and one of another size than the quad's texture are skipped.
+pub(super) fn emissive_vertices(
+    frame: &CanvasFrame,
+    sizes: &HashMap<u32, (u32, u32)>,
+) -> (Vec<f32>, Vec<Batch>) {
+    let to_clip = canvas_clip(frame);
+    let mut out = Vertices::default();
+    for quad in &frame.quads[..frame.lit_end()] {
+        let Some(mask) = quad.emissive else {
+            continue;
+        };
+        let (Some(own), Some(theirs)) = (sizes.get(&quad.texture.0), sizes.get(&mask.0)) else {
+            continue;
+        };
+        if own != theirs {
+            continue;
+        }
+        let masked = CanvasQuad {
+            texture: mask,
+            ..*quad
+        };
+        out.push_quad(&masked, sizes, &to_clip, quad.tint, Draw::Emissive);
     }
     out.into_parts()
 }

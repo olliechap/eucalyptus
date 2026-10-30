@@ -37,6 +37,7 @@ mod font;
 mod gpu;
 mod grade;
 mod ink;
+mod light;
 mod sheet;
 mod vertices;
 
@@ -45,6 +46,7 @@ pub use font::BitmapFont;
 use gpu::*;
 pub use grade::CanvasGrade;
 pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
+pub use light::{light_at, CanvasLight, CanvasLighting};
 pub use sheet::{DirectionOrder, SpriteSheet};
 use vertices::*;
 
@@ -77,6 +79,11 @@ pub struct CanvasQuad {
     /// `size` directly leaves it as it was.
     pub pivot: [f32; 2],
     pub blend: CanvasBlend,
+    /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
+    /// times the quad's tint is added to the light buffer under the quad. A quad that names its
+    /// own texture here is drawn at full brightness. Ignored on HUD quads; a mask whose size
+    /// differs from the colour texture's is skipped.
+    pub emissive: Option<CanvasTexture>,
 }
 
 impl CanvasQuad {
@@ -93,6 +100,7 @@ impl CanvasQuad {
             transform: IDENTITY,
             pivot: [src[2] as f32 * 0.5, src[3] as f32 * 0.5],
             blend: CanvasBlend::Alpha,
+            emissive: None,
         }
     }
 
@@ -138,6 +146,11 @@ impl CanvasQuad {
 
     pub fn blended(mut self, blend: CanvasBlend) -> Self {
         self.blend = blend;
+        self
+    }
+
+    pub fn with_emissive(mut self, mask: CanvasTexture) -> Self {
+        self.emissive = Some(mask);
         self
     }
 
@@ -193,6 +206,8 @@ pub struct CanvasFrame {
     /// `None` is no HUD.
     pub hud_from: Option<usize>,
     pub grade: Option<CanvasGrade>,
+    /// When set, lit quads (those before the HUD) are multiplied by the light buffer.
+    pub lighting: Option<CanvasLighting>,
 }
 
 impl CanvasFrame {
@@ -208,6 +223,7 @@ impl CanvasFrame {
             inks: Vec::new(),
             hud_from: None,
             grade: None,
+            lighting: None,
         }
     }
 
@@ -450,6 +466,8 @@ impl Canvas2dFeature {
     pub const SCALE_PASS: &'static str = "renderer.canvas2d.scale";
     /// The canvas-sized target the quads draw into.
     pub const TARGET: &'static str = "renderer.canvas2d.target";
+    /// The light buffer and the pass that fills it, on a lit frame.
+    pub const LIGHT: &'static str = "renderer.canvas2d.light";
 
     pub fn new() -> Self {
         Self {
@@ -588,6 +606,27 @@ impl RenderFeature for Canvas2dFeature {
             ),
             (Draw::Scale, false, ".scale", "fs", ColorTarget::new(format)),
             (
+                Draw::Light,
+                false,
+                ".light",
+                "fs_light",
+                ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
+            ),
+            (
+                Draw::Emissive,
+                false,
+                ".emissive",
+                "fs_add",
+                ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
+            ),
+            (
+                Draw::LightMultiply,
+                false,
+                ".lit",
+                "fs_lit",
+                blended(BlendMode::Multiply),
+            ),
+            (
                 Draw::Composite,
                 false,
                 ".composite",
@@ -718,6 +757,53 @@ impl RenderFeature for Canvas2dFeature {
                 },
             );
             masks.push(mask);
+        }
+        if let Some(lighting) = &frame.lighting {
+            let light = graph.create_texture(
+                Self::LIGHT,
+                GraphTextureDesc::new(frame.width, frame.height, Format::Rgba16Float),
+            );
+            let [r, g, b] = lighting.ambient.map(f64::from);
+            let lights = light_vertices(&frame, lighting);
+            let (emissive, emissive_batches) = emissive_vertices(&frame, &sizes);
+            let light_gpu = gpu.clone();
+            graph.add_pass(
+                Self::LIGHT,
+                InsertionPoint::Ui,
+                PassKind::Raster,
+                move |pass| {
+                    pass.color_target(0, light, LoadOp::Clear([r, g, b, 1.0]), StoreOp::Store);
+                    Box::new(move |ctx| {
+                        if !ctx.begin_render_pass() {
+                            return;
+                        }
+                        if let Ok(gpu) = light_gpu.lock() {
+                            if !lights.is_empty() {
+                                let batch = [Batch {
+                                    source: Source::White,
+                                    draw: Draw::Light,
+                                    first: 0,
+                                    count: (lights.len() * 4 / LIGHT_VERTEX_BYTES) as u32,
+                                }];
+                                record(&gpu, ctx.encoder, false, &lights, &batch, &[], None);
+                            }
+                            if !emissive.is_empty() {
+                                record(
+                                    &gpu,
+                                    ctx.encoder,
+                                    false,
+                                    &emissive,
+                                    &emissive_batches,
+                                    &[],
+                                    None,
+                                );
+                            }
+                        }
+                        ctx.end_render_pass();
+                    })
+                },
+            );
+            masks.push(light);
         }
         let (vertices, batches) = build_vertices(&frame, &sizes);
         let scale = scale_vertices(&frame, view.output_width, view.output_height);
@@ -984,7 +1070,7 @@ mod tests {
         let (_, batches) = build_vertices(&frame, &HashMap::from([(0, (1, 1))]));
         let inks = batches
             .iter()
-            .filter(|b| matches!(b.source, Source::Ink(_)))
+            .filter(|b| matches!(b.source, Source::Pass(_)))
             .count();
         assert_eq!(inks, MAX_INK_LAYERS);
         // An ink layer draws at its index, before the quad there, clamped to the HUD.
@@ -1003,12 +1089,44 @@ mod tests {
             order,
             [
                 Source::White,
-                Source::Ink(1),
+                Source::Pass(1),
                 Source::Texture(0),
-                Source::Ink(0),
+                Source::Pass(0),
                 Source::Texture(0),
             ]
         );
+    }
+
+    #[test]
+    fn hud_and_mismatched_masks_are_ignored() {
+        let (sprite, mask, small) = (CanvasTexture(0), CanvasTexture(1), CanvasTexture(2));
+        let sizes = HashMap::from([(0, (4, 4)), (1, (4, 4)), (2, (2, 2))]);
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [0, 0]).with_emissive(mask));
+        frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [4, 0]).with_emissive(small));
+        frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [0, 4]).with_emissive(CanvasTexture(9)));
+        frame.begin_hud();
+        frame.push(CanvasQuad::new(sprite, [0, 0, 4, 4], [4, 4]).with_emissive(mask));
+        let (_, batches) = emissive_vertices(&frame, &sizes);
+        // Only the first quad's mask: the others are of another size, missing, or on the HUD.
+        assert_eq!(
+            batches,
+            vec![batch(Source::Texture(1), Draw::Emissive, 0, 6)]
+        );
+        // Without lighting there is no light multiply; with it, one, before the HUD.
+        let (_, unlit) = build_vertices(&frame, &sizes);
+        assert!(!unlit.iter().any(|b| b.draw == Draw::LightMultiply));
+        frame.lighting = Some(CanvasLighting {
+            ambient: [0.5; 3],
+            lights: Vec::new(),
+        });
+        let (_, lit) = build_vertices(&frame, &sizes);
+        let draws: Vec<_> = lit.iter().map(|b| b.draw).collect();
+        assert_eq!(
+            draws,
+            [Draw::Alpha, Draw::Alpha, Draw::LightMultiply, Draw::Alpha]
+        );
+        assert_eq!(lit[2].source, Source::Pass(0));
     }
 
     #[test]
