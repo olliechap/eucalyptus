@@ -19,6 +19,7 @@ tools = ["dep:euc_agent_surface", "dep:serde_json", "test-scene"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
+# Cooked textures and PNG encoding only: no `mesh`, so a 2D client links no importer (KERN-18).
 euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
@@ -31,6 +32,8 @@ serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The preview tests load meshes from source.
+euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_io = { workspace = true }
 euc_renderer = { path = ".", features = ["test-scene"] }
 euc_verify = { workspace = true }

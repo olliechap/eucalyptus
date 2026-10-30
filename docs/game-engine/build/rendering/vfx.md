@@ -392,7 +392,7 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 |---|---|---|---|
 | P3c | S | REND-19 | todo |
 
-**Goal.** A 2D game spawns and steps sparks, casings, dust and smoke on its own tick from seeded
+**Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
 streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
 crate a 2D build links without the 3D stack.
 
@@ -405,21 +405,27 @@ edge is the pattern); `euc_renderer`'s canvas after REND-19 (`CanvasQuad`, `Canv
 Background (optional, outside this repository): 2D note 11.
 
 **Change.** A new crate `engine/crates/rendering/euc_vfx_canvas` (`side = "client"`, `ships =
-true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math` and `euc_renderer`
-only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
+true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math`, `euc_reflect`,
+`serde` and `euc_renderer` only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
 (`"euc_vfx_canvas": 3` and the peer `("euc_vfx_canvas", "euc_renderer")`, with a comment naming
-VFX-19); the VFX spec's Crate(s), Depends on, scope paragraph and Implementation status; the
-renderer spec's Used by (the new edge); `progress.md` VFX row.
+VFX-19); `euc_renderer`'s `CanvasBlend`, which REND-19 merged without serde, gains
+`Serialize`, `Deserialize` and `Reflect` derives (the renderer already depends on `euc_reflect`;
+`serde` joins its dependencies) so `CanvasParticleDesc` can carry it; the VFX spec's Crate(s),
+Depends on, scope paragraph and Implementation status; the renderer spec's Used by (the new edge)
+and Pixel canvas subsection (the derives); `progress.md` VFX row.
 
 **API.**
 
 ```rust
 // euc_vfx_canvas
-/// What one kind of particle looks like and how it moves. Distances are canvas pixels, times
-/// seconds, angles radians from +x toward +y (clockwise on screen).
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasParticleKind {
-    pub texture: CanvasTexture,
+/// How one kind of particle moves and looks over its life, as data: a game keeps it in a RON
+/// file or an asset and the studio can edit it, so it holds no GPU handle (the texture is given
+/// to `add_kind`). Distances are world metres (x right, y down, the math spec's 2D convention),
+/// times seconds, angles radians from +x toward +y (clockwise on screen); `push_quads` turns
+/// metres into canvas pixels with the `pixels_per_metre` it is given. Frame rectangles are
+/// texels, drawn one texel to a pixel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CanvasParticleDesc {
     /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
     /// sprite.
     pub frames: Vec<[u32; 4]>,
@@ -441,6 +447,13 @@ pub struct CanvasParticleKind {
     pub blend: CanvasBlend,
 }
 
+/// A kind ready to draw: its description and the canvas texture its frames are in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasParticleKind {
+    pub desc: CanvasParticleDesc,
+    pub texture: CanvasTexture,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ParticleKindId(pub u32);
 
@@ -457,9 +470,10 @@ impl CanvasParticles {
     pub fn is_empty(&self) -> bool;
     /// Particles not spawned because the capacity was full, since creation.
     pub fn dropped(&self) -> u64;
-    /// Pushes one quad per particle, oldest first, at `position - offset` rounded to whole
-    /// pixels (the frame's camera offset).
-    pub fn push_quads(&self, frame: &mut CanvasFrame, offset: [f32; 2]);
+    /// Pushes one quad per particle, oldest first, with its top-left at
+    /// `round((position - origin) × pixels_per_metre - size / 2)`; `origin` is the world point,
+    /// in metres, at the canvas's top-left.
+    pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32);
 }
 
 /// A steady source: `rate` particles a second at `at`, carrying the fraction between steps.
@@ -480,6 +494,9 @@ impl CanvasEmitter {
 **Steps.**
 1. The crate and its edges, as in Change. `euc_vfx_canvas` never depends on `euc_vfx`, and
    `euc_vfx` does not depend on it.
+   Stepping (`burst`, `step`, the emitter) uses `euc_math` types only and lives in its own
+   module; only `push_quads` and `CanvasParticleKind` touch `euc_renderer`, so the stepping can
+   later move to a crate without the renderer if a game needs it on a server.
 2. Each spawn draws its life, speed, angle and spin from `HashRng::new(seed)`, with `a` the spawn
    index (counted over the system's life, dropped spawns included) and one `StreamId` per field as
    `purpose`. So a dropped or retired particle never shifts another's values.
@@ -489,7 +506,7 @@ impl CanvasEmitter {
    beyond the frame's quad list.
 4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
    `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
-   `round(position - offset - size / 2)`.
+   `round((position - origin) × pixels_per_metre - size / 2)`.
 5. A full buffer drops new spawns and counts them; it never evicts.
 6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
    bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
@@ -498,13 +515,15 @@ impl CanvasEmitter {
 **Tests.**
 - `same_seed_same_particles` (two runs of 120 steps give equal quads).
 - `stepping_in_halves_matches_whole_steps_closely` (two 1/120 s steps against one 1/60 s step,
-  within 0.5 px over a second, documented as the integrator's tolerance).
+  within 0.5 px at 16 pixels per metre over a second, documented as the integrator's tolerance).
 - `spawns_do_not_shift_when_one_is_dropped`.
 - `gravity_is_y_down_and_angle_zero_moves_right`.
 - `particles_retire_at_end_of_life`.
 - `full_capacity_drops_and_counts`.
-- `quads_snap_to_whole_pixels_and_carry_blend`.
+- `quads_snap_to_whole_pixels_and_carry_blend` (at 16 pixels per metre, a particle at 1.5 m draws
+  at pixel 24 with the origin at 0).
 - `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
+- `desc_round_trips_through_ron` (a `CanvasParticleDesc` written and read back is equal).
 
 **Settings.** None.
 

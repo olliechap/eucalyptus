@@ -14,9 +14,11 @@ ships = true
 [features]
 default = ["world", "opus"]
 # The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
-# particles and post (`WorldFeatures`, `EmptyScene`). A 2D game turns default features off and
-# links only the pixel canvas, the UI, input, sound and settings (KERN-16).
+# particles and post (`WorldFeatures`, `EmptyScene`), and the mesh and scene importers. A 2D game
+# turns default features off and links only the pixel canvas, the UI, input, sound and settings
+# (KERN-16, KERN-18).
 world = [
+    "euc_asset_pipeline/mesh",
     "dep:euc_package",
     "euc_package/prewarm",
     "dep:euc_char_render",

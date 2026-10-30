@@ -108,7 +108,7 @@ are described as JSON Schema for agents, and are versioned.
 ```mermaid
 flowchart TB
     R["euc_reflect metadata<br/>#[script_api] on gameplay and engine types"] --> BG[euc_script_bindgen<br/>xtask codegen]
-    BG --> WIT[WIT interfaces<br/>meridian:game@x.y]
+    BG --> WIT[WIT interfaces<br/>euc:game@x.y]
     BG --> ND[Node descriptors<br/>for graph-tools]
     BG --> SH[Host shims<br/>Rust]
     BG --> SC[JSON Schemas + docs<br/>agent surface]
@@ -170,8 +170,8 @@ Full swap protocol (runs at an ECS sync point, world paused):
 
 ```text
 ModPackage / trial module
-  ├─ manifest.ron  {id, version, api: "meridian:game@1.4", capabilities: [...], deterministic: true}
-  ├─ module.wasm   (component model, WIT world "meridian:game/mod")
+  ├─ manifest.ron  {id, version, api: "euc:game@1.4", capabilities: [...], deterministic: true}
+  ├─ module.wasm   (component model, WIT world "euc:game/mod")
   └─ assets/...
 
 Load: verify signature → resolve API version (host supports N and N-1 majors) →
@@ -451,8 +451,8 @@ pub enum ScriptError {
 
 ## Data formats and schemas
 
-- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `euc_reflect`.
-- **WIT package `meridian:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
+- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "euc:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `euc_reflect`.
+- **WIT package `euc:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
 - **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`euc_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
 - **AOT artefact (`.mwasm-<platform>`)**: header `{magic "MWAOT", runtime_version, wasm_hash: ContentHash, platform, signature}` + native code; produced by the cook farm; signature checked at load.
 - **Hot reload snapshot**: in-memory only; `{type_path, schema_hash, rows: reflect binary}` per type.

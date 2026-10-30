@@ -1,10 +1,10 @@
 use euc_math::Vec2;
-use euc_tilemap::{CollisionWorld, Moved};
+use euc_tilemap::Moved;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     body_radius, clamp_length, clean, move_body, move_toward, rate, remove_into, stay, valid_dt,
-    Dir8,
+    Dir8, TopDownWorld,
 };
 
 /// How a walker moves: top speed on full-speed ground, and the rates it speeds up and slows
@@ -53,7 +53,7 @@ impl Walker {
         params: &WalkerParams,
         wish: Vec2,
         dt: f32,
-        world: &CollisionWorld,
+        world: &(impl TopDownWorld + ?Sized),
     ) -> Moved {
         debug_assert!(
             [params.max_speed, params.accel, params.brake, params.radius]
@@ -65,7 +65,7 @@ impl Walker {
             return stay(self.pos);
         }
         let wish = clamp_length(clean(wish), 1.0);
-        let ground = rate(world.class_at(self.pos).speed);
+        let ground = rate(world.ground_speed(self.pos));
         let target = wish * (rate(params.max_speed) * ground);
         let braking = wish == Vec2::ZERO || wish.dot(self.vel) < 0.0;
         let change = if braking {
