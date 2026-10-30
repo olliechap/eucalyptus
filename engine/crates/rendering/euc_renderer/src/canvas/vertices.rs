@@ -48,17 +48,28 @@ impl Vertices {
         }
     }
 
-    /// `quad` in canvas pixels through `to_clip`, if its texture exists.
+    /// `quad` in canvas pixels through `to_clip`, if its texture exists. An indexed texture
+    /// draws through its palette (or the quad's), and only in a quad draw.
     pub(super) fn push_quad(
         &mut self,
         quad: &CanvasQuad,
-        sizes: &HashMap<u32, (u32, u32)>,
+        known: &Known,
         to_clip: impl Fn([f32; 2]) -> [f32; 2],
         tint: [f32; 4],
         draw: Draw,
     ) {
-        let Some(&(tw, th)) = sizes.get(&quad.texture.0) else {
+        let Some(&(tw, th)) = known.sizes.get(&quad.texture.0) else {
             return;
+        };
+        let (source, draw) = match known.indexed.get(&quad.texture.0) {
+            None => (Source::Texture(quad.texture.0), draw),
+            Some(&own) => {
+                let Some(draw) = draw.indexed() else {
+                    return;
+                };
+                let palette = quad.palette.map_or(own, |p| p.0);
+                (Source::Indexed(quad.texture.0, palette), draw)
+            }
         };
         let [sx0, sy0, sw, sh] = quad.src;
         // A tiny inset keeps nearest sampling inside the source rectangle.
@@ -77,13 +88,29 @@ impl Vertices {
             quad.corners().map(to_clip),
             [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
             tint,
-            Source::Texture(quad.texture.0),
+            source,
             draw,
         );
     }
 
     pub(super) fn into_parts(self) -> (Vec<f32>, Vec<Batch>) {
         (self.verts, self.batches)
+    }
+}
+
+/// The live textures' sizes, and the indexed ones' palettes.
+#[derive(Clone, Default)]
+pub(super) struct Known {
+    pub(super) sizes: HashMap<u32, (u32, u32)>,
+    pub(super) indexed: HashMap<u32, u32>,
+}
+
+impl From<HashMap<u32, (u32, u32)>> for Known {
+    fn from(sizes: HashMap<u32, (u32, u32)>) -> Self {
+        Self {
+            sizes,
+            indexed: HashMap::new(),
+        }
     }
 }
 
@@ -115,14 +142,14 @@ pub(super) fn drawn_inks(frame: &CanvasFrame) -> Vec<usize> {
 pub(super) fn coverage_vertices(
     frame: &CanvasFrame,
     layer: &InkLayer,
-    sizes: &HashMap<u32, (u32, u32)>,
+    known: &Known,
 ) -> (Vec<f32>, Vec<Batch>) {
     let to_clip = canvas_clip(frame);
     let mut out = Vertices::default();
     for stamp in &layer.stamps {
         out.push_quad(
             stamp,
-            sizes,
+            known,
             &to_clip,
             [1.0, 1.0, 1.0, stamp.tint[3]],
             Draw::Coverage,
@@ -134,10 +161,7 @@ pub(super) fn coverage_vertices(
 /// The frame's vertices in the canvas target's clip space, and the runs that share a source
 /// and a draw: the background, the lit quads with each ink layer at its index, the grade, then
 /// the HUD quads.
-pub(super) fn build_vertices(
-    frame: &CanvasFrame,
-    sizes: &HashMap<u32, (u32, u32)>,
-) -> (Vec<f32>, Vec<Batch>) {
+pub(super) fn build_vertices(frame: &CanvasFrame, known: &Known) -> (Vec<f32>, Vec<Batch>) {
     let to_clip = canvas_clip(frame);
     let full = full_canvas(frame);
     let whole = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -165,7 +189,7 @@ pub(super) fn build_vertices(
     };
     for (k, quad) in frame.quads[..lit].iter().enumerate() {
         inks_at(&mut out, k);
-        out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
+        out.push_quad(quad, known, &to_clip, quad.tint, Draw::quad(quad.blend));
     }
     inks_at(&mut out, lit);
     // The light buffer comes after the ink masks among the pass inputs.
@@ -202,7 +226,7 @@ pub(super) fn build_vertices(
         }
     }
     for quad in &frame.quads[lit..] {
-        out.push_quad(quad, sizes, &to_clip, quad.tint, Draw::quad(quad.blend));
+        out.push_quad(quad, known, &to_clip, quad.tint, Draw::quad(quad.blend));
     }
     out.into_parts()
 }
@@ -242,16 +266,14 @@ pub(super) fn light_vertices(frame: &CanvasFrame, lighting: &CanvasLighting) -> 
 
 /// The emissive masks of the lit quads, into the light buffer. A HUD quad's mask, a missing
 /// mask and one of another size than the quad's texture are skipped.
-pub(super) fn emissive_vertices(
-    frame: &CanvasFrame,
-    sizes: &HashMap<u32, (u32, u32)>,
-) -> (Vec<f32>, Vec<Batch>) {
+pub(super) fn emissive_vertices(frame: &CanvasFrame, known: &Known) -> (Vec<f32>, Vec<Batch>) {
     let to_clip = canvas_clip(frame);
     let mut out = Vertices::default();
     for quad in &frame.quads[..frame.lit_end()] {
         let Some(mask) = quad.emissive else {
             continue;
         };
+        let sizes = &known.sizes;
         let (Some(own), Some(theirs)) = (sizes.get(&quad.texture.0), sizes.get(&mask.0)) else {
             continue;
         };
@@ -262,7 +284,7 @@ pub(super) fn emissive_vertices(
             texture: mask,
             ..*quad
         };
-        out.push_quad(&masked, sizes, &to_clip, quad.tint, Draw::Emissive);
+        out.push_quad(&masked, known, &to_clip, quad.tint, Draw::Emissive);
     }
     out.into_parts()
 }

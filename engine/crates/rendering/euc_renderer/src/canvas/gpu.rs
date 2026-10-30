@@ -1,6 +1,7 @@
 //! The canvas's GPU side: draws and their pipelines, what a batch samples, recording, and
 //! the shader.
 
+use super::palette::PALETTE_SHADER;
 use super::*;
 
 /// How one batch draws: its fragment entry and blend, by the target it draws into.
@@ -26,6 +27,10 @@ pub(super) enum Draw {
     Emissive,
     /// The light buffer over the lit quads.
     LightMultiply,
+    /// Indexed quads, read through their palette, in each blend.
+    IndexedAlpha,
+    IndexedAdditive,
+    IndexedMultiply,
 }
 
 impl Draw {
@@ -34,6 +39,17 @@ impl Draw {
             CanvasBlend::Alpha => Draw::Alpha,
             CanvasBlend::Additive => Draw::Additive,
             CanvasBlend::Multiply => Draw::Multiply,
+        }
+    }
+
+    /// The same quad draw from an indexed texture; `None` for draws that read RGBA only (ink
+    /// stamps and emissive masks).
+    pub(super) fn indexed(self) -> Option<Self> {
+        match self {
+            Draw::Alpha => Some(Draw::IndexedAlpha),
+            Draw::Additive => Some(Draw::IndexedAdditive),
+            Draw::Multiply => Some(Draw::IndexedMultiply),
+            _ => None,
         }
     }
 
@@ -53,6 +69,8 @@ pub(super) enum Source {
     White,
     /// A canvas texture.
     Texture(u32),
+    /// An indexed canvas texture and the palette it draws with.
+    Indexed(u32, u32),
     /// A texture an earlier canvas pass drew this frame: the drawn ink layers' coverage masks
     /// by slot, then the light buffer.
     Pass(usize),
@@ -64,16 +82,20 @@ pub(super) struct Gpu {
     pub(super) device: Device,
     pub(super) pipelines: HashMap<(Draw, bool), PipelineHandle>,
     pub(super) layout: BindGroupLayout,
+    /// Indices and palette, both read with `textureLoad`.
+    pub(super) palette_layout: BindGroupLayout,
     pub(super) sampler: Sampler,
     /// One white texel, for the solid background.
     pub(super) white: Texture,
     pub(super) textures: HashMap<u32, Texture>,
+    pub(super) palettes: HashMap<u32, Texture>,
 }
 
 /// Every canvas pipeline, by draw and by whether it draws into an overlay's target.
 pub(super) fn pipelines(
     device: &Device,
     layout: BindGroupLayout,
+    palette_layout: BindGroupLayout,
     format: Format,
 ) -> Result<HashMap<(Draw, bool), PipelineHandle>, RenderError> {
     let library = ShaderLibrary::new();
@@ -170,10 +192,43 @@ pub(super) fn pipelines(
             "fs",
             blended(BlendMode::Premultiplied),
         ),
+        (
+            Draw::IndexedAlpha,
+            false,
+            ".indexed",
+            "fs_indexed",
+            blended(BlendMode::Alpha),
+        ),
+        (
+            Draw::IndexedAlpha,
+            true,
+            ".indexed.premultiplied",
+            "fs_indexed_premultiplied",
+            blended(BlendMode::Premultiplied),
+        ),
+        (
+            Draw::IndexedAdditive,
+            false,
+            ".indexed.add",
+            "fs_indexed_add",
+            blended(BlendMode::Additive),
+        ),
+        (
+            Draw::IndexedMultiply,
+            false,
+            ".indexed.mul",
+            "fs_indexed_mul",
+            blended(BlendMode::Multiply),
+        ),
     ];
     let mut pipelines = HashMap::new();
     for (draw, overlay, suffix, fs, target) in table {
         let label = format!("renderer.canvas2d{suffix}");
+        let layout = if fs.starts_with("fs_indexed") {
+            palette_layout
+        } else {
+            layout
+        };
         pipelines.insert(
             (draw, overlay),
             pipeline(device, &library, layout, &label, fs, target)?,
@@ -201,13 +256,18 @@ pub(super) fn pipeline(
     fs: &str,
     target: ColorTarget,
 ) -> Result<PipelineHandle, RenderError> {
-    // Lights carry their falloff and bands after the tint.
+    // Lights carry their falloff and bands after the tint; indexed quads have their own shader.
     let light = fs == "fs_light";
+    let source = if fs.starts_with("fs_indexed") {
+        PALETTE_SHADER
+    } else {
+        SHADER
+    };
     let mut desc = GraphicsPipelineDesc::new(
         label,
-        library.stage(SHADER, if light { "vs_light" } else { "vs" }),
+        library.stage(source, if light { "vs_light" } else { "vs" }),
     );
-    desc.fragment = Some(library.stage(SHADER, fs));
+    desc.fragment = Some(library.stage(source, fs));
     let mut attributes = vec![
         VertexAttribute {
             location: 0,
@@ -282,13 +342,43 @@ pub(super) fn record(
     encoder.set_vertex_buffer(0, buffer, 0);
     let mut bound = None;
     for batch in batches {
-        let texture = match batch.source {
+        let bindings = match batch.source {
             Source::White => Some(gpu.white),
             Source::Texture(t) => gpu.textures.get(&t).copied(),
             Source::Pass(slot) => masks.get(slot).copied().flatten(),
             Source::Input => input,
+            Source::Indexed(..) => None,
+        }
+        .map(|texture| {
+            (
+                gpu.layout,
+                vec![
+                    BindingResource::Texture(texture),
+                    BindingResource::Sampler(gpu.sampler),
+                ],
+            )
+        });
+        // An indexed texture reads its palette; a quad whose palette is gone is skipped.
+        let bindings = match batch.source {
+            Source::Indexed(t, p) => {
+                gpu.textures
+                    .get(&t)
+                    .zip(gpu.palettes.get(&p))
+                    .map(|(&indices, &palette)| {
+                        (
+                            gpu.palette_layout,
+                            vec![
+                                BindingResource::Texture(indices),
+                                BindingResource::Texture(palette),
+                            ],
+                        )
+                    })
+            }
+            _ => bindings,
         };
-        let (Some(texture), Some(pipeline)) = (texture, gpu.pipeline(batch.draw, overlay)) else {
+        let (Some((layout, resources)), Some(pipeline)) =
+            (bindings, gpu.pipeline(batch.draw, overlay))
+        else {
             continue;
         };
         if bound != Some(pipeline) {
@@ -297,14 +387,7 @@ pub(super) fn record(
         }
         encoder.bind_transient(
             0,
-            &BindGroupDesc::sequential(
-                "renderer.canvas2d",
-                gpu.layout,
-                vec![
-                    BindingResource::Texture(texture),
-                    BindingResource::Sampler(gpu.sampler),
-                ],
-            ),
+            &BindGroupDesc::sequential("renderer.canvas2d", layout, resources),
         );
         encoder.draw(batch.count, 1, batch.first, 0);
     }

@@ -3,9 +3,9 @@
 
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{
-    light_at, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLight,
-    CanvasLighting, CanvasQuad, InkLayer, InstanceDesc, MaterialParams, MeshData, PipelineKind,
-    Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
+    cycle_palette, light_at, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade,
+    CanvasLight, CanvasLighting, CanvasQuad, InkLayer, InstanceDesc, MaterialParams, MeshData,
+    PipelineKind, Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
 };
 use euc_rhi::{Device, Format};
 
@@ -695,5 +695,150 @@ fn bad_lights_are_skipped_like_light_at() {
                 }
             }
         }
+    }
+}
+
+const FOUR: [[u8; 4]; 4] = [
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+    [0, 0, 255, 255],
+    [200, 100, 50, 255],
+];
+
+#[test]
+fn indexed_texture_draws_its_palette() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    let palette = canvas.add_palette(&FOUR).unwrap();
+    let t = canvas
+        .add_indexed_texture(4, 1, vec![3, 2, 1, 0], palette)
+        .unwrap();
+    let mut frame = CanvasFrame::new(4, 1);
+    frame.push(CanvasQuad::new(t, [0, 0, 4, 1], [0, 0]));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    for x in 0..4 {
+        let [cr, cg, cb, _] = FOUR[3 - x as usize];
+        assert_eq!(rgb(&image, 4, x, 0), [cr, cg, cb], "pixel {x}");
+    }
+}
+
+#[test]
+fn palette_update_changes_the_next_frame() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
+    let mut colours = FOUR.to_vec();
+    let palette = canvas.add_palette(&colours).unwrap();
+    let t = canvas
+        .add_indexed_texture(2, 1, vec![0, 1], palette)
+        .unwrap();
+    let mut frame = CanvasFrame::new(2, 1);
+    frame.push(CanvasQuad::new(t, [0, 0, 2, 1], [0, 0]));
+    canvas.submit(frame);
+    let before = capture(&mut r, &view);
+    assert_eq!(rgb(&before, 2, 0, 0), [255, 0, 0]);
+    assert_eq!(rgb(&before, 2, 1, 0), [0, 255, 0]);
+    cycle_palette(&mut colours, 0..2, 1);
+    canvas.update_palette(palette, &colours).unwrap();
+    let after = capture(&mut r, &view);
+    assert_eq!(rgb(&after, 2, 0, 0), [0, 255, 0]);
+    assert_eq!(rgb(&after, 2, 1, 0), [255, 0, 0]);
+}
+
+#[test]
+fn quad_palette_overrides_the_textures_own() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
+    let own = canvas.add_palette(&FOUR).unwrap();
+    let other = canvas.add_palette(&[[10, 20, 30, 255]]).unwrap();
+    let t = canvas.add_indexed_texture(1, 1, vec![0], own).unwrap();
+    let mut frame = CanvasFrame::new(2, 1);
+    frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [0, 0]));
+    frame.push(CanvasQuad::new(t, [0, 0, 1, 1], [1, 0]).with_palette(other));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 2, 0, 0), [255, 0, 0]);
+    assert_eq!(rgb(&image, 2, 1, 0), [10, 20, 30]);
+}
+
+#[test]
+fn rotated_indexed_quad_stays_on_the_grid() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 8, 8);
+    let palette = canvas.add_palette(&FOUR).unwrap();
+    let indices = vec![0, 1, 2, 3, 3, 2, 1, 0];
+    let rgba: Vec<u8> = indices.iter().flat_map(|&i| FOUR[i as usize]).collect();
+    let indexed = canvas.add_indexed_texture(4, 2, indices, palette).unwrap();
+    let plain = canvas.add_texture(4, 2, rgba).unwrap();
+    let draw = |texture| {
+        let mut frame = CanvasFrame::new(8, 8);
+        frame.push(
+            CanvasQuad::new(texture, [0, 0, 4, 2], [2, 3]).rotated(std::f32::consts::FRAC_PI_2),
+        );
+        frame
+    };
+    canvas.submit(draw(plain));
+    let want = capture(&mut r, &view);
+    canvas.submit(draw(indexed));
+    let got = capture(&mut r, &view);
+    assert_eq!(got, want);
+    // The turned quad is two pixels wide and four tall about its centre (4, 4).
+    assert_eq!(rgb(&got, 8, 3, 2), rgb(&want, 8, 3, 2));
+    assert_ne!(rgb(&got, 8, 3, 2), rgb(&got, 8, 0, 0));
+}
+
+#[test]
+fn indexed_quads_blend_like_rgba() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let colour = [200, 100, 50, 160];
+    // Each blend in a 4-pixel square, side by side.
+    let with = |base: &CanvasFrame, texture| {
+        let mut frame = base.clone();
+        let blends = [
+            CanvasBlend::Alpha,
+            CanvasBlend::Additive,
+            CanvasBlend::Multiply,
+        ];
+        for (x, blend) in blends.into_iter().enumerate() {
+            frame.push(
+                CanvasQuad::new(texture, [0, 0, 1, 1], [x as i32 * 4, 0])
+                    .sized([4, 4])
+                    .tinted([0.5, 1.0, 0.8, 0.9])
+                    .blended(blend),
+            );
+        }
+        frame
+    };
+    let mut own = CanvasFrame::new(12, 4);
+    own.clear = [0.4, 0.5, 0.6, 1.0];
+    let (r, canvas, view) = canvas_2d(&device, 12, 4);
+    let (world_r, world_canvas, world_view) = world_with_canvas(&device);
+    // On the canvas's own background, and premultiplied over a world.
+    for (mut r, canvas, view, base) in [
+        (r, canvas, view, own),
+        (
+            world_r,
+            world_canvas,
+            world_view,
+            CanvasFrame::new(12, 4).over_world(),
+        ),
+    ] {
+        let palette = canvas.add_palette(&[[0; 4], colour]).unwrap();
+        let indexed = canvas.add_indexed_texture(1, 1, vec![1], palette).unwrap();
+        let plain = canvas.add_texture(1, 1, colour.to_vec()).unwrap();
+        canvas.submit(with(&base, plain));
+        let want = capture(&mut r, &view);
+        canvas.submit(with(&base, indexed));
+        assert_eq!(capture(&mut r, &view), want);
     }
 }

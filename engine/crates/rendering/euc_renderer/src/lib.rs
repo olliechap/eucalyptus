@@ -36,10 +36,10 @@ pub use agent_surface::{
     RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
 };
 pub use canvas::{
-    canvas_to_window, canvas_viewport, light_at, soft_disc_rgba, window_to_canvas, BitmapFont,
-    Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLight, CanvasLighting,
-    CanvasQuad, CanvasScale, CanvasTexture, DirectionOrder, InkLayer, SpriteSheet, MAX_INK_LAYERS,
-    SOFT_DISC_SIZE,
+    canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
+    BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLight,
+    CanvasLighting, CanvasPalette, CanvasQuad, CanvasScale, CanvasTexture, DirectionOrder,
+    InkLayer, SpriteSheet, MAX_INK_LAYERS, PALETTE_ENTRIES, SOFT_DISC_SIZE,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,

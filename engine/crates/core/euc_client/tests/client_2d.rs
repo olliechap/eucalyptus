@@ -267,6 +267,53 @@ fn lighting_survives_device_loss() {
     assert!(client.renderer.device().take_validation_errors().is_empty());
 }
 
+/// Palettes and indexed textures come back after a device loss with the palette's latest
+/// colours (REND-21).
+#[test]
+fn palettes_survive_device_loss() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let palette = canvas
+        .add_palette(&[[255, 0, 0, 255], [0, 0, 255, 255]])
+        .unwrap();
+    let indexed = canvas
+        .add_indexed_texture(2, 1, vec![0, 1], palette)
+        .unwrap();
+    let mut frame = CanvasFrame::new(32, 18);
+    frame.push(CanvasQuad::new(indexed, [0, 0, 2, 1], [0, 0]).sized([32, 18]));
+    canvas.submit(frame.clone());
+    client.render_2d(None).unwrap();
+    // The update after the first upload is what must come back.
+    let mut colours = vec![[255, 0, 0, 255], [0, 0, 255, 255]];
+    euc_renderer::cycle_palette(&mut colours, 0..2, 1);
+    canvas.update_palette(palette, &colours).unwrap();
+    canvas.submit(frame.clone());
+    client.render_2d(None).unwrap();
+    let before = client.capture().unwrap();
+    let (w, h, rgba) = &before;
+    let px = |x: u32| {
+        let i = (((h / 2) * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    assert_eq!(
+        px(w / 4),
+        [0, 0, 255],
+        "the left half reads the cycled entry 0"
+    );
+    assert_eq!(px(w * 3 / 4), [255, 0, 0], "the right half reads entry 1");
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    canvas.submit(frame);
+    client.render_2d(None).unwrap();
+    assert_eq!(client.capture().unwrap(), before);
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
+
 /// With pass timing on, the frame gauges carry the GPU time once timings come back; with it
 /// off there is no GPU gauge, and the registry's snapshot says the row is not measured.
 #[test]
