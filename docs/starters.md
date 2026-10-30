@@ -26,6 +26,15 @@ starter repository or commit, such as a branch before it merges. It needs the ne
 git credential the first time, so it is not a pre-merge step. The nightly pipeline runs it with
 `--skip-offline`, which skips it with a message when the starter cannot be fetched.
 
+A skipped run proves nothing: the P3c gate and every bump run starter-check without
+--skip-offline, and only `starter-check <id>: ok` counts. --skip-offline covers only fetching the
+starter; a Cargo network failure still fails the check.
+
+Every cargo step runs with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and no terminal
+input, and the check folder's `.cargo/config.toml` sets `[net] git-fetch-with-cli = true`, so a
+fetch that needs a credential fails instead of waiting. A manual run has no overall timeout; the
+nightly pipeline gives it 60 minutes.
+
 When it fails, either change the engine so the starter still builds, or change the starter in
 its repository and bump it as below.
 
