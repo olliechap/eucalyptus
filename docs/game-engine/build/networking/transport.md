@@ -18,7 +18,7 @@
 - `euc_transport` depends on `euc_platform` with default features, so it builds winit and gilrs
   (RFC-002; PLAT-01 fixes it).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, PMTU discovery, the QUIC
-  control plane, relays and NAT traversal, the `NetCodec` derive, packet log and dissector, the agent
+  control plane, relays and NAT traversal, packet log and dissector, the agent
   surface. `net.allow_insecure` and the dev-token setting wait for session settings. Settings: 19
   keys, 10 live.
 
@@ -28,20 +28,37 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REFL-02 | todo |
+| P3b | M | REFL-04 | review |
 
 **Goal.** `#[derive(NetCodec)]` writes and reads structs and enums with field quantisation from
 reflection attributes, with a delta form against a baseline.
 
-**Read first.** Module spec bit packing section; REFL-02's attribute syntax; REFL-04's `#[net(..)]`
-storage and the attribute value grammar in the reflection spec (`derive(NetCodec)` declares `net`
-and owns the `net` key set); `euc_math` `BitWriter`.
+**Read first.** Module spec bit packing section; REFL-04's `#[net(..)]` storage and the reflection
+spec's attribute value grammar; `derive(NetCodec)` declares `net` as a helper and owns the `net`
+key set (REFL-04 decision, TRAN-01 decision `reviews/tran01-design-decision.md`); `euc_math`
+`BitWriter`.
 
-**Tests.** Round-trip property tests per shape; random-bytes robustness on decode; `bench_bitpack`.
+**Tests.** The list in section 9 of the TRAN-01 decision: key table and errors, canonical text,
+the wire golden, round trips per shape, quantisation, deltas, hostile input, no allocation, the
+runtime parser and agreement check, `compile_fail` doctests for each key error, and
+`bench_bitpack`.
 
-**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_transport -p euc_transport_macros -p euc_transport_attrs -p euc_math`;
+`cargo test --release -p euc_transport -- --ignored bench_bitpack` (median reported in the PR, not
+committed); `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- budgets-sync --check` (no
+problem line names `euc_transport`); `cargo run -p xtask -- ci`.
 
-**Review.** Decode never panics or allocates without a bound.
+**Review.** Decode never panics or allocates without a bound. The keys table is the only place a
+key's meaning lives (the derive and the runtime both call it). The wire golden test pins the
+layout. A person reviews the wire layout (transport spec, Human review required).
+
+Resolution (delegated review, 2026-10-29): crates, layers, key semantics and the baseline as in
+`reviews/tran01-design-decision.md`.
+
+**Built.** `#[derive(NetCodec)]` in `euc_transport_macros`, the `net` key table, canonical-text
+parser and codec plan in `euc_transport_attrs`, and the runtime parser and `check_net_plan` in
+`euc_transport`, as `reviews/tran01-design-decision.md` sets out; wire goldens pin the full and
+delta layouts. Provisional on: REFL-04 (review), REFL-02 (review).
 
 ### TRAN-02 Batched server IO
 

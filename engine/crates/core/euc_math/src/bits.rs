@@ -33,6 +33,7 @@ pub const fn bits_for(span: u64) -> u32 {
     64 - span.leading_zeros()
 }
 
+#[inline]
 fn mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX
@@ -74,11 +75,13 @@ impl<'a> BitWriter<'a> {
         }
     }
 
+    #[inline]
     fn capacity_bits(&self) -> u64 {
         self.buf.len() as u64 * 8
     }
 
     /// Writes the low `bits` bits of `value` (0 to 64). Higher bits must be zero.
+    #[inline]
     pub fn write_bits(&mut self, value: u64, bits: u32) -> Result<(), BitError> {
         if bits > 64 || (bits < 64 && value >> bits != 0) {
             return Err(BitError::OutOfRange);
@@ -95,6 +98,7 @@ impl<'a> BitWriter<'a> {
         Ok(())
     }
 
+    #[inline]
     fn push(&mut self, value: u64, bits: u32) {
         if bits == 0 {
             return;
@@ -114,11 +118,13 @@ impl<'a> BitWriter<'a> {
         }
     }
 
+    #[inline]
     pub fn write_bool(&mut self, v: bool) -> Result<(), BitError> {
         self.write_bits(u64::from(v), 1)
     }
 
     /// Writes `v` in `min..=max` with the fewest bits that hold the range.
+    #[inline]
     pub fn write_ranged_u32(&mut self, v: u32, min: u32, max: u32) -> Result<(), BitError> {
         if min > max || v < min || v > max {
             return Err(BitError::OutOfRange);
@@ -127,6 +133,7 @@ impl<'a> BitWriter<'a> {
     }
 
     /// Writes an unsigned varint in 7-bit groups, each followed by a continue bit.
+    #[inline]
     pub fn write_varuint(&mut self, mut v: u64) -> Result<(), BitError> {
         loop {
             let group = v & 0x7f;
@@ -140,11 +147,13 @@ impl<'a> BitWriter<'a> {
     }
 
     /// Writes a signed varint: zig-zag, then 7-bit groups.
+    #[inline]
     pub fn write_varint(&mut self, v: i64) -> Result<(), BitError> {
         self.write_varuint(zigzag(v))
     }
 
     /// Writes `v` clamped to `[min, max]`, quantised to `bits` bits (round to nearest).
+    #[inline]
     pub fn write_quantized_f32(
         &mut self,
         v: f32,
@@ -181,6 +190,7 @@ impl<'a> BitWriter<'a> {
         Ok(())
     }
 
+    #[inline]
     pub fn bits_written(&self) -> u64 {
         self.bits
     }
@@ -226,6 +236,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline]
     fn refill(&mut self) {
         while self.scratch_bits <= 56 {
             let Some(&b) = self.buf.get(self.next_byte) else {
@@ -237,6 +248,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline]
     fn pull(&mut self, bits: u32) -> u64 {
         if bits == 0 {
             return 0;
@@ -250,6 +262,7 @@ impl<'a> BitReader<'a> {
     }
 
     /// Reads `bits` bits (0 to 64).
+    #[inline]
     pub fn read_bits(&mut self, bits: u32) -> Result<u64, BitError> {
         if bits > 64 {
             return Err(BitError::OutOfRange);
@@ -266,11 +279,13 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline]
     pub fn read_bool(&mut self) -> Result<bool, BitError> {
         Ok(self.read_bits(1)? != 0)
     }
 
     /// Reads a value written by [`BitWriter::write_ranged_u32`] with the same range.
+    #[inline]
     pub fn read_ranged_u32(&mut self, min: u32, max: u32) -> Result<u32, BitError> {
         if min > max {
             return Err(BitError::OutOfRange);
@@ -284,6 +299,7 @@ impl<'a> BitReader<'a> {
     }
 
     /// Reads an unsigned varint. More than ten groups is malformed.
+    #[inline]
     pub fn read_varuint(&mut self) -> Result<u64, BitError> {
         let mut v = 0u64;
         for group in 0..10u32 {
@@ -300,11 +316,13 @@ impl<'a> BitReader<'a> {
         Err(BitError::OutOfRange)
     }
 
+    #[inline]
     pub fn read_varint(&mut self) -> Result<i64, BitError> {
         Ok(unzigzag(self.read_varuint()?))
     }
 
     /// Reads a value written by [`BitWriter::write_quantized_f32`] with the same range and bits.
+    #[inline]
     pub fn read_quantized_f32(&mut self, min: f32, max: f32, bits: u32) -> Result<f32, BitError> {
         if bits == 0 || bits > 32 {
             return Err(BitError::OutOfRange);
@@ -340,6 +358,7 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
+    #[inline]
     pub fn bits_remaining(&self) -> u64 {
         self.remaining
     }
