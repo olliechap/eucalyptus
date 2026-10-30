@@ -390,7 +390,7 @@ points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | REND-19 | todo |
+| P3c | S | REND-19 | review |
 
 **Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
 streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
@@ -471,8 +471,8 @@ impl CanvasParticles {
     /// Particles not spawned because the capacity was full, since creation.
     pub fn dropped(&self) -> u64;
     /// Pushes one quad per particle, oldest first, with its top-left at
-    /// `round((position - origin) × pixels_per_metre - size / 2)`; `origin` is the world point,
-    /// in metres, at the canvas's top-left.
+    /// `floor(position × pixels_per_metre) - floor(origin × pixels_per_metre) - size / 2` (snapped in world space, as GAME-33's camera snaps); `origin` is the
+    /// world point, in metres, at the canvas's top-left.
     pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32);
 }
 
@@ -506,7 +506,9 @@ impl CanvasEmitter {
    beyond the frame's quad list.
 4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
    `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
-   `round((position - origin) × pixels_per_metre - size / 2)`.
+   `floor(position × pixels_per_metre) - floor(origin × pixels_per_metre) - size / 2` (integer `size / 2`), so particles snap with tiles and
+   sprites when the camera slides by part of a pixel. A `pixels_per_metre` that is not finite and
+   positive draws nothing, and nor does a particle whose position is not finite.
 5. A full buffer drops new spawns and counts them; it never evicts.
 6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
    bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
@@ -537,6 +539,30 @@ KERN-16's 2D-forbidden crates (`euc_char_render`, `euc_lighting`, `euc_env_rende
 - The spec states it is separate from the GPU system's CPU simulation target.
 - `engine/layers.ron` is protected: the architect (or a delegated reviewer's protected-area review)
   approves the row and the peer edge, and both module specs name the edge.
+
+**Built.** `engine/crates/rendering/euc_vfx_canvas` with the API above, its workspace member and
+dependency, and the `layers.ron` row and `("euc_vfx_canvas", "euc_renderer")` peer edge, each with
+a VFX-19 comment. Spawning and stepping live in `sim.rs`, on `euc_math` and the description's
+motion fields; `blend` splits off if the stepping moves to a crate without the renderer.
+`CanvasBlend` derives `Serialize`, `Deserialize` and `Reflect` in `euc_renderer`'s
+`canvas/blend.rs`, which gains its `serde` dependency. `cargo tree -p euc_vfx_canvas -e normal`
+lists none of KERN-16's 2D-forbidden crates. Tested by the nine tests above and
+`spin_turns_quads_clockwise_about_their_centre`. A kind id this system did not hand out spawns
+nothing. The VFX spec's Crate(s), Depends on, scope and Implementation status, the renderer spec's
+Used by and Pixel canvas subsection, and the `progress.md` VFX row say so.
+Review fixes (`reviews/vfx19-pr267-review.md`): quads snap in world space, as GAME-33's
+`FollowCamera2d` does (R1; the plan's `round((position - origin) × pixels_per_metre)` drifted a
+pixel against tiles in 15 of 32 sub-pixel camera positions); `burst` spawns up to the free space
+and counts the rest as dropped at once, and an emitter skips a rate times step that is not finite
+and positive (R2); `push_quads` skips broken scales, origins and positions (N1); the slide test compares against `euc_gameplay_topdown::world_to_px` (a dev-dependency) at three positions on both axes with an odd frame, and fails with the old rounding put back (R3); the crate denies the
+determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
+`quads_snap_with_the_camera_when_it_slides_by_part_of_a_pixel`,
+`a_huge_burst_into_a_full_set_is_counted_at_once`, `an_emitter_ignores_a_broken_rate_or_step`,
+`broken_positions_and_scales_draw_nothing`, `drag_slows_by_its_exponential`,
+`headings_spread_either_side_and_streams_are_separate` and
+`retiring_keeps_the_survivors_in_spawn_order` (N3). Follow-ups: an `euc_vfx_canvas` row in
+`server::LEAN` (N5); the floor rule in `euc_math`, shared by the camera, sprites and particles, a
+per-kind draw scale, and age offsets for spawns within one emitter step (N6).
 
 ## Module rules for implementers
 

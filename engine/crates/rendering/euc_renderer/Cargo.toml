@@ -26,6 +26,8 @@ euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
+# `CanvasBlend` is data a particle kind or a sprite keeps in a RON file (VFX-19).
+serde = { workspace = true }
 euc_rhi = { workspace = true }
 font8x8 = { workspace = true }
 serde_json = { workspace = true, optional = true }
