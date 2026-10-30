@@ -16,19 +16,24 @@ mod agent_surface;
 pub mod anim;
 pub mod audio_cook;
 mod codec;
+#[cfg(feature = "mesh")]
 pub mod collider_cook;
 pub mod content;
 pub mod cook;
 pub mod ddc;
+#[cfg(feature = "mesh")]
 mod fbx_import;
+#[cfg(feature = "mesh")]
 mod gltf_import;
 pub mod hot_reload;
 mod image_import;
 pub mod ir;
 mod mesh;
+#[cfg(feature = "mesh")]
 mod obj_import;
 pub mod placeholder;
 mod raster;
+mod scene_import;
 mod settings;
 pub mod sprite_sheet;
 mod texture;
@@ -40,32 +45,34 @@ pub use codec::{f16_to_f32, f32_to_f16};
 pub use content::{Content, ContentSource, SoundMedia};
 pub use cook::{
     cook_memory_estimate, decode_audio, decode_material, decode_skeleton, importer_for,
-    is_notice_file, texture_preview, texture_usage, Artifact, CookMode, CookReport, CookTarget,
-    CookedScene, CookedSceneTexture, Cooker, GateStats, MemoryGate, MemoryPermit, SourceCook,
-    COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON, LICENCE_REPORT_MD, NOTICES_DIR,
-    PACKAGE_FILE, REGISTRY_FILE,
+    is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact, CookMode,
+    CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats, MemoryGate,
+    MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
+    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
-pub use fbx_import::{
-    import_fbx, run_fbx_worker, FbxWorker, FBX_IMPORTER_VERSION, MAX_FBX_BYTES, WORKER_PROGRAM,
-};
-pub use gltf_import::{encode_base64, import_gltf_scene, make_glb, GLTF_IMPORTER_VERSION};
+#[cfg(feature = "mesh")]
+pub use fbx_import::{import_fbx, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, WORKER_PROGRAM};
+#[cfg(feature = "mesh")]
+pub use gltf_import::{encode_base64, import_gltf_scene, make_glb};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
-    decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg,
-    encode_ktx2, is_jpeg, is_ktx2,
+    decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
+    encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
 };
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
     TextureUsage,
 };
+#[cfg(feature = "mesh")]
+pub use mesh::{acmr, build_meshlets, encode_cooked_mesh, optimize_mesh};
 pub use mesh::{
-    acmr, build_meshlets, decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh,
-    encode_cooked_mesh_with, generate_normals, generate_tangents, optimize_mesh, MeshStats,
-    Meshlet, Meshlets, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
-    MESH_PROCESSOR_VERSION,
+    decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh_with,
+    generate_normals, generate_tangents, MeshStats, Meshlet, Meshlets, MESHLET_CONE_WEIGHT,
+    MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
 };
-pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS, OBJ_IMPORTER_VERSION};
+#[cfg(feature = "mesh")]
+pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS};
 pub use placeholder::{
     placeholder_material, placeholder_mesh, placeholder_scene, placeholder_sound,
     placeholder_texture, PlaceholderKind,
@@ -74,7 +81,8 @@ pub use raster::{
     decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,
     MAX_IMAGE_PIXELS,
 };
-pub use settings::{CookExecution, PipelineSettings, FARM_BATCH_MISSES};
+pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
+pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};
 pub use sprite_sheet::{
     import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SpriteSheetIr, MAX_SHEET_FRAMES,
     MAX_SHEET_JSON_BYTES, MAX_SHEET_SIDE, SPRITE_SHEET_IMPORTER_VERSION,
@@ -316,7 +324,8 @@ impl SourceLoader {
     /// source bytes followed by the buffers it read.
     /// A plugin mounts the engine content directory and calls this with `meshes/box.gltf`.
     /// Each call reads the current bytes. When that file changes on disk, the next
-    /// call returns the new vertex count. The process does not restart.
+    /// call returns the new vertex count. The process does not restart. Needs the `mesh` feature.
+    #[cfg(feature = "mesh")]
     pub fn load_mesh(
         &mut self,
         vfs: &Vfs,
@@ -898,6 +907,7 @@ impl ImportedMesh {
 
 /// Reads a glTF JSON document. `bin` is the binary buffer for a buffer without a URI.
 /// External URIs are rejected here; [`SourceLoader::load_mesh`] resolves them.
+#[cfg(feature = "mesh")]
 pub fn import_gltf(json: &str, bin: &[u8]) -> Result<ImportedMesh, AssetError> {
     let bytes = if bin.is_empty() {
         json.as_bytes().to_vec()
@@ -1149,6 +1159,7 @@ mod tests {
         assert_eq!(cfg, Cfg { n: 4 });
     }
 
+    #[cfg(feature = "mesh")]
     #[test]
     fn hostile_meshes_error_without_panicking() {
         let bin: Vec<u8> = [0f32; 3].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1192,6 +1203,7 @@ mod tests {
         assert!(ImportedMesh::from_bytes(&blob).is_err());
     }
 
+    #[cfg(feature = "mesh")]
     #[test]
     fn atlas_watch_gltf_and_cache() {
         let image = ImageRgba {
@@ -1235,6 +1247,7 @@ mod tests {
         assert!(mesh.indices.is_empty());
     }
 
+    #[cfg(feature = "mesh")]
     #[test]
     fn plugin_loads_box_gltf_into_a_mesh() {
         let vfs = Vfs::new();
@@ -1290,6 +1303,7 @@ mod tests {
         assert!(err.to_string().contains("escapes"), "{err}");
     }
 
+    #[cfg(feature = "mesh")]
     #[test]
     fn changed_box_gltf_reloads_in_the_same_process() {
         let dir = std::env::temp_dir().join(format!("euc-box-reload-{}", std::process::id()));

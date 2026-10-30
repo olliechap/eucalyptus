@@ -93,6 +93,25 @@ pub fn decode_data_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     Ok(texture)
 }
 
+/// Decodes a pixel image ([`TextureUsage::Pixel`]) as a colour image is decoded, refusing what
+/// cannot keep exact sRGB texels: HDR (EXR) and KTX2, whose levels are already made.
+pub fn decode_pixel_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    let refuse = |what: &str| {
+        Err(AssetError::Texture(format!(
+            "a pixel image must be an 8-bit image, not {what}"
+        )))
+    };
+    if is_exr(bytes) {
+        return refuse("an HDR (EXR) image");
+    }
+    if is_ktx2(bytes) {
+        return refuse("a KTX2");
+    }
+    let mut texture = decode_texture(bytes)?;
+    texture.srgb = true;
+    Ok(texture)
+}
+
 /// PNG colour type 0: greyscale.
 const PNG_GREY: u8 = 0;
 

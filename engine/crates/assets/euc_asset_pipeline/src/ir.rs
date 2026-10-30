@@ -264,18 +264,22 @@ impl MeshIr {
     }
 }
 
-/// How an asset's pixels are used, which decides how they are cooked.
+/// How an asset's pixels are used, which decides how they are cooked. Append only: the
+/// discriminant is the wire value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TextureUsage {
     /// Colour in sRGB: base colour, emissive. BC7 sRGB.
     #[default]
-    Color,
+    Color = 0,
     /// A tangent-space normal map. BC5 (X and Y).
-    Normal,
+    Normal = 1,
     /// Linear data: metallic-roughness, occlusion, masks. BC7 linear.
-    Linear,
+    Linear = 2,
     /// Data: cooked as RGBA8, linear, one level, never block-compressed, on every target.
-    Data,
+    Data = 3,
+    /// Exact colour, for pixel art: cooked as RGBA8 sRGB, one level, never block-compressed,
+    /// on every target.
+    Pixel = 4,
 }
 
 impl TextureUsage {
@@ -285,7 +289,13 @@ impl TextureUsage {
             TextureUsage::Normal => "normal",
             TextureUsage::Linear => "linear",
             TextureUsage::Data => "data",
+            TextureUsage::Pixel => "pixel",
         }
+    }
+
+    /// Whether 8-bit texels of this usage are sRGB: colour and pixel images.
+    pub fn is_srgb(self) -> bool {
+        matches!(self, TextureUsage::Color | TextureUsage::Pixel)
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -294,6 +304,7 @@ impl TextureUsage {
             "normal" => Some(TextureUsage::Normal),
             "linear" => Some(TextureUsage::Linear),
             "data" => Some(TextureUsage::Data),
+            "pixel" => Some(TextureUsage::Pixel),
             _ => None,
         }
     }
@@ -878,6 +889,7 @@ impl Wire for TextureUsage {
             1 => Ok(TextureUsage::Normal),
             2 => Ok(TextureUsage::Linear),
             3 => Ok(TextureUsage::Data),
+            4 => Ok(TextureUsage::Pixel),
             _ => Err(r.err("bad texture usage")),
         }
     }

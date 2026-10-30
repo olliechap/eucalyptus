@@ -1,5 +1,6 @@
 // The nightly pipeline: every gate in verify/gates with the Nightly trigger, over the whole
-// workspace (gate.perf, gate.import_robustness, the determinism and test gates). GitHub Actions
+// workspace (gate.perf, gate.import_robustness, the determinism and test gates), then each
+// starter template against this engine commit. GitHub Actions
 // is off for this repository, so a person or a scheduled agent runs it on a machine of the
 // reference class with `cargo run -p xtask -- ci --pipeline ci/nightly.ron`. The report is
 // written under target/ci, and euc-verify files a finding for each failing gate.
@@ -7,5 +8,8 @@
     id: "ci.nightly",
     steps: [
         (name: "nightly gates", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(240)),
+        // Each starter template built and tested against this engine commit (MCP-21). It fetches
+        // the starter, so with no network or credential it is skipped with a message.
+        (name: "starter check 2d_top_down", step: Xtask(["starter-check", "2d_top_down", "--skip-offline"]), timeout_min: Some(60)),
     ],
 )

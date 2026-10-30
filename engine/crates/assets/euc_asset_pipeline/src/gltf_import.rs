@@ -17,9 +17,6 @@ use crate::ir::{
 };
 use crate::{mesh, AssetError};
 
-/// The glTF importer's version. Bump it on any change to its output.
-pub const GLTF_IMPORTER_VERSION: u32 = 3;
-
 /// Largest accessor without a buffer view (all zeros, or sparse only), in bytes.
 const MAX_VIEWLESS_BYTES: usize = 64 << 20;
 

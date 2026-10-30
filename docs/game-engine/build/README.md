@@ -74,7 +74,7 @@ that same slice, then the streaming world.
 | **M0** | Guardrails | Sim and server crates build without window, GPU or audio code; sim code is deterministic by lint; a headless world runs 10,000 ticks; the checks run in `xtask ci` | new (from RFC-002 P0) | `cargo run -p xtask -- ci` green with the new checks |
 | **M1** | Finish v1 | The P1 and P2 debts that later milestones build on are paid: typed queries and parallel systems, the reflection derive, deterministic kernel mode, crash handling, the stale docs | P1–P2 debts in `progress.md` | Every M1 WP `done`; `progress.md` debts updated |
 | **P3a** | Single-player 3D slice | A third-person 3D action game with a melee or ranged weapon, damage, bots that navigate and fight, characters at v1, impacts and tracers, played alone | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), offline | The phase game is playable start to end with bots; determinism double-run passes on a 60 s recording |
-| **P3c** | 2D games | A top-down 2D game builds in its own repository without the 3D stack or libopus, collides, paths and moves on a cell grid, and draws rotated, shadowed and lit pixel art on the canvas; `2d_top_down` is a real starter | new (2D engine recommendations, 2026-10-30) | Every P3c WP `done`; `xtask ci` builds and tests the `2d_top_down` starter on its own with `world` and `opus` off, and its sim tests pass without a GPU |
+| **P3c** | 2D games | A top-down 2D game builds in its own repository without the 3D stack or libopus, collides, paths and moves on a cell grid, and draws rotated, shadowed and lit pixel art on the canvas; `2d_top_down` is a real starter | new (2D engine recommendations, 2026-10-30) | Every P3c WP `done`; the `2d_top_down` starter repository's checks (`cargo test`, clippy, `--shot` on lavapipe, `cargo tree -e normal,dev` free of the world crates and Opus) pass at the engine commit `new-game.ron` names; `xtask starter-check 2d_top_down` passes at the gate commit; and its sim tests pass without a GPU |
 | **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), networked | Roadmap P3b → P4 gate (16 clients, 100 ms RTT, 1% loss) |
 | **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 | Roadmap P4 → P5 gate |
 | **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 | Roadmap P5 → P6 gate |
@@ -83,7 +83,7 @@ that same slice, then the streaming world.
 
 The **P3c** milestone (2D games) is not on P3b's gate, and nothing in P3b waits on it. It holds the
 engine work a 2D game in its own repository asked for on 2026-10-30 (decision record:
-`reviews/loop-run-recommendations-decision.md` on the project mount). Ollie chose on 2026-10-30 to
+`reviews/2d-engine-recommendations-decision.md` on the project mount). Ollie chose on 2026-10-30 to
 do it before P3b finishes, so it sits before P3b in `xtask plan`'s order and `plan --ready` lists
 its work first.
 

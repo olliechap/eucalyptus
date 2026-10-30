@@ -132,7 +132,7 @@ What to build items 4 and 6; `euc_math` 2D types; APIPE-16 (data images). Backgr
 outside this repository): the requesting game's notes; this WP is complete without them.
 
 **Change.** The tilemap module spec first: Purpose and scope, Out of scope and What to build take
-the resolution note in `reviews/loop-run-recommendations-decision.md` §6 note 2, and the Depends
+the resolution note in `reviews/2d-engine-recommendations-decision.md` §6 note 2, and the Depends
 on field becomes `euc_math`. New `euc_tilemap/src/collision.rs`, re-exported from `lib.rs`; `euc_tilemap/Cargo.toml`
 gains `euc_math` (L0, no layer change); the tilemap spec's Implementation status and module rules;
 `progress.md` row 14a. TILE-02 keeps object layers and loses "per-tile collision" to this WP.

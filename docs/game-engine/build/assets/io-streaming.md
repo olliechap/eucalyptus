@@ -16,11 +16,11 @@
 - `Io`: worker-thread reads, five priorities, deadlines, aging, critical reserve, cancellation.
   `.mpak` v2 with xxh3 block hashes and a blake3 Merkle root over the stored blocks. `Vfs` mount stack. `ResidencyManager`
   with per-category budgets and pressure.
-- IO-05 (review): `.mpak` v2 compresses blocks with zstd through the new L0 crate `euc_compress`
+- IO-05 (done): `.mpak` v2 compresses blocks with zstd through the new L0 crate `euc_compress`
   (libzstd 1.5.7, BSD-3-Clause), with a raw fallback, per-type dictionaries and decoding on kernel
   jobs when a job system is supplied (`read_level_on`, `PackageMount::with_jobs`); v1 still
   mounts. The cook writes at `io.zstd_level` (default 9).
-- IO-12 (review): IO threads only read and check hashes. A compressed package read hands its
+- IO-12 (done): IO threads only read and check hashes. A compressed package read hands its
   stored blocks (`StoredRead::Blocks`) to a decode stage on kernel jobs at the spec's priorities
   (`Io::with_jobs`, `Content::open_with_jobs`, the client's `kernel.workers` pool), and
   `io.max_in_flight_mb` admits a read only when its stored and decoded sizes from the TOC fit.
@@ -28,12 +28,12 @@
   io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
   Settings: 20 keys, 16 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
-- IO-02 (review): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
+- IO-02 (done): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
 - IO-04 (review): read-only `io_stats`, `io_residency`, `io_misses`, `io_mounts` and `io_overlay`
   tools in `euc_engine_mcp`, and `IoOverlay`, the overlay's streaming page as data. `io.overlay` is
   session scope, so like `io.simulate_device` it cannot be live.
-- IO-01 (review): `sim.rs` has the `ReadBackend` seam (`Io::with_backend`), `SimulatedDevice` with
+- IO-01 (done): `sim.rs` has the `ReadBackend` seam (`Io::with_backend`), `SimulatedDevice` with
   the five `io.simulate_device` presets and `SimulatedBackend` on a logical `SimClock`.
   `io.simulate_device` is session scope, which the settings check never lets be live, so it stays
   without `live: true` though presets are read by value.
@@ -44,7 +44,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** A simulated device with latency, throughput and queue depth makes scheduler and streaming
 tests deterministic without real disks.
@@ -61,11 +61,17 @@ public (or new if there is none).
 
 **Review.** Simulator runs on a logical clock; tests never sleep.
 
+**Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
+order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`). This accepts the disclosed deviation that `io.simulate_device`
+stays without `live: true`, since the settings check never lets a session setting be live.
+
 ### IO-02 Read coalescing and prefetch bandwidth limit
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | IO-01 | review |
+| M1 | M | IO-01 | done |
 
 **Goal.** Adjacent reads within `io.coalesce_gap_kb` merge into one device read, and prefetch reads
 never take more than `io.prefetch_bandwidth_pct` of measured throughput.
@@ -78,6 +84,20 @@ never take more than `io.prefetch_bandwidth_pct` of measured throughput.
 **Done when.** `cargo test -p euc_io`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Coalescing never delays a `Critical` read past its deadline.
+
+**Test fix (2026-10-30).** `prefetch_capped_under_contention` used to sleep 2 ms per read in a test
+backend and check a share that depended on thread timing, which broke rule 11. It now runs on
+`Gated`, a test backend that holds each visible read in flight until the test releases it, and
+waits only on reads starting, with aging off (`max_wait` of a day, so no prefetch read is
+promoted past the cap). With 64 KiB reads and a 25% cap, it checks that exactly
+`done / 3 + 1` prefetch reads have started beside the stream after `done` visible reads, and none
+more until the next one finishes. It is not IO-01's simulator: `SimulatedBackend` charges a
+logical clock but returns each read at once, so the scheduler never sees it hold a read.
+
+**Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
+order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ### IO-03 Package signing
 
@@ -122,7 +142,7 @@ diagnostics' overlay (DIAG-06) has an IO page model.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | IO-02 | review |
+| P3a | M | IO-02 | done |
 
 **Goal.** `.mpak` blocks compress with zstd (format v2), decoding in parallel on kernel jobs.
 
@@ -135,6 +155,11 @@ block, keep v1 readable.
 **Done when.** `cargo test -p euc_io -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Hostile compressed blocks are bounded (decompressed size in the TOC is checked first).
+
+**Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
+order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ### IO-06 Mip and LOD streaming by distance
 
@@ -208,7 +233,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | IO-05 | review |
+| P3b | L | IO-05 | done |
 
 **Goal.** IO threads only read and check hashes. A compressed package read through `Io` hands its
 stored blocks to a decode stage on kernel jobs, at the priority the module spec maps from the
@@ -549,7 +574,12 @@ Through `Io`, allowing shuffle pools is an equivalent mutant today (a shuffle po
 workers), so the decision is unit-tested as `stage_takes_jobs`, which also refuses the
 deterministic modes.
 
-Provisional on: IO-05 (review).
+Provisional on: IO-05 (review), met: IO-05 was marked done on 2026-10-30.
+
+**Done.** Marked done on Ollie's instruction of 2026-10-30 ("If io-12 need io-05, do it."), in the
+order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-chain-done-audit.md`
+on the project mount) and the review of the PR that marked them
+(`reviews/io-chain-pr262-review.md`).
 
 ## Module rules for implementers
 

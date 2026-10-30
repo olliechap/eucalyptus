@@ -4,21 +4,27 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "mesh")]
 use std::time::{Duration, Instant};
 
-use euc_asset_db::{
-    types, AssetDb, AssetId, ContentHash, DbSettings, Origin, ProvenanceEntry, UserId,
-};
+use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+#[cfg(feature = "mesh")]
+use euc_asset_db::{ContentHash, Origin, ProvenanceEntry, UserId};
+#[cfg(feature = "mesh")]
 use euc_io::package::VerifyMode;
+#[cfg(feature = "mesh")]
 use euc_io::{PackageMount, Vfs};
 
-use crate::cook::{decode_audio, CookMode, CookTarget, Cooker};
+#[cfg(feature = "mesh")]
+use crate::cook::decode_audio;
+use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
+#[cfg(feature = "mesh")]
 use crate::hot_reload::{ChangeKind, HotReload};
 use crate::texture::CookedTexture;
-use crate::{
-    decode_cooked_mesh, encode_png, AssetError, CompressedClip, PipelineSettings, TextureFormat,
-};
+#[cfg(feature = "mesh")]
+use crate::{decode_cooked_mesh, AssetError, CompressedClip};
+use crate::{encode_png, PipelineSettings, TextureFormat};
 
 struct Project(PathBuf);
 
@@ -57,6 +63,7 @@ impl Drop for Project {
     }
 }
 
+#[cfg(feature = "mesh")]
 fn wav(sample: i16) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend(b"RIFF");
@@ -78,6 +85,7 @@ fn wav(sample: i16) -> Vec<u8> {
 }
 
 /// A triangle glTF whose positions live in `tri.bin`.
+#[cfg(feature = "mesh")]
 fn tri_gltf() -> &'static str {
     r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
 "bufferViews":[{"buffer":0,"byteLength":36}],
@@ -86,6 +94,7 @@ fn tri_gltf() -> &'static str {
 "nodes":[{"name":"tri","mesh":0}]}"#
 }
 
+#[cfg(feature = "mesh")]
 fn tri_bin(scale: f32) -> Vec<u8> {
     [0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, scale, 0.0]
         .iter()
@@ -93,6 +102,7 @@ fn tri_bin(scale: f32) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(feature = "mesh")]
 fn fill(project: &Project) {
     project.write("chars/rig.glb", &crate::gltf_import::tests::skinned_glb());
     project.write("props/tri.gltf", tri_gltf().as_bytes());
@@ -109,6 +119,7 @@ fn artifact<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifac
     source.artifacts.iter().find(|a| a.id == source.id).unwrap()
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn development_cooks_every_type_and_the_second_cook_hits_the_cache() {
     let project = Project::new("dev");
@@ -204,6 +215,7 @@ fn development_cooks_every_type_and_the_second_cook_hits_the_cache() {
     assert_eq!(normal.format, TextureFormat::Bc5);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn hot_reload_recooks_each_type_and_dependents() {
     let project = Project::new("hot");
@@ -285,6 +297,7 @@ fn hot_reload_recooks_each_type_and_dependents() {
     assert_ne!(db.get(tri_mesh).unwrap().cooked[0].hash, mesh_before);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn the_watcher_waits_for_the_debounce() {
     let project = Project::new("debounce");
@@ -311,6 +324,7 @@ fn the_watcher_waits_for_the_debounce() {
     );
 }
 
+#[cfg(feature = "mesh")]
 fn license_everything(db: &mut AssetDb, content: &Path) {
     let ids: Vec<(AssetId, String)> = db
         .records()
@@ -337,6 +351,7 @@ fn license_everything(db: &mut AssetDb, content: &Path) {
 
 /// The exit criterion: import, edit, hot reload, cook, ship; release refuses an unapproved
 /// generated asset until a person approves it.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_round_trips_to_a_shipped_package() {
     let project = Project::new("ship");
@@ -438,6 +453,7 @@ fn content_round_trips_to_a_shipped_package() {
 
 /// Budgets see the extracted metrics; a playtest cook writes the package and the licence
 /// report while reporting what would block a release.
+#[cfg(feature = "mesh")]
 #[test]
 fn playtest_cooks_check_budgets_and_report_licences() {
     let project = Project::new("playtest");
@@ -570,6 +586,7 @@ fn playtest_cooks_check_budgets_and_report_licences() {
 }
 
 /// A scene's triangles as position triples, sorted, so two vertex orders compare.
+#[cfg(feature = "mesh")]
 fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
     let mut out: Vec<[[u32; 3]; 3]> = mesh
         .indices
@@ -585,6 +602,7 @@ fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
 /// Release packages compress their blocks at `io.zstd_level` (IO-05): cooking twice, with any
 /// number of workers, gives the same bytes; the level is in the build id; level 0 stores every
 /// block raw.
+#[cfg(feature = "mesh")]
 #[test]
 fn release_packages_compress_and_cook_identically() {
     use euc_io::package::{Codec, PackageReader};
@@ -652,6 +670,7 @@ fn release_packages_compress_and_cook_identically() {
 
 /// IO-12: a package opened with a job system decodes its reads on jobs, never on the IO
 /// threads, and loads the same content as one opened without.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_package_reads_decode_on_jobs() {
     use crate::content::{Content, ContentSource};
@@ -705,6 +724,7 @@ fn content_package_reads_decode_on_jobs() {
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.
+#[cfg(feature = "mesh")]
 #[test]
 fn content_loads_the_same_from_its_folder_and_its_package() {
     use crate::content::{Content, ContentSource};
@@ -893,6 +913,7 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
         .contains("no content source"));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn cooked_scene_records_round_trip_and_refuse_version_one() {
     use crate::cook::{CookedScene, CookedSceneTexture};
@@ -940,6 +961,7 @@ fn cooked_scene_records_round_trip_and_refuse_version_one() {
 }
 
 /// A triangle glTF whose material samples `gone.png`, which is not there.
+#[cfg(feature = "mesh")]
 fn gltf_with_missing_image() -> &'static str {
     r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
 "bufferViews":[{"buffer":0,"byteLength":36}],
@@ -950,6 +972,7 @@ fn gltf_with_missing_image() -> &'static str {
 "nodes":[{"name":"tri","mesh":0}]}"#
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn missing_texture_gets_placeholder_in_dev() {
     let project = Project::new("placeholder");
@@ -1006,6 +1029,7 @@ fn missing_texture_gets_placeholder_in_dev() {
     assert!(strict.texture("gone.png").is_err());
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn release_cook_refuses_missing() {
     let project = Project::new("refuse-missing");
@@ -1026,6 +1050,7 @@ fn release_cook_refuses_missing() {
     assert!(!out.join("pc-client/content.mpak").exists());
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn cook_respects_memory_cap() {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1078,6 +1103,7 @@ fn cook_respects_memory_cap() {
     assert!(memory.peak > 0 && memory.peak <= 1 << 30, "{memory:?}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn verify_sample_rechecks_fraction() {
     let project = Project::new("verify");
@@ -1141,6 +1167,7 @@ fn verify_sample_rechecks_fraction() {
     assert!(err.to_string().contains("no cook farm"), "{err}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn jpeg_ktx2_and_obj_cook() {
     let project = Project::new("formats");
@@ -1221,6 +1248,7 @@ fn jpeg_ktx2_and_obj_cook() {
     }
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn content_returns_cooked_bc7_blocks() {
     use crate::content::{Content, ContentSource};
@@ -1453,6 +1481,42 @@ fn no_opus_build_refuses_opus_cook() {
 }
 
 #[test]
+#[cfg(not(feature = "mesh"))]
+fn no_mesh_build_refuses_scenes() {
+    use crate::content::{Content, ContentSource};
+    // A dev-dependency that turned the importers back on would make this test hollow.
+    const {
+        assert!(
+            !cfg!(feature = "mesh"),
+            "this build links the mesh importers"
+        )
+    };
+    let project = Project::new("no-mesh");
+    project.write("meshes/tri.gltf", br#"{"asset":{"version":"2.0"}}"#);
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    let source = report
+        .sources
+        .iter()
+        .find(|s| s.path == "meshes/tri.gltf")
+        .unwrap();
+    let error = source.error.as_deref().unwrap_or_default();
+    assert!(error.contains("`mesh` feature"), "{error}");
+    // Dev content serves a placeholder for a scene it cannot import; without them it refuses.
+    let mut content = Content::open(ContentSource::Folder(project.content())).unwrap();
+    content.set_placeholders(false);
+    let err = content.scene("meshes/tri.gltf").unwrap_err().to_string();
+    assert!(err.contains("`mesh` feature"), "{err}");
+}
+
+#[test]
 #[cfg(feature = "opus")]
 #[cfg_attr(miri, ignore)]
 fn long_sounds_cook_to_opus() {
@@ -1621,6 +1685,7 @@ fn cook_twice_identical() {
 
 /// A GLB with one mesh, `body`, of axis-aligned boxes from `boxes` (min, max), outward and
 /// counter-clockwise.
+#[cfg(feature = "mesh")]
 fn boxes_glb(boxes: &[([f32; 3], [f32; 3])]) -> Vec<u8> {
     let (mut positions, mut indices): (Vec<[f32; 3]>, Vec<u16>) = (Vec::new(), Vec::new());
     for (min, max) in boxes {
@@ -1680,6 +1745,7 @@ fn boxes_glb(boxes: &[([f32; 3], [f32; 3])]) -> Vec<u8> {
 }
 
 /// Two 1 m boxes 2 m apart: a decomposition keeps both.
+#[cfg(feature = "mesh")]
 fn two_boxes() -> Vec<u8> {
     boxes_glb(&[
         ([-2.0, 0.0, -0.5], [-1.0, 1.0, 0.5]),
@@ -1689,6 +1755,7 @@ fn two_boxes() -> Vec<u8> {
 
 /// Writes a scene's sidecar with these importer settings and this id (a new one, or the
 /// sidecar's own when it exists).
+#[cfg(feature = "mesh")]
 fn scene_meta(
     project: &Project,
     path: &str,
@@ -1716,6 +1783,7 @@ fn scene_meta(
         .unwrap();
 }
 
+#[cfg(feature = "mesh")]
 fn collider<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifact {
     let source = report.sources.iter().find(|s| s.path == path).unwrap();
     assert!(source.error.is_none(), "{:?}", source.error);
@@ -1737,6 +1805,7 @@ fn dev_cook(project: &Project, cooker: &Cooker) -> crate::CookReport {
         .unwrap()
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_cook_twice_identical() {
@@ -1775,6 +1844,7 @@ fn collider_cook_twice_identical() {
     assert!(report.artifacts().all(|a| a.type_id != types::COLLIDER));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_hash_is_content_hash() {
@@ -1809,6 +1879,7 @@ fn collider_hash_is_content_hash() {
     assert_eq!(ContentHash(direct.hash), c.hash);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_key_tracks_settings_and_host_math() {
@@ -1879,6 +1950,7 @@ fn collider_key_tracks_settings_and_host_math() {
     assert!(key(CollisionMode::TriMesh).contains(&fingerprint));
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn collider_budget_failure_names_rule() {
@@ -1913,14 +1985,30 @@ fn collider_budget_failure_names_rule() {
     assert!(errors.iter().any(|e| e.contains("collision")), "{errors:?}");
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn build_id_names_collider_cooker() {
-    let fields = crate::cook::build_id_fields(3);
+    let fields = crate::cook::build_id_fields(3, true);
     assert!(fields.contains(&euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec()));
     assert!(fields.contains(&euc_physics_cook::fingerprint().to_vec()));
     // Host maths never enters the build id.
     let math = euc_physics_cook::host_math_fingerprint().to_vec();
     assert!(!fields.contains(&math));
+}
+
+/// Content with no colliders gets the same build id fields with and without `mesh`: none of
+/// them comes from the collider format or cooker, and none depends on the feature. Runs in both
+/// builds (the `no_mesh` filter of the pre-merge step picks it up).
+#[test]
+fn no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders() {
+    let fields = crate::cook::build_id_fields(3, false);
+    let expected = vec![
+        euc_io::package::VERSION.to_le_bytes().to_vec(),
+        euc_io::package::codec_fingerprint().to_le_bytes().to_vec(),
+        vec![3],
+        euc_audio_codec::FINGERPRINT.as_bytes().to_vec(),
+    ];
+    assert_eq!(fields, expected);
 }
 
 /// 16x16 RGBA8 in which every channel takes every byte value once.
@@ -1939,6 +2027,11 @@ fn every_byte_image() -> Vec<u8> {
 
 /// Marks `path` a data image with the importer setting `usage: "data"`.
 fn mark_data_image(project: &Project, path: &str) {
+    mark_usage(project, path, "data");
+}
+
+/// Writes `path`'s `.meta` with the importer setting `usage`.
+fn mark_usage(project: &Project, path: &str, usage: &str) {
     let name = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("exr") => "exr",
         Some("jpg") => "jpeg",
@@ -1950,7 +2043,7 @@ fn mark_data_image(project: &Project, path: &str) {
         version: 1,
         ..Default::default()
     };
-    importer.settings.insert("usage".into(), text("data"));
+    importer.settings.insert("usage".into(), text(usage));
     let meta = euc_asset_db::MetaFile::new(AssetId::new_v7(), types::TEXTURE, importer);
     meta.write(&project.content().join(format!("{path}.meta")))
         .unwrap();
@@ -2136,6 +2229,349 @@ fn ne_bytes(samples: &[u16]) -> Vec<u8> {
     samples.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
+/// A cooker for `project` with `cook.color_images` set.
+fn cooker_with(project: &Project, color_images: crate::ColorImages) -> Cooker {
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        color_images,
+        ..PipelineSettings::default()
+    };
+    Cooker::with_settings(&project.0, &project.content(), settings).unwrap()
+}
+
+#[test]
+fn pixel_image_survives_a_block_cook() {
+    let project = Project::new("pixel-image-block");
+    let texels = every_byte_image();
+    project.write("sprites/hero.png", &encode_png(16, 16, &texels).unwrap());
+    mark_usage(&project, "sprites/hero.png", "pixel");
+    for target in [CookTarget::pc_client(), CookTarget::editor()] {
+        let report = project
+            .cooker()
+            .cook(&mut project.db(), &target, CookMode::Playtest, None)
+            .unwrap();
+        let cooked = CookedTexture::decode(&artifact(&report, "sprites/hero.png").bytes).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgba8Srgb, "{}", target.name);
+        assert_eq!(cooked.usage, crate::TextureUsage::Pixel);
+        assert_eq!(
+            cooked.mips,
+            std::slice::from_ref(&texels),
+            "{}",
+            target.name
+        );
+        let ir = crate::content::texture_ir(&cooked).unwrap();
+        assert!(ir.srgb);
+        assert_eq!(ir.pixels, crate::Pixels::Rgba8(texels.clone()));
+    }
+    // One level and exact texels whatever the target asks for.
+    let texture = crate::TextureIr {
+        name: "hero".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: true,
+    };
+    for compression in [crate::Compression::Uncompressed, crate::Compression::Block] {
+        for mips in [false, true] {
+            let cooked =
+                crate::cook_texture(&texture, crate::TextureUsage::Pixel, compression, mips)
+                    .unwrap();
+            assert_eq!(cooked.format, TextureFormat::Rgba8Srgb);
+            assert_eq!(cooked.mips, std::slice::from_ref(&texels));
+        }
+    }
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn exact_projects_cook_colour_images_exactly() {
+    let project = Project::new("pixel-exact-project");
+    let texels = every_byte_image();
+    let png = encode_png(16, 16, &texels).unwrap();
+    project.write("sprites/hero.png", &png);
+    project.write("sprites/walk_n.png", &png);
+    project.write("props/crate.png", &png);
+    mark_usage(&project, "props/crate.png", "color");
+    project.write(
+        "sky/glow.exr",
+        &crate::encode_exr(2, 2, &[0.5; 16], true).unwrap(),
+    );
+    // A prop whose material samples an external image beside it.
+    let prop = gltf_with_missing_image().replace("gone.png", "skin.png");
+    project.write("props/tri.gltf", prop.as_bytes());
+    project.write("props/tri.bin", &tri_bin(1.0));
+    project.write("props/skin.png", &png);
+    let texture = crate::TextureIr {
+        name: "bricks".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: true,
+    };
+    let bc7 = crate::cook_texture(
+        &texture,
+        crate::TextureUsage::Color,
+        crate::Compression::Block,
+        false,
+    )
+    .unwrap();
+    project.write("props/bricks.ktx2", &crate::encode_ktx2(&bc7).unwrap());
+    let cook = |color_images| {
+        cooker_with(&project, color_images)
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Playtest,
+                None,
+            )
+            .unwrap()
+    };
+    let report = cook(crate::ColorImages::Exact);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let cooked = |path: &str| CookedTexture::decode(&artifact(&report, path).bytes).unwrap();
+    let hero = cooked("sprites/hero.png");
+    assert_eq!(
+        (hero.format, hero.usage, hero.mips.len()),
+        (TextureFormat::Rgba8Srgb, crate::TextureUsage::Pixel, 1)
+    );
+    assert_eq!(hero.mips[0], texels);
+    // The name rule still wins, with a warning naming the override.
+    assert_eq!(cooked("sprites/walk_n.png").format, TextureFormat::Bc5);
+    let walk = report
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(
+        walk.warnings
+            .iter()
+            .any(|w| w.contains("sprites/walk_n.png") && w.contains("usage: \"pixel\"")),
+        "{:?}",
+        walk.warnings
+    );
+    // An explicit colour image, an EXR and a KTX2 keep their usual cooks.
+    assert_eq!(cooked("props/crate.png").format, TextureFormat::Bc7Srgb);
+    assert_eq!(cooked("sky/glow.exr").usage, crate::TextureUsage::Linear);
+    assert_eq!(cooked("props/bricks.ktx2").mips, bc7.mips);
+    // An external image a scene names is a standalone image, so it follows the setting.
+    assert_eq!(cooked("props/skin.png").usage, crate::TextureUsage::Pixel);
+    // The warning comes back from the cache too.
+    let again = cook(crate::ColorImages::Exact);
+    assert_eq!(again.ddc.misses, 0);
+    let walk = again
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(!walk.warnings.is_empty());
+
+    let filtered = cook(crate::ColorImages::Filtered);
+    let hero = CookedTexture::decode(&artifact(&filtered, "sprites/hero.png").bytes).unwrap();
+    assert_eq!(hero.format, TextureFormat::Bc7Srgb);
+    let walk = filtered
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn color_images_leaves_filtered_keys_alone() {
+    let project = Project::new("pixel-keys");
+    fill(&project);
+    let bricks = crate::TextureIr {
+        name: "bricks".into(),
+        width: 4,
+        height: 4,
+        pixels: crate::Pixels::Rgba8(vec![90; 64]),
+        srgb: true,
+    };
+    let cooked = crate::cook_texture(
+        &bricks,
+        crate::TextureUsage::Color,
+        crate::Compression::Uncompressed,
+        false,
+    )
+    .unwrap();
+    project.write(
+        "textures/bricks.ktx2",
+        &crate::encode_ktx2(&cooked).unwrap(),
+    );
+    let cook = |color_images| {
+        cooker_with(&project, color_images)
+            .cook(
+                &mut project.db(),
+                &CookTarget::editor(),
+                CookMode::Development,
+                None,
+            )
+            .unwrap()
+    };
+    let first = cook(crate::ColorImages::Filtered);
+    assert!(first.ddc.misses > 0);
+    // A project with no config reads as filtered: the same keys.
+    let default = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert_eq!(default.ddc.misses, 0);
+    // Exact changes the keys of the plain colour image, which cooks as pixel, and of the
+    // name-rule normal map, whose cook now warns; the scenes, the sound and a KTX2 (which keeps
+    // its own levels) keep theirs.
+    let exact = cook(crate::ColorImages::Exact);
+    assert_eq!(exact.ddc.misses, 2);
+    let wall = CookedTexture::decode(&artifact(&exact, "textures/wall.png").bytes).unwrap();
+    assert_eq!(wall.usage, crate::TextureUsage::Pixel);
+    assert_eq!(cook(crate::ColorImages::Filtered).ddc.misses, 0);
+}
+
+#[test]
+fn pixel_folder_and_package_reads_match() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("pixel-folder-package");
+    let texels = every_byte_image();
+    let png = encode_png(16, 16, &texels).unwrap();
+    project.write("sprites/marked.png", &png);
+    mark_usage(&project, "sprites/marked.png", "pixel");
+    project.write("sprites/plain.png", &png);
+    let out = project.0.join("out");
+    cooker_with(&project, crate::ColorImages::Exact)
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
+    for path in ["sprites/marked.png", "sprites/plain.png"] {
+        let (a, b) = (
+            folder.texture(path).unwrap(),
+            package.texture(path).unwrap(),
+        );
+        assert!(a.srgb && b.srgb, "{path}");
+        assert_eq!(a.pixels, crate::Pixels::Rgba8(texels.clone()), "{path}");
+        assert_eq!(a.pixels, b.pixels, "{path}");
+        let (a, b) = (
+            folder.cooked_texture(path).unwrap(),
+            package.cooked_texture(path).unwrap(),
+        );
+        assert_eq!((a.format, a.mips.len()), (b.format, b.mips.len()), "{path}");
+        assert_eq!(a.mips, b.mips, "{path}");
+        assert_eq!(b.usage, crate::TextureUsage::Pixel, "{path}");
+    }
+    // A folder read sees the name and the .meta, not the project default.
+    assert_eq!(
+        folder.cooked_texture("sprites/marked.png").unwrap().usage,
+        crate::TextureUsage::Pixel
+    );
+    assert_eq!(
+        folder.cooked_texture("sprites/plain.png").unwrap().usage,
+        crate::TextureUsage::Color
+    );
+}
+
+#[test]
+fn pixel_refuses_hdr_and_ktx2() {
+    use crate::content::{Content, ContentSource};
+    let texels = every_byte_image();
+    let exr = crate::encode_exr(2, 2, &[0.5; 16], true).unwrap();
+    let texture = crate::TextureIr {
+        name: "cells".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels),
+        srgb: true,
+    };
+    let ktx2 = crate::encode_ktx2(
+        &crate::cook_texture(
+            &texture,
+            crate::TextureUsage::Color,
+            crate::Compression::Uncompressed,
+            false,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for (name, bytes, what) in [("glow.exr", &exr, "HDR"), ("bricks.ktx2", &ktx2, "KTX2")] {
+        let err = crate::decode_pixel_texture(bytes).unwrap_err().to_string();
+        assert!(
+            err.contains("pixel image") && err.contains(what),
+            "{name}: {err}"
+        );
+        let project = Project::new(&format!("pixel-refused-{name}"));
+        let path = format!("sprites/{name}");
+        project.write(&path, bytes);
+        mark_usage(&project, &path, "pixel");
+        let result = project.cooker().cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            None,
+        );
+        let message = match result {
+            Err(err) => err.to_string(),
+            Ok(report) => report
+                .sources
+                .iter()
+                .filter_map(|s| s.error.clone())
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        assert!(message.contains("pixel image"), "{name}: {message}");
+        let mut folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+        folder.set_placeholders(false);
+        let err = folder.cooked_texture(&path).unwrap_err().to_string();
+        assert!(err.contains("pixel image"), "{name}: {err}");
+    }
+}
+
+#[test]
+fn texture_usage_wire_round_trip() {
+    use crate::codec::{Reader, Wire, Writer};
+    for (value, usage) in [
+        (0u8, crate::TextureUsage::Color),
+        (1, crate::TextureUsage::Normal),
+        (2, crate::TextureUsage::Linear),
+        (3, crate::TextureUsage::Data),
+        (4, crate::TextureUsage::Pixel),
+    ] {
+        let mut w = Writer::default();
+        usage.put(&mut w);
+        let bytes = w.finish();
+        assert_eq!(bytes, [value]);
+        let mut r = Reader::new(&bytes, "usage");
+        assert_eq!(crate::TextureUsage::get(&mut r).unwrap(), usage);
+        assert_eq!(crate::TextureUsage::parse(usage.as_str()), Some(usage));
+    }
+}
+
+#[test]
+fn color_images_setting_reads() {
+    use euc_reflect::settings::Values;
+    for (text, expected) in [
+        ("exact", crate::ColorImages::Exact),
+        ("filtered", crate::ColorImages::Filtered),
+        ("nearest", crate::ColorImages::Filtered),
+    ] {
+        let values = Values::from_ron(&format!(r#"{{"cook.color_images": "{text}"}}"#)).unwrap();
+        assert_eq!(
+            PipelineSettings::from_values(&values).color_images,
+            expected
+        );
+    }
+}
+
 /// A two-frame Aseprite sheet at `chars/hero.sheet.json` and its PNG.
 fn write_sheet(project: &Project, grey_scale: u32) {
     use crate::sprite_sheet::tests::{aseprite, frame};
@@ -2194,6 +2630,8 @@ fn sheet_cook_twice_identical() {
     assert_eq!(sheet.clips[0].events[0].name, "blink");
 }
 
+// Hot reload is part of the `mesh` build, like the other hot-reload tests.
+#[cfg(feature = "mesh")]
 #[test]
 fn png_is_a_build_reference_of_the_sheet() {
     let project = Project::new("sheet-edges");
