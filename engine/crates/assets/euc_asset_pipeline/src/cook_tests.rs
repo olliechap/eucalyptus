@@ -2285,6 +2285,7 @@ fn pixel_image_survives_a_block_cook() {
     }
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn exact_projects_cook_colour_images_exactly() {
     let project = Project::new("pixel-exact-project");
@@ -2378,6 +2379,7 @@ fn exact_projects_cook_colour_images_exactly() {
     assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
 }
 
+#[cfg(feature = "mesh")]
 #[test]
 fn color_images_leaves_filtered_keys_alone() {
     let project = Project::new("pixel-keys");
