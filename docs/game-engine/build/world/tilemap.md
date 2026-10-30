@@ -16,6 +16,9 @@
   `MapLayer` stack layers in a stable draw order with parallax, and `visible` splits them into
   `DrawPass::Below` and `Above` by order and the game's above flag; `tile.animate` is read
   (TILE-01, review).
+- `src/collision.rs` (TILE-06, review): `CellClasses`, `CellGrid` (from an image channel or a tile
+  layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
+  `line_of_sight`, `class_at` and `path_cost`. The crate depends on `euc_math`.
 - **Missing:** object layers, Tiled and LDtk import, autotiling,
   collision shapes, chunked layers, the agent surface, the editor paint tool.
 
@@ -116,7 +119,7 @@ world editor.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | — | todo |
+| P3c | L | — | review |
 
 **Goal.** A 2D game moves circles through a grid world, casts rays and checks sight against it,
 and reads speed and path costs from it, without writing its own DDA: the cells come from an image
@@ -256,3 +259,5 @@ tests. The spec calls these kinematic queries; nothing here is a rigid-body engi
 1. The engine never names a game's tile meanings; flags are the game's.
 2. Draw output is sorted and stable, so goldens do not churn.
 3. No game's content enters the engine; tests generate their tile sets.
+4. Collision queries are kinematic and run on the fixed tick: only + − × ÷ and `sqrt`, fixed
+   iteration order, no allocation, and unknown values and missing chunks fail closed.

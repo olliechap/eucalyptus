@@ -36,6 +36,8 @@
 
 **Done (bounded path cost, NAV-12).** `PathCostQuery::run` answers "what would it cost to get there" for many short questions, such as behaviour's position queries. It runs the same A* as `find_path` but stops at `PathCostLimits::max_nodes` expansions and at `max_cost` (it stops as soon as the cheapest open estimate is over the limit, and a goal polygon carries no heuristic so the limit never cuts off a path that fits), builds no corridor, and reports the polygons it expanded whatever the outcome (`PathCost::expanded`, with `PathCostStop::NodeLimit`, `CostLimit` or `Failed`). The query keeps its node list, index and open heap between runs, so it does not allocate once they have grown. Its cost is the search's cost over polygons; `find_path_to` may take the straight line when the goal is in plain sight over the cheapest area, so its cost is never above the query's and equal when the path turns. `find_path` stays the unbounded search that `PathRequests` slices. Tests: `path_cost_matches_find_path_within_limits`, `path_cost_stops_at_each_limit`.
 
+**Done (grid paths, NAV-14, review).** `find_grid_path` runs A* over a 2D grid of cells (`GridCell`, rows growing down) whose entry costs come from the caller's closure, so `euc_nav` takes no tilemap dependency: four or eight neighbours, diagonals never across a blocked corner and costing the square root of two times the cell's cost, an octile (or Manhattan) heuristic scaled by the query's `min_cost` (0 or less is Dijkstra), and a `max_expansions` budget past which it returns a `Partial` path to the expanded cell nearest the goal. An impassable start or goal, or no connection, is `Unreachable`. Results repeat exactly: neighbours expand in a fixed order, the open heap orders by f, then h, then insertion, and visited cells live in a `BTreeMap`. `smooth_grid_path` turns the cells into points to walk, dropping every centre the caller's `clear(a, b)` test lets a straight segment skip, so a 2D game smooths with its own test. That test should be as wide as the walker: the tilemap's `CollisionWorld::line_of_sight` has no width and checks only cells that block rays, so for a body it is a lower bound, and a test that sweeps the body's radius against solid cells keeps smoothed points walkable. Tests check every path's cost against a reference Dijkstra on generated grids (`paths_are_shortest`).
+
 **Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, lane graphs, and flight. The flow field, rebuild budget and debug draw settings are not read yet.
 
 ## Purpose and scope
@@ -55,7 +57,7 @@ stalling the tick.
 - Runtime tile rebuild for destruction, doors and dynamic obstacles; obstacle carving without full rebuild.
 - Off-mesh links: jumps, drops, vaults, ladders, doors, elevators, vehicle entry points.
 - Area types and per-query cost tables (road, sidewalk, grass, water, danger zones).
-- Pathfinding: hierarchical A* over a cluster graph, tile-level A*, path corridors with string pulling (funnel algorithm), partial and best-effort paths.
+- Pathfinding: hierarchical A* over a cluster graph, tile-level A*, path corridors with string pulling (funnel algorithm), partial and best-effort paths; grid A* over a cost callback, for 2D games.
 - Async batched path queries on kernel jobs with priorities and time-slicing.
 - Local avoidance (ORCA/RVO2) and crowd management with LOD.
 - Lane graph for vehicle traffic (lanes, junctions, signals as data) and sidewalk/crossing graph for pedestrians.
@@ -99,6 +101,7 @@ stalling the tick.
 20. **Debug draw and diagnostics**: navmesh, tiles, areas, links, corridors, ORCA velocity obstacles, lane graph, query heatmaps via [diagnostics](../core/diagnostics.md) `DebugDraw`; metrics per budget.
 21. **Agent surface**: build/inspect tiles, run path queries, validate reachability, list broken links, dump query stats (see Agent surface).
 22. **Test worlds and benchmarks**: standard nav test maps (maze, multi-storey building, dense city block, open terrain 4 km², destruction arena) generated deterministically from seeds.
+23. **Grid paths for 2D games**: `find_grid_path`, A* over cells with costs from a callback, bounded by an expansion budget with a partial answer, and `smooth_grid_path`, which straightens the result with the caller's line-of-sight test. Built (NAV-14, review).
 
 ## How it works
 

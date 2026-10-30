@@ -8,9 +8,9 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use euc_diagnostics::{
-    publish_frame, publish_latency, publish_memory_system, MetricRegistry, Metrics, OverlayPageId,
-    OverlayPages, OverlayRow, OverlaySettings, PageView, FRAME_METRICS, JOB_METRICS,
-    LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
+    publish_frame, publish_gpu_frame, publish_latency, publish_memory_system, MetricRegistry,
+    Metrics, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView, FRAME_METRICS,
+    JOB_METRICS, LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
 };
 use euc_kernel::LatencyMarkers;
 use euc_platform::{KeyCode, RawInputEvent, RawInputKind};
@@ -124,9 +124,10 @@ impl Overlay {
     }
 
     /// Publishes this frame's gauges and samples every page, so a page has its history when
-    /// it is shown.
-    pub(crate) fn frame(&mut self, dt: f32, latency: &LatencyMarkers) {
+    /// it is shown. `gpu_ms` is the GPU time of the newest timed frame, while passes are timed.
+    pub(crate) fn frame(&mut self, dt: f32, latency: &LatencyMarkers, gpu_ms: Option<f64>) {
         publish_frame(&self.metrics, f64::from(dt));
+        publish_gpu_frame(&self.metrics, gpu_ms);
         publish_latency(&self.metrics, latency);
         self.since_memory += dt;
         if self.page == Some(OverlayPageId::Memory) && self.since_memory >= MEMORY_PERIOD_S {
@@ -258,6 +259,7 @@ impl Widget for PanelWidget {
 /// A row's value with its unit: bytes in MiB, whole numbers without decimals.
 fn format_value(out: &mut String, row: &OverlayRow) {
     let _ = match row.unit {
+        _ if !row.measured => write!(out, "—"),
         _ if row.unit.is_empty() && row.value == 0.0 && row.label.starts_with("No ") => Ok(()),
         "bytes" => write!(out, "{:.1} MiB", row.value / (1024.0 * 1024.0)),
         unit if row.value.fract() == 0.0 => write!(out, "{:.0} {unit}", row.value),
@@ -268,7 +270,7 @@ fn format_value(out: &mut String, row: &OverlayRow) {
 /// The row's history as bars, scaled to its largest sample.
 fn spark(cx: &mut PaintCx, row: &OverlayRow, area: Rect) {
     let peak = row.spark.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    if peak <= 0.0 || area.is_empty() {
+    if !row.measured || peak <= 0.0 || area.is_empty() {
         return;
     }
     let w = area.w / SPARK_LEN as f32;
@@ -319,7 +321,7 @@ mod tests {
         let mut ui = tree();
         let mut cx = ReactiveCx::new();
         for _ in 0..3 {
-            overlay.frame(1.0 / 60.0, &LatencyMarkers::default());
+            overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
         }
         overlay.apply(&mut ui);
         ui.update(&mut cx, &UiFrameInput::default());
@@ -348,7 +350,7 @@ mod tests {
         assert!(overlay.key_event(&key(KeyCode::F3, true)));
         assert!(overlay.key_event(&key(KeyCode::F3, false)));
         assert_eq!(overlay.page(), Some(OverlayPageId::Memory));
-        overlay.frame(1.0 / 60.0, &LatencyMarkers::default());
+        overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
         overlay.apply(&mut ui);
         assert_eq!(ui.find(&format!("#{OVERLAY_NODE_ID}")), vec![node]);
         overlay.set_page(None);

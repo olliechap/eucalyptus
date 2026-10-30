@@ -274,6 +274,8 @@ pub enum TextureUsage {
     Normal,
     /// Linear data: metallic-roughness, occlusion, masks. BC7 linear.
     Linear,
+    /// Data: cooked as RGBA8, linear, one level, never block-compressed, on every target.
+    Data,
 }
 
 impl TextureUsage {
@@ -282,6 +284,7 @@ impl TextureUsage {
             TextureUsage::Color => "color",
             TextureUsage::Normal => "normal",
             TextureUsage::Linear => "linear",
+            TextureUsage::Data => "data",
         }
     }
 
@@ -290,6 +293,7 @@ impl TextureUsage {
             "color" => Some(TextureUsage::Color),
             "normal" => Some(TextureUsage::Normal),
             "linear" => Some(TextureUsage::Linear),
+            "data" => Some(TextureUsage::Data),
             _ => None,
         }
     }
@@ -873,6 +877,7 @@ impl Wire for TextureUsage {
             0 => Ok(TextureUsage::Color),
             1 => Ok(TextureUsage::Normal),
             2 => Ok(TextureUsage::Linear),
+            3 => Ok(TextureUsage::Data),
             _ => Err(r.err("bad texture usage")),
         }
     }

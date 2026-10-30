@@ -41,9 +41,9 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_texture, decode_wav, f16_to_f32, f32_to_f16, import_gltf_scene,
-    import_obj, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr,
-    TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_texture, decode_wav, f16_to_f32, f32_to_f16,
+    import_gltf_scene, import_obj, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav,
+    Pixels, SceneIr, TextureIr, TextureUsage,
 };
 
 /// Where a game's content comes from.
@@ -426,11 +426,16 @@ impl Content {
         match self.locate(path, &[types::TEXTURE], "texture")? {
             Found::Folder => {
                 let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
-                let mut texture = decode_texture(&bytes)?;
+                let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+                let usage = texture_usage(path, importer.as_ref());
+                let mut texture = if usage == TextureUsage::Data {
+                    decode_data_texture(&bytes).map_err(|e| context(path, e))?
+                } else {
+                    decode_texture(&bytes)?
+                };
                 texture.name = stem(path);
                 if matches!(texture.pixels, Pixels::Rgba8(_)) {
-                    let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
-                    texture.srgb = texture_usage(path, importer.as_ref()) == TextureUsage::Color;
+                    texture.srgb = usage == TextureUsage::Color;
                 }
                 Ok(texture)
             }
