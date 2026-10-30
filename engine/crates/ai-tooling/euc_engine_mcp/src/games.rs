@@ -30,6 +30,11 @@ pub struct CreatedGame {
 }
 
 /// Where a new game is written.
+///
+/// [`EngineRef::current`] is for a checkout people work in: it refuses a commit no
+/// remote-tracking branch holds. A caller that already knows the engine commit it was built
+/// against, as the studio does from its own pin (and whose engine may be a Cargo git checkout
+/// with no remote branches), names it with [`EngineRef::new`] instead, which checks only its form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameTarget {
     /// Its own repository at `path`, depending on `engine` by git (MCP-17). How games are made.
