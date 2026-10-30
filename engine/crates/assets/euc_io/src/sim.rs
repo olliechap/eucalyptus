@@ -9,16 +9,24 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::{IoError, IoSource, Vfs};
+use crate::{IoError, IoSource, StoredRead, Vfs};
 
 /// Where the IO threads get bytes from.
 pub trait ReadBackend: Send + Sync {
     fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError>;
+    /// `source` before decoding, which the IO service's decode stage finishes. The default
+    /// calls `read` and returns `Ready`.
+    fn read_stored(&self, vfs: &Vfs, source: &IoSource) -> Result<StoredRead, IoError> {
+        self.read(vfs, source).map(StoredRead::Ready)
+    }
 }
 
 impl<T: ReadBackend + ?Sized> ReadBackend for Arc<T> {
     fn read(&self, vfs: &Vfs, source: &IoSource) -> Result<Vec<u8>, IoError> {
         (**self).read(vfs, source)
+    }
+    fn read_stored(&self, vfs: &Vfs, source: &IoSource) -> Result<StoredRead, IoError> {
+        (**self).read_stored(vfs, source)
     }
 }
 
@@ -31,20 +39,14 @@ impl ReadBackend for VfsBackend {
         match source {
             IoSource::Asset { id, level } => vfs.read_asset(*id, *level),
             IoSource::AssetRange { id, offset, len } => vfs.read_asset_range(*id, *offset, *len),
-            IoSource::Path { path, offset, len } => {
-                let bytes = vfs.read(path)?;
-                let start = (*offset).min(bytes.len() as u64) as usize;
-                let end = match len {
-                    Some(len) => offset.saturating_add(*len).min(bytes.len() as u64) as usize,
-                    None => bytes.len(),
-                };
-                if start == 0 && end == bytes.len() {
-                    Ok(bytes)
-                } else {
-                    Ok(bytes[start..end].to_vec())
-                }
-            }
+            IoSource::Path { path, offset, len } => vfs
+                .read(path)
+                .map(|bytes| crate::cut_path(bytes, *offset, *len)),
         }
+    }
+
+    fn read_stored(&self, vfs: &Vfs, source: &IoSource) -> Result<StoredRead, IoError> {
+        vfs.read_stored(source)
     }
 }
 
@@ -222,6 +224,16 @@ impl ReadBackend for SimulatedBackend {
         let bytes = VfsBackend.read(vfs, source)?;
         self.charge(bytes.len() as u64);
         Ok(bytes)
+    }
+
+    /// Charges the bytes the device would move: the stored blocks, not what they decode to.
+    fn read_stored(&self, vfs: &Vfs, source: &IoSource) -> Result<StoredRead, IoError> {
+        let read = VfsBackend.read_stored(vfs, source)?;
+        self.charge(match &read {
+            StoredRead::Ready(bytes) => bytes.len() as u64,
+            StoredRead::Blocks(blocks) => blocks.stored_len(),
+        });
+        Ok(read)
     }
 }
 
