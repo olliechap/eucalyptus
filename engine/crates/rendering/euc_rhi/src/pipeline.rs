@@ -266,6 +266,12 @@ pub enum BlendMode {
     Premultiplied,
     /// `src + dst`.
     Additive,
+    /// `src * dst` in colour; the destination's alpha is kept. The shader outputs a factor (white
+    /// leaves the target as it was), so a premultiplied target stays premultiplied.
+    Multiply,
+    /// `max(src, dst)` per channel, colour and alpha: for coverage masks, not for compositing
+    /// colour over a translucent target.
+    Max,
 }
 
 impl BlendMode {
@@ -285,6 +291,30 @@ impl BlendMode {
                     operation: wgpu::BlendOperation::Add,
                 },
             },
+            BlendMode::Multiply => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+            // WebGPU requires `One` factors for min and max.
+            BlendMode::Max => {
+                let max = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Max,
+                };
+                wgpu::BlendState {
+                    color: max,
+                    alpha: max,
+                }
+            }
         }
     }
 }
@@ -1227,6 +1257,64 @@ mod tests {
         assert_eq!(library.len(), 1);
         library.add_wgsl("@compute @workgroup_size(1) fn main() {}");
         assert_eq!(library.len(), 1);
+    }
+
+    /// A fixed graphics pipeline whose only colour target blends with `blend`.
+    fn blend_desc(blend: BlendMode) -> PipelineDesc {
+        let library = ShaderLibrary::new();
+        let source = "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n\
+                      @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }";
+        let mut desc = GraphicsPipelineDesc::new("blend", library.stage(source, "vs"));
+        desc.fragment = Some(library.stage(source, "fs"));
+        desc.color_targets = vec![ColorTarget::blended(Format::Rgba8Unorm, blend)];
+        PipelineDesc::Graphics(desc)
+    }
+
+    #[test]
+    fn existing_blend_modes_keep_their_pipeline_keys() {
+        for (blend, key) in [
+            (BlendMode::Alpha, 0xa55be7dc03d949a4u64),
+            (BlendMode::Premultiplied, 0xa279d2817df790f1),
+            (BlendMode::Additive, 0x5fd2533dc66c8532),
+        ] {
+            assert_eq!(blend_desc(blend).key(), PipelineKey(key), "{blend:?}");
+        }
+        // The new presets get keys of their own.
+        let keys: std::collections::HashSet<_> = [
+            BlendMode::Alpha,
+            BlendMode::Premultiplied,
+            BlendMode::Additive,
+            BlendMode::Multiply,
+            BlendMode::Max,
+        ]
+        .into_iter()
+        .map(|b| blend_desc(b).key())
+        .collect();
+        assert_eq!(keys.len(), 5);
+    }
+
+    #[test]
+    fn blend_presets_match_their_wgpu_states() {
+        use wgpu::{BlendComponent, BlendFactor as F, BlendOperation as Op};
+        let component = |src, dst, operation| BlendComponent {
+            src_factor: src,
+            dst_factor: dst,
+            operation,
+        };
+        assert_eq!(BlendMode::Alpha.to_wgpu(), wgpu::BlendState::ALPHA_BLENDING);
+        assert_eq!(
+            BlendMode::Premultiplied.to_wgpu(),
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+        );
+        let add = component(F::One, F::One, Op::Add);
+        assert_eq!(BlendMode::Additive.to_wgpu().color, add);
+        assert_eq!(BlendMode::Additive.to_wgpu().alpha, add);
+        let multiply = BlendMode::Multiply.to_wgpu();
+        assert_eq!(multiply.color, component(F::Dst, F::Zero, Op::Add));
+        assert_eq!(multiply.alpha, component(F::Zero, F::One, Op::Add));
+        let max = component(F::One, F::One, Op::Max);
+        assert_eq!(BlendMode::Max.to_wgpu().color, max);
+        assert_eq!(BlendMode::Max.to_wgpu().alpha, max);
     }
 
     #[test]
