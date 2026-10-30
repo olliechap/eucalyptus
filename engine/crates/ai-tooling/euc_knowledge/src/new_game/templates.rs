@@ -154,7 +154,9 @@ pub(crate) fn check_starter_url(git: &str, allow_file: bool) -> Result<(), Strin
     }
     let authority = rest.split('/').next().unwrap_or_default();
     if authority.contains('@') {
-        return Err("may not name a user: give git a credential through its own configuration".into());
+        return Err(
+            "may not name a user: give git a credential through its own configuration".into(),
+        );
     }
     if authority.contains(':') {
         return Err("may not name a port".into());
@@ -265,10 +267,7 @@ impl NewGame {
                 ))
             })?;
         let engine = pinned_engine(&manifest).map_err(|why| {
-            NewGameError::Engine(format!(
-                "the {} starter at {rev}: {why}",
-                starter.template
-            ))
+            NewGameError::Engine(format!("the {} starter at {rev}: {why}", starter.template))
         })?;
         if let Some(recorded) = &starter.engine
             && *recorded != engine
@@ -351,7 +350,9 @@ fn pinned_engine(manifest: &str) -> Result<String, String> {
     }
     match revs.as_slice() {
         [rev] if full_commit(rev) => Ok(rev.clone()),
-        [rev] => Err(format!("its engine lines pin `{rev}`, not a full commit id")),
+        [rev] => Err(format!(
+            "its engine lines pin `{rev}`, not a full commit id"
+        )),
         [] => Err("its Cargo.toml pins no engine crate in [workspace.dependencies]".into()),
         _ => Err(format!(
             "its engine lines pin different commits: {}",

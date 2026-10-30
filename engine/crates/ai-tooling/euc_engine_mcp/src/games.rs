@@ -287,11 +287,7 @@ impl GamesSurface {
         let pinned = match starter {
             Some(starter) => match game.starter_engine(starter) {
                 Some(pinned) => Some(pinned),
-                None if fetch => Some(
-                    game.starter_files(starter)
-                        .map_err(starter_error)?
-                        .engine,
-                ),
+                None if fetch => Some(game.starter_files(starter).map_err(starter_error)?.engine),
                 None => None,
             },
             None => None,
@@ -763,7 +759,10 @@ mod tests {
         )
         .unwrap();
         git(&starter, &["init", "-q"]);
-        git(&starter, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        git(
+            &starter,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
         git(&starter, &["add", "-A"]);
         git(&starter, &["commit", "-q", "-m", "starter"]);
         let starter_rev = git(&starter, &["rev-parse", "HEAD"]);
@@ -814,10 +813,19 @@ mod tests {
         assert_eq!(plan["warnings"], json!([]));
         // A newer commit warns, and an older one is blocked.
         let plan = call("games_plan", args("Kite", json!({ "engine_rev": newer }))).unwrap();
-        assert!(plan["warnings"][0].as_str().unwrap().contains(&pinned), "{plan}");
+        assert!(
+            plan["warnings"][0].as_str().unwrap().contains(&pinned),
+            "{plan}"
+        );
         let plan = call("games_plan", args("Kite", json!({ "engine_rev": older }))).unwrap();
         assert_eq!(plan["can_create"], false);
-        assert!(plan["blocked"].as_str().unwrap().contains("does not descend"), "{plan}");
+        assert!(
+            plan["blocked"]
+                .as_str()
+                .unwrap()
+                .contains("does not descend"),
+            "{plan}"
+        );
         // A short starter commit is the template_rev input's error.
         let wrong = call("games_plan", args("Kite", json!({ "template_rev": "abc" }))).unwrap_err();
         assert!(wrong.to_string().contains("/template_rev"), "{wrong}");

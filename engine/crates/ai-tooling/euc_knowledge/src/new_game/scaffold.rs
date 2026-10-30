@@ -1093,7 +1093,12 @@ fn starter_changed(
     let starter: BTreeMap<PathBuf, String> = files
         .iter()
         .filter(|(path, _)| path.starts_with("src/") && path.ends_with(".rs"))
-        .map(|(path, text)| (folder.join(path), fill_names(text, &manifest.template, &names)))
+        .map(|(path, text)| {
+            (
+                folder.join(path),
+                fill_names(text, &manifest.template, &names),
+            )
+        })
         .collect();
     sources.len() != starter.len()
         || sources.iter().any(|path| {

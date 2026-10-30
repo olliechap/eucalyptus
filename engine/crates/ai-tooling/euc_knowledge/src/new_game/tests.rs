@@ -1099,15 +1099,26 @@ fn a_game_from_a_template_has_no_placeholders_left() {
             assert!(!text.contains("Template Game Name"), "{path}");
         }
         // The starter's manifest and code, and none of its own files.
-        for path in ["Cargo.toml", "src/lib.rs", "src/main.rs", "content/.gitkeep"] {
+        for path in [
+            "Cargo.toml",
+            "src/lib.rs",
+            "src/main.rs",
+            "content/.gitkeep",
+        ] {
             assert!(files.iter().any(|(written, _)| written == path), "{path}");
         }
         for path in ["LICENSE", "scripts/check.sh"] {
             assert!(!dir.join(path).exists(), "{path}");
         }
         let readme = fs::read_to_string(dir.join("README.md")).unwrap();
-        assert!(readme.starts_with(&format!("# {TRICKY_NAME}\n")), "{readme}");
-        assert!(readme.contains(&format!("at commit `{starter_rev}`")), "{readme}");
+        assert!(
+            readme.starts_with(&format!("# {TRICKY_NAME}\n")),
+            "{readme}"
+        );
+        assert!(
+            readme.contains(&format!("at commit `{starter_rev}`")),
+            "{readme}"
+        );
         assert!(!readme.contains("does nothing else yet"), "{readme}");
         let program = fs::read_to_string(dir.join("src/main.rs")).unwrap();
         assert!(
@@ -1194,21 +1205,30 @@ fn a_starter_is_fetched_once_and_then_read_from_the_cache() {
     let plan = game.plan(&answers).unwrap();
     assert!(!plan.template.cached);
     let listed: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-    assert!(listed.contains(&"engine/games/kite-field/src/"), "{listed:?}");
+    assert!(
+        listed.contains(&"engine/games/kite-field/src/"),
+        "{listed:?}"
+    );
     let cache = root.join(TEMPLATE_CACHE).join(format!("{STARTER}.git"));
     assert!(!cache.exists());
     // Making the game fetches the recorded commit, not the repository's newest.
     let made = game.create(&answers, "test").unwrap();
     assert!(cache.join("HEAD").is_file());
     let lib = fs::read_to_string(root.join(&made.plan.folder).join("src/lib.rs")).unwrap();
-    assert!(lib.contains("KiteFieldPlugin") && !lib.contains("second"), "{lib}");
+    assert!(
+        lib.contains("KiteFieldPlugin") && !lib.contains("second"),
+        "{lib}"
+    );
     fs::remove_dir_all(root.join(&made.plan.folder)).unwrap();
     // Once cached, the starter needs no network, and the plan lists its files.
     fs::remove_dir_all(&starter).unwrap();
     let plan = game.plan(&answers).unwrap();
     assert!(plan.template.cached);
     let listed: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-    assert!(listed.contains(&"engine/games/kite-field/src/lib.rs"), "{listed:?}");
+    assert!(
+        listed.contains(&"engine/games/kite-field/src/lib.rs"),
+        "{listed:?}"
+    );
     game.create(&answers, "test").unwrap();
     // A commit that is not cached and cannot be fetched says where from and how to get it.
     let mut other = game.clone();
@@ -1265,7 +1285,10 @@ fn the_engine_commit_must_descend_from_the_starters() {
         )
         .unwrap_err()
         .to_string();
-    assert!(err.contains("does not descend from") && err.contains(&pinned), "{err}");
+    assert!(
+        err.contains("does not descend from") && err.contains(&pinned),
+        "{err}"
+    );
     assert!(!out.join("older").exists());
     // From another engine URL the starter's lock is not handed on either.
     let fork = EngineRef::new("https://example.com/fork/eucalyptus", &pinned).unwrap();
@@ -1389,7 +1412,11 @@ fn a_starter_manifest_loses_its_workspace() {
     assert!(!read.text.contains("[workspace"), "{}", read.text);
     assert!(!read.text.contains("[profile"), "{}", read.text);
     assert!(!read.text.contains("Every engine crate"), "{}", read.text);
-    assert!(read.text.ends_with("path = \"src/main.rs\"\n"), "{}", read.text);
+    assert!(
+        read.text.ends_with("path = \"src/main.rs\"\n"),
+        "{}",
+        read.text
+    );
     assert_eq!(read.lean, ["euc_client", "euc_input"]);
     assert_eq!(
         read.features,
