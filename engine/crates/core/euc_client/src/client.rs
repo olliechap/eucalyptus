@@ -896,7 +896,9 @@ impl Client {
                 (device, format)
             }
             None => {
-                let device = Device::headless_with(&device_desc(&self.program, Some(&lookup)))
+                // As at start, a headless client keeps its pipelines in memory: two recovering
+                // in one process must not share the program's pipeline cache file.
+                let device = Device::headless_with(&device_desc(&self.program, None))
                     .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
                 (device, self.renderer.output_format())
             }

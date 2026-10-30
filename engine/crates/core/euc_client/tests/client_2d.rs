@@ -145,37 +145,38 @@ fn canvas_handle_survives_recovery() {
 }
 
 /// With pass timing on, the frame gauges carry the GPU time once timings come back; with it
-/// off there is no GPU gauge at all.
+/// off there is no GPU gauge, and the registry's snapshot says the row is not measured.
 #[test]
 fn gpu_frame_gauge_is_published() {
     const GPU: &str = "euc.frame.gpu_us";
+    let measured = |client: &Client| {
+        let rows = client
+            .metric_registry()
+            .snapshot(client.metrics(), "euc.frame.");
+        rows.iter().find(|r| r.name == GPU).unwrap().measured
+    };
     let mut client = Client::headless(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     canvas.submit(CanvasFrame::new(32, 18));
     client.begin_frame();
     assert!(!client.metrics().has_gauge(GPU));
+    assert!(!measured(&client));
     client.renderer.set_pass_timing(true);
+    client.render_2d(None).unwrap();
+    // The timings come back without blocking a frame; a test waits for them.
+    let timed = client.renderer.wait_pass_timings().is_some();
+    client.begin_frame();
     if !client.renderer.timing_passes() {
         // An adapter without timestamps in encoders times nothing, so there is no GPU time.
-        client.render_2d(None).unwrap();
-        client.begin_frame();
+        assert!(!timed);
         assert!(!client.metrics().has_gauge(GPU));
         return;
     }
-    for _ in 0..30 {
-        client.render_2d(None).unwrap();
-        client.begin_frame();
-        if client.metrics().has_gauge(GPU) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        client.metrics().gauge(GPU) > 0,
-        "no GPU time after 30 frames"
-    );
+    assert!(client.metrics().gauge(GPU) > 0, "no GPU time");
+    assert!(measured(&client));
     client.renderer.set_pass_timing(false);
     client.render_2d(None).unwrap();
     client.begin_frame();
     assert!(!client.metrics().has_gauge(GPU));
+    assert!(!measured(&client));
 }

@@ -154,7 +154,7 @@ pub fn canvas_viewport(frame: &CanvasFrame, out_w: u32, out_h: u32) -> [f32; 4] 
 }
 
 /// A texture to upload: its id, size and RGBA.
-type Upload = (u32, (u32, u32), Arc<[u8]>);
+type Upload = (u32, (u32, u32), Arc<Vec<u8>>);
 
 #[derive(Default)]
 struct Shared {
@@ -162,7 +162,7 @@ struct Shared {
     sizes: HashMap<u32, (u32, u32)>,
     /// The RGBA of every live texture, kept after upload so a new device can upload it again
     /// (KERN-17); freed by `remove_texture`.
-    copies: HashMap<u32, Arc<[u8]>>,
+    copies: HashMap<u32, Arc<Vec<u8>>>,
     /// Textures to upload before the next frame, each once.
     uploads: Vec<u32>,
     removed: Vec<u32>,
@@ -193,7 +193,7 @@ impl Canvas2d {
         let id = s.next;
         s.next += 1;
         s.sizes.insert(id, (width, height));
-        s.copies.insert(id, rgba.into());
+        s.copies.insert(id, Arc::new(rgba));
         s.uploads.push(id);
         Ok(CanvasTexture(id))
     }
@@ -216,7 +216,7 @@ impl Canvas2d {
             return Err(format!("canvas texture {} does not exist", texture.0));
         }
         s.sizes.insert(texture.0, (width, height));
-        s.copies.insert(texture.0, rgba.into());
+        s.copies.insert(texture.0, Arc::new(rgba));
         if !s.uploads.contains(&texture.0) {
             s.uploads.push(texture.0);
         }
@@ -890,8 +890,22 @@ mod tests {
         // is left to free on the new device.
         assert_eq!(s.uploads, [a.0, c.0]);
         assert!(s.removed.is_empty());
-        assert_eq!(&*s.copies[&a.0], &[4, 3, 2, 1]);
+        assert_eq!(*s.copies[&a.0], [4, 3, 2, 1]);
         assert!(!s.copies.contains_key(&b.0));
         assert_eq!(s.copies.len(), 2);
+    }
+
+    #[test]
+    fn features_on_an_existing_handle_keep_their_kind() {
+        let canvas = Canvas2d::default();
+        let texture = canvas.add_texture(1, 1, vec![0; 4]).unwrap();
+        let over = Canvas2dFeature::over_world_with(canvas.clone());
+        assert_eq!(over.uses(), Canvas2dFeature::over_world().uses());
+        let whole = Canvas2dFeature::with_canvas(canvas.clone());
+        assert_eq!(whole.uses(), Canvas2dFeature::new().uses());
+        assert_ne!(over.uses(), whole.uses());
+        // Both draw through the game's handle.
+        assert_eq!(over.canvas().texture_size(texture), Some((1, 1)));
+        assert_eq!(whole.canvas().texture_size(texture), Some((1, 1)));
     }
 }

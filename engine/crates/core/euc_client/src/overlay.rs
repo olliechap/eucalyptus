@@ -259,6 +259,7 @@ impl Widget for PanelWidget {
 /// A row's value with its unit: bytes in MiB, whole numbers without decimals.
 fn format_value(out: &mut String, row: &OverlayRow) {
     let _ = match row.unit {
+        _ if !row.measured => write!(out, "—"),
         _ if row.unit.is_empty() && row.value == 0.0 && row.label.starts_with("No ") => Ok(()),
         "bytes" => write!(out, "{:.1} MiB", row.value / (1024.0 * 1024.0)),
         unit if row.value.fract() == 0.0 => write!(out, "{:.0} {unit}", row.value),
@@ -269,7 +270,7 @@ fn format_value(out: &mut String, row: &OverlayRow) {
 /// The row's history as bars, scaled to its largest sample.
 fn spark(cx: &mut PaintCx, row: &OverlayRow, area: Rect) {
     let peak = row.spark.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    if peak <= 0.0 || area.is_empty() {
+    if !row.measured || peak <= 0.0 || area.is_empty() {
         return;
     }
     let w = area.w / SPARK_LEN as f32;
