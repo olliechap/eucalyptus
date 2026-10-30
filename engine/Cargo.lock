@@ -933,6 +933,7 @@ dependencies = [
  "euc_diagnostics",
  "euc_env_render",
  "euc_input",
+ "euc_io",
  "euc_kernel",
  "euc_lighting",
  "euc_materials",
