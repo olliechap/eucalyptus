@@ -103,11 +103,11 @@ impl AlignedBlock {
 **Review.** `Send` and `Sync` impls justified in `// SAFETY:` comments.
 
 Still open:
-- Person check: the `architect` protected-area approval of `AlignedBlock` (`src/arena.rs`), which
-  came in with the initial import and has no review recorded. The approver reads its `unsafe`
-  allocation and free, the `Send` and `Sync` impls with their `// SAFETY:` comments, and the
-  zero-size refusal. Under Ollie's delegation, a delegated reviewer's protected-area review can give
-  this approval. Passing is a recorded approval.
+- Person check: the `architect` protected-area approval of MEM-02 (PR #46, which has no review
+  recorded). The approver reads `AlignedBlock`'s `unsafe` allocation and free in `src/arena.rs`, the
+  `Send` and `Sync` impls with their `// SAFETY:` comments, and the zero-size refusal, and accepts
+  that the `unsafe` has no Miri run. Under Ollie's delegation, a delegated reviewer's protected-area
+  review can give this approval. Passing is a recorded approval that names the PR.
 
 ### MEM-03 Virtual-memory frame arenas
 
@@ -209,12 +209,21 @@ reports through `mem.*` tools via diagnostics' adapter.
 
 **Review.** Sampling off costs one branch per allocation.
 
-**Protected-area review.** Ratified with follow-up under Ollie's delegation, in the project's M0/M1
-protected-file review of 2026-10-23 (`reviews/m0-m1-protected-review.md`, item 4, PR #99). Under the
-delegation that is the `architect` approval, so MEM-05 has no person check for it. Its follow-ups 2
-to 4 (the free path that skips the lock, the 75% fill limit and `clear` at rate 0, the
-`leak-sampling` feature, and the move of the `mem_*` tools to diagnostics) landed in PRs #109, #111
-and #114. No separate protected-area review of those three PRs is recorded.
+**Protected-area review.** PR #99 was ratified with follow-up under Ollie's delegation, in the
+project's M0/M1 protected-file review of 2026-10-23 (`reviews/m0-m1-protected-review.md`, item 4).
+Under the delegation that is the `architect` approval for PR #99. Its follow-ups 2 to 4 landed in
+PRs #109, #111 and #114: the free path that skips the lock, the 75% fill limit, `clear` at rate 0,
+the yield after 64 spins and the plugin-reload test (`tests/leak_reload.rs`, which answers the
+review's loader-lock question); the `leak-sampling` feature; and the move of the `mem_*` tools to
+diagnostics. The ratification covers #114's one `layers.ron` edge, which follow-up 4 prescribed.
+
+Still open:
+- Person check: the `architect` protected-area approval of the follow-up code in `euc_memory` from
+  PRs #109 and #111 (no review recorded). The approver reads the `HOMES` lock-free count per home
+  slot and the free path that skips the lock, the 75% fill limit, `clear` at rate 0, the yield after
+  64 spins, and that with `leak-sampling` off the hooks compile to nothing (`src/leak_stub.rs`).
+  Under Ollie's delegation, a delegated reviewer's protected-area review can give this approval.
+  Passing is a recorded approval that names both PRs.
 
 ### MEM-06 Per-subsystem budgets and per-cell arenas
 

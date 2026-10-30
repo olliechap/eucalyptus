@@ -323,9 +323,10 @@ on `main` and on this change.
 Still open:
 - Person check: the measurement the Built paragraph asks for before `done`. Measure the CPU time of
   one `Renderer::render` with 10,000 instances dirty each frame and 1,000 small `write_buffer` calls
-  a frame, on lavapipe and on one real GPU, at `02cfdb79` (main before PR #161) and at the ring.
-  Passing: the ring is not slower on the real GPU; if it is, investigate before `done`. Record the
-  GPU and the numbers here.
+  a frame, at `02cfdb79` (main before PR #161) and at `f78feb4d` (PR #161's merge, the ring). An
+  agent can take the lavapipe numbers; the run on one real GPU needs a person. Passing: the ring is
+  not slower on the real GPU; if it is, investigate before `done`. Record the GPU and the numbers
+  here.
 
 ### RHI-07 Frame pacing markers and the low-latency fallback
 

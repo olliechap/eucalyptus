@@ -56,6 +56,13 @@ review; a person does it.
 
 **Review.** No claim of compliance is written by an agent.
 
+Still open:
+- Person check: a person reviews the flash limiter's threshold against the Harding test (it limits
+  rises of the mean only, not local flashes or falls) and the colour-vision matrices, using the
+  packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
+  questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
+  compliance claim, so a delegated review cannot close this.
+
 ### POST-03 TAAU and render scale
 
 | Milestone | Size | Depends on | Status |
@@ -99,7 +106,10 @@ Still open:
   `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and
   `taau_does_not_trail_a_moving_thin_wire` (the lavapipe measurements plus about 30%, inside the
   spec's 0.08 FLIP at 67%), the 0.10 FLIP bound at 50% proposed in the spec's test table, and the
-  competitive profile's changed rules hash. Record the approval, or the bounds to use instead, here.
+  competitive profile's changed rules hash. The same person decides whether the spec's "TAAU
+  details" list gains the thin-feature lock as step 6. Ollie's delegation covers protected-area
+  sign-off, not thresholds, so a person approves these unless he extends it. Record the approval, or
+  the bounds to use instead, here.
 
 ### POST-04 Reduced-motion profile
 

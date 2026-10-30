@@ -104,17 +104,19 @@ it segfault; the parent checks the report file); `panic_writes_report`.
 handler.
 
 Still open:
-- Person check: on Ollie's Windows machine, `cargo test -p euc_platform --test crash` runs against
-  the vectored exception handler from Steps: an access violation and a panic in a child process each
-  write one report that diagnostics' reader accepts, and the child still dies of the crash. This
-  cannot pass yet. The Windows handler is not built (platform spec, Still to do), `tests/crash.rs`
-  is `cfg(unix)`, and on Windows only the panic hook installs, with an empty stack, so a Windows run
-  today passes without testing a crash.
+- The Windows half of Steps is agent work to build first: the vectored exception handler, a stack on
+  Windows, and Windows cases in `tests/crash.rs`, which is `cfg(unix)` today (platform spec, Still
+  to do). On Windows only the panic hook installs now, with an empty stack.
+- Person check: once that is built, on Ollie's Windows machine, run `cargo test -p euc_platform
+  --test crash`: an access violation and a panic in a child process each write one report that
+  diagnostics' reader accepts, and the child still dies of the crash. A Windows run before then
+  passes without testing a crash. Record the machine and the result here.
 - Person check: a person reviews the signal path in `src/crash.rs`, as the platform spec's Human
   review required asks for the crash handler. From the handler's entry to the re-raise there is no
   allocation, lock or `fmt`, and only async-signal-safe calls. Every buffer and the alternate stack
-  are made at install, and the default action is restored before the signal is raised again. Record
-  the reviewer and the verdict here.
+  are made at install, and the default action is restored before the signal is raised again. A
+  delegated reviewer's review can give it, as Ollie accepted for TRAN-01's wire format. Record the
+  reviewer and the verdict here.
 
 ### PLAT-03 Hang watchdog
 
