@@ -34,8 +34,9 @@ pub use plan::{
     PlannedModule, PlannedSetting, PlannedTask, PlannedTemplate,
 };
 pub use scaffold::{
-    game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme, today,
-    Created, GameManifest, GameProgress, MANIFEST_FILE,
+    game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme,
+    repository_cargo_toml, today, Created, EngineRef, GameManifest, GameProgress, ENGINE_GIT,
+    MANIFEST_FILE, REPOSITORY_FILES,
 };
 
 /// Why a game could not be planned or made.
@@ -53,6 +54,9 @@ pub enum NewGameError {
     /// The game's folder is already there.
     #[error("{0} already exists. Pick another name.")]
     Exists(String),
+    /// The engine commit or repository a new game's repository would depend on is unusable.
+    #[error("engine: {0}")]
+    Engine(String),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }

@@ -48,6 +48,66 @@ pub struct GameManifest {
     /// nothing more.
     #[serde(default, skip_serializing_if = "PlaySpec::is_empty")]
     pub play: PlaySpec,
+    /// The engine commit a game in its own repository builds against (MCP-17). Left out for a
+    /// game in the engine's workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineRef>,
+}
+
+/// Where a game in its own repository gets the engine: one git repository at one commit, the
+/// `git` and `rev` of every engine line in its `[workspace.dependencies]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineRef {
+    pub git: String,
+    /// A full 40-character commit id.
+    pub rev: String,
+}
+
+/// The engine's repository, which a game in its own repository depends on by default.
+pub const ENGINE_GIT: &str = "https://github.com/olliechap/eucalyptus";
+
+impl EngineRef {
+    /// `rev` of the engine at [`ENGINE_GIT`]. Refuses anything but a full commit id, so every
+    /// engine line of the game names the same commit and the lockfile cannot drift.
+    pub fn new(git: &str, rev: &str) -> Result<Self, NewGameError> {
+        let full = rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !full {
+            return Err(NewGameError::Engine(format!(
+                "`{rev}` is not a full commit id: give the 40 lower-case hex digits"
+            )));
+        }
+        // An `https://user:token@host` URL would write a credential into the game's manifest.
+        let authority = git
+            .split_once("://")
+            .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
+        let credential = git.starts_with("http") && authority.contains('@');
+        if git.is_empty() || git.contains(char::is_whitespace) || credential {
+            return Err(NewGameError::Engine(format!(
+                "`{git}` is not a git URL without credentials"
+            )));
+        }
+        Ok(Self {
+            git: git.to_string(),
+            rev: rev.to_string(),
+        })
+    }
+
+    /// The commit the engine checkout at `root` is on, at [`ENGINE_GIT`].
+    pub fn current(root: &Path) -> Result<Self, NewGameError> {
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(root)
+            .output()
+            .map_err(|err| NewGameError::Engine(format!("git rev-parse HEAD: {err}")))?;
+        if !output.status.success() {
+            return Err(NewGameError::Engine(format!(
+                "{} is not a git checkout, so name the engine commit",
+                root.display()
+            )));
+        }
+        Self::new(ENGINE_GIT, String::from_utf8_lossy(&output.stdout).trim())
+    }
 }
 
 /// A game that was made.
@@ -67,6 +127,51 @@ const STARTER_ARRIVES: &str = " Its starter code arrives with ";
 const NO_GAMEPLAY_CODE: &str = " Until then the game has no gameplay code.";
 /// The README's design line; it changes once a person marks a design note Decided.
 const ALL_OPEN: &str = "The design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.";
+
+/// Files a game in its own repository holds beside the game crate's (MCP-17), at its root.
+pub const REPOSITORY_FILES: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/config.toml",
+    ".gitignore",
+];
+
+impl Plan {
+    /// The plan's files as [`NewGame::create_repository`] writes them: relative to the
+    /// repository, with its workspace files and without the engine's workspace manifest.
+    pub fn in_repository(&mut self) {
+        let prefix = format!("{}/", self.folder);
+        self.files.retain(|file| file.path != WORKSPACE_MANIFEST);
+        for file in &mut self.files {
+            if let Some(rest) = file.path.strip_prefix(&prefix) {
+                file.path = rest.to_string();
+            }
+        }
+        if let Some(cargo) = self.files.iter_mut().find(|file| file.path == "Cargo.toml") {
+            cargo
+                .what
+                .push_str(", and the workspace that pins the engine by git");
+        }
+        let extra = [
+            ("Cargo.lock", "The engine's lockfile, so the game starts from the versions the engine is tested with"),
+            ("rust-toolchain.toml", "The engine's Rust toolchain"),
+            (".cargo/config.toml", "Fetches the engine with the git command line"),
+            (".gitignore", "Leaves out target/"),
+        ];
+        for (path, what) in extra {
+            self.files.push(super::PlannedFile {
+                path: path.into(),
+                what: what.into(),
+            });
+        }
+    }
+}
+
+/// The engine's toolchain and lockfile, relative to the project root, which a new repository
+/// starts from.
+const TOOLCHAIN_FILE: &str = "engine/rust-toolchain.toml";
+const LOCK_FILE: &str = "engine/Cargo.lock";
 
 /// The engine-improvements note every game starts with, as a hand-made game's.
 const ENGINE_IMPROVEMENTS: &str = "# Engine improvements
@@ -102,12 +207,14 @@ impl NewGame {
             }
             Err(err) => return Err(NewGameError::io(&folder, err)),
         }
-        let manifest = self.manifest(&plan, author);
-        let written = self.write_game(&plan, &manifest).and_then(|mut files| {
-            add_member(&self.root.join(WORKSPACE_MANIFEST), &plan.slug)?;
-            files.push(WORKSPACE_MANIFEST.to_string());
-            Ok(files)
-        });
+        let manifest = self.manifest(&plan, author, None);
+        let written = self
+            .write_game(&plan, &manifest, &folder, &plan.folder)
+            .and_then(|mut files| {
+                add_member(&self.root.join(WORKSPACE_MANIFEST), &plan.slug)?;
+                files.push(WORKSPACE_MANIFEST.to_string());
+                Ok(files)
+            });
         match written {
             Ok(files) => Ok(Created {
                 plan,
@@ -121,7 +228,84 @@ impl NewGame {
         }
     }
 
-    fn manifest(&self, plan: &Plan, author: &str) -> GameManifest {
+    /// Makes the game `answers` describe as its own repository in `repository` (MCP-17): the
+    /// game crate's files at the root, which is also a workspace whose engine crates come from
+    /// `engine` by git, the engine's toolchain and lockfile, and `.cargo/config.toml` with
+    /// `git-fetch-with-cli`. Refuses a folder that exists and is not empty. Files are relative
+    /// to `repository`. Starter tasks are not filed here.
+    pub fn create_repository(
+        &self,
+        answers: &Answers,
+        author: &str,
+        repository: &Path,
+        engine: &EngineRef,
+    ) -> Result<Created, NewGameError> {
+        let plan = self.plan(answers)?;
+        let shown = repository.display().to_string();
+        let toolchain = self.root.join(TOOLCHAIN_FILE);
+        let toolchain =
+            fs::read_to_string(&toolchain).map_err(|err| NewGameError::io(&toolchain, err))?;
+        let lock = fs::read_to_string(self.root.join(LOCK_FILE)).ok();
+        let engine_manifest = self.root.join(WORKSPACE_MANIFEST);
+        let engine_manifest = fs::read_to_string(&engine_manifest)
+            .map_err(|err| NewGameError::io(&engine_manifest, err))?;
+        let has_files = fs::read_dir(repository).is_ok_and(|mut dir| dir.next().is_some());
+        if has_files {
+            return Err(NewGameError::Exists(shown));
+        }
+        let made_folder = !repository.exists();
+        fs::create_dir_all(repository).map_err(|err| NewGameError::io(repository, err))?;
+        let manifest = self.manifest(&plan, author, Some(engine.clone()));
+        let written = self
+            .write_game(&plan, &manifest, repository, "")
+            .and_then(|mut files| {
+                let cargo = repository_cargo_toml(&plan, engine, &engine_manifest);
+                let mut extra = vec![
+                    ("Cargo.toml", cargo),
+                    ("rust-toolchain.toml", toolchain),
+                    (".cargo/config.toml", CARGO_CONFIG.to_string()),
+                    (".gitignore", "/target\n".to_string()),
+                ];
+                if let Some(lock) = lock {
+                    extra.push(("Cargo.lock", lock));
+                }
+                for (relative, text) in extra {
+                    let path = repository.join(relative);
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|err| NewGameError::io(parent, err))?;
+                    }
+                    fs::write(&path, text).map_err(|err| NewGameError::io(&path, err))?;
+                    if !files.iter().any(|file| file == relative) {
+                        files.push(relative.to_string());
+                    }
+                }
+                Ok(files)
+            });
+        match written {
+            Ok(files) => Ok(Created {
+                plan,
+                manifest,
+                files,
+            }),
+            Err(err) => {
+                if made_folder {
+                    let _ = fs::remove_dir_all(repository);
+                } else if let Ok(entries) = fs::read_dir(repository) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let _ = if path.is_dir() {
+                            fs::remove_dir_all(&path)
+                        } else {
+                            fs::remove_file(&path)
+                        };
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn manifest(&self, plan: &Plan, author: &str, engine: Option<EngineRef>) -> GameManifest {
         GameManifest {
             name: plan.name.clone(),
             slug: plan.slug.clone(),
@@ -146,23 +330,34 @@ impl NewGame {
                 .collect(),
             waiting: plan.waiting().map(|setting| setting.key.clone()).collect(),
             play: PlaySpec::default(),
+            engine,
         }
     }
 
-    /// Writes everything inside the game's folder. Returns the files, relative to the root.
+    /// Writes everything inside the game's folder, `dir`. Returns the files, each under
+    /// `prefix` (the folder relative to the project root, or empty for a repository).
     fn write_game(
         &self,
         plan: &Plan,
         manifest: &GameManifest,
+        dir: &Path,
+        prefix: &str,
     ) -> Result<Vec<String>, NewGameError> {
+        let under = |relative: &str| {
+            if prefix.is_empty() {
+                relative.to_string()
+            } else {
+                format!("{prefix}/{relative}")
+            }
+        };
         let mut files = Vec::new();
         let mut write = |relative: String, text: String| -> Result<(), NewGameError> {
-            let path = self.root.join(&plan.folder).join(&relative);
+            let path = dir.join(&relative);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|err| NewGameError::io(parent, err))?;
             }
             fs::write(&path, text).map_err(|err| NewGameError::io(&path, err))?;
-            files.push(format!("{}/{relative}", plan.folder));
+            files.push(under(&relative));
             Ok(())
         };
         write("Cargo.toml".into(), cargo_toml(plan))?;
@@ -188,7 +383,7 @@ impl NewGame {
             "docs/engine-improvements.md".into(),
             ENGINE_IMPROVEMENTS.to_string(),
         )?;
-        let config = self.root.join(&plan.folder).join("config");
+        let config = dir.join("config");
         let mut saved = Vec::new();
         for setting in plan.saved() {
             let path = save_value(
@@ -198,13 +393,12 @@ impl NewGame {
                 Some(setting.value.clone()),
             )
             .map_err(|err| NewGameError::io(&config, err))?;
-            let relative = format!(
-                "{}/config/{}",
-                plan.folder,
+            let relative = under(&format!(
+                "config/{}",
                 path.file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
-            );
+            ));
             if !saved.contains(&relative) {
                 saved.push(relative);
             }
@@ -267,13 +461,21 @@ impl NewGame {
             ));
         }
         out.push_str(&format!(
-            "\nPlayers start at the {} quality preset.\n\n## Play\n\n{}\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\ncargo run -p {}\ncargo run -p {} -- --pie --pie-mode simulate\n```\n\nThe second opens the game's window; after `--`, `--size 1280x720` keeps it at that size, `--silent` plays no sound, and `--shot PATH` saves one settled screenshot as a PNG and quits. The third runs the game as Play's Simulate does. Type `step 10`, `resume`, `pause`, `status` or `stop`.\n",
+            "\nPlayers start at the {} quality preset.\n\n## Play\n\n{}\n\n## Design\n\n{ALL_OPEN}\n\nFrom {}:\n\n```bash\ncargo test -p {}\ncargo run -p {}\ncargo run -p {} -- --pie --pie-mode simulate\n```\n\nThe second opens the game's window; after `--`, `--size 1280x720` keeps it at that size, `--silent` plays no sound, and `--shot PATH` saves one settled screenshot as a PNG and quits. The third runs the game as Play's Simulate does. Type `step 10`, `resume`, `pause`, `status` or `stop`.\n",
             plan.preset,
             play_text(plan),
+            if manifest.engine.is_some() {
+                "the repository root"
+            } else {
+                "`engine/`"
+            },
             plan.crate_name,
             plan.crate_name,
             plan.crate_name
         ));
+        if let Some(engine) = &manifest.engine {
+            out.push_str(&building_text(engine));
+        }
         out
     }
 
@@ -305,6 +507,71 @@ impl NewGame {
         }
         out
     }
+}
+
+/// Cargo's configuration in a game's repository: fetch the engine with the git command line,
+/// so a private engine repository is read with git's own credentials (BUILD-15).
+const CARGO_CONFIG: &str =
+    "# Fetch the engine with the git command line, so git's own credentials reach it.
+[net]
+git-fetch-with-cli = true
+";
+
+/// The README's Building section for a game in its own repository: BUILD-15's prerequisites.
+fn building_text(engine: &EngineRef) -> String {
+    format!(
+        "\n## Building\n\nThe game builds against the engine at {git}, commit `{rev}`: the `rev` on every engine line of `Cargo.toml`'s `[workspace.dependencies]`, and `engine` in `game.ron`. To move to a newer engine, change the `rev` on every line and in `game.ron`; do not run a bare `cargo update`. `{guide}` in the engine repository says more.\n\n- Rust: `rust-toolchain.toml` pins the engine's toolchain; rustup installs it on the first build.\n- A C and C++ compiler, and CMake 3.16 or later, which builds libopus. On Debian or Ubuntu also `pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers`; the engine's `CONTRIBUTING.md` lists Windows and macOS.\n- While the engine repository is private, git needs a read-only credential for it, from git's own configuration (`gh auth setup-git`, Git Credential Manager or a credential helper). `.cargo/config.toml` makes Cargo fetch through the git command line so that credential is used. Never write a token into this repository.\n",
+        git = engine.git,
+        rev = engine.rev,
+        guide = "docs/games.md",
+    )
+}
+
+/// The root manifest of a game in its own repository: the game crate as in the engine's
+/// workspace, with the package fields the engine's workspace gave it written out, and a
+/// workspace whose engine crates all come from `engine`. `engine_manifest` is the engine's
+/// `engine/Cargo.toml`, for its edition and Rust version.
+pub fn repository_cargo_toml(plan: &Plan, engine: &EngineRef, engine_manifest: &str) -> String {
+    let package = |key: &str, fallback: &str| {
+        workspace_package_value(engine_manifest, key).unwrap_or_else(|| fallback.to_string())
+    };
+    let crate_toml = cargo_toml(plan);
+    let crate_toml = crate_toml.replace(
+        "version.workspace = true\nedition.workspace = true\nlicense.workspace = true\npublish.workspace = true\n",
+        &format!(
+            "version = \"0.1.0\"\nedition = \"{}\"\nrust-version = \"{}\"\npublish = false\n",
+            package("edition", "2024"),
+            package("rust-version", "1.99"),
+        ),
+    );
+    let mut out = crate_toml;
+    out.push_str("\n[workspace]\nresolver = \"3\"\n\n# Every engine crate at the same commit.\n[workspace.dependencies]\n");
+    for name in &plan.crates {
+        out.push_str(&format!(
+            "{name} = {{ git = \"{}\", rev = \"{}\" }}\n",
+            engine.git, engine.rev
+        ));
+    }
+    out
+}
+
+/// A string value in a manifest's `[workspace.package]`.
+fn workspace_package_value(manifest: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[workspace.package]";
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if inside && name.trim() == key {
+            return Some(value.trim().trim_matches('"').to_string());
+        }
+    }
+    None
 }
 
 /// The game crate's manifest: the engine crates its modules need, nothing else.

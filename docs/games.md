@@ -1,7 +1,8 @@
 # Games in their own repositories
 
 A game built on Eucalyptus lives in its own repository and depends on the engine's crates by git.
-It never forks an `euc_*` crate. This page says how to set that up. The studio's repository is the
+It never forks an `euc_*` crate. This page says how to set that up. The `games_create` tool
+(and the studio's New game page) makes such a repository with all of this in place (MCP-17). The studio's repository is the
 working example: its root `Cargo.toml` pins the engine this way.
 
 ## Depend on the engine

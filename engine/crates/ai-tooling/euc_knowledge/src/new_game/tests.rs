@@ -350,6 +350,13 @@ fn temp_project(name: &str) -> PathBuf {
         out.push('\n');
     }
     fs::write(root.join("engine/Cargo.toml"), out).unwrap();
+    for file in ["Cargo.lock", "rust-toolchain.toml"] {
+        fs::copy(
+            real.join("engine").join(file),
+            root.join("engine").join(file),
+        )
+        .unwrap();
+    }
     root
 }
 
@@ -469,6 +476,109 @@ fn create_writes_the_game_and_refuses_it_twice() {
         "a refused game changes nothing"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_game_in_its_own_repository_pins_the_engine_by_git() {
+    let root = temp_project("repository");
+    let game = NewGame::load(&root).unwrap();
+    let answers = Answers::new("Rooftop Run");
+    let engine = EngineRef::new(ENGINE_GIT, "89abcdef0123456789abcdef0123456789abcdef").unwrap();
+    let repository = root.join("elsewhere/rooftop-run");
+    let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
+    let created = game
+        .create_repository(&answers, "test", &repository, &engine)
+        .unwrap();
+
+    // The game crate as in the workspace, at the repository's root, which is its workspace.
+    let cargo = fs::read_to_string(repository.join("Cargo.toml")).unwrap();
+    assert!(
+        cargo.starts_with("[package]\nname = \"rooftop_run\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.99\"\npublish = false\n"),
+        "{cargo}"
+    );
+    assert!(!cargo.contains(".workspace = true"), "{cargo}");
+    assert!(
+        cargo.contains("\n[workspace]\nresolver = \"3\"\n"),
+        "{cargo}"
+    );
+    let plan = game.plan(&answers).unwrap();
+    for name in &plan.crates {
+        assert!(cargo.contains(&format!("{name} = {{ workspace = true }}\n")));
+        assert!(cargo.contains(&format!(
+            "{name} = {{ git = \"{ENGINE_GIT}\", rev = \"{}\" }}\n",
+            engine.rev
+        )));
+    }
+    for file in REPOSITORY_FILES {
+        assert!(repository.join(file).is_file(), "{file}");
+    }
+    assert_eq!(
+        fs::read_to_string(repository.join("rust-toolchain.toml")).unwrap(),
+        fs::read_to_string(root.join("engine/rust-toolchain.toml")).unwrap()
+    );
+    let config = fs::read_to_string(repository.join(".cargo/config.toml")).unwrap();
+    assert!(
+        config.contains("[net]\ngit-fetch-with-cli = true\n"),
+        "{config}"
+    );
+    assert!(repository.join("src/main.rs").is_file());
+    assert!(repository.join("docs/engine-improvements.md").is_file());
+    assert!(repository.join("content/.gitkeep").is_file());
+
+    // game.ron records the engine, and the README how to build.
+    let manifest: GameManifest =
+        euc_reflect::from_ron(&fs::read_to_string(repository.join("game.ron")).unwrap()).unwrap();
+    assert_eq!(manifest.engine.as_ref(), Some(&engine));
+    assert_eq!(manifest, created.manifest);
+    let readme = fs::read_to_string(repository.join("README.md")).unwrap();
+    assert!(readme.contains("From the repository root:"), "{readme}");
+    assert!(
+        readme.contains("## Building") && readme.contains(&engine.rev),
+        "{readme}"
+    );
+
+    // The plan names the same files, and the engine's workspace is untouched.
+    let mut planned = plan.clone();
+    planned.in_repository();
+    let mut planned: Vec<&str> = planned
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    let mut written: Vec<&str> = created.files.iter().map(String::as_str).collect();
+    planned.sort();
+    written.sort();
+    assert_eq!(planned, written);
+    assert_eq!(
+        fs::read_to_string(root.join("engine/Cargo.toml")).unwrap(),
+        workspace
+    );
+    assert!(!root.join("engine/games/rooftop-run").exists());
+
+    // A folder with files in it is refused and left as it was.
+    let err = game
+        .create_repository(&answers, "test", &repository, &engine)
+        .unwrap_err();
+    assert!(matches!(err, NewGameError::Exists(_)), "{err}");
+    // An empty folder is used.
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    game.create_repository(&answers, "test", &empty, &engine)
+        .unwrap();
+    assert!(empty.join("game.ron").is_file());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn engine_refs_are_full_commits_without_credentials() {
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    assert!(EngineRef::new(ENGINE_GIT, rev).is_ok());
+    assert!(EngineRef::new("ssh://git@example.com/engine.git", rev).is_ok());
+    for bad in ["abc123", "main", &rev.to_uppercase(), &format!("{rev}0")] {
+        assert!(EngineRef::new(ENGINE_GIT, bad).is_err(), "{bad}");
+    }
+    let err = EngineRef::new("https://user:token@example.com/engine", rev).unwrap_err();
+    assert!(err.to_string().contains("without credentials"), "{err}");
 }
 
 #[test]

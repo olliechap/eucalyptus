@@ -11,7 +11,8 @@ use euc_agent_surface::{
 };
 use euc_agents::{Task, TaskKind, TaskMeta, TaskStore};
 use euc_knowledge::new_game::{
-    arrives, Answers, Created, NewGame, NewGameError, QuestionKind, DATA_FILE,
+    arrives, slug, Answers, Created, EngineRef, NewGame, NewGameError, QuestionKind, DATA_FILE,
+    ENGINE_GIT,
 };
 use euc_knowledge::settings::games;
 use serde_json::{json, Value};
@@ -28,13 +29,30 @@ pub struct CreatedGame {
     pub task_problem: Option<String>,
 }
 
-/// Makes the game `answers` describe and files its starter tasks on the board as `author`.
+/// Where a new game is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameTarget {
+    /// Its own repository at `path`, depending on `engine` by git (MCP-17). How games are made.
+    Repository { path: PathBuf, engine: EngineRef },
+    /// `engine/games/<slug>/`, a member of the engine's workspace: for the engine's own tests.
+    Workspace,
+}
+
+/// Makes the game `answers` describe at `target` and files its starter tasks on the board as
+/// `author`.
 pub fn create_game(
     root: &Path,
     answers: &Answers,
     author: &str,
+    target: &GameTarget,
 ) -> Result<CreatedGame, NewGameError> {
-    let created = NewGame::load(root)?.create(answers, author)?;
+    let game = NewGame::load(root)?;
+    let created = match target {
+        GameTarget::Repository { path, engine } => {
+            game.create_repository(answers, author, path, engine)?
+        }
+        GameTarget::Workspace => game.create(answers, author)?,
+    };
     let store = TaskStore::for_project(root);
     let mut tasks = Vec::new();
     let mut task_problem = None;
@@ -151,10 +169,18 @@ impl GamesSurface {
     fn plan(&self, args: Args<'_>) -> Result<Value, ToolError> {
         let game = self.load()?;
         let answers = answers(args)?;
-        let plan = game.plan(&answers).map_err(answer_error)?;
+        let mut plan = game.plan(&answers).map_err(answer_error)?;
+        let repository = self.repository(args, &answers)?;
+        if let Some(path) = &repository {
+            // A game in its own repository is refused only by a folder with files in it.
+            let has_files = std::fs::read_dir(path).is_ok_and(|mut dir| dir.next().is_some());
+            plan.blocked = has_files.then(|| format!("{} already exists.", path.display()));
+            plan.in_repository();
+        }
         let can_create = plan.blocked.is_none();
         let mut value = serde_json::to_value(&plan)
             .map_err(|err| ToolError::failed(format!("the plan does not serialise: {err}")))?;
+        value["repository"] = json!(repository.map(|path| path.display().to_string()));
         value["can_create"] = json!(can_create);
         value["next"] = json!(if can_create {
             "games_create with the same arguments makes this game. Nothing has been written."
@@ -164,11 +190,71 @@ impl GamesSurface {
         Ok(value)
     }
 
+    /// Where `games_create` writes: the repository `args` names, or a folder named after the
+    /// game beside the project, at the engine commit `args` names or the project's own.
+    fn target(&self, args: Args<'_>, answers: &Answers) -> Result<GameTarget, ToolError> {
+        let Some(path) = self.repository(args, answers)? else {
+            return Ok(GameTarget::Workspace);
+        };
+        let git = args.str("engine_git").unwrap_or(ENGINE_GIT);
+        let engine = match args.str("engine_rev") {
+            Some(rev) => EngineRef::new(git, rev),
+            None => EngineRef::current(&self.root).and_then(|here| EngineRef::new(git, &here.rev)),
+        }
+        .map_err(|err| ToolError::invalid("/engine_rev", err.to_string()))?;
+        Ok(GameTarget::Repository { path, engine })
+    }
+
+    /// The repository folder `args` names or its default; `None` for `in_workspace`.
+    fn repository(&self, args: Args<'_>, answers: &Answers) -> Result<Option<PathBuf>, ToolError> {
+        if args.get("in_workspace").and_then(Value::as_bool) == Some(true) {
+            return Ok(None);
+        }
+        let path = match args.str("repository") {
+            Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "/repository",
+                    "expected an absolute path",
+                ))
+            }
+            None => {
+                let slug = slug(&answers.name).map_err(|err| ToolError::invalid("/name", err))?;
+                let beside = self
+                    .root
+                    .canonicalize()
+                    .unwrap_or_else(|_| self.root.clone());
+                beside.parent().unwrap_or(&beside).join(slug)
+            }
+        };
+        Ok(Some(path))
+    }
+
     fn create(&self, args: Args<'_>, ctx: &CallContext) -> Result<Value, ToolError> {
         self.load()?;
         let answers = answers(args)?;
-        let made = create_game(&self.root, &answers, &ctx.client).map_err(answer_error)?;
+        let target = self.target(args, &answers)?;
+        let made = create_game(&self.root, &answers, &ctx.client, &target).map_err(answer_error)?;
         let plan = &made.created.plan;
+        let (folder, engine, next) = match &target {
+            GameTarget::Repository { path, engine } => (
+                path.display().to_string(),
+                json!({ "git": engine.git, "rev": engine.rev }),
+                format!(
+                    "From {}: git init, then cargo test builds and tests the new crate against the engine commit {}, which must be pushed. tasks_list shows its starter tasks.",
+                    path.display(),
+                    engine.rev
+                ),
+            ),
+            GameTarget::Workspace => (
+                plan.folder.clone(),
+                Value::Null,
+                format!(
+                    "cargo test -p {} builds and tests the new crate. settings_get with game {} reads its values; tasks_list shows its starter tasks.",
+                    plan.crate_name, plan.slug
+                ),
+            ),
+        };
         let tasks: Vec<Value> = made
             .tasks
             .iter()
@@ -177,7 +263,8 @@ impl GamesSurface {
         Ok(json!({
             "game": plan.slug,
             "name": plan.name,
-            "folder": plan.folder,
+            "folder": folder,
+            "engine": engine,
             "crate": plan.crate_name,
             "template": plan.template.id,
             "preset": plan.preset,
@@ -186,10 +273,7 @@ impl GamesSurface {
             "waiting_settings": plan.waiting().map(|s| s.key.clone()).collect::<Vec<_>>(),
             "tasks": tasks,
             "task_problem": made.task_problem,
-            "next": format!(
-                "cargo test -p {} builds and tests the new crate. settings_get with game {} reads its values; tasks_list shows its starter tasks.",
-                plan.crate_name, plan.slug
-            ),
+            "next": next,
         }))
     }
 }
@@ -252,6 +336,18 @@ fn answer_error(err: NewGameError) -> ToolError {
 }
 
 fn answer_schema() -> Value {
+    let mut schema = choices_schema();
+    let properties = schema["properties"]
+        .as_object_mut()
+        .expect("an object schema");
+    properties.insert("repository".into(), json!({ "type": "string", "description": "Absolute path of the game's new repository: a folder that does not exist or is empty. Defaults to a folder named after the game beside the engine checkout." }));
+    properties.insert("engine_rev".into(), json!({ "type": "string", "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be pushed." }));
+    properties.insert("engine_git".into(), json!({ "type": "string", "description": "The engine's git URL, without credentials. Defaults to the engine's repository." }));
+    properties.insert("in_workspace".into(), json!({ "type": "boolean", "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do." }));
+    schema
+}
+
+fn choices_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -302,7 +398,7 @@ impl AgentSurface for GamesSurface {
             ToolDesc::new(
                 "games_create",
                 "Make a new game",
-                "Makes the planned game: engine/games/<slug>/ as a plugin crate in the workspace, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that already exists.",
+                "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that has files in it. in_workspace makes it under engine/games/ instead.",
                 Permission::AssetWrite,
             )
             .example("A new game", serde_json::json!({"name": "Harbour Run"}))
@@ -347,11 +443,13 @@ mod tests {
             &root.join("docs/game-engine"),
         );
         fs::create_dir_all(root.join("engine/games")).unwrap();
-        fs::copy(
-            engine_root().join("engine/Cargo.toml"),
-            root.join("engine/Cargo.toml"),
-        )
-        .unwrap();
+        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+            fs::copy(
+                engine_root().join("engine").join(file),
+                root.join("engine").join(file),
+            )
+            .unwrap();
+        }
         root
     }
 
@@ -402,7 +500,8 @@ mod tests {
         let args = json!({
             "name": "Tin Roof",
             "description": "Rain on a tin roof, played as a rhythm game.",
-            "choices": { "dimension": "2d", "camera": "fixed_scene", "platforms": ["linux"] }
+            "choices": { "dimension": "2d", "camera": "fixed_scene", "platforms": ["linux"] },
+            "in_workspace": true
         });
         let plan = call("games_plan", args.clone()).unwrap();
         assert_eq!(plan["slug"], "tin-roof");
@@ -428,7 +527,11 @@ mod tests {
 
         let again = call("games_create", args).unwrap_err();
         assert!(again.to_string().contains("already exists"), "{again}");
-        let blocked = call("games_plan", json!({ "name": "Tin Roof" })).unwrap();
+        let blocked = call(
+            "games_plan",
+            json!({ "name": "Tin Roof", "in_workspace": true }),
+        )
+        .unwrap();
         assert_eq!(blocked["can_create"], false);
 
         let wrong = call(
@@ -438,6 +541,75 @@ mod tests {
         .unwrap_err();
         assert!(wrong.to_string().contains("/choices/players"), "{wrong}");
         assert!(wrong.to_string().contains("phase 7"), "{wrong}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn games_are_made_as_their_own_repositories() {
+        let root = project("repository");
+        let mut registry = Registry::new(Grants::all());
+        registry.register(GamesSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+
+        // By default the repository goes beside the project, named after the game.
+        let plan = call("games_plan", json!({ "name": "Tin Roof" })).unwrap();
+        let beside = root
+            .canonicalize()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tin-roof");
+        assert_eq!(plan["repository"], beside.display().to_string());
+        let paths: Vec<&str> = plan["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"src/main.rs") && paths.contains(&".cargo/config.toml"));
+        assert!(!paths.contains(&"engine/Cargo.toml"), "{paths:?}");
+
+        let repository = root.join("out/tin-roof");
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let args = json!({
+            "name": "Tin Roof",
+            "repository": repository.display().to_string(),
+            "engine_rev": rev,
+        });
+        let made = call("games_create", args.clone()).unwrap();
+        assert_eq!(made["folder"], repository.display().to_string());
+        assert_eq!(made["engine"]["rev"], rev);
+        let cargo = fs::read_to_string(repository.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains(&format!(
+            "euc_kernel = {{ git = \"{ENGINE_GIT}\", rev = \"{rev}\" }}"
+        )));
+        assert!(repository.join("src/main.rs").is_file());
+        assert!(repository.join("rust-toolchain.toml").is_file());
+        assert!(!root.join("engine/games/tin-roof").exists());
+        let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
+        assert!(
+            !workspace.contains("tin-roof"),
+            "the engine's workspace is untouched"
+        );
+        assert!(made["next"].as_str().unwrap().contains(rev));
+
+        let again = call("games_create", args).unwrap_err();
+        assert!(again.to_string().contains("already exists"), "{again}");
+        let bad = call(
+            "games_create",
+            json!({ "name": "Other", "repository": "relative/path", "engine_rev": rev }),
+        )
+        .unwrap_err();
+        assert!(bad.to_string().contains("/repository"), "{bad}");
+        let short = call(
+            "games_create",
+            json!({ "name": "Other", "repository": root.join("out/other").display().to_string(), "engine_rev": "abc123" }),
+        )
+        .unwrap_err();
+        assert!(short.to_string().contains("full commit id"), "{short}");
+        assert!(!root.join("out/other").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
