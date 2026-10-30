@@ -397,7 +397,7 @@ frame; the determinism double run is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | todo |
+| P3c | M | KERN-17 | doing |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
