@@ -584,7 +584,9 @@ named!(CompareFunction {
 named!(BlendMode {
     Alpha,
     Premultiplied,
-    Additive
+    Additive,
+    Multiply,
+    Max
 });
 named!(ViewDimension {
     D1,

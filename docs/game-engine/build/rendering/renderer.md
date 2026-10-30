@@ -483,7 +483,7 @@ with an insertion point. Provisional on: KERN-17 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-18 | todo |
+| P3c | L | REND-18 | review |
 
 **Goal.** A canvas quad draws with alpha, additive or multiply blending; overlapping shadows and
 other stamps darken once through ink layers; the canvas takes a multiply-and-add grade before its
@@ -689,6 +689,20 @@ HUD records the same draws as after REND-18.
 - No new `Format`.
 - No golden is added or changed. If one must change, it is its own commit with the reason, and
   `goldens` needs qa-lead approval.
+
+**Built.** The first commit holds only the `euc_rhi` part: `BlendMode::Multiply` and
+`BlendMode::Max` appended after `Additive`, the `named!` line in `euc_materials/src/pso.rs`, the
+RHI tests `existing_blend_modes_keep_their_pipeline_keys` and
+`blend_presets_match_their_wgpu_states`, the conformance tests
+`multiply_blending_scales_the_destination` and `max_blending_keeps_the_larger`, and the RHI spec's
+sentence. The canvas work follows: `CanvasBlend` (`canvas/blend.rs`), ink layers (`canvas/ink.rs`),
+the grade and the soft disc, which goes through `add_texture` so `reupload_all` restores it. No
+golden changed. Provisional on: REND-18 (review).
+
+Still open:
+- Person check: the `euc_rhi` protected-area sign-off (architect, or a delegated reviewer's
+  protected-area review) on the `BlendMode` commit, against
+  `reviews/p3c-canvas-expansions-review.md` §1.3.
 
 ### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
 
