@@ -391,6 +391,61 @@ feature on through its dev-dependency on itself and never compiles the stub.
 **Spec.** Module spec Profiles that matter; `euc_build::profile`;
 `reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
 
+### BUILD-17 Commit the engine's Cargo.lock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | MCP-17 | todo |
+
+**Goal.** The engine commits `engine/Cargo.lock`, CI checks that the committed lock is the one the
+build uses, and a game made by `games_create` starts from the crates.io versions the engine
+tested. Today `engine/.gitignore` ignores the lock, so every checkout, CI run and new game
+resolves its own versions.
+
+**Read first.** `engine/.gitignore`, `engine/ci/pre-merge.ron` and the `CiStep` kinds in
+`euc_build`, `CONTRIBUTING.md`, `docs/games.md`, MCP-17's Built paragraph and the engine-mcp spec's
+`games_create` text, and the agent-orchestration spec's rule that `Cargo.lock` is never in a task's
+write set (this WP is the dedicated dependency task that rule names; Ollie approved it on
+2026-10-30).
+
+**Change.** `engine/.gitignore` stops ignoring `Cargo.lock`, and `engine/Cargo.lock` is committed.
+One new pre-merge step, `lockfile`, runs early. `CONTRIBUTING.md`, `docs/games.md`, the README
+Building section that `games_create` writes, the engine-mcp spec and MCP-17's Built paragraph
+stop saying the engine has no lock.
+
+**API.** None.
+
+**Steps.**
+1. Generate the lock from current `main` with the pinned toolchain (`cargo metadata` or a build),
+   not with `cargo update`, so no version moves beyond what CI already resolves; commit it.
+2. The `lockfile` step fails when the lock is stale or not committed: `cargo metadata --locked`
+   (Cargo refuses to rewrite a stale lock) and a check that `git status --porcelain
+   engine/Cargo.lock` is empty, since `cargo run -p xtask` may already have rewritten it before
+   `ci` starts. Its message says to commit the rewritten lock in the same change as the manifest
+   edit that caused it.
+3. `CONTRIBUTING.md`: a change that adds, removes or bumps a dependency commits the lock change
+   with it, uses `cargo update -p <crate>` for one crate and never a bare `cargo update` outside a
+   dependency-refresh change, and passes cargo-deny.
+4. Docs: `docs/games.md` and the README text `games_create` writes say the new game starts from
+   the engine's lock at its rev, and that moving the rev means taking the engine's lock at the new
+   rev. MCP-17's code already copies the lock when the commit has one; no code change there.
+
+**Tests.** The `lockfile` step fails on a scratch copy with a stale lock and with an uncommitted
+lock, and passes on a clean checkout (a test of the step in `euc_build` or xtask, using a temporary
+git repository; no network). `games_create` from a commit with the lock already has a test
+(MCP-17).
+
+**Settings.** None.
+
+**Done when.** `cargo run -p xtask -- ci` on a clean checkout leaves `git status` clean;
+`git ls-files engine/Cargo.lock` lists the lock; a game made by `games_create` at the merge commit
+keeps every registry version of the engine's lock on its first `cargo metadata`.
+
+**Review.** The lock is generated, not hand-edited, and moves no version beyond what `main`
+already resolves; the new step is cheap (metadata only, no build) and adds no network access;
+the pre-merge change needs the CI pipeline's (qa-lead) sign-off, which a delegated reviewer may
+give.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
