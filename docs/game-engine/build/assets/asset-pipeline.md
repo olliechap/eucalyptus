@@ -374,7 +374,7 @@ format (it already uploads RGBA8). Every `match` on `TextureUsage` in the worksp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-22 | todo |
+| P3c | M | REND-22 | review |
 
 **Goal.** A sprite sheet description (`.sheet.json`) exported from Aseprite, with its PNG, imports
 and cooks into an engine-owned sprite sheet: a regridded RGBA8 texture laid out as REND-22's
@@ -568,6 +568,19 @@ metadata, as other importers' do.
 - Plain `.json` files behave exactly as before.
 - `Content` returns the engine's format, not Aseprite's.
 - No third-party files in fixtures; the robustness test covers the importer.
+
+**Built.** `sprite_sheet.rs` holds the IR, the Aseprite reader, the regrid and the `MSPR` v1
+record; `AssetFormat::Json` and `AssetFormat::SpriteSheet` (`ALL` is 23) with `of` checking
+`.sheet.json` first; `types::SPRITE_SHEET`; the cook branch, which reads the PNG through the step's
+own file reads and records it as a build edge; `Content::sprite_sheet`; `SpriteSheet::from_ir`,
+which removes the texture again when `with_bounds` fails. The frame list is read by a visitor
+that stops at 65,536 frames before allocating more. Beyond the 8192-a-side and
+`MAX_IMAGE_PIXELS` checks, the regridded texture may be at most `SHEET_GROWTH` (16) times the
+PNG's pixels or `SHEET_PIXEL_FLOOR` (1024 by 1024), whichever is larger, so a small hostile file
+cannot ask for a large allocation; real sheets regrid into about the same area. `repeat` on a
+ping-pong clip counts one-way passes, as Aseprite plays them (`repeat: 2` plays 0 1 2 1 0). The
+sheet's per-asset settings join the cache key, and `SPRITE_SHEET_IMPORTER_VERSION` joins the
+versions string. No golden changed. Provisional on: REND-22 (review).
 
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 
