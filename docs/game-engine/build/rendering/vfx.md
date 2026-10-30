@@ -422,7 +422,8 @@ and Pixel canvas subsection (the derives); `progress.md` VFX row.
 /// file or an asset and the studio can edit it, so it holds no GPU handle (the texture is given
 /// to `add_kind`). Distances are world metres (x right, y down, the math spec's 2D convention),
 /// times seconds, angles radians from +x toward +y (clockwise on screen); `push_quads` turns
-/// metres into canvas pixels with the system's `pixels_per_metre`. Frame rectangles are texels.
+/// metres into canvas pixels with the `pixels_per_metre` it is given. Frame rectangles are
+/// texels, drawn one texel to a pixel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 pub struct CanvasParticleDesc {
     /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
@@ -459,9 +460,7 @@ pub struct ParticleKindId(pub u32);
 /// Every live particle of a game's canvas, with a fixed capacity.
 pub struct CanvasParticles { /* private */ }
 impl CanvasParticles {
-    /// `pixels_per_metre` is the canvas scale `push_quads` draws at (not finite or not positive
-    /// counts as 1, so a game that works in pixels passes 1).
-    pub fn new(seed: u64, capacity: usize, pixels_per_metre: f32) -> Self;
+    pub fn new(seed: u64, capacity: usize) -> Self;
     pub fn add_kind(&mut self, kind: CanvasParticleKind) -> ParticleKindId;
     /// Spawns `count` at `at`; `angle` overrides the kind's direction (an emitter's facing).
     pub fn burst(&mut self, kind: ParticleKindId, at: [f32; 2], count: u32, angle: Option<f32>);
@@ -471,10 +470,10 @@ impl CanvasParticles {
     pub fn is_empty(&self) -> bool;
     /// Particles not spawned because the capacity was full, since creation.
     pub fn dropped(&self) -> u64;
-    /// Pushes one quad per particle, oldest first, at `position × pixels_per_metre - offset`
-    /// rounded to whole pixels; `offset` is the frame's camera origin in canvas pixels (as
-    /// `FollowCamera2d::origin_px` gives it).
-    pub fn push_quads(&self, frame: &mut CanvasFrame, offset: [i32; 2]);
+    /// Pushes one quad per particle, oldest first, with its top-left at
+    /// `round((position - origin) × pixels_per_metre - size / 2)`; `origin` is the world point,
+    /// in metres, at the canvas's top-left.
+    pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32);
 }
 
 /// A steady source: `rate` particles a second at `at`, carrying the fraction between steps.
@@ -507,7 +506,7 @@ impl CanvasEmitter {
    beyond the frame's quad list.
 4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
    `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
-   `round(position × pixels_per_metre - offset - size / 2)`.
+   `round((position - origin) × pixels_per_metre - size / 2)`.
 5. A full buffer drops new spawns and counts them; it never evicts.
 6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
    bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
@@ -522,7 +521,7 @@ impl CanvasEmitter {
 - `particles_retire_at_end_of_life`.
 - `full_capacity_drops_and_counts`.
 - `quads_snap_to_whole_pixels_and_carry_blend` (at 16 pixels per metre, a particle at 1.5 m draws
-  at pixel 24 minus the offset).
+  at pixel 24 with the origin at 0).
 - `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
 - `desc_round_trips_through_ron` (a `CanvasParticleDesc` written and read back is equal).
 
