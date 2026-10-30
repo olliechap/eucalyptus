@@ -410,13 +410,17 @@ impl Client {
   stage, the gate opened: its status is `Cancelled` and both counters are 0.
 - `decode_backlog_is_bounded`: a 1-worker pool held by a gate; 5,000 multi-block requests in the
   stage; then the gate opens. Every request completes with the right bytes (no overflow), and the
-  first request submitted is among the first two to complete. With 4 workers it is among the
-  first 64, since the OS schedules the workers (a looping job finished it 3,998th). (Added by
-  `reviews/io12-pr241-review.md`, blocker 1 and recheck R1.)
+  first request submitted is among the first two to complete. With 4 workers it finishes in
+  the first half of the backlog, since the OS schedules the workers (a looping job finished it
+  3,998th). On both, a `ProfilerHooks` count of `euc.io.decode` job starts is at least the
+  reads that went through the stage (`IoStats::device_reads`; coalescing makes these fewer than
+  the requests), which does not depend on timing: each job takes at most one read. (Added by
+  `reviews/io12-pr241-review.md`, blocker 1, recheck R1 and recheck T1.)
 - `visible_decode_is_not_held_behind_a_background_backlog`: both workers of a 2-worker pool held
   by gates, 2,000 `Background` reads staged, then a 7-block `Visible` read; once the gates open
-  the `Visible` read is among the first 64 to finish (the regression put it near 2,000;
-  scheduling moves it a few places). (Recheck R1 and S1.)
+  the `Visible` read finishes within the first 1,000 (the regression put it near 2,000; on a
+  busy machine scheduling moves it a long way), and decode job starts are at least the reads,
+  as above. (Recheck R1, S1 and T1.)
 - `io_dropped_on_its_pools_only_worker_returns`, and `dropping_io_cancels_reads_in_the_decode_stage`
   with the drop on the test thread. (Recheck R2.)
 - `content_package_reads_decode_on_jobs` (euc_asset_pipeline): `Content::open_with_jobs` on a

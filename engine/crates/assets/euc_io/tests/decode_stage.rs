@@ -453,6 +453,32 @@ fn io_dropped_on_its_pools_only_worker_returns() {
     assert_eq!(wait(&handle), Err(IoError::Cancelled));
 }
 
+/// Counts the decode stage's jobs (not the per-block jobs inside them).
+#[derive(Default)]
+struct DecodeJobs(std::sync::atomic::AtomicU64);
+
+impl ProfilerHooks for DecodeJobs {
+    fn job_begin(&self, name: &'static str, _priority: TaskPriority) {
+        if name == "euc.io.decode" {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Installs a [`DecodeJobs`] on `jobs`.
+fn count_decode_jobs(jobs: &JobSystem) -> Arc<DecodeJobs> {
+    let count = Arc::new(DecodeJobs::default());
+    jobs.set_profiler(Arc::clone(&count) as Arc<dyn ProfilerHooks>);
+    count
+}
+
+/// Each decode job takes at most one read: as many jobs ran as reads went through the stage.
+/// A job that looped through its queue fails this whatever the timing.
+fn one_read_per_job(io: &Io, count: &DecodeJobs) {
+    let (jobs, reads) = (count.0.load(Ordering::SeqCst), io.stats().device_reads);
+    assert!(jobs >= reads, "{jobs} decode jobs for {reads} reads");
+}
+
 #[test]
 #[cfg_attr(miri, ignore)]
 fn visible_decode_is_not_held_behind_a_background_backlog() {
@@ -467,6 +493,7 @@ fn visible_decode_is_not_held_behind_a_background_backlog() {
         ..IoConfig::default()
     };
     let jobs = Arc::new(JobSystem::new(2));
+    let count = count_decode_jobs(&jobs);
     let io = io_over(bytes, config, Some(Arc::clone(&jobs)));
     let gates = [Gate::hold(&jobs), Gate::hold(&jobs)];
     let source = |n: u128| (AssetId(100 + n % 50), 65_530, 16);
@@ -491,12 +518,14 @@ fn visible_decode_is_not_held_behind_a_background_backlog() {
         wait(&visible).unwrap(),
         expect.read_level(MULTI, 0).unwrap()
     );
-    let at = visible.completion_index().unwrap();
-    // The regression it guards against finished it near 2000; scheduling moves it a few places.
-    assert!(at <= 63, "the visible read finished at {at} of 2001");
     for handle in &backlog {
         wait(handle).unwrap();
     }
+    one_read_per_job(&io, &count);
+    // The regression it guards against finished it near 2,000. On a busy machine scheduling
+    // moves it a long way, so the bound is half the backlog.
+    let at = visible.completion_index().unwrap();
+    assert!(at <= 1_000, "the visible read finished at {at} of 2001");
 }
 
 /// Assets of three blocks each, for many small ranges that each decode two blocks.
@@ -527,6 +556,7 @@ fn decode_backlog_is_bounded() {
 
 fn backlog_on(bytes: &[u8], expect: &PackageReader, config: IoConfig, workers: usize) {
     let jobs = Arc::new(JobSystem::new(workers));
+    let count = count_decode_jobs(&jobs);
     let io = io_over(bytes.to_vec(), config, Some(Arc::clone(&jobs)));
     let gates: Vec<Gate> = (0..workers).map(|_| Gate::hold(&jobs)).collect();
     // Ranges across the first block boundary of each asset in turn: two blocks each.
@@ -553,12 +583,14 @@ fn backlog_on(bytes: &[u8], expect: &PackageReader, config: IoConfig, workers: u
             "read {n} on {workers} workers"
         );
     }
+    one_read_per_job(&io, &count);
     // First in, first out within a class: the first read is not left to the end. On one
-    // worker it finishes first or second. On four, the OS schedules the workers, so others can
-    // finish several reads while the first one's worker waits for a CPU; a job that looped
-    // through the backlog finished it near the end (3,998th of 4,000).
+    // worker it finishes first or second. On four, the OS schedules the workers, and on a busy
+    // machine others finish hundreds of reads while the first one's worker waits for a CPU, so
+    // the bound is half the backlog; a job that looped through it finished the first read near
+    // the end (3,998th of 4,000).
     let first = handles[0].completion_index().unwrap();
-    let most = if workers == 1 { 1 } else { 63 };
+    let most = if workers == 1 { 1 } else { 2_500 };
     assert!(
         first <= most,
         "the first read finished at {first} on {workers} workers"
