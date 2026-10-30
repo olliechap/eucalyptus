@@ -1,7 +1,9 @@
 //! Sprite sheets: a table of frame rectangles in a canvas texture, grouped into clips with one
 //! run of frames per facing; a grid of frames of one size is one way to build it.
 
-use euc_asset_format::SpriteSheetIr;
+use euc_asset_format::check_sheet_table;
+pub use euc_asset_format::{SheetClip, SheetFrame, MAX_SHEET_ANCHOR};
+use euc_asset_format::{SheetLayout, SpriteSheetIr};
 
 use super::{Canvas2d, CanvasQuad, CanvasTexture};
 
@@ -22,32 +24,6 @@ impl DirectionOrder {
         clockwise: false,
     };
 }
-
-/// One frame of a sheet: where it is in the texture, and the pixel in it that sits on the point
-/// a quad is placed at (the feet; it may lie outside a trimmed frame's rect).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SheetFrame {
-    /// x, y, width and height in texels.
-    pub rect: [u32; 4],
-    pub anchor: [i32; 2],
-}
-
-impl SheetFrame {
-    pub const fn new(rect: [u32; 4], anchor: [i32; 2]) -> Self {
-        Self { rect, anchor }
-    }
-}
-
-/// A clip: one run of frame indices per direction index (as `direction_for` numbers them), every
-/// run the same length. An empty name is unnamed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SheetClip {
-    pub name: String,
-    pub runs: Vec<Vec<u32>>,
-}
-
-/// The largest anchor magnitude, so `anchor as f32` (the quad's pivot) is exact.
-pub const MAX_SHEET_ANCHOR: i32 = 1 << 24;
 
 /// How many times the texture's texels the distinct frames' areas may sum to before
 /// `with_bounds` refuses to scan them. A grid sums to exactly 1, and a packed atlas does not
@@ -90,83 +66,15 @@ fn check_facings(directions: u32, order: DirectionOrder) -> Result<(), String> {
     Ok(())
 }
 
-/// A count used as a `u32` index.
-fn fits_u32(count: usize, what: &str) -> Result<u32, String> {
-    u32::try_from(count).map_err(|_| format!("a sprite sheet has {count} {what}, past u32"))
-}
-
-/// The table checks shared by both constructors. Errors name the first failing frame or clip
-/// in table order.
+/// The table checks shared by both constructors, in `euc_asset_format` with the cooked record
+/// (APIPE-20). Errors name the first failing frame or clip in table order.
 fn check_table(
     texture_size: [u32; 2],
     frames: &[SheetFrame],
     clips: &[SheetClip],
     directions: u32,
 ) -> Result<(), String> {
-    let [tw, th] = texture_size;
-    let frame_count = fits_u32(frames.len(), "frames")?;
-    for (i, f) in frames.iter().enumerate() {
-        let [x, y, w, h] = f.rect;
-        if w == 0 || h == 0 {
-            return Err(format!("sprite sheet frame {i} at {:?} is empty", f.rect));
-        }
-        let inside =
-            x.checked_add(w).is_some_and(|r| r <= tw) && y.checked_add(h).is_some_and(|b| b <= th);
-        if !inside {
-            return Err(format!(
-                "sprite sheet frame {i} at {:?} is outside the {tw}x{th} texture",
-                f.rect
-            ));
-        }
-        if f.anchor
-            .iter()
-            .any(|a| a.unsigned_abs() > MAX_SHEET_ANCHOR as u32)
-        {
-            return Err(format!(
-                "sprite sheet frame {i}'s anchor {:?} is past {MAX_SHEET_ANCHOR} pixels",
-                f.anchor
-            ));
-        }
-    }
-    if clips.is_empty() {
-        return Err("a sprite sheet needs at least one clip".into());
-    }
-    fits_u32(clips.len(), "clips")?;
-    let mut names = std::collections::BTreeSet::new();
-    for clip in clips {
-        if !clip.name.is_empty() && !names.insert(clip.name.as_str()) {
-            return Err(format!("two sprite sheet clips are named {:?}", clip.name));
-        }
-        if clip.runs.len() != directions as usize {
-            return Err(format!(
-                "clip {:?} has {} runs of frames, not one for each of {directions} directions",
-                clip.name,
-                clip.runs.len()
-            ));
-        }
-        let length = clip.runs[0].len();
-        for (d, run) in clip.runs.iter().enumerate() {
-            fits_u32(run.len(), "frames in a run")?;
-            if run.is_empty() {
-                return Err(format!("clip {:?} has no frames facing {d}", clip.name));
-            }
-            if run.len() != length {
-                return Err(format!(
-                    "clip {:?} has {} frames facing {d} but {length} facing 0; every facing of \
-                     a clip has the same number",
-                    clip.name,
-                    run.len()
-                ));
-            }
-            if let Some(bad) = run.iter().find(|&&f| f >= frame_count) {
-                return Err(format!(
-                    "clip {:?} names frame {bad}, but the sheet has {frame_count}",
-                    clip.name
-                ));
-            }
-        }
-    }
-    Ok(())
+    check_sheet_table(texture_size, frames, clips, directions)
 }
 
 impl SpriteSheet {
@@ -243,37 +151,70 @@ impl SpriteSheet {
     }
 
     /// Uploads a cooked sheet's texture to `canvas` and returns the sheet, with opaque bounds
-    /// (APIPE-17). The sheet is checked as [`SpriteSheet::new`] checks it before anything is
-    /// uploaded, and its clips take the IR's names (REND-24).
+    /// (APIPE-17). A grid record is checked as [`SpriteSheet::new`] checks it and its clips take
+    /// the IR's names (REND-24); a packed record is checked as [`SpriteSheet::from_table`]
+    /// checks it (APIPE-20). Nothing is uploaded until the sheet passes.
     pub fn from_ir(canvas: &Canvas2d, ir: &SpriteSheetIr) -> Result<SpriteSheet, String> {
+        ir.check().map_err(|e| e.to_string())?;
         let order = DirectionOrder {
             first: ir.first,
             clockwise: ir.clockwise,
         };
-        let mut checked = Self::new(
-            CanvasTexture(u32::MAX),
-            ir.texture_size,
-            ir.frame,
-            ir.directions,
-            order,
-            ir.anchor,
-        )?;
-        if checked.clips.len() != ir.clips.len() {
-            return Err(format!(
-                "the sheet's texture holds {} clips but it names {}",
-                checked.clips.len(),
-                ir.clips.len()
-            ));
-        }
-        for (clip, named) in checked.clips.iter_mut().zip(&ir.clips) {
-            clip.name.clone_from(&named.name);
-        }
-        check_table(
-            ir.texture_size,
-            &checked.frames,
-            &checked.clips,
-            ir.directions,
-        )?;
+        let checked = match &ir.layout {
+            SheetLayout::Grid { frame, anchor } => {
+                let mut checked = Self::new(
+                    CanvasTexture(u32::MAX),
+                    ir.texture_size,
+                    *frame,
+                    ir.directions,
+                    order,
+                    *anchor,
+                )?;
+                if checked.clips.len() != ir.clips.len() {
+                    return Err(format!(
+                        "the sheet's texture holds {} clips but it names {}",
+                        checked.clips.len(),
+                        ir.clips.len()
+                    ));
+                }
+                for (clip, named) in checked.clips.iter_mut().zip(&ir.clips) {
+                    clip.name.clone_from(&named.name);
+                }
+                check_table(
+                    ir.texture_size,
+                    &checked.frames,
+                    &checked.clips,
+                    ir.directions,
+                )?;
+                checked
+            }
+            SheetLayout::Table { frames, runs } => {
+                if runs.len() != ir.clips.len() {
+                    return Err(format!(
+                        "the sheet's table has runs for {} clips but it names {}",
+                        runs.len(),
+                        ir.clips.len()
+                    ));
+                }
+                let clips = ir
+                    .clips
+                    .iter()
+                    .zip(runs)
+                    .map(|(clip, runs)| SheetClip {
+                        name: clip.name.clone(),
+                        runs: runs.clone(),
+                    })
+                    .collect();
+                Self::from_table(
+                    CanvasTexture(u32::MAX),
+                    ir.texture_size,
+                    frames.clone(),
+                    clips,
+                    ir.directions,
+                    order,
+                )?
+            }
+        };
         let [w, h] = ir.texture_size;
         let texture = canvas.add_texture(w, h, ir.rgba.clone())?;
         checked
@@ -907,12 +848,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("frame 1"), "{err}");
-        // Counts past u32 are refused (too large to build, so through the helper).
-        assert!(fits_u32(u32::MAX as usize, "frames").is_ok());
-        if usize::BITS > 32 {
-            let err = fits_u32(u32::MAX as usize + 1, "frames").unwrap_err();
-            assert!(err.contains("past u32"), "{err}");
-        }
+        // Counts past u32 are refused: `euc_asset_format`'s `counts_past_u32_are_refused`.
         // The grid keeps its own messages, and refuses an absurd anchor too.
         let err = SpriteSheet::new(
             CanvasTexture(0),
@@ -1034,11 +970,13 @@ mod tests {
         let ir = SpriteSheetIr {
             rgba: rgba.clone(),
             texture_size: [8, 4],
-            frame: [4, 4],
             directions: 1,
             first: DirectionOrder::DOWN_CCW.first,
             clockwise: false,
-            anchor: [2, 4],
+            layout: SheetLayout::Grid {
+                frame: [4, 4],
+                anchor: [2, 4],
+            },
             clips: vec![clip.clone()],
         };
         let canvas = Canvas2d::default();
@@ -1067,7 +1005,10 @@ mod tests {
         assert_eq!(sheet.opaque_bounds(0, 0, 0), Some([1, 2, 1, 1]));
         // A sheet that does not divide, or whose clips do not match its rows, uploads nothing.
         let bad = SpriteSheetIr {
-            frame: [3, 4],
+            layout: SheetLayout::Grid {
+                frame: [3, 4],
+                anchor: [2, 4],
+            },
             ..ir.clone()
         };
         assert!(SpriteSheet::from_ir(&canvas, &bad).is_err());
@@ -1086,6 +1027,87 @@ mod tests {
         };
         let err = SpriteSheet::from_ir(&canvas, &ir2).unwrap_err();
         assert!(err.contains("two sprite sheet clips"), "{err}");
+        assert_eq!(
+            canvas.texture_size(CanvasTexture(sheet.texture().0 + 1)),
+            None
+        );
+    }
+
+    #[test]
+    fn from_ir_builds_a_packed_sheet() {
+        use euc_asset_format::{ClipIr, ClipMode};
+        let clip = |name: &str, frames: usize| ClipIr {
+            name: name.into(),
+            durations_ms: vec![100; frames],
+            mode: ClipMode::Forward,
+            repeat: None,
+            events: Vec::new(),
+        };
+        // Two frames share one rect with their own anchors (one exported frame trimmed to two
+        // places); the third is elsewhere.
+        let frames = vec![
+            SheetFrame::new([0, 0, 2, 2], [1, 2]),
+            SheetFrame::new([0, 0, 2, 2], [0, 2]),
+            SheetFrame::new([2, 0, 3, 1], [1, 1]),
+        ];
+        let mut rgba = vec![0u8; 5 * 2 * 4];
+        rgba[3] = 255;
+        rgba[(2 * 4) + 3] = 255;
+        let ir = SpriteSheetIr {
+            rgba: rgba.clone(),
+            texture_size: [5, 2],
+            directions: 2,
+            first: 0.0,
+            clockwise: true,
+            layout: SheetLayout::Table {
+                frames: frames.clone(),
+                runs: vec![vec![vec![0, 2], vec![1, 2]], vec![vec![2], vec![0]]],
+            },
+            clips: vec![clip("walk", 2), clip("wave", 1)],
+        };
+        let canvas = Canvas2d::default();
+        let sheet = SpriteSheet::from_ir(&canvas, &ir).unwrap();
+        let order = DirectionOrder {
+            first: 0.0,
+            clockwise: true,
+        };
+        let want = SpriteSheet::from_table(
+            sheet.texture(),
+            [5, 2],
+            frames,
+            vec![
+                SheetClip {
+                    name: "walk".into(),
+                    runs: vec![vec![0, 2], vec![1, 2]],
+                },
+                SheetClip {
+                    name: "wave".into(),
+                    runs: vec![vec![2], vec![0]],
+                },
+            ],
+            2,
+            order,
+        )
+        .unwrap()
+        .with_bounds(&rgba)
+        .unwrap();
+        assert_eq!(sheet, want);
+        for (c, d, f) in [(0, 0, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0)] {
+            assert_eq!(sheet.quad(c, d, f, [10, 10]), want.quad(c, d, f, [10, 10]));
+        }
+        assert_eq!(sheet.clip_named("wave"), Some(1));
+        // Frames sharing a rect are scanned once and read the same bounds.
+        assert_eq!(sheet.opaque_bounds(0, 0, 0), Some([0, 0, 1, 1]));
+        assert_eq!(sheet.opaque_bounds(0, 1, 0), Some([0, 0, 1, 1]));
+        assert_eq!(sheet.opaque_bounds(0, 0, 1), Some([0, 0, 1, 1]));
+        // A run shorter than its clip's durations is refused before anything is uploaded.
+        let mut short = ir.clone();
+        let SheetLayout::Table { runs, .. } = &mut short.layout else {
+            unreachable!()
+        };
+        runs[0][1].pop();
+        let err = SpriteSheet::from_ir(&canvas, &short).unwrap_err();
+        assert!(err.contains("1 frames facing 1 but 2 durations"), "{err}");
         assert_eq!(
             canvas.texture_size(CanvasTexture(sheet.texture().0 + 1)),
             None

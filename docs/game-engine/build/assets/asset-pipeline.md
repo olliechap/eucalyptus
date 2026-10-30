@@ -602,8 +602,8 @@ changed. Provisional on: REND-22 (review).
 | P4 | S | APIPE-17 | blocked: needs a description of the manifest format |
 
 **Scope.** The sprite sheet importer (APIPE-17) reads a second producer: pixling's sprite
-manifests (a third-party pixel-art tool), into the same `SpriteSheetIr` by the same rules (regrid,
-clips, direction rows, anchors, events). If the manifests are JSON they use the `.sheet.json`
+manifests (a third-party pixel-art tool), into the same `SpriteSheetIr` by the same rules (the frame
+table, clips, direction runs, anchors, events). If the manifests are JSON they use the `.sheet.json`
 format and the importer tells the producers apart by content; otherwise this WP adds a format of
 its own. Blocked until a person supplies or points to a description of the manifest format that the
 importer can be written and tested against, with generated fixtures only. It sits in P4 so P3c's
@@ -772,16 +772,108 @@ Provisional on: APIPE-16 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-24, APIPE-17, APIPE-21 | todo |
+| P3c | L | REND-24, APIPE-17, APIPE-21 | review |
 
-**Scope.**
-- **IR.** `SpriteSheetIr` gains a frame table. A layout enum is recommended, for example `SheetLayout::Grid { frame } | SheetLayout::Table { frames }`. `MSPR` moves to version 2, and a version 1 record decodes as a grid, with no information lost, following the `MSH2` precedent.
-- **Importer.** The Aseprite importer keeps the packed atlas instead of regridding it. Trim offsets become per-frame anchors, and merged duplicates become shared frame indices.
-- **Renderer.** `from_ir` builds through `SpriteSheet::from_table`, and the regrid goes.
-- **Bounds that stay:** `MAX_SHEET_JSON_BYTES`, `MAX_SHEET_FRAMES`, `MAX_SHEET_SIDE`, `MAX_IMAGE_PIXELS`, and the tag bound from the APIPE-17 review. The decoder bounds the table before each `Vec`, with `r.len(min_record_size)`.
-- **Retired:** the growth cap (`SHEET_GROWTH`, `SHEET_PIXEL_FLOOR`), with its tests and error, because the texture is then the decoded PNG, which is already bounded. The cap stays until this WP lands.
+**Goal.** The Aseprite importer keeps the exported atlas instead of regridding it: the cooked
+texture is the decoded PNG, each exported frame is a rect in it with its trim offset folded into
+its anchor, and merged duplicates share one frame index. `MSPR` moves to version 2 and carries the
+frame table; a version 1 record still decodes, as a grid. The renderer builds a packed sheet
+through `SpriteSheet::from_table`. The regrid and its growth cap go.
 
-**Spec.** The asset-pipeline spec's sprite sheet paragraph; APIPE-17; REND-24.
+**Plan.** `reviews/apipe20-expansion-draft.md` (rev 1) and `reviews/apipe20-expansion-review.md`
+(A1 to A7, Decision Maker, delegated).
+
+**Read first.** `euc_asset_format/src/sprite_sheet.rs`; `euc_asset_pipeline/src/sprite_sheet.rs`
+(`import_sprite_sheet`) and `cook.rs` (`source_key`); `euc_renderer/src/canvas/sheet.rs`
+(`from_table`, `from_ir`, `check_table`); REND-24's and APIPE-21's Built.
+
+**Change.** `euc_asset_format` (`sprite_sheet.rs`, `lib.rs`); `euc_asset_pipeline`
+(`sprite_sheet.rs`, `cook.rs`, `lib.rs`, `cook_tests.rs`, `tests/robustness.rs`); `euc_renderer`
+(`canvas/sheet.rs`). Docs: the asset-pipeline spec's sprite sheet paragraph and mapping rows,
+APIPE-18's Scope, the renderer spec's sheet paragraph, `progress.md`. No new crate, dependency or
+protected file.
+
+**Decisions taken.**
+- **D1.** `SheetFrame` and `SheetClip` move unchanged into `euc_asset_format`, and the renderer
+  re-exports them at their paths. `SheetClip` moves because the shared check below takes
+  `&[SheetClip]`. Both keep pub fields (plain checked inputs, as REND-24 ruled); `SpriteSheet`
+  stays in the renderer with private fields.
+- **D2.** `SpriteSheetIr`'s `frame` and `anchor` become `layout: SheetLayout`,
+  `Grid { frame, anchor } | Table { frames, runs }`, with `runs[clip][direction]` (the nested form;
+  the flat one was recommended, not required).
+
+**Steps.**
+1. **`MSPR` v2.** After the size: `directions` (refused unless 1, 2, 4, 8 or 16, before anything
+   is read that it sizes), `first`, `clockwise`, a layout tag (0 grid with frame and anchor; 1
+   table; any other refused), then for a table the frames (`r.len(24)`, at most
+   `MAX_SHEET_TABLE_FRAMES`) and an explicit run-list count, each clip's `directions` runs
+   (`r.len(4)` each, all of them at most `MAX_SHEET_RUN_ENTRIES` indices), then the clips as in
+   v1 and the RGBA. A v1 record decodes as `Grid`. `decode` runs `SpriteSheetIr::check`.
+2. **One check, next to the types.** `check_sheet_table` (moved from the renderer, messages
+   unchanged, with `MAX_SHEET_ANCHOR`) and `SpriteSheetIr::check` (directions; a grid's clips fit
+   its columns; a table has a run list per clip, `directions` runs each, every run as long as the
+   clip's `durations_ms`). The renderer's `check_table` calls the first; `from_ir` runs the
+   second before uploading. `MAX_BOUNDS_COVERAGE` and `MAX_GRID_FRAMES` stay in the renderer.
+3. **Importer.** The tags' run entries are summed while they are gathered, against
+   `MAX_SHEET_RUN_ENTRIES` (2 × 65,536: every frame in two tags), before anything per frame is
+   kept or the image read; this replaces the row-based clip bound. Frames and the PNG are at most
+   `MAX_SHEET_SIDE` a side. Each used frame's anchor is the sheet anchor minus its trim offset, in
+   `i64` and refused past `MAX_SHEET_ANCHOR`. Table indices follow the export's frame order, the
+   first of each `(rect, anchor)` (a `BTreeMap` key) taking the index. The importer runs
+   `SpriteSheetIr::check` before returning, naming the file. A `const` assertion keeps
+   `MAX_SHEET_FRAMES <= MAX_SHEET_TABLE_FRAMES`.
+4. **Retired:** the regrid, `SHEET_GROWTH`, `SHEET_PIXEL_FLOOR` and their error and test (pub
+   through `pub mod sprite_sheet`, so a breaking removal; nothing in this repository or the
+   starter names them).
+5. **Cache.** The shared `versions` input keeps the sprite sheet importer's old `1`, frozen, and
+   sheets add a `sprite-sheet` input with `SPRITE_SHEET_IMPORTER_VERSION` (now 2), so only sheets
+   recook.
+6. **Renderer.** `from_ir` takes `Grid` through `new` as before, and `Table` through `from_table`
+   with clips named from the IR.
+
+**Tests.** Format: v2 grid and table round trips with every truncation refused; a hand-built v1
+record decodes as a grid; hostile tables (frames past the bound, counts past the bytes, runs past
+the entry bound, the wrong run count, a table for the wrong number of clips, directions outside
+the set, an unknown layout); `a_record_checks_its_runs_against_its_clips`. Importer: rects and
+runs replace regridded texels in the existing tests, with the same checks;
+`merged_duplicates_share_a_frame`; `frames_sharing_a_rect_keep_their_anchors` (with the cook-time
+anchor refusal); the run-entry bound refuses 64 tags over 4096 frames before reading the image and
+reads it at exactly the bound. Cook: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+pins a PNG's key to its value on `main` at `2fb919a4` and checks the sheet's moved. Renderer:
+`from_ir_builds_a_packed_sheet` (shared rects scanned once, a short run refused before upload);
+`from_ir_matches_new_and_bounds` keeps its grid case. Robustness: the v2 table record, a v2 grid
+and a v1 record join the mutations.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_format`, `-p euc_asset_pipeline` (and `--no-default-features --lib`),
+  `-p euc_renderer`
+- `cargo test -p euc_asset_pipeline --test robustness -- --ignored`
+- `cargo run -p xtask -- check-deps` and `check-server`
+- `cargo tree -p euc_asset_format -e normal --prefix none | grep -c '^euc_'` prints 1
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.** A v1 record decodes; no `Vec` is reserved from an unchecked count; the texture is the
+PNG's bytes; merged duplicates share an index; the growth cap is gone and nothing else that bounds
+a sheet is; the table check exists once; non-sheet cache keys are unchanged; no game's content.
+
+**Built.** As the Steps say. `euc_asset_format` gains `SheetFrame`, `SheetClip`, `SheetLayout`,
+`check_sheet_table`, `SpriteSheetIr::check`, `MAX_SHEET_ANCHOR`, `MAX_SHEET_TABLE_FRAMES` and
+`MAX_SHEET_RUN_ENTRIES`. The pipeline's `sprite_sheet` module re-exports all but
+`check_sheet_table` (the crate root all but that and `MAX_SHEET_ANCHOR`); the renderer re-exports
+`SheetFrame`, `SheetClip` and `MAX_SHEET_ANCHOR`. `Cooker::context` holds what a cook's jobs read, and a test-only
+`source_key_hex` reads one source's key.
+
+**Follow-ups (named, not in this WP).**
+- Rotated Aseprite frames (still refused).
+- Durations per direction row: row 0's durations hold for every row today.
+- Not cooking, as a standalone texture, a PNG that only a sprite sheet reads (APIPE-19's
+  follow-up): the PNG still cooks on its own beside the sheet's copy. `MSPR` could instead
+  reference the cooked pixel texture; that is a v3 decision for this follow-up.
+
+Provisional on: REND-24, APIPE-17, APIPE-21 (while they are at `review`).
 
 ### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
 

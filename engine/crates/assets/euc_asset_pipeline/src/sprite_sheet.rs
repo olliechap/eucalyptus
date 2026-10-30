@@ -1,10 +1,12 @@
-//! Sprite sheets (APIPE-17): Aseprite's JSON export and its PNG, regridded into an engine-owned
-//! sheet ([`SpriteSheetIr`]) with clips, and its cooked form (`MSPR`).
+//! Sprite sheets (APIPE-17, APIPE-20): Aseprite's JSON export and its PNG, kept as one packed
+//! atlas in an engine-owned sheet ([`SpriteSheetIr`]) with a frame table and clips, and its
+//! cooked form (`MSPR`).
 //!
-//! The sheet's texture is laid out as the renderer's `SpriteSheet` expects: frames of one size
-//! on a grid, `directions` rows per clip, clips stacked down the texture in the order their
-//! tags first appear. A tag named `clip` is one row; tags named `clip/0`, `clip/1`, … are the
-//! direction rows of `clip`. Every clip has every row, each with the same frame count.
+//! The texture is the PNG as it is. Each exported frame is a rect in it with its own anchor
+//! (the sheet's anchor moved by the frame's trim offset), and frames Aseprite merged share one
+//! table index. A tag named `clip` is one direction; tags named `clip/0`, `clip/1`, … are the
+//! direction runs of `clip`, in the order their tags first appear. Every clip has every
+//! direction, each with the same frame count.
 //!
 //! Ping-pong clips do not repeat their end frames (0 1 2 1 0 1 2 …). For them `repeat` counts
 //! passes in one direction, as Aseprite plays them: `repeat: 2` plays 0 1 2 1 0.
@@ -19,25 +21,24 @@ use euc_reflect::settings::SettingValue;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 
-pub use euc_asset_format::{ClipEvent, ClipIr, ClipMode, SpriteSheetIr};
+pub use euc_asset_format::{
+    ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout, SpriteSheetIr,
+    MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
+};
 
 use crate::ir::Pixels;
-use crate::raster::MAX_IMAGE_PIXELS;
 use crate::{decode_texture, AssetError};
 
 /// The sprite sheet importer's version; a change re-cooks every sheet.
-pub const SPRITE_SHEET_IMPORTER_VERSION: u32 = 1;
+pub const SPRITE_SHEET_IMPORTER_VERSION: u32 = 2;
 /// The largest sheet description read.
 pub const MAX_SHEET_JSON_BYTES: usize = 16 << 20;
 /// The most frames a sheet description lists.
 pub const MAX_SHEET_FRAMES: usize = 65_536;
-/// The largest side of a regridded sheet (wgpu's default 2D texture limit).
+// Every frame an export may list fits a cooked table, so every cooked sheet decodes.
+const _: () = assert!(MAX_SHEET_FRAMES <= MAX_SHEET_TABLE_FRAMES);
+/// The largest side of a sheet's image (wgpu's default 2D texture limit).
 pub const MAX_SHEET_SIDE: u32 = 8192;
-/// The regridded texture is at most this many times the PNG's pixels, or [`SHEET_PIXEL_FLOOR`],
-/// whichever is more, so a description cannot ask for a texture far larger than its image.
-pub const SHEET_GROWTH: u64 = 16;
-/// See [`SHEET_GROWTH`]: 1024 by 1024.
-pub const SHEET_PIXEL_FLOOR: u64 = 1 << 20;
 
 /// The `meta.app` Aseprite writes.
 const ASEPRITE_APP: &str = "https://www.aseprite.org/";
@@ -316,6 +317,12 @@ pub fn import_sprite_sheet(
     if fw == 0 || fh == 0 {
         return Err(sheet_error(path, "a frame's sourceSize is empty"));
     }
+    if fw > MAX_SHEET_SIDE || fh > MAX_SHEET_SIDE {
+        return Err(sheet_error(
+            path,
+            format!("frames of {fw}x{fh} are larger than {MAX_SHEET_SIDE} a side"),
+        ));
+    }
     for (i, frame) in frames.iter().enumerate() {
         if frame.rotated {
             return Err(sheet_error(
@@ -347,14 +354,15 @@ pub fn import_sprite_sheet(
         }
     }
 
-    // Clips, in the order their tags first appear. Every clip is at least one row of `fh`
-    // texels, so more than `MAX_SHEET_SIDE / fh` clips can never fit: the count is checked while
-    // gathering, and nothing per frame is allocated until every size check has passed.
-    let max_clips = (MAX_SHEET_SIDE / fh) as usize;
+    // Clips, in the order their tags first appear. Nothing per frame is allocated until the
+    // runs' total is checked against `MAX_SHEET_RUN_ENTRIES`.
     let mut warnings = Vec::new();
     let tags = doc.meta.frame_tags.unwrap_or_default();
     let mut gathered: Vec<ClipRows> = Vec::new();
     let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    // Every tag is one run, so its span alone bounds the runs: summed while gathering, before
+    // anything per tag or per frame is kept and before the image is read.
+    let mut entries = 0u64;
     for tag in &tags {
         if tag.from > tag.to || tag.to as usize >= frames.len() {
             return Err(sheet_error(
@@ -366,6 +374,13 @@ pub fn import_sprite_sheet(
                     tag.to,
                     frames.len()
                 ),
+            ));
+        }
+        entries += u64::from(tag.to - tag.from) + 1;
+        if entries > MAX_SHEET_RUN_ENTRIES as u64 {
+            return Err(sheet_error(
+                path,
+                format!("its tags' runs list more than {MAX_SHEET_RUN_ENTRIES} frames"),
             ));
         }
         let (name, row) = match tag.name.rsplit_once('/') {
@@ -388,15 +403,6 @@ pub fn import_sprite_sheet(
         let at = match by_name.get(name) {
             Some(&at) => at,
             None => {
-                if gathered.len() >= max_clips {
-                    return Err(sheet_error(
-                        path,
-                        format!(
-                            "more than {max_clips} clips of {fh}-texel rows cannot fit \
-                             {MAX_SHEET_SIDE} texels"
-                        ),
-                    ));
-                }
                 by_name.insert(name.to_string(), gathered.len());
                 gathered.push(ClipRows {
                     name: name.to_string(),
@@ -470,56 +476,44 @@ pub fn import_sprite_sheet(
         }
     }
 
-    // Sizes, before anything large is allocated.
-    let columns = layout
+    let anchor = doc
+        .meta
+        .slices
         .iter()
-        .map(|(_, rows)| rows[0].clone().count() as u64)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let rows = layout.len() as u64 * u64::from(directions);
-    let (tw, th) = (columns * u64::from(fw), rows * u64::from(fh));
-    if tw > u64::from(MAX_SHEET_SIDE)
-        || th > u64::from(MAX_SHEET_SIDE)
-        || tw * th > MAX_IMAGE_PIXELS
-    {
-        return Err(sheet_error(
-            path,
-            format!("the regridded sheet would be {tw}x{th}, larger than {MAX_SHEET_SIDE} a side"),
-        ));
-    }
+        .find(|s| s.name == "anchor")
+        .and_then(|s| s.keys.first())
+        .map(|key| {
+            let pivot = key.pivot.unwrap_or(Point { x: 0, y: 0 });
+            let at = |bound: u32, pivot: i32| i32::try_from(i64::from(bound) + i64::from(pivot));
+            match (at(key.bounds.x, pivot.x), at(key.bounds.y, pivot.y)) {
+                (Ok(x), Ok(y)) => Ok([x, y]),
+                _ => Err(sheet_error(path, "the anchor slice lies outside i32")),
+            }
+        })
+        .transpose()?
+        .or(settings.anchor)
+        .unwrap_or([(fw / 2) as i32, fh as i32]);
     let image = image_path(path, &doc.meta.image)?;
     let png = read(&image)?;
     let texture = decode_texture(&png).map_err(|e| sheet_error(path, format!("{image}: {e}")))?;
-    let Pixels::Rgba8(source) = &texture.pixels else {
-        return Err(sheet_error(path, format!("{image} is not an 8-bit image")));
-    };
-    let source_pixels = u64::from(texture.width) * u64::from(texture.height);
-    let limit = source_pixels
-        .saturating_mul(SHEET_GROWTH)
-        .max(SHEET_PIXEL_FLOOR);
-    if tw * th > limit {
+    let (tw, th) = (texture.width, texture.height);
+    if tw > MAX_SHEET_SIDE || th > MAX_SHEET_SIDE {
         return Err(sheet_error(
             path,
-            format!(
-                "the regridded sheet would be {tw}x{th}, more than {SHEET_GROWTH} times its \
-                 {}x{} image and more than {SHEET_PIXEL_FLOOR} pixels; export without Trim or \
-                 Merge duplicates, or split the sheet",
-                texture.width, texture.height
-            ),
+            format!("{image} is {tw}x{th}, larger than {MAX_SHEET_SIDE} a side"),
         ));
     }
+    let Pixels::Rgba8(rgba) = texture.pixels else {
+        return Err(sheet_error(path, format!("{image} is not an 8-bit image")));
+    };
     for (i, frame) in frames.iter().enumerate() {
         let r = frame.frame;
-        if u64::from(r.x) + u64::from(r.w) > u64::from(texture.width)
-            || u64::from(r.y) + u64::from(r.h) > u64::from(texture.height)
+        if u64::from(r.x) + u64::from(r.w) > u64::from(tw)
+            || u64::from(r.y) + u64::from(r.h) > u64::from(th)
         {
             return Err(sheet_error(
                 path,
-                format!(
-                    "frame {i} lies outside the {}x{} image",
-                    texture.width, texture.height
-                ),
+                format!("frame {i} lies outside the {tw}x{th} image"),
             ));
         }
     }
@@ -571,64 +565,70 @@ pub fn import_sprite_sheet(
         }
     }
 
-    // Regrid: each frame to its cell, with its trim offset; unused cells stay transparent.
-    let (tw, th) = (tw as u32, th as u32);
-    let mut rgba = vec![0u8; tw as usize * th as usize * 4];
-    let sw = texture.width as usize;
-    for (c, (_, clip_rows)) in clips.iter().enumerate() {
-        for (d, row) in clip_rows.iter().enumerate() {
-            let cell_y = (c * directions as usize + d) as u32 * fh;
-            for (column, i) in row.clone().enumerate() {
-                let frame = &frames[i];
-                let place = frame.sprite_source_size.unwrap_or(Rect {
-                    x: 0,
-                    y: 0,
-                    w: frame.frame.w,
-                    h: frame.frame.h,
-                });
-                let r = frame.frame;
-                for y in 0..r.h {
-                    let from = ((r.y + y) as usize * sw + r.x as usize) * 4;
-                    let to_x = column as u32 * fw + place.x;
-                    let to_y = cell_y + place.y + y;
-                    let to = (to_y as usize * tw as usize + to_x as usize) * 4;
-                    let n = r.w as usize * 4;
-                    rgba[to..to + n].copy_from_slice(&source[from..from + n]);
-                }
-            }
+    // The table: each frame where the image has it, its anchor moved by its trim offset, in
+    // the export's frame order, with frames of one rect and anchor (Aseprite's merged
+    // duplicates) sharing the index of the first. Keyed by `(rect, anchor)` in a `BTreeMap`, so
+    // the bytes are fixed by the input.
+    let mut used = vec![false; frames.len()];
+    for range in clips.iter().flat_map(|(_, rows)| rows) {
+        for i in range.clone() {
+            used[i] = true;
         }
     }
-
-    let anchor = doc
-        .meta
-        .slices
+    let mut table: Vec<SheetFrame> = Vec::new();
+    let mut shared: BTreeMap<([u32; 4], [i32; 2]), u32> = BTreeMap::new();
+    let mut index_of = vec![0u32; frames.len()];
+    for (i, frame) in frames.iter().enumerate().filter(|(i, _)| used[*i]) {
+        let r = frame.frame;
+        let place = frame.sprite_source_size.unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            w: r.w,
+            h: r.h,
+        });
+        let moved = |a: i32, by: u32| {
+            i32::try_from(i64::from(a) - i64::from(by))
+                .ok()
+                .filter(|v| v.unsigned_abs() <= MAX_SHEET_ANCHOR as u32)
+        };
+        let (Some(ax), Some(ay)) = (moved(anchor[0], place.x), moved(anchor[1], place.y)) else {
+            return Err(sheet_error(
+                path,
+                format!("frame {i}'s anchor is past {MAX_SHEET_ANCHOR} pixels"),
+            ));
+        };
+        let key = ([r.x, r.y, r.w, r.h], [ax, ay]);
+        index_of[i] = *shared.entry(key).or_insert_with(|| {
+            table.push(SheetFrame::new(key.0, key.1));
+            (table.len() - 1) as u32
+        });
+    }
+    let runs = clips
         .iter()
-        .find(|s| s.name == "anchor")
-        .and_then(|s| s.keys.first())
-        .map(|key| {
-            let pivot = key.pivot.unwrap_or(Point { x: 0, y: 0 });
-            let at = |bound: u32, pivot: i32| i32::try_from(i64::from(bound) + i64::from(pivot));
-            match (at(key.bounds.x, pivot.x), at(key.bounds.y, pivot.y)) {
-                (Ok(x), Ok(y)) => Ok([x, y]),
-                _ => Err(sheet_error(path, "the anchor slice lies outside i32")),
-            }
+        .map(|(_, rows)| {
+            rows.iter()
+                .map(|row| row.clone().map(|i| index_of[i]).collect())
+                .collect()
         })
-        .transpose()?
-        .or(settings.anchor)
-        .unwrap_or([(fw / 2) as i32, fh as i32]);
-    Ok((
-        SpriteSheetIr {
-            rgba,
-            texture_size: [tw, th],
-            frame: [fw, fh],
-            directions,
-            first: settings.first,
-            clockwise: settings.clockwise,
-            anchor,
-            clips: clips.into_iter().map(|(clip, _)| clip).collect(),
+        .collect();
+    let sheet = SpriteSheetIr {
+        rgba,
+        texture_size: [tw, th],
+        directions,
+        first: settings.first,
+        clockwise: settings.clockwise,
+        layout: SheetLayout::Table {
+            frames: table,
+            runs,
         },
-        warnings,
-    ))
+        clips: clips.into_iter().map(|(clip, _)| clip).collect(),
+    };
+    // The record's own checks, so a broken export fails at cook time with its file named.
+    sheet.check().map_err(|e| {
+        let why = e.to_string();
+        sheet_error(path, why.strip_prefix("sprite sheet: ").unwrap_or(&why))
+    })?;
+    Ok((sheet, warnings))
 }
 
 fn clip_mode(path: &str, tag: &Tag) -> Result<ClipMode, AssetError> {
@@ -785,6 +785,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// The table entry that clip `c`, direction `d`, frame `f` draws.
+    fn shown(sheet: &SpriteSheetIr, c: usize, d: usize, f: usize) -> SheetFrame {
+        let SheetLayout::Table { frames, runs } = &sheet.layout else {
+            panic!("the importer writes a table");
+        };
+        frames[runs[c][d][f] as usize]
+    }
+
+    /// The grey of a frame's top-left texel.
+    fn grey_of(sheet: &SpriteSheetIr, frame: SheetFrame) -> u8 {
+        grey(sheet, frame.rect[0], frame.rect[1])
+    }
+
     fn tag(name: &str, from: u32, to: u32) -> Value {
         json!({ "name": name, "from": from, "to": to, "direction": "forward", "color": "#000000ff" })
     }
@@ -818,21 +831,26 @@ pub(crate) mod tests {
         assert_eq!(from_array, from_hash);
         assert_eq!(from_array.texture_size, [6, 2]);
         assert_eq!([0, 2, 4].map(|x| grey(&from_array, x, 0)), [40, 80, 120]);
+        assert_eq!(
+            [0, 1, 2].map(|f| shown(&from_array, 0, 0, f).rect),
+            [[0, 0, 2, 2], [2, 0, 2, 2], [4, 0, 2, 2]]
+        );
         assert_eq!(from_array.clips[0].durations_ms, [100, 101, 102]);
     }
 
     #[test]
-    fn trimmed_frames_return_to_their_place() {
-        // One 2x2 image placed at (1, 1) of a 4x4 frame.
+    fn trimmed_frames_keep_their_place_in_the_anchor() {
+        // One 2x2 image placed at (1, 1) of a 4x4 frame: the texture is the image, and the
+        // frame's anchor (the default bottom centre, (2, 4)) moves by the trim to (1, 3).
         let (png, _) = strip(1);
         let doc = aseprite(vec![frame([0, 0, 2, 2], [1, 1], [4, 4], 100)], json!({}));
         let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
-        assert_eq!(sheet.texture_size, [4, 4]);
-        assert_eq!(sheet.frame, [4, 4]);
-        assert_eq!(grey(&sheet, 0, 0), 0);
+        assert_eq!(sheet.texture_size, [2, 2]);
+        assert_eq!(
+            shown(&sheet, 0, 0, 0),
+            SheetFrame::new([0, 0, 2, 2], [1, 3])
+        );
         assert_eq!(grey(&sheet, 1, 1), 40);
-        assert_eq!(grey(&sheet, 2, 2), 40);
-        assert_eq!(grey(&sheet, 3, 3), 0);
         assert_eq!(sheet.clips[0].name, "default");
     }
 
@@ -846,13 +864,14 @@ pub(crate) mod tests {
         let (sheet, warnings) = import(&doc, &files(png), &[]).unwrap();
         assert!(warnings.is_empty());
         assert_eq!(sheet.directions, 4);
-        assert_eq!(sheet.texture_size, [4, 8]);
+        assert_eq!(sheet.texture_size, [16, 2]);
         assert_eq!(sheet.clips.len(), 1);
         assert_eq!(sheet.clips[0].name, "walk");
-        // Row d holds frames 2d and 2d + 1.
+        // Direction d draws frames 2d and 2d + 1.
         for d in 0..4 {
-            assert_eq!(grey(&sheet, 0, d * 2), ((d * 2 + 1) * 40) as u8);
-            assert_eq!(grey(&sheet, 2, d * 2), ((d * 2 + 2) * 40) as u8);
+            let want = |f: usize| ((d * 2 + f + 1) * 40) as u8;
+            assert_eq!(grey_of(&sheet, shown(&sheet, 0, d, 0)), want(0));
+            assert_eq!(grey_of(&sheet, shown(&sheet, 0, d, 1)), want(1));
         }
         assert_eq!(
             (sheet.first, sheet.clockwise),
@@ -876,10 +895,10 @@ pub(crate) mod tests {
         assert_eq!((turned.first, turned.clockwise), (0.0, true));
     }
 
-    /// Two clips of two directions land where REND-22's `SpriteSheet` reads them: clip `c`,
-    /// direction `d` is row `c * directions + d`, frame `f` is column `f`.
+    /// Two clips of two directions draw their own frames: clip `c`, direction `d`, frame `f`
+    /// is the exported frame its tag names.
     #[test]
-    fn clips_and_directions_regrid_to_rend22_rows() {
+    fn clips_and_directions_draw_their_frames() {
         let (png, frames) = strip(6);
         let tags = vec![
             tag("idle/0", 0, 0),
@@ -890,7 +909,7 @@ pub(crate) mod tests {
         let doc = aseprite(frames, json!({ "frameTags": tags }));
         let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
         assert_eq!((sheet.directions, sheet.clips.len()), (2, 2));
-        assert_eq!(sheet.texture_size, [4, 8]);
+        assert_eq!(sheet.texture_size, [12, 2]);
         // (clip, direction, frame) -> the source frame index.
         for (c, d, f, source) in [
             (0, 0, 0, 0),
@@ -900,16 +919,71 @@ pub(crate) mod tests {
             (1, 1, 0, 4),
             (1, 1, 1, 5),
         ] {
-            let row = c * sheet.directions + d;
             let want = ((source + 1) * 40) as u8;
             assert_eq!(
-                grey(&sheet, f * 2, row * 2),
+                grey_of(&sheet, shown(&sheet, c, d, f)),
                 want,
                 "clip {c} direction {d} frame {f}"
             );
         }
-        // The idle clip's unused second column stays transparent.
-        assert_eq!(grey(&sheet, 2, 0), 0);
+        // Clips keep their own lengths: idle's runs are one frame, walk's two.
+        let SheetLayout::Table { runs, .. } = &sheet.layout else {
+            unreachable!()
+        };
+        assert_eq!(runs[0], [vec![0], vec![1]]);
+        assert_eq!(runs[1], [vec![2, 3], vec![4, 5]]);
+    }
+
+    #[test]
+    fn merged_duplicates_share_a_frame() {
+        // Aseprite's "Merge duplicates" gives frames 0 and 2 one rect.
+        let (png, _) = strip(2);
+        let frames = vec![
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+            frame([2, 0, 2, 2], [0, 0], [2, 2], 100),
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+        ];
+        let doc = aseprite(frames, json!({ "frameTags": [tag("blink", 0, 2)] }));
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        let SheetLayout::Table { frames, runs } = &sheet.layout else {
+            unreachable!()
+        };
+        assert_eq!(frames.len(), 2);
+        assert_eq!(runs[0], [vec![0, 1, 0]]);
+    }
+
+    #[test]
+    fn frames_sharing_a_rect_keep_their_anchors() {
+        // One rect trimmed to two places of a 4x4 source: two table entries with one rect, in
+        // the export's frame order. The renderer scans a shared rect once
+        // (`from_ir_builds_a_packed_sheet`).
+        let (png, _) = strip(2);
+        let frames = vec![
+            frame([0, 0, 2, 2], [0, 0], [4, 4], 100),
+            frame([0, 0, 2, 2], [1, 0], [4, 4], 100),
+        ];
+        let doc = aseprite(frames, json!({}));
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        assert_eq!(
+            [0, 1].map(|f| shown(&sheet, 0, 0, f)),
+            [
+                SheetFrame::new([0, 0, 2, 2], [2, 4]),
+                SheetFrame::new([0, 0, 2, 2], [1, 4])
+            ]
+        );
+        // An anchor the trim moves past `MAX_SHEET_ANCHOR` is refused at cook time.
+        let (png, frames) = strip(1);
+        let far = [(
+            "anchor",
+            SettingValue::Text(format!("{}, 0", MAX_SHEET_ANCHOR + 1)),
+        )];
+        let err = import(&aseprite(frames, json!({})), &files(png), &far)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("chars/hero.sheet.json") && err.contains("past 16777216 pixels"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -990,10 +1064,10 @@ pub(crate) mod tests {
         let (png, frames) = strip(1);
         let plain = aseprite(frames.clone(), json!({}));
         let (sheet, _) = import(&plain, &files(png.clone()), &[]).unwrap();
-        assert_eq!(sheet.anchor, [1, 2], "bottom centre");
+        assert_eq!(shown(&sheet, 0, 0, 0).anchor, [1, 2], "bottom centre");
         let set = [("anchor", SettingValue::Text("0, 1".into()))];
         let (sheet, _) = import(&plain, &files(png.clone()), &set).unwrap();
-        assert_eq!(sheet.anchor, [0, 1]);
+        assert_eq!(shown(&sheet, 0, 0, 0).anchor, [0, 1]);
         let sliced = aseprite(
             frames,
             json!({ "slices": [{ "name": "anchor", "keys": [
@@ -1001,7 +1075,11 @@ pub(crate) mod tests {
             ] }] }),
         );
         let (sheet, _) = import(&sliced, &files(png), &set).unwrap();
-        assert_eq!(sheet.anchor, [1, 2], "the slice wins over the setting");
+        assert_eq!(
+            shown(&sheet, 0, 0, 0).anchor,
+            [1, 2],
+            "the slice wins over the setting"
+        );
     }
 
     #[test]
@@ -1042,19 +1120,17 @@ pub(crate) mod tests {
         // Too many bytes.
         let big = vec![b' '; MAX_SHEET_JSON_BYTES + 1];
         assert!(import_sprite_sheet("a.sheet.json", &big, None, &mut |_| unreachable!()).is_err());
-        // Far larger than its image.
-        let (png, _) = strip(1);
-        let doc = aseprite(
-            vec![frame([0, 0, 2, 2], [0, 0], [2048, 2048], 100)],
-            json!({}),
-        );
+        // An image wider than a texture may be.
+        let png = encode_png(8193, 1, &vec![255u8; 8193 * 4]).unwrap();
+        let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [1, 1], 100)], json!({}));
         let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
-        assert!(err.contains("times its"), "{err}");
+        assert!(err.contains("8193x1, larger than 8192 a side"), "{err}");
     }
 
     #[test]
     fn many_tags_are_refused_before_allocating_per_frame() {
-        // Tags spanning every frame: wider than any sheet, refused before the image is read.
+        // 64 tags spanning 4096 frames list 262,144 frames in their runs, past
+        // `MAX_SHEET_RUN_ENTRIES`: refused before the image is read.
         let frames: Vec<Value> = (0..4096)
             .map(|_| frame([0, 0, 1, 1], [0, 0], [4, 4], 1))
             .collect();
@@ -1066,16 +1142,20 @@ pub(crate) mod tests {
         })
         .unwrap_err()
         .to_string();
-        assert!(err.contains("8192"), "{err}");
-        // More clips than rows fit: refused while the tags are gathered.
-        let frames = vec![frame([0, 0, 1, 1], [0, 0], [1, 64], 1)];
-        let tags: Vec<Value> = (0..200).map(|i| tag(&format!("t{i}"), 0, 0)).collect();
+        assert!(err.contains("runs list more than 131072 frames"), "{err}");
+        // 32 of them list 131,072, exactly the bound: the image is read.
+        let frames: Vec<Value> = (0..4096)
+            .map(|_| frame([0, 0, 1, 1], [0, 0], [4, 4], 1))
+            .collect();
+        let tags: Vec<Value> = (0..32).map(|i| tag(&format!("t{i}"), 0, 4095)).collect();
         let doc = aseprite(frames, json!({ "frameTags": tags }));
         let json = serde_json::to_vec(&doc).unwrap();
-        let err = import_sprite_sheet("a.sheet.json", &json, None, &mut |_| unreachable!())
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("more than 128 clips"), "{err}");
+        let mut read = false;
+        let _ = import_sprite_sheet("a.sheet.json", &json, None, &mut |_| {
+            read = true;
+            Err(AssetError::Format("no image".into()))
+        });
+        assert!(read, "the bound is inclusive");
     }
 
     #[test]
@@ -1128,36 +1208,6 @@ pub(crate) mod tests {
         let (png, frames) = strip(1);
         let (sheet, _) = import(&aseprite(frames, json!({})), &files(png), &[]).unwrap();
         sheet.encode()
-    }
-
-    #[test]
-    fn growth_cap_allows_sixteen_times_and_the_floor() {
-        // 256 or 257 one-texel frames, each trimmed from a 1024x8 source, as one-frame clips:
-        // the sheet is 1024 wide and 8 per clip, against a 512x256 image (131,072 pixels).
-        let sheet = |clips: u32| {
-            let frames: Vec<Value> = (0..clips)
-                .map(|i| frame([i % 512, i / 512, 1, 1], [0, 0], [1024, 8], 1))
-                .collect();
-            let tags: Vec<Value> = (0..clips).map(|i| tag(&format!("c{i}"), i, i)).collect();
-            let doc = aseprite(frames, json!({ "frameTags": tags }));
-            let png = encode_png(512, 256, &vec![255u8; 512 * 256 * 4]).unwrap();
-            import(&doc, &files(png), &[])
-        };
-        // 1024 x 2048 is exactly 16 times the image, above the floor.
-        let (ok, _) = sheet(256).unwrap();
-        assert_eq!(ok.texture_size, [1024, 2048]);
-        let err = sheet(257).unwrap_err().to_string();
-        assert!(err.contains("16 times") && err.contains("1048576"), "{err}");
-        assert!(err.contains("without Trim or Merge duplicates"), "{err}");
-        // Under the floor a 1x1 image may grow to just under 1024 x 1024; past it, it may not.
-        let floor = |w: u32| {
-            let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [w, 1024], 1)], json!({}));
-            let png = encode_png(1, 1, &[255; 4]).unwrap();
-            import(&doc, &files(png), &[])
-        };
-        assert_eq!(floor(1023).unwrap().0.texture_size, [1023, 1024]);
-        assert_eq!(floor(1024).unwrap().0.texture_size, [1024, 1024]);
-        assert!(floor(1025).is_err());
     }
 
     #[test]
