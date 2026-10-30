@@ -885,9 +885,6 @@ with no failure.
 
 Provisional on: RHI-06 (review).
 
-Person check (carried forward): run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and
-`tests/lost.rs` on one real GPU backend (Vulkan, D3D12 or Metal) before `done`.
-
 ### RHI-23 Staging telemetry and trim on pressure
 
 | Milestone | Size | Depends on | Status |
