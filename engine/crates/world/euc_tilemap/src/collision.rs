@@ -287,13 +287,22 @@ impl CollisionWorld {
         self.chunks.remove(&key)
     }
 
-    /// Adds a solid box. Negative half-extents are taken as their size. A blocker with a value
-    /// that is not finite is kept (its id stays valid) but blocks nothing, and asserts in debug
-    /// builds.
+    /// Adds a solid box. Negative half-extents are taken as their size. A value that is not
+    /// finite asserts in debug builds; in release, a bad angle alone gives the square that covers
+    /// the box at every rotation, and a bad centre or size gives a blocker that is kept (its id
+    /// stays valid) but blocks nothing, since no box is the closed answer to it.
     pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId {
         let shape = Shape::of(blocker);
         debug_assert!(
-            shape.is_some(),
+            [
+                blocker.center.x,
+                blocker.center.y,
+                blocker.half_extents.x,
+                blocker.half_extents.y,
+                blocker.angle,
+            ]
+            .iter()
+            .all(|v| v.is_finite()),
             "add_blocker: every value must be finite: {blocker:?}"
         );
         self.insert_blocker(shape)
@@ -392,7 +401,8 @@ impl CollisionWorld {
 
     /// `move_circle` without the overlong-step assertion; the flag says the step was clamped.
     fn move_clamped(&self, pos: Vec2, radius: f32, delta: Vec2) -> (Moved, bool) {
-        let radius = radius.clamp(SKIN, MAX_RADIUS_CELLS * self.cell_size);
+        // `max` last: a tiny or zero cell size must not make the bounds cross.
+        let radius = radius.min(MAX_RADIUS_CELLS * self.cell_size).max(SKIN);
         let step = radius * 0.5;
         let length = delta.length();
         let mut delta = delta;
@@ -623,19 +633,27 @@ impl CollisionWorld {
 }
 
 impl Shape {
-    /// A blocker ready for queries, or `None` when a value is not finite.
+    /// A blocker ready for queries: `None` when its centre or size is not finite, and the
+    /// axis-aligned square covering every rotation when only its angle is not.
     fn of(blocker: Blocker) -> Option<Self> {
         let finite = [
             blocker.center.x,
             blocker.center.y,
             blocker.half_extents.x,
             blocker.half_extents.y,
-            blocker.angle,
         ]
         .iter()
         .all(|v| v.is_finite());
         if !finite {
             return None;
+        }
+        if !blocker.angle.is_finite() {
+            let half = blocker.half_extents.length();
+            return Self::of(Blocker {
+                half_extents: Vec2::new(half, half),
+                angle: 0.0,
+                ..blocker
+            });
         }
         let (sin, cos) = (
             euc_math::det::sin(blocker.angle),
@@ -1202,6 +1220,9 @@ mod tests {
         world.add_blocker(blocker(5.0));
         let hit = world.raycast(origin, Vec2::new(1.0, 0.0), 100.0).unwrap();
         assert!((hit.distance - 2.25).abs() < 1e-5, "{hit:?}");
+        // A blocker just past the end of the ray is not hit (its face is at 4.75).
+        assert_eq!(world.raycast(origin, Vec2::new(1.0, 0.0), 2.2), None);
+        assert!(world.line_of_sight(origin, Vec2::new(4.7, 6.5)));
     }
 
     #[test]
@@ -1248,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_blockers_fail_closed() {
+    fn malformed_blockers_do_not_break_queries() {
         let mut world = walled();
         let flipped = Blocker {
             center: Vec2::new(4.0, 6.5),
@@ -1277,6 +1298,15 @@ mod tests {
             None
         );
         assert!(world.remove_blocker(id));
+        // A bad angle alone covers every rotation: a 2x1 box becomes a square of half sqrt(5).
+        let spun = Shape::of(Blocker {
+            half_extents: Vec2::new(2.0, 1.0),
+            angle: f32::INFINITY,
+            ..flipped
+        })
+        .unwrap();
+        assert!((spun.blocker.half_extents.x - 5f32.sqrt()).abs() < 1e-6);
+        assert_eq!(spun.blocker.half_extents.x, spun.blocker.half_extents.y);
         // `add_blocker` asserts on one in debug builds.
         let added = std::panic::catch_unwind(move || walled().add_blocker(nan));
         assert_eq!(added.is_err(), cfg!(debug_assertions));
