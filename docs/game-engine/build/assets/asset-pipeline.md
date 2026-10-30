@@ -25,7 +25,7 @@
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
-  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 8 keys, 6 live.
+  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, 7 live.
 - APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
@@ -589,24 +589,158 @@ gate does not wait on that description; it can move into P3c once the descriptio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | APIPE-16 | todo |
+| P3c | S | APIPE-16 | review |
 
-**Scope.** A colour image drawn on the pixel canvas (sprites, tile pages, fonts) reaches the game
-with its authored sRGB texels in dev and packaged builds, on every cook target. Today a colour PNG
-cooks to BC7 for `pc-client`, and `Content::texture` from a package returns the decoded blocks, so
-packaged pixel art changes; APIPE-16's `usage: "data"` keeps the bytes but marks them linear.
-The scope:
-- a texture usage for exact colour: sRGB RGBA8, one level, never block-compressed (for example
-  `usage: "pixel"`);
-- a way for a 2D project to make it the default for colour images without a `.meta` per file. A
-  project setting in `asset-pipeline.settings.ron` is the likely form; it is decided at expansion.
+**Goal.** A colour image drawn on the pixel canvas (sprites, tile pages, fonts) reaches the game
+with its authored sRGB texels, in folder and packaged builds, on every cook target. Today a colour
+PNG cooks to BC7 with mips for `pc-client`, and `Content::texture` returns the decoded blocks, so
+packaged pixel art changes. APIPE-16's `usage: "data"` keeps the bytes, but marks them as linear.
 
-With these, the `2d_top_down` starter's packaged build draws what its folder build draws. Sheets
-from APIPE-17 are exact already. The expansion may also stop cooking, as a standalone texture, a
-PNG that only a sprite sheet reads.
+**Read first.** `euc_asset_pipeline/src/ir.rs` (`TextureUsage`, its string and its `Wire` impl);
+`texture.rs` (`cook_texture`, with APIPE-16's `Data` early return); `cook.rs` (`texture_usage`,
+the `types::TEXTURE` and KTX2 branches, `Ctx` and `Ctx::clone_of`, and `source_key` with its
+`audio` and `collider` inputs); `content.rs` (`load_texture`, `load_scene`, `uncooked` and
+`texture_ir`); `settings.rs` (`PipelineSettings`); `asset-pipeline.settings.ron`, with AUD-12's
+`snd.cook_opus` as the precedent; in the module spec, the APIPE-16 paragraph, "Cook graph and
+cache keys", and the CVars owned table under "Data formats and schemas".
 
-**Spec.** The asset-pipeline spec's texture section; APIPE-16; `cook.rs` (`texture_usage`,
-`CookTarget`); `content.rs` (`texture_ir`).
+**Change.** Code: `ir.rs`, `texture.rs`, `cook.rs`, `content.rs`, `settings.rs`, and
+`image_import.rs` (the new `decode_pixel_texture` only). Settings: one new setting in
+`asset-pipeline.settings.ron`. Module spec: Implementation status, What to build item 5, the CVars
+owned table, the order of precedence (in "Cook graph and cache keys"), and Still to do.
+`progress.md`: the asset-pipeline row.
+
+If KERN-18 lands first, `TextureUsage` and its wire value live wherever KERN-18 puts the
+cooked-texture types, and the folder-read change goes into the module that holds the dev cook.
+The API names here are binding. The file paths are hints.
+
+**API.**
+```rust
+/// Append only: the discriminant is the wire value.
+pub enum TextureUsage {
+    Color = 0, Normal = 1, Linear = 2, Data = 3,
+    /// Exact colour: sRGB RGBA8, one level, never block-compressed, on every target.
+    Pixel = 4, // string "pixel"
+}
+impl TextureUsage {
+    /// `Color` and `Pixel`: 8-bit texels are sRGB.
+    pub fn is_srgb(self) -> bool;
+}
+/// `cook.color_images`: how a colour image with no `usage` setting cooks.
+pub enum ColorImages { Filtered /* "filtered": today's colour cook */, Exact /* "exact": Pixel */ }
+pub struct PipelineSettings { /* ... */ pub color_images: ColorImages }
+/// `texture_usage` with the project default: `Exact` turns the colour fallback into `Pixel`.
+pub fn texture_usage_in(path: &str, importer: Option<&ImporterMeta>, color_images: ColorImages) -> TextureUsage;
+```
+`texture_usage(path, importer)` stays, and means `texture_usage_in(.., ColorImages::Filtered)`.
+
+**Steps.**
+1. **The usage.** Add `TextureUsage::Pixel` with the string `"pixel"`, and give the enum explicit
+   discriminants: the wire value is 4, and 0 to 3 keep their meaning. An older engine that reads a
+   pixel texture fails with "bad texture usage", so `MTEX_VERSION` stays as it is.
+   `cook_texture(_, Pixel, _, _)` returns one level of `Rgba8Srgb` with the decoded texels
+   unchanged, whatever compression and mips the target asks for; HDR input is refused, as `Data`
+   refuses it. Every `== TextureUsage::Color` test that means "sRGB" becomes `is_srgb()`
+   (`content.rs`'s scene and folder texture reads). `TEXTURE_PROCESSOR_VERSION` does not change,
+   because no existing usage changes its bytes.
+2. **The project default.** Add `cook.color_images` to `asset-pipeline.settings.ron`, with an
+   `// APIPE-19` comment above it: name "Colour images"; help "How a colour image with no `usage`
+   setting cooks. Exact keeps its authored sRGB texels, uncompressed and with one level, for pixel
+   art; Filtered compresses and mips it as the target asks."; kind Choice, `filtered` ("Filtered")
+   or `exact` ("Exact texels"); default `"filtered"`; scope Project; section Cooking; phase 3;
+   live; spec "Data formats and schemas". `PipelineSettings::from_values` reads it, and the spec's
+   CVars owned table gets its row.
+3. **Order of precedence.** `texture_usage_in` uses the project default only where
+   `texture_usage` would fall back to colour. The full order: the asset's `.meta` `usage`; a
+   per-folder default (future); the name rules (`_n`, `_normal` and `_nrm` give Normal, `.exr`
+   gives Linear); the project default; colour. So `usage: "color"` in a `.meta` keeps one image
+   filtered in an `exact` project. In an `exact` project, a texture that is `Normal` only because
+   of its name (for example `walk_n.png` in a set of direction-named sprites) cooks with a warning
+   in `out.warnings` that names the file and the `usage: "pixel"` override.
+4. **The cook.** `Ctx` gains `color_images`, filled from `self.settings`, so
+   `Cooker::with_settings` honours it as well as `Cooker::new`; `Ctx::clone_of` copies it. The
+   `types::TEXTURE` branch uses `texture_usage_in`. A pixel image decodes with `decode_texture`, as
+   a colour image does, so PNG, JPEG and any 8-bit source give the folder build's texels. A KTX2
+   keeps its own levels; an explicit `usage: "pixel"` on a KTX2 is refused, in the cook and in a
+   folder read, and the project default does not apply to KTX2. Textures embedded in a scene are
+   unchanged. An external image that a glTF, OBJ or FBX names is a standalone image, so it follows
+   the setting: in an `exact` project a 3D prop's external textures cook uncompressed with one
+   level unless their `.meta` says `usage: "color"`. Per-folder import defaults are the long-term
+   answer for projects with both 2D and 3D content.
+   **Cache key.** `source_key` adds `.input("texture-usage", b"pixel")` only for a standalone
+   texture job whose resolved usage is `Pixel`, as AUD-12 does with `snd.cook_opus`, and
+   `.input("color-images", b"exact")` only for a name-rule `Normal` in an `exact` project, whose
+   cook warns where a `filtered` cook does not (the warning is stored with the artifact and
+   replayed from the cache, so it needs its own key). Every key of a `filtered` project, and so
+   every cached artifact, stays as it is. A `.meta` that already says `usage: "pixel"` (cached as
+   BC7 before this WP) gets a new key. A KTX2 keeps its own levels whatever the project default, so
+   the default never changes its key.
+5. **The folder read.** `Content::texture` and `Content::cooked_texture` read a pixel image as one
+   level of sRGB RGBA8, through `is_srgb()`, and refuse what the cook refuses for `Pixel`: HDR
+   (EXR) and KTX2, with the cook's message. `Content` reads no project settings, so a folder read
+   works out the usage from the name and the `.meta` only, and `uncooked` reports that usage: an
+   explicit pixel image reports `Pixel`, a data image `Data`, and an image that is `Pixel` only by
+   the project default `Color`. Every one gives the package's texels, format, levels and `srgb`.
+6. **Mips and sampling.** `Pixel` does not imply nearest sampling: the canvas and materials own
+   their samplers (the canvas already samples nearest). It has one level because the canvas
+   samples level 0 only. Runtime code must not choose sampling or behaviour from the usage, which a
+   folder read and a package can report differently. Mips for pixel textures on meshes are a
+   possible follow-up.
+
+**Tests.**
+- `pixel_image_survives_a_block_cook`: a generated image with every byte value, `usage: "pixel"`,
+  cooked for `pc-client` (BC7, mips) and `editor` (uncompressed): one level of `Rgba8Srgb` with the
+  source bytes, and `texture_ir` returns them with `srgb: true`; `cook_texture` gives the same for
+  every compression and mips choice.
+- `exact_projects_cook_colour_images_exactly`: with `cook.color_images: "exact"`, a plain PNG
+  cooks as `Pixel`; `walk_n.png` stays `Normal` with the name warning, also from the cache; a
+  `.meta` with `usage: "color"` stays BC7; an `.exr` stays `Linear`; a KTX2 keeps its levels; a
+  glTF's external PNG cooks as `Pixel`. With `filtered`, the PNG cooks to `Bc7Srgb` and
+  `walk_n.png` has no warning.
+- `color_images_leaves_filtered_keys_alone`: a `filtered` cook and a cook with no setting hit the
+  same keys for every source; an `exact` cook misses exactly the plain PNG and the name-rule normal
+  map.
+- `pixel_folder_and_package_reads_match`: an explicit `.meta` pixel image and a project-default
+  pixel image, folder against package, through `Content::texture` (texels and `srgb`) and
+  `Content::cooked_texture` (format, level count and bytes), with each read's usage as Step 5 says.
+- `pixel_refuses_hdr_and_ktx2`: an EXR and a KTX2 with `usage: "pixel"` are refused by
+  `decode_pixel_texture`, the cook and a folder read, with a message that names the pixel image.
+- `texture_usage_wire_round_trip`: each of the five usages round-trips, with the values 0 to 4.
+- `color_images_setting_reads`: `from_values` reads `"exact"` and `"filtered"`, and an unknown
+  value falls back to `filtered`.
+
+**Settings.** `cook.color_images` (live).
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No existing usage changes its cooked bytes or its cache key in a `filtered` project.
+Every `match` on `TextureUsage`, and every comparison with `Color`, handles `Pixel`. The setting
+changes only standalone images that fall back to colour. The renderer needs no change:
+`upload_cooked_texture` maps `Rgba8Srgb` to `Rgba8UnormSrgb`.
+
+**Follow-ups (named, not in this WP).**
+- **MCP-18:** the `2d_top_down` starter writes `cook.color_images: "exact"` in its
+  `config/asset-pipeline.ron`, with a scaffold test. That needs MCP-18 to depend on APIPE-19, and
+  it goes into MCP-18 when MCP-18 is next opened.
+- Per-folder import defaults.
+- Folder reads that see the project default, for example as a `Content` option or through
+  per-folder defaults.
+- Mips for pixel textures on meshes.
+- Not cooking, as a standalone texture, a PNG that only an APIPE-17 sprite sheet reads.
+- Refusing an unknown `usage` string, such as `"pixle"`, instead of falling back.
+- A golden-key test with fixed `.meta` ids that pins one key each for a PNG, a scene and a sound,
+  so an input added to every key fails a test (AUD-12 has the same gap).
+
+**Built.** `TextureUsage::Pixel` (wire value 4) with `is_srgb()`, `ColorImages` and
+`PipelineSettings::color_images` read from `cook.color_images`, `texture_usage_in`, and
+`decode_pixel_texture`, in `euc_asset_pipeline`. The cook resolves usage through
+`texture_usage_in` and warns on a name-rule normal map in an `exact` project; the folder read
+decodes by the usage its name and `.meta` give and reports it through `uncooked`. Tested by the
+seven tests above. One change from the approved draft: the name-rule normal map in an `exact`
+project gets a `color-images` key input, because its stored warning would otherwise replay into a
+`filtered` cook.
+Provisional on: APIPE-16 (review).
 
 ## Module rules for implementers
 

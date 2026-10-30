@@ -45,11 +45,12 @@ use crate::mesh::{encode_cooked_mesh, optimize_mesh};
 use crate::mesh::{
     MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
 };
-use crate::settings::{CookExecution, PipelineSettings};
+use crate::settings::{ColorImages, CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_data_texture, decode_ktx2, decode_texture, decode_wav, is_ktx2, scan_assets, AssetError,
-    AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav, is_ktx2,
+    scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
+    OBJ_IMPORTER_VERSION,
 };
 #[cfg(feature = "mesh")]
 use crate::{gltf_import, FbxWorker};
@@ -370,13 +371,20 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
 
 /// How a standalone image is used: the importer setting `usage`, else its name (`_n`,
 /// `_normal` mean a normal map), else colour. EXR defaults to linear. `usage: "data"` marks a
-/// data image; no name suffix does.
+/// data image and `usage: "pixel"` a pixel image; no name suffix does.
 pub fn texture_usage(path: &str, importer: Option<&ImporterMeta>) -> TextureUsage {
-    if let Some(usage) = importer
-        .and_then(|i| i.settings.get("usage"))
-        .and_then(SettingValue::as_str)
-        .and_then(TextureUsage::parse)
-    {
+    texture_usage_in(path, importer, ColorImages::Filtered)
+}
+
+/// [`texture_usage`] with the project's `cook.color_images`: `Exact` turns the colour fallback
+/// into [`TextureUsage::Pixel`]. The order is the importer's `usage`, then the name rules,
+/// then the project default, then colour.
+pub fn texture_usage_in(
+    path: &str,
+    importer: Option<&ImporterMeta>,
+    color_images: ColorImages,
+) -> TextureUsage {
+    if let Some(usage) = explicit_usage(importer) {
         return usage;
     }
     let stem = Path::new(path)
@@ -388,9 +396,19 @@ pub fn texture_usage(path: &str, importer: Option<&ImporterMeta>) -> TextureUsag
         TextureUsage::Normal
     } else if path.to_ascii_lowercase().ends_with(".exr") {
         TextureUsage::Linear
+    } else if color_images == ColorImages::Exact {
+        TextureUsage::Pixel
     } else {
         TextureUsage::Color
     }
+}
+
+/// The importer's own `usage` setting, when it names one.
+fn explicit_usage(importer: Option<&ImporterMeta>) -> Option<TextureUsage> {
+    importer
+        .and_then(|i| i.settings.get("usage"))
+        .and_then(SettingValue::as_str)
+        .and_then(TextureUsage::parse)
 }
 
 /// Imports, processes and caches sources.
@@ -430,6 +448,8 @@ struct Ctx {
     opus: OpusCookSettings,
     #[cfg(feature = "mesh")]
     colliders: ColliderCookSettings,
+    /// `cook.color_images`, from the pipeline settings.
+    color_images: ColorImages,
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -841,6 +861,7 @@ impl Cooker {
             opus: self.opus,
             #[cfg(feature = "mesh")]
             colliders: self.colliders,
+            color_images: self.settings.color_images,
         };
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
@@ -1028,7 +1049,7 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .iter()
         .flat_map(|(k, v)| format!("{k}={v:?};").into_bytes())
         .collect();
-    CacheKey::builder("cook", COOK_VERSION)
+    let mut key = CacheKey::builder("cook", COOK_VERSION)
         .hash("source", ContentHash::of(&job.bytes))
         // Output ids derive from the asset id, and a texture's usage from its path.
         .input("asset", job.id.to_bytes().as_slice())
@@ -1053,8 +1074,22 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("policy", format!("{:?}", ctx.policy).as_bytes())
         .input("target", &ctx.target.fingerprint())
         .input("audio", audio_key(ctx, job).as_bytes())
-        .input("collider", scene_collider_key(ctx, job).as_bytes())
-        .finish()
+        .input("collider", scene_collider_key(ctx, job).as_bytes());
+    // Only a pixel image, and a name-rule normal map in an exact project (whose cook warns),
+    // add an input, so every key of a filtered project stays as it was (APIPE-19). A KTX2 keeps
+    // its own levels whatever the project default, so the default never changes its key.
+    if job.type_id == types::TEXTURE && !is_ktx2(&job.bytes) {
+        let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
+        if usage == TextureUsage::Pixel {
+            key = key.input("texture-usage", b"pixel");
+        } else if ctx.color_images == ColorImages::Exact
+            && usage == TextureUsage::Normal
+            && explicit_usage(Some(&job.importer)).is_none()
+        {
+            key = key.input("color-images", b"exact");
+        }
+    }
+    key.finish()
 }
 
 /// What a scene's collider steps depend on beyond its source and importer settings
@@ -1119,6 +1154,7 @@ impl Ctx {
             opus: ctx.opus,
             #[cfg(feature = "mesh")]
             colliders: ctx.colliders,
+            color_images: ctx.color_images,
         }
     }
 }
@@ -1230,9 +1266,12 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs = process_scene(ctx, job.id, &job.importer, &scene, &mut out.warnings)?;
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
-            if texture_usage(&job.path, Some(&job.importer)) == TextureUsage::Data {
-                // Refused with the same error a folder read gives.
-                decode_data_texture(&job.bytes)?;
+            // Refused with the same error a folder read gives. The project's colour default
+            // does not reach a KTX2: its levels are already made.
+            match texture_usage(&job.path, Some(&job.importer)) {
+                TextureUsage::Data => drop(decode_data_texture(&job.bytes)?),
+                TextureUsage::Pixel => drop(decode_pixel_texture(&job.bytes)?),
+                _ => {}
             }
             // A KTX2's levels are already made: they are kept, compressed or not.
             let mut cooked = decode_ktx2(&job.bytes)?;
@@ -1257,11 +1296,21 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
         }
         types::TEXTURE => {
-            let usage = texture_usage(&job.path, Some(&job.importer));
-            let mut texture = if usage == TextureUsage::Data {
-                decode_data_texture(&job.bytes)?
-            } else {
-                decode_texture(&job.bytes)?
+            let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
+            if ctx.color_images == ColorImages::Exact
+                && usage == TextureUsage::Normal
+                && explicit_usage(Some(&job.importer)).is_none()
+            {
+                out.warnings.push(format!(
+                    "{}: cooked as a normal map because of its name; set usage: \"pixel\" in \
+                     its .meta to keep its texels",
+                    job.path
+                ));
+            }
+            let mut texture = match usage {
+                TextureUsage::Data => decode_data_texture(&job.bytes)?,
+                TextureUsage::Pixel => decode_pixel_texture(&job.bytes)?,
+                _ => decode_texture(&job.bytes)?,
             };
             texture.name = stem(&job.path);
             metrics.push((

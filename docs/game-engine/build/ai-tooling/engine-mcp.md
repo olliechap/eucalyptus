@@ -510,6 +510,8 @@ engine commit is refused), `starter_sources_are_checked_without_the_network`,
 pin, the warning, the block, the `template_rev` error and a made game).
 
 **Settings.** None new; the template sets `snd.cook_opus`.
+When MCP-18 is next opened: APIPE-19 names a follow-up here, the starter writing
+`cook.color_images: "exact"` with a scaffold test, which makes MCP-18 depend on APIPE-19.
 
 **Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; the starter repository's
 `scripts/check.sh` passes at the commit `new-game.ron` names; a game made by `games_create` from

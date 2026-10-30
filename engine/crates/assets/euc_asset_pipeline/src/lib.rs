@@ -44,10 +44,10 @@ pub use codec::{f16_to_f32, f32_to_f16};
 pub use content::{Content, ContentSource, SoundMedia};
 pub use cook::{
     cook_memory_estimate, decode_audio, decode_material, decode_skeleton, importer_for,
-    is_notice_file, texture_preview, texture_usage, Artifact, CookMode, CookReport, CookTarget,
-    CookedScene, CookedSceneTexture, Cooker, GateStats, MemoryGate, MemoryPermit, SourceCook,
-    COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON, LICENCE_REPORT_MD, NOTICES_DIR,
-    PACKAGE_FILE, REGISTRY_FILE,
+    is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact, CookMode,
+    CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats, MemoryGate,
+    MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
+    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
 #[cfg(feature = "mesh")]
@@ -56,8 +56,8 @@ pub use fbx_import::{import_fbx, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, WORKE
 pub use gltf_import::{encode_base64, import_gltf_scene, make_glb};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
-    decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_texture, encode_jpeg,
-    encode_ktx2, is_jpeg, is_ktx2,
+    decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
+    encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
 };
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
@@ -81,7 +81,7 @@ pub use raster::{
     MAX_IMAGE_PIXELS,
 };
 pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
-pub use settings::{CookExecution, PipelineSettings, FARM_BATCH_MISSES};
+pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block, bc7_decode_block,
     bc7_encode_block, cook_texture, psnr, Compression, CookedTexture, TextureFormat,

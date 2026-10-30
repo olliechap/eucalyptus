@@ -29,8 +29,8 @@ mod game;
 
 pub use game::{watch_for_stop, PieGame, PieSimulation, PieStep, MAX_TICKS_PER_PASS};
 
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -424,7 +424,7 @@ pub struct PieLink {
     out: Writer,
     /// Set once `Stop` has been returned: the link says stop from then on, whenever the
     /// reader thread drops its sender.
-    stopped: AtomicBool,
+    stopped: Cell<bool>,
 }
 
 impl PieLink {
@@ -474,14 +474,14 @@ impl PieLink {
         PieLink {
             commands,
             out,
-            stopped: AtomicBool::new(false),
+            stopped: Cell::new(false),
         }
     }
 
     /// The commands that arrived since the last call, without waiting.
     pub fn poll(&self) -> Vec<PieCommand> {
         let mut out = Vec::new();
-        if self.stopped.load(Ordering::Relaxed) {
+        if self.stopped.get() {
             out.push(PieCommand::Stop);
             return out;
         }
@@ -498,14 +498,14 @@ impl PieLink {
             }
         }
         if out.contains(&PieCommand::Stop) {
-            self.stopped.store(true, Ordering::Relaxed);
+            self.stopped.set(true);
         }
         out
     }
 
     /// Waits up to `timeout` for the next command, for a paused loop with nothing to do.
     pub fn wait(&self, timeout: Duration) -> Option<PieCommand> {
-        if self.stopped.load(Ordering::Relaxed) {
+        if self.stopped.get() {
             return Some(PieCommand::Stop);
         }
         let command = match self.commands.recv_timeout(timeout) {
@@ -514,7 +514,7 @@ impl PieLink {
             Err(RecvTimeoutError::Disconnected) => PieCommand::Stop,
         };
         if command == PieCommand::Stop {
-            self.stopped.store(true, Ordering::Relaxed);
+            self.stopped.set(true);
         }
         Some(command)
     }
@@ -780,8 +780,8 @@ mod tests {
 
     #[test]
     fn a_link_that_said_stop_keeps_saying_stop() {
-        // The reader thread may still hold its sender after it sent `Stop`: the link latches
-        // `Stop`, so no later call depends on when the thread exits.
+        // The studio says stop and keeps its end open, so the reader thread holds its sender:
+        // only the latch makes later calls say stop.
         let hello = Hello {
             game: "Test".into(),
             window: false,
@@ -793,11 +793,14 @@ mod tests {
             tick_hz: None,
             note: String::new(),
         };
-        let link = PieLink::with_io(&hello, std::io::Cursor::new(Vec::new()), std::io::sink());
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"stop\n").unwrap();
+        let link = PieLink::with_io(&hello, BufReader::new(reader), std::io::sink());
         assert_eq!(link.wait(Duration::from_secs(5)), Some(PieCommand::Stop));
         assert_eq!(link.poll(), [PieCommand::Stop]);
         assert_eq!(link.poll(), [PieCommand::Stop]);
         assert_eq!(link.wait(Duration::ZERO), Some(PieCommand::Stop));
+        drop(writer);
     }
 
     #[test]

@@ -49,6 +49,22 @@
             spec: "Data formats and schemas",
         ),
         (
+            // APIPE-19: a 2D project sets exact so its pixel art packages with the texels drawn.
+            key: "cook.color_images",
+            name: "Colour images",
+            help: "How a colour image with no `usage` setting cooks. Exact keeps its authored sRGB texels, uncompressed and with one level, for pixel art; Filtered compresses and mips it as the target asks.",
+            section: "Cooking",
+            kind: Choice([
+                (value: "filtered", name: "Filtered"),
+                (value: "exact", name: "Exact texels"),
+            ]),
+            default: "filtered",
+            scope: Project,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "cook.hot_reload_debounce_ms",
             name: "Hot reload delay",
             help: "How long to wait after a source file changes before re-importing it, so a burst of saves cooks once.",

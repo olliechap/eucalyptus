@@ -2028,6 +2028,11 @@ fn every_byte_image() -> Vec<u8> {
 
 /// Marks `path` a data image with the importer setting `usage: "data"`.
 fn mark_data_image(project: &Project, path: &str) {
+    mark_usage(project, path, "data");
+}
+
+/// Writes `path`'s `.meta` with the importer setting `usage`.
+fn mark_usage(project: &Project, path: &str, usage: &str) {
     let name = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("exr") => "exr",
         Some("jpg") => "jpeg",
@@ -2039,7 +2044,7 @@ fn mark_data_image(project: &Project, path: &str) {
         version: 1,
         ..Default::default()
     };
-    importer.settings.insert("usage".into(), text("data"));
+    importer.settings.insert("usage".into(), text(usage));
     let meta = euc_asset_db::MetaFile::new(AssetId::new_v7(), types::TEXTURE, importer);
     meta.write(&project.content().join(format!("{path}.meta")))
         .unwrap();
@@ -2223,4 +2228,347 @@ fn lossy_or_wide_data_sources_are_refused() {
 /// Native-endian bytes of 16-bit samples, as the PNG encoder takes them.
 fn ne_bytes(samples: &[u16]) -> Vec<u8> {
     samples.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+/// A cooker for `project` with `cook.color_images` set.
+fn cooker_with(project: &Project, color_images: crate::ColorImages) -> Cooker {
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        color_images,
+        ..PipelineSettings::default()
+    };
+    Cooker::with_settings(&project.0, &project.content(), settings).unwrap()
+}
+
+#[test]
+fn pixel_image_survives_a_block_cook() {
+    let project = Project::new("pixel-image-block");
+    let texels = every_byte_image();
+    project.write("sprites/hero.png", &encode_png(16, 16, &texels).unwrap());
+    mark_usage(&project, "sprites/hero.png", "pixel");
+    for target in [CookTarget::pc_client(), CookTarget::editor()] {
+        let report = project
+            .cooker()
+            .cook(&mut project.db(), &target, CookMode::Playtest, None)
+            .unwrap();
+        let cooked = CookedTexture::decode(&artifact(&report, "sprites/hero.png").bytes).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgba8Srgb, "{}", target.name);
+        assert_eq!(cooked.usage, crate::TextureUsage::Pixel);
+        assert_eq!(
+            cooked.mips,
+            std::slice::from_ref(&texels),
+            "{}",
+            target.name
+        );
+        let ir = crate::content::texture_ir(&cooked).unwrap();
+        assert!(ir.srgb);
+        assert_eq!(ir.pixels, crate::Pixels::Rgba8(texels.clone()));
+    }
+    // One level and exact texels whatever the target asks for.
+    let texture = crate::TextureIr {
+        name: "hero".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: true,
+    };
+    for compression in [crate::Compression::Uncompressed, crate::Compression::Block] {
+        for mips in [false, true] {
+            let cooked =
+                crate::cook_texture(&texture, crate::TextureUsage::Pixel, compression, mips)
+                    .unwrap();
+            assert_eq!(cooked.format, TextureFormat::Rgba8Srgb);
+            assert_eq!(cooked.mips, std::slice::from_ref(&texels));
+        }
+    }
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn exact_projects_cook_colour_images_exactly() {
+    let project = Project::new("pixel-exact-project");
+    let texels = every_byte_image();
+    let png = encode_png(16, 16, &texels).unwrap();
+    project.write("sprites/hero.png", &png);
+    project.write("sprites/walk_n.png", &png);
+    project.write("props/crate.png", &png);
+    mark_usage(&project, "props/crate.png", "color");
+    project.write(
+        "sky/glow.exr",
+        &crate::encode_exr(2, 2, &[0.5; 16], true).unwrap(),
+    );
+    // A prop whose material samples an external image beside it.
+    let prop = gltf_with_missing_image().replace("gone.png", "skin.png");
+    project.write("props/tri.gltf", prop.as_bytes());
+    project.write("props/tri.bin", &tri_bin(1.0));
+    project.write("props/skin.png", &png);
+    let texture = crate::TextureIr {
+        name: "bricks".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels.clone()),
+        srgb: true,
+    };
+    let bc7 = crate::cook_texture(
+        &texture,
+        crate::TextureUsage::Color,
+        crate::Compression::Block,
+        false,
+    )
+    .unwrap();
+    project.write("props/bricks.ktx2", &crate::encode_ktx2(&bc7).unwrap());
+    let cook = |color_images| {
+        cooker_with(&project, color_images)
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Playtest,
+                None,
+            )
+            .unwrap()
+    };
+    let report = cook(crate::ColorImages::Exact);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let cooked = |path: &str| CookedTexture::decode(&artifact(&report, path).bytes).unwrap();
+    let hero = cooked("sprites/hero.png");
+    assert_eq!(
+        (hero.format, hero.usage, hero.mips.len()),
+        (TextureFormat::Rgba8Srgb, crate::TextureUsage::Pixel, 1)
+    );
+    assert_eq!(hero.mips[0], texels);
+    // The name rule still wins, with a warning naming the override.
+    assert_eq!(cooked("sprites/walk_n.png").format, TextureFormat::Bc5);
+    let walk = report
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(
+        walk.warnings
+            .iter()
+            .any(|w| w.contains("sprites/walk_n.png") && w.contains("usage: \"pixel\"")),
+        "{:?}",
+        walk.warnings
+    );
+    // An explicit colour image, an EXR and a KTX2 keep their usual cooks.
+    assert_eq!(cooked("props/crate.png").format, TextureFormat::Bc7Srgb);
+    assert_eq!(cooked("sky/glow.exr").usage, crate::TextureUsage::Linear);
+    assert_eq!(cooked("props/bricks.ktx2").mips, bc7.mips);
+    // An external image a scene names is a standalone image, so it follows the setting.
+    assert_eq!(cooked("props/skin.png").usage, crate::TextureUsage::Pixel);
+    // The warning comes back from the cache too.
+    let again = cook(crate::ColorImages::Exact);
+    assert_eq!(again.ddc.misses, 0);
+    let walk = again
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(!walk.warnings.is_empty());
+
+    let filtered = cook(crate::ColorImages::Filtered);
+    let hero = CookedTexture::decode(&artifact(&filtered, "sprites/hero.png").bytes).unwrap();
+    assert_eq!(hero.format, TextureFormat::Bc7Srgb);
+    let walk = filtered
+        .sources
+        .iter()
+        .find(|s| s.path == "sprites/walk_n.png")
+        .unwrap();
+    assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn color_images_leaves_filtered_keys_alone() {
+    let project = Project::new("pixel-keys");
+    fill(&project);
+    let bricks = crate::TextureIr {
+        name: "bricks".into(),
+        width: 4,
+        height: 4,
+        pixels: crate::Pixels::Rgba8(vec![90; 64]),
+        srgb: true,
+    };
+    let cooked = crate::cook_texture(
+        &bricks,
+        crate::TextureUsage::Color,
+        crate::Compression::Uncompressed,
+        false,
+    )
+    .unwrap();
+    project.write(
+        "textures/bricks.ktx2",
+        &crate::encode_ktx2(&cooked).unwrap(),
+    );
+    let cook = |color_images| {
+        cooker_with(&project, color_images)
+            .cook(
+                &mut project.db(),
+                &CookTarget::editor(),
+                CookMode::Development,
+                None,
+            )
+            .unwrap()
+    };
+    let first = cook(crate::ColorImages::Filtered);
+    assert!(first.ddc.misses > 0);
+    // A project with no config reads as filtered: the same keys.
+    let default = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert_eq!(default.ddc.misses, 0);
+    // Exact changes the keys of the plain colour image, which cooks as pixel, and of the
+    // name-rule normal map, whose cook now warns; the scenes, the sound and a KTX2 (which keeps
+    // its own levels) keep theirs.
+    let exact = cook(crate::ColorImages::Exact);
+    assert_eq!(exact.ddc.misses, 2);
+    let wall = CookedTexture::decode(&artifact(&exact, "textures/wall.png").bytes).unwrap();
+    assert_eq!(wall.usage, crate::TextureUsage::Pixel);
+    assert_eq!(cook(crate::ColorImages::Filtered).ddc.misses, 0);
+}
+
+#[test]
+fn pixel_folder_and_package_reads_match() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("pixel-folder-package");
+    let texels = every_byte_image();
+    let png = encode_png(16, 16, &texels).unwrap();
+    project.write("sprites/marked.png", &png);
+    mark_usage(&project, "sprites/marked.png", "pixel");
+    project.write("sprites/plain.png", &png);
+    let out = project.0.join("out");
+    cooker_with(&project, crate::ColorImages::Exact)
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
+    for path in ["sprites/marked.png", "sprites/plain.png"] {
+        let (a, b) = (
+            folder.texture(path).unwrap(),
+            package.texture(path).unwrap(),
+        );
+        assert!(a.srgb && b.srgb, "{path}");
+        assert_eq!(a.pixels, crate::Pixels::Rgba8(texels.clone()), "{path}");
+        assert_eq!(a.pixels, b.pixels, "{path}");
+        let (a, b) = (
+            folder.cooked_texture(path).unwrap(),
+            package.cooked_texture(path).unwrap(),
+        );
+        assert_eq!((a.format, a.mips.len()), (b.format, b.mips.len()), "{path}");
+        assert_eq!(a.mips, b.mips, "{path}");
+        assert_eq!(b.usage, crate::TextureUsage::Pixel, "{path}");
+    }
+    // A folder read sees the name and the .meta, not the project default.
+    assert_eq!(
+        folder.cooked_texture("sprites/marked.png").unwrap().usage,
+        crate::TextureUsage::Pixel
+    );
+    assert_eq!(
+        folder.cooked_texture("sprites/plain.png").unwrap().usage,
+        crate::TextureUsage::Color
+    );
+}
+
+#[test]
+fn pixel_refuses_hdr_and_ktx2() {
+    use crate::content::{Content, ContentSource};
+    let texels = every_byte_image();
+    let exr = crate::encode_exr(2, 2, &[0.5; 16], true).unwrap();
+    let texture = crate::TextureIr {
+        name: "cells".into(),
+        width: 16,
+        height: 16,
+        pixels: crate::Pixels::Rgba8(texels),
+        srgb: true,
+    };
+    let ktx2 = crate::encode_ktx2(
+        &crate::cook_texture(
+            &texture,
+            crate::TextureUsage::Color,
+            crate::Compression::Uncompressed,
+            false,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for (name, bytes, what) in [("glow.exr", &exr, "HDR"), ("bricks.ktx2", &ktx2, "KTX2")] {
+        let err = crate::decode_pixel_texture(bytes).unwrap_err().to_string();
+        assert!(
+            err.contains("pixel image") && err.contains(what),
+            "{name}: {err}"
+        );
+        let project = Project::new(&format!("pixel-refused-{name}"));
+        let path = format!("sprites/{name}");
+        project.write(&path, bytes);
+        mark_usage(&project, &path, "pixel");
+        let result = project.cooker().cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            None,
+        );
+        let message = match result {
+            Err(err) => err.to_string(),
+            Ok(report) => report
+                .sources
+                .iter()
+                .filter_map(|s| s.error.clone())
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        assert!(message.contains("pixel image"), "{name}: {message}");
+        let mut folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+        folder.set_placeholders(false);
+        let err = folder.cooked_texture(&path).unwrap_err().to_string();
+        assert!(err.contains("pixel image"), "{name}: {err}");
+    }
+}
+
+#[test]
+fn texture_usage_wire_round_trip() {
+    use crate::codec::{Reader, Wire, Writer};
+    for (value, usage) in [
+        (0u8, crate::TextureUsage::Color),
+        (1, crate::TextureUsage::Normal),
+        (2, crate::TextureUsage::Linear),
+        (3, crate::TextureUsage::Data),
+        (4, crate::TextureUsage::Pixel),
+    ] {
+        let mut w = Writer::default();
+        usage.put(&mut w);
+        let bytes = w.finish();
+        assert_eq!(bytes, [value]);
+        let mut r = Reader::new(&bytes, "usage");
+        assert_eq!(crate::TextureUsage::get(&mut r).unwrap(), usage);
+        assert_eq!(crate::TextureUsage::parse(usage.as_str()), Some(usage));
+    }
+}
+
+#[test]
+fn color_images_setting_reads() {
+    use euc_reflect::settings::Values;
+    for (text, expected) in [
+        ("exact", crate::ColorImages::Exact),
+        ("filtered", crate::ColorImages::Filtered),
+        ("nearest", crate::ColorImages::Filtered),
+    ] {
+        let values = Values::from_ron(&format!(r#"{{"cook.color_images": "{text}"}}"#)).unwrap();
+        assert_eq!(
+            PipelineSettings::from_values(&values).color_images,
+            expected
+        );
+    }
 }

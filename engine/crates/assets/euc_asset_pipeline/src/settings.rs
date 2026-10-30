@@ -37,6 +37,33 @@ impl CookExecution {
     }
 }
 
+/// `cook.color_images`: how a colour image with no `usage` setting cooks (APIPE-19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorImages {
+    /// Block-compressed and mipped where the target asks: today's colour cook.
+    #[default]
+    Filtered,
+    /// Exact texels: the colour fallback becomes [`TextureUsage::Pixel`](crate::TextureUsage).
+    Exact,
+}
+
+impl ColorImages {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColorImages::Filtered => "filtered",
+            ColorImages::Exact => "exact",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "filtered" => Some(ColorImages::Filtered),
+            "exact" => Some(ColorImages::Exact),
+            _ => None,
+        }
+    }
+}
+
 /// Cache misses past which `auto` would send a batch to the farm.
 pub const FARM_BATCH_MISSES: usize = 500;
 
@@ -57,6 +84,8 @@ pub struct PipelineSettings {
     pub hot_reload_debounce_ms: u64,
     /// `ddc.local_max_gb`: the local cache's size cap.
     pub ddc_local_max_gb: u64,
+    /// `cook.color_images`.
+    pub color_images: ColorImages,
 }
 
 impl Default for PipelineSettings {
@@ -68,6 +97,7 @@ impl Default for PipelineSettings {
             local_parallelism: 0,
             hot_reload_debounce_ms: 100,
             ddc_local_max_gb: 200,
+            color_images: ColorImages::Filtered,
         }
     }
 }
@@ -105,6 +135,12 @@ impl PipelineSettings {
             _ => None,
         }) {
             out.execution = execution;
+        }
+        if let Some(color_images) = values.get("cook.color_images").and_then(|v| match v {
+            SettingValue::Text(text) => ColorImages::parse(text),
+            _ => None,
+        }) {
+            out.color_images = color_images;
         }
         out
     }
