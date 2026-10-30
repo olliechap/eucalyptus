@@ -70,6 +70,118 @@ pub(super) struct Gpu {
     pub(super) textures: HashMap<u32, Texture>,
 }
 
+/// Every canvas pipeline, by draw and by whether it draws into an overlay's target.
+pub(super) fn pipelines(
+    device: &Device,
+    layout: BindGroupLayout,
+    format: Format,
+) -> Result<HashMap<(Draw, bool), PipelineHandle>, RenderError> {
+    let library = ShaderLibrary::new();
+    let blended = |blend| ColorTarget::blended(format, blend);
+    // (draw, into an overlay's target, label, fragment entry, target state). Additive and
+    // multiply outputs are right on an opaque and a premultiplied target alike, so only the
+    // alpha draws have overlay variants. Into a transparent target the premultiplied alpha
+    // draw equals the plain one under wgpu's alpha blending; it is kept to state the
+    // overlay's premultiplied contract.
+    let table = [
+        (Draw::Alpha, false, "", "fs", blended(BlendMode::Alpha)),
+        (
+            Draw::Alpha,
+            true,
+            ".premultiplied",
+            "fs_premultiplied",
+            blended(BlendMode::Premultiplied),
+        ),
+        (
+            Draw::Additive,
+            false,
+            ".add",
+            "fs_add",
+            blended(BlendMode::Additive),
+        ),
+        (
+            Draw::Multiply,
+            false,
+            ".mul",
+            "fs_mul",
+            blended(BlendMode::Multiply),
+        ),
+        (
+            Draw::InkAlpha,
+            false,
+            ".ink",
+            "fs_ink",
+            blended(BlendMode::Alpha),
+        ),
+        (
+            Draw::InkAlpha,
+            true,
+            ".ink.premultiplied",
+            "fs_ink_premultiplied",
+            blended(BlendMode::Premultiplied),
+        ),
+        (
+            Draw::InkAdditive,
+            false,
+            ".ink.add",
+            "fs_ink_add",
+            blended(BlendMode::Additive),
+        ),
+        (
+            Draw::InkMultiply,
+            false,
+            ".ink.mul",
+            "fs_ink_mul",
+            blended(BlendMode::Multiply),
+        ),
+        (
+            Draw::Coverage,
+            false,
+            ".coverage",
+            "fs_coverage",
+            ColorTarget::blended(Format::R8Unorm, BlendMode::Max),
+        ),
+        (Draw::Scale, false, ".scale", "fs", ColorTarget::new(format)),
+        (
+            Draw::Light,
+            false,
+            ".light",
+            "fs_light",
+            ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
+        ),
+        (
+            Draw::Emissive,
+            false,
+            ".emissive",
+            "fs_add",
+            ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
+        ),
+        (
+            Draw::LightMultiply,
+            false,
+            ".lit",
+            "fs_lit",
+            blended(BlendMode::Multiply),
+        ),
+        (
+            Draw::Composite,
+            false,
+            ".composite",
+            "fs",
+            blended(BlendMode::Premultiplied),
+        ),
+    ];
+    let mut pipelines = HashMap::new();
+    for (draw, overlay, suffix, fs, target) in table {
+        let label = format!("renderer.canvas2d{suffix}");
+        pipelines.insert(
+            (draw, overlay),
+            pipeline(device, &library, layout, &label, fs, target)?,
+        );
+    }
+    Ok(pipelines)
+}
+
 impl Gpu {
     /// The pipeline for `draw`, into an overlay's target or not.
     pub(super) fn pipeline(&self, draw: Draw, overlay: bool) -> Option<PipelineHandle> {
