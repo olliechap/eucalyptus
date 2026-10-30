@@ -1,14 +1,16 @@
 use super::*;
 
-fn spark() -> CanvasParticleKind {
-    CanvasParticleKind {
-        texture: CanvasTexture(7),
+/// Canvas pixels to a metre in these tests.
+const PPM: f32 = 16.0;
+
+fn spark() -> CanvasParticleDesc {
+    CanvasParticleDesc {
         frames: vec![[0, 0, 4, 4], [4, 0, 4, 4], [8, 0, 2, 2]],
         life: [0.5, 1.5],
-        speed: [40.0, 120.0],
+        speed: [2.5, 7.5],
         angle: -std::f32::consts::FRAC_PI_2,
         spread: 0.6,
-        gravity: [0.0, 90.0],
+        gravity: [0.0, 4.0],
         drag: 0.8,
         spin: [-3.0, 3.0],
         tint: vec![[1.0, 0.9, 0.5, 1.0], [1.0, 0.3, 0.1, 0.0]],
@@ -16,11 +18,11 @@ fn spark() -> CanvasParticleKind {
     }
 }
 
-/// A kind with no randomness: a fixed life, speed, angle and spin.
-fn steady(angle: f32, gravity: [f32; 2]) -> CanvasParticleKind {
-    CanvasParticleKind {
+/// A description with no randomness: a fixed life, speed, angle and spin.
+fn steady(angle: f32, gravity: [f32; 2]) -> CanvasParticleDesc {
+    CanvasParticleDesc {
         life: [10.0, 10.0],
-        speed: [50.0, 50.0],
+        speed: [3.0, 3.0],
         angle,
         spread: 0.0,
         gravity,
@@ -30,23 +32,30 @@ fn steady(angle: f32, gravity: [f32; 2]) -> CanvasParticleKind {
     }
 }
 
+fn kind(desc: CanvasParticleDesc) -> CanvasParticleKind {
+    CanvasParticleKind {
+        desc,
+        texture: CanvasTexture(7),
+    }
+}
+
 fn frame() -> CanvasFrame {
     CanvasFrame::new(320, 180)
 }
 
 fn run(seed: u64) -> Vec<CanvasFrame> {
     let mut particles = CanvasParticles::new(seed, 256);
-    let kind = particles.add_kind(spark());
-    let mut emitter = CanvasEmitter::new(kind, 30.0, [160.0, 120.0]);
+    let k = particles.add_kind(kind(spark()));
+    let mut emitter = CanvasEmitter::new(k, 30.0, [10.0, 7.5]);
     (0..120)
         .map(|i| {
             if i % 20 == 0 {
-                particles.burst(kind, [100.0, 100.0], 8, None);
+                particles.burst(k, [6.0, 6.0], 8, None);
             }
             emitter.step(&mut particles, 1.0 / 60.0);
             particles.step(1.0 / 60.0);
             let mut out = frame();
-            particles.push_quads(&mut out, [0.0, 0.0]);
+            particles.push_quads(&mut out, [0.0, 0.0], PPM);
             out
         })
         .collect()
@@ -64,13 +73,13 @@ fn same_seed_same_particles() {
 fn stepping_in_halves_matches_whole_steps_closely() {
     let mut whole = CanvasParticles::new(3, 64);
     let mut halves = CanvasParticles::new(3, 64);
-    let kind = CanvasParticleKind {
+    let desc = CanvasParticleDesc {
         life: [2.0, 2.0],
         ..spark()
     };
     for particles in [&mut whole, &mut halves] {
-        let k = particles.add_kind(kind.clone());
-        particles.burst(k, [50.0, 50.0], 16, None);
+        let k = particles.add_kind(kind(desc.clone()));
+        particles.burst(k, [3.0, 3.0], 16, None);
     }
     for _ in 0..60 {
         whole.step(1.0 / 60.0);
@@ -81,7 +90,7 @@ fn stepping_in_halves_matches_whole_steps_closely() {
     let mut worst = 0.0f32;
     for (a, b) in whole.live.iter().zip(&halves.live) {
         let d = [a.position[0] - b.position[0], a.position[1] - b.position[1]];
-        worst = worst.max((d[0] * d[0] + d[1] * d[1]).sqrt());
+        worst = worst.max((d[0] * d[0] + d[1] * d[1]).sqrt() * PPM);
     }
     // The integrator's tolerance: semi-implicit Euler's error falls with the step.
     assert!(worst < 0.5, "{worst} px apart after a second");
@@ -92,7 +101,7 @@ fn spawns_do_not_shift_when_one_is_dropped() {
     let mut small = CanvasParticles::new(5, 3);
     let mut large = CanvasParticles::new(5, 64);
     for particles in [&mut small, &mut large] {
-        let k = particles.add_kind(spark());
+        let k = particles.add_kind(kind(spark()));
         particles.burst(k, [0.0, 0.0], 3, None);
         // Number 3 is dropped by the small system only.
         particles.burst(k, [0.0, 0.0], 1, None);
@@ -112,33 +121,33 @@ fn spawns_do_not_shift_when_one_is_dropped() {
 #[test]
 fn gravity_is_y_down_and_angle_zero_moves_right() {
     let mut particles = CanvasParticles::new(1, 8);
-    let right = particles.add_kind(steady(0.0, [0.0, 0.0]));
-    let falling = particles.add_kind(CanvasParticleKind {
+    let right = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
+    let falling = particles.add_kind(kind(CanvasParticleDesc {
         speed: [0.0, 0.0],
-        ..steady(0.0, [0.0, 100.0])
-    });
-    particles.burst(right, [10.0, 10.0], 1, None);
-    particles.burst(falling, [10.0, 10.0], 1, None);
+        ..steady(0.0, [0.0, 9.8])
+    }));
+    particles.burst(right, [1.0, 1.0], 1, None);
+    particles.burst(falling, [1.0, 1.0], 1, None);
     // An emitter's facing overrides the kind's: a quarter turn is straight down the screen.
-    particles.burst(right, [10.0, 10.0], 1, Some(std::f32::consts::FRAC_PI_2));
+    particles.burst(right, [1.0, 1.0], 1, Some(std::f32::consts::FRAC_PI_2));
     particles.step(0.1);
     let [moved, fell, down] = [0, 1, 2].map(|i| particles.live[i].position);
     assert!(
-        moved[0] > 14.9 && (moved[1] - 10.0).abs() < 1e-4,
+        moved[0] > 1.29 && (moved[1] - 1.0).abs() < 1e-5,
         "{moved:?}"
     );
-    assert!(fell[1] > 10.0 && fell[0] == 10.0, "{fell:?}");
-    assert!(down[1] > 14.9 && (down[0] - 10.0).abs() < 1e-4, "{down:?}");
+    assert!(fell[1] > 1.0 && fell[0] == 1.0, "{fell:?}");
+    assert!(down[1] > 1.29 && (down[0] - 1.0).abs() < 1e-5, "{down:?}");
 }
 
 #[test]
 fn particles_retire_at_end_of_life() {
     let mut particles = CanvasParticles::new(2, 8);
-    let short = particles.add_kind(CanvasParticleKind {
+    let short = particles.add_kind(kind(CanvasParticleDesc {
         life: [0.25, 0.25],
         ..steady(0.0, [0.0, 0.0])
-    });
-    let long = particles.add_kind(steady(0.0, [0.0, 0.0]));
+    }));
+    let long = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
     particles.burst(long, [0.0, 0.0], 1, None);
     particles.burst(short, [0.0, 0.0], 2, None);
     particles.burst(long, [5.0, 0.0], 1, None);
@@ -156,7 +165,7 @@ fn particles_retire_at_end_of_life() {
 #[test]
 fn full_capacity_drops_and_counts() {
     let mut particles = CanvasParticles::new(4, 5);
-    let k = particles.add_kind(steady(0.0, [0.0, 0.0]));
+    let k = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
     particles.burst(k, [0.0, 0.0], 3, None);
     let first = particles.live.clone();
     particles.burst(k, [1.0, 0.0], 4, None);
@@ -174,23 +183,27 @@ fn full_capacity_drops_and_counts() {
 #[test]
 fn quads_snap_to_whole_pixels_and_carry_blend() {
     let mut particles = CanvasParticles::new(6, 8);
-    let k = particles.add_kind(CanvasParticleKind {
+    let k = particles.add_kind(kind(CanvasParticleDesc {
         speed: [0.0, 0.0],
         life: [1.0, 1.0],
         ..steady(0.0, [0.0, 0.0])
-    });
-    particles.burst(k, [20.6, 30.4], 1, None);
+    }));
+    particles.burst(k, [1.3, 1.9], 1, None);
     let mut out = frame();
-    particles.push_quads(&mut out, [5.2, 0.0]);
+    particles.push_quads(&mut out, [0.25, 0.0], PPM);
     let quad = out.quads[0];
-    // The first frame, 4x4, centred: round(20.6 - 5.2 - 2) and round(30.4 - 2).
-    assert_eq!((quad.src, quad.dst), ([0, 0, 4, 4], [13, 28]));
+    // The first frame, 4x4, centred: round((1.3 - 0.25) * 16 - 2) and round(1.9 * 16 - 2).
+    assert_eq!((quad.src, quad.dst), ([0, 0, 4, 4], [15, 28]));
     assert_eq!(quad.blend, CanvasBlend::Additive);
     assert_eq!(quad.tint, [1.0, 0.9, 0.5, 1.0]);
+    // Another scale moves it in pixels, not in the world.
+    let mut out = frame();
+    particles.push_quads(&mut out, [0.0, 0.0], 8.0);
+    assert_eq!(out.quads[0].dst, [8, 13]);
     // Half way through life: the second frame, and the tint half way between the keys.
     particles.step(0.5);
     let mut out = frame();
-    particles.push_quads(&mut out, [0.0, 0.0]);
+    particles.push_quads(&mut out, [0.0, 0.0], PPM);
     let quad = out.quads[0];
     assert_eq!(quad.src, [4, 0, 4, 4]);
     let expected = [1.0, 0.6, 0.3, 0.5];
@@ -202,15 +215,15 @@ fn quads_snap_to_whole_pixels_and_carry_blend() {
 #[test]
 fn spin_turns_quads_clockwise_about_their_centre() {
     let mut particles = CanvasParticles::new(8, 8);
-    let k = particles.add_kind(CanvasParticleKind {
+    let k = particles.add_kind(kind(CanvasParticleDesc {
         speed: [0.0, 0.0],
         spin: [std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2],
         ..steady(0.0, [0.0, 0.0])
-    });
-    particles.burst(k, [10.0, 10.0], 1, None);
+    }));
+    particles.burst(k, [1.0, 1.0], 1, None);
     particles.step(1.0);
     let mut out = frame();
-    particles.push_quads(&mut out, [0.0, 0.0]);
+    particles.push_quads(&mut out, [0.0, 0.0], PPM);
     let quad = out.quads[0];
     let turned =
         CanvasQuad::new(quad.texture, quad.src, quad.dst).rotated(std::f32::consts::FRAC_PI_2);
@@ -221,7 +234,7 @@ fn spin_turns_quads_clockwise_about_their_centre() {
 #[test]
 fn emitter_rate_carries_fractions() {
     let mut particles = CanvasParticles::new(9, 64);
-    let k = particles.add_kind(steady(0.0, [0.0, 0.0]));
+    let k = particles.add_kind(kind(steady(0.0, [0.0, 0.0])));
     let mut emitter = CanvasEmitter::new(k, 1.5, [0.0, 0.0]);
     let counts: Vec<usize> = (0..4)
         .map(|_| {
@@ -230,4 +243,15 @@ fn emitter_rate_carries_fractions() {
         })
         .collect();
     assert_eq!(counts, [1, 3, 4, 6]);
+}
+
+#[test]
+fn desc_round_trips_through_ron() {
+    let desc = spark();
+    let text = euc_reflect::to_ron(&desc).unwrap();
+    assert!(text.contains("Additive"), "{text}");
+    assert_eq!(
+        euc_reflect::from_ron::<CanvasParticleDesc>(&text).unwrap(),
+        desc
+    );
 }

@@ -538,12 +538,20 @@ KERN-16's 2D-forbidden crates (`euc_char_render`, `euc_lighting`, `euc_env_rende
 - `engine/layers.ron` is protected: the architect (or a delegated reviewer's protected-area review)
   approves the row and the peer edge, and both module specs name the edge.
 
-**Built.** `engine/crates/rendering/euc_vfx_canvas` with the API above, its workspace member and
-dependency, and the `layers.ron` row and `("euc_vfx_canvas", "euc_renderer")` peer edge, each with
-a VFX-19 comment. `cargo tree -p euc_vfx_canvas -e normal` lists none of KERN-16's 2D-forbidden
-crates. Tested by the eight tests above and `spin_turns_quads_clockwise_about_their_centre`. A
-kind id this system did not hand out spawns nothing. The VFX spec's Crate(s), Depends on, scope and Implementation status, the
-renderer spec's Used by and the `progress.md` VFX row say so.
+**Built.** `engine/crates/rendering/euc_vfx_canvas`, its workspace member and dependency, and the
+`layers.ron` row and `("euc_vfx_canvas", "euc_renderer")` peer edge, each with a VFX-19 comment.
+It follows the P3c genericity change (decision record item 5, #264's R3) rather than the API
+above: kinds are data (`CanvasParticleDesc`, serde and reflect, no GPU handle, paired with its
+texture in `CanvasParticleKind { desc, texture }`); spawning and stepping live in their own
+module on `euc_math` alone, apart from the description's `blend`; and positions, speeds and
+gravity are metres (x right, y down), with `push_quads(frame, origin, pixels_per_metre)` placing
+each quad at `round((position - origin) * pixels_per_metre - size / 2)`. `CanvasBlend` derives
+`Serialize`, `Deserialize` and `Reflect` in `euc_renderer`'s `canvas/blend.rs`, which gains a
+`serde` dependency, since REND-19 merged without them. `cargo tree -p euc_vfx_canvas -e normal`
+lists none of KERN-16's 2D-forbidden crates. Tested by the eight tests above,
+`desc_round_trips_through_ron`, and `spin_turns_quads_clockwise_about_their_centre`. A kind id
+this system did not hand out spawns nothing. The VFX spec's Crate(s), Depends on, scope and
+Implementation status, the renderer spec's Used by and the `progress.md` VFX row say so.
 
 ## Module rules for implementers
 
