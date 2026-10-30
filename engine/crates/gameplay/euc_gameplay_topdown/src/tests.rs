@@ -1095,7 +1095,9 @@ impl TopDownWorld for HalfPlane {
     fn ground_speed(&self, _pos: Vec2) -> f32 {
         0.5
     }
+}
 
+impl TopDownGrid for HalfPlane {
     fn cell_at(&self, pos: Vec2) -> (i32, i32) {
         (pos.x.floor() as i32, pos.y.floor() as i32)
     }
@@ -1156,7 +1158,7 @@ fn movers_take_any_top_down_world() {
     );
 
     let mut follower = GridPathFollower::new(30);
-    let dyn_world: &dyn TopDownWorld = &HalfPlane;
+    let dyn_world: &dyn TopDownGrid = &HalfPlane;
     let path = follower.plan(
         dyn_world,
         Vec2::new(1.5, 1.5),

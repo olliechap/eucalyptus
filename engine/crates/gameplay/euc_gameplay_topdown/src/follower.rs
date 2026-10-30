@@ -2,7 +2,7 @@ use euc_math::Vec2;
 use euc_nav::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
 use euc_tilemap::Moved;
 
-use crate::{body_radius, rate, remove_into, TopDownWorld, PIECE_RADII};
+use crate::{body_radius, rate, remove_into, TopDownGrid, TopDownWorld, PIECE_RADII};
 
 /// NAV-14's neighbour order: orthogonal, then diagonal.
 const STEPS: [(i32, i32); 8] = [
@@ -51,7 +51,7 @@ impl GridPathFollower {
     /// Keeps the old path when the new one is `Unreachable`. Returns the search's answer.
     pub fn plan(
         &mut self,
-        world: &(impl TopDownWorld + ?Sized),
+        world: &(impl TopDownGrid + ?Sized),
         from: Vec2,
         to: Vec2,
         radius: f32,

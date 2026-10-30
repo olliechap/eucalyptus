@@ -1989,12 +1989,27 @@ fn collider_budget_failure_names_rule() {
 #[cfg(feature = "mesh")]
 #[test]
 fn build_id_names_collider_cooker() {
-    let fields = crate::cook::build_id_fields(3);
+    let fields = crate::cook::build_id_fields(3, true);
     assert!(fields.contains(&euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec()));
     assert!(fields.contains(&euc_physics_cook::fingerprint().to_vec()));
     // Host maths never enters the build id.
     let math = euc_physics_cook::host_math_fingerprint().to_vec();
     assert!(!fields.contains(&math));
+}
+
+/// Content with no colliders gets the same build id fields with and without `mesh`: none of
+/// them comes from the collider format or cooker, and none depends on the feature. Runs in both
+/// builds (the `no_mesh` filter of the pre-merge step picks it up).
+#[test]
+fn no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders() {
+    let fields = crate::cook::build_id_fields(3, false);
+    let expected = vec![
+        euc_io::package::VERSION.to_le_bytes().to_vec(),
+        euc_io::package::codec_fingerprint().to_le_bytes().to_vec(),
+        vec![3],
+        euc_audio_codec::FINGERPRINT.as_bytes().to_vec(),
+    ];
+    assert_eq!(fields, expected);
 }
 
 /// 16x16 RGBA8 in which every channel takes every byte value once.

@@ -578,8 +578,11 @@ and features; KERN-16; AUD-12 (the pattern for a default feature and its refusal
 **Built.** `euc_asset_pipeline` has a default `mesh` feature (`gltf`, `ufbx`, `meshopt`,
 `euc_physics_cook`); without it the importers, `optimize_mesh`, `build_meshlets`, `acmr`,
 `encode_cooked_mesh`, `SourceLoader::load_mesh` and the collider cook are not compiled, a scene
-source fails to cook and to load with `scene_import::mesh_off`, and the build id carries a fixed
-marker for the collider cooker. The importers' versions moved to `scene_import.rs` so cache keys
+source fails to cook and to load with `scene_import::mesh_off`. The collider format and cooker
+fingerprint join a package's build id only when the package holds a cooked collider, so content
+with no colliders gets the same build id from a build with or without `mesh`
+(`no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders`, run in both builds); this
+changes, once, the build id of existing packages without colliders. The importers' versions moved to `scene_import.rs` so cache keys
 do not change. `tools` and the cook binary require `mesh`; `euc_materials`, `euc_animation` and
 `euc_verify` turn it on, `euc_client`'s `world` turns it on, and `euc_renderer` keeps it off (its
 preview tests turn it on as a dev-dependency), so no renderer feature or type move was needed.
@@ -588,6 +591,12 @@ preview tests turn it on as a dev-dependency), so no renderer feature or type mo
 `test-scene` dev-dependency trips the rule that dev-dependencies turn on none of a lean crate's
 features, and the client's row covers its closure. The pre-merge pipeline gains `test no mesh
 cook`, which runs `no_mesh_build_refuses_scenes`.
+
+**Resolution (delegated review, 2026-10-30):** the Scope's other route, moving the runtime types
+the renderer reads out of the pipeline, is deferred. The `mesh` feature already meets the goal: the
+2D client's normal closure provably links no importer (`server::LEAN`, `cargo tree`), so the move
+waits for the Follow-up below, when a simulation or server crate needs those types. Ollie marks
+this Decided.
 
 **Follow-ups.** `euc_renderer` still depends on `euc_asset_pipeline`, now without the importers,
 for `CookedTexture`, `TextureFormat` and `encode_png`; APIPE-17 (#263) adds `SpriteSheetIr` and

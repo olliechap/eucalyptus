@@ -1876,9 +1876,12 @@ struct Manifest {
     assets: Vec<ManifestEntry>,
 }
 
-/// What decides a package's build id besides its artifacts, in order.
-pub(crate) fn build_id_fields(zstd_level: u8) -> Vec<Vec<u8>> {
-    vec![
+/// What decides a package's build id besides its artifacts, in order. `colliders` is whether the
+/// package holds a cooked collider: only then do the collider format and cooker join, so content
+/// with no colliders gets the same build id from a build with or without `mesh` (KERN-18).
+pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
+    #[cfg_attr(not(feature = "mesh"), allow(unused_mut))]
+    let mut fields = vec![
         // The package format and its codec (the libzstd version, the codec's parameters and the
         // level). Two packages whose bytes differ never share a build id.
         euc_io::package::VERSION.to_le_bytes().to_vec(),
@@ -1888,20 +1891,18 @@ pub(crate) fn build_id_fields(zstd_level: u8) -> Vec<Vec<u8>> {
         // hashed: identical bytes cooked on two hosts keep one build id, and the manifest
         // records it.
         euc_audio_codec::FINGERPRINT.as_bytes().to_vec(),
-        // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04
-        // decision). The host's maths is not hashed either: the manifest records it.
-        euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec(),
-        collider_cook_fingerprint(),
-    ]
-}
-
-/// The collider cooker's fingerprint, or a fixed marker in a build without `mesh` (KERN-18).
-/// A game's dev and packaged cooks build with the same features, so they agree.
-fn collider_cook_fingerprint() -> Vec<u8> {
+    ];
+    // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04 decision).
+    // The host's maths is not hashed either: the manifest records it. Only a `mesh` build cooks
+    // colliders.
     #[cfg(feature = "mesh")]
-    return euc_physics_cook::fingerprint().to_vec();
+    if colliders {
+        fields.push(euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec());
+        fields.push(euc_physics_cook::fingerprint().to_vec());
+    }
     #[cfg(not(feature = "mesh"))]
-    b"no mesh feature".to_vec()
+    let _ = colliders;
+    fields
 }
 
 fn write_release(
@@ -1914,7 +1915,10 @@ fn write_release(
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
-    for field in build_id_fields(zstd_level) {
+    let colliders = report
+        .artifacts()
+        .any(|artifact| artifact.type_id == types::COLLIDER);
+    for field in build_id_fields(zstd_level, colliders) {
         build.field(&field);
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.

@@ -16,6 +16,19 @@ path = "src/bin/eucalyptus-cook.rs"
 # The release cook always encodes Opus and imports meshes.
 required-features = ["opus", "mesh"]
 
+# The integration tests import meshes and scenes.
+[[test]]
+name = "importers"
+required-features = ["mesh"]
+
+[[test]]
+name = "robustness"
+required-features = ["mesh"]
+
+[[test]]
+name = "fbx_worker"
+required-features = ["mesh"]
+
 [features]
 default = ["opus", "mesh"]
 # Mesh and scene sources: the glTF, FBX and OBJ importers, mesh optimisation and meshlets, and the

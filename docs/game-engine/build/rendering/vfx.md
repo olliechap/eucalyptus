@@ -408,8 +408,11 @@ Background (optional, outside this repository): 2D note 11.
 true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math`, `euc_reflect`,
 `serde` and `euc_renderer` only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
 (`"euc_vfx_canvas": 3` and the peer `("euc_vfx_canvas", "euc_renderer")`, with a comment naming
-VFX-19); the VFX spec's Crate(s), Depends on, scope paragraph and Implementation status; the
-renderer spec's Used by (the new edge); `progress.md` VFX row.
+VFX-19); `euc_renderer`'s `CanvasBlend`, which REND-19 merged without serde, gains
+`Serialize`, `Deserialize` and `Reflect` derives (the renderer already depends on `euc_reflect`;
+`serde` joins its dependencies) so `CanvasParticleDesc` can carry it; the VFX spec's Crate(s),
+Depends on, scope paragraph and Implementation status; the renderer spec's Used by (the new edge)
+and Pixel canvas subsection (the derives); `progress.md` VFX row.
 
 **API.**
 
@@ -417,9 +420,9 @@ renderer spec's Used by (the new edge); `progress.md` VFX row.
 // euc_vfx_canvas
 /// How one kind of particle moves and looks over its life, as data: a game keeps it in a RON
 /// file or an asset and the studio can edit it, so it holds no GPU handle (the texture is given
-/// to `add_kind`). Distances are canvas pixels, times seconds, angles radians from +x toward +y
-/// (clockwise on screen). A game whose world is in metres converts at the emitter with its own
-/// pixels-per-metre, as it does for every canvas position.
+/// to `add_kind`). Distances are world metres (x right, y down, the math spec's 2D convention),
+/// times seconds, angles radians from +x toward +y (clockwise on screen); `push_quads` turns
+/// metres into canvas pixels with the system's `pixels_per_metre`. Frame rectangles are texels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 pub struct CanvasParticleDesc {
     /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
@@ -456,7 +459,9 @@ pub struct ParticleKindId(pub u32);
 /// Every live particle of a game's canvas, with a fixed capacity.
 pub struct CanvasParticles { /* private */ }
 impl CanvasParticles {
-    pub fn new(seed: u64, capacity: usize) -> Self;
+    /// `pixels_per_metre` is the canvas scale `push_quads` draws at (not finite or not positive
+    /// counts as 1, so a game that works in pixels passes 1).
+    pub fn new(seed: u64, capacity: usize, pixels_per_metre: f32) -> Self;
     pub fn add_kind(&mut self, kind: CanvasParticleKind) -> ParticleKindId;
     /// Spawns `count` at `at`; `angle` overrides the kind's direction (an emitter's facing).
     pub fn burst(&mut self, kind: ParticleKindId, at: [f32; 2], count: u32, angle: Option<f32>);
@@ -466,9 +471,10 @@ impl CanvasParticles {
     pub fn is_empty(&self) -> bool;
     /// Particles not spawned because the capacity was full, since creation.
     pub fn dropped(&self) -> u64;
-    /// Pushes one quad per particle, oldest first, at `position - offset` rounded to whole
-    /// pixels (the frame's camera offset).
-    pub fn push_quads(&self, frame: &mut CanvasFrame, offset: [f32; 2]);
+    /// Pushes one quad per particle, oldest first, at `position × pixels_per_metre - offset`
+    /// rounded to whole pixels; `offset` is the frame's camera origin in canvas pixels (as
+    /// `FollowCamera2d::origin_px` gives it).
+    pub fn push_quads(&self, frame: &mut CanvasFrame, offset: [i32; 2]);
 }
 
 /// A steady source: `rate` particles a second at `at`, carrying the fraction between steps.
@@ -491,9 +497,7 @@ impl CanvasEmitter {
    `euc_vfx` does not depend on it.
    Stepping (`burst`, `step`, the emitter) uses `euc_math` types only and lives in its own
    module; only `push_quads` and `CanvasParticleKind` touch `euc_renderer`, so the stepping can
-   later move to a crate without the renderer if a game needs it on a server. `CanvasBlend`
-   derives `Serialize`, `Deserialize` and `Reflect` in REND-19 (or here, if REND-19 has merged
-   without them).
+   later move to a crate without the renderer if a game needs it on a server.
 2. Each spawn draws its life, speed, angle and spin from `HashRng::new(seed)`, with `a` the spawn
    index (counted over the system's life, dropped spawns included) and one `StreamId` per field as
    `purpose`. So a dropped or retired particle never shifts another's values.
@@ -503,7 +507,7 @@ impl CanvasEmitter {
    beyond the frame's quad list.
 4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
    `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
-   `round(position - offset - size / 2)`.
+   `round(position × pixels_per_metre - offset - size / 2)`.
 5. A full buffer drops new spawns and counts them; it never evicts.
 6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
    bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
@@ -512,12 +516,13 @@ impl CanvasEmitter {
 **Tests.**
 - `same_seed_same_particles` (two runs of 120 steps give equal quads).
 - `stepping_in_halves_matches_whole_steps_closely` (two 1/120 s steps against one 1/60 s step,
-  within 0.5 px over a second, documented as the integrator's tolerance).
+  within 0.5 px at 16 pixels per metre over a second, documented as the integrator's tolerance).
 - `spawns_do_not_shift_when_one_is_dropped`.
 - `gravity_is_y_down_and_angle_zero_moves_right`.
 - `particles_retire_at_end_of_life`.
 - `full_capacity_drops_and_counts`.
-- `quads_snap_to_whole_pixels_and_carry_blend`.
+- `quads_snap_to_whole_pixels_and_carry_blend` (at 16 pixels per metre, a particle at 1.5 m draws
+  at pixel 24 minus the offset).
 - `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
 - `desc_round_trips_through_ron` (a `CanvasParticleDesc` written and read back is equal).
 

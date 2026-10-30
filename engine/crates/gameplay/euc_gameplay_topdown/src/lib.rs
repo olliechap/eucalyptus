@@ -31,10 +31,13 @@ pub use car::{ArcadeCar, CarInput, CarParams};
 pub use dir8::Dir8;
 pub use follower::GridPathFollower;
 pub use walker::{Walker, WalkerParams};
-pub use world::TopDownWorld;
+pub use world::{TopDownGrid, TopDownWorld};
+// The types a `TopDownWorld` implementation names, so a game needs no direct dependency on the
+// tilemap or navigation crates to write one.
+pub use euc_nav::GridCell;
+pub use euc_tilemap::Moved;
 
 use euc_math::Vec2;
-use euc_tilemap::Moved;
 
 /// The smallest radius a body moves with; a radius below it, or not finite, is clamped to it.
 const MIN_RADIUS: f32 = 1e-3;

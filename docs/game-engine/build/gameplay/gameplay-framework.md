@@ -963,10 +963,13 @@ when a game asks.
 **Spec.** The gameplay-framework spec's top-down section; the tilemap spec's collision queries;
 GAME-33's Review (no renderer, input or ECS dependency still holds).
 
-**Built.** `TopDownWorld` in `world.rs`: `move_circle`, `ground_speed`, `cell_at`, `cell_center`,
-`path_cost` and `min_path_cost`, implemented for `CollisionWorld` in the same file. `Walker::step`,
-`ArcadeCar::step`, `GridPathFollower::plan` and `move_body` take `&(impl TopDownWorld + ?Sized)`,
-so a `CollisionWorld` and a `&dyn TopDownWorld` both work and callers compile unchanged. The sight
+**Built.** In `world.rs`: `TopDownWorld` (`move_circle`, with its contract documented, and
+`ground_speed`) for the movers, and `TopDownGrid: TopDownWorld` (`cell_at`, `cell_center`,
+`path_cost`, `min_path_cost`) for the planner, both implemented for `CollisionWorld` in the same
+file. `Walker::step`, `ArcadeCar::step` and `move_body` take `&(impl TopDownWorld + ?Sized)` and
+`GridPathFollower::plan` takes `&(impl TopDownGrid + ?Sized)`, so a `CollisionWorld` and a `&dyn`
+world both work and callers compile unchanged. The crate re-exports `Moved` and `GridCell`, so an
+implementation needs no direct dependency on the tilemap or navigation crates. The sight
 sweep the follower smooths with is `move_circle` in pieces, so the trait needs no ray query.
 `movers_take_any_top_down_world` moves a walker, a car and a plan through a half-plane world that
 is not a `CollisionWorld`; the existing tests pass unchanged.
