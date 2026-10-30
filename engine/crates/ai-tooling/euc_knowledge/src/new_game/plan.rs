@@ -6,6 +6,7 @@ use euc_reflect::settings::{Setting, SettingValue, Tier, PRESET_KEY};
 use serde::{Deserialize, Serialize};
 
 use super::data::{AnswerOption, NewGameData, QuestionKind, TaskWhen, PLATFORMS};
+use super::templates::StarterRef;
 use super::{NewGame, NewGameError};
 use crate::settings::GAMES_DIR;
 
@@ -112,6 +113,14 @@ pub struct PlannedTemplate {
     pub starter: String,
     /// When its starter code arrives: `gameplay framework v1`.
     pub arrives: String,
+    /// The starter repository and commit its code is read from, when it has starter code now
+    /// (MCP-18).
+    pub source: Option<StarterRef>,
+    /// The engine commit that starter pins, which a game from it builds against unless it
+    /// names another. `None` when it is not known without fetching the starter.
+    pub engine: Option<String>,
+    /// Whether the starter's commit is in the cache, so making the game needs no network.
+    pub cached: bool,
 }
 
 /// A module, as the plan lists it.
@@ -213,7 +222,11 @@ pub fn slug(name: &str) -> Result<String, String> {
             .to_string();
     }
     let crate_name = slug.replace('-', "_");
-    if RESERVED.contains(&crate_name.as_str()) || crate_name.starts_with("euc_") {
+    // `template_` crates are the engine's starter templates (MCP-18).
+    if RESERVED.contains(&crate_name.as_str())
+        || crate_name.starts_with("euc_")
+        || crate_name.starts_with("template_")
+    {
         return Err(format!(
             "\"{slug}\" is kept for the engine. Pick another name."
         ));
@@ -497,7 +510,17 @@ impl NewGame {
         crates.sort();
         crates.dedup();
 
-        // Settings. A later answer wins over an earlier one; the data check keeps them apart.
+        let template_id = picked
+            .iter()
+            .flat_map(|(_, options)| options)
+            .find_map(|option| option.template.clone())
+            .ok_or_else(|| NewGameError::Data("no answer picks a template".into()))?;
+        let template = data.template(&template_id).ok_or_else(|| {
+            NewGameError::Data(format!("template {template_id} is not in the file"))
+        })?;
+
+        // Settings. A later answer wins over an earlier one, and the template's values, which
+        // its code needs, come after the answers'; the data check keeps them apart.
         let mut wanted: BTreeMap<String, (SettingValue, String)> = BTreeMap::new();
         for (_, options) in &picked {
             for option in options {
@@ -505,6 +528,12 @@ impl NewGame {
                     wanted.insert(key.clone(), (value.clone(), option.name.clone()));
                 }
             }
+        }
+        for (key, value) in &template.settings {
+            wanted.insert(
+                key.clone(),
+                (value.clone(), format!("The {} template", template.name)),
+            );
         }
         let preset = wanted
             .get(PRESET_KEY)
@@ -577,13 +606,6 @@ impl NewGame {
             })
             .collect();
 
-        let template_id = answers_done
-            .iter()
-            .find_map(|effect| effect.template.clone())
-            .ok_or_else(|| NewGameError::Data("no answer picks a template".into()))?;
-        let template = data.template(&template_id).ok_or_else(|| {
-            NewGameError::Data(format!("template {template_id} is not in the file"))
-        })?;
         let arrives_with = self
             .modules
             .iter()
@@ -594,31 +616,81 @@ impl NewGame {
             name: template.name.clone(),
             starter: template.starter.clone(),
             arrives: format!("{arrives_with} {}", template.version),
+            source: None,
+            engine: None,
+            cached: false,
+        };
+        // A template with a repository gives the game its starter code. Planning never fetches:
+        // the files are listed from the cache when the starter's commit is there, and as its
+        // manifest and `src/` when it is not.
+        let starter = self.starter(&template_id)?;
+        let mut template = template;
+        let starter_files: Vec<String> = match &starter {
+            Some(starter) => {
+                template.source = Some(starter.source.clone());
+                template.engine = self.starter_engine(starter);
+                template.cached = self.starter_cached(starter);
+                if template.cached {
+                    self.starter_files(starter)?
+                        .files
+                        .into_iter()
+                        .map(|(path, _)| path)
+                        .collect()
+                } else {
+                    vec!["Cargo.toml".into(), "src/".into()]
+                }
+            }
+            None => Vec::new(),
         };
         let platforms = choices.get(PLATFORMS).cloned().unwrap_or_default();
 
         // Files.
-        let mut files = vec![
-            PlannedFile {
-                path: format!("{folder}/Cargo.toml"),
-                what: format!(
-                    "The game's crate, {crate_name}, on {} engine crates",
-                    crates.len()
-                ),
-            },
-            PlannedFile {
-                path: format!("{folder}/src/lib.rs"),
-                what: format!(
-                    "{} plugin. It loads and does nothing yet",
-                    plugin_name(&slug)
-                ),
-            },
-            PlannedFile {
-                path: format!("{folder}/src/main.rs"),
-                what: format!(
-                    "The program, {slug}: the game's window with an empty lit scene, and the studio's Play"
-                ),
-            },
+        let mut files = if starter_files.is_empty() {
+            vec![
+                PlannedFile {
+                    path: format!("{folder}/Cargo.toml"),
+                    what: format!(
+                        "The game's crate, {crate_name}, on {} engine crates",
+                        crates.len()
+                    ),
+                },
+                PlannedFile {
+                    path: format!("{folder}/src/lib.rs"),
+                    what: format!(
+                        "{} plugin. It loads and does nothing yet",
+                        plugin_name(&slug)
+                    ),
+                },
+                PlannedFile {
+                    path: format!("{folder}/src/main.rs"),
+                    what: format!(
+                        "The program, {slug}: the game's window with an empty lit scene, and the studio's Play"
+                    ),
+                },
+            ]
+        } else {
+            starter_files
+                .iter()
+                .filter(|path| *path != "content/.gitkeep")
+                .map(|path| PlannedFile {
+                    path: format!("{folder}/{path}"),
+                    what: if path == "Cargo.toml" {
+                        format!(
+                            "The game's crate, {crate_name}, from the {} template",
+                            template.name
+                        )
+                    } else if path.ends_with('/') {
+                        format!(
+                            "Starter code from the {} template, fetched when the game is made",
+                            template.name
+                        )
+                    } else {
+                        format!("Starter code from the {} template", template.name)
+                    },
+                })
+                .collect()
+        };
+        files.extend([
             PlannedFile {
                 path: format!("{folder}/README.md"),
                 what: "What the game is, its template and how to test it".into(),
@@ -629,7 +701,7 @@ impl NewGame {
                     "The answers, modules, platforms, preset and template, for the studio and tools"
                         .into(),
             },
-        ];
+        ]);
         let saved_modules: BTreeSet<&str> = settings
             .iter()
             .filter(|setting| setting.live)

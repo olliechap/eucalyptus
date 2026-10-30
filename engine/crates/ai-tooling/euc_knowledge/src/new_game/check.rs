@@ -12,6 +12,7 @@ use super::data::{
 };
 use super::plan::layer_number;
 use super::scaffold::{game_progress, load_manifest, outgrown_readme_lines};
+use super::templates::{check_starter_url, full_commit};
 use crate::modules::ModuleSpec;
 use crate::settings::{games, GAMES_DIR};
 
@@ -82,7 +83,7 @@ pub(super) fn check_data(
     let names: BTreeSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
     check_modules(data, specs, &names, &mut problems);
     check_questions(data, catalogue, &names, &mut problems);
-    check_templates(data, &names, &mut problems);
+    check_templates(data, catalogue, &names, &mut problems);
     check_tasks(data, &mut problems);
     check_combinations(data, catalogue, &mut problems);
     problems.0
@@ -287,10 +288,39 @@ fn check_option(
     }
 }
 
-fn check_templates(data: &NewGameData, names: &BTreeSet<&str>, problems: &mut Problems) {
+fn check_templates(
+    data: &NewGameData,
+    catalogue: &Catalogue,
+    names: &BTreeSet<&str>,
+    problems: &mut Problems,
+) {
     let mut ids = BTreeSet::new();
     for template in &data.templates {
         let at = format!("templates.{}", template.id);
+        // Formats only: checking never reaches the network.
+        if let Some(source) = &template.source {
+            if let Err(why) = check_starter_url(&source.git, false) {
+                problems.at(&at, format!("source git {why}"));
+            }
+            for (field, rev) in [("rev", &source.rev), ("engine", &source.engine)] {
+                if !full_commit(rev) {
+                    problems.at(
+                        &at,
+                        format!("source {field} `{rev}` is not a full 40-hex commit id"),
+                    );
+                }
+            }
+        }
+        for (key, value) in &template.settings {
+            match catalogue.setting(key) {
+                None => problems.at(&at, format!("sets {key}, which no module declares")),
+                Some(setting) => {
+                    if let Err(err) = setting.kind.accept(value) {
+                        problems.at(&at, format!("sets {key}: {err}"));
+                    }
+                }
+            }
+        }
         if !ids.insert(template.id.as_str()) {
             problems.at(&at, "two templates have this id".into());
         }
@@ -497,6 +527,19 @@ fn check_combinations(data: &NewGameData, catalogue: &Catalogue, problems: &mut 
                     );
                 }
                 merged.insert(key, (value, &option.name));
+            }
+        }
+        // A template's values come after the answers', so an answer that can pick the template
+        // must leave them alone.
+        for template in templates.iter().filter_map(|id| data.template(id)) {
+            for (key, value) in &template.settings {
+                if let Some((_, by)) = merged.get(key.as_str()) {
+                    problems.at(
+                        key.as_str(),
+                        format!("{by} and the {} template both set it", template.name),
+                    );
+                }
+                merged.insert(key, (value, &template.name));
             }
         }
         let mut values = Values::new();

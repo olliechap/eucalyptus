@@ -1889,7 +1889,7 @@
                 "type": "string"
               },
               "engine_rev": {
-                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be on a remote branch.",
+                "description": "The full engine commit the game depends on. For a template with starter code it defaults to the engine commit the starter pins; a commit that does not descend from that one is refused, and a newer one gives a warning. Otherwise it defaults to the commit the engine checkout is on, which must be on a remote branch.",
                 "type": "string"
               },
               "in_workspace": {
@@ -1903,6 +1903,14 @@
               "repository": {
                 "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
                 "type": "string"
+              },
+              "template_git": {
+                "description": "Another repository to read the template's starter from than new-game.ron names: an https URL without credentials, or file:// for a local clone. Only for a template with starter code.",
+                "type": "string"
+              },
+              "template_rev": {
+                "description": "Another full starter commit than new-game.ron names, such as a branch tried before a bump. The game is then pinned to the engine commit that starter commit pins, unless engine_rev names one.",
+                "type": "string"
               }
             },
             "required": [
@@ -1912,9 +1920,9 @@
           },
           "name": "games_create",
           "permission": "asset.write",
-          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. The engine commit defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
+          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate (or a template's starter code, fetched from the starter's repository at the commit new-game.ron names, or read from the cache), game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. For a template with starter code the engine commit defaults to the one the starter pins, and the game gets the starter's lock; otherwise it defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
           "title": "Make a new game",
-          "version": 2
+          "version": 3
         },
         {
           "examples": [
@@ -1954,7 +1962,7 @@
                 "type": "string"
               },
               "engine_rev": {
-                "description": "The full engine commit the game depends on. Defaults to the commit the engine checkout is on, which must be on a remote branch.",
+                "description": "The full engine commit the game depends on. For a template with starter code it defaults to the engine commit the starter pins; a commit that does not descend from that one is refused, and a newer one gives a warning. Otherwise it defaults to the commit the engine checkout is on, which must be on a remote branch.",
                 "type": "string"
               },
               "in_workspace": {
@@ -1968,6 +1976,14 @@
               "repository": {
                 "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
                 "type": "string"
+              },
+              "template_git": {
+                "description": "Another repository to read the template's starter from than new-game.ron names: an https URL without credentials, or file:// for a local clone. Only for a template with starter code.",
+                "type": "string"
+              },
+              "template_rev": {
+                "description": "Another full starter commit than new-game.ron names, such as a branch tried before a bump. The game is then pinned to the engine commit that starter commit pins, unless engine_rev names one.",
+                "type": "string"
               }
             },
             "required": [
@@ -1979,7 +1995,7 @@
           "permission": "catalogue.read",
           "summary": "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
           "title": "Plan a new game",
-          "version": 2
+          "version": 3
         },
         {
           "examples": [

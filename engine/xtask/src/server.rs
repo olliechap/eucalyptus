@@ -60,6 +60,41 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "ufbx",
         ],
     ),
+    // What a 2D top-down game builds on besides the client: top-down movement and the tilemap
+    // link no 3D world and no Opus (KERN-16, AUD-12). Regression guards: the 2D starter lives in
+    // its own repository and is proved by its own checks, not by these rows (MCP-18).
+    (
+        "euc_gameplay_topdown",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    (
+        "euc_tilemap",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
 ];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
