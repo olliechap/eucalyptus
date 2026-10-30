@@ -8,7 +8,7 @@
 //! (`NormalMapUnpack { two_channel: true }`). The CPU fallback rebuilds Z itself, so
 //! [`UploadedTexture::two_channel`] says which a material should expect.
 
-use euc_asset_pipeline::{CookedTexture, TextureFormat};
+use euc_asset_format::{CookedTexture, TextureFormat};
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureUsage};
 
 use crate::RenderError;

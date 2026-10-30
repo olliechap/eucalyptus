@@ -46,6 +46,8 @@ tools = ["dep:euc_agent_surface", "mesh"]
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
+# The cooked runtime formats and the wire codec (APIPE-21), re-exported at their old paths.
+euc_asset_format = { workspace = true }
 # Cooks sounds to EAM1 media: PCM16, IMA ADPCM and, with `opus`, Opus with the 48 kHz resampler
 # (APIPE-08).
 euc_audio_codec = { workspace = true }

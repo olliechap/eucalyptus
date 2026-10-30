@@ -722,7 +722,7 @@ fn read_deltas(r: &mut Reader<'_>, n: usize) -> Result<Vec<[f32; 3]>, AssetError
         return Ok(Vec::new());
     }
     if !scale.is_finite() || scale < 0.0 || n.saturating_mul(6) > r.remaining() {
-        return Err(r.err("morph offsets past the end"));
+        return Err(r.err("morph offsets past the end").into());
     }
     (0..n)
         .map(|_| Ok([r.u16()?, r.u16()?, r.u16()?].map(|v| from_snorm16(v) * scale)))
@@ -783,7 +783,7 @@ pub fn decode_cooked_mesh_with_meshlets(
     }
     let wide = flags & WIDE_INDICES != 0;
     if index_count.saturating_mul(if wide { 4 } else { 2 }) > r.remaining() {
-        return Err(r.err("index count past the end"));
+        return Err(r.err("index count past the end").into());
     }
     mesh.indices = (0..index_count)
         .map(|_| {

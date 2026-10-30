@@ -15,7 +15,6 @@
 mod agent_surface;
 pub mod anim;
 pub mod audio_cook;
-mod codec;
 #[cfg(feature = "mesh")]
 pub mod collider_cook;
 pub mod content;
@@ -41,7 +40,6 @@ mod texture;
 #[cfg(feature = "tools")]
 pub use agent_surface::{AssetSurface, MeshPreview, PreviewFrame};
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
-pub use codec::{f16_to_f32, f32_to_f16};
 pub use content::{Content, ContentSource, SoundMedia};
 pub use cook::{
     cook_memory_estimate, decode_audio, decode_material, decode_skeleton, importer_for,
@@ -51,6 +49,10 @@ pub use cook::{
     LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
+/// The wire codec, which moved to `euc_asset_format` (APIPE-21).
+pub use euc_asset_format::wire;
+use euc_asset_format::wire as codec;
+pub use euc_asset_format::{f16_to_f32, f32_to_f16, FormatError};
 #[cfg(feature = "mesh")]
 pub use fbx_import::{import_fbx, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, WORKER_PROGRAM};
 #[cfg(feature = "mesh")]
@@ -150,6 +152,16 @@ pub enum AssetError {
     /// Validation blocked a cook; each line is one blocking result.
     #[error("validation blocked the cook: {}", .0.join("; "))]
     Blocked(Vec<String>),
+}
+
+/// A runtime format's error keeps its variant and text.
+impl From<FormatError> for AssetError {
+    fn from(e: FormatError) -> Self {
+        match e {
+            FormatError::Format(why) => AssetError::Format(why),
+            FormatError::Texture(why) => AssetError::Texture(why),
+        }
+    }
 }
 
 /// Decodes a PNG to RGBA8. An EXR is decoded too, as an sRGB preview of its linear values.

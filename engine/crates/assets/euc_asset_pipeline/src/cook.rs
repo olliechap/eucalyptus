@@ -1738,9 +1738,11 @@ impl CookedScene {
     pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
         let (mut r, version) = Reader::with_magic(bytes, b"MSCN", MSCN_VERSION, "cooked scene")?;
         if version < MSCN_VERSION {
-            return Err(r.err(&format!(
-                "version {version} does not list its parts; cook the content again"
-            )));
+            return Err(r
+                .err(&format!(
+                    "version {version} does not list its parts; cook the content again"
+                ))
+                .into());
         }
         let ids = |r: &mut Reader<'_>| -> Result<Vec<AssetId>, AssetError> {
             Ok(r.get::<Vec<[u8; 16]>>()?
@@ -1774,7 +1776,7 @@ impl CookedScene {
                 || node.skin.is_some_and(|s| s as usize >= skins.len())
         });
         if bad_node || roots.iter().any(|root| *root >= n) {
-            return Err(r.err("a node index is out of range"));
+            return Err(r.err("a node index is out of range").into());
         }
         Ok(Self {
             name,
@@ -1852,7 +1854,7 @@ pub fn decode_material(bytes: &[u8], textures: &[AssetId]) -> Result<MaterialIr,
         0 => AlphaMode::Opaque,
         1 => AlphaMode::Mask(r.f32()?),
         2 => AlphaMode::Blend,
-        _ => return Err(r.err("bad alpha mode")),
+        _ => return Err(r.err("bad alpha mode").into()),
     };
     material.double_sided = r.bool()?;
     for slot in [
@@ -1875,7 +1877,7 @@ pub fn decode_material(bytes: &[u8], textures: &[AssetId]) -> Result<MaterialIr,
                     uv_set,
                 })
             }
-            _ => return Err(r.err("bad texture slot")),
+            _ => return Err(r.err("bad texture slot").into()),
         };
     }
     r.end()?;

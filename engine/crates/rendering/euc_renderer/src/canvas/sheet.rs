@@ -1,7 +1,7 @@
 //! Sprite sheets: a table of frame rectangles in a canvas texture, grouped into clips with one
 //! run of frames per facing; a grid of frames of one size is one way to build it.
 
-use euc_asset_pipeline::SpriteSheetIr;
+use euc_asset_format::SpriteSheetIr;
 
 use super::{Canvas2d, CanvasQuad, CanvasTexture};
 
@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     fn from_ir_matches_new_and_bounds() {
-        use euc_asset_pipeline::{ClipIr, ClipMode};
+        use euc_asset_format::{ClipIr, ClipMode};
         let mut rgba = vec![0u8; 8 * 4 * 4];
         rgba[((2 * 8 + 1) * 4 + 3) as usize] = 255;
         let clip = ClipIr {

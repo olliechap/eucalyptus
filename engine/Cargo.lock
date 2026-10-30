@@ -786,11 +786,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_asset_format"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_asset_pipeline"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_asset_format",
  "euc_audio_codec",
  "euc_io",
  "euc_kernel",
@@ -1404,6 +1412,7 @@ name = "euc_renderer"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
+ "euc_asset_format",
  "euc_asset_pipeline",
  "euc_ecs",
  "euc_io",

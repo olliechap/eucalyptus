@@ -326,7 +326,7 @@ impl CompressedClip {
             || sample_rate.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
             || !duration.is_finite()
         {
-            return Err(r.err("bad clip header"));
+            return Err(r.err("bad clip header").into());
         }
         let track_count = r.len(9)?;
         let mut tracks = Vec::with_capacity(track_count);
@@ -344,10 +344,10 @@ impl CompressedClip {
                     0 => 0,
                     RAW_BITS => frame_count as usize * 4,
                     1..=24 => (frame_count as usize * bits as usize).div_ceil(8),
-                    _ => return Err(r.err("bad bit width")),
+                    _ => return Err(r.err("bad bit width").into()),
                 };
                 if data.len() != need {
-                    return Err(r.err("channel data does not match its frames"));
+                    return Err(r.err("channel data does not match its frames").into());
                 }
                 channels.push(QuantChannel {
                     min,
@@ -377,8 +377,12 @@ impl Wire for CompressedClip {
     fn put(&self, w: &mut Writer) {
         w.blob(&self.encode());
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
-        Self::decode(&r.blob()?)
+    fn get(r: &mut Reader<'_>) -> Result<Self, euc_asset_format::FormatError> {
+        // `decode` reports only format errors, so the variant and text carry over.
+        Self::decode(&r.blob()?).map_err(|e| match e {
+            AssetError::Format(why) => euc_asset_format::FormatError::Format(why),
+            other => euc_asset_format::FormatError::Format(other.to_string()),
+        })
     }
 }
 

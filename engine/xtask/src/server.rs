@@ -25,7 +25,9 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 /// the 3D world stack (KERN-16). `euc_post` is not listed: the player settings' session locks
 /// read its profile rules, and it links no other world crate. Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
-/// collider cook (KERN-18; the client's row covers the renderer, which it links).
+/// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
+/// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
+/// the format crate's row keeps it free of cook and importer code (APIPE-21).
 pub const LEAN: &[(&str, &[&str])] = &[
     (
         "euc_client",
@@ -58,6 +60,38 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "meshopt",
             "parry3d",
             "ufbx",
+        ],
+    ),
+    (
+        "euc_asset_format",
+        &[
+            "euc_asset_pipeline",
+            "euc_asset_db",
+            "euc_io",
+            "image",
+            "png",
+            "exr",
+            "ktx2",
+            "zstd-sys",
+            "gltf",
+            "meshopt",
+            "ufbx",
+            "parry3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    (
+        "euc_renderer",
+        &[
+            "euc_asset_pipeline",
+            "euc_physics_cook",
+            "gltf",
+            "meshopt",
+            "parry3d",
+            "ufbx",
+            "opus",
+            "opusic-sys",
         ],
     ),
     // What a 2D top-down game builds on besides the client: top-down movement and the tilemap
@@ -142,9 +176,20 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
         for (id, package) in parents.keys().map(|id| (id, &meta.packages[id])) {
             let edges = meta.active_edges(id, package, &enabled[id], id == root);
             for (target, features) in edges {
-                if target == *root && !features.is_empty() {
+                // A feature that turns on nothing (`test-scene = []`) cannot widen the build, so
+                // only features that enable a dependency or another feature count (APIPE-21).
+                let widening: Vec<&String> = features
+                    .iter()
+                    .filter(|f| {
+                        meta.packages[root]
+                            .features
+                            .get(*f)
+                            .is_some_and(|on| !on.is_empty())
+                    })
+                    .collect();
+                if target == *root && !widening.is_empty() {
                     let features: Vec<String> =
-                        features.iter().map(|f| format!("\"{f}\"")).collect();
+                        widening.iter().map(|f| format!("\"{f}\"")).collect();
                     let mut path = meta.path(&parents, id);
                     path.push(crate_name.to_string());
                     errors.push(format!(
@@ -956,5 +1001,35 @@ mod tests {
             .add("euc_lighting", Some("client"), json!({}), &[], &[]);
         fixture.dev_dep("euc_client", "euc_client", false, &[]);
         assert_eq!(check_lean(&fixture.json(), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_dev_dependency_feature_that_enables_nothing_passes() {
+        let rules: &[(&str, &[&str])] = &[("euc_renderer", &["euc_lighting"])];
+        let renderer = |fixture: &mut Fixture| {
+            fixture
+                .add(
+                    "euc_renderer",
+                    Some("client"),
+                    json!({"test-scene": [], "tools": ["dep:euc_lighting", "test-scene"]}),
+                    &[("euc_lighting", true, true, &[])],
+                    &[],
+                )
+                .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        };
+        // `test-scene = []` turns on nothing, so a self-dev-dependency that asks for it passes.
+        let mut fixture = Fixture::new();
+        renderer(&mut fixture);
+        fixture.dev_dep("euc_renderer", "euc_renderer", false, &["test-scene"]);
+        assert_eq!(check_lean(&fixture.json(), rules), Ok(1));
+        // `tools` turns on a dependency and another feature, so asking for it still fails.
+        let mut fixture = Fixture::new();
+        renderer(&mut fixture);
+        fixture.dev_dep("euc_renderer", "euc_renderer", false, &["tools"]);
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_renderer without default features has \"tools\" turned on by a \
+             dev-dependency: euc_renderer -> euc_renderer"
+        );
     }
 }
