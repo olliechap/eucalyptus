@@ -374,6 +374,23 @@ studio's repository).
 **Review.** No token, secret or real credential text in the page, even as an example value; the
 page states what is true today and marks the private-repository steps as temporary.
 
+### BUILD-16 Ship feature-graph check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | BUILD-07, MEM-05 | todo |
+
+**Scope.** `xtask build` for a profile that ships checks the resolved feature graph (`cargo tree -e
+features` or `cargo metadata`), not only the profile's own feature list, and refuses it when
+`euc_memory/leak-sampling` or any feature in `DEV_ONLY_FEATURES` appears, naming the crate that
+turned it on. Today a game crate passed with `-p` that depends on `euc_diagnostics` with `tools`, or
+on `euc_memory` with `leak-sampling`, would compile the leak sampler into a shipping build. Also
+build `euc_memory` without `leak-sampling` in `xtask ci`, since `cargo test -p euc_memory` turns the
+feature on through its dev-dependency on itself and never compiles the stub.
+
+**Spec.** Module spec Profiles that matter; `euc_build::profile`;
+`reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
