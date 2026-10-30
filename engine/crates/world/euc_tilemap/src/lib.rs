@@ -11,8 +11,19 @@
 //! a pixel rectangle sees, with their pixel positions, and [`TileSet::source_rect`] says where
 //! each tile is in its image, so a game hands them to whatever draws its sprites (the
 //! renderer's canvas, for one).
+//!
+//! For collision, a [`CollisionWorld`] holds grids of cell values (from an image channel or a
+//! tile layer) whose meaning is the game's [`CellClasses`] table, in chunks, beside solid
+//! oriented [`Blocker`]s, and answers kinematic queries against them: `move_circle`, `raycast`,
+//! `line_of_sight`, `class_at` and `path_cost`.
 
 #![forbid(unsafe_code)]
+
+mod collision;
+
+pub use collision::{
+    Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
+};
 
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
@@ -37,6 +48,8 @@ pub enum TilemapError {
     Metatiles(String),
     #[error("layer: {0}")]
     Layer(String),
+    #[error("cell grid: {0}")]
+    Grid(String),
 }
 
 /// A rectangle in pixels.

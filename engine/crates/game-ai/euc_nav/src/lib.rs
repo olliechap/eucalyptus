@@ -1,7 +1,9 @@
 //! Navigation runtime: tiled navmeshes stitched at tile edges, off-mesh links with gates,
 //! nearest-point, raycast and random-point queries, A* path searches with string pulling,
 //! sliced path requests under a per-tick budget, path corridors that follow a moving agent,
-//! and a crowd with ORCA local avoidance.
+//! and a crowd with ORCA local avoidance. For 2D games, [`find_grid_path`] runs A* over a
+//! grid of cells whose costs come from a callback, and [`smooth_grid_path`] straightens the
+//! result with the game's own line-of-sight test.
 //!
 //! Tiles are made by `euc_nav_build` (the offline bake, the tile cache and runtime rebuilds)
 //! and loaded here from `.mnav` bytes or handed over directly. Public APIs take and return
@@ -13,6 +15,7 @@ mod crowd;
 mod debug;
 mod format;
 mod geom;
+mod grid;
 mod mesh;
 mod path;
 mod profile;
@@ -30,6 +33,7 @@ pub use crowd::{
 };
 pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
 pub use format::{MNAV_EXTENSION, MNAV_VERSION};
+pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{
     CorridorEvent, CorridorStep, PathCorridor, PathCost, PathCostLimits, PathCostQuery,
