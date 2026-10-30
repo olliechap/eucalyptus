@@ -131,9 +131,16 @@ pub fn parse(spec: &str, text: &str) -> Result<Vec<WorkPackage>, String> {
         } else {
             cells[2].split(',').map(|d| d.trim().to_string()).collect()
         };
-        // An outline has a **Scope.** paragraph before the next heading.
+        // The body runs to the next heading outside a code fence, so a `#[derive]` line in a
+        // fenced block does not end it. An outline has a **Scope.** paragraph in it.
+        let mut in_fence = false;
         let next_heading = (header + 3..lines.len())
-            .find(|&j| lines[j].starts_with("#"))
+            .find(|&j| {
+                if lines[j].trim_start().starts_with("```") {
+                    in_fence = !in_fence;
+                }
+                !in_fence && lines[j].starts_with("#")
+            })
             .unwrap_or(lines.len());
         let body = &lines[header + 3..next_heading];
         let outline = body.iter().any(|line| line.starts_with("**Scope.**"));
@@ -999,6 +1006,16 @@ mod tests {
             vec!["the 1 kHz check on a Windows machine;", "the IPv6 tests."]
         );
         assert!(wps[1].person_checks.is_empty());
+    }
+
+    #[test]
+    fn code_fences_do_not_end_a_body() {
+        let text = "### RHI-22 Ring\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n**API.**\n\n```rust\n#[derive(Clone, Debug)]\npub struct Ring;\n# hidden doc line\n```\n\nStill open:\n- Person check: the readback on a real GPU.\n\n### RHI-23 Next\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | S | RHI-22 | todo |\n\n**Scope.** Later.\n";
+        let wps = parse("rendering/rhi.md", text).unwrap();
+        assert_eq!(wps.len(), 2);
+        assert_eq!(wps[0].person_checks, vec!["the readback on a real GPU."]);
+        assert!(!wps[0].outline);
+        assert!(wps[1].outline);
     }
 
     #[test]
