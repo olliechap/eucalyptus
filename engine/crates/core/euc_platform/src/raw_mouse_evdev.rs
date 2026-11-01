@@ -453,7 +453,7 @@ impl RawSource for Evdev {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::io::Write;
     use std::os::fd::FromRawFd;
@@ -751,8 +751,9 @@ mod tests {
         unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
     }
 
-    /// Counts this thread's allocations, for [`reading_allocates_nothing`].
-    mod count {
+    /// Counts this thread's allocations, for [`reading_allocates_nothing`] and the pad mapping's
+    /// own check.
+    pub(crate) mod count {
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::cell::Cell;
 
@@ -784,7 +785,7 @@ mod tests {
         #[global_allocator]
         static GLOBAL: Counting = Counting;
 
-        pub(super) fn allocations() -> u64 {
+        pub(crate) fn allocations() -> u64 {
             COUNT.with(Cell::get)
         }
     }

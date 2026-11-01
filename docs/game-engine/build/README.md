@@ -164,7 +164,7 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
 6. **Licences.** New third-party crates need an allowed licence (README §7.2), one wrapping crate, and
    a `[workspace.dependencies]` entry. zstd is decided (BSD-3-Clause): use it only through
    `euc_compress`. Opus is decided (BSD-3-Clause): use it only through `euc_audio_codec`.
-   TLS and protobuf are decided (reviews/p3b-crates-tran04-decision.md): use each only through the
+   TLS, protobuf and SDL3 are decided (reviews/p3b-crates-tran04-decision.md): use each only through the
    crate AGENTS.md names, and never link `tokio` into a client or server crate.
    MPL-2.0 crates are allowed; `symphonia` only in the asset pipeline's importers. OpenUSD and
    DirectStorage are undecided: do not add them.

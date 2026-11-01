@@ -563,6 +563,8 @@ fn rumble_strength_follows_the_vibration_row() {
         serial: "pad".into(),
         virtual_device: false,
         rumble: true,
+        motion: false,
+        handheld: false,
     });
     let mut input = InputRuntime::new(ActionMap::new(&[]));
     let now = input.now_ns();

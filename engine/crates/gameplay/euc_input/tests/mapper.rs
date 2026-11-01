@@ -115,6 +115,8 @@ fn pad_added() -> DeviceEvent {
         kind: DeviceKind::Gamepad,
         virtual_device: false,
         rumble: true,
+        motion: false,
+        handheld: false,
     })
 }
 
@@ -506,6 +508,8 @@ fn plugin_samples_each_frame_and_drives_rumble() {
         serial: "pad".into(),
         virtual_device: false,
         rumble: true,
+        motion: false,
+        handheld: false,
     });
     let mut map = ActionMap::new(&actions());
     map.push_context(climb());

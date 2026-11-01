@@ -147,9 +147,7 @@ impl InputRuntime {
         self.now_ns = now_ns;
         for event in devices {
             self.devices.handle(event);
-            if let DeviceEvent::Removed(id) = event {
-                self.gyro.remove(*id);
-            }
+            self.gyro.device_event(event);
         }
         self.recorder.record_sample(now_ns, devices, events);
         let mut by_player: BTreeMap<PlayerSlot, Vec<RawInputEvent>> = BTreeMap::new();

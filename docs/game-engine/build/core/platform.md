@@ -25,6 +25,8 @@
 - PLAT-06 (review): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
   one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
   `socket2`.
+- PLAT-10 (review): SDL3 gamepads with motion on their own thread, `euc-pad-input` (`pad_sdl.rs`,
+  with the pure-Rust half in `pad_map.rs`); gilrs (`gamepad.rs`) is the `gamepads-gilrs` fallback.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
   `SO_REUSEPORT`, power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
@@ -286,7 +288,7 @@ OS has it; crash dumps the platform SDKs accept.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-05, INPUT-06 | todo |
+| P3b | L | PLAT-05, INPUT-06 | review |
 
 **Goal.** Desktop gamepads come from SDL3. One `euc_platform` backend owns each pad end to end:
 buttons, sticks, triggers, rumble and motion. DualSense/DS4, Switch Pro/Joy-Con and Steam Deck
@@ -617,6 +619,43 @@ check.
 - The `sdl3-sys` features are exactly the ruling's, and no system SDL can be linked.
 - PLAT-D9 holds: presses and releases are never lost while any `PadMotion` remains.
 - The PR claims nothing about Windows or macOS beyond what was built.
+
+**Built.** Provisional on: PLAT-05 (review), INPUT-06 (review).
+- `sdl3-sys` 0.7.2 (SDL 3.4.18) with the ruling's features, under
+  `cfg(any(target_os = "linux", windows))`; the ruling's `deny.toml` wrapper and feature rules;
+  `sdl3-sys` in `FORBIDDEN`, with `a_shared_crate_with_sdl3_is_refused`.
+- `pad_sdl.rs`: `euc-pad-input` owns SDL from `SDL_Init(GAMEPAD | SENSOR)` to `SDL_Quit`, one owner
+  per process; polls every 1 ms with a pad open, 50 ms without; drains SDL's whole queue and keeps
+  the gamepad events; opens pads with their sensors on; runs haptics from the 64-command ring;
+  stops every pad's motors before closing it. On Windows it sets `SDL_HINT_JOYSTICK_THREAD` and
+  joins MMCSS "Games" through `MmcssGames`, now shared with the raw input thread.
+- `pad_map.rs`: `SdlPadEvent`, `PadMapper` (translation, gyro and accel pairing in either order),
+  `MotionClock` (two one-second minimum buckets, restart on a backward or 100 ms jump, mapped by
+  age), `pad_kind`, `haptics_call`, and `PadMsg`, `PadSink` and `PadLink` (the ring, the backlog and
+  the haptics ring).
+- `input.rs`: `GamepadBackend::Gilrs`, `gamepad_backend()`, `PadMsg` handling in `pump`,
+  `DeviceDesc`/`DeviceInfo` `motion` and `handheld`, `RingStats::motion_dropped`, `HapticsCommand:
+  Copy`, and `make_room_in`, the one overflow order for the ring and the pad backlog.
+- `event_ring` is generic over `T: Copy + Send`.
+- `euc_client` builds both backends, falls back to gilrs and prints which runs.
+- `euc_input`: `GyroLook::device_event` keeps the handheld flag per pad; `.mrec` version 3.
+- Windows: `cargo check -p euc_platform --target x86_64-pc-windows-msvc --no-default-features
+  --features window` passes, which covers `MmcssGames` and the raw input thread's use of it. With
+  `gamepads`, `sdl3-src`'s build script stops ("GNU compiler is not supported for this target"):
+  building SDL for MSVC needs an MSVC toolchain and Windows SDK, which are not installed and are not
+  for an agent to install. The SDL path's Windows lines (the hint and the MMCSS join) are reviewed
+  by reading; everything else in `pad_sdl.rs` is the code the Linux build runs.
+
+Still open:
+- Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
+  buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check so
+  both run in one sitting.
+- Person check: Steam Deck built-in controls report motion and `handheld`, recording whether
+  Steam Input was off for the game or the game ran outside Steam.
+- Person check: unplugging a pad while a button is held sends the release (Linux and Windows), in
+  the same sitting.
+- macOS stays on gilrs (PLAT-13).
+- Adaptive trigger effects (PLAT-12).
 
 ### PLAT-11 Remove gilrs on Windows and Linux
 

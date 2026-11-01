@@ -95,9 +95,17 @@ impl InputRecorder {
 }
 
 const MAGIC: &[u8; 4] = b"MREC";
-/// The `.mrec` version this crate writes.
-pub const MREC_VERSION: u16 = 1;
+/// The `.mrec` version this crate writes for raw streams. Version 3 (PLAT-10) stores a device's
+/// flags in one byte, adding `motion` and `handheld`; versions 1 and 2 still read, with both new
+/// flags false. Version 2 is also the frame recording version (`MREC_FRAMES_VERSION`).
+pub const MREC_VERSION: u16 = 3;
 const FLAG_RAW: u16 = 1;
+
+/// A version 3 device record's flag bits. Any other bit is malformed.
+const DEVICE_VIRTUAL: u8 = 1;
+const DEVICE_RUMBLE: u8 = 1 << 1;
+const DEVICE_MOTION: u8 = 1 << 2;
+const DEVICE_HANDHELD: u8 = 1 << 3;
 
 impl InputRecording {
     /// Encodes the recording as `.mrec` bytes. The same recording always gives the same bytes.
@@ -134,8 +142,8 @@ impl InputRecording {
         }
         let version = r.u16()?;
         // Version 2 files hold `InputFrame` streams (`InputFrameRecording`); a raw stream in
-        // either version reads here.
-        if version != MREC_VERSION && version != crate::frame_record::MREC_FRAMES_VERSION {
+        // any version reads here.
+        if !(1..=MREC_VERSION).contains(&version) {
             return Err(InputError::Malformed(format!("version {version}")));
         }
         let flags = r.u16()?;
@@ -153,7 +161,7 @@ impl InputRecording {
             let device_count = r.u32()?;
             let mut devices = Vec::new();
             for _ in 0..device_count {
-                devices.push(read_device(&mut r)?);
+                devices.push(read_device(&mut r, version)?);
             }
             let event_count = r.u32()?;
             let mut events = Vec::new();
@@ -191,8 +199,18 @@ fn write_device(w: &mut Vec<u8>, event: &DeviceEvent) {
             w.push(0);
             w.extend_from_slice(&info.id.0.to_le_bytes());
             w.push(kind_code(info.kind));
-            w.push(u8::from(info.virtual_device));
-            w.push(u8::from(info.rumble));
+            let mut flags = 0;
+            for (on, bit) in [
+                (info.virtual_device, DEVICE_VIRTUAL),
+                (info.rumble, DEVICE_RUMBLE),
+                (info.motion, DEVICE_MOTION),
+                (info.handheld, DEVICE_HANDHELD),
+            ] {
+                if on {
+                    flags |= bit;
+                }
+            }
+            w.push(flags);
             let name = info.name.as_bytes();
             let len = name.len().min(usize::from(u16::MAX));
             w.extend_from_slice(&(len as u16).to_le_bytes());
@@ -205,7 +223,7 @@ fn write_device(w: &mut Vec<u8>, event: &DeviceEvent) {
     }
 }
 
-fn read_device(r: &mut Reader) -> Result<DeviceEvent, InputError> {
+fn read_device(r: &mut Reader, version: u16) -> Result<DeviceEvent, InputError> {
     let tag = r.u8()?;
     let id = DeviceId(r.u32()?);
     match tag {
@@ -216,8 +234,19 @@ fn read_device(r: &mut Reader) -> Result<DeviceEvent, InputError> {
                 2 => DeviceKind::Gamepad,
                 other => return Err(InputError::Malformed(format!("device kind {other}"))),
             };
-            let virtual_device = r.u8()? != 0;
-            let rumble = r.u8()? != 0;
+            let flags = if version >= 3 {
+                let flags = r.u8()?;
+                if flags & !(DEVICE_VIRTUAL | DEVICE_RUMBLE | DEVICE_MOTION | DEVICE_HANDHELD) != 0
+                {
+                    return Err(InputError::Malformed(format!("device flags {flags:#04x}")));
+                }
+                flags
+            } else {
+                // Versions 1 and 2: a byte each for virtual and rumble.
+                let virtual_device = r.u8()? != 0;
+                let rumble = r.u8()? != 0;
+                (u8::from(virtual_device) * DEVICE_VIRTUAL) | (u8::from(rumble) * DEVICE_RUMBLE)
+            };
             let len = usize::from(r.u16()?);
             let name = String::from_utf8(r.take(len)?.to_vec())
                 .map_err(|_| InputError::Malformed("device name".into()))?;
@@ -225,8 +254,10 @@ fn read_device(r: &mut Reader) -> Result<DeviceEvent, InputError> {
                 id,
                 name,
                 kind,
-                virtual_device,
-                rumble,
+                virtual_device: flags & DEVICE_VIRTUAL != 0,
+                rumble: flags & DEVICE_RUMBLE != 0,
+                motion: flags & DEVICE_MOTION != 0,
+                handheld: flags & DEVICE_HANDHELD != 0,
             }))
         }
         1 => Ok(DeviceEvent::Removed(id)),
@@ -493,6 +524,8 @@ mod tests {
                         kind: DeviceKind::Gamepad,
                         virtual_device: true,
                         rumble: true,
+                        motion: false,
+                        handheld: false,
                     }),
                     DeviceEvent::Removed(DeviceId(9)),
                 ],
@@ -509,5 +542,93 @@ mod tests {
         let mut bad = bytes.clone();
         bad[4] = 9;
         assert!(InputRecording::decode(&bad).is_err());
+    }
+
+    fn one_device(info: DeviceInfo) -> InputRecording {
+        InputRecording {
+            seed: 1,
+            start_tick: 0,
+            samples: vec![RecordedSample {
+                now_ns: 5,
+                devices: vec![DeviceEvent::Added(info)],
+                events: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn version_3_round_trips_the_device_flags() {
+        for bits in 0u8..16 {
+            let info = DeviceInfo {
+                id: DeviceId(4),
+                name: "Steam Deck".into(),
+                kind: DeviceKind::Gamepad,
+                virtual_device: bits & 1 != 0,
+                rumble: bits & 2 != 0,
+                motion: bits & 4 != 0,
+                handheld: bits & 8 != 0,
+            };
+            let recording = one_device(info);
+            let bytes = recording.encode();
+            assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 3);
+            assert_eq!(InputRecording::decode(&bytes).unwrap(), recording);
+        }
+        // An unknown flag bit is malformed: the flags byte follows the tag, id and kind.
+        let bytes = one_device(DeviceInfo {
+            id: DeviceId(4),
+            name: String::new(),
+            kind: DeviceKind::Gamepad,
+            virtual_device: false,
+            rumble: false,
+            motion: false,
+            handheld: false,
+        })
+        .encode();
+        let flags_at = 4 + 2 + 2 + 8 + 8 + 8 + 1 + 4 + 8 + 4 + 1 + 4 + 1;
+        assert_eq!(bytes[flags_at], 0);
+        let mut bad = bytes.clone();
+        bad[flags_at] = 0x10;
+        assert!(InputRecording::decode(&bad).is_err());
+    }
+
+    #[test]
+    fn old_recordings_read_without_the_flags() {
+        // Version 1 and version 2 raw files, built byte by byte: a device record has a byte each
+        // for virtual and rumble.
+        for version in [1u16, 2] {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"MREC");
+            b.extend_from_slice(&version.to_le_bytes());
+            b.extend_from_slice(&1u16.to_le_bytes()); // raw stream
+            b.extend_from_slice(&0u64.to_le_bytes()); // schema
+            b.extend_from_slice(&1u64.to_le_bytes()); // seed
+            b.extend_from_slice(&0u64.to_le_bytes()); // start tick
+            b.push(0); // players
+            b.extend_from_slice(&1u32.to_le_bytes()); // samples
+            b.extend_from_slice(&5u64.to_le_bytes()); // now_ns
+            b.extend_from_slice(&1u32.to_le_bytes()); // devices
+            b.push(0); // added
+            b.extend_from_slice(&4u32.to_le_bytes());
+            b.push(2); // gamepad
+            b.push(1); // virtual
+            b.push(1); // rumble
+            b.extend_from_slice(&3u16.to_le_bytes());
+            b.extend_from_slice(b"Pad");
+            b.extend_from_slice(&0u32.to_le_bytes()); // events
+            let back = InputRecording::decode(&b).unwrap();
+            assert_eq!(
+                back,
+                one_device(DeviceInfo {
+                    id: DeviceId(4),
+                    name: "Pad".into(),
+                    kind: DeviceKind::Gamepad,
+                    virtual_device: true,
+                    rumble: true,
+                    motion: false,
+                    handheld: false,
+                }),
+                "version {version}"
+            );
+        }
     }
 }

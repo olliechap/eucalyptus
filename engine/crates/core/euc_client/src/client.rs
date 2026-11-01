@@ -373,8 +373,16 @@ impl Client {
         .map_err(|e| e.to_string())?;
         let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
         let input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
-        if let Some(e) = input.pad_error() {
-            eprintln!("{program}: gamepads are off ({e})");
+        match (input.pad_backend(), input.pad_error()) {
+            (euc_platform::GamepadBackend::Native, _) => eprintln!("{program}: gamepads: SDL3"),
+            (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
+                eprintln!("{program}: gamepads: gilrs, the fallback (SDL: {e})")
+            }
+            (euc_platform::GamepadBackend::Gilrs, None) => eprintln!("{program}: gamepads: gilrs"),
+            (euc_platform::GamepadBackend::Headless, Some(e)) => {
+                eprintln!("{program}: gamepads are off ({e})")
+            }
+            (euc_platform::GamepadBackend::Headless, None) => {}
         }
         if let Some(e) = input.raw_mouse_error() {
             eprintln!("{program}: raw mouse is off ({e})");

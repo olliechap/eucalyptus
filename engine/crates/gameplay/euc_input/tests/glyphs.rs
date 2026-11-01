@@ -72,6 +72,8 @@ fn glyph_follows_last_device() {
         kind: DeviceKind::Gamepad,
         virtual_device: false,
         rumble: false,
+        motion: false,
+        handheld: false,
     }));
     let mut glyphs = InputGlyphs::new();
     glyphs.set(GlyphSet::from_ron(PAD_ART).unwrap());

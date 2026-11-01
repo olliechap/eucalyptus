@@ -139,6 +139,8 @@ fn gyro_and_flick_stick_turn_the_tick_and_the_camera() {
             kind: euc_platform::DeviceKind::Gamepad,
             virtual_device: true,
             rumble: false,
+            motion: false,
+            handheld: false,
         },
     ));
     let motion = |t_ns, yaw_rate: f32| RawInputEvent {

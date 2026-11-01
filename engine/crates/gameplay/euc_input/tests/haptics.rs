@@ -32,6 +32,8 @@ fn pads(n: usize) -> (RawInput, DeviceManager, Vec<DeviceId>) {
                 serial: format!("pad-{i}"),
                 virtual_device: false,
                 rumble: true,
+                motion: false,
+                handheld: false,
             })
         })
         .collect();
@@ -48,7 +50,7 @@ fn sent(raw: &mut RawInput, pad: DeviceId) -> Vec<HapticsCommand> {
     raw.sent_haptics()
         .iter()
         .filter(|(d, _)| *d == pad)
-        .map(|(_, c)| c.clone())
+        .map(|(_, c)| *c)
         .collect()
 }
 

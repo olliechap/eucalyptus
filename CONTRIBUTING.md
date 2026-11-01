@@ -24,8 +24,9 @@ sudo apt-get install pkg-config cmake libudev-dev libasound2-dev libxkbcommon-de
   libxkbcommon-x11-0 mesa-vulkan-drivers
 ```
 
-`libudev-dev` and `libasound2-dev` build the gamepad and audio backends; `cmake` (3.16 or later)
-builds libopus, the audio codec; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device on
+`libudev-dev` builds the gilrs gamepad fallback (until PLAT-11 removes it) and `libasound2-dev` the
+audio backend; `cmake` (3.16 or later) builds libopus, the audio codec, and SDL3, the gamepad
+backend; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device on
 machines without a GPU. Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).

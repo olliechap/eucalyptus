@@ -52,6 +52,8 @@ deny = [
     { crate = "aws-lc-rs", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "aws-lc-sys", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "prost", wrappers = ["euc_online", "euc_online_svc", "tonic-prost", "prost-build", "prost-reflect", "prost-types", "protox"], reason = "ONLN-01: protobuf wire types live in euc_online; the generators are xtask-only" },
+    { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
+    { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
@@ -74,6 +76,12 @@ exact = true
 [[bans.features]]
 crate = "parry3d"
 deny = ["parallel", "simd8"]
+
+# SDL3 (PLAT-10 decision): built from source with joystick, HIDAPI and sensor only; never a
+# system SDL, and no window, video, audio or render code.
+[[bans.features]]
+crate = "sdl3-sys"
+deny = ["use-pkg-config", "use-vcpkg", "sdl-video", "sdl-audio", "sdl-gpu", "sdl-render", "sdl-camera", "sdl-dialog", "sdl-tray"]
 
 [sources]
 unknown-registry = "deny"

@@ -177,6 +177,8 @@ mod tests {
             kind: DeviceKind::Gamepad,
             virtual_device: false,
             rumble: true,
+            motion: false,
+            handheld: false,
         }));
         assert_eq!(devices.pads_for(PlayerSlot(0)), [pad]);
         devices.note(&RawInputEvent {
