@@ -24,6 +24,7 @@ use euc_math::{Quat, Transform, WorldPos};
 use euc_physics::WorldTransform;
 
 use crate::feature::Vfx;
+use crate::occluder::Occluder;
 use crate::params::VfxParams;
 use crate::world::{StopMode, VfxImportance, VfxInstanceId, VfxSeed, VfxSystemId, VfxWorld};
 use crate::VfxError;
@@ -57,6 +58,9 @@ pub struct SpawnVfx {
     pub tick: u64,
     /// Values for the effect's user parameters (VFX-18); the rest keep their defaults.
     pub params: VfxParams,
+    /// The gameplay volume an `Occluding` effect draws (VFX-11); `None` for every other
+    /// importance.
+    pub occluder: Option<Occluder>,
 }
 
 impl Event for SpawnVfx {}
@@ -97,7 +101,15 @@ impl SpawnVfx {
             owner: None,
             tick: 0,
             params: VfxParams::default(),
+            occluder: None,
         }
+    }
+
+    /// The spawn as an occluding effect drawing `occluder` (VFX-11).
+    pub fn occluding(mut self, occluder: Occluder) -> Self {
+        self.importance = VfxImportance::Occluding;
+        self.occluder = Some(occluder);
+        self
     }
 
     /// The spawn with a value for one of the effect's user parameters.
@@ -109,8 +121,9 @@ impl SpawnVfx {
 
 /// A long-lived effect on the entity that carries it, which is its owner. The effect is spawned
 /// by the next [`VfxWorld::sync_ecs`] and ends, with `on_end`, when the component or the entity
-/// goes. Changing the component restarts the effect, except a change to `params` alone, which
-/// sets the new values on the running effect from the next fixed step;
+/// goes. Changing the component restarts the effect, except a change to `params` or `occluder`
+/// alone: new values apply on the running effect from the next fixed step, and a new occluder
+/// from the next frame;
 /// [`VfxWorld::emitter_instance`] gives its id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Emitter {
@@ -123,6 +136,8 @@ pub struct Emitter {
     pub on_end: StopMode,
     /// Values for the effect's user parameters (VFX-18).
     pub params: VfxParams,
+    /// The gameplay volume an `Occluding` effect draws (VFX-11).
+    pub occluder: Option<Occluder>,
 }
 
 impl Component for Emitter {}
@@ -138,6 +153,7 @@ impl Emitter {
             // Live particles finish on their own.
             on_end: StopMode::StopSpawning,
             params: VfxParams::default(),
+            occluder: None,
         }
     }
 }
@@ -274,6 +290,12 @@ impl VfxWorld {
                 self.param_event_error(spawn.system, &e);
                 spawn.params = VfxParams::default();
             }
+            if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
+                // Refused and drawn nowhere (VFX-11 rule 1); an event has no caller to tell.
+                tracing::warn!("vfx: effect {} refused: {}", spawn.system.0, VfxError::OccluderMismatch);
+                self.occluder_errors += 1;
+                continue;
+            }
             self.spawn_posed(spawn, position, rotation, None)?;
             spawned += 1;
         }
@@ -322,9 +344,18 @@ impl VfxWorld {
                 // Only the values changed: set them on the running effect.
                 let mut same = emitter.clone();
                 same.params = old.params;
+                same.occluder = old.occluder;
                 if same == old && self.live_index(instance).is_some() {
-                    if let Err(e) = self.replace_params(instance, emitter.params) {
+                    if emitter.params != old.params
+                        && let Err(e) = self.replace_params(instance, emitter.params)
+                    {
                         self.param_event_error(emitter.system, &e);
+                    }
+                    if emitter.occluder != old.occluder
+                        && let Some(occluder) = emitter.occluder
+                        && self.set_occluder(instance, occluder).is_err()
+                    {
+                        self.occluder_errors += 1;
                     }
                     self.emitters.insert(
                         key,
@@ -364,9 +395,18 @@ impl VfxWorld {
                 owner: Some(entity),
                 tick,
                 params,
+                occluder: emitter.occluder,
             };
-            if let Ok(instance) = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end))
-            {
+            let spawned = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end));
+            if let Err(VfxError::OccluderMismatch) = spawned {
+                tracing::warn!(
+                    "vfx: emitter effect {} refused: {}",
+                    emitter.system.0,
+                    VfxError::OccluderMismatch
+                );
+                self.occluder_errors += 1;
+            }
+            if let Ok(instance) = spawned {
                 self.emitters.insert(
                     key,
                     EmitterLink {

@@ -74,8 +74,8 @@ pub struct VfxSystemId(pub u32);
 /// A spawned effect. Stale ids are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VfxInstanceId {
-    index: u32,
-    generation: u32,
+    pub(crate) index: u32,
+    pub(crate) generation: u32,
 }
 
 impl VfxInstanceId {
@@ -121,8 +121,11 @@ pub enum VfxImportance {
     #[default]
     Normal,
     LocalPlayer,
-    /// Made cheaper over budget but never culled, such as gameplay smoke.
+    /// Made cheaper over budget but never culled.
     Critical,
+    /// Draws a gameplay sight-blocking volume under the competitive smoke rules (VFX-11): never
+    /// culled, lowered, scaled by tier or put to sleep, and not charged to its category.
+    Occluding,
 }
 
 impl VfxImportance {
@@ -130,7 +133,7 @@ impl VfxImportance {
         match self {
             VfxImportance::Normal => 1.0,
             VfxImportance::LocalPlayer => 4.0,
-            VfxImportance::Critical => 16.0,
+            VfxImportance::Critical | VfxImportance::Occluding => 16.0,
         }
     }
 }
@@ -196,6 +199,10 @@ pub struct VfxStats {
     /// Spawn parameters refused since start where no caller could be told: drained events,
     /// and values an effect's lowering refused at the step boundary. Each was logged.
     pub param_errors: u64,
+    /// Occluding spawns refused from events and `Emitter`s since start (VFX-11): an
+    /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
+    /// logged and drew nothing.
+    pub occluder_errors: u64,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -218,6 +225,10 @@ pub struct VfxBudgets {
     pub heap_pages: u32,
     pub category_particles: [Option<u32>; 7],
     pub tier_scale: f64,
+    /// Occluding effects running, which no category budget counts (VFX-11).
+    pub occluding_effects: u32,
+    /// Their particle capacity.
+    pub occluding_particles: u32,
 }
 
 /// One emitter instance's work for one fixed step.
@@ -293,6 +304,18 @@ impl Instance {
         self.spawn.system
     }
 
+    pub(crate) fn occluding(&self) -> bool {
+        self.spawn.importance == VfxImportance::Occluding
+    }
+
+    pub(crate) fn occluder(&self) -> Option<crate::Occluder> {
+        self.spawn.occluder
+    }
+
+    pub(crate) fn set_occluder(&mut self, occluder: crate::Occluder) {
+        self.spawn.occluder = Some(occluder);
+    }
+
     pub(crate) fn run_count(&self) -> usize {
         self.runs.len()
     }
@@ -357,6 +380,8 @@ pub struct VfxWorld {
     /// Each loaded effect's user-block entry.
     pub(crate) user_entry: Vec<u32>,
     pub(crate) param_errors: u64,
+    /// Occluding spawns refused where no caller could be told (VFX-11).
+    pub(crate) occluder_errors: u64,
     /// `(effect, parameter)` pairs already logged by `param_event_error`.
     pub(crate) param_logged: std::collections::BTreeSet<(u32, u32)>,
     pub(crate) slots: Vec<Slot>,
@@ -364,6 +389,8 @@ pub struct VfxWorld {
     pages: RangeAllocator,
     free_records: Vec<u32>,
     category_use: [u64; 7],
+    /// Particle capacity of the occluding effects, which no category counts.
+    occluding_use: u64,
     /// Scratch for the significance pass: score and slot index.
     ranked: Vec<(f64, usize)>,
     ranked_low: Vec<(f64, usize)>,
@@ -403,12 +430,14 @@ impl VfxWorld {
             dirty_user: Vec::new(),
             user_entry: Vec::new(),
             param_errors: 0,
+            occluder_errors: 0,
             param_logged: Default::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
             pages,
             free_records: (0..MAX_RECORDS).rev().collect(),
             category_use: [0; 7],
+            occluding_use: 0,
             ranked: Vec::new(),
             ranked_low: Vec::new(),
             camera: WorldPos::ORIGIN,
@@ -649,6 +678,9 @@ impl VfxWorld {
             return Err(VfxError::UnknownSystem(spawn.system));
         }
         self.check_params(spawn.system, &spawn.params)?;
+        if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
+            return Err(VfxError::OccluderMismatch);
+        }
         let index = match self.free_slots.pop() {
             Some(index) => {
                 let slot = &mut self.slots[index as usize];
@@ -800,7 +832,7 @@ impl VfxWorld {
             attached += instance.attachment.is_attached() as u32;
             lod1 += (instance.lod == 1) as u32;
             offscreen += (instance.unseen > 0) as u32;
-            asleep += (instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
+            asleep += (!instance.occluding() && instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
         }
         VfxStats {
             running,
@@ -818,6 +850,7 @@ impl VfxWorld {
             material_missing: 0,
             param_rows: self.param_rows(),
             param_errors: self.param_errors,
+            occluder_errors: self.occluder_errors,
         }
     }
 
@@ -857,6 +890,13 @@ impl VfxWorld {
             heap_pages: self.pages.capacity(),
             category_particles: self.settings.budgets,
             tier_scale: self.settings.tier.scale(),
+            occluding_effects: self
+                .slots
+                .iter()
+                .filter_map(|s| s.live.as_ref())
+                .filter(|i| i.occluding())
+                .count() as u32,
+            occluding_particles: self.occluding_use.min(u32::MAX as u64) as u32,
         }
     }
 
@@ -903,7 +943,9 @@ impl VfxWorld {
             } else {
                 instance.unseen.saturating_add(1)
             };
-            let asleep = instance.unseen > OFFSCREEN_GRACE_STEPS;
+            // Occluding smoke never sleeps and ignores tier and LOD (VFX-11 rule 4).
+            let occluding = instance.occluding();
+            let asleep = !occluding && instance.unseen > OFFSCREEN_GRACE_STEPS;
             let params = self.param_base[instance.spawn.system.0 as usize];
             let user = instance
                 .user_entry
@@ -911,7 +953,11 @@ impl VfxWorld {
                 * MAX_USER_PARAMS as u32;
             let start = *instance.start.get_or_insert(self.step);
             let step = (self.step - start).min(u32::MAX as u64) as u32;
-            let scale = scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 };
+            let scale = if occluding {
+                1.0
+            } else {
+                scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 }
+            };
             let mut done = true;
             for (k, run) in instance.runs.iter_mut().enumerate() {
                 let emitter = emitter_of(rows, system, run.row, k);
@@ -989,7 +1035,11 @@ impl VfxWorld {
         let category = self.systems[instance.spawn.system.0 as usize]
             .category
             .index();
-        self.category_use[category] -= instance.charge;
+        if instance.occluding() {
+            self.occluding_use -= instance.charge;
+        } else {
+            self.category_use[category] -= instance.charge;
+        }
         for run in &instance.runs {
             self.pages.free(run.page_first, run.pages);
             self.free_records.push(run.record);
@@ -1005,7 +1055,10 @@ impl VfxWorld {
     }
 
     fn capacities(&self, system: &CompiledSystem, lod: u8) -> Vec<u32> {
-        let scale = self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 };
+        self.capacities_at(system, self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 })
+    }
+
+    fn capacities_at(&self, system: &CompiledSystem, scale: f64) -> Vec<u32> {
         system
             .emitters
             .iter()
@@ -1094,6 +1147,7 @@ impl VfxWorld {
                 out.extend(slots.iter().enumerate().filter_map(|(index, slot)| {
                     let instance = slot.live.as_ref()?;
                     (systems[instance.spawn.system.0 as usize].category == category
+                        && !instance.occluding()
                         && keep(instance))
                     .then_some((instance.score, index))
                 }));
@@ -1197,18 +1251,30 @@ impl VfxWorld {
     fn admit(&mut self, instance: &mut Instance) -> bool {
         let system_index = instance.spawn.system.0 as usize;
         let category = self.systems[system_index].category;
-        let critical = instance.spawn.importance == VfxImportance::Critical;
+        // Occluding smoke starts at full detail whatever the tier, is charged to no category,
+        // and may only be refused by a full heap (VFX-11 rule 4).
+        let occluding = instance.occluding();
+        let critical = occluding || instance.spawn.importance == VfxImportance::Critical;
+        let lods: &[u8] = if occluding { &[0] } else { &[0, 1] };
         loop {
-            for lod in [0u8, 1] {
-                let capacities = self.capacities(&self.systems[system_index], lod);
+            for &lod in lods {
+                let capacities = if occluding {
+                    self.capacities_at(&self.systems[system_index], 1.0)
+                } else {
+                    self.capacities(&self.systems[system_index], lod)
+                };
                 let total: u64 = capacities.iter().map(|c| *c as u64).sum();
                 // Critical effects ignore the category budget at LOD 1 but never at LOD 0.
-                let exempt = critical && lod == 1;
+                let exempt = occluding || (critical && lod == 1);
                 if !exempt && self.over_budget(category, total) {
                     continue;
                 }
                 if let Some(got) = self.try_allocate(&capacities) {
-                    self.category_use[category.index()] += total;
+                    if occluding {
+                        self.occluding_use += total;
+                    } else {
+                        self.category_use[category.index()] += total;
+                    }
                     instance.lod = lod;
                     instance.charge = total;
                     instance.lod_since = self.step;
@@ -1232,17 +1298,21 @@ impl VfxWorld {
                     return true;
                 }
             }
-            let capacities = self.capacities(&self.systems[system_index], 1);
+            let capacities = if occluding {
+                self.capacities_at(&self.systems[system_index], 1.0)
+            } else {
+                self.capacities(&self.systems[system_index], 1)
+            };
             let total: u64 = capacities.iter().map(|c| *c as u64).sum();
             // Make room in the budget: first lower the lowest-scoring running effect of the
             // category that is still at LOD 0.
-            if self.over_budget(category, total) {
+            if !occluding && self.over_budget(category, total) {
                 let lower = self
                     .slots
                     .iter()
                     .enumerate()
                     .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
-                    .filter(|(_, other)| other.lod == 0)
+                    .filter(|(_, other)| other.lod == 0 && !other.occluding())
                     .filter(|(_, other)| critical || other.score < instance.score)
                     .filter(|(_, other)| {
                         self.systems[other.spawn.system.0 as usize].category == category
@@ -1262,7 +1332,12 @@ impl VfxWorld {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
-                .filter(|(_, other)| other.spawn.importance != VfxImportance::Critical)
+                .filter(|(_, other)| {
+                    !matches!(
+                        other.spawn.importance,
+                        VfxImportance::Critical | VfxImportance::Occluding
+                    )
+                })
                 .filter(|(_, other)| critical || other.score < instance.score)
                 .filter(|(_, other)| {
                     !same_category

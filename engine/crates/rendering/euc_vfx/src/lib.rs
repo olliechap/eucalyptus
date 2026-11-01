@@ -24,6 +24,7 @@ pub mod decal;
 pub mod draw;
 mod feature;
 pub mod impact;
+mod occluder;
 mod params;
 pub mod renderers;
 mod settings;
@@ -34,6 +35,7 @@ mod world;
 #[cfg(feature = "tools")]
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
+pub use occluder::Occluder;
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use decal::{
     DecalPool, DecalPoolStats, DecalSet, DecalVariant, DECAL_FADE_S, DEFAULT_DECAL_POOL,
@@ -124,6 +126,11 @@ pub enum VfxError {
     ParamIdCollision { first: String, second: String },
     #[error("the effect's kernel reads {found} user parameters; at most {max} are allowed")]
     TooManyUserParams { found: usize, max: usize },
+    /// `Occluding` with no `occluder`, or an occluder on another importance (VFX-11).
+    #[error("an occluding effect needs an occluder, and only an occluding effect takes one")]
+    OccluderMismatch,
+    #[error("effect instance {0:?} is not an occluding effect")]
+    NotOccluding(VfxInstanceId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

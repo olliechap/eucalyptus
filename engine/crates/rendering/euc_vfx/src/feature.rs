@@ -654,6 +654,20 @@ impl Vfx {
         self.lock().world.set_param(id, param, value)
     }
 
+    /// Replaces a running occluding effect's volume; drawn from the next frame (VFX-11).
+    pub fn set_occluder(
+        &self,
+        id: VfxInstanceId,
+        occluder: crate::Occluder,
+    ) -> Result<(), VfxError> {
+        self.lock().world.set_occluder(id, occluder)
+    }
+
+    /// The occluding effects running now, for tools and tests.
+    pub fn occluders(&self) -> Vec<(VfxInstanceId, crate::Occluder)> {
+        self.lock().world.occluders()
+    }
+
     /// A loaded effect's user parameters.
     pub fn params_of(&self, system: VfxSystemId) -> Vec<crate::ParamInfo> {
         self.lock().world.params_of(system)
