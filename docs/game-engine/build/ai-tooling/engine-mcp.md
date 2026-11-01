@@ -336,6 +336,274 @@ metadata`, every workspace crate below L6 with a normal, build or target-specifi
 implicit feature, or `euc_agent_surface/<feature>`; the weak `?/` form is allowed). Unit tests
 cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the workspace.
 
+### MCP-17 New games as standalone repositories
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | BUILD-15 | review |
+
+**Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
+as its own repository, as AGENTS.md says games now live, instead of a folder under
+`engine/games/` and a member of the engine workspace: a workspace `Cargo.toml` whose
+`[workspace.dependencies]` pin the engine by git `rev` (the commit the tool runs from, or one the
+caller names), `rust-toolchain.toml`, `.cargo/config.toml` with `git-fetch-with-cli`, the game
+crate as now, `docs/engine-improvements.md`, and a README with BUILD-15's prerequisites. The
+in-workspace mode stays for the engine's own tests. The studio's project model, which scans
+`engine/games/`, needs a matching change in the studio repository; this WP names the files it
+writes and the `game.ron` field that records the engine `rev`, so the studio can follow.
+
+**Spec.** The engine-mcp spec's `games_*` tools; `docs/game-engine/new-game.ron`; BUILD-15.
+Background (optional, outside this repository): 2D note 01.
+
+**Built.** `NewGame::create_repository` and `Plan::in_repository` (`euc_knowledge`),
+`GameTarget` and `create_game`'s target (`euc_engine_mcp`), and `games_create`'s `repository`,
+`engine_rev`, `engine_git` and `in_workspace` (both tools at version 2). Files at the repository
+root: the game crate's as before, `Cargo.toml` (also the workspace), `rust-toolchain.toml`,
+`.cargo/config.toml` and `.gitignore` (`REPOSITORY_FILES`), the engine's files read from the
+pinned commit, and its `Cargo.lock` when that commit has one (every commit from BUILD-17 on has
+one; the copy logic did not change). `game.ron`'s `engine` field records `git` and `rev`. Starter
+tasks go on the repository's own board. `new_game::repository` checks the URL, the default
+commit (on a remote-tracking branch), and that the folder is outside the engine checkout and its
+worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,
+`the_default_engine_commit_must_be_on_a_remote_branch`,
+`engine_refs_are_full_commits_at_urls_without_credentials` and
+`games_are_made_as_their_own_repositories`.
+A repository made this way from a local copy of the engine passed `cargo check --all-targets`.
+
+### MCP-18 Starter templates from their own repositories, and the `2d_top_down` starter
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | review |
+
+Revised after the starter-repository ruling (`reviews/mcp18-starter-repo-decision.md`): Ollie
+moved the 2D starter to `olliechap/eucalyptus-2d-starter` on 2026-10-30, so the engine keeps only
+what `games_create` needs. PR #261's engine crate, `test templates` step and `check-deps` guard
+were never merged and are not added.
+
+**Goal.** A starter template with code is a game-shaped crate in a repository of its own, tested
+by its own checks at the engine commit it pins. `games_create` reads it at the commit
+`new-game.ron` records, copies it into a new game with the game's names, and pins the game by
+default to the engine commit the starter pins, so the game starts from a pair that was tested
+together. The first is `2d_top_down`: a walker on a generated map with a follow camera, drawn on
+the pixel canvas, with one sim on the fixed tick that Play's Simulate and the window both run.
+The engine's own proof of the 2D opt-outs stays its client-level steps and `LEAN` rows
+(KERN-16, AUD-12); the engine's CI does not build the starter.
+
+**Read first.** `euc_knowledge/src/new_game/` (`scaffold.rs`: `create`, `create_repository`,
+`cargo_toml`, `pin_manifest`, `lean_crates`, `game_progress`; `repository.rs`: `EngineRef`,
+`check_git_url`, `git_file`, `check_commit`; `data.rs`: `Template`; `check.rs`);
+`euc_engine_mcp/src/games.rs`; `docs/game-engine/new-game.ron` (`templates`);
+`xtask/src/server.rs` (`LEAN`); `docs/games.md` ("2D games"); the starter repository's README.
+
+**Change.**
+- `Template` gains `source: Option<TemplateSource>` (`git`, `rev`, `engine`) and `settings:
+  BTreeMap<String, SettingValue>`, both `#[serde(default)]`. A template's settings apply after
+  the answers'. `new-game.ron`'s `2d_top_down` names the starter repository, the merge commit of
+  its first PR, and engine commit `580cad17`, which that commit pins; it sets
+  `snd.cook_opus: false`.
+- `templates.rs`: the starter is fetched by commit into a bare cache,
+  `.eucalyptus/templates/<id>.git` under the engine root (`git fetch --depth 1 <git> <rev>`),
+  only when `git cat-file -e <rev>^{commit}` says it is missing, so a starter used once works
+  offline. Git runs with `GIT_TERMINAL_PROMPT=0`, a 120 s timeout and no token; its own
+  credential helpers apply. A failure names the URL and commit and how to give git a credential.
+  One retry when git reports a lock. Reads are `ls-tree` and `show` of that exact commit. A game
+  gets the starter's `Cargo.toml`, `src/`, `tests/`, `examples/` and `content/`, and nothing
+  else.
+- Engine commit rules. By default a game from a template with a source is pinned to the engine
+  commit the starter pins (`source.engine`); other games keep MCP-17's default. A fetched starter
+  whose manifest pins another commit than `new-game.ron` records is refused. An explicit
+  `engine_rev` that does not descend from the starter's commit is refused; one that does is
+  allowed with a warning that names both commits, in `games_plan` and `games_create`. A game in
+  the engine's workspace gets the same kind of warning, as it builds against the working tree.
+- Lock. At the starter's engine commit with the default engine URL the game gets the starter's
+  `Cargo.lock`, with the placeholders filled so its root package is the game's crate. Otherwise
+  it gets the engine's `engine/Cargo.lock` at that commit (BUILD-17), as MCP-17 does.
+- The scaffold strips the starter manifest's `[workspace]`, `[workspace.*]`, `[patch]` and
+  `[profile]` tables. In a repository, `pin_manifest` writes the game's workspace: an engine
+  crate's line leaves default features out when the engine's line or the starter's does, and
+  keeps the `features` the starter's line lists; `.workspace = true` package lines take the
+  engine's values at the game's commit.
+- `game.ron` gains `template_source: Option<StarterRef>` (`git`, `rev`), so a game says which
+  starter it came from. `game_progress` compares the game's `src/` with that starter commit from
+  the cache, and counts the game as having code when the commit is not cached.
+- `games_create` and `games_plan` gain `template_git` (an `https` URL, or `file://` for a local
+  clone) and `template_rev` inputs, for trying a starter branch before a bump and for working
+  offline. `games_plan` never fetches: it shows the starter, whether its commit is cached, the
+  default engine commit and any warning.
+- `cargo_toml` writes `euc_client = { workspace = true, features = ["default"] }` when the
+  engine's workspace line for `euc_client` is lean, which `engine/Cargo.toml` now makes it, so a
+  game made without starter code has the features it has today.
+- `slug` refuses a name whose crate starts with `template_`.
+- `check.rs` checks formats only, with no network: `source.git` is `https` with no user name or
+  port (`file://` only through the overrides), and `rev` and `engine` are full commit ids; a
+  template setting is in the catalogue; no key is set by both a template and an answer option
+  that can pick it.
+- `xtask/src/server.rs`: `LEAN` rows for `euc_gameplay_topdown` and `euc_tilemap`, as regression
+  guards against the world crates and Opus reaching what a 2D game builds on.
+- Docs: the engine-mcp spec's Implementation status and its Resolution line; `docs/games.md`
+  "2D games" and the starter bump; `progress.md` row 48.
+
+**API.**
+
+```rust
+// euc_knowledge::new_game
+pub struct TemplateSource { pub git: String, pub rev: String, pub engine: String }
+pub struct StarterRef { pub git: String, pub rev: String }
+pub struct Starter { pub template: String, pub source: StarterRef, pub engine: Option<String> }
+pub struct StarterFiles { pub files: Vec<(String, String)>, pub lock: Option<String>, pub engine: String }
+impl NewGame {
+    pub template_git: Option<String>;   // fields: the overrides
+    pub template_rev: Option<String>;
+    /// The template's starter, with the overrides; `None` without a source. No network.
+    pub fn starter(&self, template_id: &str) -> Result<Option<Starter>, NewGameError>;
+    pub fn starter_cached(&self, starter: &Starter) -> bool;
+    /// The engine commit it pins, as recorded or from the cache. No network.
+    pub fn starter_engine(&self, starter: &Starter) -> Option<String>;
+    /// Its files, fetched into the cache when missing.
+    pub fn starter_files(&self, starter: &Starter) -> Result<StarterFiles, NewGameError>;
+    /// `Ok(None)` at the starter's commit, `Ok(Some(warning))` for a descendant, else refused.
+    pub fn check_starter_engine(&self, starter: &Starter, pinned: &str, engine: &EngineRef)
+        -> Result<Option<String>, NewGameError>;
+}
+pub fn template_placeholders(id: &str, plan: &Plan) -> [(String, String); 5];
+pub fn fill_template(text: &str, id: &str, plan: &Plan) -> String;
+pub fn pin_manifest(crate_toml: &str, engine: &EngineRef, engine_manifest: &str)
+    -> Result<String, String>;
+// Created gains `warnings: Vec<String>`; GameManifest gains `template_source`.
+```
+
+The placeholders, longest first, each valid where it stands so the starter builds as it is:
+`TEMPLATE_<ID>` (the content variable), `plugin_name("template-<id>")` (the plugin type),
+`template_<id>` (the package), `template-<id>` (the program and plugin name), and
+`"Template Game Name"` as a whole Rust string literal only, replaced by the name written with
+`{:?}`.
+
+The starter (in its own repository): `sim.rs` with `Sim { world, walker, prev, tick }`, `new`,
+`step` and `presented`; `lib.rs` with the plugin, which owns the run's one `Sim` and a `move`
+slot and steps it on `FramePhase::Tick`, and `game_app`; `view.rs`, the window, which runs that
+app, sets `move`, steps it for the ticks Play allows and draws the plugin's `Sim` with
+`presented(alpha)`; `main.rs`, the program.
+
+**Steps.**
+1. The starter repository's first PR, with its check script (done: starter `main` at
+   `67d70b5c`).
+2. `TemplateSource`, the fetch and cache, `starter_files` and the engine commit rules.
+3. The scaffold: strip and re-pin, the lock, `template_source`, `game_progress`.
+4. `games.rs`: the default pin, the overrides and the warnings; `check.rs`; `new-game.ron`.
+5. The `LEAN` rows and the docs.
+
+**Tests.** No test reaches the network: each builds a starter fixture in a temporary `git init`
+repository (placeholders, its own workspace and `[profile]`, a lock, and files a game does not
+get) with `uploadpack.allowAnySHA1InWant`, read through a `file://` `template_git`.
+`a_game_from_a_template_has_no_placeholders_left` (in the workspace and as a repository, from a
+name holding a quote and a backslash; only the copied paths; the stripped and re-pinned
+manifests; the starter's lock with the game's crate; `template_source`; `game_progress`),
+`a_starter_is_fetched_once_and_then_read_from_the_cache` (planning fetches nothing; the recorded
+commit, not the newest; offline from the cache; a failed fetch's message),
+`the_engine_commit_must_descend_from_the_starters` (newer warns and gets the engine's lock; older
+is refused and writes nothing; another URL does not get the starter's lock; a wrong recorded
+engine commit is refused), `starter_sources_are_checked_without_the_network`,
+`a_starter_manifest_loses_its_workspace`, `template_settings_are_saved`,
+`pin_manifest_keeps_features`, `non_template_games_keep_default_features`, and in
+`euc_engine_mcp` `a_template_with_starter_code_pins_its_starters_engine_commit` (the default
+pin, the warning, the block, the `template_rev` error and a made game).
+
+**Settings.** None new; the template sets `snd.cook_opus`.
+When MCP-18 is next opened: APIPE-19 names a follow-up here, the starter writing
+`cook.color_images: "exact"` with a scaffold test, which makes MCP-18 depend on APIPE-19.
+
+**Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; the starter repository's
+`scripts/check.sh` passes at the commit `new-game.ron` names; a game made by `games_create` from
+`2d_top_down` with a name holding a quote and a backslash, as its own repository at the
+starter's engine commit, passes `cargo metadata --locked`, `cargo test`, `cargo clippy
+--all-targets -- -D warnings` and `cargo run -- --shot shot.png` on lavapipe, and `cargo tree -e
+normal,dev` in it lists none of the world crates or Opus. `cargo run -p xtask -- ci`.
+
+**Review.** No game's content, names, text or art in the engine or the starter; nothing in the
+engine depends on the starter repository being reachable except making a game whose commit is
+not cached; no token is written or passed; games made without starter code build with the same
+features as before.
+
+**Spec.** The engine-mcp spec's `games_*` tools and "Open question: how starters stay correct";
+`docs/game-engine/new-game.ron`; GAME-33; REND-22; KERN-16; AUD-12; MCP-17.
+Background (optional, outside this repository): 2D note 03.
+
+### MCP-19 Settings tools for a game in its own repository
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-17 | todo |
+
+**Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
+which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
+a game-scoped setting is refused when the project is a game's own repository (MCP-17). They find
+the game by its `game.ron` instead: the project root's own `game.ron` with an `engine` field is
+the game, and its `config/` holds its values; `engine/games/` stays for in-workspace games. The
+module catalogue comes from the engine at the game's `engine` rev, not from the game's
+repository, which has no module specs. Tests cover both layouts.
+
+**Spec.** The engine-mcp spec's `settings_*` tools; `docs/game-engine/settings.md`; MCP-17.
+
+### MCP-20 The engine's tools in a game's repository
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-17 | todo |
+
+**Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
+agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
+`eucalyptus-mcp` built from the game's pinned engine rev (for example installed with
+`cargo install --git <engine_git> --rev <rev> euc_engine_mcp`, or from a path the README names),
+with `--root` set to the game's repository, and the README says how to install and update it
+when the rev moves. Which tools work against a game's repository (settings after MCP-19, tasks
+on the game's own board, sessions) is listed; tools that need the engine's specs read them from
+the pinned rev. No credential is written. Tests check the written `.mcp.json` names the same rev
+as `Cargo.toml`. The repository scaffold also writes `clippy.toml` (and `rustfmt.toml`) from the
+pinned commit, beside `rust-toolchain.toml`, so the determinism lists a starter's
+`disallowed_methods = "deny"` relies on hold in the game.
+
+**Spec.** The engine-mcp spec's server setup; `docs/agents.md`; `docs/games.md`; MCP-17.
+
+### MCP-21 Starter compatibility check and bump
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | MCP-18 | review |
+
+**Scope.** A starter is tested only at the engine commit it pins, so a breaking engine change is
+otherwise found only when someone makes a game. `xtask starter-check <id>` fetches the starter
+at the commit `new-game.ron` records (through MCP-18's cache), and builds and tests it against
+the engine working tree through `[patch."<engine git>"]` path overrides, with `world` and Opus
+off as the starter has them, including `--shot`. It needs the network and a credential, so it is
+not a `pre-merge.ron` step: it is a `nightly.ron` entry once a nightly job runs (skipped with a
+message when the fetch fails offline), and the P3c gate runs it at the gate commit. It runs
+before a bump and before an engine change that touches API a starter uses. The bump procedure is
+written in `docs/games.md` (or a short `docs/starters.md` linked from it): move every engine
+`rev` in the starter, take that commit's `engine/Cargo.lock` and build (no bare
+`cargo update`), refresh the starter's lean list from the engine's `euc_client` `LEAN` row, run
+its check script and merge; then an engine PR moves `new-game.ron`'s `rev` and `engine` (and its
+`settings`, if the starter's needs changed). Tests use a `file://` fixture starter.
+
+**Spec.** The engine-mcp spec's "Open question: how starters stay correct";
+`reviews/mcp18-starter-repo-decision.md`; MCP-18.
+
+**Built.** `xtask/src/starter.rs`: `starter-check <id> [--template-git URL] [--template-rev REV]
+[--skip-offline]` writes the starter's copied files to `target/starter-check/<id>/` with a
+`[patch."<engine git>"]` table for every engine crate in `engine/Cargo.toml`, the engine's lock
+and a `.cargo/config.toml` with `[net] git-fetch-with-cli = true`, and runs (each cargo step with
+`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and null stdin) `test`, `clippy --all-targets -D warnings`, `run -- --shot` and `tree -e normal,dev`
+against the `euc_client` `LEAN` row. `ci/nightly.ron` runs it for `2d_top_down` with
+`--skip-offline`. A skipped run proves nothing: the P3c gate and every bump run starter-check
+without --skip-offline, and only `starter-check <id>: ok` counts. --skip-offline covers only
+fetching the starter; a Cargo network failure still fails the check. `docs/starters.md` has the check and the bump procedure, linked from
+`docs/games.md`. Tests cover the manifest patching, the arguments, the lean check, the no-prompt
+environment, preparing the check folder from a `file://` starter, a starter that cannot be
+fetched (failed, or skipped with `--skip-offline`) and a template with no starter;
+the real run against the working tree passed in about two minutes. Deviation: the cargo steps are not
+run on a `file://` fixture in a test, since a build of the engine inside a test would take
+minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

@@ -12,9 +12,18 @@ use std::time::Duration;
 
 use crate::command::{CommandList, PassMark};
 use crate::lost::LossState;
+use crate::readback::{ReadbackRing, RingSlice};
+
 use crate::staging::{self, StagingRing};
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
 use crate::RhiError;
+
+/// An in-stream readback's size and the copy that fills its slice (the chunk buffer, the
+/// slice's offset).
+pub(crate) type InStreamRead<'a> = (
+    u64,
+    &'a mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::Buffer, u64),
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum QueueKind {
@@ -31,6 +40,9 @@ pub(crate) struct Timeline {
     /// Every upload's staging; each submit closes its open chunks and runs its pending copies
     /// first.
     pub(crate) staging: Arc<StagingRing>,
+    /// Every readback's chunks; each submit closes its open chunks and runs its pending copies
+    /// right after staging's.
+    pub(crate) readback: Arc<ReadbackRing>,
     /// Serial of the newest submit; 0 before any.
     submitted: Mutex<u64>,
     completed: Arc<AtomicU64>,
@@ -62,6 +74,7 @@ impl Timeline {
         queue: wgpu::Queue,
         errors: Arc<ErrorLog>,
         staging: Arc<StagingRing>,
+        readback: Arc<ReadbackRing>,
         completed: Arc<AtomicU64>,
         loss: Arc<LossState>,
     ) -> Self {
@@ -70,6 +83,7 @@ impl Timeline {
             queue,
             errors,
             staging,
+            readback,
             submitted: Mutex::new(0),
             completed,
             indices: Mutex::new(VecDeque::new()),
@@ -156,29 +170,55 @@ impl Timeline {
         buffers: Vec<wgpu::CommandBuffer>,
         passes: Vec<PassMark>,
     ) -> u64 {
+        self.submit_marked_reading(buffers, passes, None).0
+    }
+
+    /// As [`Self::submit_marked`], and when `read` is given, places an in-stream readback slice
+    /// of its bytes under the submit lock and records its copy as the submit's last command
+    /// buffer, so no other submit or frame end can map the slice's chunk before the copy is
+    /// submitted. Returns the slice too, or `None` when nothing was submitted or the slice
+    /// could not be placed.
+    pub(crate) fn submit_marked_reading(
+        &self,
+        buffers: Vec<wgpu::CommandBuffer>,
+        passes: Vec<PassMark>,
+        read: Option<InStreamRead<'_>>,
+    ) -> (u64, Option<RingSlice>) {
         if self.is_lost() {
-            return 0;
+            return (0, None);
         }
         if staging::inside_fill() {
             self.errors.report(
                 ValidationKind::EncoderState,
                 "submit inside a staging fill closure",
             );
-            return 0;
+            return (0, None);
         }
         let Ok(mut submitted) = self.submitted.lock() else {
-            return 0;
+            return (0, None);
         };
         if self.is_lost() {
-            return 0;
+            return (0, None);
         }
-        let index = match self.staging.before_submit() {
-            Some(uploads) => self.queue.submit(std::iter::once(uploads).chain(buffers)),
-            None => self.queue.submit(buffers),
+        let (slice, copy) = match read {
+            Some((bytes, record)) => match self
+                .readback
+                .alloc_in_stream(bytes, |e, b, o| record(e, b, o))
+            {
+                Ok((slice, copy)) => (Some(slice), Some(copy)),
+                Err(_) => (None, None),
+            },
+            None => (None, None),
         };
+        let uploads = self.staging.before_submit();
+        let reads = self.readback.before_submit();
+        let index = self
+            .queue
+            .submit(uploads.into_iter().chain(reads).chain(buffers).chain(copy));
         *submitted += 1;
         let serial = *submitted;
         self.staging.after_submit(serial);
+        self.readback.after_submit(serial);
         let completed = Arc::clone(&self.completed);
         let loss = Arc::clone(&self.loss);
         self.queue.on_submitted_work_done(move || {
@@ -199,16 +239,17 @@ impl Timeline {
                 indices.pop_front();
             }
         }
-        serial
+        (serial, slice)
     }
 
-    /// Ends the staging ring's frame at the newest serial, inside the submit lock so no submit
-    /// can use a pinned chunk once its map is issued.
+    /// Ends the staging and readback rings' frames at the newest serial, inside the submit lock
+    /// so no submit can use a pinned chunk once its map is issued.
     pub(crate) fn end_staging_frame(&self) {
         let Ok(submitted) = self.submitted.lock() else {
             return;
         };
         self.staging.end_frame(*submitted);
+        self.readback.end_frame(*submitted);
     }
 
     /// Checks for finished work without blocking.

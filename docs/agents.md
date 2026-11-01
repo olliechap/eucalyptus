@@ -130,7 +130,7 @@ from another machine through a tunnel you set up.
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
 | | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |
 | `games` | `games_questions`, `games_plan`: the new-game questions, and a dry run of what an answer set makes | `catalogue.read` |
-| | `games_create`: make the game, its settings and its starter tasks; refuses a folder that exists | `asset.write` |
+| | `games_create`: make the game as its own repository on one engine commit (or under `engine/games/` with `in_workspace`), its settings and its starter tasks; a template with starter code is read from its starter repository (`template_git`, `template_rev` override it) and pins the starter's engine commit by default; refuses a folder with files in it | `asset.write` |
 | `editor` | `editor_status`: whether a person's studio is open on the project and lets agents drive it, and what they have open | `catalogue.read` |
 | | While a studio serves ([below](#with-the-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
 | `collab` | While a studio serves: `collab_status`, `collab_changelists`, `collab_check`, `collab_comments`: changed files, locks, changelists, the pre-submit checks run without committing, and review comments | `asset.read` |
@@ -152,6 +152,9 @@ Settings come from the `.settings.ron` file beside each module spec
 ([settings.md](game-engine/settings.md)). `settings_set` refuses a setting the engine does not
 read yet and says which phase brings it, and it returns any rule the new values break. The
 studio's Settings page saves through the same tool.
+
+A game lives in its own repository and depends on the engine by git; [games.md](games.md) says how
+to set that up, from the `rev` pin to the system packages.
 
 Every tool checks its arguments against its JSON Schema first. Errors name the field and say what
 to do next, for example ``invalid input at `/components/Health`: unknown field; expected one of:

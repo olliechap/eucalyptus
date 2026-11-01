@@ -386,6 +386,184 @@ spawn parameter. The milestone is a placeholder for a person to set.
 **Spec.** Public API sketch (`set_param`); Impact system; gameplay-framework row of Integration
 points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
 
+### VFX-19 CPU particles on the canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | REND-19 | review |
+
+**Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
+streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
+crate a 2D build links without the 3D stack.
+
+**Read first.** The VFX spec's Crate(s) field and scope (this is not the GPU particle system and not
+its CPU simulation target); `euc_vfx/Cargo.toml` (it depends on `euc_physics` and `euc_materials`,
+which KERN-16 keeps out of a 2D build, so it cannot host this); `euc_client/Cargo.toml` (`world`)
+and KERN-16's closure list in `xtask`; `engine/layers.ron` (the `euc_vfx` → `euc_renderer` peer
+edge is the pattern); `euc_renderer`'s canvas after REND-19 (`CanvasQuad`, `CanvasBlend`,
+`CanvasFrame`, REND-18's `rotated`); `euc_math::HashRng`; the math spec's 2D convention.
+Background (optional, outside this repository): 2D note 11.
+
+**Change.** A new crate `engine/crates/rendering/euc_vfx_canvas` (`side = "client"`, `ships =
+true`, workspace package keys and lints like `euc_vfx`), depending on `euc_math`, `euc_reflect`,
+`serde` and `euc_renderer` only; `engine/Cargo.toml` (member and `[workspace.dependencies]`); `engine/layers.ron`
+(`"euc_vfx_canvas": 3` and the peer `("euc_vfx_canvas", "euc_renderer")`, with a comment naming
+VFX-19); `euc_renderer`'s `CanvasBlend`, which REND-19 merged without serde, gains
+`Serialize`, `Deserialize` and `Reflect` derives (the renderer already depends on `euc_reflect`;
+`serde` joins its dependencies) so `CanvasParticleDesc` can carry it; the VFX spec's Crate(s),
+Depends on, scope paragraph and Implementation status; the renderer spec's Used by (the new edge)
+and Pixel canvas subsection (the derives); `progress.md` VFX row.
+
+**API.**
+
+```rust
+// euc_vfx_canvas
+/// How one kind of particle moves and looks over its life, as data: a game keeps it in a RON
+/// file or an asset and the studio can edit it, so it holds no GPU handle (the texture is given
+/// to `add_kind`). Distances are world metres (x right, y down, the math spec's 2D convention),
+/// times seconds, angles radians from +x toward +y (clockwise on screen); `push_quads` turns
+/// metres into canvas pixels with the `pixels_per_metre` it is given. Frame rectangles are
+/// texels, drawn one texel to a pixel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CanvasParticleDesc {
+    /// Frames over life, in order, as x, y, width and height in texels; one entry for a still
+    /// sprite.
+    pub frames: Vec<[u32; 4]>,
+    /// Life, min and max.
+    pub life: [f32; 2],
+    /// Launch speed, min and max.
+    pub speed: [f32; 2],
+    /// Launch direction and the spread either side of it.
+    pub angle: f32,
+    pub spread: f32,
+    /// Acceleration, y down.
+    pub gravity: [f32; 2],
+    /// Fraction of speed lost per second, as `exp(-drag * dt)`.
+    pub drag: f32,
+    /// Spin, min and max, radians per second.
+    pub spin: [f32; 2],
+    /// Tint over life: evenly spaced keys in linear RGBA, interpolated.
+    pub tint: Vec<[f32; 4]>,
+    pub blend: CanvasBlend,
+}
+
+/// A kind ready to draw: its description and the canvas texture its frames are in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasParticleKind {
+    pub desc: CanvasParticleDesc,
+    pub texture: CanvasTexture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParticleKindId(pub u32);
+
+/// Every live particle of a game's canvas, with a fixed capacity.
+pub struct CanvasParticles { /* private */ }
+impl CanvasParticles {
+    pub fn new(seed: u64, capacity: usize) -> Self;
+    pub fn add_kind(&mut self, kind: CanvasParticleKind) -> ParticleKindId;
+    /// Spawns `count` at `at`; `angle` overrides the kind's direction (an emitter's facing).
+    pub fn burst(&mut self, kind: ParticleKindId, at: [f32; 2], count: u32, angle: Option<f32>);
+    /// Moves, ages and retires particles by `dt`.
+    pub fn step(&mut self, dt: f32);
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    /// Particles not spawned because the capacity was full, since creation.
+    pub fn dropped(&self) -> u64;
+    /// Pushes one quad per particle, oldest first, with its top-left at
+    /// `floor(position × pixels_per_metre) - floor(origin × pixels_per_metre) - size / 2` (snapped in world space, as GAME-33's camera snaps); `origin` is the
+    /// world point, in metres, at the canvas's top-left.
+    pub fn push_quads(&self, frame: &mut CanvasFrame, origin: [f32; 2], pixels_per_metre: f32);
+}
+
+/// A steady source: `rate` particles a second at `at`, carrying the fraction between steps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasEmitter {
+    pub kind: ParticleKindId,
+    pub rate: f32,
+    pub at: [f32; 2],
+    pub angle: Option<f32>,
+    carry: f32,
+}
+impl CanvasEmitter {
+    pub fn new(kind: ParticleKindId, rate: f32, at: [f32; 2]) -> Self;
+    pub fn step(&mut self, particles: &mut CanvasParticles, dt: f32);
+}
+```
+
+**Steps.**
+1. The crate and its edges, as in Change. `euc_vfx_canvas` never depends on `euc_vfx`, and
+   `euc_vfx` does not depend on it.
+   Stepping (`burst`, `step`, the emitter) uses `euc_math` types only and lives in its own
+   module; only `push_quads` and `CanvasParticleKind` touch `euc_renderer`, so the stepping can
+   later move to a crate without the renderer if a game needs it on a server.
+2. Each spawn draws its life, speed, angle and spin from `HashRng::new(seed)`, with `a` the spawn
+   index (counted over the system's life, dropped spawns included) and one `StreamId` per field as
+   `purpose`. So a dropped or retired particle never shifts another's values.
+3. `step`: semi-implicit Euler (velocity from gravity, drag as `exp(-drag * dt)`, then position),
+   age, then retire the dead with a stable `retain`, so drawing stays in spawn order. Storage for
+   `capacity` particles is allocated in `new`; `burst`, `step` and `push_quads` allocate nothing
+   beyond the frame's quad list.
+4. `push_quads`: the frame from the life fraction, the tint from the keys, rotation by REND-18's
+   `rotated` about the quad's centre, `blended(kind.blend)`, and the top-left at
+   `floor(position × pixels_per_metre) - floor(origin × pixels_per_metre) - size / 2` (integer `size / 2`), so particles snap with tiles and
+   sprites when the camera slides by part of a pixel. A `pixels_per_metre` that is not finite and
+   positive draws nothing, and nor does a particle whose position is not finite.
+5. A full buffer drops new spawns and counts them; it never evicts.
+6. Cosmetic only: no simulation reads it. Results repeat on one machine and build, but are not
+   bit-identical across platforms (it uses the platform's `exp`, `sin` and `cos`); the spec says
+   so.
+
+**Tests.**
+- `same_seed_same_particles` (two runs of 120 steps give equal quads).
+- `stepping_in_halves_matches_whole_steps_closely` (two 1/120 s steps against one 1/60 s step,
+  within 0.5 px at 16 pixels per metre over a second, documented as the integrator's tolerance).
+- `spawns_do_not_shift_when_one_is_dropped`.
+- `gravity_is_y_down_and_angle_zero_moves_right`.
+- `particles_retire_at_end_of_life`.
+- `full_capacity_drops_and_counts`.
+- `quads_snap_to_whole_pixels_and_carry_blend` (at 16 pixels per metre, a particle at 1.5 m draws
+  at pixel 24 with the origin at 0).
+- `emitter_rate_carries_fractions` (rate 1.5 over 4 steps of 1 s gives 6).
+- `desc_round_trips_through_ron` (a `CanvasParticleDesc` written and read back is equal).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_vfx_canvas`; `cargo tree -p euc_vfx_canvas -e normal` lists none of
+KERN-16's 2D-forbidden crates (`euc_char_render`, `euc_lighting`, `euc_env_render`,
+`euc_materials`, `euc_vfx`, `euc_physics`, `euc_geometry`, `euc_weather`, `rapier3d`);
+`cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No graph and no GPU code; no `thread_rng` or wall clock; nothing in a sim crate depends on it.
+- The spec states it is separate from the GPU system's CPU simulation target.
+- `engine/layers.ron` is protected: the architect (or a delegated reviewer's protected-area review)
+  approves the row and the peer edge, and both module specs name the edge.
+
+**Built.** `engine/crates/rendering/euc_vfx_canvas` with the API above, its workspace member and
+dependency, and the `layers.ron` row and `("euc_vfx_canvas", "euc_renderer")` peer edge, each with
+a VFX-19 comment. Spawning and stepping live in `sim.rs`, on `euc_math` and the description's
+motion fields; `blend` splits off if the stepping moves to a crate without the renderer.
+`CanvasBlend` derives `Serialize`, `Deserialize` and `Reflect` in `euc_renderer`'s
+`canvas/blend.rs`, which gains its `serde` dependency. `cargo tree -p euc_vfx_canvas -e normal`
+lists none of KERN-16's 2D-forbidden crates. Tested by the nine tests above and
+`spin_turns_quads_clockwise_about_their_centre`. A kind id this system did not hand out spawns
+nothing. The VFX spec's Crate(s), Depends on, scope and Implementation status, the renderer spec's
+Used by and Pixel canvas subsection, and the `progress.md` VFX row say so.
+Review fixes (`reviews/vfx19-pr267-review.md`): quads snap in world space, as GAME-33's
+`FollowCamera2d` does (R1; the plan's `round((position - origin) × pixels_per_metre)` drifted a
+pixel against tiles in 15 of 32 sub-pixel camera positions); `burst` spawns up to the free space
+and counts the rest as dropped at once, and an emitter skips a rate times step that is not finite
+and positive (R2); `push_quads` skips broken scales, origins and positions (N1); the slide test compares against `euc_gameplay_topdown::world_to_px` (a dev-dependency) at three positions on both axes with an odd frame, and fails with the old rounding put back (R3); the crate denies the
+determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
+`quads_snap_with_the_camera_when_it_slides_by_part_of_a_pixel`,
+`a_huge_burst_into_a_full_set_is_counted_at_once`, `an_emitter_ignores_a_broken_rate_or_step`,
+`broken_positions_and_scales_draw_nothing`, `drag_slows_by_its_exponential`,
+`headings_spread_either_side_and_streams_are_separate` and
+`retiring_keeps_the_survivors_in_spawn_order` (N3). Follow-ups: an `euc_vfx_canvas` row in
+`server::LEAN` (N5); the floor rule in `euc_math`, shared by the camera, sprites and particles, a
+per-kind draw scale, and age offsets for spawns within one emitter step (N6).
+
 ## Module rules for implementers
 
 1. Cosmetic randomness is seeded; the same seed gives the same particles at any frame rate.

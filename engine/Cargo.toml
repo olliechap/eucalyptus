@@ -15,6 +15,7 @@ members = [
     "crates/assets/euc_asset_db",
     "crates/assets/euc_io",
     "crates/assets/euc_compress",
+    "crates/assets/euc_asset_format",
     "crates/assets/euc_asset_pipeline",
     "crates/rendering/euc_rhi",
     "crates/rendering/euc_renderer",
@@ -22,6 +23,7 @@ members = [
     "crates/rendering/euc_post",
     "crates/rendering/euc_vfx",
     "crates/rendering/euc_vfx_graph",
+    "crates/rendering/euc_vfx_canvas",
     "crates/rendering/euc_geometry",
     "crates/rendering/euc_char_render",
     "crates/rendering/euc_lighting",
@@ -47,6 +49,7 @@ members = [
     "crates/gameplay/euc_settings",
     "crates/gameplay/euc_gameplay",
     "crates/gameplay/euc_gameplay_grid",
+    "crates/gameplay/euc_gameplay_topdown",
     "crates/gameplay/euc_gameplay_camera",
     "crates/gameplay/euc_gameplay_weapons",
     "crates/gameplay/euc_script",
@@ -74,6 +77,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -89,13 +93,17 @@ euc_ecs = { path = "crates/core/euc_ecs" }
 euc_asset_db = { path = "crates/assets/euc_asset_db" }
 euc_io = { path = "crates/assets/euc_io" }
 euc_compress = { path = "crates/assets/euc_compress" }
-euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline" }
+euc_asset_format = { path = "crates/assets/euc_asset_format" }
+# Opus is a default feature of the audio crates and the asset pipeline (AUD-12); each workspace
+# crate names the features it needs, so a game that turns Opus off is not overruled here.
+euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
 euc_rhi = { path = "crates/rendering/euc_rhi" }
 euc_renderer = { path = "crates/rendering/euc_renderer" }
 euc_materials = { path = "crates/rendering/euc_materials" }
 euc_post = { path = "crates/rendering/euc_post" }
 euc_vfx = { path = "crates/rendering/euc_vfx" }
 euc_vfx_graph = { path = "crates/rendering/euc_vfx_graph" }
+euc_vfx_canvas = { path = "crates/rendering/euc_vfx_canvas" }
 euc_geometry = { path = "crates/rendering/euc_geometry" }
 euc_char_render = { path = "crates/rendering/euc_char_render" }
 euc_lighting = { path = "crates/rendering/euc_lighting" }
@@ -108,9 +116,9 @@ euc_physics_format = { path = "crates/simulation/euc_physics_format" }
 euc_physics_cook = { path = "crates/simulation/euc_physics_cook" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio_types = { path = "crates/audio/euc_audio_types" }
-euc_audio = { path = "crates/audio/euc_audio" }
+euc_audio = { path = "crates/audio/euc_audio", default-features = false }
 euc_audio_chip = { path = "crates/audio/euc_audio_chip" }
-euc_audio_codec = { path = "crates/audio/euc_audio_codec" }
+euc_audio_codec = { path = "crates/audio/euc_audio_codec", default-features = false }
 euc_audio_world = { path = "crates/audio/euc_audio_world" }
 euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
@@ -121,6 +129,7 @@ euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
 euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
 euc_gameplay_grid = { path = "crates/gameplay/euc_gameplay_grid" }
+euc_gameplay_topdown = { path = "crates/gameplay/euc_gameplay_topdown" }
 euc_gameplay_camera = { path = "crates/gameplay/euc_gameplay_camera" }
 euc_gameplay_weapons = { path = "crates/gameplay/euc_gameplay_weapons" }
 euc_script = { path = "crates/gameplay/euc_script" }
@@ -141,7 +150,10 @@ euc_verify_harness_macros = { path = "crates/ai-tooling/euc_verify_harness_macro
 euc_telemetry = { path = "crates/build-ops/euc_telemetry" }
 euc_build = { path = "crates/build-ops/euc_build" }
 euc_package = { path = "crates/build-ops/euc_package", default-features = false }
-euc_client = { path = "crates/core/euc_client" }
+# Lean here so a member can leave out `world` and `opus` (edition 2024 refuses a member's
+# `default-features = false` against a line that keeps them); a game that wants them writes
+# `features = ["default"]` (MCP-18).
+euc_client = { path = "crates/core/euc_client", default-features = false }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -184,6 +196,9 @@ cpal = { version = "0.18", default-features = false }
 gilrs = "0.11"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+# The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer
+# depends on it (deny.toml enforces it).
+font8x8 = { version = "=0.3.1", default-features = false }
 # The reflection derive (MIT OR Apache-2.0).
 syn = "2"
 quote = "1"

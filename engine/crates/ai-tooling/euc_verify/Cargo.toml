@@ -3,6 +3,7 @@ name = "euc_verify"
 description = "Verification: gates, suites, goldens, findings, determinism, perf and scenario runs."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -17,7 +18,8 @@ path = "src/bin/euc-verify.rs"
 [dependencies]
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_agents = { workspace = true }
-euc_asset_pipeline = { workspace = true }
+# Scenes from source, through the importers (KERN-18).
+euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_ecs = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }

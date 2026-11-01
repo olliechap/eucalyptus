@@ -13,7 +13,7 @@
 - 9,958 lines, 48 tests. `graph.rs` (ordering, culling, hazards, transient aliasing, split barriers,
   heap limit), `view.rs` (reverse-Z, `ViewUniforms`), `scene.rs` (`GpuScene` with delta uploads),
   `mesh.rs` (`MeshPool`, discrete LODs), `feature.rs` (`RenderFeature` with `uses` and
-  `order_features`), `deferred.rs`, `canvas.rs` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
+  `order_features`), `deferred.rs`, `canvas/` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
   (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
 - Extraction copies into an owned `RenderWorld` (`render_world.rs`, REND-03); `prepare` and
   `build` read only that, so the `World` can move on or be dropped before the frame renders.
@@ -131,6 +131,13 @@ so it waits on a person. Character rendering's own draw has no normal maps yet; 
 vertices carry the tangent for when it does.
 
 **Review.** Old skinned mesh data without tangents still loads.
+
+Still open:
+- Person check: approval into `goldens` (a protected area; `qa-lead` owns it) of the character
+  golden with a normal map that Tests asks for. The golden does not exist yet and cannot until
+  character rendering's draw uses normal maps; making it is agent work, and approving it is this
+  check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
+  approval naming the golden.
 
 ### REND-06 Visibility buffer and material binning
 
@@ -385,6 +392,829 @@ alpha 0 and 1 give the previous and current transforms bit for bit; a teleport d
 frame; the determinism double run is unchanged.
 
 **Spec.** Renderer spec (`FrameContext`, Kernel integration point); runtime-kernel `TickClock`.
+
+### REND-18 Canvas at its own resolution and quad transforms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-17 | review |
+
+**Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
+rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
+pivot; and a game maps the cursor to a canvas pixel and back.
+
+**Read first.** `euc_renderer/src/canvas.rs` in full; the renderer spec's pixel canvas section;
+`graph.rs` (transient textures, insertion points); `euc_rhi::BlendMode`; `euc_client`'s
+`render_2d` and `recover_device` after KERN-17; the math spec's 2D convention (resolution note,
+2026-10-30). Background (optional, outside this repository): 2D notes 06 and 10.
+
+**Change.** `euc_renderer/src/canvas.rs` (it may become `canvas/`); the renderer spec's pixel
+canvas section and Implementation status; `progress.md` row 16.
+
+**API.**
+
+```rust
+pub struct CanvasQuad {
+    // existing fields: texture, src, dst, size, flip_x, flip_y, tint
+    /// A 2x2 matrix, column-major (image of the x axis, then of the y axis), applied about
+    /// `pivot` in canvas pixels; identity by default.
+    pub transform: [f32; 4],
+    /// The point `transform` turns about, in pixels from the quad's top-left; its centre by
+    /// default.
+    pub pivot: [f32; 2],
+}
+impl CanvasQuad {
+    /// Turns by `radians` from +x toward +y: clockwise as seen, since y grows down.
+    pub fn rotated(self, radians: f32) -> Self;
+    pub fn scaled(self, x: f32, y: f32) -> Self;
+    /// Applies `matrix` after the current transform.
+    pub fn transformed(self, matrix: [f32; 4]) -> Self;
+    pub fn pivoted(self, pivot: [f32; 2]) -> Self;
+}
+
+/// The cursor (window pixels) as a canvas pixel, or `None` in the borders.
+pub fn window_to_canvas(frame: &CanvasFrame, out_w: u32, out_h: u32, cursor: [f32; 2]) -> Option<[f32; 2]>;
+pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32; 2]) -> [f32; 2];
+```
+
+**Steps.**
+1. Render target: the canvas pass draws into a canvas-sized graph transient in the output's
+   format, cleared to `clear`; then a scale pass draws it to the output by `CanvasScale` with
+   nearest sampling and clears the borders. An overlay frame draws into a transparent target with
+   premultiplied alpha and composites with `BlendMode::Premultiplied`, with no borders.
+   `canvas_viewport` stays the CPU reference for the scale pass and for the cursor mapping. The
+   target is a transient, so a device loss rebuilds it with the graph.
+2. Quad vertices: corners from `dst`, `size`, `pivot` and `transform` on the CPU as now; the
+   identity transform gives today's vertices exactly.
+3. Cursor mapping both ways, from `canvas_viewport`.
+4. Goldens: at integer scale, axis-aligned quads at integer positions and integer size ratios
+   capture identically to today. If a golden changes, the PR says why and carries it as its own
+   commit.
+
+**Tests.** `identity_transform_matches_todays_vertices`; `rotated_quad_turns_clockwise_about_its_pivot`
+(a quarter turn maps +x to +y); `canvas_draws_at_its_own_resolution` (GPU: a one-pixel diagonal
+line on a 16x16 canvas at 4x is 4x4 blocks in the capture); `overlay_composites_premultiplied`
+(GPU: a half-transparent quad over a known colour gives the same pixel as today's direct draw);
+`window_to_canvas_round_trips` (every `CanvasScale`, borders give `None`);
+`overlay_still_draws_only_its_quads`; `canvas_survives_device_loss_with_its_target` (with KERN-17's
+recovery test).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_client`; `cargo run -p xtask -- ci`.
+
+**Review.** One extra full-screen pass at most; the scale pass is nearest and pixel-exact at
+integer scale; the overlay path is premultiplied end to end; a changed golden is its own commit and
+`goldens` is a protected area (qa-lead approves).
+
+**Built.** The quads draw into a canvas-sized graph transient (`Canvas2dFeature::TARGET`,
+`renderer.canvas2d.target`, in the output's format). The scale pass (`SCALE_PASS`,
+`renderer.canvas2d.scale`) draws the target to the output by `canvas_viewport` with nearest
+sampling, and an overlay composites it premultiplied. `CanvasQuad` gains `transform` and `pivot`,
+with `rotated`, `scaled`, `transformed` and `pivoted`. `window_to_canvas` and `canvas_to_window`
+map the cursor. The canvas registers four pipelines: the straight draw, the premultiplied draw, the
+scale and the composite. Quads are now clipped to the canvas rectangle. No golden changed. The
+spec's line on the overlay's order is corrected: the overlay builds after post, and draws under the
+UI only when it is added before the UI feature, because both modify the output at the UI point.
+`Features::add` adds the canvas first, and two client tests pin that order. REND-23 replaces that
+with an insertion point. Provisional on: KERN-17 (review).
+
+### REND-19 Canvas blend modes, ink layers and grade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | L | REND-18 | review |
+
+**Goal.** A canvas quad draws with alpha, additive or multiply blending; overlapping shadows and
+other stamps darken once through ink layers; the canvas takes a multiply-and-add grade before its
+HUD quads; and a built-in soft disc exists for blob shadows and glows.
+
+**Read first.** `euc_renderer/src/canvas/` after REND-18 (the target, the scale pass, the overlay
+path, quad vertices); `euc_rhi/src/pipeline.rs` (`BlendMode`, `to_wgpu`, `ColorTarget`,
+`PipelineDesc::key`) and `euc_rhi/tests/cts/raster.rs` (the blend tests); `euc_materials/src/pso.rs`
+(`named!(BlendMode ...)`, the PSO manifest's text names); `graph.rs` (`create_texture`,
+`read_texture` with `TextureRead::Sampled`, `color_target`); the renderer spec's pixel canvas
+paragraph (Implementation status) and its canvas resolution note (Risks and open questions);
+`agents/protected-areas.ron` (`euc_rhi`). Background (optional, outside this repository): 2D notes
+10, 11 and 12.
+
+**Change.** First commit, the protected part: `euc_rhi/src/pipeline.rs` (two presets and their unit
+tests), `euc_rhi/tests/cts/raster.rs` (their GPU tests), `euc_materials/src/pso.rs` (the two names
+in `named!(BlendMode ...)`), the RHI spec's Implementation status (the five presets). Then
+`euc_renderer/src/canvas/` (`blend.rs`, `ink.rs`, the grade, the pass); the renderer spec: a new
+`### Pixel canvas` subsection under How it works, and Implementation status; `progress.md` rows 15
+and 16.
+
+**API.**
+
+```rust
+// euc_rhi
+pub enum BlendMode {
+    /// `src * a + dst * (1 - a)`.
+    Alpha,
+    /// `src + dst * (1 - a)`.
+    Premultiplied,
+    /// `src + dst`.
+    Additive,
+    /// `src * dst` in colour; the destination's alpha is kept. The shader outputs a factor (white
+    /// leaves the target as it was), so a premultiplied target stays premultiplied.
+    Multiply,
+    /// `max(src, dst)` per channel, colour and alpha: for coverage masks, not for compositing
+    /// colour over a translucent target.
+    Max,
+}
+
+// euc_renderer
+/// How a quad's colour combines with the canvas under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CanvasBlend {
+    /// Straight alpha over (today's behaviour).
+    #[default]
+    Alpha,
+    /// Adds `colour * alpha` and keeps the canvas's alpha: glows, flashes, sparks. On an overlay
+    /// frame it brightens the world below too, as light does.
+    Additive,
+    /// Multiplies by `mix(1, colour, alpha)`: darkening. A transparent texel leaves the canvas as
+    /// it was; on an overlay frame it never darkens the world below.
+    Multiply,
+}
+
+pub struct CanvasQuad {
+    // REND-18's fields, and:
+    pub blend: CanvasBlend,
+}
+impl CanvasQuad {
+    pub fn blended(self, blend: CanvasBlend) -> Self;
+}
+
+/// The most ink layers a frame draws; layers past it are skipped.
+pub const MAX_INK_LAYERS: usize = 8;
+
+/// Stamps max-composited into a canvas-sized coverage mask, then drawn once in one colour, so
+/// overlapping stamps never darken (or brighten) twice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InkLayer {
+    /// Linear RGBA; its alpha scales the coverage.
+    pub colour: [f32; 4],
+    /// `Alpha` unless set.
+    pub blend: CanvasBlend,
+    /// Draws just before `quads[before]`; `quads.len()` (or more) draws after every lit quad,
+    /// still before the grade and the HUD. Layers with the same index draw in the order added.
+    pub before: usize,
+    /// Coverage of a stamp is its texel alpha times its tint's alpha. The tint's colour and the
+    /// stamp's blend are ignored; the transform, flips, size and pivot apply.
+    pub stamps: Vec<CanvasQuad>,
+}
+impl InkLayer {
+    pub fn new(colour: [f32; 4], before: usize) -> Self;
+    pub fn stamp(&mut self, quad: CanvasQuad);
+}
+
+/// Multiplies, then adds, the canvas's colour in linear RGB before the HUD quads draw. On an
+/// overlay frame only `multiply` applies: an add cannot be kept to the canvas's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasGrade {
+    pub multiply: [f32; 3],
+    pub add: [f32; 3],
+}
+
+pub struct CanvasFrame {
+    // existing fields, and:
+    pub inks: Vec<InkLayer>,
+    /// Quads from this index on are the HUD: drawn after the grade (and REND-20's lighting).
+    /// `None` is no HUD.
+    pub hud_from: Option<usize>,
+    pub grade: Option<CanvasGrade>,
+}
+impl CanvasFrame {
+    /// Quads pushed from now on are the HUD.
+    pub fn begin_hud(&mut self);
+    /// Adds an ink layer drawn at the current end of the quads, and returns it to stamp into.
+    pub fn ink(&mut self, colour: [f32; 4]) -> &mut InkLayer;
+}
+
+/// The built-in soft disc's side, in texels.
+pub const SOFT_DISC_SIZE: u32 = 32;
+/// White, with alpha `1 - smoothstep(0, 1, d)` for `d` the distance from a texel's centre to the
+/// disc's centre over the radius (`SOFT_DISC_SIZE / 2`), as sRGB RGBA8 rounded to the nearest byte.
+pub fn soft_disc_rgba() -> Vec<u8>;
+impl Canvas2d {
+    /// The soft disc, an ordinary canvas texture (so a device loss restores it): added on the
+    /// first call and the same id after, until the game removes it.
+    pub fn soft_disc(&self) -> Result<CanvasTexture, String>;
+}
+```
+
+**Steps.**
+1. RHI presets, as one commit that builds on its own. Append `Multiply` and `Max` after
+   `Additive`, so the three existing modes keep their discriminants, and every existing
+   `PipelineKey`, `.mpso` index and prewarm list stays valid. `Multiply`: colour `{src: Dst, dst:
+   Zero, op: Add}`, alpha `{src: Zero, dst: One, op: Add}`. `Max`: colour and alpha `{src: One,
+   dst: One, op: Max}` (WebGPU requires `One` factors for min and max). No wgpu type becomes
+   public and no general blend-state struct is added. `euc_materials`' `named!(BlendMode ...)`
+   gains both names in the same commit (its `match` is exhaustive).
+2. Pipelines. One canvas pipeline per `CanvasBlend`, created in `register` as today. Alpha quads
+   keep REND-18's fragment and target variants. `fs_add` outputs `(rgb * a, 0)` with
+   `BlendMode::Additive`. `fs_mul` outputs `(mix(1, rgb, a), 1)` with `BlendMode::Multiply`.
+   Their outputs are right on an opaque and on a premultiplied overlay target alike, so they need
+   no overlay variant. Batches break on texture and blend. A frame whose quads are all `Alpha`
+   records exactly the batches it does after REND-18.
+3. Ink layers. For each of the first `MAX_INK_LAYERS` layers that has stamps, a graph transient
+   `renderer.canvas2d.ink<i>` (`R8Unorm`, canvas size), cleared to 0, its stamps drawn with
+   `BlendMode::Max` writing coverage to red. The canvas pass reads each mask
+   (`TextureRead::Sampled`, `textureLoad` at the pixel). At the layer's `before` index (clamped to
+   the HUD marker) it draws one full-canvas quad in the layer's blend, with `colour` and
+   `colour.a * coverage` as alpha, outputs as in step 2. A layer with no stamps adds nothing.
+   Layers past the cap are skipped, with one log line.
+4. Grade. When `grade` is set and is not the identity (`[1; 3]`, `[0; 3]`, checked on the CPU),
+   at the HUD marker (or after the last quad): a full-canvas `Multiply` draw of `multiply`, then,
+   on a frame that is not an overlay, an `Additive` draw of `add` with alpha 0.
+5. HUD marker. `hud_from` splits the quad list; `begin_hud` sets it to the current length. With
+   `None` the frame draws as before.
+6. Soft disc. `soft_disc_rgba` on the CPU; `soft_disc` adds it through `add_texture` once per
+   `Canvas2d` and keeps its id in the shared state.
+7. Spec. The renderer spec gains `### Pixel canvas` under How it works with:
+   - the frame order: ink passes; then the canvas pass with the background, the lit quads with
+     each ink at its index, the grade, and the HUD quads; then REND-18's scale pass;
+   - the shader output and blend state of each `CanvasBlend` on an opaque and an overlay target;
+   - the overlay rules: multiply and the grade's multiply act only on what the canvas drew,
+     additive brightens the world below, and the grade's add is skipped.
+
+**Tests.**
+- RHI:
+  - `blend_presets_match_their_wgpu_states` (unit: each preset's `wgpu::BlendState`, field by
+    field).
+  - `existing_blend_modes_keep_their_pipeline_keys` (unit: a fixed `GraphicsPipelineDesc` with
+    each of `Alpha`, `Premultiplied` and `Additive` keeps the key it had before this change,
+    pinned as literals).
+  - `multiply_blending_scales_the_destination` (CTS, beside `additive_blending_sums`: known source
+    and destination on `Rgba8Unorm` and `Rgba8UnormSrgb`, the sRGB case blending in linear; the
+    destination's alpha is kept).
+  - `max_blending_keeps_the_larger` (CTS: `Rgba8Unorm` and `R8Unorm`).
+- Renderer, CPU:
+  - `all_alpha_frame_batches_as_before` (REND-18's batches unchanged);
+  - `batches_break_on_blend`;
+  - `identity_grade_adds_no_draw`;
+  - `ink_layers_past_the_cap_are_skipped`;
+  - `soft_disc_is_symmetric_and_fades_to_zero` (equal under both flips and the transpose, the
+    centre opaque, the corners 0).
+- Renderer, GPU (1x canvas, exact texels within 1/255):
+  - `additive_quad_brightens_and_multiply_darkens`;
+  - `overlay_additive_adds_and_multiply_keeps_the_world` (an overlay over a known colour: an
+    additive quad brightens it; a multiply quad leaves it unchanged where the canvas drew
+    nothing);
+  - `overlapping_ink_stamps_darken_once` (two half-overlapping discs in one ink layer give the
+    same pixel in the overlap as at either disc's centre, and two separate `Alpha` quads would
+    not);
+  - `ink_layer_draws_at_its_index` (a quad before the index is shaded, one after it covers the
+    ink);
+  - `grade_skips_the_hud` (a lit-layer pixel is graded, a HUD pixel is not);
+  - `overlay_grade_skips_add`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi`; `cargo test -p euc_materials`; `cargo test -p euc_renderer`;
+`cargo run -p xtask -- ci`. No golden is added or changed: a frame with no blends, inks, grade or
+HUD records the same draws as after REND-18.
+
+**Review.**
+- The first commit holds only the RHI presets, their tests, the `named!` line and the RHI spec
+  sentence, and builds and tests on its own. It gets the `euc_rhi` protected-area sign-off
+  (architect; a delegated reviewer's protected-area review can give it) against the checklist in
+  `reviews/p3c-canvas-expansions-review.md` §1.3. Until it is given, it is a `Person check:` in
+  `Still open:`.
+- Existing pipelines keep their keys. `Max` is used only with `One` factors.
+- The canvas pass is still one render pass.
+- The overlay rules are in the spec's Pixel canvas subsection.
+- No new `Format`.
+- No golden is added or changed. If one must change, it is its own commit with the reason, and
+  `goldens` needs qa-lead approval.
+
+**Built.** The first commit holds only the `euc_rhi` part: `BlendMode::Multiply` and
+`BlendMode::Max` appended after `Additive`, the `named!` line in `euc_materials/src/pso.rs`, the
+RHI tests `existing_blend_modes_keep_their_pipeline_keys` and
+`blend_presets_match_their_wgpu_states`, the conformance tests
+`multiply_blending_scales_the_destination` and `max_blending_keeps_the_larger`, and the RHI spec's
+sentence. The canvas work follows: `CanvasBlend` (`canvas/blend.rs`), ink layers (`canvas/ink.rs`),
+the grade and the soft disc, which goes through `add_texture` so `reupload_all` restores it. No
+golden changed. Provisional on: REND-18 (review).
+
+The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
+`reviews/rend19-pr260-review.md` (delegated RHI review).
+
+Follow-up (after REND-21): `rotated_stamps_keep_their_corners` pins that a stamp's coverage keeps
+its pivot, flip and turn (the review's R4).
+
+### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | L | REND-19 | review |
+
+**Goal.** A canvas frame can be lit: a light buffer at canvas resolution holds an ambient colour,
+point lights and emissive masks, and multiplies the lit quads; HUD quads draw unlit after it.
+
+**Read first.** `euc_renderer/src/canvas/` after REND-19 (the HUD marker, the segment draws, the
+blend pipelines); `graph.rs` transients; the renderer spec's pixel canvas section; the math spec's
+2D convention. Background (optional, outside this repository): 2D notes 11 and 12.
+
+**Change.** `euc_renderer/src/canvas/` (`light.rs` and the pass); the renderer spec's Pixel canvas
+subsection (from REND-19: the light pass, its place in the frame order and the two limits) and
+Implementation status; `progress.md` renderer row.
+
+**API.**
+
+```rust
+/// A point light on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasLight {
+    /// Centre in canvas pixels; it is snapped to the centre of the pixel it falls in.
+    pub at: [f32; 2],
+    /// In pixels: no light at or beyond it.
+    pub radius: f32,
+    /// Linear RGB, intensity folded in.
+    pub colour: [f32; 3],
+    /// The exponent of `1 - d / radius`: 1 is linear, 2 (the default) is softer.
+    pub falloff: f32,
+    /// Steps the falloff into this many bands, for a posterised look; 0 is smooth.
+    pub bands: u32,
+}
+impl CanvasLight {
+    pub fn new(at: [f32; 2], radius: f32, colour: [f32; 3]) -> Self;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasLighting {
+    /// The light everywhere, in linear RGB; `[1; 3]` is fully lit.
+    pub ambient: [f32; 3],
+    pub lights: Vec<CanvasLight>,
+}
+
+pub struct CanvasFrame {
+    // existing fields, and:
+    /// When set, lit quads (those before the HUD) are multiplied by the light buffer.
+    pub lighting: Option<CanvasLighting>,
+}
+
+pub struct CanvasQuad {
+    // existing fields, and:
+    /// A mask beside the colour texture, read at the same `src`: its colour times its alpha
+    /// times the quad's tint is added to the light buffer under the quad. A white mask draws the
+    /// quad at full brightness; a quad that names its own texture is lit by its own colour, so a
+    /// channel reaches full brightness only where it is 1. Ignored on HUD quads; a mask whose size
+    /// differs from the colour texture's is skipped.
+    pub emissive: Option<CanvasTexture>,
+}
+impl CanvasQuad {
+    pub fn with_emissive(self, mask: CanvasTexture) -> Self;
+}
+
+/// The CPU reference: the light buffer's value at canvas pixel `pixel`, before emissive masks,
+/// clamped to [0, 1] per channel.
+pub fn light_at(lighting: &CanvasLighting, pixel: [u32; 2]) -> [f32; 3];
+```
+
+**Steps.**
+1. `light_at`: from the pixel centre to the snapped light centre, `t = clamp(1 - d / r, 0, 1)`;
+   with `bands > 0`, `t = ceil(t * bands) / bands`; add `colour * t^falloff` over the ambient.
+2. Light buffer: when `lighting` is set, a transient `renderer.canvas2d.light` (`Rgba16Float`,
+   canvas size) cleared to the ambient; each light draws one additive quad over its bounding
+   square with the same formula in the shader; then each lit quad with an emissive mask draws
+   the mask additively with the quad's own corners (REND-18's transform applies).
+3. Composite: at the HUD marker, before the grade, one full-canvas `Multiply` draw that samples
+   the light buffer clamped to [0, 1], so lights brighten nothing above its own colour, whatever
+   the output's format (the canvas target is scRGB on an HDR output); the spec says so.
+4. Emissive masks are not depth-tested: a mask lights whatever lit quad ends up on its pixels,
+   including one drawn over it later. The spec says so, and a game that needs it uses a HUD
+   quad.
+
+**Tests.** `light_at_falls_off_and_bands` (CPU: centre, half radius, edge, bands 4);
+`lights_snap_to_pixel_centres` (CPU: `at` 3.2 and 3.9 give the same buffer);
+`lit_canvas_matches_light_at` (GPU: ambient 0.2 and two lights with `bands: 0` on a white 32x32
+canvas match `light_at`, after sRGB encoding, at every pixel within 2/255; a light with `bands: 4`
+matches at every pixel whose `t * bands` is more than 1e-3 from a whole number); `emissive_mask_lights_its_pixels` (GPU: a dark ambient,
+a sprite whose mask covers half of it: the masked half keeps its colour, the rest is darkened);
+`hud_draws_unlit` (GPU); `no_lighting_adds_no_pass` (graph: no `light` transient, no draw);
+`lighting_survives_device_loss` (with REND-18's recovery test);
+`overlay_lighting_keeps_the_world` (GPU: on an overlay frame over a known colour, a dark ambient
+darkens canvas pixels and leaves pixels the canvas did not draw unchanged);
+`hud_and_mismatched_masks_are_ignored` (CPU: no emissive draw is recorded for a HUD quad's mask or
+for a mask of another size).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_client` (the device-loss test sits
+with KERN-17's recovery test); `cargo run -p xtask -- ci`.
+
+**Review.** No light count cap is needed (one quad per light); the light pass is canvas-sized; a
+frame without lighting records what it did after REND-19; the two limitations (no brightening
+past the base colour, masks not occluded) are in the spec; pixel snapping matches the CPU
+reference. No golden is added or changed; a golden that must change is its own commit and needs
+qa-lead approval (`goldens` is protected).
+
+**Built.** `canvas/light.rs` holds `CanvasLight`, `CanvasLighting` and `light_at`; the move-only
+commit before it split `canvas/mod.rs` into `gpu.rs`, `vertices.rs` and `grade.rs`. A frame with
+`lighting` adds the `light` pass: an `Rgba16Float` transient cleared to the ambient, one quad per
+light clipped to the canvas (`fs_light`, `Additive`), then the lit quads' emissive masks (`fs_add`,
+`Additive`). The canvas pass reads it as the `Source::Pass` slot after the ink masks
+(`Source::Ink` became `Source::Pass`) and multiplies by it, clamped to [0, 1] in `fs_lit`, after
+the inks at the end of the lit quads and before the grade; the HUD is unlit. A light with a
+non-finite input, or a radius not above 0, is skipped on the GPU and in `light_at`, and a
+non-finite ambient component counts as 0. The canvas passes share one insertion-point constant.
+Beyond the tests above: `light_never_brightens_past_full` (on an 8-bit and an `Rgba16Float`
+output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` and
+`lights_snap_to_pixel_centres`. No golden changed. Provisional on: REND-19 (review).
+
+### REND-21 Palette-animated canvas textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | REND-20 | review |
+
+**Goal.** A canvas texture can hold palette indices; the game animates a 256-entry palette (a
+1 KB upload) instead of re-uploading a texture, and the same indices draw with any palette.
+
+**Read first.** `euc_renderer/src/canvas/` after REND-20 (blend modes, ink stamps, emissive
+masks) and KERN-17's CPU copies and `reupload_all`; `euc_rhi` `BindingType::TEXTURE_2D_UNFILTERED`; the renderer spec's
+Pixel canvas subsection. Background (optional, outside this repository): 2D note 11.
+
+**Change.** `euc_renderer/src/canvas/` (`palette.rs`, the pipeline variant); the renderer spec's
+Pixel canvas subsection and Implementation status; `progress.md` renderer row.
+
+**API.**
+
+```rust
+/// A palette of up to 256 colours the canvas keeps on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanvasPalette(pub u32);
+
+/// The most entries a palette holds.
+pub const PALETTE_ENTRIES: usize = 256;
+
+impl Canvas2d {
+    /// sRGB RGBA8 colours, straight alpha; entry `i` is index `i`. Indices past the end are
+    /// transparent.
+    pub fn add_palette(&self, colours: &[[u8; 4]]) -> Result<CanvasPalette, String>;
+    /// Writes in place: the palette texture is kept, only its texels change.
+    pub fn update_palette(&self, palette: CanvasPalette, colours: &[[u8; 4]]) -> Result<(), String>;
+    pub fn remove_palette(&self, palette: CanvasPalette);
+    /// A texture of palette indices, one byte a texel, drawn with `palette` unless a quad names
+    /// another.
+    pub fn add_indexed_texture(&self, width: u32, height: u32, indices: Vec<u8>,
+                               palette: CanvasPalette) -> Result<CanvasTexture, String>;
+    pub fn update_indexed_texture(&self, texture: CanvasTexture, width: u32, height: u32,
+                                  indices: Vec<u8>) -> Result<(), String>;
+}
+
+pub struct CanvasQuad {
+    // existing fields, and:
+    /// Draws an indexed texture with this palette instead of its own; ignored on RGBA textures.
+    pub palette: Option<CanvasPalette>,
+}
+impl CanvasQuad {
+    pub fn with_palette(self, palette: CanvasPalette) -> Self;
+}
+
+/// Rotates `colours[range]` by `steps` (positive moves each colour to a higher index, wrapping):
+/// the classic colour cycle.
+pub fn cycle_palette(colours: &mut [[u8; 4]], range: std::ops::Range<usize>, steps: i32);
+```
+
+**Steps.**
+1. Storage: a palette is a 256x1 `Rgba8UnormSrgb` texture, padded with transparent entries. An
+   indexed texture is `R8Unorm`, bound as `TEXTURE_2D_UNFILTERED`. No new RHI format.
+2. Shader: a palette pipeline variant (one per `CanvasBlend`) computes the
+   texel from the interpolated UV and `textureDimensions`, clamps it inside the quad's `src`,
+   reads the index with `textureLoad`, `round(v * 255)`, and reads the palette with `textureLoad`.
+   Nearest by construction, so REND-18's rotated quads stay on the grid.
+3. Batching: batches break on (texture, palette, blend).
+4. `update_palette` queues a 1 KB write to the existing texture; it never recreates it.
+   `remove_palette` on a palette still named by a texture leaves those quads skipped, as a
+   missing texture is today.
+5. Ink stamps (REND-19) and emissive masks (REND-20) read RGBA textures only; an indexed texture
+   named as either is skipped, and the spec says so.
+6. Device loss: `Canvas2d` keeps each palette's current colours and each indexed texture's
+   indices beside KERN-17's CPU copies; `reupload_all` queues them again, and `remove_palette`
+   frees the copy.
+
+**Tests.** `cycle_palette_rotates_a_range` (both directions, wrapping, the rest untouched);
+`palettes_and_indexed_textures_are_checked` (over 256 entries, wrong byte counts, unknown ids);
+`palette_update_queues_one_small_write` (CPU: 1024 bytes, no texture re-create queued);
+`batches_break_on_palette`; `indexed_texture_draws_its_palette` (GPU: four indices, exact sRGB
+texels); `palette_update_changes_the_next_frame` (GPU); `quad_palette_overrides_the_textures_own`
+(GPU); `rotated_indexed_quad_stays_on_the_grid` (GPU: a quarter-turned 4x2 indexed quad equals
+the same RGBA quad turned); `reupload_restores_palettes_and_indexed_textures` (CPU: after
+`update_palette`, `reupload_all` queues the updated colours and the indices; a removed palette is
+not queued); `stamps_and_masks_skip_indexed_textures` (CPU: no ink or emissive draw is recorded
+for an indexed texture).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** No full-texture upload on a palette change; no new `Format` in `euc_rhi`; index 255
+and indices past the palette's length behave as documented; custom canvas shaders stay out of
+scope. No golden is added or changed; a golden that must change is its own commit and needs
+qa-lead approval (`goldens` is protected).
+
+**Built.** A move-only commit first moves the canvas pipeline table out of `register` into
+`gpu.rs` as `pipelines()`. `canvas/palette.rs` then holds `CanvasPalette`, `PALETTE_ENTRIES`,
+`cycle_palette` and `PALETTE_SHADER`. A palette is a 256x1 `Rgba8UnormSrgb` texture padded with
+transparent entries, and an indexed texture is `R8Unorm`; both bind as `TEXTURE_2D_UNFILTERED` in
+their own layout. `Draw::IndexedAlpha`, `IndexedAdditive` and `IndexedMultiply` (with a
+premultiplied overlay variant of the alpha draw) read them with `textureLoad`, and
+`Source::Indexed(texture, palette)` breaks batches on the palette. `update_palette` writes into the
+existing texture. Ink stamps and emissive masks skip indexed textures, since their draws have no
+indexed variant. The handle keeps palettes and indices beside KERN-17's copies, and
+`reupload_all` queues both. Step 2 differs in one point: the shader clamps the texel to the
+texture, not to the quad's `src`, because the vertex layout carries no `src`. The CPU already
+insets the UVs inside `src`, which keeps a turned quad on its own texels, as
+`rotated_indexed_quad_stays_on_the_grid` checks. Beyond the tests above:
+`indexed_quads_blend_like_rgba` (GPU: every blend, tinted, on the canvas's background and
+premultiplied over a world, equals the same RGBA quad) and `palettes_survive_device_loss`
+(`euc_client`: an updated palette's pixels before the loss, then the same capture after it). No
+golden changed. Provisional on: REND-20 (review).
+
+Follow-up (the review's R1 and R2): `indexed_src_past_the_texture_reads_the_edge` pins the
+shader's clamp, so a `src` reaching past its texture reads the edge texel on both paths;
+`indices_past_the_palette_are_transparent` and `turned_atlas_frames_never_show_their_neighbour`
+(six angles, flips and three sizes) join the suite.
+
+### REND-22 Sprite sheets and a built-in debug font
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | REND-18 | review |
+
+**Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
+a built-in debug font prints text on the canvas with no font file.
+
+**Read first.** `euc_renderer/src/canvas/mod.rs` after REND-18 (`CanvasQuad`, `BitmapFont`,
+`euc_math::GlyphGrid`); the renderer spec's pixel canvas section; the math spec's 2D convention
+(resolution note, 2026-10-30); `engine/deny.toml`. Background (optional, outside this repository):
+2D notes 06 and 07.
+
+**Change.** `euc_renderer/src/canvas/` (`sheet.rs`, `font.rs`); `engine/Cargo.toml`
+`[workspace.dependencies]` gains `font8x8 = { version = "=0.3.1", default-features = false }`
+(MIT; glyph data public domain), used only by `euc_renderer`; `engine/deny.toml` gains
+`{ crate = "font8x8", wrappers = ["euc_renderer"], reason = "REND-22: the canvas's built-in debug font" }`;
+the renderer spec's pixel canvas section and Implementation status; `progress.md` row 16.
+
+**API.**
+
+```rust
+/// Which row of a sheet faces which way. Angles are radians from +x toward +y (y down), so they
+/// grow clockwise as seen: 0 is right, π/2 is down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionOrder {
+    /// The angle row 0 faces.
+    pub first: f32,
+    /// Whether each next row turns clockwise as seen.
+    pub clockwise: bool,
+}
+impl DirectionOrder {
+    /// Down first, then counter-clockwise as seen: S, SE, E, NE, N, NW, W, SW.
+    pub const DOWN_CCW: Self;
+}
+
+/// Frames of one size in a texture: `directions` rows per clip (1, 2, 4, 8 or 16), frames along
+/// each row, clips stacked down the texture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSheet {
+    pub texture: CanvasTexture,
+    pub frame: [u32; 2],
+    pub columns: u32,
+    pub directions: u32,
+    pub order: DirectionOrder,
+    /// The pixel in a frame that sits on the point a quad is placed at (the feet).
+    pub anchor: [i32; 2],
+}
+impl SpriteSheet {
+    pub fn new(texture: CanvasTexture, texture_size: [u32; 2], frame: [u32; 2], directions: u32,
+               order: DirectionOrder, anchor: [i32; 2]) -> Result<Self, String>;
+    /// Opaque bounds of every frame (alpha above 0), from the texture's RGBA.
+    pub fn with_bounds(self, rgba: &[u8]) -> Result<Self, String>;
+    /// The row nearest a heading (x right, y down); a zero heading gives row 0.
+    pub fn direction_for(&self, heading: [f32; 2]) -> u32;
+    /// The quad for `clip`, `direction` and `frame`, with its anchor at canvas pixel `at`.
+    pub fn quad(&self, clip: u32, direction: u32, frame: u32, at: [i32; 2]) -> CanvasQuad;
+    /// x, y, width, height of the frame's opaque texels, if computed and not empty.
+    pub fn opaque_bounds(&self, clip: u32, direction: u32, frame: u32) -> Option<[u32; 4]>;
+}
+
+impl BitmapFont {
+    /// The built-in 8x8 ASCII face (space to `~`), uploaded to `canvas`; white ink to tint.
+    pub fn debug(canvas: &Canvas2d) -> Result<BitmapFont, String>;
+}
+```
+
+**Steps.**
+1. `DirectionOrder` and `direction_for` (client code, so platform `atan2` is fine); rows split
+   the circle evenly, centred on each row's angle.
+2. `SpriteSheet::new` checks that the frame divides the texture, `with_bounds` scans alpha, `quad` places
+   the anchor.
+3. The debug font from `font8x8`'s basic table: 95 glyphs in one 128x48 texture (16 columns, 6
+   rows), bit 0 of each row byte the leftmost pixel, glyphs mapped from space.
+
+**Tests.** `direction_for_picks_the_nearest_row` (`DOWN_CCW`, 4, 8 and 16 rows, the boundaries,
+a zero heading); `direction_order_is_clockwise_on_screen` (with `clockwise: true`, row 1 of 4 faces
+π/2 past `first`); `sheet_quad_places_the_anchor`; `sheet_rejects_a_frame_that_does_not_divide`;
+`opaque_bounds_from_rgba`; `debug_font_covers_printable_ascii`; `debug_font_glyph_a_matches_its_bits`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo deny check` if installed; `cargo run -p xtask -- ci`.
+
+**Review.** No game's direction order beyond `DOWN_CCW` as a named convenience; `font8x8` is
+reached only from `euc_renderer` (the deny ban); its MIT text reaches `euc_package`'s notices.
+
+**Built.** `canvas/sheet.rs` holds `DirectionOrder` (with `DOWN_CCW`) and `SpriteSheet`: `new`
+checks the frame against the texture and the direction count, `with_bounds` scans each frame's
+alpha, `direction_for` picks the nearest row in `rotated`'s angle convention, and `quad` places the
+anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves to
+`canvas/font.rs` and gains `BitmapFont::debug`, a 128x48 texture of `font8x8`'s basic table.
+`font8x8` is pinned at `=0.3.1` with no default features, and `deny.toml` bans it outside
+`euc_renderer`; the pre-merge `cargo deny` step now checks `bans` too, so `xtask ci` enforces
+the ban. `euc_package`'s notices take the MIT text from the crate's own `LICENSE` file. `new` also
+refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (review).
+
+### REND-24 Sprite sheets from a frame table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | REND-22, APIPE-17 | review |
+
+**Goal.** A sprite sheet can be any packed atlas: frames of different sizes, each with its own anchor, grouped into named clips. Each clip has one run of frames per facing, with clips of different lengths. REND-22's grid, with one frame size and equal rows, becomes one constructor over that table. Every caller in this repository, and the `2d_top_down` starter at its next bump, compiles and draws unchanged. The pub fields become private, with accessors where they still mean something.
+
+**Read first.**
+- `euc_renderer/src/canvas/sheet.rs`: `SpriteSheet`, `DirectionOrder`, `from_ir` and its test (APIPE-17), and the REND-22 tests.
+- `euc_asset_pipeline/src/sprite_sheet.rs`: `SpriteSheetIr` and `ClipIr`.
+- The renderer spec's Implementation status paragraph on sprite sheets (REND-22).
+
+**Change.**
+- Code: `euc_renderer/src/canvas/sheet.rs`, and the exports in `canvas/mod.rs` and `lib.rs`.
+- The renderer spec's Implementation status paragraph on sheets: the table, and the fields that became accessors.
+- `docs/game-engine/build/assets/asset-pipeline.md`: the new outline WP APIPE-20.
+- `progress.md`: the renderer row.
+
+There is no new crate, no new dependency and no protected file.
+
+**API.**
+```rust
+/// One frame of a sheet: where it is in the texture, and the pixel in it that sits on the point
+/// a quad is placed at (the feet; it may lie outside a trimmed frame's rect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetFrame {
+    /// x, y, width and height in texels.
+    pub rect: [u32; 4],
+    pub anchor: [i32; 2],
+}
+impl SheetFrame {
+    pub const fn new(rect: [u32; 4], anchor: [i32; 2]) -> Self;
+}
+
+/// A clip: one run of frame indices per direction index (as `direction_for` numbers them), every
+/// run the same length. An empty name is unnamed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetClip {
+    pub name: String,
+    pub runs: Vec<Vec<u32>>,
+}
+
+impl SpriteSheet {
+    /// REND-22's grid, unchanged in signature, checks and messages; its clips are unnamed.
+    pub fn new(texture, texture_size, frame, directions, order, anchor) -> Result<Self, String>;
+    /// Any packed layout, checked as Step 3 says.
+    pub fn from_table(
+        texture: CanvasTexture,
+        texture_size: [u32; 2],
+        frames: Vec<SheetFrame>,
+        clips: Vec<SheetClip>,
+        directions: u32,
+        order: DirectionOrder,
+    ) -> Result<Self, String>;
+    pub fn texture(&self) -> CanvasTexture;
+    /// The same layout drawn from another texture (a recoloured copy).
+    pub fn with_texture(self, texture: CanvasTexture) -> Self;
+    pub fn directions(&self) -> u32;
+    pub fn order(&self) -> DirectionOrder;
+    pub fn clips(&self) -> u32;
+    /// The clip with this name; `None` for `""`.
+    pub fn clip_named(&self, name: &str) -> Option<u32>;
+    /// Frames in each of a clip's runs (the clip clamped as `quad` clamps).
+    pub fn frame_count(&self, clip: u32) -> u32;
+    /// The index into `frames()` that `quad` draws, clamped as it clamps.
+    pub fn frame_index(&self, clip: u32, direction: u32, frame: u32) -> u32;
+    pub fn frames(&self) -> &[SheetFrame];
+    pub fn clip_table(&self) -> &[SheetClip];
+    // Unchanged: with_bounds, direction_for, quad, opaque_bounds, and from_ir (APIPE-17).
+}
+```
+
+**Steps.**
+1. **The table is the sheet.** Every field of `SpriteSheet` is private: `texture`, `texture_size`, `directions`, `order`, `frames`, `clips` and the per-frame bounds.
+   - `quad(clip, direction, frame, at)` draws `frames[frame_index(..)]` as `CanvasQuad::new(texture, rect, at.saturating_sub(anchor)).pivoted(anchor)`. The clip, direction and frame clamp to the last, as REND-22 clamps.
+   - `opaque_bounds` returns `None` for a frame past the run, as REND-22 did past `columns`, while `quad` clamps. The doc says so.
+   - `direction_for` and `DirectionOrder` are unchanged, and `direction_for` keeps the platform `atan2`.
+2. **The grid is a constructor.** `new` checks what it checks today, with the same messages. It then builds the table:
+   - frame `row * columns + column` at `[column * fw, row * fh, fw, fh]`, each with the sheet's anchor;
+   - clip `c`, unnamed, whose run `d` is the `columns` frames of row `c * directions + d`.
+
+   It then runs the table checks of Step 3. Their one new refusal for a grid is an anchor with a magnitude above 2²⁴, and Steps says so.
+3. **Checks** (`from_table`, and `new` through the same validator). Each error names the first failing clip or frame in table order:
+   1. `directions` and `order` as `new` checks them today.
+   2. Every rect has a non-zero size and lies inside the texture. The check uses `x.checked_add(w)` and `y.checked_add(h)`, and an overflow is refused.
+   3. At least one clip.
+   4. `frames.len()` and every run's length fit `u32`, checked through one helper.
+   5. Each clip has `directions` runs. Every run is non-empty, every run has the same length as the clip's first run, and every index names a frame.
+   6. Clip names are unique, checked with a `BTreeSet` (O(n log n)). Empty names may repeat.
+   7. Anchor magnitudes are at most 2²⁴, so `anchor as f32` is exact.
+
+   No `HashMap` or `HashSet` is used anywhere.
+4. **Bounds.**
+   - `with_bounds(rgba)` computes `tw × th × 4` in `u64` with `checked_mul`, then `usize::try_from`, and refuses a length that doesn't match, with REND-22's message.
+   - It finds the distinct rects by sorting, so a shared frame is scanned once.
+   - It refuses a table whose distinct rects' areas sum to more than `MAX_BOUNDS_COVERAGE` (4) times the texture's texels, with a message naming the cap. A grid's sum to exactly 1×.
+5. **`from_ir` (APIPE-17).** The regrid stays. `from_ir` builds the grid table as `new` does, and names clip `c` from `ir.clips[c].name`. It keeps its other checks and its texture cleanup on error.
+
+**Tests.**
+- `a_grid_sheet_gives_the_same_quads_through_the_table`: for 1, 4 and 8 directions and 2 clips:
+  - `new` and a `from_table` built with the grid's frames give equal `quad`s and `opaque_bounds` for every clip, direction and frame, out-of-range indices included;
+  - the quads equal REND-22's formula (`src` at `[column * fw, row * fh, fw, fh]`, row `clip * directions + direction`);
+  - grid clips are unnamed, so `clip_named("")` is `None`.
+- `a_packed_sheet_draws_each_frame_from_its_own_rectangle`: two clips of 2 directions, with runs of 3 and 5 frames of different sizes and anchors, packed unevenly in one texture:
+  - each `quad` has its frame's rect, `dst` at `at - anchor`, and its pivot at the anchor;
+  - a frame past a run clamps to the run's last frame;
+  - `frame_count`, `frame_index` and `clip_named` give the right values;
+  - `opaque_bounds` is measured within each rect, and a frame shared by two runs is scanned once.
+- `a_frame_table_is_checked`: one case for each refusal in Step 3, each naming the clip or frame. Among them:
+  - the rect `[u32::MAX - 1, 0, 4, 4]`;
+  - zero clips;
+  - unequal runs within one clip;
+  - a duplicate name, while repeated empty names are accepted;
+  - an anchor of 2²⁴ + 1;
+  - with two errors in a table, the first in table order is reported.
+- `with_bounds_is_bounded`: a table covering exactly 4× the texels is accepted, and one texel more is refused. A wrong `rgba` length is refused.
+- `quad_does_not_overflow`: `quad(.., [i32::MIN, i32::MIN])` with an anchor of 2²⁴, and `quad(u32::MAX, u32::MAX, u32::MAX, ..)`, do not panic in a debug build.
+- `accessors_and_with_texture`: `texture`, `directions` and `order` round-trip, and `with_texture` changes only the quads' texture.
+- `from_ir_matches_new_and_bounds` (APIPE-17): its expected sheet is now built with the IR's clip names. The expected value changes; the test is not weakened.
+- REND-22's other tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_renderer`
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- REND-22's callers and the starter compile unchanged, and the grid draws the same quads.
+- No `SpriteSheet` field is pub.
+- No panic for any `u32` or `i32` input to `quad`, `frame_count`, `frame_index` or `opaque_bounds`.
+- `with_bounds` reads each distinct rect once and refuses past the area cap.
+- No allocation in `quad`.
+- No game's content.
+
+**Follow-ups (named, not in this WP).**
+- APIPE-20, the packed Aseprite layout (in `asset-pipeline.md`).
+- Direction counts other than 1, 2, 4, 8 and 16. The table doesn't need the restriction, and relaxing it later is non-breaking.
+
+**Built.** `euc_renderer/src/canvas/sheet.rs`. `SheetFrame` (a rect and an anchor) and `SheetClip`
+(a name and one run per direction index) are the table; every `SpriteSheet` field is private.
+`from_table` checks a table in `check_table` (directions and order, rects inside the texture with
+`checked_add`, at least one clip, counts that fit `u32` through `fits_u32`, `directions` runs per
+clip, non-empty and of one length, with in-range indices, unique non-empty names through a
+`BTreeSet`, anchors
+within `MAX_SHEET_ANCHOR` (2²⁴)). `new` keeps REND-22's checks and messages, refuses a grid of more than `MAX_GRID_FRAMES` (2²⁰)
+frames before allocating, builds the grid's table
+in `grid_table` with unnamed clips and runs the same check. `quad` draws `frames[frame_index(..)]`
+at `at.saturating_sub(anchor)`, pivoted at the anchor, with no allocation. `with_bounds` sorts and
+dedups the rects, refuses past `MAX_BOUNDS_COVERAGE` (4) times the texels, and maps each frame to
+its rect's bounds by binary search. `from_ir` builds the grid as `new` does, names clip `c` from
+`ir.clips[c].name`, and is checked again before the upload. The new names are exported from
+`canvas` and the crate root. Tests: REND-22's, `from_ir_matches_new_and_bounds` (its expected sheet
+now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads_through_the_table`,
+`a_packed_sheet_draws_each_frame_from_its_own_rectangle`, `a_frame_table_is_checked`,
+`with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
+`a_grid_is_bounded_before_it_is_built` (review R1).
+
+Provisional on: REND-22, APIPE-17 (while they are at `review`).
+
+### REND-23 Overlay insertion point
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-18 | todo |
+
+**Scope.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
+layers composited over the scene and under the UI. The canvas adds its passes and declares its use
+there in both modes, and the UI stays at `Ui`. So the canvas draws under the UI whatever order the
+features are added in, and no feature names another. Touches the enum, `ALL`, `name()` and the
+spec's list of insertion points. A renderer test adds the UI before the canvas and checks the pass
+order. Code outside the renderer that matches `InsertionPoint` exhaustively needs one more arm.
+From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering question").
+
+**Spec.** The render graph's insertion points; the Pixel canvas subsection.
 
 ## Module rules for implementers
 

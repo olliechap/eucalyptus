@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use ed25519_dalek::Signer;
 use euc_asset_db::{AssetId, ContentHash};
 use euc_io::package::{Codec, MAX_BLOCK, REQUIRED_FLAGS, VERSION};
-use euc_io::MountSource;
 use euc_io::{
     sign_package, IoError, PackageAsset, PackageMount, PackageReader, PackageSigner, PackageWriter,
     VerifyMode, VerifyingKey, Vfs,
@@ -584,20 +583,34 @@ fn mesh_vertices(size: usize) -> Vec<u8> {
         .collect()
 }
 
-/// `bench_zstd_parallel`: decompressed bytes a second, decoding a 64 MiB level of level-9 zstd
-/// blocks of mesh vertices on 4 job workers. The spec's budget is 2 GB/s, with a hard limit of
-/// 1.5 GB/s on PC min (`docs/game-engine/modules/assets/io-streaming.md`). Run in release.
-#[test]
-#[ignore = "a benchmark"]
+/// Decompressed bytes a second reading a 64 MiB level of level-9 zstd blocks of mesh vertices
+/// through [`euc_io::Io`], as streaming reads it: on a 4-worker pool when `jobs`, else on the
+/// IO thread.
 #[allow(clippy::disallowed_methods)] // Times decoding on the wall clock; not sim code.
-fn bench_zstd_parallel() {
+fn bench_io_decode(name: &str, jobs: bool) {
+    use euc_io::{Io, IoConfig, IoPriority, IoRequest, LoadingScope, ResidencyManager};
     let size = 64 * 1024 * 1024;
     let data = mesh_vertices(size);
     let bytes = pack(vec![asset(1, "euc.mesh", "big.bin", vec![data.clone()])], 9);
     let reader = PackageReader::from_bytes("bench", bytes, VerifyMode::Never).unwrap();
-    // Through the mount, as streaming reads it.
-    let mount = PackageMount::new(reader).with_jobs(std::sync::Arc::new(JobSystem::new(4)));
-    let read = || mount.read_asset(AssetId(1), 0).unwrap().unwrap();
+    let vfs = std::sync::Arc::new(Vfs::new());
+    vfs.mount(Box::new(PackageMount::new(reader)), 0);
+    let io = Io::new(
+        vfs,
+        std::sync::Arc::new(ResidencyManager::new([1 << 40; 7])),
+        IoConfig::default(),
+    );
+    let io = if jobs {
+        io.with_jobs(std::sync::Arc::new(JobSystem::new(4)))
+    } else {
+        io
+    };
+    let scope = LoadingScope::begin("bench");
+    let read = || {
+        io.request(IoRequest::asset(AssetId(1), 0, IoPriority::Visible))
+            .wait(&scope)
+            .unwrap()
+    };
     assert_eq!(read(), data);
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
@@ -606,9 +619,29 @@ fn bench_zstd_parallel() {
             size as f64 / started.elapsed().as_secs_f64()
         })
         .collect();
-    euc_verify_harness::bench::record(
+    let stats = io.stats();
+    assert_eq!(stats.io_thread_decodes == 0, jobs, "{stats:?}");
+    euc_verify_harness::bench::record(name, "B/s", &samples);
+}
+
+/// `bench_zstd_parallel`: the streaming path, decoding on 4 job workers. The spec's budget is
+/// 2 GB/s, with a hard limit of 1.5 GB/s on PC min
+/// (`docs/game-engine/modules/assets/io-streaming.md`). Run in release.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_zstd_parallel() {
+    bench_io_decode(
         concat!(env!("CARGO_PKG_NAME"), "::bench_zstd_parallel"),
-        "B/s",
-        &samples,
+        true,
+    );
+}
+
+/// `bench_zstd_io_thread`: the same read decoded on the IO thread, for comparison.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_zstd_io_thread() {
+    bench_io_decode(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_zstd_io_thread"),
+        false,
     );
 }

@@ -235,7 +235,7 @@ are the studio's; it draws `PlanView` as it comes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | AGENT-02, AGENT-07 | todo |
+| P4 | L | AGENT-02, AGENT-07, AGENT-16 | todo |
 
 **Scope.** Ready tasks whose dependencies are done and whose write sets do not overlap tasks in
 progress; crate-level write leases; priority; `agents.max_concurrent_runs`; the kill switch
@@ -380,7 +380,30 @@ WP merged at `review` with a stale `todo` checkout, a reopened dependency, and a
 up), `accept_order_holds_reopened_dependencies`, `still_open_person_checks`, and filing's
 `allow_review_files_with_provisional_dependencies`.
 
+A WP's body runs to the next heading outside a fenced code block, so a `#[derive]` line in a
+fence no longer ends it and hides a `Person check:` bullet after it (RHI-22). Fences follow
+CommonMark (backticks or tildes, an info string only on the opening line). A fence that runs into
+a WP heading or to the end of its file fails `check-plan` with the fence's line. Tested by
+`code_fences_do_not_end_a_body` and `an_unclosed_fence_is_an_error`.
+
 Provisional on: AGENT-04 (review).
+
+### AGENT-16 The lockfile follows its manifest in write sets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | BUILD-17 | todo |
+
+**Scope.** Once BUILD-17 commits `engine/Cargo.lock`, a task that adds a crate or a dependency
+edge (third-party or between workspace crates) changes the lock along with its manifest. Let a
+leaf's write set hold `engine/Cargo.lock` only when it also covers a `Cargo.toml`, in the plan
+validator (`NEVER_WRITTEN`) and in `Workspace::check_write_set`; keep the `dependency` gate on every
+lock change; and keep a lock-only change (`cargo update`) out of implementation tasks. Invariant 2
+and the Workspaces text change only after a person rules on the Open question BUILD-17 adds. It
+lands before AGENT-08 runs tasks through the write-set check.
+
+**Spec.** Workspaces; Approval gates (dependency diff); Invariants to put in every prompt, item 2;
+build-system BUILD-17.
 
 ## Module rules for implementers
 

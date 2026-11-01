@@ -2,6 +2,7 @@
 name = "euc_materials"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -27,7 +28,8 @@ thiserror = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-euc_asset_pipeline = { workspace = true }
+# Scenes from source, through the importers (KERN-18).
+euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_lighting = { workspace = true }
 # The shared visibility-buffer test scene (MAT-03).
 euc_renderer = { workspace = true, features = ["test-scene"] }

@@ -3,6 +3,7 @@ name = "euc_engine_mcp"
 description = "The engine's MCP server: every agent surface, served to any harness over stdio."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -33,7 +34,7 @@ euc_input = { workspace = true, features = ["tools"] }
 euc_platform = { workspace = true }
 euc_asset_db = { workspace = true }
 # Asset pipeline hosts the asset_* surface (APIPE-13); this crate registers it.
-euc_asset_pipeline = { workspace = true, features = ["tools"] }
+euc_asset_pipeline = { workspace = true, features = ["tools", "opus"] }
 euc_renderer = { workspace = true, features = ["tools"] }
 euc_physics = { workspace = true, features = ["tools"] }
 euc_animation = { workspace = true, features = ["tools"] }
@@ -46,7 +47,7 @@ euc_behavior = { workspace = true, features = ["tools"] }
 euc_package = { workspace = true, features = ["tools"] }
 euc_gameplay = { workspace = true, features = ["tools"] }
 euc_narrative = { workspace = true, features = ["tools"] }
-euc_audio = { workspace = true, features = ["tools"] }
+euc_audio = { workspace = true, features = ["tools", "opus"] }
 euc_script = { workspace = true, features = ["tools"] }
 euc_settings = { workspace = true, features = ["tools"] }
 euc_ui = { workspace = true, features = ["tools"] }

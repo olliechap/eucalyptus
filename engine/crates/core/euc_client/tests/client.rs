@@ -1,5 +1,8 @@
 //! The game client on a headless GPU device (lavapipe on a machine with none): the standard
-//! features, the player's settings, the starter scene and its screenshot.
+//! features, the player's settings, the starter scene and its screenshot. These need the world
+//! features; `client_2d.rs` holds the tests a 2D build (no `world` feature) runs.
+
+#![cfg(feature = "world")]
 
 use euc_client::{
     frame, start_game, Camera, Client, ClientDesc, EmptyCanvas, EmptyScene, Game, SettingsStep,
@@ -193,6 +196,55 @@ fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
     client.render_2d(None).unwrap();
     let (w, _, rgba) = client.capture().unwrap();
     assert_eq!(px(&rgba, w, 120, 4), [0, 0, 0]);
+}
+
+/// A canvas overlay over the world survives a device loss: the new canvas feature still draws
+/// over the world (KERN-17's `over_world_with`), so a pixel outside the quad shows the world, not
+/// the canvas's background.
+#[test]
+fn canvas_overlay_survives_recovery_over_the_world() {
+    use euc_renderer::{CanvasFrame, CanvasQuad};
+    let mut client = Client::headless(desc().two_d_with_world()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let red = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let _scene = EmptyScene::new(&mut client).unwrap();
+    let mut frame = CanvasFrame::new(160, 90).over_world();
+    frame.clear = [0.0, 0.0, 0.0, 1.0];
+    frame.push(CanvasQuad::new(red, [0, 0, 1, 1], [0, 0]).sized([16, 16]));
+    canvas.submit(frame);
+    let px = |client: &Client, x: u32, y: u32| {
+        let (w, _, rgba) = client.capture().unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let camera = EmptyScene::camera(0.0);
+    client.render(&camera, None).unwrap();
+    assert_eq!(px(&client, 4, 4), [255, 0, 0]);
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render(&camera, None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    // The new canvas still builds after post and before the UI, as an overlay must.
+    let names: Vec<&str> = client
+        .renderer
+        .features()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    assert!(at(euc_post::PostFeature::NAME) < at(euc_renderer::Canvas2dFeature::NAME));
+    assert!(at(euc_renderer::Canvas2dFeature::NAME) < at(euc_ui::UiFeature::NAME));
+    // The world reloads its own content after a loss; the canvas restores itself.
+    let _scene = EmptyScene::new(&mut client).unwrap();
+    client.render(&camera, None).unwrap();
+    assert_eq!(px(&client, 4, 4), [255, 0, 0]);
+    let sky = px(&client, 120, 4);
+    assert!(
+        sky[2] > sky[0] && sky.iter().map(|&c| u32::from(c)).sum::<u32>() > 150,
+        "the world shows outside the quad: {sky:?}"
+    );
 }
 
 /// A game that counts its frames and quits after three.

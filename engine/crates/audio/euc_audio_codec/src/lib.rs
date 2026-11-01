@@ -1,8 +1,10 @@
 //! Audio media codecs and the `EAM1` container, shared by the cook (which writes media) and the
 //! mixer (which reads it): 16-bit PCM, IMA ADPCM and Opus (APIPE-08 decision). Opus is libopus
 //! 1.6.1 through the `opus` crate, a scalar float build pinned in the workspace; this is the
-//! only crate that may depend on it, and no `opus` type crosses its API. The encoder and the
-//! cook's 48 kHz resampler sit behind the `encode` feature.
+//! only crate that may depend on it, and no `opus` type crosses its API. The decoder sits behind
+//! the `opus` feature (on by default, AUD-12), and the encoder and the cook's 48 kHz resampler
+//! behind `encode`. A build without `opus` reads Opus headers but refuses to decode them, with
+//! [`NO_OPUS`].
 //!
 //! Media starts with a 20-byte header: `EAM1`, the codec id, the channel count, two reserved
 //! bytes, the sample rate and the frame count (little-endian), then the codec's data. Codec ids:
@@ -17,9 +19,29 @@ mod opus_media;
 pub use adpcm::{decode_adpcm_block, ADPCM_BLOCK_FRAMES, ADPCM_CHANNEL_BYTES};
 #[cfg(feature = "encode")]
 pub use encode::{
-    encode_opus, host_math_fingerprint, resample_to_48k, setting_keys, OpusEncodeSettings,
-    OpusSignal, MAX_SOURCE_RATE, MIN_SOURCE_RATE,
+    encode_opus, host_math_fingerprint, resample_to_48k, OpusEncodeSettings, OpusSignal,
+    MAX_SOURCE_RATE, MIN_SOURCE_RATE,
 };
+
+/// The audio module's cook settings (`audio-engine.settings.ron`), which the cook reads to pick
+/// a sound's codec and bitrate.
+pub mod setting_keys {
+    pub const OPUS_MIN_MS: &str = "snd.opus_min_ms";
+    pub const OPUS_MUSIC_KBPS: &str = "snd.opus_music_kbps";
+    pub const OPUS_AMBIENCE_KBPS: &str = "snd.opus_ambience_kbps";
+    pub const OPUS_DIALOGUE_KBPS: &str = "snd.opus_dialogue_kbps";
+    pub const OPUS_SFX_KBPS: &str = "snd.opus_sfx_kbps";
+    /// Whether the cook may write Opus at all (AUD-12): `false` keeps a game Opus-free.
+    pub const COOK_OPUS: &str = "snd.cook_opus";
+}
+
+/// Whether this build decodes Opus (the `opus` feature).
+pub const OPUS: bool = cfg!(feature = "opus");
+
+/// What decoding Opus media says in a build without the `opus` feature.
+pub const NO_OPUS: &str =
+    "Opus media needs the `opus` feature of euc_audio_codec (on by default); this build has no \
+     Opus decoder";
 pub use opus_media::{
     OpusInfo, OpusStream, FRAME_SAMPLES, LOOP_ENTRY_PREROLL_PACKETS, MAX_PACKET_BYTES,
     OPUS_EXTENSION_BYTES, OPUS_RATE, SEEK_INTERVAL, SEEK_PREROLL_PACKETS,
@@ -39,6 +61,7 @@ pub const FINGERPRINT: &str =
     "libopus 1.6.1; float scalar; eam-opus 1; params 1; resample eam-sinc 1 (N256 P1024 BH4 fc0.95)";
 
 /// The libopus this build linked.
+#[cfg(feature = "opus")]
 pub fn libopus_version() -> &'static str {
     opus::version()
 }

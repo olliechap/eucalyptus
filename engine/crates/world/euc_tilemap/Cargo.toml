@@ -2,6 +2,7 @@
 name = "euc_tilemap"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -10,6 +11,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

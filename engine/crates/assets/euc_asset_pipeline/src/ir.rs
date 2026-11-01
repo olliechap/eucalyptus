@@ -7,6 +7,9 @@
 //! Other crates convert from these types: the renderer takes [`MeshIr`] streams and
 //! [`TextureIr`] pixels, and animation takes [`SkeletonIr`] and [`AnimationIr`].
 
+use euc_asset_format::FormatError;
+pub use euc_asset_format::TextureUsage;
+
 use crate::codec::{Reader, Wire, Writer};
 use crate::AssetError;
 
@@ -261,37 +264,6 @@ impl MeshIr {
     /// Axis-aligned bounds of the positions.
     pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         crate::mesh_bounds(&self.positions)
-    }
-}
-
-/// How an asset's pixels are used, which decides how they are cooked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TextureUsage {
-    /// Colour in sRGB: base colour, emissive. BC7 sRGB.
-    #[default]
-    Color,
-    /// A tangent-space normal map. BC5 (X and Y).
-    Normal,
-    /// Linear data: metallic-roughness, occlusion, masks. BC7 linear.
-    Linear,
-}
-
-impl TextureUsage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TextureUsage::Color => "color",
-            TextureUsage::Normal => "normal",
-            TextureUsage::Linear => "linear",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "color" => Some(TextureUsage::Color),
-            "normal" => Some(TextureUsage::Normal),
-            "linear" => Some(TextureUsage::Linear),
-            _ => None,
-        }
     }
 }
 
@@ -647,11 +619,23 @@ impl SceneIr {
         let (mut r, version) = Reader::with_magic(bytes, b"MIR0", SCENE_IR_VERSION, "scene IR")?;
         // A blob from another build of the FBX worker is refused, never misread.
         if version != SCENE_IR_VERSION {
-            return Err(r.err(&format!(
-                "version {version}; this build reads only {SCENE_IR_VERSION}"
-            )));
+            return Err(r
+                .err(&format!(
+                    "version {version}; this build reads only {SCENE_IR_VERSION}"
+                ))
+                .into());
         }
-        let scene = r.get()?;
+        let scene: SceneIr = r.get()?;
+        // Meshes and embedded images are checked here rather than in the wire codec, which
+        // reports format errors only (APIPE-21).
+        for mesh in &scene.meshes {
+            mesh.validate()?;
+        }
+        for texture in &scene.textures {
+            if let TextureSource::Embedded(image) = &texture.source {
+                image.validate()?;
+            }
+        }
         r.end()?;
         Ok(scene)
     }
@@ -680,7 +664,7 @@ impl Wire for Transform {
         w.put(&self.rotation);
         w.put(&self.scale);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             translation: r.get()?,
             rotation: r.get()?,
@@ -695,7 +679,7 @@ impl Wire for Submesh {
         w.u32(self.index_count);
         w.put(&self.material);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             first_index: r.u32()?,
             index_count: r.u32()?,
@@ -704,6 +688,9 @@ impl Wire for Submesh {
     }
 }
 
+// `Wire::get` for `MeshIr` and `TextureIr` reads the fields without checking them; the checks
+// (`MeshIr::validate`, `TextureIr::validate`) run in `SceneIr::decode`, so a caller that reads
+// either straight through the wire codec must validate it itself (APIPE-21).
 impl Wire for MeshIr {
     fn put(&self, w: &mut Writer) {
         w.str(&self.name);
@@ -719,7 +706,7 @@ impl Wire for MeshIr {
         w.put(&self.submeshes);
         w.put(&self.morph_targets);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let mesh = Self {
             name: r.str()?,
             positions: r.get()?,
@@ -734,7 +721,6 @@ impl Wire for MeshIr {
             submeshes: r.get()?,
             morph_targets: r.get()?,
         };
-        mesh.validate()?;
         Ok(mesh)
     }
 }
@@ -745,7 +731,7 @@ impl Wire for MorphTargetIr {
         w.put(&self.deltas);
         w.put(&self.normal_deltas);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             name: r.str()?,
             deltas: r.get()?,
@@ -771,7 +757,7 @@ impl Wire for TextureIr {
             }
         }
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let name = r.str()?;
         let width = r.u32()?;
         let height = r.u32()?;
@@ -788,7 +774,6 @@ impl Wire for TextureIr {
             pixels,
             srgb,
         };
-        texture.validate()?;
         Ok(texture)
     }
 }
@@ -798,7 +783,7 @@ impl Wire for TextureRef {
         w.u32(self.texture);
         w.u32(self.uv_set);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             texture: r.u32()?,
             uv_set: r.u32()?,
@@ -817,7 +802,7 @@ impl Wire for AlphaMode {
             AlphaMode::Blend => w.u8(2),
         }
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         match r.u8()? {
             0 => Ok(AlphaMode::Opaque),
             1 => Ok(AlphaMode::Mask(r.f32()?)),
@@ -844,7 +829,7 @@ impl Wire for MaterialIr {
         w.put(&self.alpha_mode);
         w.bool(self.double_sided);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             name: r.str()?,
             base_color: r.get()?,
@@ -864,20 +849,6 @@ impl Wire for MaterialIr {
     }
 }
 
-impl Wire for TextureUsage {
-    fn put(&self, w: &mut Writer) {
-        w.u8(*self as u8);
-    }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
-        match r.u8()? {
-            0 => Ok(TextureUsage::Color),
-            1 => Ok(TextureUsage::Normal),
-            2 => Ok(TextureUsage::Linear),
-            _ => Err(r.err("bad texture usage")),
-        }
-    }
-}
-
 impl Wire for SceneTexture {
     fn put(&self, w: &mut Writer) {
         w.str(&self.name);
@@ -893,7 +864,7 @@ impl Wire for SceneTexture {
         }
         w.put(&self.usage);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let name = r.str()?;
         let source = match r.u8()? {
             0 => TextureSource::Embedded(r.get()?),
@@ -915,7 +886,7 @@ impl Wire for JointIr {
         w.put(&self.rest);
         w.u32(self.node);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             name: r.str()?,
             parent: r.get()?,
@@ -931,7 +902,7 @@ impl Wire for SkeletonIr {
         w.put(&self.joints);
         w.put(&self.inverse_bind);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let skeleton = Self {
             name: r.str()?,
             joints: r.get()?,
@@ -954,7 +925,7 @@ impl Wire for AnimPath {
     fn put(&self, w: &mut Writer) {
         w.u8(*self as u8);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         match r.u8()? {
             0 => Ok(AnimPath::Translation),
             1 => Ok(AnimPath::Rotation),
@@ -969,7 +940,7 @@ impl Wire for Interpolation {
     fn put(&self, w: &mut Writer) {
         w.u8(*self as u8);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         match r.u8()? {
             0 => Ok(Interpolation::Step),
             1 => Ok(Interpolation::Linear),
@@ -988,7 +959,7 @@ impl Wire for AnimChannelIr {
         w.put(&self.values);
         w.u32(self.components);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let channel = Self {
             node: r.u32()?,
             path: r.get()?,
@@ -1016,7 +987,7 @@ impl Wire for AnimationIr {
         w.f32(self.duration);
         w.put(&self.channels);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             name: r.str()?,
             duration: r.f32()?,
@@ -1034,7 +1005,7 @@ impl Wire for NodeIr {
         w.put(&self.mesh);
         w.put(&self.skin);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         Ok(Self {
             name: r.str()?,
             parent: r.get()?,
@@ -1059,7 +1030,7 @@ impl Wire for SceneIr {
         w.put(&self.references);
         w.put(&self.warnings);
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+    fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let scene = Self {
             name: r.str()?,
             nodes: r.get()?,
@@ -1172,6 +1143,35 @@ mod tests {
         assert!(SceneIr::decode(&bad.encode()).is_err());
         for cut in 0..bytes.len() {
             assert!(SceneIr::decode(&bytes[..cut]).is_err());
+        }
+    }
+
+    #[test]
+    fn scene_ir_refuses_an_embedded_image_of_the_wrong_size() {
+        let image = |pixels: Vec<u8>| SceneTexture {
+            name: "albedo".into(),
+            source: TextureSource::Embedded(TextureIr {
+                name: "albedo.png".into(),
+                width: 2,
+                height: 2,
+                pixels: Pixels::Rgba8(pixels),
+                srgb: true,
+            }),
+            usage: TextureUsage::Color,
+        };
+        let mut scene = SceneIr {
+            name: "s".into(),
+            ..Default::default()
+        };
+        scene.textures.push(image(vec![0; 16]));
+        assert_eq!(SceneIr::decode(&scene.encode()).unwrap(), scene);
+        // 2x2 needs 16 values; 12 is refused by `SceneIr::decode` (APIPE-21), naming the image.
+        scene.textures[0] = image(vec![0; 12]);
+        match SceneIr::decode(&scene.encode()) {
+            Err(AssetError::Texture(why)) => {
+                assert_eq!(why, "albedo.png: 2x2 has 12 values");
+            }
+            other => panic!("expected a texture error, got {other:?}"),
         }
     }
 }

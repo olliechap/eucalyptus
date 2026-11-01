@@ -27,8 +27,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use euc_asset_db::{write_atomic, AssetId, ContentHash};
 use euc_compress::{BlockDecoder, DecoderDict, EncoderDict};
@@ -1020,7 +1020,9 @@ impl PackageReader {
         self.sub(id, level).map_or(0, |sub| sub.block_count)
     }
 
-    /// [`Self::read_level`], with each block read and decoded as a job on `jobs`.
+    /// [`Self::read_level`], with the blocks read and checked on this thread and decoded one
+    /// block a job on `jobs` into one buffer. After a block fails the others stop before they
+    /// start; the error is the lowest-numbered failing block's.
     pub fn read_level_on(
         &self,
         id: AssetId,
@@ -1028,32 +1030,16 @@ impl PackageReader {
         jobs: &JobSystem,
     ) -> Result<Vec<u8>, IoError> {
         let sub = *self.sub(id, level)?;
+        let stored: Vec<(u32, Cow<'_, [u8]>)> = (sub.first_block
+            ..sub.first_block + sub.block_count)
+            .map(|index| self.stored_block(index).map(|bytes| (index, bytes)))
+            .collect::<Result<_, _>>()?;
+        let refs: Vec<(u32, &[u8])> = stored.iter().map(|(i, b)| (*i, b.as_ref())).collect();
         let mut out = vec![0u8; sub.size as usize];
-        let first = sub.first_block;
-        let mut slices = Vec::with_capacity(sub.block_count as usize);
-        let mut rest = out.as_mut_slice();
-        for index in first..first + sub.block_count {
-            let (slice, tail) = rest.split_at_mut(self.blocks[index as usize].usize as usize);
-            slices.push((index, slice));
-            rest = tail;
-        }
-        let errors: Mutex<Vec<(u32, IoError)>> = Mutex::new(Vec::new());
-        jobs.scope(|scope| {
-            for (index, slice) in slices {
-                let errors = &errors;
-                scope.spawn(DECODE_JOB, move || {
-                    if let Err(err) = self.read_block_into(index, slice) {
-                        lock(errors).push((index, err));
-                    }
-                });
-            }
-        });
-        // The first failing block's error, whatever order the jobs ran in.
-        let first_error = lock(&errors).drain(..).min_by_key(|(index, _)| *index);
-        match first_error {
-            Some((_, err)) => Err(err),
-            None => Ok(out),
-        }
+        self.decode_blocks(&refs, &mut out, Some((jobs, DECODE_JOB.priority)), &|| {
+            false
+        })?;
+        Ok(out)
     }
 
     /// `len` bytes at `offset` of level 0, reading only the blocks that hold them.
@@ -1119,9 +1105,15 @@ impl PackageReader {
     /// exactly its decompressed size.
     fn read_block_into(&self, index: u32, out: &mut [u8]) -> Result<(), IoError> {
         let stored = self.stored_block(index)?;
+        self.decode_block(index, &stored, out)
+    }
+
+    /// Decompresses block `index` from its checked stored bytes into `out`, which is exactly
+    /// its decompressed size.
+    fn decode_block(&self, index: u32, stored: &[u8], out: &mut [u8]) -> Result<(), IoError> {
         let block = self.blocks[index as usize];
         if block.codec == Codec::Raw as u8 {
-            out.copy_from_slice(&stored);
+            out.copy_from_slice(stored);
             return Ok(());
         }
         let corrupt = || IoError::Corrupt {
@@ -1136,7 +1128,7 @@ impl PackageReader {
             Some(decoder) => decoder,
             None => BlockDecoder::new().map_err(|err| IoError::Package(err.to_string()))?,
         };
-        let result = decoder.decompress_zstd(&stored, out, dict);
+        let result = decoder.decompress_zstd(stored, out, dict);
         lock(&self.decoders).push(decoder);
         result.map_err(|_| corrupt())
     }
@@ -1307,6 +1299,291 @@ fn read_dictionaries(
     Ok(out)
 }
 
+// ---------- Stored reads (IO-12) ----------
+
+/// A mount's answer before decoding.
+pub enum StoredRead {
+    /// Final bytes: a loose file, a memory mount, or package blocks that are all raw.
+    Ready(Vec<u8>),
+    /// Package blocks, hash-checked and not yet decoded.
+    Blocks(StoredBlocks),
+}
+
+impl StoredRead {
+    /// The final bytes, decoding on the calling thread when needed.
+    pub fn into_bytes(self) -> Result<Vec<u8>, IoError> {
+        match self {
+            StoredRead::Ready(bytes) => Ok(bytes),
+            StoredRead::Blocks(blocks) => blocks.decode(),
+        }
+    }
+}
+
+/// Stored blocks and what decoding them needs, with the part of the decoded bytes the request
+/// asked for. Owned and `'static`, so a job can take it. For a package held in memory the blocks
+/// are borrowed from it through the reader's `Arc`, not copied.
+pub struct StoredBlocks {
+    reader: Arc<PackageReader>,
+    /// Block indexes in order, with their stored bytes; `None` for a package in memory.
+    blocks: Vec<(u32, Option<Vec<u8>>)>,
+    /// The decoded size of every block together.
+    total: u64,
+    /// The request's part of the decoded bytes.
+    cut: std::ops::Range<u64>,
+    stored_len: u64,
+}
+
+impl std::fmt::Debug for StoredBlocks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredBlocks")
+            .field("package", &self.reader.name)
+            .field("blocks", &self.blocks.len())
+            .field("stored_len", &self.stored_len)
+            .field("decoded_len", &self.decoded_len())
+            .finish()
+    }
+}
+
+impl StoredBlocks {
+    pub fn block_count(&self) -> u32 {
+        self.blocks.len() as u32
+    }
+
+    pub fn stored_len(&self) -> u64 {
+        self.stored_len
+    }
+
+    /// The request's bytes after decoding and cutting.
+    pub fn decoded_len(&self) -> u64 {
+        self.cut.end - self.cut.start
+    }
+
+    /// Decodes on the calling thread.
+    pub fn decode(self) -> Result<Vec<u8>, IoError> {
+        self.decode_on(None, &|| false)
+    }
+
+    /// Decodes into one buffer: inline, or with `jobs` one block a job at `priority`, the
+    /// calling thread helping while it waits. Stops before the next block once `cancelled`
+    /// says so, and is not asked again; after a failure it skips only higher-numbered blocks,
+    /// so the error is always the lowest-numbered failing block's.
+    pub(crate) fn decode_on(
+        self,
+        jobs: Option<(&JobSystem, TaskPriority)>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<u8>, IoError> {
+        let mut out = vec![0u8; self.total as usize];
+        let stored: Vec<(u32, &[u8])> = self
+            .blocks
+            .iter()
+            .map(|(index, bytes)| {
+                let bytes = match bytes {
+                    Some(bytes) => Ok(bytes.as_slice()),
+                    None => self.reader.memory_block(*index),
+                };
+                bytes.map(|bytes| (*index, bytes))
+            })
+            .collect::<Result<_, _>>()?;
+        self.reader
+            .decode_blocks(&stored, &mut out, jobs, cancelled)?;
+        if self.cut.start == 0 && self.cut.end == self.total {
+            return Ok(out);
+        }
+        out.truncate(self.cut.end as usize);
+        out.drain(..self.cut.start as usize);
+        Ok(out)
+    }
+}
+
+impl PackageReader {
+    /// The stored and decoded bytes of one level, from the tables checked at open.
+    pub fn level_sizes(&self, id: AssetId, level: u8) -> Option<(u64, u64)> {
+        let sub = *self.sub(id, level).ok()?;
+        Some((self.stored_of(sub.first_block, sub.block_count), sub.size))
+    }
+
+    /// The stored bytes a range of level 0 reads, and its length.
+    pub fn range_sizes(&self, id: AssetId, offset: u64, len: u64) -> Option<(u64, u64)> {
+        let (first, count, _) = self.range_blocks(id, offset, len).ok()?;
+        Some((self.stored_of(first, count), len))
+    }
+
+    fn stored_of(&self, first: u32, count: u32) -> u64 {
+        self.blocks[first as usize..(first + count) as usize]
+            .iter()
+            .map(|block| u64::from(block.csize))
+            .sum()
+    }
+
+    /// The blocks of level 0 that hold `[offset, offset + len)`, and where the range starts in
+    /// the first of them.
+    fn range_blocks(&self, id: AssetId, offset: u64, len: u64) -> Result<(u32, u32, u64), IoError> {
+        let sub = *self.sub(id, 0)?;
+        let end = offset
+            .checked_add(len)
+            .filter(|end| *end <= sub.size)
+            .ok_or_else(|| IoError::Package(format!("range past the end of {id}")))?;
+        let (mut first, mut count, mut skip, mut at) = (None, 0u32, 0u64, 0u64);
+        for index in sub.first_block..sub.first_block + sub.block_count {
+            let size = u64::from(self.blocks[index as usize].usize);
+            if at + size > offset && at < end {
+                if first.is_none() {
+                    first = Some(index);
+                    skip = offset - at;
+                }
+                count += 1;
+            }
+            at += size;
+        }
+        Ok((first.unwrap_or(sub.first_block), count, skip))
+    }
+
+    /// One level's blocks, read and hash-checked, not decoded.
+    pub fn read_level_stored(
+        self: &Arc<Self>,
+        id: AssetId,
+        level: u8,
+    ) -> Result<StoredRead, IoError> {
+        let sub = *self.sub(id, level)?;
+        self.stored_read(sub.first_block, sub.block_count, 0, sub.size)
+    }
+
+    /// The blocks holding a range of level 0, read and hash-checked, not decoded.
+    pub fn read_range_stored(
+        self: &Arc<Self>,
+        id: AssetId,
+        offset: u64,
+        len: u64,
+    ) -> Result<StoredRead, IoError> {
+        let (first, count, skip) = self.range_blocks(id, offset, len)?;
+        self.stored_read(first, count, skip, len)
+    }
+
+    /// Reads blocks `first..first + count` and checks their hashes. All raw: the bytes are
+    /// assembled and cut here, which is copying, not decoding.
+    fn stored_read(
+        self: &Arc<Self>,
+        first: u32,
+        count: u32,
+        skip: u64,
+        len: u64,
+    ) -> Result<StoredRead, IoError> {
+        let memory = matches!(self.source, Source::Memory(_));
+        let mut blocks = Vec::with_capacity(count as usize);
+        let mut total = 0u64;
+        let mut raw = true;
+        for index in first..first + count {
+            let stored = self.stored_block(index)?;
+            let block = self.blocks[index as usize];
+            raw &= block.codec == Codec::Raw as u8;
+            total += u64::from(block.usize);
+            blocks.push((index, (!memory).then(|| stored.into_owned())));
+        }
+        let cut = skip..skip + len;
+        if raw {
+            let mut out = Vec::with_capacity(len as usize);
+            let mut at = 0u64;
+            for (index, bytes) in &blocks {
+                let bytes = match bytes {
+                    Some(bytes) => bytes.as_slice(),
+                    None => self.memory_block(*index)?,
+                };
+                let size = bytes.len() as u64;
+                let from = cut.start.saturating_sub(at).min(size);
+                let to = cut.end.saturating_sub(at).min(size);
+                out.extend_from_slice(&bytes[from as usize..to as usize]);
+                at += size;
+            }
+            return Ok(StoredRead::Ready(out));
+        }
+        Ok(StoredRead::Blocks(StoredBlocks {
+            reader: Arc::clone(self),
+            stored_len: self.stored_of(first, count),
+            blocks,
+            total,
+            cut,
+        }))
+    }
+
+    /// A block's stored bytes in a package held in memory.
+    fn memory_block(&self, index: u32) -> Result<&[u8], IoError> {
+        let block = self.blocks[index as usize];
+        match &self.source {
+            Source::Memory(bytes) => {
+                let start = block.offset as usize;
+                bytes
+                    .get(start..start + block.csize as usize)
+                    .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
+            }
+            Source::File(_) => Err(IoError::Package(format!(
+                "{}: block {index} is not in memory",
+                self.name
+            ))),
+        }
+    }
+
+    /// Decodes checked stored blocks, in order, into `out`, which is exactly their decoded
+    /// size: inline, or one block a job on `jobs` into disjoint slices of `out`.
+    fn decode_blocks(
+        &self,
+        stored: &[(u32, &[u8])],
+        out: &mut [u8],
+        jobs: Option<(&JobSystem, TaskPriority)>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), IoError> {
+        let mut slices = Vec::with_capacity(stored.len());
+        let mut rest = out;
+        for &(index, bytes) in stored {
+            let (slice, tail) = rest.split_at_mut(self.blocks[index as usize].usize as usize);
+            slices.push((index, bytes, slice));
+            rest = tail;
+        }
+        // A block is skipped only once a lower-numbered block has failed, so the lowest failing
+        // block always runs and its error is the one reported, whatever order jobs run in.
+        let failed_at = AtomicU32::new(u32::MAX);
+        let stopped = AtomicBool::new(false);
+        let errors: Mutex<Vec<(u32, IoError)>> = Mutex::new(Vec::new());
+        let decode = |index: u32, bytes: &[u8], slice: &mut [u8]| {
+            if stopped.load(Ordering::Acquire) || failed_at.load(Ordering::Acquire) < index {
+                return;
+            }
+            if cancelled() {
+                stopped.store(true, Ordering::Release);
+                return;
+            }
+            if let Err(err) = self.decode_block(index, bytes, slice) {
+                failed_at.fetch_min(index, Ordering::AcqRel);
+                lock(&errors).push((index, err));
+            }
+        };
+        match jobs {
+            Some((jobs, priority)) if slices.len() > 1 => {
+                let desc = JobDesc {
+                    priority,
+                    ..DECODE_JOB
+                };
+                jobs.scope(|scope| {
+                    for (index, bytes, slice) in slices {
+                        let decode = &decode;
+                        scope.spawn(desc, move || decode(index, bytes, slice));
+                    }
+                });
+            }
+            _ => {
+                for (index, bytes, slice) in slices {
+                    decode(index, bytes, slice);
+                }
+            }
+        }
+        // The lowest failing block's error; else a cancel.
+        match lock(&errors).drain(..).min_by_key(|(index, _)| *index) {
+            Some((_, err)) => Err(err),
+            None if stopped.load(Ordering::Acquire) => Err(IoError::Cancelled),
+            None => Ok(()),
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -1379,6 +1656,31 @@ mod tests {
             writer.add(asset).unwrap();
         }
         writer.finish().unwrap()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_cancel_stops_the_decode_before_its_next_block() {
+        let mut writer = PackageWriter::new(7, 1);
+        writer.set_zstd_level(3).unwrap();
+        let big: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        writer.add(asset(1, "a.bin", vec![big])).unwrap();
+        let bytes = writer.finish().unwrap();
+        let reader =
+            Arc::new(PackageReader::from_bytes("t.mpak", bytes, VerifyMode::Always).unwrap());
+        let Ok(StoredRead::Blocks(blocks)) = reader.read_level_stored(AssetId(1), 0) else {
+            panic!("a compressed level");
+        };
+        assert!(blocks.block_count() >= 3);
+        // Not cancelled for the first block, cancelled from the second on.
+        let asked = AtomicU32::new(0);
+        let cancelled = || asked.fetch_add(1, Ordering::SeqCst) >= 1;
+        assert_eq!(blocks.decode_on(None, &cancelled), Err(IoError::Cancelled));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "not asked again after the cancel"
+        );
     }
 
     #[test]

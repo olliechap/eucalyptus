@@ -1,8 +1,11 @@
 //! Mesh processing: generated normals and tangents, vertex deduplication, meshoptimizer
 //! vertex-cache and overdraw ordering, vertex-fetch ordering, and the cooked `MSH2` format.
 
+#[cfg(feature = "mesh")]
 use std::collections::hash_map::DefaultHasher;
+#[cfg(feature = "mesh")]
 use std::collections::BTreeMap;
+#[cfg(feature = "mesh")]
 use std::hash::BuildHasherDefault;
 
 use crate::codec::{Reader, Writer};
@@ -12,6 +15,7 @@ use crate::AssetError;
 /// Vertex dedup lookups keyed by a vertex's bits. Lookup-only (never iterated) with fixed hash
 /// keys, so cooked bytes cannot depend on a run's hash seed.
 #[allow(clippy::disallowed_types)]
+#[cfg(feature = "mesh")]
 pub(crate) type VertexIndex =
     std::collections::HashMap<Vec<u32>, u32, BuildHasherDefault<DefaultHasher>>;
 
@@ -81,6 +85,7 @@ impl Meshlets {
 /// Splits each submesh (or the whole mesh, without submeshes) into meshlets of at most
 /// [`MESHLET_MAX_VERTICES`] vertices and [`MESHLET_MAX_TRIANGLES`] triangles, with bounds and
 /// normal cones. Deterministic for the same mesh.
+#[cfg(feature = "mesh")]
 pub fn build_meshlets(mesh: &MeshIr) -> Meshlets {
     let bytes: Vec<u8> = mesh
         .positions
@@ -247,6 +252,7 @@ fn face_frame(
 }
 
 /// The sign of a triangle's UV area: +1 or -1 by which way its UVs wind, 0 when degenerate.
+#[cfg(feature = "mesh")]
 fn uv_winding(uvs: &[[f32; 2]], [a, b, c]: [usize; 3]) -> i8 {
     let (du1, dv1) = (uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]);
     let (du2, dv2) = (uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]);
@@ -265,6 +271,7 @@ fn uv_winding(uvs: &[[f32; 2]], [a, b, c]: [usize; 3]) -> i8 {
 /// is copied for the triangles that wind backwards, and their indices move to the copy.
 /// Returns the source vertex of every copy, in order; the caller appends each stream's value
 /// for those vertices. Empty when nothing is mirrored.
+#[cfg(feature = "mesh")]
 pub fn split_mirrored_vertices(uvs: &[[f32; 2]], indices: &mut [u32]) -> Vec<u32> {
     let n = uvs.len();
     let mut seen = vec![[false; 2]; n];
@@ -311,6 +318,7 @@ pub fn split_mirrored_vertices(uvs: &[[f32; 2]], indices: &mut [u32]) -> Vec<u32
 
 /// Appends the value of each vertex in `copies` to a vertex stream, for
 /// [`split_mirrored_vertices`]. An empty stream stays empty.
+#[cfg(feature = "mesh")]
 pub(crate) fn push_copies<T: Copy>(stream: &mut Vec<T>, copies: &[u32]) {
     if stream.is_empty() {
         return;
@@ -322,6 +330,7 @@ pub(crate) fn push_copies<T: Copy>(stream: &mut Vec<T>, copies: &[u32]) {
 }
 
 /// Splits mirrored UV seams and generates tangents for a mesh with `uv0`, in place.
+#[cfg(feature = "mesh")]
 pub(crate) fn split_and_generate_tangents(mesh: &mut MeshIr) {
     if mesh.uv0.is_empty() {
         return;
@@ -387,6 +396,7 @@ pub struct MeshStats {
 /// Removes duplicate vertices, reorders each submesh's triangles for the post-transform
 /// cache and overdraw (meshoptimizer), then orders vertices by first use. Unused vertices
 /// are dropped. Submesh ranges and materials are kept.
+#[cfg(feature = "mesh")]
 pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
     mesh.validate()?;
     let vertices_in = mesh.vertex_count();
@@ -487,6 +497,7 @@ pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
     Ok((out, stats))
 }
 
+#[cfg(feature = "mesh")]
 fn vertex_key(mesh: &MeshIr, v: usize, key: &mut Vec<u32>) {
     let bits = |key: &mut Vec<u32>, values: &[f32]| {
         key.extend(
@@ -527,6 +538,7 @@ fn vertex_key(mesh: &MeshIr, v: usize, key: &mut Vec<u32>) {
 }
 
 /// Average cache miss ratio with a 16-entry FIFO cache.
+#[cfg(feature = "mesh")]
 pub fn acmr(indices: &[u32], vertex_count: usize) -> f32 {
     if indices.len() < 3 || vertex_count == 0 {
         return 0.0;
@@ -561,6 +573,7 @@ fn from_unorm16(v: u16) -> f32 {
 /// Writes the cooked mesh: f32 positions and UVs, snorm16 normals and tangents, unorm16
 /// colours and weights, u16 joints, u16 indices when they fit, and its meshlets
 /// ([`build_meshlets`]).
+#[cfg(feature = "mesh")]
 pub fn encode_cooked_mesh(mesh: &MeshIr) -> Result<Vec<u8>, AssetError> {
     mesh.validate()?;
     let meshlets = build_meshlets(mesh);
@@ -709,7 +722,7 @@ fn read_deltas(r: &mut Reader<'_>, n: usize) -> Result<Vec<[f32; 3]>, AssetError
         return Ok(Vec::new());
     }
     if !scale.is_finite() || scale < 0.0 || n.saturating_mul(6) > r.remaining() {
-        return Err(r.err("morph offsets past the end"));
+        return Err(r.err("morph offsets past the end").into());
     }
     (0..n)
         .map(|_| Ok([r.u16()?, r.u16()?, r.u16()?].map(|v| from_snorm16(v) * scale)))
@@ -770,7 +783,7 @@ pub fn decode_cooked_mesh_with_meshlets(
     }
     let wide = flags & WIDE_INDICES != 0;
     if index_count.saturating_mul(if wide { 4 } else { 2 }) > r.remaining() {
-        return Err(r.err("index count past the end"));
+        return Err(r.err("index count past the end").into());
     }
     mesh.indices = (0..index_count)
         .map(|_| {
@@ -865,7 +878,7 @@ fn check_meshlets(mesh: &MeshIr, m: &Meshlets) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mesh"))]
 mod tests {
     use super::*;
 

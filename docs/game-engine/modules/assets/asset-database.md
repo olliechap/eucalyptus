@@ -488,7 +488,7 @@ pub enum AssetDbError {
 )
 ```
 
-- **Local index**: embedded KV store files under `<project>/.meridian/assetdb/<worktree-id>/`
+- **Local index**: embedded KV store files under `<project>/.euc/assetdb/<worktree-id>/`
   plus `text.idx/` (full-text). Never committed; safe to delete.
 - **Budget profiles** (`<project>/assetdb/budget_profiles.ron`, version-controlled): a list of
   `BudgetProfile`. Rule data for `budget.profile`; changing a limit is a reviewed data change.

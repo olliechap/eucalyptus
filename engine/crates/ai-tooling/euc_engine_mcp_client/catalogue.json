@@ -1884,8 +1884,32 @@
                 "description": "One optional sentence about the game. It goes into the design notes.",
                 "type": "string"
               },
+              "engine_git": {
+                "description": "The engine's git URL, without credentials. Defaults to the engine's repository.",
+                "type": "string"
+              },
+              "engine_rev": {
+                "description": "The full engine commit the game depends on. For a template with starter code it defaults to the engine commit the starter pins; a commit that does not descend from that one is refused, and a newer one gives a warning. Otherwise it defaults to the commit the engine checkout is on, which must be on a remote branch.",
+                "type": "string"
+              },
+              "in_workspace": {
+                "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do.",
+                "type": "boolean"
+              },
               "name": {
                 "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
+                "type": "string"
+              },
+              "template_git": {
+                "description": "Another repository to read the template's starter from than new-game.ron names: an https URL without credentials, or file:// for a local clone. Only for a template with starter code.",
+                "type": "string"
+              },
+              "template_rev": {
+                "description": "Another full starter commit than new-game.ron names, such as a branch tried before a bump. The game is then pinned to the engine commit that starter commit pins, unless engine_rev names one.",
                 "type": "string"
               }
             },
@@ -1896,9 +1920,9 @@
           },
           "name": "games_create",
           "permission": "asset.write",
-          "summary": "Makes the planned game: engine/games/<slug>/ as a plugin crate in the workspace, game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on the board. Refuses a folder that already exists.",
+          "summary": "Makes the planned game as its own repository: a workspace whose engine crates come by git at one engine commit, the engine's toolchain and lockfile, .cargo/config.toml, the game's plugin crate (or a template's starter code, fetched from the starter's repository at the commit new-game.ron names, or read from the cache), game.ron, config/ with the settings the engine reads, docs/ with every design section Open, and its starter tasks on its own board. For a template with starter code the engine commit defaults to the one the starter pins, and the game gets the starter's lock; otherwise it defaults to the checkout's, which must be on a remote branch. Refuses a folder that has files in it or is inside the engine checkout. in_workspace makes it under engine/games/ instead.",
           "title": "Make a new game",
-          "version": 1
+          "version": 3
         },
         {
           "examples": [
@@ -1933,8 +1957,32 @@
                 "description": "One optional sentence about the game. It goes into the design notes.",
                 "type": "string"
               },
+              "engine_git": {
+                "description": "The engine's git URL, without credentials. Defaults to the engine's repository.",
+                "type": "string"
+              },
+              "engine_rev": {
+                "description": "The full engine commit the game depends on. For a template with starter code it defaults to the engine commit the starter pins; a commit that does not descend from that one is refused, and a newer one gives a warning. Otherwise it defaults to the commit the engine checkout is on, which must be on a remote branch.",
+                "type": "string"
+              },
+              "in_workspace": {
+                "description": "true makes the game under engine/games/ in the engine's workspace instead, as the engine's own tests do.",
+                "type": "boolean"
+              },
               "name": {
                 "description": "The game's name. Its folder and crate are made from it.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the game's new repository: a folder outside the engine checkout that does not exist or is empty. Defaults to a folder named after the game beside the main engine checkout.",
+                "type": "string"
+              },
+              "template_git": {
+                "description": "Another repository to read the template's starter from than new-game.ron names: an https URL without credentials, or file:// for a local clone. Only for a template with starter code.",
+                "type": "string"
+              },
+              "template_rev": {
+                "description": "Another full starter commit than new-game.ron names, such as a branch tried before a bump. The game is then pinned to the engine commit that starter commit pins, unless engine_rev names one.",
                 "type": "string"
               }
             },
@@ -1947,7 +1995,7 @@
           "permission": "catalogue.read",
           "summary": "A dry run: the modules a game would use and leave out, the setting values that differ from the engine's defaults, its quality preset, platforms, template, files and starter tasks. Writes nothing.",
           "title": "Plan a new game",
-          "version": 1
+          "version": 3
         },
         {
           "examples": [
@@ -2393,7 +2441,7 @@
           },
           "name": "io_stats",
           "permission": "world.read",
-          "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read and unclaimed, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
+          "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
           "title": "IO stats",
           "version": 1
         }

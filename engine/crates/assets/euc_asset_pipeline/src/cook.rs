@@ -24,29 +24,36 @@ use euc_kernel::JobSystem;
 use euc_reflect::settings::SettingValue;
 use serde::Serialize;
 
-use crate::anim::{compress_clip, AnimSettings, ANIM_PROCESSOR_VERSION};
+#[cfg(feature = "mesh")]
+use crate::anim::compress_clip;
+use crate::anim::{AnimSettings, ANIM_PROCESSOR_VERSION};
 use crate::audio_cook::{
     audio_host_key, cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings,
 };
 use crate::codec::{Reader, Writer};
+#[cfg(feature = "mesh")]
 use crate::collider_cook::{
     collider_host_math_hex, collider_key, cook_collider, ColliderAssetSettings,
     ColliderCookSettings, CollisionMode,
 };
 use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
-use crate::ir::{
-    AlphaMode, MaterialIr, NodeIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage,
-};
+use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUsage};
+#[cfg(feature = "mesh")]
+use crate::ir::{SceneIr, TextureSource};
+#[cfg(feature = "mesh")]
+use crate::mesh::{encode_cooked_mesh, optimize_mesh};
 use crate::mesh::{
-    encode_cooked_mesh, optimize_mesh, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES,
-    MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
+    MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
 };
-use crate::settings::{CookExecution, PipelineSettings};
+use crate::settings::{ColorImages, CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
-    decode_ktx2, decode_texture, decode_wav, gltf_import, is_ktx2, scan_assets, AssetError,
-    AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav,
+    import_sprite_sheet, is_ktx2, scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION,
+    GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
+#[cfg(feature = "mesh")]
+use crate::{gltf_import, FbxWorker};
 
 /// Version of the cook step itself (record layout, scene and material formats, the metrics
 /// a record holds, which files it packs).
@@ -358,18 +365,31 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
         AssetFormat::Obj => Some((types::SCENE, "obj", OBJ_IMPORTER_VERSION)),
         AssetFormat::Wav => Some((types::AUDIO, "wav", AUDIO_IMPORTER_VERSION)),
         AssetFormat::Ron => Some((types::DATA, "ron", DATA_IMPORTER_VERSION)),
+        AssetFormat::SpriteSheet => Some((
+            types::SPRITE_SHEET,
+            "sprite_sheet",
+            SPRITE_SHEET_IMPORTER_VERSION,
+        )),
         _ => None,
     }
 }
 
 /// How a standalone image is used: the importer setting `usage`, else its name (`_n`,
-/// `_normal` mean a normal map), else colour. EXR defaults to linear.
+/// `_normal` mean a normal map), else colour. EXR defaults to linear. `usage: "data"` marks a
+/// data image and `usage: "pixel"` a pixel image; no name suffix does.
 pub fn texture_usage(path: &str, importer: Option<&ImporterMeta>) -> TextureUsage {
-    if let Some(usage) = importer
-        .and_then(|i| i.settings.get("usage"))
-        .and_then(SettingValue::as_str)
-        .and_then(TextureUsage::parse)
-    {
+    texture_usage_in(path, importer, ColorImages::Filtered)
+}
+
+/// [`texture_usage`] with the project's `cook.color_images`: `Exact` turns the colour fallback
+/// into [`TextureUsage::Pixel`]. The order is the importer's `usage`, then the name rules,
+/// then the project default, then colour.
+pub fn texture_usage_in(
+    path: &str,
+    importer: Option<&ImporterMeta>,
+    color_images: ColorImages,
+) -> TextureUsage {
+    if let Some(usage) = explicit_usage(importer) {
         return usage;
     }
     let stem = Path::new(path)
@@ -381,9 +401,19 @@ pub fn texture_usage(path: &str, importer: Option<&ImporterMeta>) -> TextureUsag
         TextureUsage::Normal
     } else if path.to_ascii_lowercase().ends_with(".exr") {
         TextureUsage::Linear
+    } else if color_images == ColorImages::Exact {
+        TextureUsage::Pixel
     } else {
         TextureUsage::Color
     }
+}
+
+/// The importer's own `usage` setting, when it names one.
+fn explicit_usage(importer: Option<&ImporterMeta>) -> Option<TextureUsage> {
+    importer
+        .and_then(|i| i.settings.get("usage"))
+        .and_then(SettingValue::as_str)
+        .and_then(TextureUsage::parse)
 }
 
 /// Imports, processes and caches sources.
@@ -394,6 +424,7 @@ pub struct Cooker {
     settings: PipelineSettings,
     jobs: JobSystem,
     gate: Arc<MemoryGate>,
+    #[cfg(feature = "mesh")]
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
     /// `io.zstd_level`: the zstd level `content.mpak`'s blocks are written at; 0 stores them raw.
@@ -401,6 +432,7 @@ pub struct Cooker {
     /// The `snd.opus_*` settings the audio steps read.
     opus: OpusCookSettings,
     /// The `physics.cook_*` settings the collider steps read.
+    #[cfg(feature = "mesh")]
     colliders: ColliderCookSettings,
 }
 
@@ -409,6 +441,7 @@ struct Ctx {
     content_root: PathBuf,
     ddc: Arc<DerivedDataCache>,
     target: CookTarget,
+    #[cfg(feature = "mesh")]
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
     policy: SubAssetIdPolicy,
@@ -418,7 +451,10 @@ struct Ctx {
     fresh: bool,
     gate: Arc<MemoryGate>,
     opus: OpusCookSettings,
+    #[cfg(feature = "mesh")]
     colliders: ColliderCookSettings,
+    /// `cook.color_images`, from the pipeline settings.
+    color_images: ColorImages,
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -524,7 +560,10 @@ impl Cooker {
         let mut cooker = Self::with_settings(project_root, content_root, settings)?;
         cooker.zstd_level = io.zstd_level;
         cooker.opus = OpusCookSettings::load(project_root)?;
-        cooker.colliders = ColliderCookSettings::load(project_root)?;
+        #[cfg(feature = "mesh")]
+        {
+            cooker.colliders = ColliderCookSettings::load(project_root)?;
+        }
         Ok(cooker)
     }
 
@@ -541,10 +580,12 @@ impl Cooker {
             jobs: JobSystem::new(settings.workers()),
             gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
+            #[cfg(feature = "mesh")]
             fbx: FbxWorker::find().ok(),
             anim: AnimSettings::default(),
             zstd_level: IoSettings::default().zstd_level,
             opus: OpusCookSettings::default(),
+            #[cfg(feature = "mesh")]
             colliders: ColliderCookSettings::default(),
         })
     }
@@ -561,10 +602,12 @@ impl Cooker {
     }
 
     /// The `physics.cook_*` settings colliders cook with.
+    #[cfg(feature = "mesh")]
     pub fn set_collider_settings(&mut self, colliders: ColliderCookSettings) {
         self.colliders = colliders;
     }
 
+    #[cfg(feature = "mesh")]
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
         self.fbx = Some(worker);
     }
@@ -734,7 +777,7 @@ impl Cooker {
             licences: None,
             notices: Vec::new(),
             host_math: host_math_hex().into(),
-            host_math_collider: collider_host_math_hex().into(),
+            host_math_collider: host_math_collider(),
         };
         if mode.packages() {
             let errors = report.errors();
@@ -754,6 +797,46 @@ impl Cooker {
             report.notices = copy_notices(&self.content_root, &dir.join(NOTICES_DIR))?;
         }
         Ok(report)
+    }
+
+    /// What every job of one cook reads.
+    fn context(&self, db: &AssetDb, target: &CookTarget) -> Ctx {
+        Ctx {
+            content_root: self.content_root.clone(),
+            ddc: Arc::clone(&self.ddc),
+            target: target.clone(),
+            #[cfg(feature = "mesh")]
+            fbx: self.fbx.clone(),
+            anim: self.anim,
+            policy: db.settings().sub_asset_id_policy,
+            ids: db
+                .records()
+                .filter_map(|r| r.source_path.clone().map(|p| (p, r.id)))
+                .collect(),
+            fresh: false,
+            gate: Arc::clone(&self.gate),
+            opus: self.opus,
+            #[cfg(feature = "mesh")]
+            colliders: self.colliders,
+            color_images: self.settings.color_images,
+        }
+    }
+
+    /// The cache key a cook for `target` gives the source at `path`, for key tests.
+    #[cfg(test)]
+    pub(crate) fn source_key_hex(&self, db: &AssetDb, target: &CookTarget, path: &str) -> String {
+        let record = db
+            .records()
+            .find(|r| r.source_path.as_deref() == Some(path))
+            .expect("a registered source");
+        let job = Job {
+            id: record.id,
+            path: path.into(),
+            type_id: record.type_id.clone(),
+            importer: record.importer.clone().expect("an importer"),
+            bytes: std::fs::read(self.content_root.join(path)).expect("the source"),
+        };
+        source_key(&self.context(db, target), &job).to_hex()
     }
 
     /// Plain files to pack as they are: sources with an asset record of type `euc.file` that
@@ -806,22 +889,7 @@ impl Cooker {
                 "cook.execution is farm, but no cook farm is set up; use auto or local".into(),
             ));
         }
-        let ctx = Ctx {
-            content_root: self.content_root.clone(),
-            ddc: Arc::clone(&self.ddc),
-            target: target.clone(),
-            fbx: self.fbx.clone(),
-            anim: self.anim,
-            policy: db.settings().sub_asset_id_policy,
-            ids: db
-                .records()
-                .filter_map(|r| r.source_path.clone().map(|p| (p, r.id)))
-                .collect(),
-            fresh: false,
-            gate: Arc::clone(&self.gate),
-            opus: self.opus,
-            colliders: self.colliders,
-        };
+        let ctx = self.context(db, target);
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
             .iter()
@@ -887,6 +955,10 @@ impl Cooker {
                 );
             }
             db.retain_sub_assets(result.id, &keep);
+            // A sprite sheet's image is an input to its cook, never loaded through the sheet.
+            let builds_only = db
+                .get(result.id)
+                .is_some_and(|record| record.type_id == types::SPRITE_SHEET);
             let mut edges = Vec::new();
             for path in &result.references {
                 let id = match db.by_path(path) {
@@ -903,8 +975,8 @@ impl Cooker {
                     None => AssetId::from_path(path),
                 };
                 let kind = match importer_for(path) {
-                    Some(_) => EdgeKind::Hard,
-                    None => EdgeKind::Build,
+                    Some(_) if !builds_only => EdgeKind::Hard,
+                    _ => EdgeKind::Build,
                 };
                 edges.push((id, kind));
             }
@@ -1008,19 +1080,21 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .iter()
         .flat_map(|(k, v)| format!("{k}={v:?};").into_bytes())
         .collect();
-    CacheKey::builder("cook", COOK_VERSION)
+    let mut key = CacheKey::builder("cook", COOK_VERSION)
         .hash("source", ContentHash::of(&job.bytes))
         // Output ids derive from the asset id, and a texture's usage from its path.
         .input("asset", job.id.to_bytes().as_slice())
         .input("path", job.path.as_bytes())
         .input("importer", job.importer.name.as_bytes())
         .input("importer-settings", &settings)
+        // The last component is the sprite sheet importer's version 1, frozen: since APIPE-20
+        // sheets key on their own `sprite-sheet` input, so a sheet change recooks only sheets.
         .input(
             "versions",
             format!(
                 "{GLTF_IMPORTER_VERSION}.{FBX_IMPORTER_VERSION}.{IMAGE_IMPORTER_VERSION}.\
                  {AUDIO_IMPORTER_VERSION}.{DATA_IMPORTER_VERSION}.{MESH_PROCESSOR_VERSION}.\
-                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}"
+                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}.1"
             )
             .as_bytes(),
         )
@@ -1033,12 +1107,33 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("policy", format!("{:?}", ctx.policy).as_bytes())
         .input("target", &ctx.target.fingerprint())
         .input("audio", audio_key(ctx, job).as_bytes())
-        .input("collider", scene_collider_key(ctx, job).as_bytes())
-        .finish()
+        .input("collider", scene_collider_key(ctx, job).as_bytes());
+    if job.type_id == types::SPRITE_SHEET {
+        key = key.input(
+            "sprite-sheet",
+            SPRITE_SHEET_IMPORTER_VERSION.to_string().as_bytes(),
+        );
+    }
+    // Only a pixel image, and a name-rule normal map in an exact project (whose cook warns),
+    // add an input, so every key of a filtered project stays as it was (APIPE-19). A KTX2 keeps
+    // its own levels whatever the project default, so the default never changes its key.
+    if job.type_id == types::TEXTURE && !is_ktx2(&job.bytes) {
+        let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
+        if usage == TextureUsage::Pixel {
+            key = key.input("texture-usage", b"pixel");
+        } else if ctx.color_images == ColorImages::Exact
+            && usage == TextureUsage::Normal
+            && explicit_usage(Some(&job.importer)).is_none()
+        {
+            key = key.input("color-images", b"exact");
+        }
+    }
+    key.finish()
 }
 
 /// What a scene's collider steps depend on beyond its source and importer settings
 /// (PHYS-04 decision 5.3). Empty for every other type and for a scene with no colliders.
+#[cfg(feature = "mesh")]
 fn scene_collider_key(ctx: &Ctx, job: &Job) -> String {
     if job.type_id != types::SCENE {
         return String::new();
@@ -1046,6 +1141,21 @@ fn scene_collider_key(ctx: &Ctx, job: &Job) -> String {
     ColliderAssetSettings::from_importer(Some(&job.importer))
         .map(|asset| collider_key(&asset, &ctx.colliders))
         .unwrap_or_default()
+}
+
+/// Without `mesh` no scene cooks, so no key holds collider settings.
+#[cfg(not(feature = "mesh"))]
+fn scene_collider_key(_ctx: &Ctx, _job: &Job) -> String {
+    String::new()
+}
+
+/// The report's and manifest's `host_math_collider`: this host's collider maths, or empty in a
+/// build without `mesh`, which cooks no colliders.
+fn host_math_collider() -> String {
+    #[cfg(feature = "mesh")]
+    return collider_host_math_hex().into();
+    #[cfg(not(feature = "mesh"))]
+    String::new()
 }
 
 /// What an audio step's output depends on beyond its source and importer settings: the
@@ -1073,6 +1183,7 @@ impl Ctx {
             content_root: ctx.content_root.clone(),
             ddc: Arc::clone(&ctx.ddc),
             target: ctx.target.clone(),
+            #[cfg(feature = "mesh")]
             fbx: ctx.fbx.clone(),
             anim: ctx.anim,
             policy: ctx.policy,
@@ -1080,7 +1191,9 @@ impl Ctx {
             fresh: ctx.fresh,
             gate: Arc::clone(&ctx.gate),
             opus: ctx.opus,
+            #[cfg(feature = "mesh")]
             colliders: ctx.colliders,
+            color_images: ctx.color_images,
         }
     }
 }
@@ -1124,10 +1237,14 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
     }
 
     // Miss: import and process.
+    #[cfg_attr(not(feature = "mesh"), allow(unused_mut))]
     let mut read_files: Vec<(String, ContentHash)> = Vec::new();
     let mut outputs: Vec<Output> = Vec::new();
     let mut metrics: Vec<(String, f64)> = Vec::new();
     match job.type_id.as_str() {
+        #[cfg(not(feature = "mesh"))]
+        types::SCENE => return Err(crate::scene_import::mesh_off(&job.path)),
+        #[cfg(feature = "mesh")]
         types::SCENE => {
             let scene = if job.importer.name == "fbx" {
                 let mut scene = ctx
@@ -1188,6 +1305,13 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs = process_scene(ctx, job.id, &job.importer, &scene, &mut out.warnings)?;
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
+            // Refused with the same error a folder read gives. The project's colour default
+            // does not reach a KTX2: its levels are already made.
+            match texture_usage(&job.path, Some(&job.importer)) {
+                TextureUsage::Data => drop(decode_data_texture(&job.bytes)?),
+                TextureUsage::Pixel => drop(decode_pixel_texture(&job.bytes)?),
+                _ => {}
+            }
             // A KTX2's levels are already made: they are kept, compressed or not.
             let mut cooked = decode_ktx2(&job.bytes)?;
             cooked.name = stem(&job.path);
@@ -1211,7 +1335,22 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
         }
         types::TEXTURE => {
-            let mut texture = decode_texture(&job.bytes)?;
+            let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
+            if ctx.color_images == ColorImages::Exact
+                && usage == TextureUsage::Normal
+                && explicit_usage(Some(&job.importer)).is_none()
+            {
+                out.warnings.push(format!(
+                    "{}: cooked as a normal map because of its name; set usage: \"pixel\" in \
+                     its .meta to keep its texels",
+                    job.path
+                ));
+            }
+            let mut texture = match usage {
+                TextureUsage::Data => decode_data_texture(&job.bytes)?,
+                TextureUsage::Pixel => decode_pixel_texture(&job.bytes)?,
+                _ => decode_texture(&job.bytes)?,
+            };
             texture.name = stem(&job.path);
             metrics.push((
                 metrics::TEXTURE_PX.into(),
@@ -1220,7 +1359,6 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             metrics.push((metrics::WIDTH.into(), f64::from(texture.width)));
             metrics.push((metrics::HEIGHT.into(), f64::from(texture.height)));
             if ctx.target.textures {
-                let usage = texture_usage(&job.path, Some(&job.importer));
                 let cooked =
                     cook_texture(&texture, usage, ctx.target.compression, ctx.target.mips)?;
                 outputs.push(Output::main(
@@ -1258,6 +1396,31 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 &stem(&job.path),
                 job.bytes.clone(),
             ));
+        }
+        // A sprite sheet's PNG is read here, so it is a reference of the sheet. The texture is
+        // never block-compressed: pixel art keeps its exact texels.
+        types::SPRITE_SHEET => {
+            let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
+                let bytes = std::fs::read(ctx.content_root.join(rel))
+                    .map_err(|e| AssetError::Format(format!("{rel}: {e}")))?;
+                read_files.push((rel.to_string(), ContentHash::of(&bytes)));
+                Ok(bytes)
+            };
+            let (sheet, warnings) =
+                import_sprite_sheet(&job.path, &job.bytes, Some(&job.importer), &mut read)?;
+            out.warnings.extend(warnings);
+            let [w, h] = sheet.texture_size;
+            metrics.push((metrics::TEXTURE_PX.into(), f64::from(w.max(h))));
+            metrics.push((metrics::WIDTH.into(), f64::from(w)));
+            metrics.push((metrics::HEIGHT.into(), f64::from(h)));
+            if ctx.target.textures {
+                outputs.push(Output::main(
+                    job.id,
+                    types::SPRITE_SHEET,
+                    &stem(&job.path),
+                    sheet.encode(),
+                ));
+            }
         }
         // A plain file (a font, a script, a style sheet) is packed as it is.
         types::FILE => {
@@ -1344,6 +1507,7 @@ fn stem(path: &str) -> String {
 }
 
 /// Sub-asset paths for a list of names under one kind.
+#[cfg(feature = "mesh")]
 fn sub_paths(policy: SubAssetIdPolicy, kind: &str, names: &[&str]) -> Vec<String> {
     names
         .iter()
@@ -1357,6 +1521,7 @@ fn sub_paths(policy: SubAssetIdPolicy, kind: &str, names: &[&str]) -> Vec<String
 
 /// The worker reads only bytes, so its external textures are relative to the FBX file: this
 /// makes them content-relative, and the scene reads them.
+#[cfg(feature = "mesh")]
 fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
     for texture in &mut scene.textures {
         if let TextureSource::External(file) = &mut texture.source {
@@ -1375,6 +1540,7 @@ fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
     scene.references.dedup();
 }
 
+#[cfg(feature = "mesh")]
 fn process_scene(
     ctx: &Ctx,
     source: AssetId,
@@ -1601,9 +1767,11 @@ impl CookedScene {
     pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
         let (mut r, version) = Reader::with_magic(bytes, b"MSCN", MSCN_VERSION, "cooked scene")?;
         if version < MSCN_VERSION {
-            return Err(r.err(&format!(
-                "version {version} does not list its parts; cook the content again"
-            )));
+            return Err(r
+                .err(&format!(
+                    "version {version} does not list its parts; cook the content again"
+                ))
+                .into());
         }
         let ids = |r: &mut Reader<'_>| -> Result<Vec<AssetId>, AssetError> {
             Ok(r.get::<Vec<[u8; 16]>>()?
@@ -1637,7 +1805,7 @@ impl CookedScene {
                 || node.skin.is_some_and(|s| s as usize >= skins.len())
         });
         if bad_node || roots.iter().any(|root| *root >= n) {
-            return Err(r.err("a node index is out of range"));
+            return Err(r.err("a node index is out of range").into());
         }
         Ok(Self {
             name,
@@ -1715,7 +1883,7 @@ pub fn decode_material(bytes: &[u8], textures: &[AssetId]) -> Result<MaterialIr,
         0 => AlphaMode::Opaque,
         1 => AlphaMode::Mask(r.f32()?),
         2 => AlphaMode::Blend,
-        _ => return Err(r.err("bad alpha mode")),
+        _ => return Err(r.err("bad alpha mode").into()),
     };
     material.double_sided = r.bool()?;
     for slot in [
@@ -1738,7 +1906,7 @@ pub fn decode_material(bytes: &[u8], textures: &[AssetId]) -> Result<MaterialIr,
                     uv_set,
                 })
             }
-            _ => return Err(r.err("bad texture slot")),
+            _ => return Err(r.err("bad texture slot").into()),
         };
     }
     r.end()?;
@@ -1823,9 +1991,12 @@ struct Manifest {
     assets: Vec<ManifestEntry>,
 }
 
-/// What decides a package's build id besides its artifacts, in order.
-pub(crate) fn build_id_fields(zstd_level: u8) -> Vec<Vec<u8>> {
-    vec![
+/// What decides a package's build id besides its artifacts, in order. `colliders` is whether the
+/// package holds a cooked collider: only then do the collider format and cooker join, so content
+/// with no colliders gets the same build id from a build with or without `mesh` (KERN-18).
+pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
+    #[cfg_attr(not(feature = "mesh"), allow(unused_mut))]
+    let mut fields = vec![
         // The package format and its codec (the libzstd version, the codec's parameters and the
         // level). Two packages whose bytes differ never share a build id.
         euc_io::package::VERSION.to_le_bytes().to_vec(),
@@ -1835,11 +2006,18 @@ pub(crate) fn build_id_fields(zstd_level: u8) -> Vec<Vec<u8>> {
         // hashed: identical bytes cooked on two hosts keep one build id, and the manifest
         // records it.
         euc_audio_codec::FINGERPRINT.as_bytes().to_vec(),
-        // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04
-        // decision). The host's maths is not hashed either: the manifest records it.
-        euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec(),
-        euc_physics_cook::fingerprint().to_vec(),
-    ]
+    ];
+    // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04 decision).
+    // The host's maths is not hashed either: the manifest records it. Only a `mesh` build cooks
+    // colliders.
+    #[cfg(feature = "mesh")]
+    if colliders {
+        fields.push(euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec());
+        fields.push(euc_physics_cook::fingerprint().to_vec());
+    }
+    #[cfg(not(feature = "mesh"))]
+    let _ = colliders;
+    fields
 }
 
 fn write_release(
@@ -1852,7 +2030,10 @@ fn write_release(
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
-    for field in build_id_fields(zstd_level) {
+    let colliders = report
+        .artifacts()
+        .any(|artifact| artifact.type_id == types::COLLIDER);
+    for field in build_id_fields(zstd_level, colliders) {
         build.field(&field);
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
@@ -1912,7 +2093,7 @@ fn write_release(
         package: PACKAGE_FILE.into(),
         merkle_root: summary.merkle_root.to_hex(),
         host_math: host_math_hex().into(),
-        host_math_collider: collider_host_math_hex().into(),
+        host_math_collider: host_math_collider(),
         assets: entries,
     };
     let text =

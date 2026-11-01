@@ -70,6 +70,11 @@ impl Media {
         loop_start: usize,
     ) -> Result<Self, crate::AudioError> {
         let format = media_format(&bytes)?;
+        // Streamed media is decoded only when a voice starts, so a build without the decoder
+        // refuses Opus here rather than playing it as silence.
+        if format.codec == MediaCodec::Opus && !euc_audio_codec::OPUS {
+            return Err(crate::AudioError::Decode(euc_audio_codec::NO_OPUS.into()));
+        }
         let frames = usize::try_from(format.frames)
             .map_err(|_| crate::AudioError::Decode("media too long".into()))?;
         let data = match (streamed, format.codec) {

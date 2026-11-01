@@ -341,7 +341,7 @@ engine/
 │   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots)
 │   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
-├── games/                      # game plugin crates, made by the games_create tool; none are kept in this repository
+├── games/                      # games made by games_create with in_workspace, for the engine's own tests; none are kept here
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
 └── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
@@ -624,7 +624,7 @@ engine.
 ## 11. Roadmap
 
 **The order of work is the build plan, [build/README.md](build/README.md):** milestones M0 and M1, then
-P3a, P3b and P4 to P7, each broken into work packages per module. The phases below come from the
+P3a, P3c (2D games, before P3b finishes), P3b and P4 to P7, each broken into work packages per module. The phases below come from the
 earlier roadmap, now archived in [archive/roadmap/](archive/roadmap/README.md); the build plan's
 milestones still use their module levels and gates. Each phase is proven by a playable game that
 pulls a defined set of modules to a defined maturity. The games are generic: each plan says what its

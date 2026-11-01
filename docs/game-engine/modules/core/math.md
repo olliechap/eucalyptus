@@ -696,6 +696,8 @@ tests pin behaviour; that test harness is more durable than any particular imple
 - **`f64` cost** in hot loops if agents use `WorldPos` everywhere. Mitigation: lint flags `WorldPos` arithmetic inside `par_iter` bodies; guide says convert once per island.
 - **Golden churn**: improving noise changes procedural worlds. Mitigation: versioned noise functions (`simplex3_v1`, `_v2`); old content keeps its version.
 - **Open question**: compile-time units (metres vs centimetres, radians vs degrees) via newtypes for public APIs: helpful for agents, costly in ergonomics. Lean: v3, starting with angles.
+- **Open question: 2D axes and angles** (raised by the 2D engine recommendations, 2026-10-30). The module rule says right-handed, Y-up, −Z forward for 3D; 2D code had no stated convention.
+  - **Resolution (delegated review, 2026-10-30):** 2D world space is x right, y down, in metres; 2D angles are radians from +x toward +y, so they grow clockwise on screen (0 right, π/2 down), and rotations use the standard matrix. A 2D point maps to the 3D ground plane as (x, y) → (x, height, y), so 2D north (−y) is 3D forward (−Z) with no sign flips. On the fixed tick, angles use `det::atan2`, `det::sin` and `det::cos`. The canvas, UI, tilemap and `euc_gameplay_grid` already follow it; 3D world-space sprites keep Y-up. See `reviews/2d-engine-recommendations-decision.md`. Ollie marks this Decided.
 
 ## Design decisions
 

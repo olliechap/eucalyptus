@@ -20,9 +20,193 @@ use serde_json::Value;
 /// GPU, audio device, gamepad or editor UI code).
 pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 
-/// Runs `cargo metadata` in the workspace and checks every shared and server crate.
-pub fn check_server(root: &Path) -> Result<usize, String> {
-    check_metadata(&metadata(root)?)
+/// Lean builds: a workspace crate built with no default features, and the packages that build
+/// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
+/// the 3D world stack (KERN-16). `euc_post` is not listed: the player settings' session locks
+/// read its profile rules, and it links no other world crate. Neither the client nor the cook
+/// links libopus without default features (AUD-12), or the mesh and scene importers and the
+/// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
+/// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
+/// the format crate's row keeps it free of cook and importer code (APIPE-21).
+pub const LEAN: &[(&str, &[&str])] = &[
+    (
+        "euc_client",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+            "euc_physics_cook",
+            "gltf",
+            "meshopt",
+            "parry3d",
+            "ufbx",
+        ],
+    ),
+    (
+        "euc_asset_pipeline",
+        &[
+            "opus",
+            "opusic-sys",
+            "euc_physics_cook",
+            "gltf",
+            "meshopt",
+            "parry3d",
+            "ufbx",
+        ],
+    ),
+    (
+        "euc_asset_format",
+        &[
+            "euc_asset_pipeline",
+            "euc_asset_db",
+            "euc_io",
+            "image",
+            "png",
+            "exr",
+            "ktx2",
+            "zstd-sys",
+            "gltf",
+            "meshopt",
+            "ufbx",
+            "parry3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    (
+        "euc_renderer",
+        &[
+            "euc_asset_pipeline",
+            "euc_physics_cook",
+            "gltf",
+            "meshopt",
+            "parry3d",
+            "ufbx",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    // What a 2D top-down game builds on besides the client: top-down movement and the tilemap
+    // link no 3D world and no Opus (KERN-16, AUD-12). Regression guards: the 2D starter lives in
+    // its own repository and is proved by its own checks, not by these rows (MCP-18).
+    (
+        "euc_gameplay_topdown",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+    (
+        "euc_tilemap",
+        &[
+            "euc_char_render",
+            "euc_env_render",
+            "euc_geometry",
+            "euc_lighting",
+            "euc_materials",
+            "euc_physics",
+            "euc_vfx",
+            "euc_weather",
+            "rapier3d",
+            "opus",
+            "opusic-sys",
+        ],
+    ),
+];
+
+/// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
+/// lean builds. `Ok` carries the number of shared and server crates and of lean builds checked.
+pub fn check_server(root: &Path) -> Result<(usize, usize), String> {
+    let json = metadata(root)?;
+    let servers = check_metadata(&json);
+    let lean = check_lean(&json, LEAN);
+    match (servers, lean) {
+        (Ok(servers), Ok(lean)) => Ok((servers, lean)),
+        (servers, lean) => Err([servers.err(), lean.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// Checks that each crate in `rules`, built with no default features, links none of its listed
+/// packages, and that its own dev-dependencies turn on none of its features: `--all-targets`
+/// builds them too, and Cargo unifies what they ask for into the crate, so a dev-dependency
+/// back onto it with its defaults would make every no-default-features check a full build.
+/// `Ok` carries the number of rules checked; `Err` lists one line per problem, with its path.
+pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, forbidden) in rules {
+        let root = meta
+            .members
+            .iter()
+            .find(|id| meta.packages[*id].name == *crate_name)
+            .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
+        let parents = meta.closure(root, BTreeSet::new());
+        for found in parents.keys() {
+            let target = &meta.packages[found];
+            if found != root && forbidden.contains(&target.name.as_str()) {
+                errors.push(format!(
+                    "{crate_name} without default features links {}: {}",
+                    target.name,
+                    meta.path(&parents, found).join(" -> ")
+                ));
+            }
+        }
+        let (parents, enabled) = meta.closure_with_dev(root);
+        for (id, package) in parents.keys().map(|id| (id, &meta.packages[id])) {
+            let edges = meta.active_edges(id, package, &enabled[id], id == root);
+            for (target, features) in edges {
+                // A feature that turns on nothing (`test-scene = []`) cannot widen the build, so
+                // only features that enable a dependency or another feature count (APIPE-21).
+                let widening: Vec<&String> = features
+                    .iter()
+                    .filter(|f| {
+                        meta.packages[root]
+                            .features
+                            .get(*f)
+                            .is_some_and(|on| !on.is_empty())
+                    })
+                    .collect();
+                if target == *root && !widening.is_empty() {
+                    let features: Vec<String> =
+                        widening.iter().map(|f| format!("\"{f}\"")).collect();
+                    let mut path = meta.path(&parents, id);
+                    path.push(crate_name.to_string());
+                    errors.push(format!(
+                        "{crate_name} without default features has {} turned on by a \
+                         dev-dependency: {}",
+                        features.join(", "),
+                        path.join(" -> ")
+                    ));
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(rules.len())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 /// The parsed `cargo metadata` document of the workspace at `root`.
@@ -137,8 +321,10 @@ struct Package {
     deps: Vec<DepDecl>,
 }
 
-/// One normal-dependency entry of a manifest.
+/// One normal-dependency or dev-dependency entry of a manifest.
 struct DepDecl {
+    /// A dev-dependency: built only for the package's own tests, examples and benches.
+    dev: bool,
     /// The name features refer to it by: the rename if there is one.
     key: String,
     package: String,
@@ -146,6 +332,9 @@ struct DepDecl {
     default_features: bool,
     features: Vec<String>,
 }
+
+/// Package id to the package that first pulled it in (`None` for the root).
+type Parents = BTreeMap<String, Option<String>>;
 
 struct Metadata {
     packages: BTreeMap<String, Package>,
@@ -180,16 +369,20 @@ impl Metadata {
             }
             let mut deps = Vec::new();
             for dep in array(package, "dependencies")? {
-                // `null` is a normal dependency; "dev" and "build" never reach the binary.
-                if !dep.get("kind").is_none_or(Value::is_null) {
-                    continue;
-                }
+                // `null` is a normal dependency. "dev" and "build" never reach the binary; dev
+                // edges are kept for the lean check's own-dev-dependency walk.
+                let dev = match dep.get("kind").and_then(Value::as_str) {
+                    None => false,
+                    Some("dev") => true,
+                    Some(_) => continue,
+                };
                 let name = string(dep, "name")?;
                 let key = dep
                     .get("rename")
                     .and_then(Value::as_str)
                     .map_or_else(|| name.clone(), str::to_string);
                 deps.push(DepDecl {
+                    dev,
                     key,
                     package: name,
                     optional: dep.get("optional").and_then(Value::as_bool) == Some(true),
@@ -228,9 +421,10 @@ impl Metadata {
             let mut edges = BTreeMap::new();
             for dep in array(node, "deps")? {
                 let pkg = string(dep, "pkg")?;
-                let normal = array(dep, "dep_kinds")?
-                    .iter()
-                    .any(|kind| kind.get("kind").is_none_or(Value::is_null));
+                let normal = array(dep, "dep_kinds")?.iter().any(|kind| {
+                    kind.get("kind")
+                        .is_none_or(|kind| kind.is_null() || kind == "dev")
+                });
                 let Some(target) = packages.get(&pkg).filter(|_| normal) else {
                     continue;
                 };
@@ -252,7 +446,23 @@ impl Metadata {
 
     /// Every package a build of `root` with `features` links, each with the package that first
     /// pulled it in.
-    fn closure(&self, root: &str, features: BTreeSet<String>) -> BTreeMap<String, Option<String>> {
+    fn closure(&self, root: &str, features: BTreeSet<String>) -> Parents {
+        self.walk(root, features, false).0
+    }
+
+    /// Every package a build of `root`'s own tests links with no features asked for: its
+    /// dev-dependencies join, though theirs do not. Also gives the features each package ends
+    /// up with.
+    fn closure_with_dev(&self, root: &str) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
+        self.walk(root, BTreeSet::new(), true)
+    }
+
+    fn walk(
+        &self,
+        root: &str,
+        features: BTreeSet<String>,
+        root_dev: bool,
+    ) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
         let mut parents = BTreeMap::from([(root.to_string(), None)]);
         let mut enabled: BTreeMap<String, BTreeSet<String>> =
             BTreeMap::from([(root.to_string(), features)]);
@@ -261,7 +471,8 @@ impl Metadata {
             let Some(package) = self.packages.get(&id) else {
                 continue;
             };
-            for (target, features) in self.active_edges(&id, package, &enabled[&id]) {
+            let dev = root_dev && id == root;
+            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev) {
                 let first = !parents.contains_key(&target);
                 if first {
                     parents.insert(target.clone(), Some(id.clone()));
@@ -275,16 +486,17 @@ impl Metadata {
                 }
             }
         }
-        parents
+        (parents, enabled)
     }
 
-    /// The dependencies `package` links with `requested` features on, and the features it
-    /// asks each of them for.
+    /// The dependencies `package` links with `requested` features on, its dev-dependencies too
+    /// when `dev`, and the features it asks each of them for.
     fn active_edges(
         &self,
         id: &str,
         package: &Package,
         requested: &BTreeSet<String>,
+        dev: bool,
     ) -> Vec<(String, BTreeSet<String>)> {
         let optional: BTreeSet<&str> = package
             .deps
@@ -339,7 +551,7 @@ impl Metadata {
         let edges = self.resolved.get(id);
         let mut out = Vec::new();
         for dep in &package.deps {
-            if dep.optional && !on_deps.contains(&dep.key) {
+            if (dep.dev && !dev) || (dep.optional && !on_deps.contains(&dep.key)) {
                 continue;
             }
             let extern_name = dep.key.replace('-', "_");
@@ -364,7 +576,7 @@ impl Metadata {
     }
 
     /// Package names from the root to `id`.
-    fn path(&self, parents: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
+    fn path(&self, parents: &Parents, id: &str) -> Vec<String> {
         let mut path = vec![self.packages[id].name.clone()];
         let mut at = id.to_string();
         while let Some(Some(parent)) = parents.get(&at) {
@@ -453,6 +665,27 @@ mod tests {
                 .collect();
             self.nodes
                 .push(json!({"id": format!("{name}#0.1.0"), "deps": resolve_deps}));
+            self
+        }
+
+        /// A dev-dependency of `name` on `dep` that asks for `features` (and its defaults
+        /// unless `default` is false).
+        fn dev_dep(
+            &mut self,
+            name: &str,
+            dep: &str,
+            default: bool,
+            features: &[&str],
+        ) -> &mut Self {
+            let id = format!("{name}#0.1.0");
+            let package = self.packages.iter_mut().find(|p| p["id"] == id).unwrap();
+            package["dependencies"].as_array_mut().unwrap().push(json!({
+                "name": dep, "kind": "dev", "rename": null, "optional": false,
+                "uses_default_features": default, "features": features, "target": null}));
+            let node = self.nodes.iter_mut().find(|n| n["id"] == id).unwrap();
+            node["deps"].as_array_mut().unwrap().push(json!({
+                "name": dep, "pkg": format!("{dep}#0.1.0"),
+                "dep_kinds": [{"kind": "dev", "target": null}]}));
             self
         }
 
@@ -644,7 +877,159 @@ mod tests {
     #[test]
     fn the_workspace_has_no_server_violations() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let checked = check_server(&root).unwrap();
+        let (checked, lean) = check_server(&root).unwrap();
         assert!(checked > 20, "only {checked} shared crates");
+        assert_eq!(lean, LEAN.len());
+    }
+
+    /// A client whose 3D features are optional behind a default `world` feature.
+    fn client_workspace(world_default: bool) -> Value {
+        let mut fixture = Fixture::new();
+        let features = if world_default {
+            json!({"default": ["world"], "world": ["dep:euc_lighting"]})
+        } else {
+            json!({"world": ["dep:euc_lighting"]})
+        };
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                features,
+                &[
+                    ("euc_lighting", true, true, &[]),
+                    ("euc_renderer", false, true, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_lighting",
+                Some("client"),
+                json!({}),
+                &[("rapier3d", false, true, &[])],
+                &[],
+            )
+            .add("euc_renderer", Some("client"), json!({}), &[], &[])
+            .add("rapier3d", None, json!({}), &[], &[]);
+        fixture.json()
+    }
+
+    #[test]
+    fn a_lean_build_without_default_features_links_nothing_forbidden() {
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["euc_lighting", "rapier3d"])];
+        assert_eq!(check_lean(&client_workspace(true), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_lean_build_reports_the_path_to_what_it_must_not_link() {
+        // `world` is no longer optional: the lighting edge is always on.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({}),
+                &[("euc_lighting", false, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_lighting",
+                Some("client"),
+                json!({}),
+                &[("rapier3d", false, true, &[])],
+                &[],
+            )
+            .add("rapier3d", None, json!({}), &[], &[]);
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["rapier3d"])];
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_client without default features links rapier3d: euc_client -> euc_lighting -> rapier3d"
+        );
+        // The default build may link it.
+        assert_eq!(check_lean(&client_workspace(false), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_lean_build_fails_when_its_own_dev_dependencies_turn_a_feature_on() {
+        let rules: &[(&str, &[&str])] = &[("euc_client", &["euc_lighting", "rapier3d"])];
+        // A test helper that reaches the client with its defaults, and a self-dev-dependency
+        // that asks for `world`: either makes `--all-targets` build the 3D stack.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"default": ["world"], "world": ["dep:euc_lighting"]}),
+                &[("euc_lighting", true, true, &[])],
+                &["euc_helper"],
+            )
+            .add(
+                "euc_helper",
+                Some("tool"),
+                json!({}),
+                &[("euc_client", false, true, &[])],
+                &[],
+            )
+            .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_client without default features has \"default\" turned on by a \
+             dev-dependency: euc_client -> euc_helper -> euc_client"
+        );
+        let mut json = client_workspace(true);
+        let mut fixture = Fixture {
+            packages: json["packages"].as_array().unwrap().clone(),
+            nodes: json["resolve"]["nodes"].as_array().unwrap().clone(),
+            members: vec!["euc_client#0.1.0".into()],
+        };
+        fixture.dev_dep("euc_client", "euc_client", true, &["world"]);
+        json = fixture.json();
+        assert_eq!(
+            check_lean(&json, rules).unwrap_err(),
+            "euc_client without default features has \"default\", \"world\" turned on by a \
+             dev-dependency: euc_client -> euc_client"
+        );
+        // A dev-dependency that asks for none of the client's features is fine.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"default": ["world"], "world": ["dep:euc_lighting"]}),
+                &[("euc_lighting", true, true, &[])],
+                &[],
+            )
+            .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        fixture.dev_dep("euc_client", "euc_client", false, &[]);
+        assert_eq!(check_lean(&fixture.json(), rules), Ok(1));
+    }
+
+    #[test]
+    fn a_dev_dependency_feature_that_enables_nothing_passes() {
+        let rules: &[(&str, &[&str])] = &[("euc_renderer", &["euc_lighting"])];
+        let renderer = |fixture: &mut Fixture| {
+            fixture
+                .add(
+                    "euc_renderer",
+                    Some("client"),
+                    json!({"test-scene": [], "tools": ["dep:euc_lighting", "test-scene"]}),
+                    &[("euc_lighting", true, true, &[])],
+                    &[],
+                )
+                .add("euc_lighting", Some("client"), json!({}), &[], &[]);
+        };
+        // `test-scene = []` turns on nothing, so a self-dev-dependency that asks for it passes.
+        let mut fixture = Fixture::new();
+        renderer(&mut fixture);
+        fixture.dev_dep("euc_renderer", "euc_renderer", false, &["test-scene"]);
+        assert_eq!(check_lean(&fixture.json(), rules), Ok(1));
+        // `tools` turns on a dependency and another feature, so asking for it still fails.
+        let mut fixture = Fixture::new();
+        renderer(&mut fixture);
+        fixture.dev_dep("euc_renderer", "euc_renderer", false, &["tools"]);
+        assert_eq!(
+            check_lean(&fixture.json(), rules).unwrap_err(),
+            "euc_renderer without default features has \"tools\" turned on by a \
+             dev-dependency: euc_renderer -> euc_renderer"
+        );
     }
 }

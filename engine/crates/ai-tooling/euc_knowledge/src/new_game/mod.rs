@@ -20,22 +20,31 @@ mod check;
 mod data;
 mod plan;
 pub mod play;
+mod repository;
 mod scaffold;
+mod templates;
 #[cfg(test)]
 mod tests;
 
 pub use check::{check, combinations};
 pub use data::{
     arrives, AnswerOption, NewGameData, Question, QuestionKind, TaskTemplate, TaskWhen, Template,
-    DATA_FILE, PLACEHOLDERS, PLATFORMS, TASK_KINDS,
+    TemplateSource, DATA_FILE, PLACEHOLDERS, PLATFORMS, TASK_KINDS,
 };
 pub use plan::{
     first_phase, layer_number, plugin_name, slug, AnswerEffect, Answers, Plan, PlannedFile,
     PlannedModule, PlannedSetting, PlannedTask, PlannedTemplate,
 };
+pub use repository::{
+    check_outside_engine, default_repository, engine_checkouts, EngineRef, ENGINE_GIT,
+};
 pub use scaffold::{
-    game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme, today,
-    Created, GameManifest, GameProgress, MANIFEST_FILE,
+    cargo_toml, game_progress, lean_crates, load_manifest, outgrown_readme_lines, pin_manifest,
+    refresh_readme, refreshed_readme, today, Created, GameManifest, GameProgress, MANIFEST_FILE,
+    REPOSITORY_FILES,
+};
+pub use templates::{
+    fill_template, template_placeholders, Starter, StarterFiles, StarterRef, TEMPLATE_CACHE,
 };
 
 /// Why a game could not be planned or made.
@@ -53,6 +62,9 @@ pub enum NewGameError {
     /// The game's folder is already there.
     #[error("{0} already exists. Pick another name.")]
     Exists(String),
+    /// The engine commit or repository a new game's repository would depend on is unusable.
+    #[error("engine: {0}")]
+    Engine(String),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
@@ -75,8 +87,17 @@ pub struct NewGame {
     pub modules: Vec<ModuleSpec>,
     /// Engine crates in `engine/Cargo.toml`'s `[workspace.dependencies]`.
     pub crates: Vec<String>,
+    /// The engine crates whose workspace line there leaves default features out
+    /// ([`lean_crates`]).
+    pub lean: Vec<String>,
     /// The project root.
     pub root: PathBuf,
+    /// Another repository to read the template's starter from than `new-game.ron` names, such
+    /// as a `file://` clone or a fork (the `template_git` input).
+    pub template_git: Option<String>,
+    /// Another starter commit than `new-game.ron` names, such as a branch being tried before
+    /// a bump (the `template_rev` input).
+    pub template_rev: Option<String>,
 }
 
 impl NewGame {
@@ -91,15 +112,17 @@ impl NewGame {
         let modules = load_modules(root)
             .map_err(|err| NewGameError::io(&root.join(crate::MODULES_DIR), err))?;
         let manifest = root.join(WORKSPACE_MANIFEST);
-        let crates = fs::read_to_string(&manifest)
-            .map(|text| workspace_crates(&text))
-            .map_err(|err| NewGameError::io(&manifest, err))?;
+        let manifest_text =
+            fs::read_to_string(&manifest).map_err(|err| NewGameError::io(&manifest, err))?;
         Ok(Self {
             data,
             catalogue,
             modules,
-            crates,
+            crates: workspace_crates(&manifest_text),
+            lean: lean_crates(&manifest_text),
             root: root.to_path_buf(),
+            template_git: None,
+            template_rev: None,
         })
     }
 

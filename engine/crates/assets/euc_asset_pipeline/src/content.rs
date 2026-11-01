@@ -41,10 +41,12 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_texture, decode_wav, f16_to_f32, f32_to_f16, import_gltf_scene,
-    import_obj, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr,
-    TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
+    f16_to_f32, f32_to_f16, import_sprite_sheet, AssetError, CompressedClip, PcmWav, Pixels,
+    SceneIr, SpriteSheetIr, TextureIr, TextureUsage,
 };
+#[cfg(feature = "mesh")]
+use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
 /// Where a game's content comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,24 @@ impl Content {
     /// Opens `source` with these IO settings: the scheduler's threads and limits, the
     /// residency budgets, and when a package's blocks are checked.
     pub fn open_with(source: ContentSource, settings: &IoSettings) -> Result<Self, AssetError> {
+        Self::open_on(source, settings, None)
+    }
+
+    /// [`Content::open_with`] whose package reads decode on `jobs` instead of on the IO threads
+    /// (IO-12).
+    pub fn open_with_jobs(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Arc<euc_kernel::JobSystem>,
+    ) -> Result<Self, AssetError> {
+        Self::open_on(source, settings, Some(jobs))
+    }
+
+    fn open_on(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Option<Arc<euc_kernel::JobSystem>>,
+    ) -> Result<Self, AssetError> {
         let vfs = Vfs::new();
         let mut paths = BTreeMap::new();
         let mut registry = None;
@@ -161,9 +181,14 @@ impl Content {
         }
         let residency = Arc::new(ResidencyManager::new(settings.budgets()));
         let placeholders = !source.is_package();
+        let io = Io::new(Arc::new(vfs), residency, settings.io_config());
+        let io = match jobs {
+            Some(jobs) => io.with_jobs(jobs),
+            None => io,
+        };
         Ok(Self {
             source: Some(source),
-            io: Io::new(Arc::new(vfs), residency, settings.io_config()),
+            io,
             paths,
             registry,
             placeholders,
@@ -350,7 +375,7 @@ impl Content {
             if let TextureSource::Embedded(image) = &mut texture.source
                 && matches!(image.pixels, Pixels::Rgba8(_))
             {
-                image.srgb = texture.usage == TextureUsage::Color;
+                image.srgb = texture.usage.is_srgb();
             }
         }
         Ok(scene)
@@ -389,32 +414,67 @@ impl Content {
 
     fn load_cooked_texture(&self, path: &str) -> Result<CookedTexture, AssetError> {
         match self.locate(path, &[types::TEXTURE], "cooked_texture")? {
-            Found::Folder => Ok(uncooked(&self.load_texture(path)?)),
+            Found::Folder => {
+                let (texture, usage) = self.load_folder_texture(path)?;
+                Ok(uncooked_as(&texture, Some(usage)))
+            }
             Found::Asset(id) => {
                 let scope = LoadingScope::begin(format!("texture {path}"));
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                CookedTexture::decode(&bytes).map_err(|e| context(path, e))
+                CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))
             }
         }
+    }
+
+    /// A folder image and its usage, from its name and `.meta` only: `Content` reads no
+    /// project settings, so an image that is `Pixel` only by `cook.color_images` reads as
+    /// `Color`, with the same texels.
+    fn load_folder_texture(&self, path: &str) -> Result<(TextureIr, TextureUsage), AssetError> {
+        let scope = LoadingScope::begin(format!("texture {path}"));
+        let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
+        let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+        let usage = texture_usage(path, importer.as_ref());
+        let mut texture = match usage {
+            TextureUsage::Data => decode_data_texture(&bytes).map_err(|e| context(path, e))?,
+            TextureUsage::Pixel => decode_pixel_texture(&bytes).map_err(|e| context(path, e))?,
+            _ => decode_texture(&bytes)?,
+        };
+        texture.name = stem(path);
+        if matches!(texture.pixels, Pixels::Rgba8(_)) {
+            texture.srgb = usage.is_srgb();
+        }
+        Ok((texture, usage))
     }
 
     fn load_texture(&self, path: &str) -> Result<TextureIr, AssetError> {
         let scope = LoadingScope::begin(format!("texture {path}"));
         match self.locate(path, &[types::TEXTURE], "texture")? {
+            Found::Folder => self.load_folder_texture(path).map(|(texture, _)| texture),
+            Found::Asset(id) => {
+                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
+                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
+                texture_ir(&cooked).map_err(|e| context(path, e))
+            }
+        }
+    }
+
+    /// A sprite sheet (APIPE-17): from a folder, imported from its `.sheet.json` and PNG as the
+    /// cook imports it; from a package, its cooked record.
+    pub fn sprite_sheet(&self, path: &str) -> Result<SpriteSheetIr, AssetError> {
+        let scope = LoadingScope::begin(format!("sprite sheet {path}"));
+        match self.locate(path, &[types::SPRITE_SHEET], "sprite_sheet")? {
             Found::Folder => {
                 let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
-                let mut texture = decode_texture(&bytes)?;
-                texture.name = stem(path);
-                if matches!(texture.pixels, Pixels::Rgba8(_)) {
-                    let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
-                    texture.srgb = texture_usage(path, importer.as_ref()) == TextureUsage::Color;
-                }
-                Ok(texture)
+                let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+                let (sheet, _) =
+                    import_sprite_sheet(path, &bytes, importer.as_ref(), &mut |rel: &str| {
+                        self.fetch_path(rel, StreamCategory::Textures, &scope)
+                    })?;
+                Ok(sheet)
             }
             Found::Asset(id) => {
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e))?;
-                texture_ir(&cooked).map_err(|e| context(path, e))
+                SpriteSheetIr::decode(&bytes).map_err(|e| context(path, e.into()))
             }
         }
     }
@@ -497,6 +557,7 @@ impl Content {
                 types::SCENE => "scene",
                 types::TEXTURE => "texture",
                 types::AUDIO => "sound",
+                types::SPRITE_SHEET => "sprite_sheet",
                 _ => "read",
             };
             AssetError::Format(format!(
@@ -529,6 +590,7 @@ impl Content {
                     types::SCENE,
                     types::TEXTURE,
                     types::AUDIO,
+                    types::SPRITE_SHEET,
                     types::DATA,
                     types::FILE,
                 ];
@@ -597,6 +659,7 @@ impl Content {
     }
 
     /// Imports a source scene, reading its buffers and images through the IO service.
+    #[cfg(feature = "mesh")]
     fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         let bytes = self.fetch_path(path, StreamCategory::World, scope)?;
         let format = AssetFormat::of(Path::new(path));
@@ -611,6 +674,12 @@ impl Content {
         import_gltf_scene(path, &bytes, &mut |rel: &str| {
             self.fetch_path(rel, StreamCategory::Geometry, scope)
         })
+    }
+
+    /// A build without `mesh` has no scene importers: a source scene is an error naming it.
+    #[cfg(not(feature = "mesh"))]
+    fn import_scene(&self, path: &str, _scope: &LoadingScope) -> Result<SceneIr, AssetError> {
+        Err(crate::scene_import::mesh_off(path))
     }
 
     /// A cooked scene and its parts, every part's read sent before the first is waited for.
@@ -667,7 +736,8 @@ impl Content {
                 Some(external) => TextureSource::External(external.clone()),
                 None => {
                     let read = textures.next().expect("one read per embedded texture");
-                    let image = CookedTexture::decode(&part(read)?).map_err(decoded)?;
+                    let image =
+                        CookedTexture::decode(&part(read)?).map_err(|e| decoded(e.into()))?;
                     TextureSource::Embedded(texture_ir(&image).map_err(decoded)?)
                 }
             };
@@ -709,6 +779,11 @@ enum Found {
 
 /// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.
 fn uncooked(texture: &TextureIr) -> CookedTexture {
+    uncooked_as(texture, None)
+}
+
+/// [`uncooked`], reporting `usage` when the folder read worked out a data or pixel image.
+fn uncooked_as(texture: &TextureIr, known: Option<TextureUsage>) -> CookedTexture {
     let (format, usage, data) = match &texture.pixels {
         Pixels::Rgba8(texels) => (
             if texture.srgb {
@@ -731,6 +806,10 @@ fn uncooked(texture: &TextureIr) -> CookedTexture {
                 .flat_map(|v| f32_to_f16(*v).to_le_bytes())
                 .collect(),
         ),
+    };
+    let usage = match known {
+        Some(known @ (TextureUsage::Data | TextureUsage::Pixel)) => known,
+        _ => usage,
     };
     CookedTexture {
         name: texture.name.clone(),

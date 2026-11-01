@@ -382,7 +382,9 @@ stress.
 |---|---|---|---|
 | P5 | M | GAME-17, POP-07 | todo |
 
-**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale.
+**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale. When
+expanding, read the 2D recommendations record (`reviews/2d-engine-recommendations-decision.md` on
+the project mount) for a game-side reference of wanted levels.
 
 **Spec.** Evolution path v2.
 
@@ -672,6 +674,324 @@ section stores the minter state. Bump the save version, with a migration that ma
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
+
+### GAME-33 Top-down movement crate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | L | TILE-06, NAV-14 | review |
+
+**Goal.** A 2D game seen from above gets free movement in world metres (x right, y down) without
+writing its own: a walker that accelerates, brakes, slows on slow ground and faces one of eight
+directions; a kinematic arcade car that drifts; a follow camera with a dead zone that hands the
+canvas a pixel-snapped origin; and a follower that walks NAV-14's smoothed grid paths and slides
+off what blocks it. Everything but the camera steps on the fixed tick, deterministically, and is
+tested without a GPU.
+
+**Read first.** `euc_gameplay_grid/src/lib.rs` (the genre crate this sits beside, its `Dir4` and
+its tests); `euc_tilemap/src/collision.rs` (`CollisionWorld`, `move_circle`, `class_at`,
+`path_cost`, `Moved`, and why `line_of_sight` is not a walkability test: it has no width and
+ignores solid cells that let rays through); `euc_nav/src/grid.rs` (`find_grid_path`,
+`smooth_grid_path`, `GridPath`); `euc_math::det` (`sin`, `cos`, `set_strict`); `euc_kernel`'s
+`TickClock::alpha`; the math spec's 2D convention (resolution note: angles in radians from +x
+toward +y); the gameplay framework spec's crate list. Background (optional, outside this
+repository): 2D note 05; this WP is complete without it.
+
+**Change.** New crate `crates/gameplay/euc_gameplay_topdown` (L4, `side = "shared"`, `ships =
+true`, the determinism lints denied as in `euc_gameplay_grid`), depending on `euc_math`,
+`euc_tilemap`, `euc_nav` and `serde` (all lower layers, no peer edge). Its crate doc says in one
+line how it differs from `euc_gameplay_grid`: free movement in metres, not stepping one cell at a
+time. Its row in `engine/layers.ron` (protected: architect; signed off in
+`reviews/game33-expansion-review.md`, void if the crate gains an L4 or higher `euc_*` dependency,
+a client crate or a `peers` entry), directly after `euc_gameplay_grid`:
+
+```ron
+        // Free top-down movement for 2D games, in metres, over euc_tilemap's collision grid and
+        // euc_nav's grid paths; a genre crate beside euc_gameplay_grid (gameplay framework spec,
+        // Crate(s); GAME-33).
+        "euc_gameplay_topdown": 4,
+```
+
+`engine/Cargo.toml` (member and `[workspace.dependencies]`); a row in `engine/README.md`'s crate
+table. The gameplay framework spec: the Crate(s) field names `euc_gameplay_topdown`, Depends on
+gains [tilemap](../world/tilemap.md), What to build gains one item, and Implementation status. The
+tilemap spec's Used by also names the gameplay framework (`euc_gameplay_topdown`, a crate edge).
+`progress.md` gameplay framework row. No settings: speeds, grip and camera tuning are per-instance
+game data, passed in parameter structs.
+
+**API.**
+
+```rust
+/// Eight facings, clockwise on screen from east (y down: `S` is +y).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Dir8 { E, SE, S, SW, W, NW, N, NE }
+impl Dir8 {
+    pub const ALL: [Dir8; 8]; // E first, clockwise
+    /// The nearest facing, by comparisons against tan 22.5° (no `atan2`); `None` for zero or a
+    /// vector that is not finite.
+    pub fn from_vector(v: Vec2) -> Option<Dir8>;
+    /// The facing nearest a heading in radians from +x toward +y (any finite angle, wrapped),
+    /// through `det::{sin, cos}`; a heading that is not finite gives `E`.
+    pub fn from_heading(angle: f32) -> Dir8;
+    pub fn vector(self) -> Vec2;  // unit length
+    pub fn heading(self) -> f32;  // E 0, S π/2, W π, N -π/2
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalkerParams { pub max_speed: f32, pub accel: f32, pub brake: f32, pub radius: f32 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Walker { pub pos: Vec2, pub vel: Vec2, pub facing: Dir8, pub aim: Vec2 }
+impl Walker {
+    /// `aim` starts as `facing.vector()`.
+    pub fn new(pos: Vec2, facing: Dir8) -> Self;
+    /// One tick; `dt` is the fixed tick's `dt`, never a frame `dt`. `wish` is an `axis2d` value
+    /// (clamped to length 1). The target velocity is `wish` times `max_speed` times the ground's
+    /// `speed` under the walker; velocity moves toward it by at most `accel * dt`, or
+    /// `brake * dt` when the wish is zero or opposes the velocity (negative dot product). The
+    /// move goes through `move_circle`; when blocked, the velocity into the contact is removed
+    /// and the velocity is clamped to the displacement actually made over `dt`, so a walker
+    /// pressed into a corner comes to rest. Facing follows a non-zero wish, snapped to eight
+    /// directions; movement never changes `aim`.
+    pub fn step(&mut self, params: &WalkerParams, wish: Vec2, dt: f32, world: &CollisionWorld) -> Moved;
+    /// Normalises `dir`; zero or a vector that is not finite keeps the last aim.
+    pub fn set_aim(&mut self, dir: Vec2);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarInput { pub throttle: f32, pub steer: f32, pub handbrake: bool } // -1..=1 each
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CarParams {
+    pub max_speed: f32, pub reverse_speed: f32, pub accel: f32, pub brake: f32,
+    /// Rate a second at which forward speed decays while the throttle is zero (linear per tick,
+    /// clamped at zero).
+    pub drag: f32,
+    /// Yaw rate at full steer once forward speed reaches `turn_speed`, radians a second.
+    pub turn_rate: f32, pub turn_speed: f32,
+    /// Rate a second at which lateral velocity decays (linear per tick, clamped at zero);
+    /// `handbrake_grip` while the handbrake is held.
+    pub grip: f32, pub handbrake_grip: f32,
+    pub radius: f32,
+}
+
+/// A kinematic genre car: heading apart from velocity, so it drifts. Not the vehicles module.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcadeCar { pub pos: Vec2, pub vel: Vec2, pub heading: f32 }
+impl ArcadeCar {
+    /// The heading is normalised into (-π, π].
+    pub fn new(pos: Vec2, heading: f32) -> Self;
+    pub fn forward(&self) -> Vec2; // det::cos, det::sin of the heading
+    /// One tick; `dt` is the fixed tick's `dt`, never a frame `dt`. Longitudinal and steering
+    /// rules are Steps 3; then `move_circle`, and velocity into a contact is removed. The
+    /// heading stays in (-π, π].
+    pub fn step(&mut self, params: &CarParams, input: CarInput, dt: f32, world: &CollisionWorld) -> Moved;
+}
+
+/// Cosmetic: steps on the frame clock, never the tick, and nothing reads it back into
+/// simulation. Setting `center` directly is a cut (after a respawn or teleport).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowCamera2d {
+    pub center: Vec2,
+    /// Half size, metres, of the box the target moves in without the camera following.
+    pub dead_zone: Vec2,
+    /// Exponential smoothing rate a second; 0 snaps.
+    pub smoothing: f32,
+    /// The view's size in metres, and the map's bounds the view stays inside.
+    pub view: Vec2,
+    pub bounds: Option<(Vec2, Vec2)>,
+}
+impl FollowCamera2d {
+    /// `target` is the position as presented: interpolated by the caller between the last two
+    /// ticks with `TickClock::alpha`. The raw tick position judders when frames outnumber
+    /// ticks. A `dt` that is not positive and finite changes nothing.
+    pub fn update(&mut self, target: Vec2, dt: f64);
+    /// The view's top-left corner in whole pixels, for the canvas (floored, also below zero).
+    pub fn origin_px(&self, pixels_per_metre: f32) -> [i32; 2];
+}
+
+/// A world position in whole pixels by the same floor rule as `origin_px`, so sprites,
+/// particles and the camera snap alike.
+pub fn world_to_px(pos: Vec2, pixels_per_metre: f32) -> [i32; 2];
+
+/// Walks a smoothed grid path and asks for a new one on a cadence. Bodies do not collide with
+/// one another in this crate: a follower slides only off cells and blockers. Not
+/// `euc_gameplay_grid::PathFollower`, which steps a grid mover cell by cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridPathFollower { /* points, next index, ticks since plan, cadence, pinned flag */ }
+impl GridPathFollower {
+    pub fn new(replan_ticks: u32) -> Self;
+    /// Plans from `from` to `to` over the world's cells with NAV-14's `find_grid_path`, with
+    /// the rules in Steps 5, and smooths with a sight test that is true only when a circle of
+    /// `radius` can travel the straight segment without touching a `solid` cell or any blocker
+    /// (whatever its `blocks_rays`), and is never clear when the body would be blocked. Keeps
+    /// the old path when the new one is `Unreachable`. Returns the search's answer.
+    pub fn plan(&mut self, world: &CollisionWorld, from: Vec2, to: Vec2, radius: f32,
+                max_expansions: u32) -> GridPath;
+    /// `from`, the smoothed interior points, then `to` when the path reaches the goal cell
+    /// (otherwise the last cell's centre); empty before the first path.
+    pub fn points(&self) -> &[Vec2];
+    /// Counts one tick; true when `replan_ticks` have passed since the last plan, or on the
+    /// first call after `steer` found the follower pinned (at most one early re-plan per
+    /// cadence, so a follower stuck on a thin blocker does not search every tick).
+    pub fn tick(&mut self) -> bool;
+    /// The wish (length at most 1) toward the next point; zero with no path or at the end. A
+    /// point is passed within `reach`, or once overshot (the offset from it has a positive dot
+    /// product with the segment toward it). After a blocked move, the part of the wish into
+    /// the contact normal is removed, so the body slides off the cell or blocker that blocked
+    /// it; when what is left is shorter than 0.1 of the wish's length, the follower is pinned
+    /// and re-plans early.
+    pub fn steer(&mut self, pos: Vec2, reach: f32, last: Option<&Moved>) -> Vec2;
+}
+```
+
+**Steps.**
+1. The crate, its layers row and workspace entries; `Dir8` with `from_vector` comparing
+   `|y| <= |x| * TAN_22_5` and `|x| <= |y| * TAN_22_5` (a constant, 0.414_213_57), ties at exact
+   boundaries going to the cardinal; `from_heading` builds the vector with `det::{cos, sin}`.
+2. Guards, shared by every step: negative or non-finite speeds, rates, grip, drag and
+   `turn_rate` count as 0, and so does a negative ground speed; a wish or input that is not
+   finite counts as zero; a `dt` that is not positive and finite (`!(dt > 0.0) || !dt.is_finite()`)
+   changes nothing, for the camera too; `radius <= 0` asserts in debug builds and
+   is clamped to 1e-3 in release; debug builds assert on non-finite parameters. A tick's move
+   longer than 16 × `radius` goes through `move_circle` in pieces of at most that length,
+   joining their `blocked` and last `normal`, so no parameter trips `move_circle`'s debug
+   assert. Vector move-toward never overshoots its target.
+3. `Walker` as its doc says. `ArcadeCar` yaws first (below), then splits the velocity on the
+   new heading into `f`, the forward speed (velocity · `forward()`), and `l`, the lateral; so the
+   velocity does not turn with the car, and slip builds until grip removes it. `g` is the
+   ground speed under the car:
+   - throttle above 0: `f += accel × throttle × dt`, at most `max_speed × g`; above that cap
+     (on slower ground) throttle adds nothing and `f` falls to the cap at `brake × dt`, as it does
+     to `-reverse_speed × g` in reverse;
+   - throttle below 0 while `f > 0`: `f -= brake × |throttle| × dt`, not below 0;
+   - throttle below 0 while `f <= 0`: `f -= accel × |throttle| × dt`, not below
+     `-reverse_speed × g`;
+   - throttle 0: `f *= (1 − drag × dt).max(0)`;
+   - lateral: `l *= (1 − grip × dt).max(0)`, with `handbrake_grip` while the handbrake is held;
+     the handbrake does not brake on its own;
+   - yaw: `steer × turn_rate × dt × k`, with `k = (f / turn_speed).clamp(−1, 1)`, or
+     `k = sign(f)` (0 at rest) when `turn_speed <= 0`, so it never turns standing still,
+     steers the other way in reverse, and never divides by zero (`f` here is the forward speed
+     on the old heading); one tick's yaw is clamped to π, then the heading wraps by one ±2π
+     (above π subtract, at or below −π add);
+   - the new velocity is `f × forward + l × side` on that same new heading, then the move.
+4. `FollowCamera2d`: move the centre only by the amount the target is outside the dead zone,
+   smoothed by `1 − exp(−smoothing × dt)` (platform `exp` is fine: frame clock, cosmetic; 0
+   smoothing snaps), then clamp the view inside the bounds (centred when the map is smaller than
+   the view); `origin_px` and `world_to_px` floor `pos × ppm` (the origin is
+   `center − view / 2`).
+5. `GridPathFollower::plan`:
+   - cells and centres from `CollisionWorld::cell_at` and `cell_center`; `min_cost` is the
+     cheapest finite, non-negative path cost in the class table (256 classes, scanned in order);
+   - the start cell is always enterable, whatever `path_cost` says, so a body in a cell whose
+     centre a blocker covers can still plan out;
+   - when the goal cell is not enterable, plan to the enterable cell of its eight neighbours
+     whose centre is nearest `to`, ties going by NAV-14's step order; `Unreachable` only when
+     none is;
+   - smoothing replaces the first cell's centre with `from` and, for a `Found` path to the goal
+     cell itself, the last with `to`; the sight test is `move_circle` from `a` toward `b` in
+     pieces of at most 16 × `radius`, clear when no piece is blocked (`line_of_sight` is not
+     used);
+   - a path of one cell (start and goal in the same cell) gives the points `[from, to]`;
+   - after a plan the next point is index 1, so a re-plan never steers back to the start
+     cell's centre; `Partial` paths are followed like `Found` ones; with no path yet,
+     `points()` is empty and `steer` returns zero.
+6. Docs: the gameplay framework and tilemap specs, `engine/README.md` and `progress.md`.
+
+**Tests.** Generated worlds only.
+
+- Dir8: `dir8_round_trips_headings` (every `Dir8`'s heading and vector give it back);
+  `dir8_from_vector_uses_tan_22_5` (vectors just inside and outside each boundary, and zero);
+  `dir8_rejects_non_finite_and_wraps_headings` (`from_vector` with NaN or infinity is `None`;
+  `from_heading` at ±π, 2π + 0.1 and −3π/2).
+- Walker: `walker_accelerates_and_brakes_to_rest`; `walker_brakes_when_the_wish_opposes_its_velocity`;
+  `walker_slows_on_slow_ground`; `walker_faces_eight_ways_and_keeps_its_aim`;
+  `walker_slides_along_walls_without_tunnelling`; `walker_comes_to_rest_in_a_concave_corner`.
+- Car: `car_does_not_turn_standing_still`; `car_steers_with_speed_and_reverses_steering_backwards`;
+  `handbrake_lowers_grip_and_drifts` (turning at speed with the handbrake held, lateral speed on
+  the car's own axes builds above a bound, and stays lower without it); `car_hits_a_wall_without_tunnelling_and_loses_speed_into_it`;
+  `car_brakes_then_reverses_up_to_reverse_speed_and_coasts_under_drag`; `car_obeys_ground_speed`;
+  `car_heading_wraps_at_pi` (a full circle: the heading stays in (−π, π], `forward()` never
+  jumps).
+- Guards: `bad_parameters_never_run_away_or_go_nan` (walker and car: negative and zero speeds and
+  rates, `turn_speed` 0, `dt` 0 and NaN, negative ground speed, a NaN wish; state stays finite and
+  bounded); `long_steps_split_instead_of_asserting`.
+- Camera: `camera_holds_inside_the_dead_zone`; `camera_clamps_to_map_bounds` (and centres a small
+  map); `camera_origin_is_pixel_snapped` (a negative centre included, so floor is checked
+  against truncation, and `world_to_px` agrees); `camera_snaps_with_zero_smoothing_and_holds_with_zero_dt`.
+- Follower: `follower_walks_a_corridor_to_the_goal`; `follower_replans_on_its_cadence`;
+  `follower_slides_off_a_blocked_corner`; `follower_smoothing_respects_solid_see_through_cells`;
+  `follower_smoothing_keeps_the_radius_off_corners`; `follower_plans_from_and_to_cells_under_a_blocker`;
+  `follower_keeps_its_path_when_unreachable_and_is_still_with_none`;
+  `follower_replans_toward_a_moving_target_without_stepping_back` (at every re-plan the wish has a
+  non-negative component along the previous wish); `follower_does_not_orbit_an_overshot_point`;
+  `follower_replans_early_when_pinned` (a blocker added head-on across its path after planning:
+  it re-plans and reaches the goal).
+- Determinism: `ticks_repeat_exactly` under `det::set_strict(true)`: a walker, a car and a
+  follower driven by the same inputs twice give bit-identical states, and their final position
+  and velocity bits match constants recorded in the test.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_gameplay_topdown`; `cargo clippy -p euc_gameplay_topdown
+--all-targets -- -D warnings`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask --
+check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No renderer, input or ECS dependency (the client turns `axis2d` into `wish` and a
+heading into a sheet row with REND-22's `SpriteSheet::direction_for`); no `atan2` or platform trig
+on the tick; `ArcadeCar` takes no `VehicleInput`, and seats, damage, traffic, enter/exit and
+anything driven by `VehicleDesc` are not added to it: they go through the vehicles module. Game
+rules (wanted levels, spawns, chase directors) stay out; y-down throughout. A plan costs about
+`max_expansions` × the neighbour count × the number of blockers in cost calls, because
+`path_cost` scans blockers linearly; stagger followers' cadences when many plan together.
+
+**Built.** The crate `euc_gameplay_topdown` (layer 4, shared, ships): `Dir8` in `dir8.rs`,
+`Walker` and `WalkerParams` in `walker.rs`, `ArcadeCar`, `CarParams` and `CarInput` in `car.rs`,
+`FollowCamera2d` in `camera.rs` and `GridPathFollower` in `follower.rs`, with the shared guards and
+`move_body` in `lib.rs`. Sim trig is `euc_math::det` only; the camera alone uses platform `exp`, on
+the frame clock. `tests.rs` covers each step rule, the guards, the follower's planning, smoothing
+and early re-plan limit, and `ticks_repeat_exactly` against bits recorded in strict mode.
+Provisional on: TILE-06 (review), NAV-14 (review).
+
+**Follow-ups.** `move_body` and the follower's sight sweep stop splitting at 1024 pieces, so a move
+longer than 1024 × 16 radii in one tick can still reach `move_circle`'s debug assert (release
+truncates it and reports it blocked): clamp the delta there and document it, or document the limit.
+Add cheap asserts for three guards no test pins yet: fallback ties go to the earlier neighbour in
+STEPS order, grip and drag clamp at zero when `rate × dt > 1`, and the walker's wish is clamped to
+length 1.
+
+### GAME-34 Top-down movement over any collision
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | GAME-33, TILE-06 | review |
+
+**Scope.** `Walker`, `ArcadeCar` and `GridPathFollower` take `&euc_tilemap::CollisionWorld`, so a
+top-down game that collides another way (free polygons, a physics world, a hex grid) cannot reuse
+them. Add a trait in `euc_gameplay_topdown`, `TopDownWorld`, with the queries movement uses:
+`move_circle`, the ground speed at a point, a swept sight test for a radius, and what the follower
+needs to plan (the cell size and a cell's path cost). `CollisionWorld` implements it in the same
+crate, and the three movers take `&impl TopDownWorld`, so today's callers compile unchanged.
+`euc_tilemap` stays a dependency for that impl; the follower keeps `euc_nav`'s grid paths, which
+already take closures. A game or starter outside this repository that calls the movers keeps
+compiling, since `CollisionWorld` still fits. Tests: the existing `tests.rs` passes as is, and one test moves a walker through a stub
+world that is not a `CollisionWorld`. Bodies stay circles; an oriented-box body is a later TILE WP
+when a game asks.
+
+**Spec.** The gameplay-framework spec's top-down section; the tilemap spec's collision queries;
+GAME-33's Review (no renderer, input or ECS dependency still holds).
+
+**Built.** In `world.rs`: `TopDownWorld` (`move_circle`, with its contract documented, and
+`ground_speed`) for the movers, and `TopDownGrid: TopDownWorld` (`cell_at`, `cell_center`,
+`path_cost`, `min_path_cost`) for the planner, both implemented for `CollisionWorld` in the same
+file. `Walker::step`, `ArcadeCar::step` and `move_body` take `&(impl TopDownWorld + ?Sized)` and
+`GridPathFollower::plan` takes `&(impl TopDownGrid + ?Sized)`, so a `CollisionWorld` and a `&dyn`
+world both work and callers compile unchanged. The crate re-exports `Moved` and `GridCell`, so an
+implementation needs no direct dependency on the tilemap or navigation crates. The sight
+sweep the follower smooths with is `move_circle` in pieces, so the trait needs no ray query.
+`movers_take_any_top_down_world` moves a walker, a car and a plan through a half-plane world that
+is not a `CollisionWorld`; the existing tests pass unchanged.
 
 ## Module rules for implementers
 

@@ -13,6 +13,8 @@
 - `euc_nav` (5,557 lines, 13 tests): tiles with BV-trees, `NavMesh` queries (`nearest_poly`,
   `find_path` with funnel, `raycast`, `random_point`, `may_reach`, `area_at`), `PathRequests` with
   priorities and budgets, `Crowd` with ORCA and LOD, links, debug lines, `.mnav` format.
+- Grid paths (NAV-14, review): `grid.rs` has `find_grid_path`, A* over 2D cells with costs from a
+  closure and an expansion budget, and `smooth_grid_path` over the caller's sight test.
 - `euc_nav_build` (3,469 lines, 12 tests): rasterise, regions, contours, poly mesh, detail mesh,
   auto links, `TileCache` with obstacles, test maps.
 - The module spec's status still says the crate split, regions, contours, detail mesh, BV-tree,
@@ -229,6 +231,86 @@ module's spec.
 bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` feature turns on
 `physics` and reads settings through reflection's files reader (REFL-09). Review:
 `/mnt/project-files/reviews/nav13-surface-home.md`.
+
+### NAV-14 Grid paths
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | — | review |
+
+**Goal.** A 2D game asks for a path across a grid of cells with per-cell costs and gets a
+deterministic, bounded answer it can follow, smoothed by its own line-of-sight test, without a
+navmesh.
+
+**Read first.** The navigation spec's query section and module rules; `euc_nav/src/lib.rs` (the
+determinism rules: no default-hasher maps, stable tie-breaks); NAV-12 (bounded path cost
+queries); TILE-06's planned `CollisionWorld::path_cost` and `line_of_sight` (what a game will pass
+in; NAV-14 does not depend on TILE-06). Background (optional, outside this repository): the
+requesting game's notes; this WP is complete without them.
+
+**Change.** New `euc_nav/src/grid.rs`, re-exported from `lib.rs`; the navigation spec's In scope
+(Pathfinding: "grid A* over a cost callback, for 2D games") and What to build (one item), and its
+Implementation status; `progress.md` navigation row. No new crate edges: costs and sight come in
+as closures, so `euc_nav` does not depend on `euc_tilemap`.
+
+**API.**
+
+```rust
+pub type GridCell = (i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridPathQuery {
+    pub start: GridCell,
+    pub goal: GridCell,
+    /// Diagonal steps, never across a blocked corner.
+    pub diagonal: bool,
+    /// Cells expanded before the search gives up with the closest cell it reached.
+    pub max_expansions: u32,
+    /// The cheapest cost any cell has, so the heuristic stays admissible; 0 or less turns the
+    /// heuristic off (Dijkstra). A cell cheaper than this keeps the result deterministic but maybe
+    /// not shortest.
+    pub min_cost: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GridPath {
+    /// From start to goal, both included.
+    Found(Vec<GridCell>),
+    /// Out of expansions: from start to the expanded cell nearest the goal.
+    Partial(Vec<GridCell>),
+    /// The start is impassable, or nothing joins start and goal.
+    Unreachable,
+}
+
+/// A* over cells: `cost(cell)` is the cost of entering it, `None` when it cannot be entered.
+pub fn find_grid_path(query: &GridPathQuery, cost: impl Fn(GridCell) -> Option<f32>) -> GridPath;
+
+/// Points to walk: the cell centres of `path` with every point dropped that `clear(a, b)` lets a
+/// straight segment skip.
+pub fn smooth_grid_path(
+    path: &[GridCell],
+    center: impl Fn(GridCell) -> Vec2,
+    clear: impl Fn(Vec2, Vec2) -> bool,
+) -> Vec<Vec2>;
+```
+
+**Steps.** Octile heuristic times `min_cost`; diagonal cost times the square root of two; a
+binary heap ordered by f, then h, then insertion order for a stable result; visited cells in a
+`BTreeMap`; the goal's own cost does not block a `Found` when the goal is passable. Smoothing
+walks forward from each kept point to the furthest point it can see.
+
+**Tests.** `straight_corridor_path`; `diagonals_do_not_cut_corners`; `costs_steer_around_slow_cells`;
+`unreachable_goal`; `impassable_start_is_unreachable`; `budget_returns_partial_towards_goal`;
+`results_repeat_exactly` (same query twice, same vector); `ties_break_the_same_way` (a symmetric
+open field gives one fixed path); `smoothing_keeps_corners_and_drops_open_runs`. Generated grids
+only.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_nav`; `cargo run -p xtask -- ci`.
+
+**Review.** No hash containers; the heap's order is total; the search allocates once per query,
+not per expansion step beyond the heap and map growth.
 
 ## Module rules for implementers
 

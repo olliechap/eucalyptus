@@ -35,7 +35,8 @@ mod sim;
 pub use agent_surface::IoSurface;
 pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
-    PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, VerifyMode,
+    PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, StoredBlocks,
+    StoredRead, VerifyMode,
 };
 pub use residency::{
     CategoryUsage, Eviction, ResidencyManager, ResidencyReport, ResidentInfo, StreamCategory,
@@ -138,6 +139,21 @@ pub trait MountSource: Send + Sync {
     fn kind(&self) -> MountKind {
         MountKind::Custom
     }
+    /// `source` before decoding. The default calls the matching read and returns `Ready`.
+    fn read_stored(&self, source: &IoSource) -> Option<Result<StoredRead, IoError>> {
+        let read = match source {
+            IoSource::Asset { id, level } => self.read_asset(*id, *level),
+            IoSource::AssetRange { id, offset, len } => self.read_asset_range(*id, *offset, *len),
+            IoSource::Path { path, offset, len } => self
+                .read(path)
+                .map(|read| read.map(|bytes| cut_path(bytes, *offset, *len))),
+        };
+        read.map(|read| read.map(StoredRead::Ready))
+    }
+    /// The stored and decoded bytes `source` takes, from the mount's checked tables, when known.
+    fn stored_sizes(&self, _source: &IoSource) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 impl<T: MountSource + ?Sized> MountSource for Arc<T> {
@@ -161,9 +177,36 @@ impl<T: MountSource + ?Sized> MountSource for Arc<T> {
     ) -> Option<Result<Vec<u8>, IoError>> {
         (**self).read_asset_range(id, offset, len)
     }
+    fn read_stored(&self, source: &IoSource) -> Option<Result<StoredRead, IoError>> {
+        (**self).read_stored(source)
+    }
+    fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)> {
+        (**self).stored_sizes(source)
+    }
     fn kind(&self) -> MountKind {
         (**self).kind()
     }
+}
+
+/// The part of a path read a request asked for: `len` bytes from `offset`, clamped to the file.
+pub(crate) fn cut_path(bytes: Vec<u8>, offset: u64, len: Option<u64>) -> Vec<u8> {
+    let start = offset.min(bytes.len() as u64) as usize;
+    let end = match len {
+        Some(len) => offset.saturating_add(len).min(bytes.len() as u64) as usize,
+        None => bytes.len(),
+    };
+    if start == 0 && end == bytes.len() {
+        bytes
+    } else {
+        bytes[start.min(end)..end].to_vec()
+    }
+}
+
+/// `[offset, offset + len)` of a `size`-byte file, clamped to it, as `(offset, len)`.
+fn clamp_range(size: u64, offset: u64, len: Option<u64>) -> (u64, u64) {
+    let start = offset.min(size);
+    let end = len.map_or(size, |len| offset.saturating_add(len).min(size));
+    (start, end.saturating_sub(start))
 }
 
 /// Loose files under a directory. Paths are relative to that directory.
@@ -277,20 +320,24 @@ impl MountSource for MemoryMount {
     }
 }
 
-/// A mounted `.mpak`. Path reads return level 0 of the asset stored for that path. With a job
-/// system, a level of more than one block is decoded as jobs, one a block; without one, the
-/// IO thread that reads it decodes it.
+/// A mounted `.mpak`. Path reads return level 0 of the asset stored for that path. Under
+/// [`Io`] it answers with stored blocks ([`MountSource::read_stored`]) and the IO service's
+/// decode stage decodes them (IO-12). A direct `read_asset` call decodes on the calling thread,
+/// or, built [`PackageMount::with_jobs`], a level of more than one block one block a job.
 pub struct PackageMount {
-    reader: PackageReader,
+    reader: Arc<PackageReader>,
     jobs: Option<Arc<euc_kernel::JobSystem>>,
 }
 
 impl PackageMount {
     pub fn new(reader: PackageReader) -> Self {
-        Self { reader, jobs: None }
+        Self {
+            reader: Arc::new(reader),
+            jobs: None,
+        }
     }
 
-    /// Decodes multi-block levels as jobs on `jobs`.
+    /// Decodes multi-block levels of direct `read_asset` calls as jobs on `jobs`.
     pub fn with_jobs(mut self, jobs: Arc<euc_kernel::JobSystem>) -> Self {
         self.jobs = Some(jobs);
         self
@@ -343,6 +390,42 @@ impl MountSource for PackageMount {
             .then(|| self.reader.read_range(id, offset, len))
     }
 
+    fn read_stored(&self, source: &IoSource) -> Option<Result<StoredRead, IoError>> {
+        match source {
+            IoSource::Asset { id, level } => self
+                .reader
+                .contains(*id)
+                .then(|| self.reader.read_level_stored(*id, *level)),
+            IoSource::AssetRange { id, offset, len } => self
+                .reader
+                .contains(*id)
+                .then(|| self.reader.read_range_stored(*id, *offset, *len)),
+            IoSource::Path { path, offset, len } => {
+                let id = self.reader.lookup_path(path)?;
+                let (_, size) = self.reader.level_sizes(id, 0)?;
+                let (offset, len) = clamp_range(size, *offset, *len);
+                Some(if offset == 0 && len == size {
+                    self.reader.read_level_stored(id, 0)
+                } else {
+                    self.reader.read_range_stored(id, offset, len)
+                })
+            }
+        }
+    }
+
+    fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)> {
+        match source {
+            IoSource::Asset { id, level } => self.reader.level_sizes(*id, *level),
+            IoSource::AssetRange { id, offset, len } => self.reader.range_sizes(*id, *offset, *len),
+            IoSource::Path { path, offset, len } => {
+                let id = self.reader.lookup_path(path)?;
+                let (_, size) = self.reader.level_sizes(id, 0)?;
+                let (offset, len) = clamp_range(size, *offset, *len);
+                self.reader.range_sizes(id, offset, len)
+            }
+        }
+    }
+
     fn kind(&self) -> MountKind {
         MountKind::Package
     }
@@ -372,6 +455,28 @@ impl MountSource for ModMount {
             self.inner.read_asset(id, level)
         } else {
             None
+        }
+    }
+
+    fn read_stored(&self, source: &IoSource) -> Option<Result<StoredRead, IoError>> {
+        match source {
+            IoSource::Asset { id, .. } | IoSource::AssetRange { id, .. }
+                if self.allowed.contains(id) =>
+            {
+                self.inner.read_stored(source)
+            }
+            _ => None,
+        }
+    }
+
+    fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)> {
+        match source {
+            IoSource::Asset { id, .. } | IoSource::AssetRange { id, .. }
+                if self.allowed.contains(id) =>
+            {
+                self.inner.stored_sizes(source)
+            }
+            _ => None,
         }
     }
 
@@ -573,6 +678,43 @@ impl Vfs {
             .source
             .read_asset_range(id, offset, len)
             .unwrap_or(Err(IoError::AssetNotFound(id)))
+    }
+
+    /// `source` before decoding, from the mount that answers for it, as [`Vfs::read`],
+    /// [`Vfs::read_asset`] and [`Vfs::read_asset_range`] resolve it.
+    pub fn read_stored(&self, source: &IoSource) -> Result<StoredRead, IoError> {
+        let mounts = self.read_mounts();
+        match source {
+            IoSource::Asset { id, .. } | IoSource::AssetRange { id, .. } => {
+                let index = self
+                    .resolve_index(&mounts, *id)
+                    .ok_or(IoError::AssetNotFound(*id))?;
+                mounts[index]
+                    .source
+                    .read_stored(source)
+                    .unwrap_or(Err(IoError::AssetNotFound(*id)))
+            }
+            IoSource::Path { path, .. } => mounts
+                .iter()
+                .find_map(|mount| mount.source.read_stored(source))
+                .unwrap_or_else(|| Err(IoError::NotFound(path.clone()))),
+        }
+    }
+
+    /// The stored and decoded bytes `source` takes, when the mount that answers for it knows.
+    pub fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)> {
+        let mounts = self.read_mounts();
+        match source {
+            IoSource::Asset { id, .. } | IoSource::AssetRange { id, .. } => {
+                let index = self.resolve_index(&mounts, *id)?;
+                mounts[index].source.stored_sizes(source)
+            }
+            // The first mount that knows sizes for the path. They only steer admission: a
+            // request is charged its real bytes once they are decoded.
+            IoSource::Path { .. } => mounts
+                .iter()
+                .find_map(|mount| mount.source.stored_sizes(source)),
+        }
     }
 
     /// Drops cached resolutions for these assets (hot reload, a patch applied).

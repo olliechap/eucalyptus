@@ -25,7 +25,7 @@
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, shared DDC, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
-  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 8 keys, 6 live.
+  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, 7 live.
 - APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
@@ -318,6 +318,694 @@ collider's bytes for `CookedShapeRef::decode`.
 
 **Review.** Mesh-sourced colliders are a built-in step (record 5.1); terrain, world and fracture
 cooks stay in their modules.
+
+### APIPE-16 Data images with exact texels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | — | review |
+
+**Goal.** An image that carries data rather than colour (a collision or cost map, a mask, a
+lookup table) reaches the game with every texel exactly as authored, in dev and packaged builds,
+on every cook target.
+
+**Read first.** `euc_asset_pipeline/src/ir.rs` (`TextureUsage`), `texture.rs` (`cook_texture`,
+the format table), `cook.rs` (`texture_usage`, `CookTarget`), `content.rs` (`texture`,
+`cooked_texture`); the asset-pipeline spec's texture section. The motivating case is a PNG whose G
+channel is a collision class. Background (optional, outside this repository): the requesting
+game's notes; this WP is complete without them.
+
+**Change.** `ir.rs`, `texture.rs`, `cook.rs`, `content.rs`; the module spec's texture section and
+Implementation status; `progress.md` row 8.
+
+**API.**
+
+```rust
+pub enum TextureUsage {
+    Color,
+    Normal,
+    Linear,
+    /// Data: cooked as RGBA8, linear, one level, never block-compressed, on every target.
+    Data,
+}
+```
+
+The importer setting `usage: "data"` selects it; there is no name suffix for it. `Content::texture`
+on a data image returns `Pixels::Rgba8` with the authored bytes and `srgb: false` from a folder and
+from a package alike.
+
+**Steps.** Add the variant and its string; map `(_, Data, _)` to `Rgba8` with no mips in
+`cook_texture` before the compression match; refuse HDR, JPEG and 16-bit PNG sources for `Data`
+with a clear error (data images are 8-bit and lossless; palette and grey PNGs expand exactly); keep the DDC key including usage so changing it recooks.
+
+**Tests.** `data_image_survives_a_block_cook` (a generated image with every byte value in each
+channel cooks under `pc-client` to identical bytes); `data_image_has_one_level`;
+`content_texture_reads_data_exactly` (folder and cooked content return the same bytes);
+`lossy_or_wide_data_sources_are_refused` (EXR, JPEG and 16-bit PNG).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** No existing usage changes its cooked bytes; the renderer's texture upload accepts the
+format (it already uploads RGBA8). Every `match` on `TextureUsage` in the workspace handles `Data`.
+
+### APIPE-17 Sprite sheet importer (Aseprite)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | REND-22 | review |
+
+**Goal.** A sprite sheet description (`.sheet.json`) exported from Aseprite, with its PNG, imports
+and cooks into an engine-owned sprite sheet: a regridded RGBA8 texture laid out as REND-22's
+`SpriteSheet` expects, plus clips with frame durations, play modes, repeats and events, so a 2D game
+loads a sheet from its folder or its package with one call. Plain `.json` files stay plain files.
+
+**Read first.** `euc_asset_pipeline/src/lib.rs` (`AssetFormat`: one variant per extension, `of`,
+`kind`, `imported`); `cook.rs` (`importer_for`, `register_source`, `plain_sources`, steps, cache
+keys); `image_import.rs` and `raster.rs` (PNG decode, `check_size`, `MAX_IMAGE_PIXELS`);
+`content.rs` (`locate`, `read`, `texture`, the package path); `euc_asset_db/src/record.rs`
+(`types`); `tests/robustness.rs`; `euc_renderer`'s canvas after REND-22 (`SpriteSheet`,
+`DirectionOrder`, `with_bounds`); the asset-pipeline spec's What to build items 1 and 2 (one
+importer per extension) and Implementation status; module rules 1, 2 and 5 of this build spec.
+
+**Change.** `euc_asset_pipeline/src/lib.rs` (`AssetFormat::Json`, `AssetFormat::SpriteSheet`);
+`euc_asset_db/src/record.rs` (`types::SPRITE_SHEET`); `euc_asset_pipeline/src/sprite_sheet.rs`
+(new: IR, Aseprite reader, regrid, cook format); `cook.rs`, `content.rs`; `tests/robustness.rs`
+(the importer joins the runs); `euc_renderer`'s `canvas/sheet.rs` (`SpriteSheet::from_ir`); the
+asset-pipeline spec's Implementation status (the two formats, the `.sheet.json` convention, the
+mapping table below); the renderer spec's Pixel canvas subsection (one line for `from_ir`);
+`progress.md` rows 8 and 16.
+
+**API.**
+
+```rust
+// euc_asset_db
+pub mod types {
+    // existing constants, and:
+    /// A cooked sprite sheet: a regridded RGBA8 texture and its clips (APIPE-17).
+    pub const SPRITE_SHEET: &str = "euc.sprite_sheet";
+}
+
+// euc_asset_pipeline
+pub enum AssetFormat {
+    // existing variants, and:
+    /// `.json`: plain JSON data, packed as it is. No importer reads a file by this extension.
+    Json,
+    /// `.sheet.json`: a sprite sheet description, read by the sprite sheet importer.
+    SpriteSheet,
+}
+
+/// A sprite sheet the engine owns: frames of one size on a grid, `directions` rows per clip,
+/// clips stacked down the texture (REND-22's layout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSheetIr {
+    /// sRGB RGBA8, straight alpha, `texture_size` texels.
+    pub rgba: Vec<u8>,
+    pub texture_size: [u32; 2],
+    pub frame: [u32; 2],
+    /// 1, 2, 4, 8 or 16.
+    pub directions: u32,
+    /// REND-22's `DirectionOrder` fields: row 0's angle (radians from +x toward +y) and whether
+    /// rows turn clockwise on screen.
+    pub first: f32,
+    pub clockwise: bool,
+    pub anchor: [i32; 2],
+    pub clips: Vec<ClipIr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipIr {
+    pub name: String,
+    /// Milliseconds each frame shows.
+    pub durations_ms: Vec<u32>,
+    pub mode: ClipMode,
+    /// How many times it plays; `None` loops forever.
+    pub repeat: Option<u32>,
+    pub events: Vec<ClipEvent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipMode { Forward, Reverse, PingPong, PingPongReverse }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipEvent {
+    pub name: String,
+    /// The frame (within the clip) the event lands on.
+    pub frame: u32,
+}
+
+impl ClipIr {
+    /// The frame shown `elapsed_ms` after the clip starts. Integer arithmetic only.
+    pub fn frame_at(&self, elapsed_ms: u64) -> u32;
+    /// Events whose frame starts in `(from_ms, to_ms]`, in order, across loops.
+    pub fn events_between(&self, from_ms: u64, to_ms: u64) -> Vec<&ClipEvent>;
+}
+
+impl Content {
+    /// A sprite sheet, from a folder (imported as the cook does) or from a package.
+    pub fn sprite_sheet(&self, path: &str) -> Result<SpriteSheetIr, AssetError>;
+}
+
+// euc_renderer
+impl SpriteSheet {
+    /// Uploads the sheet's texture to `canvas` and returns the sheet, with opaque bounds.
+    pub fn from_ir(canvas: &Canvas2d, ir: &SpriteSheetIr) -> Result<SpriteSheet, String>;
+}
+```
+
+**Steps.**
+1. Formats. `AssetFormat::of` checks the `.sheet.json` suffix (ignoring case) before the plain
+   extension, as it special-cases `.jpeg`. `Json` is `AssetKind::Data` and not `imported()`, so a
+   `.json` file stays what it is today: a plain file the cook packs as it is and
+   `Content::read`/`text` return. `SpriteSheet` is imported: `importer_for` returns
+   `(types::SPRITE_SHEET, "sprite_sheet", SPRITE_SHEET_IMPORTER_VERSION)`.
+2. Producer. The importer reads Aseprite's JSON export: the top-level `meta.app` is
+   `https://www.aseprite.org/`. It refuses any other producer with an error naming the file and
+   the `meta.app` it found. A later importer for another producer (APIPE-18) joins behind the same
+   format.
+3. Parse with `serde_json` into private structs; the hash form keeps document order with a map
+   visitor. Check every size before allocating: the JSON at most 16 MiB, at most 65,536 frames,
+   and the regridded texture at most 8192 a side (wgpu's default 2D texture limit) and within
+   `MAX_IMAGE_PIXELS`.
+4. Map Aseprite to the sheet:
+
+   | Aseprite | Sheet |
+   |---|---|
+   | `frames` as an array or a hash (both read; a hash in document order) | the frames, in order |
+   | `sourceSize` | the frame size; every frame must share it |
+   | `frame`, `spriteSourceSize`, `rotated` | where to copy each frame from; trimmed frames return to their place; `rotated: true` is refused |
+   | `duration` | `durations_ms` |
+   | `meta.frameTags[].name` | `clip` for one row, or `clip/<n>` for direction row `n` (0-based); every clip has every row, each with the same frame count; the row count must be 1, 2, 4, 8 or 16 |
+   | `meta.frameTags[].direction` | `ClipMode` (`forward`, `reverse`, `pingpong`, `pingpong_reverse`) |
+   | `meta.frameTags[].repeat` | `repeat`, from a number or a numeric string; absent or empty is `None` |
+   | `meta.frameTags[].data` | events, as `event: name@frame, name@frame` |
+   | `meta.slices[]` named `anchor` | `anchor`, from its first key (bounds origin plus pivot); otherwise the importer setting `anchor`; otherwise bottom centre |
+   | `meta.image` | the PNG, a file in the JSON's folder or below (absolute paths and `..` are refused), recorded as a build reference |
+   | no `frameTags` at all | every frame is one clip named `default` |
+   | frames outside every tag, in a file with tags | left out, with a warning |
+
+   Importer settings, in the asset's `.meta`: `directions` (overrides the count found from tags),
+   `direction_first` (radians, default π/2) and `direction_clockwise` (default false), giving
+   REND-22's `DOWN_CCW` by default; `anchor`.
+5. Decode the PNG through the image importer's decoder and limits, then regrid: columns are the
+   longest clip's frame count, rows are clips times directions, and each frame is copied to its
+   cell with its trim offset; unused cells stay transparent.
+6. Cook to `MSPR` version 1: a header, the IR's fields in a fixed little-endian layout (floats as
+   their bits), then the RGBA bytes as they are. The package's block compression compresses them,
+   so the record does not compress them again. Never block-compressed, on every target: pixel art
+   keeps its exact texels. The cache key holds the importer version, both sources' hashes and the
+   settings. The PNG is a build reference of the sheet in the asset database, so `HotReload`
+   re-cooks the sheet when the PNG changes.
+7. `Content::sprite_sheet` reads from a folder (imports as the cook does) or a package; `locate`
+   maps `.sheet.json` to `types::SPRITE_SHEET`.
+8. `SpriteSheet::from_ir` checks the IR against REND-22's `new`, uploads the texture and runs
+   `with_bounds`.
+9. Playback. `frame_at` and `events_between` use integer milliseconds only, so simulation code may
+   call them. Ping-pong does not repeat its end frames (0 1 2 1 0 1 2 …). The spec states what
+   `repeat` counts for the ping-pong modes, as Aseprite plays them.
+
+**Tests.**
+- Importing:
+  - `aseprite_array_and_hash_give_the_same_sheet`;
+  - `trimmed_frames_return_to_their_place`;
+  - `direction_rows_come_from_tag_names`;
+  - `a_clip_missing_a_row_is_refused`;
+  - `direction_counts_follow_rend22` (three rows refused);
+  - `events_and_modes_come_from_tags` (`repeat` as a number and as a string);
+  - `anchor_from_slice_setting_or_default`.
+- Refusals:
+  - `non_aseprite_sheet_is_refused` (a `.sheet.json` from another producer fails, naming the
+    file);
+  - `rotated_frames_are_refused`;
+  - `oversized_sheets_are_refused_before_allocating`;
+  - `image_outside_the_folder_is_refused`.
+- Formats:
+  - `sheet_json_is_its_own_format` (`AssetFormat::of` for `a.sheet.json`, `A.SHEET.JSON` and
+    `a.json`);
+  - `plain_json_stays_a_plain_file` (a `.json` beside the sheet is packed as it is, and
+    `Content::text` reads it from the folder and the package).
+- Playback, cook and content:
+  - `frame_at_and_events_between` (each mode, repeat, across a loop);
+  - `sheet_cook_twice_identical`;
+  - `png_is_a_build_reference_of_the_sheet`;
+  - `content_sprite_sheet_folder_matches_package`;
+  - `from_ir_matches_new_and_bounds` (renderer).
+
+The robustness runs gain the sprite sheet importer (JSON and PNG mutations). Every fixture is
+generated by the tests (module rule 5).
+
+**Settings.** None in the module settings; the per-asset importer settings above live in asset
+metadata, as other importers' do.
+
+**Done when.** `cargo test -p euc_asset_db`; `cargo test -p euc_asset_pipeline`;
+`cargo test -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No panics or unbounded allocations on hostile JSON.
+- The cook is deterministic. The texture is never block-compressed, and the record does not
+  compress what the package compresses.
+- Plain `.json` files behave exactly as before.
+- `Content` returns the engine's format, not Aseprite's.
+- No third-party files in fixtures; the robustness test covers the importer.
+
+**Built.** `sprite_sheet.rs` holds the IR, the Aseprite reader, the regrid and the `MSPR` v1
+record; `AssetFormat::Json` and `AssetFormat::SpriteSheet` (`ALL` is 23) with `of` checking
+`.sheet.json` first; `types::SPRITE_SHEET`; the cook branch, which reads the PNG through the step's
+own file reads and records it as a build edge; `Content::sprite_sheet`; `SpriteSheet::from_ir`,
+which removes the texture again when `with_bounds` fails. The frame list is read by a visitor
+that stops at 65,536 frames before allocating more. Beyond the 8192-a-side and
+`MAX_IMAGE_PIXELS` checks, the regridded texture may be at most `SHEET_GROWTH` (16) times the
+PNG's pixels or `SHEET_PIXEL_FLOOR` (1024 by 1024), whichever is larger, so a small hostile file
+cannot ask for a large allocation; real sheets regrid into about the same area. Its error names
+the floor and the fix (export without Trim or Merge duplicates, or split the sheet). Hostile
+input is bounded before anything is collected per frame: clips are capped at
+`MAX_SHEET_SIDE / frame height` while the tags are gathered (names found through a map), rows
+are kept as frame ranges, and the side, pixel and growth checks run on the layout from the tags'
+spans alone. A direction row above 15, an anchor slice past `i32`, a `direction_first` that is
+not a finite `f32` and an image that is not a PNG are refused; the record's size check and clip
+playback use checked or saturating arithmetic. `repeat` on a
+ping-pong clip counts one-way passes, as Aseprite plays them (`repeat: 2` plays 0 1 2 1 0). The
+sheet's per-asset settings join the cache key, and `SPRITE_SHEET_IMPORTER_VERSION` joins the
+versions string, so a change to the importer version recooks every asset, not only sheets; a
+sheet-only key input is a possible follow-up. `clips_and_directions_regrid_to_rend22_rows` pins the regrid to REND-22's
+row rule (`clip * directions + direction`), which REND-22's own tests pin on its side. A flipped
+sheet quad mirrors the frame inside its rectangle, so with an anchor off the frame's centre the
+feet move by `frame width − 2 · anchor x`; a game that mirrors such a sheet places the quad at
+the mirrored anchor, and a `quad_flipped` on `SpriteSheet` is a possible follow-up. No golden
+changed. Provisional on: REND-22 (review).
+
+### APIPE-18 Sprite sheets from a second pixel-art tool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | APIPE-17 | blocked: needs a description of the manifest format |
+
+**Scope.** The sprite sheet importer (APIPE-17) reads a second producer: pixling's sprite
+manifests (a third-party pixel-art tool), into the same `SpriteSheetIr` by the same rules (the frame
+table, clips, direction runs, anchors, events). If the manifests are JSON they use the `.sheet.json`
+format and the importer tells the producers apart by content; otherwise this WP adds a format of
+its own. Blocked until a person supplies or points to a description of the manifest format that the
+importer can be written and tested against, with generated fixtures only. It sits in P4 so P3c's
+gate does not wait on that description; it can move into P3c once the description exists.
+
+**Spec.** The asset-pipeline spec's What to build items 1 and 2; APIPE-17's sheet IR and formats.
+
+### APIPE-19 Pixel-art colour images with exact texels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | APIPE-16 | review |
+
+**Goal.** A colour image drawn on the pixel canvas (sprites, tile pages, fonts) reaches the game
+with its authored sRGB texels, in folder and packaged builds, on every cook target. Today a colour
+PNG cooks to BC7 with mips for `pc-client`, and `Content::texture` returns the decoded blocks, so
+packaged pixel art changes. APIPE-16's `usage: "data"` keeps the bytes, but marks them as linear.
+
+**Read first.** `euc_asset_pipeline/src/ir.rs` (`TextureUsage`, its string and its `Wire` impl);
+`texture.rs` (`cook_texture`, with APIPE-16's `Data` early return); `cook.rs` (`texture_usage`,
+the `types::TEXTURE` and KTX2 branches, `Ctx` and `Ctx::clone_of`, and `source_key` with its
+`audio` and `collider` inputs); `content.rs` (`load_texture`, `load_scene`, `uncooked` and
+`texture_ir`); `settings.rs` (`PipelineSettings`); `asset-pipeline.settings.ron`, with AUD-12's
+`snd.cook_opus` as the precedent; in the module spec, the APIPE-16 paragraph, "Cook graph and
+cache keys", and the CVars owned table under "Data formats and schemas".
+
+**Change.** Code: `ir.rs`, `texture.rs`, `cook.rs`, `content.rs`, `settings.rs`, and
+`image_import.rs` (the new `decode_pixel_texture` only). Settings: one new setting in
+`asset-pipeline.settings.ron`. Module spec: Implementation status, What to build item 5, the CVars
+owned table, the order of precedence (in "Cook graph and cache keys"), and Still to do.
+`progress.md`: the asset-pipeline row.
+
+If KERN-18 lands first, `TextureUsage` and its wire value live wherever KERN-18 puts the
+cooked-texture types, and the folder-read change goes into the module that holds the dev cook.
+The API names here are binding. The file paths are hints.
+
+**API.**
+```rust
+/// Append only: the discriminant is the wire value.
+pub enum TextureUsage {
+    Color = 0, Normal = 1, Linear = 2, Data = 3,
+    /// Exact colour: sRGB RGBA8, one level, never block-compressed, on every target.
+    Pixel = 4, // string "pixel"
+}
+impl TextureUsage {
+    /// `Color` and `Pixel`: 8-bit texels are sRGB.
+    pub fn is_srgb(self) -> bool;
+}
+/// `cook.color_images`: how a colour image with no `usage` setting cooks.
+pub enum ColorImages { Filtered /* "filtered": today's colour cook */, Exact /* "exact": Pixel */ }
+pub struct PipelineSettings { /* ... */ pub color_images: ColorImages }
+/// `texture_usage` with the project default: `Exact` turns the colour fallback into `Pixel`.
+pub fn texture_usage_in(path: &str, importer: Option<&ImporterMeta>, color_images: ColorImages) -> TextureUsage;
+```
+`texture_usage(path, importer)` stays, and means `texture_usage_in(.., ColorImages::Filtered)`.
+
+**Steps.**
+1. **The usage.** Add `TextureUsage::Pixel` with the string `"pixel"`, and give the enum explicit
+   discriminants: the wire value is 4, and 0 to 3 keep their meaning. An older engine that reads a
+   pixel texture fails with "bad texture usage", so `MTEX_VERSION` stays as it is.
+   `cook_texture(_, Pixel, _, _)` returns one level of `Rgba8Srgb` with the decoded texels
+   unchanged, whatever compression and mips the target asks for; HDR input is refused, as `Data`
+   refuses it. Every `== TextureUsage::Color` test that means "sRGB" becomes `is_srgb()`
+   (`content.rs`'s scene and folder texture reads). `TEXTURE_PROCESSOR_VERSION` does not change,
+   because no existing usage changes its bytes.
+2. **The project default.** Add `cook.color_images` to `asset-pipeline.settings.ron`, with an
+   `// APIPE-19` comment above it: name "Colour images"; help "How a colour image with no `usage`
+   setting cooks. Exact keeps its authored sRGB texels, uncompressed and with one level, for pixel
+   art; Filtered compresses and mips it as the target asks."; kind Choice, `filtered` ("Filtered")
+   or `exact` ("Exact texels"); default `"filtered"`; scope Project; section Cooking; phase 3;
+   live; spec "Data formats and schemas". `PipelineSettings::from_values` reads it, and the spec's
+   CVars owned table gets its row.
+3. **Order of precedence.** `texture_usage_in` uses the project default only where
+   `texture_usage` would fall back to colour. The full order: the asset's `.meta` `usage`; a
+   per-folder default (future); the name rules (`_n`, `_normal` and `_nrm` give Normal, `.exr`
+   gives Linear); the project default; colour. So `usage: "color"` in a `.meta` keeps one image
+   filtered in an `exact` project. In an `exact` project, a texture that is `Normal` only because
+   of its name (for example `walk_n.png` in a set of direction-named sprites) cooks with a warning
+   in `out.warnings` that names the file and the `usage: "pixel"` override.
+4. **The cook.** `Ctx` gains `color_images`, filled from `self.settings`, so
+   `Cooker::with_settings` honours it as well as `Cooker::new`; `Ctx::clone_of` copies it. The
+   `types::TEXTURE` branch uses `texture_usage_in`. A pixel image decodes with `decode_texture`, as
+   a colour image does, so PNG, JPEG and any 8-bit source give the folder build's texels. A KTX2
+   keeps its own levels; an explicit `usage: "pixel"` on a KTX2 is refused, in the cook and in a
+   folder read, and the project default does not apply to KTX2. Textures embedded in a scene are
+   unchanged. An external image that a glTF, OBJ or FBX names is a standalone image, so it follows
+   the setting: in an `exact` project a 3D prop's external textures cook uncompressed with one
+   level unless their `.meta` says `usage: "color"`. Per-folder import defaults are the long-term
+   answer for projects with both 2D and 3D content.
+   **Cache key.** `source_key` adds `.input("texture-usage", b"pixel")` only for a standalone
+   texture job whose resolved usage is `Pixel`, as AUD-12 does with `snd.cook_opus`, and
+   `.input("color-images", b"exact")` only for a name-rule `Normal` in an `exact` project, whose
+   cook warns where a `filtered` cook does not (the warning is stored with the artifact and
+   replayed from the cache, so it needs its own key). Every key of a `filtered` project, and so
+   every cached artifact, stays as it is. A `.meta` that already says `usage: "pixel"` (cached as
+   BC7 before this WP) gets a new key. A KTX2 keeps its own levels whatever the project default, so
+   the default never changes its key.
+5. **The folder read.** `Content::texture` and `Content::cooked_texture` read a pixel image as one
+   level of sRGB RGBA8, through `is_srgb()`, and refuse what the cook refuses for `Pixel`: HDR
+   (EXR) and KTX2, with the cook's message. `Content` reads no project settings, so a folder read
+   works out the usage from the name and the `.meta` only, and `uncooked` reports that usage: an
+   explicit pixel image reports `Pixel`, a data image `Data`, and an image that is `Pixel` only by
+   the project default `Color`. Every one gives the package's texels, format, levels and `srgb`.
+6. **Mips and sampling.** `Pixel` does not imply nearest sampling: the canvas and materials own
+   their samplers (the canvas already samples nearest). It has one level because the canvas
+   samples level 0 only. Runtime code must not choose sampling or behaviour from the usage, which a
+   folder read and a package can report differently. Mips for pixel textures on meshes are a
+   possible follow-up.
+
+**Tests.**
+- `pixel_image_survives_a_block_cook`: a generated image with every byte value, `usage: "pixel"`,
+  cooked for `pc-client` (BC7, mips) and `editor` (uncompressed): one level of `Rgba8Srgb` with the
+  source bytes, and `texture_ir` returns them with `srgb: true`; `cook_texture` gives the same for
+  every compression and mips choice.
+- `exact_projects_cook_colour_images_exactly`: with `cook.color_images: "exact"`, a plain PNG
+  cooks as `Pixel`; `walk_n.png` stays `Normal` with the name warning, also from the cache; a
+  `.meta` with `usage: "color"` stays BC7; an `.exr` stays `Linear`; a KTX2 keeps its levels; a
+  glTF's external PNG cooks as `Pixel`. With `filtered`, the PNG cooks to `Bc7Srgb` and
+  `walk_n.png` has no warning.
+- `color_images_leaves_filtered_keys_alone`: a `filtered` cook and a cook with no setting hit the
+  same keys for every source; an `exact` cook misses exactly the plain PNG and the name-rule normal
+  map.
+- `pixel_folder_and_package_reads_match`: an explicit `.meta` pixel image and a project-default
+  pixel image, folder against package, through `Content::texture` (texels and `srgb`) and
+  `Content::cooked_texture` (format, level count and bytes), with each read's usage as Step 5 says.
+- `pixel_refuses_hdr_and_ktx2`: an EXR and a KTX2 with `usage: "pixel"` are refused by
+  `decode_pixel_texture`, the cook and a folder read, with a message that names the pixel image.
+- `texture_usage_wire_round_trip`: each of the five usages round-trips, with the values 0 to 4.
+- `color_images_setting_reads`: `from_values` reads `"exact"` and `"filtered"`, and an unknown
+  value falls back to `filtered`.
+
+**Settings.** `cook.color_images` (live).
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No existing usage changes its cooked bytes or its cache key in a `filtered` project.
+Every `match` on `TextureUsage`, and every comparison with `Color`, handles `Pixel`. The setting
+changes only standalone images that fall back to colour. The renderer needs no change:
+`upload_cooked_texture` maps `Rgba8Srgb` to `Rgba8UnormSrgb`.
+
+**Follow-ups (named, not in this WP).**
+- **MCP-18:** the `2d_top_down` starter writes `cook.color_images: "exact"` in its
+  `config/asset-pipeline.ron`, with a scaffold test. That needs MCP-18 to depend on APIPE-19, and
+  it goes into MCP-18 when MCP-18 is next opened.
+- Per-folder import defaults.
+- Folder reads that see the project default, for example as a `Content` option or through
+  per-folder defaults.
+- Mips for pixel textures on meshes.
+- Not cooking, as a standalone texture, a PNG that only an APIPE-17 sprite sheet reads.
+- Refusing an unknown `usage` string, such as `"pixle"`, instead of falling back.
+- A golden-key test with fixed `.meta` ids that pins one key each for a PNG, a scene and a sound,
+  so an input added to every key fails a test (AUD-12 has the same gap).
+
+**Built.** `TextureUsage::Pixel` (wire value 4) with `is_srgb()`, `ColorImages` and
+`PipelineSettings::color_images` read from `cook.color_images`, `texture_usage_in`, and
+`decode_pixel_texture`, in `euc_asset_pipeline`. The cook resolves usage through
+`texture_usage_in` and warns on a name-rule normal map in an `exact` project; the folder read
+decodes by the usage its name and `.meta` give and reports it through `uncooked`. Tested by the
+seven tests above. One change from the approved draft: the name-rule normal map in an `exact`
+project gets a `color-images` key input, because its stored warning would otherwise replay into a
+`filtered` cook.
+Provisional on: APIPE-16 (review).
+
+### APIPE-20 Packed Aseprite sheets through the frame table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | L | REND-24, APIPE-17, APIPE-21 | review |
+
+**Goal.** The Aseprite importer keeps the exported atlas instead of regridding it: the cooked
+texture is the decoded PNG, each exported frame is a rect in it with its trim offset folded into
+its anchor, and merged duplicates share one frame index. `MSPR` moves to version 2 and carries the
+frame table; a version 1 record still decodes, as a grid. The renderer builds a packed sheet
+through `SpriteSheet::from_table`. The regrid and its growth cap go.
+
+**Plan.** `reviews/apipe20-expansion-draft.md` (rev 1) and `reviews/apipe20-expansion-review.md`
+(A1 to A7, Decision Maker, delegated).
+
+**Read first.** `euc_asset_format/src/sprite_sheet.rs`; `euc_asset_pipeline/src/sprite_sheet.rs`
+(`import_sprite_sheet`) and `cook.rs` (`source_key`); `euc_renderer/src/canvas/sheet.rs`
+(`from_table`, `from_ir`, `check_table`); REND-24's and APIPE-21's Built.
+
+**Change.** `euc_asset_format` (`sprite_sheet.rs`, `lib.rs`); `euc_asset_pipeline`
+(`sprite_sheet.rs`, `cook.rs`, `lib.rs`, `cook_tests.rs`, `tests/robustness.rs`); `euc_renderer`
+(`canvas/sheet.rs`). Docs: the asset-pipeline spec's sprite sheet paragraph and mapping rows,
+APIPE-18's Scope, the renderer spec's sheet paragraph, `progress.md`. No new crate, dependency or
+protected file.
+
+**Decisions taken.**
+- **D1.** `SheetFrame` and `SheetClip` move unchanged into `euc_asset_format`, and the renderer
+  re-exports them at their paths. `SheetClip` moves because the shared check below takes
+  `&[SheetClip]`. Both keep pub fields (plain checked inputs, as REND-24 ruled); `SpriteSheet`
+  stays in the renderer with private fields.
+- **D2.** `SpriteSheetIr`'s `frame` and `anchor` become `layout: SheetLayout`,
+  `Grid { frame, anchor } | Table { frames, runs }`, with `runs[clip][direction]` (the nested form;
+  the flat one was recommended, not required).
+
+**Steps.**
+1. **`MSPR` v2.** After the size: `directions` (refused unless 1, 2, 4, 8 or 16, before anything
+   is read that it sizes), `first`, `clockwise`, a layout tag (0 grid with frame and anchor; 1
+   table; any other refused), then for a table the frames (`r.len(24)`, at most
+   `MAX_SHEET_TABLE_FRAMES`) and an explicit run-list count, each clip's `directions` runs
+   (`r.len(4)` each, all of them at most `MAX_SHEET_RUN_ENTRIES` indices), then the clips as in
+   v1 and the RGBA. A v1 record decodes as `Grid`. `decode` runs `SpriteSheetIr::check`.
+2. **One check, next to the types.** `check_sheet_table` (moved from the renderer, messages
+   unchanged, with `MAX_SHEET_ANCHOR`) and `SpriteSheetIr::check` (directions; a grid's clips fit
+   its columns; a table has a run list per clip, `directions` runs each, every run as long as the
+   clip's `durations_ms`). The renderer's `check_table` calls the first; `from_ir` runs the
+   second before uploading. `MAX_BOUNDS_COVERAGE` and `MAX_GRID_FRAMES` stay in the renderer.
+3. **Importer.** The tags' run entries are summed while they are gathered, against
+   `MAX_SHEET_RUN_ENTRIES` (2 × 65,536: every frame in two tags), before anything per frame is
+   kept or the image read; this replaces the row-based clip bound. Frames and the PNG are at most
+   `MAX_SHEET_SIDE` a side. Each used frame's anchor is the sheet anchor minus its trim offset, in
+   `i64` and refused past `MAX_SHEET_ANCHOR`. Table indices follow the export's frame order, the
+   first of each `(rect, anchor)` (a `BTreeMap` key) taking the index. The importer runs
+   `SpriteSheetIr::check` before returning, naming the file. A `const` assertion keeps
+   `MAX_SHEET_FRAMES <= MAX_SHEET_TABLE_FRAMES`.
+4. **Retired:** the regrid, `SHEET_GROWTH`, `SHEET_PIXEL_FLOOR` and their error and test (pub
+   through `pub mod sprite_sheet`, so a breaking removal; nothing in this repository or the
+   starter names them).
+5. **Cache.** The shared `versions` input keeps the sprite sheet importer's old `1`, frozen, and
+   sheets add a `sprite-sheet` input with `SPRITE_SHEET_IMPORTER_VERSION` (now 2), so only sheets
+   recook.
+6. **Renderer.** `from_ir` takes `Grid` through `new` as before, and `Table` through `from_table`
+   with clips named from the IR.
+
+**Tests.** Format: v2 grid and table round trips with every truncation refused; a hand-built v1
+record decodes as a grid; hostile tables (frames past the bound, counts past the bytes, runs past
+the entry bound, the wrong run count, a table for the wrong number of clips, directions outside
+the set, an unknown layout); `a_record_checks_its_runs_against_its_clips`. Importer: rects and
+runs replace regridded texels in the existing tests, with the same checks;
+`merged_duplicates_share_a_frame`; `frames_sharing_a_rect_keep_their_anchors` (with the cook-time
+anchor refusal); the run-entry bound refuses 64 tags over 4096 frames before reading the image and
+reads it at exactly the bound. Cook: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+pins a PNG's key to its value on `main` at `2fb919a4` and checks the sheet's moved. Renderer:
+`from_ir_builds_a_packed_sheet` (shared rects scanned once, a short run refused before upload);
+`from_ir_matches_new_and_bounds` keeps its grid case. Robustness: the v2 table record, a v2 grid
+and a v1 record join the mutations.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_format`, `-p euc_asset_pipeline` (and `--no-default-features --lib`),
+  `-p euc_renderer`
+- `cargo test -p euc_asset_pipeline --test robustness -- --ignored`
+- `cargo run -p xtask -- check-deps` and `check-server`
+- `cargo tree -p euc_asset_format -e normal --prefix none | grep -c '^euc_'` prints 1
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.** A v1 record decodes; no `Vec` is reserved from an unchecked count; the texture is the
+PNG's bytes; merged duplicates share an index; the growth cap is gone and nothing else that bounds
+a sheet is; the table check exists once; non-sheet cache keys are unchanged; no game's content.
+
+**Built.** As the Steps say. `euc_asset_format` gains `SheetFrame`, `SheetClip`, `SheetLayout`,
+`check_sheet_table`, `SpriteSheetIr::check`, `MAX_SHEET_ANCHOR`, `MAX_SHEET_TABLE_FRAMES` and
+`MAX_SHEET_RUN_ENTRIES`. The pipeline's `sprite_sheet` module re-exports all but
+`check_sheet_table` (the crate root all but that and `MAX_SHEET_ANCHOR`); the renderer re-exports
+`SheetFrame`, `SheetClip` and `MAX_SHEET_ANCHOR`. `Cooker::context` holds what a cook's jobs read, and a test-only
+`source_key_hex` reads one source's key.
+
+**Follow-ups (named, not in this WP).**
+- Rotated Aseprite frames (still refused).
+- Durations per direction row: row 0's durations hold for every row today.
+- Not cooking, as a standalone texture, a PNG that only a sprite sheet reads (APIPE-19's
+  follow-up): the PNG still cooks on its own beside the sheet's copy. `MSPR` could instead
+  reference the cooked pixel texture; that is a v3 decision for this follow-up.
+
+Provisional on: REND-24, APIPE-17, APIPE-21 (while they are at `review`).
+
+### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-18, APIPE-17, REND-24 | review |
+
+**Goal.** A new L0 crate, `euc_asset_format`, holds the cooked records that runtime crates read, with no cook code. `euc_renderer` depends on it and stops depending on `euc_asset_pipeline` outside `tools` and tests. No cooked byte, cache key or build id changes.
+
+**Decision.** `reviews/cooked-types-move-decision.md` (Decision Maker, delegated, 2026-10-30). It supersedes KERN-18's deferral of item 2 of the P3c genericity changes.
+
+**Read first.**
+- `euc_asset_pipeline/src/texture.rs`, `sprite_sheet.rs`, `codec.rs`, `ir.rs` (`TextureUsage`), and the `AssetError` variants in `lib.rs`.
+- `euc_renderer/src/texture.rs`, `canvas/sheet.rs` and `Cargo.toml`.
+- `euc_physics_format` as the pattern: its manifest, error type and lints.
+- `xtask/src/server.rs` (`LEAN`, `check_lean`).
+- KERN-18's Built and Follow-ups.
+
+**Change.**
+- New `engine/crates/assets/euc_asset_format/`: `Cargo.toml` with `side = "shared"`, `ships = true`, `unsafe_code = "forbid"` and the shared-crate clippy denies; dependencies `thiserror` only.
+- `engine/Cargo.toml`: member and `[workspace.dependencies]` entry.
+- `engine/layers.ron`: a row, with the sign-off below.
+- `euc_asset_pipeline`: `texture.rs`, `sprite_sheet.rs`, `codec.rs`, `ir.rs`, `lib.rs`, `Cargo.toml`.
+- `euc_renderer`: `Cargo.toml`, `texture.rs`, `canvas/sheet.rs`.
+- `xtask/src/server.rs`: two `LEAN` rows and the dev-dependency rule (step 5).
+- Docs: the asset-pipeline spec's Crate(s) row and Implementation status; the renderer spec's Depends on row and the APIPE-01 and APIPE-17 sentences that name the pipeline; KERN-18's Follow-ups, which point to APIPE-21 without marking anything Decided; APIPE-20's Depends on, which gains APIPE-21; `progress.md`, the asset pipeline and renderer rows.
+
+**What moves** (into `euc_asset_format`, public):
+- `TextureFormat` (all of it).
+- `CookedTexture` with `level_size`, `encode`, `decode` (`MTEX` v1), `level_rgba8` and `level_rgba16f`.
+- `TextureUsage` with `as_str`, `is_srgb`, its string parse and its `Wire` impl.
+- The decoders `bc7_decode_block`, `bc6h_decode_block` and `bc4_decode_block`, with the bit reader and the mode tables they read. The tables are shared with the encoders, which import them from here.
+- `f16_to_f32` and `f32_to_f16`.
+- The wire codec (`Reader`, `Writer`, `Wire` and its impls for std types) as the module `euc_asset_format::wire`, so the pipeline's other records keep one codec.
+- `SpriteSheetIr`, `ClipIr`, `ClipMode`, `ClipEvent`, `ClipIr::frame_at`, `events_between`, and `SpriteSheetIr::encode` and `decode` (`MSPR` v1) with the bounds the decoder reads.
+
+**What stays in the pipeline:**
+- Every encoder (`cook_texture`, `bc7_encode_block`, `bc6h_encode_block`, `bc4_encode_block`, `Compression`, `psnr`).
+- `TEXTURE_PROCESSOR_VERSION` and `SPRITE_SHEET_IMPORTER_VERSION`.
+- The importer (`import_sprite_sheet`, `SheetSettings`, `MAX_SHEET_JSON_BYTES`, `SHEET_GROWTH`, `SHEET_PIXEL_FLOOR`).
+- Source decoders (`decode_texture`, `decode_pixel_texture`, `decode_data_texture`, `decode_png`, `encode_png`).
+- `TextureIr` and `Pixels`, and `Content`.
+
+**Compatibility.** `euc_asset_pipeline` re-exports every moved item at its current path (`pub use euc_asset_format::{...}`, and `pub use euc_asset_format::wire` for the codec). These are not deprecated: the pipeline's own signatures (`Content::cooked_texture`, `Content::sprite_sheet`, `cook_texture`, `import_sprite_sheet`) return the types, so a caller of the pipeline needs no second dependency. `euc_client`, `euc_engine_mcp`, `euc_verify`, every test and the starter compile unchanged. Runtime crates that do not use the cook import from `euc_asset_format`. The engine is pre-1.0 with no external users. The starter names no pipeline type, so it needs no change at its next bump. Its `Cargo.lock` gains `euc_asset_format` then.
+
+**API.**
+```rust
+// euc_asset_format
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// A malformed record: bad magic, version, length or field.
+    #[error("{0}")]
+    Format(String),
+    /// A texture level that cannot be read: a missing level, or block data of the wrong size.
+    #[error("{0}")]
+    Texture(String),
+}
+pub mod wire; // Reader, Writer, Wire
+pub use texture::{CookedTexture, TextureFormat, TextureUsage,
+    bc4_decode_block, bc6h_decode_block, bc7_decode_block};
+pub use half::{f16_to_f32, f32_to_f16};
+pub use sprite_sheet::{ClipEvent, ClipIr, ClipMode, SpriteSheetIr};
+
+// euc_asset_pipeline
+impl From<FormatError> for AssetError; // Format -> AssetError::Format, Texture -> AssetError::Texture, text unchanged
+```
+Fallible functions that moved return `FormatError`. Pipeline callers convert with `?`, so every `AssetError` variant and message a test or caller sees today is unchanged.
+
+**Steps.**
+1. Create the crate and move the items above with their unit tests: the `MTEX` and `MSPR` round trips, `texture_usage_wire_round_trip`, `frame_at_and_events_between`, the decoder halves of the BC tests, and the codec tests. Tests that need an encoder stay in the pipeline. Move code; do not change behaviour.
+2. In the pipeline, re-export, add `From<FormatError>`, and have the encoders import the shared tables. Leave every version constant, cache-key input and wire value unchanged.
+3. In the renderer, depend on `euc_asset_format` and import `CookedTexture`, `TextureFormat` and `SpriteSheetIr` from it. Make `euc_asset_pipeline` an optional dependency turned on by `tools` (for `encode_png`), as `euc_post` and `euc_vfx` do. The dev-dependency with `mesh` stays for the preview and texture tests.
+4. `layers.ron`: `"euc_asset_format": 0`, with a comment in the style of `euc_physics_format`: the cooked texture (`MTEX`) and sprite sheet (`MSPR`) formats and the wire codec; written by the cook, read by the renderer, the client and any simulation code; depends on no `euc_*` crate; owned by the asset-pipeline spec (APIPE-21). No peer edge is needed: every edge onto it is downward.
+5. `xtask` `LEAN`:
+   - Add a row `euc_asset_format` forbidding `euc_asset_pipeline`, `euc_asset_db`, `euc_io`, `image`, `png`, `exr`, `ktx2`, `zstd-sys`, `gltf`, `meshopt`, `ufbx`, `parry3d`, `opus` and `opusic-sys`.
+   - Add a row `euc_renderer` forbidding `euc_asset_pipeline`, `euc_physics_cook`, `gltf`, `meshopt`, `parry3d`, `ufbx`, `opus` and `opusic-sys`.
+   - So that the renderer row can exist, narrow `check_lean`'s dev-dependency rule. A dev-dependency that turns on one of the crate's features fails only when that feature enables a dependency or another feature. A feature that enables nothing, like `test-scene = []`, cannot widen the closure. Add a unit test for both cases, using a fixture metadata document.
+   - Update the `LEAN` doc comment, which today says the client's row covers the renderer.
+6. Docs as listed in Change. The asset-pipeline spec's Crate(s) row names `euc_asset_format` (L0, the runtime formats). The renderer spec's Depends on row adds it beside "asset-pipeline (processor registration only)". KERN-18's Follow-ups bullet becomes "Done by APIPE-21". Do not edit its Resolution line.
+
+**Tests.** The moved tests pass in the new crate. Every pipeline test passes unchanged, with and without default features. The new tests are the `check_lean` unit tests from step 5. The renderer's `LEAN` row is the regression guard that keeps the pipeline out of its normal build.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_format`
+- `cargo test -p euc_asset_pipeline` and `cargo test -p euc_asset_pipeline --no-default-features --lib`
+- `cargo test -p euc_renderer`
+- `cargo tree -p euc_renderer -e normal | grep -c euc_asset_pipeline` prints 0
+- `cargo tree -p euc_asset_format -e normal --prefix none | grep -c '^euc_'` prints 1 (the crate itself)
+- `cargo run -p xtask -- check-deps`
+- `cargo run -p xtask -- check-server`, with both new `LEAN` rows passing and the existing `euc_client` and `euc_asset_pipeline` rows unchanged
+- The golden and identity tests pass with no expected value changed: `bc6h_format_golden`, `cook_twice_identical`, `no_mesh_and_mesh_builds_agree_on_build_ids_without_colliders`, `texture_usage_wire_round_trip`. `git diff` shows no change to any `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION`.
+- `cargo run -p xtask -- starter-check 2d_top_down`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- Code was moved, not changed: diff the moved functions against their originals (`git diff --color-moved`).
+- No encoder, importer, cache key or cook code is in `euc_asset_format`.
+- Its only dependency is `thiserror`.
+- `AssetError` messages are unchanged.
+- The renderer's normal build has no pipeline edge, and `tools` restores it.
+- The narrowed lean rule still fails a dev-dependency that turns on a feature enabling a dependency.
+- No game's content.
+
+**Follow-ups (named, not in this WP).**
+- APIPE-20 writes `MSPR` v2 and `SheetLayout` in `euc_asset_format`.
+- `Content`'s package reader and its folder importer are still one type in the pipeline, which is why `euc_client` links the cook. The io-streaming spec puts package reading outside the pipeline. Trigger: a client or server that must load cooked content without the cook, such as a dedicated server reading `MSPR` clips, or a shipping build that wants the folder mode behind a feature.
+- The 3D runtime records (`MSH2`, `MSCN`, `MMAT`, `MSKL`, `MANI`) can join the crate when a runtime crate other than a `mesh` cook consumer reads them.
+
+**Built.** `engine/crates/assets/euc_asset_format` (L0, shared, depends on `thiserror` only):
+`wire` (`Reader`, `Writer`, `Wire`), `f16_to_f32` and `f32_to_f16`, `TextureFormat`,
+`TextureUsage` with its `Wire` impl, `CookedTexture` (`MTEX` v1, `level_rgba8`,
+`level_rgba16f`), the BC7, BC6H and BC4 decoders in `bc` with the palettes and bit reader the
+pipeline's encoders import, `SpriteSheetIr`, `ClipIr`, `ClipMode` and `ClipEvent` (`MSPR` v1,
+`frame_at`, `events_between`), and `FormatError`. The code was moved, with only its error type
+changed. `euc_asset_pipeline` re-exports every item at its old path (the crate root, `ir`,
+`sprite_sheet` and `wire`), and `From<FormatError> for AssetError` keeps each variant and its
+text. Its own `Wire` impls return `FormatError`, so `MeshIr` and embedded `TextureIr` checks moved
+out of their `Wire::get` into `SceneIr::decode`, which runs them after reading the scene and
+before its trailing-bytes check. `euc_renderer` depends on `euc_asset_format`, and on the
+pipeline only under `tools` (for `encode_png`) and as a dev-dependency.
+`cargo tree -p euc_renderer -e normal` has no `euc_asset_pipeline`. `server::LEAN` gains the
+`euc_asset_format` and `euc_renderer` rows. `check_lean`'s dev-dependency rule counts only
+features that turn on a dependency or another feature
+(`a_dev_dependency_feature_that_enables_nothing_passes`). Moved tests: the codec and half-float
+tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New tests:
+`mtex_round_trips_and_checks_its_levels`, `sheet_records_round_trip_and_hostile_bytes_error`
+and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
+No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
+
+Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
 
 ## Module rules for implementers
 

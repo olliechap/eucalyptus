@@ -10,7 +10,7 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use euc_diagnostics::{CrashKind, CrashReport};
 use serde_json::json;
@@ -18,15 +18,18 @@ use serde_json::json;
 use crate::command::PassMark;
 use crate::pipeline::PipelineHandle;
 use crate::queue::LostSnapshot;
+use crate::readback::Wakers;
 use crate::validation::RhiValidationError;
 
 /// Whether the device is lost, and why. Made before the `wgpu` device's lost callback is
-/// registered and shared by the callback, the timeline and the staging ring, so a loss is never
-/// dropped however early it comes.
+/// registered and shared by the callback, the timeline and the staging and readback rings, so a
+/// loss is never dropped however early it comes.
 #[derive(Default)]
 pub(crate) struct LossState {
     lost: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// Reads polled as futures; a loss wakes each once, so it sees the loss.
+    pub(crate) wakers: Arc<Wakers>,
 }
 
 impl LossState {
@@ -42,7 +45,11 @@ impl LossState {
         {
             *slot = Some(reason.to_string());
         }
-        !self.lost.swap(true, Ordering::AcqRel)
+        let first = !self.lost.swap(true, Ordering::AcqRel);
+        if first {
+            self.wakers.wake_all();
+        }
+        first
     }
 
     pub(crate) fn reason(&self) -> String {

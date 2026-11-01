@@ -18,16 +18,6 @@ pub enum OpusSignal {
     Voice,
 }
 
-/// The audio module's cook settings (`audio-engine.settings.ron`), which the cook reads to pick
-/// a sound's codec and bitrate.
-pub mod setting_keys {
-    pub const OPUS_MIN_MS: &str = "snd.opus_min_ms";
-    pub const OPUS_MUSIC_KBPS: &str = "snd.opus_music_kbps";
-    pub const OPUS_AMBIENCE_KBPS: &str = "snd.opus_ambience_kbps";
-    pub const OPUS_DIALOGUE_KBPS: &str = "snd.opus_dialogue_kbps";
-    pub const OPUS_SFX_KBPS: &str = "snd.opus_sfx_kbps";
-}
-
 /// The per-asset part of the encoder parameters. The cook (`euc_asset_pipeline::audio_cook`)
 /// sends sounds of at least `snd.opus_min_ms`, and music, dialogue and ambiences, to Opus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

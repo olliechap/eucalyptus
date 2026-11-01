@@ -8,8 +8,9 @@ use std::time::Duration;
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
 use euc_diagnostics::{MetricRegistry, Metrics, OverlayPageId, OverlaySettings};
+use euc_io::IoSettings;
 use euc_kernel::pie::PieLink;
-use euc_kernel::{FramePacer, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
+use euc_kernel::{FramePacer, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
@@ -33,7 +34,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, Window};
 
 use crate::audio::Audio;
-use crate::features::Features;
+use crate::features::{check_pipeline, Features};
 use crate::input::{Input, InputDesc, PLAYER};
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
@@ -215,6 +216,10 @@ pub struct Client {
     pub audio: Option<Audio>,
     /// The game's content, from [`ClientDesc::content`]; empty when it names none.
     pub content: Content,
+    /// The client's job pool, from `kernel.workers`: package reads decode on it (IO-12). One
+    /// pool per process is KERN-15. Declared after `content`, so the content and its reads drop
+    /// first.
+    jobs: Arc<JobSystem>,
     /// Telemetry with the engine's events and the content's `telemetry/events.ron`, on the
     /// player's `telemetry.*` settings. Each settings commit is forwarded as `settings.applied`.
     pub telemetry: TelemetryClient,
@@ -240,6 +245,21 @@ pub struct Client {
     overlay: Overlay,
 }
 
+/// The client's job pool: `kernel.workers` workers, 0 or unset meaning the core count minus 2,
+/// as `AppDesc::from_settings` and `App::new` read it.
+pub(crate) fn job_pool(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Arc<JobSystem> {
+    let workers = lookup("kernel.workers")
+        .and_then(|value| value.as_f64())
+        .filter(|workers| (1.0..=256.0).contains(workers))
+        .map(|workers| workers as usize)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .saturating_sub(2)
+        });
+    Arc::new(JobSystem::new(workers))
+}
+
 /// A GPU device loss the client recovered from (RHI-08). The renderer and its features are new,
 /// so a game reloads what it uploaded (meshes, materials, instances) before its next frame.
 #[derive(Clone, Debug)]
@@ -250,11 +270,17 @@ pub struct DeviceLost {
 }
 
 impl Client {
+    /// The client's job pool, from `kernel.workers`.
+    pub fn jobs(&self) -> &Arc<JobSystem> {
+        &self.jobs
+    }
+
     /// Opens the window and everything that draws to it, in this order: the player's settings,
     /// the window (as their display settings say, or `width` by `height`), the GPU device for
     /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
     /// swapchain, the renderer and its features, input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
+        check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
         let settings_dir = if desc.offscreen {
@@ -286,7 +312,9 @@ impl Client {
             eprintln!("{program}: display: {e}");
         }
         let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
-        // The first launch of a package warms its PSO payload (`euc_package::prewarm`).
+        // The first launch of a package warms its materials' PSO payload
+        // (`euc_package::prewarm`); a 2D client has no materials.
+        #[cfg(feature = "world")]
         euc_package::prewarm::warm_pipelines(&program, &device);
         if report.first_launch
             && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
@@ -307,6 +335,7 @@ impl Client {
     /// offscreen, at `width` by `height`, with the player's settings at their defaults in
     /// memory, no gamepads and no sound device.
     pub fn headless(mut desc: ClientDesc) -> Result<Self, String> {
+        check_pipeline(desc.pipeline)?;
         desc.offscreen = true;
         let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
         let device =
@@ -355,8 +384,12 @@ impl Client {
                 input.raw.mouse_backend().name()
             );
         }
+        let jobs = job_pool(&|k| settings.value(k));
         let content = match desc.content {
-            Some(source) => Content::open(source.clone()).map_err(|e| format!("{source}: {e}"))?,
+            Some(source) => {
+                Content::open_with_jobs(source.clone(), &IoSettings::default(), Arc::clone(&jobs))
+                    .map_err(|e| format!("{source}: {e}"))?
+            }
             None => Content::empty(),
         };
         let telemetry = open_telemetry(&content, &settings, &program);
@@ -373,6 +406,7 @@ impl Client {
         latency.set_pacing_hook(Some(low_latency.clone()));
         Ok(Self {
             program,
+            jobs,
             window,
             headless_size: (desc.width.max(1), desc.height.max(1)),
             renderer,
@@ -463,7 +497,13 @@ impl Client {
         }
         self.time += dt;
         self.frame_dt = Some(dt);
-        self.overlay.frame(dt, self.latency.last());
+        let gpu_ms = self
+            .renderer
+            .timing_passes()
+            .then(|| self.renderer.pass_timings())
+            .flatten()
+            .map(|(_, passes)| passes.iter().map(|(_, ms)| ms).sum());
+        self.overlay.frame(dt, self.latency.last(), gpu_ms);
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }
@@ -886,7 +926,9 @@ impl Client {
                 (device, format)
             }
             None => {
-                let device = Device::headless_with(&device_desc(&self.program, Some(&lookup)))
+                // As at start, a headless client keeps its pipelines in memory: two recovering
+                // in one process must not share the program's pipeline cache file.
+                let device = Device::headless_with(&device_desc(&self.program, None))
                     .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
                 (device, self.renderer.output_format())
             }
@@ -903,7 +945,13 @@ impl Client {
             },
         )
         .map_err(|e| e.to_string())?;
-        self.features = Features::add(&mut renderer, self.pipeline, self.canvas)?;
+        // The game's canvas handle stays valid: the new feature draws through it, and its
+        // textures upload again from their CPU copies.
+        let canvas = self.features.canvas.clone();
+        self.features = Features::add_with(&mut renderer, self.pipeline, self.canvas, canvas)?;
+        if let Some(canvas) = &self.features.canvas {
+            canvas.reupload_all();
+        }
         self.renderer = renderer;
         let low_latency = Arc::new(FallbackLatency::for_device(&device));
         low_latency.set_enabled(self.low_latency.enabled());
@@ -949,6 +997,7 @@ impl Client {
         }
         // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
         self.features.wait_for_materials();
+        #[cfg(feature = "world")]
         if let Some(world) = &self.features.world {
             world.post.reset_history();
         }
@@ -957,23 +1006,26 @@ impl Client {
             draw(self, None)?;
         }
         draw(self, Some(path))?;
-        // The settled exposure, for checking the look without opening the picture.
-        let exposure = self
-            .features
-            .world
-            .as_ref()
-            .map(|world| world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW));
-        match exposure {
-            None => println!("shot {}", path.display()),
-            Some(Ok(e)) => println!(
+        self.print_shot(path);
+        Ok(())
+    }
+
+    /// Prints a saved shot and, with the world features, its settled exposure, for checking the
+    /// look without opening the picture.
+    fn print_shot(&self, path: &Path) {
+        #[cfg(feature = "world")]
+        if let Some(world) = &self.features.world
+            && let Ok(e) = world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW)
+        {
+            println!(
                 "shot {} (EV100 {:.1}, metered {:.1})",
                 path.display(),
                 e.ev100,
                 e.metered_ev100
-            ),
-            Some(Err(_)) => println!("shot {}", path.display()),
+            );
+            return;
         }
-        Ok(())
+        println!("shot {}", path.display());
     }
 
     /// Draws the canvas the game last submitted, with the UI on top, as [`Client::render`]
@@ -1069,6 +1121,18 @@ mod tests {
     fn settings_and_the_kernel_name_the_same_pacing_rows() {
         assert_eq!(euc_kernel::PACING_KEY, euc_settings::PACING_KEY);
         assert_eq!(euc_kernel::PACING_HZ_KEY, euc_settings::PACING_HZ_KEY);
+    }
+
+    #[test]
+    fn client_job_pool_follows_kernel_workers() {
+        let three = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(3));
+        assert_eq!(job_pool(&three).worker_count(), 3);
+        let cores = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_sub(2);
+        let zero = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(0));
+        assert_eq!(job_pool(&zero).worker_count(), cores);
+        assert_eq!(job_pool(&|_| None).worker_count(), cores);
     }
 
     #[test]

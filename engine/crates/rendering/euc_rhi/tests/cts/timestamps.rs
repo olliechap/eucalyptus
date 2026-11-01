@@ -393,3 +393,39 @@ fn async_timestamp_reads_match_the_blocking_read() {
     ));
     no_errors(&device);
 }
+
+#[test]
+fn pass_timer_makes_no_buffers() {
+    let Some(device) = timestamp_device() else {
+        return;
+    };
+    let mut after_first = None;
+    for frame in 0..300u64 {
+        let before = device.submitted_serial();
+        submit(&device, |encoder| {
+            for name in ["cts.first", "cts.second"] {
+                encoder.begin_compute_pass(&ComputePassDesc {
+                    label: name.into(),
+                    timestamps: device.timed_pass(name, frame),
+                });
+                encoder.end_compute_pass();
+            }
+        });
+        device.end_frame(frame);
+        // The test's own submit plus one for the frame's resolve and its readback copy.
+        assert_eq!(device.submitted_serial(), before + 2, "frame {frame}");
+        // Retire the frame's chunk before the next frame: the copy completes and its map
+        // lands, taking the timings releases and unmaps it, and the next wait retires it.
+        device.wait_idle().unwrap();
+        assert_eq!(device.take_resolved_passes().len(), 2, "frame {frame}");
+        device.wait_idle().unwrap();
+        assert_eq!(device.readback_stats().grows, 1, "frame {frame}");
+        let buffers = device.memory_report().buffers;
+        assert_eq!(
+            *after_first.get_or_insert(buffers),
+            buffers,
+            "frame {frame}"
+        );
+    }
+    no_errors(&device);
+}

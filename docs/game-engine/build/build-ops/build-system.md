@@ -228,6 +228,13 @@ on and `sccache` is on `PATH`.
 **Review.** The build-time numbers go in `verify/baselines/` as a separate commit for a person to
 approve.
 
+Still open:
+- Person check: the build-time baseline on the reference machine. Run
+  `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The
+  clean and incremental wall times from `target/build-times/<profile>.json` go into
+  `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that
+  protected area). No build-time baseline is committed yet.
+
 ### BUILD-08 CI graph as data and `CiReport`
 
 | Milestone | Size | Depends on | Status |
@@ -316,6 +323,177 @@ imports.
 **Scope.** Hermetic REAPI for link and cook-worker actions.
 
 **Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3.
+
+### BUILD-15 Games in their own repositories
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | — | review |
+
+**Goal.** A person or agent starting a game in its own repository finds one page that says how to
+depend on the engine, and an old toolchain fails with a message that names the version.
+
+**Read first.** `CONTRIBUTING.md`, `engine/README.md`, `engine/rust-toolchain.toml`,
+`engine/Cargo.toml`; the studio's root `Cargo.toml` if you have access (it is the first such
+consumer). Background (optional, outside this repository): the requesting game's notes; this WP is
+complete without them.
+
+**Change.** New `docs/games.md`; a link to it from `README.md`, `AGENTS.md` (the paragraph on
+games) and `docs/agents.md`; `rust-version = "1.99"` in `engine/Cargo.toml`'s
+`[workspace.package]`, and `rust-version.workspace = true` in every member's `[package]`. Cargo
+inherits package keys one by one, and no member inherits `rust-version` today.
+
+**API.** None.
+
+**Steps.** `docs/games.md` covers, briefly:
+1. Dependencies: `git = "https://github.com/olliechap/eucalyptus"` with a `rev` pin in the game's
+   `[workspace.dependencies]`. Cargo finds a package by name anywhere in a git repository (the
+   Cargo book, "Specifying dependencies from git repositories"), which is why the crates resolve
+   from `engine/crates/...` with no manifest at the repository root; there will not be one.
+   Bumping the engine is changing the `rev`.
+2. Toolchain: the engine's `rust-toolchain.toml` version in the game's own; edition 2024 needs
+   1.85 at least, and `rust-version` makes Cargo say so.
+3. While the engine repository is private: `net.git-fetch-with-cli = true` in the game's
+   `.cargo/config.toml` (Cargo's built-in git supports only part of git's configuration and
+   authentication), a read-only credential through git's own configuration, and the same in
+   CI from a repository secret. No token is ever written into the repository.
+4. System packages: the C and C++ compiler the asset pipeline's native crates need, CMake for
+   libopus unless the game turns Opus off (AUD-12), and the Linux packages `CONTRIBUTING.md`
+   lists. Mesa's lavapipe (`mesa-vulkan-drivers`) is enough for offscreen shots.
+5. Where a game writes the engine changes it needs: its `docs/engine-improvements.md`.
+6. Features a 2D game turns off (`world`, KERN-16; `opus`, AUD-12) once those land.
+
+**Tests.** None (docs and one manifest key). `cargo metadata` must still resolve.
+
+**Settings.** None.
+
+**Done when.** `cargo run -p xtask -- ci`; every workspace member's `rust_version` in `cargo
+metadata --format-version 1` is `1.99`; the page's commands are copied from a working game (the
+studio's repository).
+
+**Review.** No token, secret or real credential text in the page, even as an example value; the
+page states what is true today and marks the private-repository steps as temporary.
+
+### BUILD-16 Ship feature-graph check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | BUILD-07, MEM-05 | todo |
+
+**Scope.** `xtask build` for a profile that ships checks the resolved feature graph (`cargo tree -e
+features` or `cargo metadata`), not only the profile's own feature list, and refuses it when
+`euc_memory/leak-sampling` or any feature in `DEV_ONLY_FEATURES` appears, naming the crate that
+turned it on. Today a game crate passed with `-p` that depends on `euc_diagnostics` with `tools`, or
+on `euc_memory` with `leak-sampling`, would compile the leak sampler into a shipping build. Also
+build `euc_memory` without `leak-sampling` in `xtask ci`, since `cargo test -p euc_memory` turns the
+feature on through its dev-dependency on itself and never compiles the stub.
+
+**Spec.** Module spec Profiles that matter; `euc_build::profile`;
+`reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
+
+### BUILD-17 Commit the engine's Cargo.lock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | MCP-17 | review |
+
+**Goal.** The engine commits `engine/Cargo.lock`, `xtask ci` fails when a change leaves the lock
+different from the committed one, and a game made by `games_create` starts from the crates.io
+versions the engine's checks ran. Today `engine/.gitignore` ignores the lock, so every checkout,
+CI run and new game resolves its own versions.
+
+**Read first.** `engine/.gitignore` and `engine/fuzz/.gitignore`; `engine/ci/pre-merge.ron`,
+`CiStep` in `euc_build::ci` and `ci()` in `xtask/src/main.rs` (every step runs with `engine/` as
+its working directory); `CONTRIBUTING.md`; `docs/games.md`; MCP-17's Built paragraph, the
+engine-mcp spec's `games_create` text and `euc_knowledge::new_game` (`scaffold.rs`, with the README
+Building text, and `tests.rs`, whose fixtures copy the engine's `.gitignore`); `euc_script/build.rs`
+(its fingerprint hashes `engine/Cargo.lock`); the agent-orchestration spec's Workspaces section
+and invariant 2, and `NEVER_WRITTEN` in `euc_agents::plan`. This WP is the dedicated dependency task
+that invariant names (Ollie scheduled it on 2026-10-30; `reviews/mcp17-pr254-review.md` on the
+project mount).
+
+**Change.** `engine/.gitignore` drops its `Cargo.lock` line (`engine/fuzz/.gitignore` keeps the
+fuzz workspace's lock out), and `engine/Cargo.lock` is committed. A new `xtask check-lockfile`
+runs as the first step of `engine/ci/pre-merge.ron`: `(name: "lockfile", step:
+Xtask(["check-lockfile"]))`. `CONTRIBUTING.md` gets the lockfile rules. `docs/games.md`, the
+engine-mcp spec, MCP-17's Built paragraph, and the README Building text and a comment in
+`euc_knowledge/src/new_game/scaffold.rs` stop saying the engine commits no lock;
+`euc_knowledge/src/new_game/tests.rs` keeps a case with no lock. The agent-orchestration spec gets
+one Open question (step 5). The build-system spec's Implementation status and `progress.md` row 50
+say what was built.
+
+**API.** None. `check-lockfile` is an xtask subcommand, and its code is private to xtask.
+
+**Steps.**
+1. Delete any local `engine/Cargo.lock`, then run `cargo generate-lockfile` from `engine/` with the
+   pinned toolchain. Resolver 3 picks the newest versions that fit `rust-version` 1.99, as a fresh
+   checkout of `main` does today. Run the full `cargo run -p xtask -- ci` on that lock and commit
+   it. If a fresh resolve fails a check, pin the crate back with `cargo update -p <crate>
+   --precise <version>` and name it in the PR. Never hand-edit the lock.
+2. `xtask check-lockfile` runs from `engine/`, with paths relative to it (git reads a pathspec
+   relative to the working directory, so `engine/Cargo.lock` would match nothing there). It fails
+   when:
+   - `git ls-files --error-unmatch -- Cargo.lock` fails: the lock is not tracked (`git status`
+     does not list a lock that `.gitignore` hides either);
+   - `git diff --quiet -- Cargo.lock` fails: Cargo rewrote the lock after it was staged or
+     committed. `cargo run -p xtask` resolves the workspace before `ci` starts and rewrites a
+     stale lock without a word, so this is the check that catches a stale committed lock;
+   - `cargo metadata --locked --format-version 1` fails: the lock is stale and nothing has
+     rewritten it yet (xtask run directly, not through `cargo run`).
+   Each failure says to commit the lock Cargo writes in the same change as the manifest edit that
+   caused it. Outside a git checkout, the git checks are skipped and the step says so.
+3. `CONTRIBUTING.md`, under Making a change: a change that edits a manifest commits the lock change
+   Cargo makes with it. That includes a new crate and a new dependency between workspace crates,
+   not only third-party ones. Bump one crate with `cargo update -p <crate>`. A bare `cargo update`
+   is a change of its own, made only to refresh dependencies. A change to third-party entries runs
+   cargo-deny (installed, not skipped) and says so in the PR. Never merge a conflict in
+   `Cargo.lock` by hand: take `main`'s lock (`git checkout origin/main -- Cargo.lock` from
+   `engine/`) and run `cargo metadata` to add the branch's changes back.
+4. Docs: `docs/games.md` and the README text `games_create` writes say that a new game starts from
+   the engine's lock at its rev and that the first build trims it to what the game uses, and that
+   moving the rev means taking the engine's lock at the new rev. Keep "when the commit has one": a
+   game pinned before this WP has none. MCP-17's copy logic needs no change. Its test fixture
+   copies the engine's `.gitignore`, so after this WP the fixture's first commit has the lock: give
+   the no-lock case a fixture `.gitignore` of its own that ignores `Cargo.lock`, and keep the case
+   where the commit has a lock.
+5. Agent orchestration: once the lock is committed, a task that adds a crate or any dependency edge
+   changes `engine/Cargo.lock`, while invariant 2 and `NEVER_WRITTEN` keep the lock out of every
+   write set. Nothing calls `Workspace::check_write_set` yet, and the `dependency` gate already
+   fires on the manifest change, so nothing breaks today. Add an Open question to the
+   agent-orchestration spec's Risks and open questions with the rule AGENT-16 would apply: the lock
+   may be in a write set only together with a `Cargo.toml`, a lock change keeps raising the
+   `dependency` gate, and a lock-only change stays a dedicated task with a person's approval. Do
+   not change `euc_agents`.
+
+**Tests.** In xtask, each in a temporary git repository holding a one-crate workspace with no
+dependencies (no network): `lockfile_check_refuses_an_untracked_lock` (the lock ignored by a
+`.gitignore`), `lockfile_check_refuses_a_rewritten_lock` (the working-tree lock differs from the
+index), `lockfile_check_refuses_a_stale_lock` (`--locked` fails on a lock that misses the crate),
+and `lockfile_check_passes_a_clean_checkout`. In `euc_knowledge`,
+`a_game_in_its_own_repository_pins_the_engine_by_git` passes with both its no-lock and lock cases.
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo run -p xtask -- ci` on a clean clone of the branch leaves
+`git status --porcelain` empty; `git ls-files --error-unmatch Cargo.lock` succeeds;
+`cargo test -p xtask -p euc_knowledge` passes; and a game made by `games_create` with `engine_rev`
+set to the branch head (through a `file://` clone) has a `Cargo.lock`, and after its first
+`cargo metadata` every registry package it still lists has the version the engine's lock pins.
+
+**Review.** The lock is generated, not hand-edited: a fresh resolve of `main`, plus any `--precise`
+pins the PR names, with `xtask ci` and cargo-deny passing on it. The new step adds no build and no
+network access beyond what the build steps already make. Run the step yourself, from `engine/`,
+with a stale lock and with an ignored lock. `engine/ci/pre-merge.ron` is a protected area: qa-lead
+approves the new step. The lock change raises the `dependency` gate (licence-owner).
+
+**Built.** `xtask check-lockfile` in `xtask/src/lockfile.rs`, first in `engine/ci/pre-merge.ron`
+as `lockfile`, with the four tests above in temporary git repositories. `engine/Cargo.lock` comes
+from a fresh `cargo generate-lockfile` of `main` with no `--precise` pins, and `xtask ci` and
+cargo-deny pass on it. The `.gitignore` line, `CONTRIBUTING.md`, `docs/games.md`, the engine-mcp
+spec and MCP-17's Built paragraph, the README text and comment in `scaffold.rs`, the
+`euc_knowledge` fixture's own `.gitignore` for the no-lock case, and the agent-orchestration
+Open question are as Change and Steps say. `euc_agents` is unchanged.
+Provisional on: MCP-17 (review).
 
 ## Module rules for implementers
 

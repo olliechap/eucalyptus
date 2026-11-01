@@ -5,16 +5,19 @@ mod determinism;
 mod filing;
 mod hot;
 mod layers;
+mod lockfile;
 mod plan;
 mod provenance;
 mod server;
 mod sides;
+mod starter;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("build") => build(args.collect()),
         Some("check-deps") => check_deps(),
+        Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
@@ -29,9 +32,11 @@ fn main() {
         Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
+        Some("starter-check") => starter_check(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
+            eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
@@ -52,6 +57,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
+            eprintln!("       {}", starter::USAGE);
             std::process::exit(2);
         }
     }
@@ -153,15 +159,17 @@ fn check_deps() {
 }
 
 /// Fails when a shared or server crate links window, GPU, audio-device or gamepad code, or a
-/// client or tool crate (README §7.1 rule 5).
+/// client or tool crate (README §7.1 rule 5), or when a lean build (a crate with no default
+/// features, `server::LEAN`) links what it must not (KERN-16).
 fn check_server() {
     match server::check_server(&workspace_root()) {
-        Ok(checked) => println!(
-            "server check ok: {checked} shared and server crates link no presentation code"
+        Ok((checked, lean)) => println!(
+            "server check ok: {checked} shared and server crates link no presentation code, and \
+             {lean} lean builds link nothing they must not"
         ),
         Err(err) => {
             eprintln!("{err}");
-            eprintln!("server check failed: shared and server crates must build without presentation code");
+            eprintln!("server check failed: shared and server crates must build without presentation code, and lean builds without what they leave out");
             std::process::exit(1);
         }
     }
@@ -384,6 +392,23 @@ fn check_settings(module: Option<String>) {
     }
 }
 
+/// Checks that `Cargo.lock` is committed and matches what Cargo resolves (BUILD-17).
+fn check_lockfile() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match lockfile::check(&workspace_root(), &cargo) {
+        Ok(notes) => {
+            for note in notes {
+                println!("{note}");
+            }
+            println!("lockfile ok");
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Reads the work packages in `docs/game-engine/build/` and exits non-zero on any problem.
 fn check_plan() {
     let packages = load_plan();
@@ -597,6 +622,25 @@ fn verify(command: &[&str], args: Vec<String>) {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(err) => {
             eprintln!("could not run cargo: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Builds and tests a starter template against the engine working tree (MCP-21).
+fn starter_check(args: Vec<String>) {
+    let args = match starter::Args::parse(args) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    match starter::run(&workspace_root(), &args) {
+        Ok(starter::Outcome::Passed) => println!("starter-check {}: ok", args.template),
+        Ok(starter::Outcome::Skipped(why)) => println!("{why}"),
+        Err(err) => {
+            eprintln!("{err}");
             std::process::exit(1);
         }
     }

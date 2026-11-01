@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use euc_asset_pipeline::{
     cook_texture, decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_texture,
     decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png, import_gltf_scene,
-    import_obj, make_glb, AssetError, Compression, FbxWorker, Pixels, SceneIr, TextureIr,
-    TextureUsage,
+    import_obj, import_sprite_sheet, make_glb, AssetError, Compression, FbxWorker, Pixels, SceneIr,
+    SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 
@@ -251,6 +251,23 @@ Connections:  {
 }
 "#;
 
+/// An Aseprite description of two 4x4 frames, one trimmed, in two direction rows, over
+/// `png_fixture`'s 8x8 image.
+const SHEET_FIXTURE: &str = r##"{ "frames": {
+  "hero 0": { "frame": { "x": 0, "y": 0, "w": 4, "h": 4 }, "rotated": false, "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 4, "h": 4 }, "sourceSize": { "w": 4, "h": 4 },
+    "duration": 100 },
+  "hero 1": { "frame": { "x": 4, "y": 0, "w": 2, "h": 3 }, "rotated": false, "trimmed": true,
+    "spriteSourceSize": { "x": 1, "y": 1, "w": 2, "h": 3 }, "sourceSize": { "w": 4, "h": 4 },
+    "duration": 120 } },
+  "meta": { "app": "https://www.aseprite.org/", "version": "1.3", "image": "hero.png",
+    "frameTags": [
+      { "name": "walk/0", "from": 0, "to": 0, "direction": "pingpong", "repeat": "2",
+        "data": "event: step@0" },
+      { "name": "walk/1", "from": 1, "to": 1, "direction": "forward" } ],
+    "slices": [ { "name": "anchor", "keys": [
+      { "frame": 0, "bounds": { "x": 1, "y": 0, "w": 2, "h": 4 }, "pivot": { "x": 1, "y": 4 } } ] } ] } }"##;
+
 fn read_mtl(path: &str) -> Result<Vec<u8>, AssetError> {
     match path {
         "props/box.mtl" => Ok(b"newmtl red\nKd 1 0 0\n".to_vec()),
@@ -286,6 +303,87 @@ fn every_importer(scale: usize, fbx: usize) {
     run("obj", 0x4f42_4a22, scale, OBJ_FIXTURE.as_bytes(), |b| {
         let _ = import_obj("props/box.obj", b, &mut read_mtl);
     });
+    // The sprite sheet importer: its description mutated over a valid image, its image mutated
+    // under a valid description, and its cooked record.
+    let png = png_fixture();
+    run(
+        "sprite sheet",
+        0x5350_5231,
+        scale,
+        SHEET_FIXTURE.as_bytes(),
+        |b| {
+            let _ = import_sprite_sheet("chars/hero.sheet.json", b, None, &mut |_| Ok(png.clone()));
+        },
+    );
+    run(
+        "sprite sheet image",
+        0x5350_5232,
+        scale,
+        &png_fixture(),
+        |b| {
+            let _ = import_sprite_sheet(
+                "chars/hero.sheet.json",
+                SHEET_FIXTURE.as_bytes(),
+                None,
+                &mut |_| Ok(b.to_vec()),
+            );
+        },
+    );
+    let (sheet, _) = import_sprite_sheet(
+        "chars/hero.sheet.json",
+        SHEET_FIXTURE.as_bytes(),
+        None,
+        &mut |_| Ok(png_fixture()),
+    )
+    .unwrap();
+    // The importer writes `MSPR` v2 with a frame table (APIPE-20).
+    run(
+        "sprite sheet record",
+        0x5350_5233,
+        scale,
+        &sheet.encode(),
+        |b| {
+            let _ = SpriteSheetIr::decode(b);
+        },
+    );
+    // A v2 grid, and a v1 record (APIPE-17's layout), which decodes as a grid.
+    let grid = SpriteSheetIr {
+        layout: euc_asset_pipeline::SheetLayout::Grid {
+            frame: [4, 4],
+            anchor: [2, 4],
+        },
+        clips: sheet.clips[..1].to_vec(),
+        ..sheet.clone()
+    };
+    run(
+        "sprite sheet grid record",
+        0x5350_5234,
+        scale,
+        &grid.encode(),
+        |b| {
+            let _ = SpriteSheetIr::decode(b);
+        },
+    );
+    let mut v1 = euc_asset_pipeline::wire::Writer::with_magic(b"MSPR", 1);
+    for v in [8, 8, 4, 4, 2, 0] {
+        v1.u32(v);
+    }
+    v1.bool(false);
+    v1.u32(2);
+    v1.u32(4);
+    v1.len(1);
+    v1.str("walk");
+    v1.len(1);
+    v1.u32(100);
+    v1.u8(0);
+    v1.u32(0);
+    v1.len(0);
+    v1.blob(&grid.rgba);
+    let v1 = v1.finish();
+    assert!(SpriteSheetIr::decode(&v1).is_ok(), "the v1 fixture decodes");
+    run("sprite sheet v1 record", 0x5350_5235, scale, &v1, |b| {
+        let _ = SpriteSheetIr::decode(b);
+    });
     // What the FBX worker hands back is read in this process; the FBX bytes go to the worker.
     let scene = import_gltf_scene("props/tri.glb", &glb_fixture(), &mut no_files).unwrap();
     run(
@@ -320,6 +418,42 @@ fn long_robustness_runs() {
     every_importer(LONG, FBX_LONG);
 }
 
+/// A small description with many tags spanning every frame is refused within the allocation
+/// bound, before anything per frame is collected for each tag.
+#[test]
+fn many_wide_tags_stay_within_the_allocation_bound() {
+    let mut json = String::from(r#"{ "frames": ["#);
+    for i in 0..65_536 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(
+            r#"{"frame":{"x":0,"y":0,"w":1,"h":1},"rotated":false,"sourceSize":{"w":1,"h":1},"duration":1}"#,
+        );
+    }
+    json.push_str(
+        r#"], "meta": { "app": "https://www.aseprite.org/", "image": "hero.png", "frameTags": ["#,
+    );
+    for i in 0..2000 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(r#"{{"name":"t{i}","from":0,"to":65535}}"#));
+    }
+    json.push_str("] } }");
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    GLOBAL.reset_largest();
+    let result = import_sprite_sheet("chars/hero.sheet.json", json.as_bytes(), None, &mut |_| {
+        panic!("the image is read only after the sizes are checked")
+    });
+    let largest = GLOBAL.largest_allocation();
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("runs list more than 131072 frames"));
+    assert!(largest <= MAX_ALLOCATION, "{largest} bytes at once");
+}
+
 #[test]
 fn the_fixtures_import() {
     assert!(import_gltf_scene("props/tri.gltf", &gltf_fixture(), &mut no_files).is_ok());
@@ -332,6 +466,29 @@ fn the_fixtures_import() {
     assert!(decode_jpeg_texture(&jpeg_fixture()).is_ok());
     assert!(decode_ktx2(&ktx2_fixture()).is_ok());
     assert!(import_obj("props/box.obj", OBJ_FIXTURE.as_bytes(), &mut read_mtl).is_ok());
+    let (sheet, warnings) = import_sprite_sheet(
+        "chars/hero.sheet.json",
+        SHEET_FIXTURE.as_bytes(),
+        None,
+        &mut |path| {
+            assert_eq!(path, "chars/hero.png");
+            Ok(png_fixture())
+        },
+    )
+    .unwrap();
+    assert!(warnings.is_empty());
+    // The texture is the fixture's image; the trimmed frame's anchor moves by its trim.
+    assert_eq!((sheet.texture_size, sheet.directions), ([8, 8], 2));
+    let euc_asset_pipeline::SheetLayout::Table { frames, .. } = &sheet.layout else {
+        panic!("the importer writes a table");
+    };
+    assert_eq!(
+        frames.as_slice(),
+        [
+            SheetFrame::new([0, 0, 4, 4], [2, 4]),
+            SheetFrame::new([4, 0, 2, 3], [1, 3]),
+        ]
+    );
     let worker = FbxWorker::with_program(env!("CARGO_BIN_EXE_eucalyptus-cook"));
     assert!(worker.import(FBX_FIXTURE.as_bytes()).is_ok());
 }

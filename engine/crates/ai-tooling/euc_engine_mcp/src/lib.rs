@@ -80,7 +80,7 @@ pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
-pub use games::{create_game, CreatedGame, GamesSurface, TASK_ORIGIN};
+pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
