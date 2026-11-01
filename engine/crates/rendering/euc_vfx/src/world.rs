@@ -547,7 +547,11 @@ impl VfxWorld {
 
     /// Hands the rows and user-block entries rewritten since the last call to `row` and
     /// `entry`, each once, so the GPU side rewrites only those.
-    pub fn take_param_updates(&mut self, mut row: impl FnMut(u32), mut entry: impl FnMut(u32)) {
+    pub(crate) fn take_param_updates(
+        &mut self,
+        mut row: impl FnMut(u32),
+        mut entry: impl FnMut(u32),
+    ) {
         self.dirty_rows.sort_unstable();
         self.dirty_rows.dedup();
         for &r in &self.dirty_rows {

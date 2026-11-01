@@ -339,7 +339,8 @@ impl VfxWorld {
     /// range the wrong way round) is counted in `param_errors` and the instance keeps its last
     /// values.
     pub(crate) fn apply_params(&mut self) {
-        let registry = ModuleRegistry::builtin();
+        // Built only when an instance changed, so a step with no changes allocates nothing.
+        let mut registry: Option<ModuleRegistry> = None;
         for index in 0..self.slots.len() {
             let Some(instance) = self.slots[index].live.as_mut() else {
                 continue;
@@ -359,11 +360,14 @@ impl VfxWorld {
             }
             let lowered = loaded
                 .graph
-                .lower_with(&registry, |name| {
-                    values
-                        .get(ParamId::from_name(name))
-                        .map(VfxParamValue::to_param)
-                })
+                .lower_with(
+                    registry.get_or_insert_with(ModuleRegistry::builtin),
+                    |name| {
+                        values
+                            .get(ParamId::from_name(name))
+                            .map(VfxParamValue::to_param)
+                    },
+                )
                 .and_then(|system| Ok(system.compile()?));
             let compiled = match lowered {
                 Ok(compiled) => compiled,
