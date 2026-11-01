@@ -14,6 +14,7 @@ mod compile;
 mod flipbook;
 mod graph;
 mod modules;
+mod params;
 mod v1;
 
 pub use compile::{
@@ -26,6 +27,7 @@ pub use graph::{
     ParamType, ParamValue, SimTarget, Stage, VfxGraph, VfxGraphError, GRAPH_VERSION,
 };
 pub use modules::{InputDesc, ModuleDesc, ModuleRegistry, VfxModule};
+pub use params::{ParamId, VfxParamValue, MAX_USER_PARAMS};
 pub use v1::{
     CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, MeshShape, SpriteBlend,
     VfxAssetError, VfxCategory, VfxDeterminism, VfxRenderer, VfxSystem, ASSET_VERSION,

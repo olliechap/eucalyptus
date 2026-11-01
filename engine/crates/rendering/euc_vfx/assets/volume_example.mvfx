@@ -1,0 +1,24 @@
+// A neutral example effect (VFX-18) whose particles start anywhere in a box set by the
+// `volume_extent` user parameter (half-extents in metres), so gameplay can fit it to a volume.
+// It is not game content.
+(
+    version: 2,
+    name: "volume.example",
+    category: Ambient,
+    determinism: Cosmetic,
+    bounds_m: 8.0,
+    user_params: [(name: "volume_extent", default: Vec3((1.0, 1.0, 1.0)))],
+    emitters: [(
+        name: "fill",
+        max_particles: 1024,
+        nodes: [
+            (module: "SpawnBurst", stage: Spawn, inputs: {"at_s": Value(Float(0.0)), "count": Value(Int(256))}),
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(60.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(2.0)), "max_s": Value(Float(3.0))}),
+            (module: "ShapeBox", stage: Init, inputs: {"half_extents_m": User("volume_extent")}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.2)), "max_m": Value(Float(0.4))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.7, 0.7, 0.7, 0.0)), (0.2, (0.7, 0.7, 0.7, 0.5)), (1.0, (0.7, 0.7, 0.7, 0.0))]))}),
+            (module: "Sprite", stage: Render),
+        ],
+    )],
+)

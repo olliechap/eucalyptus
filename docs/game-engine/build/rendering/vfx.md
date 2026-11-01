@@ -28,10 +28,12 @@
 - The impact table: cooked (kind, surface) lookups with fallbacks, refused on any uncovered
   physics surface, and an `ImpactEvent` drain that spawns the effect and decal in the hit's
   frame and hands back the sound cue (VFX-09, review).
-- **Missing:** module output links and per-effect layouts, CPU target, user parameters on
-  running effects, local-space emitters, volume renderers and meshes from the geometry module,
+- Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
+  instances through per-instance rows and a user block the fused kernel reads; the impact
+  energy scale reaches effects (VFX-18, review).
+- **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
-  VFX lights, spawn parameters (VFX-18), physics collision, smoke rules, async compute, a page-use view, the
+  VFX lights, physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
 ## Work packages
@@ -261,7 +263,7 @@ energy curve. Tests: `impact_table_covers_every_surface`, `impact_table_covers_e
 frame's first step at the hit with +Z along the normal, its decal is placed and its cue heard)
 and `a_failed_part_does_not_stop_the_burst`. Only `EXAMPLE_IMPACT_TABLE`'s neutral entries
 ship; muzzle flashes and tracers are game content built on `SpawnVfx` and the beam and ribbon
-renderers. Not built: the energy scale on effects (VFX-18),
+renderers. The energy scale reaches effects through `energy_scale` (VFX-18). Not built:
 a `bench_impact_lookup` budget, the `vfx.*` impact validation tool and lookup log, and cooking
 tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: the stale
 `stages` comment, and a failed renderer registration is retried on the next prepare.
@@ -285,16 +287,213 @@ LOD of running effects, so a spawn storm stays in budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | VFX-10 | todo |
+| P3b | L | VFX-10, VFX-18 | todo |
 
-**Goal.** Smoke that blocks sight has opacity floors and identical density on every client, so no
-setting gives an advantage.
+**Goal.** Smoke that blocks sight draws, on every client and whatever the player's tier or
+settings, exactly `vfx.competitive_smoke_floor` × the gameplay volume's opacity along every sight
+line: never more than the volume (so nobody sees less than the server and bots) and never less
+than the floor (so low settings never see through). Today gameplay smoke is `Critical`, so it is
+never culled, but over budget its LOD halves its spawn rate, `vfx.tier` scales it, it sleeps when
+offscreen, its opacity is whatever its particles add up to, and nothing reads
+`vfx.competitive_smoke_floor`.
 
-**Tests.** The fairness test (same occlusion at every quality tier).
+**Read first.** Module spec: Smoke grenades and competitive fairness, Significance and budgets,
+What to build items 7 and 17, Determinism, Invariants 4 and 5, Known traps, Human review
+required, design decision VFX-D6, the `vfx.competitive_smoke_floor`, `vfx.tier` and
+`vfx.lowres_translucency` rows. `reviews/rhi22-io12-vfx18-vfx11-expansions-review.md`,
+section 4. `euc_vfx/src/world.rs` (`VfxImportance`, `plan_step`, LOD, sleep, tier scale,
+`VfxBudgets`), `src/attach.rs` (`SpawnVfx`, `Emitter`, `sync_ecs`), `src/feature.rs` (the sprite
+draw in the translucent slot, scene depth, soft particles), `src/draw.rs`; `euc_renderer`'s graph
+(`create_texture`); `euc_math/src/lib.rs` (`WorldPos`, `Vec3`, `Quat`); post's competitive
+profile (POST-03).
 
-**Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
+**Change.**
+- `euc_math`: `SightVolume`, `SightShape` and `optical_depth`, the one model of a sight-blocking
+  volume that gameplay's line of sight, bots' perception (GAME-32) and this WP share.
+- `euc_vfx`: `VfxImportance::Occluding`; `Occluder`; `SpawnVfx::occluder`, `Emitter::occluder`;
+  `Vfx::set_occluder`, `Vfx::occluders`; significance, LOD, sleep and tier handling of occluding
+  effects; the occluding accumulation target and composite; `VfxBudgets` rows; new `VfxError`
+  variants; the setting read.
+- Module spec: the Smoke grenades and competitive fairness section gets rules 1 to 6 below; the
+  Significance section names `Occluding`; Implementation status. Math spec: Implementation
+  status. The `vfx.competitive_smoke_floor` row.
 
-**Review.** A person reviews the rules (module spec: human review).
+**API.**
+
+```rust
+// euc_math
+/// A sight-blocking volume in world space: a uniform medium inside a sphere or an oriented box.
+/// Gameplay owns it; VFX draws it.
+#[derive(Clone, Copy, Debug, PartialEq)] // and serde, as euc_math's other public types
+pub struct SightVolume {
+    pub centre: WorldPos,
+    pub shape: SightShape,
+    /// Optical depth along the core line: a sphere's diameter, a box's shortest axis through
+    /// its centre. Opacity along a line is 1 − exp(−depth).
+    pub core_depth: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SightShape {
+    Sphere { radius: f32 },
+    Box { half_extents: Vec3, rotation: Quat },
+}
+
+impl SightVolume {
+    /// Optical depth of the segment `from` → `to` inside the volume: extinction × the length of
+    /// the segment inside the shape. Uses only + − × ÷ and sqrt, so it is bit-identical on every
+    /// target; 0 for a segment that misses.
+    pub fn optical_depth(&self, from: WorldPos, to: WorldPos) -> f32;
+}
+
+// euc_vfx
+pub enum VfxImportance {
+    Normal,
+    LocalPlayer,
+    Critical,
+    /// Draws a gameplay sight-blocking volume under the competitive smoke rules.
+    Occluding,
+}
+
+/// The gameplay volume an occluding effect draws, and the colour it has where no particle is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occluder {
+    pub volume: euc_math::SightVolume,
+    /// Linear RGB.
+    pub colour: [f32; 3],
+}
+
+pub struct SpawnVfx { /* … existing fields … */ pub occluder: Option<Occluder> }
+pub struct Emitter { /* … existing fields … */ pub occluder: Option<Occluder> }
+
+pub struct VfxBudgets {
+    // … existing fields …
+    pub occluding_effects: u32,
+    pub occluding_particles: u32,
+}
+
+pub enum VfxError {
+    // … existing variants …
+    /// `Occluding` with no `occluder`, or an occluder on another importance.
+    OccluderMismatch,
+    NotOccluding(VfxInstanceId),
+}
+
+impl Vfx {
+    /// Replaces a running occluding effect's volume; drawn from the next frame.
+    pub fn set_occluder(&self, id: VfxInstanceId, occluder: Occluder) -> Result<(), VfxError>;
+    /// The occluding effects running now, for tools and tests.
+    pub fn occluders(&self) -> Vec<(VfxInstanceId, Occluder)>;
+}
+```
+
+**The rules** (they go into the module spec's Smoke grenades and competitive fairness section):
+1. **Occluding effects.** `VfxImportance::Occluding` marks an effect that draws a gameplay
+   sight-blocking volume. It carries that volume (`Occluder`): the same `euc_math::SightVolume`
+   gameplay uses for server line of sight and bots' perception. Gameplay owns it and updates it
+   (`Vfx::set_occluder`, or `Emitter::occluder`, which updates in place without a restart)
+   whenever its volume grows, moves or thins; VFX never animates it. An occluding spawn without
+   an occluder, or an occluder on another importance, is refused (`OccluderMismatch`; logged on
+   the event path) and draws nothing.
+2. **Opacity is analytic.** For each pixel, the drawn opacity of all occluding effects together
+   is exactly `vfx.competitive_smoke_floor` × (1 − exp(−τ)), where τ is the sum of
+   `optical_depth` over every occluder whose volume meets the view, along the pixel's view ray
+   from the near plane to the first opaque surface (scene depth). Nothing else changes it: not
+   particle count, tier, LOD, budgets, render resolution, or when this client started the
+   effect. This holds along every sight line, including to a target standing inside the volume
+   and from a camera inside it.
+3. **Particles are paint.** An occluding effect's particles never draw into the scene directly.
+   They accumulate (premultiplied) into a target of their own at the frame's render resolution.
+   The composite, after every other VFX draw in the translucent slot, gives the smoke the
+   particles' colour where they cover a pixel and the occluder's `colour` elsewhere, at rule 2's
+   opacity. Outside every volume it draws nothing.
+4. **The same paint everywhere.** An occluding effect ignores `vfx.tier`, never changes LOD,
+   never sleeps offscreen, is never culled, and lights the same way on every tier: its particles
+   take no tier-dependent lighting input (no shadow cascades, no per-pixel or fallback path that
+   depends on the tier). It is not charged to its category's budget; `VfxBudgets` reports
+   occluding effects and particles separately. Its particles are seeded like every effect's
+   (module rule 1); a client that starts it late shows younger paint, which changes colour
+   detail, never opacity.
+5. **Resolution.** The accumulation and the composite run at the frame's render resolution, never
+   on a low-resolution translucency path (`vfx.lowres_translucency`, VFX-13). How low render
+   resolution may go in competitive play is post's competitive profile, not VFX's.
+6. **Who sets the floor.** `vfx.competitive_smoke_floor` stays `Game` scope with no `player:`
+   field: the game's configuration sets it, the same for every player of a build, and no menu
+   offers it. It becomes live. 1 (the default) draws exactly the gameplay volume. A per-match
+   value from a server waits for session settings.
+
+**Steps.**
+1. `SightVolume::optical_depth`: segment–sphere and segment–oriented-box intersection lengths,
+   times `core_depth` / the core length. No transcendental functions.
+2. Significance: `Occluding` effects are skipped by tier scaling, LOD changes, sleep and culling,
+   and charged to the occluding counts, not their category's.
+3. `Occluder` on `SpawnVfx` and `Emitter`; `sync_ecs` updates a changed occluder in place, as it
+   does `Emitter::params` (VFX-18); `set_occluder`; `occluders`.
+4. Drawing: occluding effects' particles draw into a transient RGBA16F target
+   (`create_texture`, made only in frames with a visible occluding effect); the visible
+   occluders go in a storage buffer (CPU-culled by their volume against the view, never by
+   particle bounds); a composite reads scene depth and that target and writes rule 2's opacity
+   and rule 3's colour over the scene. Its WGSL computes τ with the same intersection maths as
+   `optical_depth`, and a CPU twin test holds them together.
+5. Read `vfx.competitive_smoke_floor` when the feature is made and when settings change.
+6. Docs: the rules into the module spec; Implementation status of both modules; the setting row
+   (`live: true`; help: "Opacity of gameplay smoke as a fraction of the gameplay volume's, along
+   every sight line. 1 draws exactly the volume.").
+
+**Tests.**
+- `sight_volume_optical_depth` (euc_math): through a sphere's centre gives `core_depth`; tangent
+  and missing segments give 0; a segment ending inside gives its share; along a box's shortest
+  axis gives `core_depth`, and a rotated box agrees with the unrotated one in its own frame; from
+  inside; reversed endpoints give the same bits; two calls give the same bits.
+- `smoke_fairness_across_tiers` (lavapipe): one occluding effect (a sphere with `core_depth` for
+  0.95 opacity), the same seed, in four sessions at tiers low to ultra, the low one with every
+  category budget at 0. The camera is outside and looks through the volume along a 9×9 grid of
+  sight lines. Each pixel's opacity is recovered from two renders over an opaque black and an
+  opaque white backdrop, reading linear scene colour before post. On every line, every session is
+  within 1/255 of floor × (1 − exp(−τ)) from `optical_depth`, and of the others.
+- `smoke_floor_holds_to_a_target_inside`: an opaque box 1 m inside the volume. At its pixels the
+  opacity is floor × (1 − exp(−τ to its surface)) within 1/255, less than the full chord gives.
+- `smoke_never_hides_more_than_its_volume`: with the effect's particles spawned well beyond the
+  volume, sight lines passing 0.05 m outside the shape have opacity 0 within 1/255.
+- `camera_inside_the_smoke`: from the volume's centre, each line's opacity matches τ from the
+  camera.
+- `competitive_floor_setting_is_read`: a floor of 0.5 halves the opacity on every sampled line; a
+  floor of 0 gives a frame equal, bit for bit, to the same frame with no occluding effect.
+- `occluding_smoke_never_lods_or_sleeps`: under the spawn storm and offscreen for 5 s it stays at
+  LOD 0, keeps spawning, is never culled or asleep, and is charged to the occluding counts.
+- `occluding_paint_matches_across_tiers`: its particles, read back with the tool readback, are
+  bit-identical across the four tier sessions after 2 s.
+- `occluder_updates_apply_without_restart`: `set_occluder` and a changed `Emitter::occluder` grow
+  the sphere; the instance id and particles persist; the opacity follows the new volume from the
+  next frame.
+- `occluder_mismatch_refused`: `Occluding` without an occluder, and an occluder on a `Critical`
+  spawn, are refused and draw nothing.
+
+**Settings.** `vfx.competitive_smoke_floor` gets `live: true` and the help in Steps 6. Key,
+default, range and scope do not change.
+
+**Done when.**
+- `cargo test -p euc_math -p euc_vfx`; `cargo run -p xtask -- check-settings`;
+  `cargo run -p xtask -- ci`.
+- The module spec has rules 1 to 6 in its Smoke grenades and competitive fairness section and
+  `Occluding` in Significance and budgets; both modules' Implementation status;
+  `progress.md`'s VFX and math rows; this build spec's Where the code stands; status `review`.
+
+**Review.**
+- Rules 1 to 6 hold as written; the delegated reviewer signs off the rules and the budget
+  exemption (module spec, Human review required).
+- Opacity depends only on the occluders, the floor and scene depth, never on particles.
+- Seeded particles (rule 1); gameplay reads its own volume and never particles (rule 2); the
+  example effects stay neutral (rule 3); no game names in the engine.
+- `optical_depth` is bit-identical across targets (no transcendental functions).
+
+Still open:
+- Person check: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the
+  gameplay volume's, and particles only paint colour inside it.
+- Person check: Ollie confirms rule 4's lighting: occluding smoke takes no shadows and no
+  tier-dependent lighting.
+- Person check: time the composite with four screen-filling occluders on one real GPU against
+  the competitive firefight budget (≤ 0.8 ms for all VFX).
 
 ### VFX-12 Weather particles and physics collision
 
@@ -319,7 +518,8 @@ the async queue.
 **Review.** From VFX-07: group 0 stays the full-resolution view, so `fwd_pixel_of` and the froxel
 grid stay right; the low-res pass binds a max-reduced scene depth of the target's size at group 2
 binding 1, which `fwd_scene_view_depth` already scales by its own size; per-vertex lighting costs
-the same at any resolution.
+the same at any resolution. Occluding effects (VFX-11) never take the low-resolution path: their
+accumulation and composite stay at render resolution (rule 5).
 
 **Spec.** Task slicing step 12.
 
@@ -368,7 +568,8 @@ module's spec.
 `particle_lit_inputs_layout_desc` (no layout change), and the particle domain reading the `normal`
 pin in the billboard's tangent frame (a tangent varying). Froxel lookup scaled to full-resolution
 pixels under VFX-13. Low tier falls back to per-vertex. A per-material opt-in for few, large
-particles: fireballs and hero smoke.
+particles: fireballs and hero smoke. An occluding effect (VFX-11) never takes the low-tier
+fallback: it lights the same on every tier (rule 4).
 
 **Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
 
@@ -376,15 +577,214 @@ particles: fireballs and hero smoke.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | VFX-04 | todo |
+| P3b | L | VFX-04 | review |
 
-**Scope.** User parameters set per `SpawnVfx` and on running instances and `Emitter`s, folded
-into the parameter block or a per-instance block the fused kernel reads; the impact table's
-energy scale reaching effects through it (VFX-09 sizes only decals); the smoke volume shape as a
-spawn parameter. The milestone is a placeholder for a person to set.
+**Goal.** An effect's settable user parameters (`ParamDecl` in `.mvfx` v2) take values per spawn
+(`SpawnVfx`), per `Emitter` and on a running instance, on the fused and the shared kernel alike,
+with no allocation on the spawn path. The impact table's energy scale reaches effects through
+them, and gameplay can fit an effect's spawn shape to a volume. Today the runtime loads only a
+lowered `VfxSystem` (`VfxWorld::load` rebuilds the kernel from `VfxGraph::from_v1`), so an
+effect's user parameters and their bindings are gone at load and every value is its default.
 
-**Spec.** Public API sketch (`set_param`); Impact system; gameplay-framework row of Integration
-points (smoke volume shape); `reviews/vfx09-pr225-review.md`, B3.
+**Read first.** Module spec: Implementation status (the VFX-03, VFX-04, VFX-05 and VFX-09
+paragraphs), Public API sketch (`SpawnVfx::params`, `set_param`), Impact system, Determinism,
+Invariants 1, 3 and 6, Human review required, Integration points (the gameplay-framework row).
+`reviews/vfx09-pr225-review.md` (B3). `euc_vfx_graph/src/graph.rs` (`ParamDecl`, `ParamValue`,
+`Input::User`, `lower`, `validate`), `src/compile.rs` (`compile_kernel`, `GpuEmitContext`,
+`emit_emitter`, `FusedKernel`), `src/modules.rs` (the built-in modules' `emit_gpu`);
+`euc_vfx/src/world.rs` (`load`, `spawn`, `plan_step`, `StepJob`, the parameter blocks and
+`param_base`, the CPU spawn schedule), `src/attach.rs` (`SpawnVfx`, `Emitter`, `sync_ecs`),
+`src/feature.rs` (`Vfx`, the parameter buffer upload, fused and shared dispatch), `src/impact.rs`
+(`Impacts::bind`, `fire`), `src/agent_surface.rs` (`vfx_spawn`, `vfx_list_effects`).
+
+**Change.**
+- `euc_vfx_graph`: `ParamId`, `VfxParamValue`, `MAX_USER_PARAMS`; the `GpuEmitContext` expression
+  accessors and folded-parameter tracking; `FusedKernel` lists the user parameters it reads at run
+  time (by slot) and those a module folded; lowering one emitter with given values.
+- `euc_vfx`: `VfxParams`, `MAX_SPAWN_PARAMS`, `ParamInfo`; `SpawnVfx::params`, `Emitter::params`;
+  `Vfx::load_graph`, `Vfx::set_param`, `Vfx::params_of` and their `VfxWorld` equivalents;
+  per-instance rows, spawn schedule and user block; new `VfxError` variants;
+  `VfxStats::param_rows` and `param_errors`; `Impacts` passes `energy_scale`; two neutral
+  example effects; the `vfx_spawn` and `vfx_list_effects` tools.
+- Built-in modules read their per-particle inputs through the expression accessors: start speed,
+  cone and radial velocity, start size, lifetime, gravity, drag, sphere radius, box extents,
+  colour.
+- Module spec: the API sketch (`SpawnVfx::params: VfxParams`; `set_param` returns `Result` and
+  takes `VfxParamValue`).
+
+**API.**
+
+```rust
+// euc_vfx_graph
+/// A user parameter's id: FNV-1a 32 of its name, as `ImpactKind`. Loading refuses two names
+/// with one id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ParamId(pub u32);
+impl ParamId {
+    pub const fn from_name(name: &str) -> Self;
+}
+
+/// A value a running effect can take. Curves, choices and materials stay compile-time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum VfxParamValue {
+    Float(f32),
+    Int(i32),
+    Bool(bool),
+    Vec3([f32; 3]),
+    Color([f32; 4]),
+}
+
+/// User parameters one fused kernel reads at run time, one `vec4` each.
+pub const MAX_USER_PARAMS: usize = 16;
+
+impl GpuEmitContext<'_> {
+    /// A WGSL expression for the input: a literal when it is a constant, a read of the
+    /// instance's user block when it is bound to a user parameter.
+    pub fn float_expr(&self, name: &str) -> Result<String, VfxCompileError>;
+    pub fn vec3_expr(&self, name: &str) -> Result<String, VfxCompileError>;
+    pub fn color_expr(&self, name: &str) -> Result<String, VfxCompileError>;
+    // `input`, `float` and `vec3` keep their signatures and return the default value; reading
+    // a user-bound input through them marks that parameter folded for this effect.
+}
+
+// euc_vfx
+pub const MAX_SPAWN_PARAMS: usize = 8;
+
+/// Values for an effect's user parameters, held inline: no allocation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VfxParams { /* up to MAX_SPAWN_PARAMS (ParamId, VfxParamValue) */ }
+impl VfxParams {
+    /// Sets or replaces a value. `TooManyParams` past `MAX_SPAWN_PARAMS`.
+    pub fn set(&mut self, id: ParamId, value: VfxParamValue) -> Result<(), VfxError>;
+    /// Builder form of `set`; an overflow is kept and refused when spawned (`TooManyParams`).
+    pub fn with(self, id: ParamId, value: VfxParamValue) -> Self;
+    pub fn get(&self, id: ParamId) -> Option<VfxParamValue>;
+    pub fn iter(&self) -> impl Iterator<Item = (ParamId, VfxParamValue)> + '_;
+}
+
+pub struct SpawnVfx { /* … existing fields … */ pub params: VfxParams }
+pub struct Emitter { /* … existing fields … */ pub params: VfxParams }
+
+/// One user parameter of a loaded effect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamInfo {
+    pub name: String,
+    pub id: ParamId,
+    pub default: euc_vfx_graph::ParamValue,
+    /// False for curves, choices, materials and parameters a module folds.
+    pub settable: bool,
+}
+
+pub enum VfxError {
+    // … existing variants …
+    UnknownParam { system: VfxSystemId, param: ParamId },
+    ParamType { param: ParamId, expected: euc_vfx_graph::ParamType },
+    /// A curve, choice or material, or a parameter a module folds (named).
+    ParamNotSettable { param: ParamId, reason: String },
+    TooManyParams,
+}
+
+impl Vfx {
+    /// Loads an effect graph and keeps its user parameters.
+    pub fn load_graph(&self, graph: &VfxGraph) -> Result<VfxSystemId, VfxError>;
+    /// Sets a running effect's parameter, from the next fixed step.
+    pub fn set_param(&self, id: VfxInstanceId, param: ParamId, value: VfxParamValue)
+        -> Result<(), VfxError>;
+    pub fn params_of(&self, system: VfxSystemId) -> Vec<ParamInfo>;
+}
+
+pub const EXAMPLE_IMPACT_EFFECT: &str; // `impact.example`, declares `energy_scale`
+pub const EXAMPLE_VOLUME_EFFECT: &str; // `volume.example`, declares `volume_extent`
+```
+
+`Vfx::load(&VfxSystem)`, `Vfx::spawn` and `VfxModule` keep their signatures.
+
+**Steps.**
+1. Graph load path. `VfxWorld::load_graph` validates with the built-in registry, as `load` does;
+   lowers at defaults for the shared kernel and the draw rows; compiles the fused kernel from the
+   graph itself (not through `from_v1`); and keeps each `ParamDecl` with its `ParamId` and
+   bindings. It refuses two names with one `ParamId`, and more than `MAX_USER_PARAMS` parameters
+   read at run time by the fused kernel (folded ones do not count). `load(&VfxSystem)` stays, for
+   effects with no user parameters. Loaders that want parameters (the tools' `content/vfx/`
+   reader) use `load_mvfx` and `load_graph`. Effects using registered modules still do not load
+   at run time; that stays in Still to do.
+2. Settable: float, int, bool, vec3 and colour. Curves, choices and materials give
+   `ParamNotSettable`; so does a parameter every use of which a module folded, naming the module.
+   An unknown name gives `UnknownParam` and a wrong type gives `ParamType`.
+3. Where the values go. An instance whose values all equal the defaults uses the loaded effect's
+   rows, schedule and user block, so effects that never set a value cost nothing. An instance
+   with any non-default value gets, per emitter, its own parameter-block row (lowered with its
+   values), its own copy of the CPU spawn schedule (so rate and burst parameters work) and its
+   own user-block entry (one `vec4` per run-time parameter, indexed through its jobs). The fused
+   kernel reads `vfx.user`; the shared kernel and the draw read the row, with no change to their
+   WGSL. Rows and entries are pooled and come back when the instance ends.
+4. Timing and determinism. Values given at spawn apply from the first step. `set_param` between
+   steps applies from the next fixed 60 Hz step: at the step boundary, only instances changed
+   since the last step have their rows and entry rewritten, in their existing storage. The same
+   calls give the same particles at 60 and 144 fps (rule 1). Values belong to the instance on the
+   CPU and are never read back (rule 2). A change of LOD keeps them.
+5. `Emitter::params`. `sync_ecs` compares an `Emitter` with the one it spawned from: when only
+   `params` differ, it sets the changed values in place, from the next step; any other change
+   restarts as today.
+6. The event path. A `SpawnVfx` drained from ECS has no caller: a bad parameter is logged once per
+   (effect, parameter), counted in `VfxStats::param_errors`, and spawned at its default.
+7. Energy scale. `Impacts::bind` records, for each cue's effect, whether it declares a settable
+   float `energy_scale`; `fire` passes the cue's energy-curve value as `energy_scale` only to
+   those. Other effects spawn as before; this is not an error.
+8. Neutral examples: `impact.example` binds start size and burst count to `energy_scale`;
+   `volume.example` binds the box start shape to `volume_extent` (vec3 half-extents). No game
+   names. A game's own effects, such as a smoke grenade fitted to its gameplay volume, are game
+   content; the volume as a sight-blocking occluder is VFX-11's.
+9. Tools: `vfx_spawn` takes an optional `params` object (name to a number, bool or array);
+   `vfx_list_effects` lists each effect's parameters with `settable`. Tool names and versions do
+   not change; each tool gains a contract example using the new field.
+10. Docs.
+
+**Tests.**
+- `spawn_params_reach_the_particles` (lavapipe): two instances of one effect with different
+  `start_speed` and `tint`. Their particles differ as the values say, and the fused and shared
+  kernels agree within VFX-04's tolerances (ages and random values bit for bit, sizes and
+  lifetimes within one part in a million, positions within 1e-6 m after 1.5 s).
+- `set_param_applies_from_the_next_step`: a value set between steps 10 and 11 gives identical
+  particles at 60 and 144 fps; a value set between two 144 fps frames of one step changes nothing
+  until the next step.
+- `defaults_share_rows`: 1,000 default instances add no rows; one instance with a value adds one
+  row per emitter and stopping it returns them; `set_param` every step for 600 steps on one
+  instance leaves `param_rows` unchanged after the first step.
+- `emitter_param_change_does_not_restart`: changing `Emitter::params` keeps the instance id and
+  its live particles and applies from the next step; changing `Emitter::system` restarts.
+- `impact_energy_scales_the_effect`: the example table's (large, default) cue bound to
+  `impact.example`; impacts at 100 J and 2,000 J give instances whose `energy_scale` is 0.5 and
+  1.5, and the 2,000 J burst spawns three times as many particles; an effect without
+  `energy_scale` spawns as before.
+- `volume_extent_shapes_the_spawn`: every particle of `volume.example` with `volume_extent`
+  (2, 1, 3) spawns inside that box, on both kernels.
+- `bad_params_refused`: an unknown name, a wrong type, a curve, a folded parameter and a ninth
+  value each return their error from `Vfx::spawn` or `set_param`; the event path logs, counts
+  `param_errors` and spawns at defaults.
+- `param_id_collisions_refused`: a graph declaring `costarring` and `liquid` (one FNV-1a 32 hash)
+  is refused at load.
+- `fused_kernel_matches_shared_kernel` gains a case with set parameters.
+- Unit tests of the accessors: a constant gives a literal, a user-bound input gives a user-block
+  read, and `float` on a user-bound input marks it folded.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_vfx_graph -p euc_vfx`; `cargo test -p euc_engine_mcp` (contract examples);
+  `cargo run -p xtask -- ci`.
+- Module spec: the API sketch as in Change; Implementation status (user parameters on spawns,
+  `Emitter`s and running instances; the energy scale on effects); Still to do drops both VFX-18
+  items and keeps "effects using registered modules at run time". This build spec's Where the
+  code stands and the VFX-09 Built note; `progress.md`'s VFX row; status `review`.
+
+**Review.**
+- Seeded and frame-rate independent (rule 1); no GPU readback for gameplay (rule 2); the example
+  effects stay neutral (rule 3).
+- No allocation on the spawn path; spawns that set nothing cost nothing; `set_param` rewrites in
+  place.
+- The fused kernel's prelude gains the user block: a compiler change touching shared shader code
+  (module spec, Human review required), signed off by the PR's reviewer.
 
 ### VFX-19 CPU particles on the canvas
 

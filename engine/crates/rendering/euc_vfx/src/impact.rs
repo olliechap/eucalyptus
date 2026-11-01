@@ -33,7 +33,9 @@ use serde::{Deserialize, Serialize};
 use crate::attach::{SpawnVfx, VfxAttach};
 use crate::decal::{arc_from_z, DecalPool, DecalSet};
 use crate::feature::Vfx;
+use crate::params::VfxParams;
 use crate::world::{VfxImportance, VfxSeed, VfxSystemId};
+use euc_vfx_graph::{ParamId, VfxParamValue};
 
 /// The impact table format version [`ImpactTable::cook`] reads.
 pub const IMPACT_TABLE_VERSION: u32 = 1;
@@ -653,9 +655,15 @@ pub struct ImpactStats {
 pub struct Impacts {
     table: ImpactTable,
     effects: Vec<VfxSystemId>,
+    /// Per effect, whether it declares a settable float `energy_scale` (VFX-18): found on its
+    /// first fire, since binding sees only names.
+    energy_param: Vec<Option<bool>>,
     decals: Vec<DecalSet>,
     stats: ImpactStats,
 }
+
+/// The user parameter an impact's energy curve sets on its effect.
+pub const ENERGY_SCALE: ParamId = ParamId::from_name("energy_scale");
 
 impl Impacts {
     /// Resolves every effect and decal name the table uses. Fails, listing each, on a name
@@ -691,6 +699,7 @@ impl Impacts {
         }
         Ok(Self {
             table,
+            energy_param: vec![None; effects.len()],
             effects,
             decals,
             stats: ImpactStats::default(),
@@ -707,8 +716,9 @@ impl Impacts {
 
     /// Spawns the hit's effect through `vfx` with +Z along the normal, leaves its decal in
     /// `decals` (scaled by the energy curve) and returns the sound cue for the caller to play.
+    /// An effect that declares a settable float `energy_scale` ([`ENERGY_SCALE`]) gets the
+    /// energy curve's value in it; other effects spawn as before.
     /// A failed spawn or decal is counted and skipped, so one bad hit never stops a burst.
-    /// The energy scale sizes decals only until effects take spawn parameters (VFX-18).
     pub fn fire(
         &mut self,
         event: &ImpactEvent,
@@ -739,8 +749,19 @@ impl Impacts {
             } else {
                 euc_math::Quat::IDENTITY
             };
+            let system = self.effects[effect as usize];
+            let takes_energy = *self.energy_param[effect as usize].get_or_insert_with(|| {
+                vfx.with_world(|w| {
+                    w.check_param(system, ENERGY_SCALE, VfxParamValue::Float(1.0))
+                        .is_ok()
+                })
+            });
+            let mut params = VfxParams::default();
+            if takes_energy {
+                params = params.with(ENERGY_SCALE, VfxParamValue::Float(scale));
+            }
             let spawn = SpawnVfx {
-                system: self.effects[effect as usize],
+                system,
                 at: VfxAttach::World {
                     position: event.position,
                     rotation,
@@ -749,6 +770,7 @@ impl Impacts {
                 importance: VfxImportance::Normal,
                 owner: None,
                 tick: event.tick,
+                params,
             };
             match vfx.spawn(spawn) {
                 Ok(_) => {

@@ -122,6 +122,52 @@ fn spawns_hold_budget_until_stopped_and_need_world_write() {
 }
 
 #[test]
+fn spawn_sets_user_parameters() {
+    let (mut reg, root) = setup("params", Grants::all());
+    fs::write(
+        root.join(VFX_DIR).join("volume.mvfx"),
+        euc_vfx::EXAMPLE_VOLUME_EFFECT,
+    )
+    .unwrap();
+    let listed = call(&mut reg, "vfx_list_effects", json!({})).unwrap();
+    let volume = listed["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "volume.example")
+        .unwrap()
+        .clone();
+    assert_eq!(volume["params"][0]["name"], "volume_extent");
+    assert_eq!(volume["params"][0]["type"], "vec3");
+    assert_eq!(volume["params"][0]["settable"], true);
+    assert_eq!(listed["effects"][0]["params"], json!([]));
+
+    let session = open(&mut reg);
+    let spawned = call(
+        &mut reg,
+        "vfx_spawn",
+        json!({ "session": session, "effect": "volume.example", "params": {"volume_extent": [2.0, 1.0, 3.0]} }),
+    )
+    .unwrap();
+    assert_eq!(spawned["state"], "running");
+    assert_eq!(spawned["params"]["volume_extent"], json!([2.0, 1.0, 3.0]));
+    // Unknown names and wrong shapes are refused, naming the parameter.
+    for params in [
+        json!({"nope": 1.0}),
+        json!({"volume_extent": 1.0}),
+        json!({"volume_extent": [1.0, 2.0]}),
+    ] {
+        let err = call(
+            &mut reg,
+            "vfx_spawn",
+            json!({ "session": session, "effect": "volume.example", "params": params }),
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("/params/"), "{err:?}");
+    }
+}
+
+#[test]
 fn a_capture_is_a_png_of_the_debug_view() {
     if Device::headless().is_err() {
         return;

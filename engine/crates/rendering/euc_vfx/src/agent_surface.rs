@@ -4,8 +4,8 @@
 //! It lives here behind the `tools` feature (VFX-16) and reaches sessions through the host's
 //! [`SessionAccess`] (MCP-15); `euc_engine_mcp` registers it.
 //!
-//! Effects are the built-in example and the `.mvfx` files in `content/vfx/`, read again on
-//! every call. Each session gets an effect world on its first spawn: the CPU side of the
+//! Effects are the built-in example and the `.mvfx` files in `content/vfx/` of either version,
+//! read again on every call and loaded as graphs, so their user parameters can be set (VFX-18). Each session gets an effect world on its first spawn: the CPU side of the
 //! runtime, which admits effects against the heap and category budgets, picks their LOD and
 //! culls. It does not simulate particles, so an effect holds its budget until it is stopped.
 //! `vfx_capture` renders one effect on this machine's GPU with a `vfx.debug_view` overlay.
@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    budget_rows, EmitterBounds, SpawnVfx, StopMode, VfxDebugView, VfxFeature, VfxImportance,
-    VfxInstanceId, VfxSeed, VfxSettings, VfxState, VfxSystem, VfxWorld, STEP_HZ,
+    budget_rows, EmitterBounds, ParamInfo, SpawnVfx, StopMode, VfxDebugView, VfxFeature,
+    VfxImportance, VfxInstanceId, VfxSeed, VfxSettings, VfxState, VfxSystem, VfxWorld, STEP_HZ,
 };
 use euc_agent_surface::session::SessionAccess;
 use euc_agent_surface::{
@@ -28,6 +28,7 @@ use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
 use euc_rhi::{Device, RhiError};
+use euc_vfx_graph::{load_mvfx, ModuleRegistry, ParamType, VfxGraph, VfxParamValue};
 use serde_json::{json, Value};
 
 /// Where a project keeps its effect files.
@@ -60,10 +61,13 @@ impl VfxSurface {
     }
 
     /// The example effect, then each effect file, or the error that file gave.
-    fn effects(&self) -> Vec<(String, Result<VfxSystem, String>)> {
+    fn effects(&self) -> Vec<(String, Result<VfxGraph, String>)> {
+        let registry = ModuleRegistry::builtin();
         let mut out = vec![(
             "built in".to_string(),
-            VfxSystem::example().map_err(|e| e.to_string()),
+            VfxSystem::example()
+                .map(|s| VfxGraph::from_v1(&s))
+                .map_err(|e| e.to_string()),
         )];
         let mut files: Vec<PathBuf> = fs::read_dir(self.root.join(VFX_DIR))
             .into_iter()
@@ -79,15 +83,15 @@ impl VfxSurface {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let system = fs::read_to_string(&path)
+            let graph = fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|text| VfxSystem::from_ron(&text).map_err(|e| e.to_string()));
-            out.push((rel, system));
+                .and_then(|text| load_mvfx(&text, &registry).map_err(|e| e.to_string()));
+            out.push((rel, graph));
         }
         out
     }
 
-    fn effect(&self, name: &str) -> Result<VfxSystem, ToolError> {
+    fn effect(&self, name: &str) -> Result<VfxGraph, ToolError> {
         self.effects()
             .into_iter()
             .find_map(|(_, s)| s.ok().filter(|s| s.name == name))
@@ -117,11 +121,25 @@ impl VfxSurface {
     fn list_effects(&self) -> Value {
         let mut effects = Vec::new();
         let mut errors = Vec::new();
-        for (source, system) in self.effects() {
-            match system.and_then(|s| s.compile().map_err(|e| e.to_string())) {
-                Ok(compiled) => effects.push(json!({
+        for (source, graph) in self.effects() {
+            let loaded = graph.and_then(|g| {
+                let compiled = g
+                    .compile(&ModuleRegistry::builtin())
+                    .map_err(|e| e.to_string())?;
+                let mut world = VfxWorld::new(VfxSettings::default());
+                let id = world.load_graph(&g).map_err(|e| e.to_string())?;
+                Ok((compiled, world.params_of(id)))
+            });
+            match loaded {
+                Ok((compiled, params)) => effects.push(json!({
                     "name": compiled.name,
                     "source": source,
+                    "params": params.iter().map(|p| json!({
+                        "name": p.name,
+                        "type": format!("{:?}", p.default.ty()).to_lowercase(),
+                        "default": p.default,
+                        "settable": p.settable
+                    })).collect::<Vec<_>>(),
                     "category": format!("{:?}", compiled.category).to_lowercase(),
                     "bounds_m": compiled.bounds_m,
                     "emitters": compiled.emitters.iter().map(|e| {
@@ -168,14 +186,24 @@ impl VfxSurface {
             }
         };
         let seed = VfxSeed(args.u64("seed").unwrap_or(1));
-        let system = self.effect(name)?;
+        let given = match args.get("params") {
+            None => serde_json::Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "/params",
+                    "an object of parameter values",
+                ))
+            }
+        };
+        let graph = self.effect(name)?;
         self.with_effects(session, |effects| {
             let id = match effects.loaded.get(name) {
                 Some(id) => *id,
                 None => {
                     let id = effects
                         .world
-                        .load(&system)
+                        .load_graph(&graph)
                         .map_err(|e| ToolError::failed(e.to_string()))?;
                     effects.loaded.insert(name.to_string(), id);
                     id
@@ -183,6 +211,16 @@ impl VfxSurface {
             };
             let mut spawn = SpawnVfx::new(id, WorldPos(position), seed);
             spawn.importance = importance;
+            let params = effects.world.params_of(id);
+            for (key, value) in &given {
+                let info = params.iter().find(|p| p.name == *key).ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("/params/{key}"),
+                        "a user parameter of the effect: vfx_list_effects lists them",
+                    )
+                })?;
+                spawn = spawn.with_param(info.id, param_value(info, value, key)?);
+            }
             let instance = effects
                 .world
                 .spawn(spawn)
@@ -193,6 +231,7 @@ impl VfxSurface {
                 "session": session,
                 "instance": instance.to_bits(),
                 "effect": name,
+                "params": given,
                 "state": info.as_ref().map(|i| state(i.state)),
                 "lod": info.as_ref().map(|i| i.lod),
                 "capacity": info.map(|i| i.capacity).unwrap_or_default(),
@@ -281,9 +320,11 @@ impl VfxSurface {
         let view = VfxDebugView::from_setting(view_name).ok_or_else(|| {
             ToolError::invalid("/view", "off, overdraw, emitter_bounds or budgets")
         })?;
-        let system = match args.str("effect") {
+        let graph = match args.str("effect") {
             Some(name) => self.effect(name)?,
-            None => VfxSystem::example().map_err(|e| ToolError::failed(e.to_string()))?,
+            None => VfxSystem::example()
+                .map(|s| VfxGraph::from_v1(&s))
+                .map_err(|e| ToolError::failed(e.to_string()))?,
         };
         let frames = args.u64("frames").unwrap_or(30).clamp(1, MAX_VFX_FRAMES);
         let seed = VfxSeed(args.u64("seed").unwrap_or(1));
@@ -312,11 +353,11 @@ impl VfxSurface {
             runtime.wait_idle(std::time::Duration::from_secs(300));
         }
         vfx.set_debug_view(view);
-        let id = vfx.load(&system).map_err(|e| failed(&e))?;
+        let id = vfx.load_graph(&graph).map_err(|e| failed(&e))?;
         vfx.spawn(SpawnVfx::new(id, WorldPos::ORIGIN, seed))
             .map_err(|e| failed(&e))?;
         // Far enough back to hold the authored bounds.
-        let distance = (system.bounds_m.max(0.5) as f64 * 2.5).max(2.0);
+        let distance = (graph.bounds_m.max(0.5) as f64 * 2.5).max(2.0);
         let camera = View::perspective(
             ViewId(0),
             WorldPos(DVec3::new(0.0, distance * 0.3, distance)),
@@ -339,7 +380,7 @@ impl VfxSurface {
         let png = encode_png(data.width, data.height, &rgba).map_err(|e| failed(&e))?;
         let stats = vfx.stats();
         Ok(ToolOutput::new(json!({
-            "effect": system.name,
+            "effect": graph.name,
             "view": view.key(),
             "frames": frames,
             "seconds": frames as f64 / STEP_HZ as f64,
@@ -387,16 +428,20 @@ impl AgentSurface for VfxSurface {
             ToolDesc::new(
                 "vfx_list_effects",
                 "List effects",
-                "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
+                "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds, user parameters (type, default, and whether vfx_spawn can set it) and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
                 Permission::AssetRead,
             ),
             ToolDesc::new(
                 "vfx_spawn",
                 "Spawn an effect in a session",
-                "Admits an effect into the session's effect world at a position (default the origin) with a seed and importance: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
+                "Admits an effect into the session's effect world at a position (default the origin) with a seed, importance and values for its settable user parameters: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
                 Permission::WorldWrite,
             )
             .example("A spark burst", serde_json::json!({"session": "s1", "effect": "sparks"}))
+            .example(
+                "An effect fitted to a box",
+                serde_json::json!({"session": "s1", "effect": "volume.example", "params": {"volume_extent": [2.0, 1.0, 3.0]}}),
+            )
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -404,7 +449,17 @@ impl AgentSurface for VfxSurface {
                     "effect": { "type": "string", "minLength": 1 },
                     "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
                     "seed": { "type": "integer", "minimum": 0 },
-                    "importance": { "enum": ["normal", "local_player", "critical"] }
+                    "importance": { "enum": ["normal", "local_player", "critical"] },
+                    "params": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "anyOf": [
+                                { "type": "number" },
+                                { "type": "boolean" },
+                                { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 4 }
+                            ]
+                        }
+                    }
                 },
                 "required": ["session", "effect"],
                 "additionalProperties": false
@@ -484,4 +539,36 @@ impl AgentSurface for VfxSurface {
         };
         Ok(value.into())
     }
+}
+
+/// A tool's JSON value as the value of user parameter `info`: a number for a float or an
+/// integer, a boolean, three numbers for a vec3 and four for a colour.
+fn param_value(info: &ParamInfo, value: &Value, key: &str) -> Result<VfxParamValue, ToolError> {
+    let at = format!("/params/{key}");
+    let numbers = |n: usize| -> Option<Vec<f32>> {
+        let a = value.as_array().filter(|a| a.len() == n)?;
+        a.iter().map(|v| v.as_f64().map(|v| v as f32)).collect()
+    };
+    let v = match info.default.ty() {
+        ParamType::Float => value.as_f64().map(|v| VfxParamValue::Float(v as f32)),
+        ParamType::Int => value
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .map(VfxParamValue::Int),
+        ParamType::Bool => value.as_bool().map(VfxParamValue::Bool),
+        ParamType::Vec3 => numbers(3).map(|v| VfxParamValue::Vec3([v[0], v[1], v[2]])),
+        ParamType::Color => numbers(4).map(|v| VfxParamValue::Color([v[0], v[1], v[2], v[3]])),
+        _ => {
+            return Err(ToolError::invalid(
+                &at,
+                "a parameter that can be set: this one is fixed when the effect loads",
+            ))
+        }
+    };
+    v.ok_or_else(|| {
+        ToolError::invalid(
+            &at,
+            format!("a {}", format!("{:?}", info.default.ty()).to_lowercase()),
+        )
+    })
 }

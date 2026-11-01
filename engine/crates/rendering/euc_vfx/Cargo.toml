@@ -35,6 +35,8 @@ serde = { workspace = true }
 # The impact table's RON source (VFX-09).
 ron = { workspace = true }
 thiserror = { workspace = true }
+# A spawn parameter the effect refuses is logged (VFX-18).
+tracing = { workspace = true }
 
 [dev-dependencies]
 # The sun's cascades for the lit particle tests (VFX-07).

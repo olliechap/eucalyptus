@@ -1,0 +1,26 @@
+// A neutral example impact effect (VFX-18): a puff of dots whose size and count follow the
+// impact's energy through the `energy_scale` user parameter. The spawn runs at a fixed rate for
+// `energy_scale` seconds, so the count scales with it. It is not game content.
+(
+    version: 2,
+    name: "impact.example",
+    category: Impacts,
+    determinism: Cosmetic,
+    bounds_m: 3.0,
+    user_params: [(name: "energy_scale", default: Float(1.0))],
+    emitters: [(
+        name: "puff",
+        max_particles: 512,
+        nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(120.0))}),
+            (module: "SpawnDuration", stage: Spawn, inputs: {"seconds": User("energy_scale")}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(0.6)), "max_s": Value(Float(0.9))}),
+            (module: "ShapeSphere", stage: Init, inputs: {"radius_m": Value(Float(0.05))}),
+            (module: "VelocityRadial", stage: Init, inputs: {"min_mps": Value(Float(0.5)), "max_mps": Value(Float(1.5))}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": User("energy_scale"), "max_m": User("energy_scale")}),
+            (module: "Drag", stage: Update, inputs: {"per_second": Value(Float(2.0))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.8, 0.8, 0.8, 0.8)), (1.0, (0.8, 0.8, 0.8, 0.0))]))}),
+            (module: "Sprite", stage: Render),
+        ],
+    )],
+)

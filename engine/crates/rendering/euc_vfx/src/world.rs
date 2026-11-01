@@ -5,11 +5,12 @@ use euc_math::{Quat, Rng, StreamId, WorldPos};
 use euc_renderer::mesh::RangeAllocator;
 
 use crate::attach::{Attachment, SpawnVfx, VfxAttach};
+use crate::params::{loaded_params, LoadedParams, Row, VfxParams};
 use crate::settings::VfxSettings;
 use crate::VfxError;
 use euc_vfx_graph::{
     compile_kernel, CompiledEmitter, CompiledSystem, FusedKernel, ModuleRegistry, VfxAssetError,
-    VfxCategory, VfxCompileError, VfxGraph, VfxSystem, EMITTER_PARAMS_BYTES,
+    VfxCategory, VfxCompileError, VfxGraph, VfxSystem, EMITTER_PARAMS_BYTES, MAX_USER_PARAMS,
 };
 
 /// Particles per heap page. Each emitter instance owns whole pages.
@@ -190,6 +191,11 @@ pub struct VfxStats {
     /// Running emitters whose `Sprite` material names no Particle-domain instance, at the last
     /// build. They draw the default sprite in their blend.
     pub material_missing: u32,
+    /// Parameter-block rows instances hold of their own because they set a value (VFX-18).
+    pub param_rows: u32,
+    /// Spawn parameters refused since start where no caller could be told: drained events,
+    /// and values an effect's lowering refused at the step boundary. Each was logged.
+    pub param_errors: u64,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -222,8 +228,10 @@ pub struct StepJob {
     /// First particle slot in the heap.
     pub base: u32,
     pub capacity: u32,
-    /// Index of the emitter's parameter block.
+    /// Index of the emitter's parameter block: its effect's, or the instance's own.
     pub params: u32,
+    /// The first `vec4` of the instance's user block (VFX-18): its effect's, or its own.
+    pub user: u32,
     /// The loaded effect, which picks its fused kernel.
     pub system: u32,
     /// The emitter's index in its effect, which the fused kernel switches on.
@@ -251,6 +259,8 @@ struct Run {
     serial: u32,
     last_spawn: Option<u32>,
     fresh: bool,
+    /// The instance's own parameter-block row, when it set a value.
+    row: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -271,6 +281,48 @@ pub(crate) struct Instance {
     runs: Vec<Run>,
     /// Steps in a row the effect has been outside every view.
     unseen: u32,
+    /// Its user-parameter values (VFX-18), applied at the next step when `values_dirty`.
+    pub(crate) values: VfxParams,
+    pub(crate) values_dirty: bool,
+    /// Its own user-block entry, when it set a value.
+    pub(crate) user_entry: Option<u32>,
+}
+
+impl Instance {
+    pub(crate) fn system(&self) -> VfxSystemId {
+        self.spawn.system
+    }
+
+    pub(crate) fn run_count(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub(crate) fn run_row(&self, k: usize) -> Option<u32> {
+        self.runs.get(k).and_then(|r| r.row)
+    }
+
+    pub(crate) fn set_run_row(&mut self, k: usize, row: u32) {
+        if let Some(run) = self.runs.get_mut(k) {
+            run.row = Some(row);
+        }
+    }
+
+    pub(crate) fn take_run_row(&mut self, k: usize) -> Option<u32> {
+        self.runs.get_mut(k).and_then(|r| r.row.take())
+    }
+}
+
+/// Emitter `k` of `system` as instance `run` sees it: its own row's, else its effect's.
+fn emitter_of<'a>(
+    rows: &'a [Row],
+    system: &'a CompiledSystem,
+    row: Option<u32>,
+    k: usize,
+) -> &'a CompiledEmitter {
+    match row.and_then(|row| rows.get(row as usize)) {
+        Some(Row::Instance(own)) => own,
+        _ => &system.emitters[k],
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -285,10 +337,28 @@ pub(crate) struct Slot {
 /// Live effects and the particle heap.
 pub struct VfxWorld {
     settings: VfxSettings,
-    systems: Vec<CompiledSystem>,
+    pub(crate) systems: Vec<CompiledSystem>,
     /// Each loaded effect's fused kernel, or why it did not compile.
     kernels: Vec<Result<FusedKernel, VfxCompileError>>,
+    /// The first parameter-block row of each loaded effect.
     param_base: Vec<u32>,
+    /// Each loaded effect's user parameters: `None` for one loaded without its graph.
+    pub(crate) params: Vec<Option<LoadedParams>>,
+    /// The parameter-block table: loaded effects' rows and instances' own (VFX-18).
+    pub(crate) rows: Vec<Row>,
+    pub(crate) free_rows: Vec<u32>,
+    /// Rows rewritten since the GPU side last read them.
+    pub(crate) dirty_rows: Vec<u32>,
+    /// User-block entries, `MAX_USER_PARAMS` `vec4`s each. Entry 0 is zero, for effects whose
+    /// kernel reads no parameter.
+    pub(crate) user: Vec<[[f32; 4]; MAX_USER_PARAMS]>,
+    pub(crate) free_user: Vec<u32>,
+    pub(crate) dirty_user: Vec<u32>,
+    /// Each loaded effect's user-block entry.
+    pub(crate) user_entry: Vec<u32>,
+    pub(crate) param_errors: u64,
+    /// `(effect, parameter)` pairs already logged by `param_event_error`.
+    pub(crate) param_logged: std::collections::BTreeSet<(u32, u32)>,
     pub(crate) slots: Vec<Slot>,
     free_slots: Vec<u32>,
     pages: RangeAllocator,
@@ -324,6 +394,16 @@ impl VfxWorld {
             systems: Vec::new(),
             kernels: Vec::new(),
             param_base: Vec::new(),
+            params: Vec::new(),
+            rows: Vec::new(),
+            free_rows: Vec::new(),
+            dirty_rows: Vec::new(),
+            user: vec![[[0.0; 4]; MAX_USER_PARAMS]],
+            free_user: Vec::new(),
+            dirty_user: Vec::new(),
+            user_entry: Vec::new(),
+            param_errors: 0,
+            param_logged: Default::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
             pages,
@@ -381,18 +461,109 @@ impl VfxWorld {
         self.pages.capacity()
     }
 
-    /// Checks and loads an effect.
+    /// Checks and loads an effect. It has no user parameters: load its graph with
+    /// [`VfxWorld::load_graph`] to keep them.
     pub fn load(&mut self, system: &VfxSystem) -> Result<VfxSystemId, VfxAssetError> {
         let compiled = system.compile()?;
-        self.kernels.push(compile_kernel(
-            &VfxGraph::from_v1(system),
-            &ModuleRegistry::builtin(),
-        ));
-        let base = self.param_base.last().copied().unwrap_or(0)
-            + self.systems.last().map_or(0, |s| s.emitters.len() as u32);
-        self.param_base.push(base);
+        let kernel = compile_kernel(&VfxGraph::from_v1(system), &ModuleRegistry::builtin());
+        Ok(self.push_system(compiled, kernel, None, 0))
+    }
+
+    /// Loads an effect graph and keeps its user parameters (VFX-18). The graph is checked with
+    /// the built-in modules, lowered at its defaults for the shared kernel and the draw, and its
+    /// fused kernel compiled from the graph itself. Refuses two parameter names with one
+    /// [`euc_vfx_graph::ParamId`], and more than [`MAX_USER_PARAMS`] parameters the fused
+    /// kernel reads at run time.
+    pub fn load_graph(&mut self, graph: &VfxGraph) -> Result<VfxSystemId, VfxError> {
+        let registry = ModuleRegistry::builtin();
+        let compiled = graph
+            .compile(&registry)
+            .map_err(|e| VfxError::Graph(Box::new(e)))?;
+        let kernel = compile_kernel(graph, &registry);
+        let (slots, folded) = match &kernel {
+            Ok(k) => (k.user_params.clone(), k.folded.clone()),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        let loaded = loaded_params(graph, &slots, &folded)?;
+        let entry = if loaded.slots.is_empty() {
+            0
+        } else {
+            let entry = self.user.len() as u32;
+            let defaults = VfxParams::default();
+            self.user.push(std::array::from_fn(|slot| {
+                if slot < loaded.slots.len() {
+                    loaded.slot_value(slot, &defaults)
+                } else {
+                    [0.0; 4]
+                }
+            }));
+            entry
+        };
+        Ok(self.push_system(compiled, kernel, Some(loaded), entry))
+    }
+
+    fn push_system(
+        &mut self,
+        compiled: CompiledSystem,
+        kernel: Result<FusedKernel, VfxCompileError>,
+        params: Option<LoadedParams>,
+        user_entry: u32,
+    ) -> VfxSystemId {
+        let id = self.systems.len() as u32;
+        self.kernels.push(kernel);
+        self.param_base.push(self.rows.len() as u32);
+        self.rows
+            .extend((0..compiled.emitters.len() as u32).map(|k| Row::System(id, k)));
+        self.params.push(params);
+        self.user_entry.push(user_entry);
         self.systems.push(compiled);
-        Ok(VfxSystemId(self.systems.len() as u32 - 1))
+        VfxSystemId(id)
+    }
+
+    pub(crate) fn loaded_params(&self, system: VfxSystemId) -> Option<&LoadedParams> {
+        self.params.get(system.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// One parameter-block row by index, as [`VfxWorld::emitter_params`] lists it.
+    pub fn param_row(&self, row: u32) -> [f32; EMITTER_PARAMS_BYTES / 4] {
+        match self.rows.get(row as usize) {
+            Some(Row::System(system, k)) => {
+                self.systems[*system as usize].emitters[*k as usize].params
+            }
+            Some(Row::Instance(own)) => own.params,
+            Some(Row::Free) | None => [0.0; EMITTER_PARAMS_BYTES / 4],
+        }
+    }
+
+    /// Rows in the parameter-block table.
+    pub fn param_row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Every user-block entry, `MAX_USER_PARAMS` `vec4`s each.
+    pub fn user_block(&self) -> &[[[f32; 4]; MAX_USER_PARAMS]] {
+        &self.user
+    }
+
+    /// Hands the rows and user-block entries rewritten since the last call to `row` and
+    /// `entry`, each once, so the GPU side rewrites only those.
+    pub(crate) fn take_param_updates(
+        &mut self,
+        mut row: impl FnMut(u32),
+        mut entry: impl FnMut(u32),
+    ) {
+        self.dirty_rows.sort_unstable();
+        self.dirty_rows.dedup();
+        for &r in &self.dirty_rows {
+            row(r);
+        }
+        self.dirty_rows.clear();
+        self.dirty_user.sort_unstable();
+        self.dirty_user.dedup();
+        for &e in &self.dirty_user {
+            entry(e);
+        }
+        self.dirty_user.clear();
     }
 
     /// The renderers the loaded effects' emitters draw with.
@@ -413,22 +584,29 @@ impl VfxWorld {
         self.kernels.get(id.0 as usize)
     }
 
-    /// Every loaded emitter's parameter block, in parameter-index order.
+    /// Every parameter-block row, in parameter-index order: loaded emitters' and instances'
+    /// own (VFX-18). A pooled row is zero.
     pub fn emitter_params(&self) -> Vec<[f32; EMITTER_PARAMS_BYTES / 4]> {
-        self.systems
-            .iter()
-            .flat_map(|s| s.emitters.iter().map(|e| e.params))
+        (0..self.rows.len() as u32)
+            .map(|row| self.param_row(row))
             .collect()
     }
 
     /// The parameter-block index and compiled emitter of every emitter of a running or queued
-    /// effect, by index, each once.
+    /// effect, by index, each once: its effect's rows, and its own rows when it set a value.
     pub fn live_emitters(&self) -> Vec<(u32, &CompiledEmitter)> {
         let mut out: std::collections::BTreeMap<u32, &CompiledEmitter> = Default::default();
         for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
             let system = instance.spawn.system.0 as usize;
             for (k, emitter) in self.systems[system].emitters.iter().enumerate() {
                 out.insert(self.param_base[system] + k as u32, emitter);
+            }
+            for run in &instance.runs {
+                if let Some(row) = run.row
+                    && let Some(Row::Instance(own)) = self.rows.get(row as usize)
+                {
+                    out.insert(row, own);
+                }
             }
         }
         out.into_iter().collect()
@@ -470,6 +648,7 @@ impl VfxWorld {
         if self.systems.get(spawn.system.0 as usize).is_none() {
             return Err(VfxError::UnknownSystem(spawn.system));
         }
+        self.check_params(spawn.system, &spawn.params)?;
         let index = match self.free_slots.pop() {
             Some(index) => {
                 let slot = &mut self.slots[index as usize];
@@ -485,8 +664,12 @@ impl VfxWorld {
         let bounds_m = self.systems[spawn.system.0 as usize].bounds_m;
         let score = significance(spawn.importance, bounds_m, distance, false);
         let attachment = Attachment::of(&spawn, on_end);
+        let values = spawn.params;
         let slot = &mut self.slots[index as usize];
         let mut instance = Instance {
+            values,
+            values_dirty: !values.is_empty(),
+            user_entry: None,
             spawn,
             position,
             rotation,
@@ -633,6 +816,8 @@ impl VfxWorld {
             orphaned_stopped: self.orphaned_stopped,
             missing_transform: self.missing_transform,
             material_missing: 0,
+            param_rows: self.param_rows(),
+            param_errors: self.param_errors,
         }
     }
 
@@ -645,7 +830,9 @@ impl VfxWorld {
             };
             let system = &self.systems[instance.spawn.system.0 as usize];
             let at = instance.position;
-            for emitter in &system.emitters {
+            for k in 0..system.emitters.len() {
+                let row = instance.runs.get(k).and_then(|r| r.row);
+                let emitter = emitter_of(&self.rows, system, row, k);
                 let (min, max) = emitter.local_bounds();
                 let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
                 out.push(EmitterBounds {
@@ -690,6 +877,7 @@ impl VfxWorld {
 
     /// Plans one fixed step: what each live emitter spawns, and which effects have ended.
     pub fn plan_step(&mut self) -> Vec<StepJob> {
+        self.apply_params();
         self.rank();
         let scale_tier = self.settings.tier.scale();
         let mut jobs = Vec::new();
@@ -699,9 +887,12 @@ impl VfxWorld {
                 continue;
             };
             let system = &self.systems[instance.spawn.system.0 as usize];
+            let rows = &self.rows;
+            let runs = &instance.runs;
             let seen = self.views.is_empty()
-                || system.emitters.iter().any(|emitter| {
-                    let (min, max) = emitter.local_bounds();
+                || (0..system.emitters.len()).any(|k| {
+                    let row = runs.get(k).and_then(|r| r.row);
+                    let (min, max) = emitter_of(rows, system, row, k).local_bounds();
                     let at = instance.position;
                     let offset = |v: [f32; 3]| at.offset(euc_math::Vec3::new(v[0], v[1], v[2]));
                     let (min, max) = (offset(min), offset(max));
@@ -714,11 +905,16 @@ impl VfxWorld {
             };
             let asleep = instance.unseen > OFFSCREEN_GRACE_STEPS;
             let params = self.param_base[instance.spawn.system.0 as usize];
+            let user = instance
+                .user_entry
+                .unwrap_or(self.user_entry[instance.spawn.system.0 as usize])
+                * MAX_USER_PARAMS as u32;
             let start = *instance.start.get_or_insert(self.step);
             let step = (self.step - start).min(u32::MAX as u64) as u32;
             let scale = scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 };
             let mut done = true;
-            for (k, (run, emitter)) in instance.runs.iter_mut().zip(&system.emitters).enumerate() {
+            for (k, run) in instance.runs.iter_mut().enumerate() {
+                let emitter = emitter_of(rows, system, run.row, k);
                 let spawn = if instance.stopped {
                     0
                 } else {
@@ -742,7 +938,8 @@ impl VfxWorld {
                     record: run.record,
                     base: run.page_first * PAGE_PARTICLES,
                     capacity: run.capacity,
-                    params: params + k as u32,
+                    params: run.row.unwrap_or(params + k as u32),
+                    user,
                     system: instance.spawn.system.0,
                     emitter: k as u32,
                     spawn,
@@ -778,6 +975,11 @@ impl VfxWorld {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
+        if slot.live.is_none() {
+            return;
+        }
+        self.release_own_params(index);
+        let slot = &mut self.slots[index];
         let Some(mut instance) = slot.live.take() else {
             return;
         };
@@ -1024,6 +1226,7 @@ impl VfxWorld {
                                 serial: 0,
                                 last_spawn: None,
                                 fresh: true,
+                                row: None,
                             },
                         ));
                     return true;

@@ -677,11 +677,27 @@ impl VfxGraph {
     /// The module list the runtime's shared kernel reads, with every user parameter at its
     /// default. Checks the graph first, and the values as version 1 does.
     pub fn lower(&self, registry: &ModuleRegistry) -> MvfxResult<VfxSystem> {
+        self.lower_with(registry, |_| None)
+    }
+
+    /// [`VfxGraph::lower`] with some user parameters at given values: `value(name)` gives a
+    /// parameter's value, or `None` for its default. A value whose type is not the parameter's
+    /// is not used (callers check types first), and every value is checked as version 1 does.
+    pub fn lower_with(
+        &self,
+        registry: &ModuleRegistry,
+        value: impl Fn(&str) -> Option<ParamValue>,
+    ) -> MvfxResult<VfxSystem> {
         self.validate(registry)?;
-        let params: BTreeMap<&str, &ParamValue> = self
+        let params: BTreeMap<&str, ParamValue> = self
             .user_params
             .iter()
-            .map(|p| (p.name.as_str(), &p.default))
+            .map(|p| {
+                let v = value(&p.name)
+                    .filter(|v| v.ty() == p.default.ty())
+                    .unwrap_or_else(|| p.default.clone());
+                (p.name.as_str(), v)
+            })
             .collect();
         let mut emitters = Vec::with_capacity(self.emitters.len());
         for e in &self.emitters {
