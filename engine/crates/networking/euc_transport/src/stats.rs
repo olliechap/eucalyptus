@@ -35,7 +35,14 @@ pub struct TransportStats {
     /// What the layers above should send: their budget clamped by congestion control.
     pub available_bandwidth_bytes_per_sec: u32,
     pub unacked_reliable_bytes: u32,
+    /// The largest datagram the connection sends now: `net.mtu_floor`, raised by path MTU
+    /// discovery up to `net.mtu_max`.
     pub mtu: u16,
+    /// Path MTU probes sent and lost. Lost probes are not counted in `packets_lost`.
+    pub pmtu_probes_sent: u64,
+    pub pmtu_probes_lost: u64,
+    /// Times the path MTU fell back to the floor after packets above it were lost.
+    pub pmtu_fallbacks: u64,
     /// Packets for this connection that failed to parse or authenticate. Anti-cheat reads it.
     pub malformed_packets: u32,
     /// Packets dropped by rate limits. Anti-cheat reads it.

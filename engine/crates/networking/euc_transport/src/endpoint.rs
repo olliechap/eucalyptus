@@ -302,6 +302,12 @@ impl Endpoint {
         self.counters
     }
 
+    /// Switches the conditioner in this endpoint's path to `conditioner`; datagrams in flight
+    /// keep their schedule. False when the endpoint has no conditioner.
+    pub fn set_conditioner(&mut self, conditioner: &crate::NetConditioner) -> bool {
+        self.io.set_conditioner(conditioner)
+    }
+
     /// The conditioner's counters (upstream, downstream), when one is in the path.
     pub fn link_stats(&self) -> Option<(crate::LinkStats, crate::LinkStats)> {
         self.io.link_stats()

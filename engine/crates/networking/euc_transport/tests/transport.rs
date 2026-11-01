@@ -805,3 +805,96 @@ fn transport_registers_its_metrics() {
     );
     assert!(get(metrics::BYTES_SENT) > 0.0);
 }
+
+fn capped(max_datagram: Option<u16>, loss: f32, seed: u64) -> NetConditioner {
+    let mut c = lossy(loss, 20.0, 0.0, seed);
+    c.upstream.max_datagram = max_datagram;
+    c.downstream.max_datagram = max_datagram;
+    c
+}
+
+fn delivers_everything(w: &mut World, seed: u64, n: usize) {
+    let mut rng = Rng::stream(seed, StreamId::from_name("pmtu"));
+    let (ordered, unordered) = send_stream(w, &mut rng, n);
+    assert_eq!(w.server_messages(EVENTS), ordered, "ordered channel");
+    let mut got = w.server_messages(BLOBS);
+    let mut want = unordered;
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "unordered channel");
+}
+
+#[test]
+fn path_mtu_discovery_reaches_the_ceiling_on_a_clean_path() {
+    let mut w = connected(1, Some(capped(None, 0.0, 3)));
+    w.run(3_000, 10);
+    let id = w.ids[0];
+    for mtu in [w.client_conn(0).mtu(), w.server_conn_of(1).mtu()] {
+        assert!((1445..=1452).contains(&mtu), "mtu {mtu}");
+    }
+    let stats = w.client_conn(0).stats().clone();
+    assert_eq!(stats.mtu, w.clients[0].connection(id).unwrap().mtu());
+    assert_eq!(stats.pmtu_probes_lost, 0);
+    assert_eq!(stats.packets_lost, 0, "probes are not packet loss");
+    delivers_everything(&mut w, 1, 200);
+}
+
+#[test]
+fn path_mtu_never_exceeds_a_capped_path() {
+    let mut w = connected(1, Some(capped(Some(1300), 0.02, 4)));
+    w.run(5_000, 10);
+    for mtu in [w.client_conn(0).mtu(), w.server_conn_of(1).mtu()] {
+        assert!((1293..=1300).contains(&mtu), "mtu {mtu}");
+    }
+    delivers_everything(&mut w, 2, 300);
+    // Only probes were ever larger than the path: no data packet was cut.
+    let (up, down) = w.clients[0].link_stats().unwrap();
+    let client = w.client_conn(0).stats().clone();
+    let server = w.server_conn_of(1).stats().clone();
+    assert!(
+        up.too_big > 0 && up.too_big <= client.pmtu_probes_lost,
+        "{up:?} {client:?}"
+    );
+    assert!(
+        down.too_big <= server.pmtu_probes_lost,
+        "{down:?} {server:?}"
+    );
+    assert_eq!(client.pmtu_fallbacks + server.pmtu_fallbacks, 0);
+}
+
+#[test]
+fn path_mtu_falls_back_when_the_path_shrinks() {
+    let mut w = connected(1, Some(capped(None, 0.0, 5)));
+    w.run(3_000, 10);
+    assert!(w.client_conn(0).mtu() > 1400);
+    assert!(w.clients[0].set_conditioner(&capped(Some(1250), 0.0, 5)));
+    delivers_everything(&mut w, 3, 300);
+    let client = w.client_conn(0).stats().clone();
+    assert!(client.pmtu_fallbacks >= 1, "{client:?}");
+    assert!(
+        w.client_conn(0).mtu() <= 1250,
+        "mtu {}",
+        w.client_conn(0).mtu()
+    );
+    // The server falls back too once it sends packets above the new path.
+    // Bursts of messages pack three to a datagram, about 1,400 bytes: above the new path.
+    let sent: Vec<Vec<u8>> = (0..200u32)
+        .map(|i| {
+            let mut m = vec![i as u8; 450];
+            m[..4].copy_from_slice(&i.to_le_bytes());
+            m
+        })
+        .collect();
+    w.server_conn_of(1).set_send_budget(1_000_000);
+    for burst in sent.chunks(10) {
+        for m in burst {
+            w.server_conn_of(1).send(EVENTS, m).unwrap();
+        }
+        w.run(20, 10);
+    }
+    w.run(8_000, 10);
+    assert_eq!(w.client_messages(0, EVENTS), sent);
+    let server_mtu = w.server_conn_of(1).mtu();
+    assert!(server_mtu <= 1250, "server mtu {server_mtu}");
+    assert!(w.server_conn_of(1).stats().pmtu_fallbacks >= 1);
+}

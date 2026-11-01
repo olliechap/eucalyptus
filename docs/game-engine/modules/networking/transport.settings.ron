@@ -31,7 +31,8 @@
             unit: "bytes",
             scope: Game,
             restart: true,
-            phase: 6,
+            phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
