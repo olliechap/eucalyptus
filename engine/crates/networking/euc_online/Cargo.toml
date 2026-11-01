@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 unsafe_code = "forbid"
 
 [lints.clippy]
-# The client SDK owns real time (call deadlines), off the fixed tick, so the determinism lints in
-# clippy.toml do not apply to it.
-disallowed_methods = "allow"
-disallowed_types = "allow"
+# Shared: the determinism lints in clippy.toml apply. The two clock reads for call deadlines (and
+# the fake's) carry local allows.
+disallowed_methods = "deny"
+disallowed_types = "deny"

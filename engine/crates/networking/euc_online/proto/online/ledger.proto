@@ -11,7 +11,8 @@ service Ledger {
 }
 
 message LedgerEntry {
-  fixed64 account = 1;
+  // 16 bytes.
+  bytes account = 1;
   uint32 currency = 2;
   sint64 delta = 3;
   string reason = 4;
@@ -24,7 +25,8 @@ message AppendResponse {
 }
 
 message BalanceRequest {
-  fixed64 account = 1;
+  // 16 bytes.
+  bytes account = 1;
   uint32 currency = 2;
 }
 

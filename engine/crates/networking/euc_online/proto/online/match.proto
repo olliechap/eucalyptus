@@ -73,7 +73,8 @@ message Session {
   string region = 3;
   uint32 tick_hz = 4;
   uint32 player_cap = 5;
-  repeated fixed64 players = 6;
+  // Account ids, 16 bytes each.
+  repeated bytes players = 6;
 }
 
 // What the fleet gives a dedicated server at allocation.
@@ -85,7 +86,8 @@ message MatchConfig {
 }
 
 message Placement {
-  fixed64 account = 1;
+  // 16 bytes.
+  bytes account = 1;
   uint32 team = 2;
   uint32 place = 3;
 }

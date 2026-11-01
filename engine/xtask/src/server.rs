@@ -24,9 +24,9 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
 /// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
 /// with the kernel's workers (KERNEL-D8; ONLN-01 in reviews/p3b-crates-tran04-decision.md). Only
-/// `tool` crates, and the services from ONLN-02, may. A dependency that only a
-/// `cfg(target_arch = "wasm32")` target pulls is not counted: the engine ships no wasm32 build,
-/// and wgpu's web backend would otherwise trip it.
+/// `tool` crates, and the services from ONLN-02, may. The check leaves out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
+/// `target_os = "emscripten"`, alone or as a direct term of `all`):
+/// the engine ships no web build, and winit's and wgpu's web backends would otherwise trip it.
 pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-executor"];
 
 /// Lean builds: a workspace crate built with no default features, and the packages that build
@@ -141,14 +141,15 @@ pub const LEAN: &[(&str, &[&str])] = &[
 ];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
-/// lean builds. `Ok` carries the number of shared and server crates and of lean builds checked.
-pub fn check_server(root: &Path) -> Result<(usize, usize), String> {
+/// lean builds, then the async-runtime rule. `Ok` carries the number of shared and server crates,
+/// of lean builds, and of shared, server and client crates checked for a runtime.
+pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
     let json = metadata(root)?;
     let servers = check_metadata(&json);
     let lean = check_lean(&json, LEAN);
     let runtime = check_async_runtime(&json, NO_ASYNC_RUNTIME);
     match (servers, lean, runtime) {
-        (Ok(servers), Ok(lean), Ok(_)) => Ok((servers, lean)),
+        (Ok(servers), Ok(lean), Ok(runtime)) => Ok((servers, lean, runtime)),
         (servers, lean, runtime) => Err([servers.err(), lean.err(), runtime.err()]
             .into_iter()
             .flatten()
@@ -277,7 +278,8 @@ pub fn closure_sides(
 }
 
 /// Checks that no `shared`, `server` or `client` workspace crate links a package in `runtimes`
-/// in its normal closure, edges only a wasm32 target asks for left out. `shared` crates are
+/// in its normal closure, leaving out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
+/// `target_os = "emscripten"`, alone or as a direct term of `all`). `shared` crates are
 /// built with no features of their own, and `server` and `client` crates with their defaults.
 /// `Ok` carries the number of crates checked; `Err` lists one line per crate and runtime, with
 /// the path.
@@ -379,7 +381,7 @@ struct DepDecl {
     optional: bool,
     default_features: bool,
     features: Vec<String>,
-    /// Only a `cfg(target_arch = "wasm32")` target asks for it.
+    /// Only WebAssembly targets ask for it ([`wasm_only_target`]).
     wasm_only: bool,
 }
 
@@ -1081,7 +1083,11 @@ mod tests {
     #[test]
     fn the_workspace_has_no_server_violations() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let (checked, lean) = check_server(&root).unwrap();
+        let (checked, lean, runtime) = check_server(&root).unwrap();
+        assert!(
+            runtime >= checked,
+            "only {runtime} crates checked for a runtime"
+        );
         assert!(checked > 20, "only {checked} shared crates");
         assert_eq!(lean, LEAN.len());
     }

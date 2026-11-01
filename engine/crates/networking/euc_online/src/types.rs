@@ -10,9 +10,12 @@ use crate::{wire, OnlineError};
 
 pub use euc_asset_db::AssetId;
 
-/// An account: opaque, holding nothing personal. The same 64-bit join key telemetry uses.
+/// An account: an opaque 128-bit id the account service mints at random. It holds nothing
+/// personal and means nothing: no timestamp, region or sequence (so not a UUIDv7), and its only
+/// order is the one that makes it a map key. It never enters telemetry, which joins on an id of
+/// its own, and it is not the transport `ClientId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AccountId(pub u64);
+pub struct AccountId(pub u128);
 
 /// A party.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -435,7 +438,7 @@ impl From<&Session> for wire::Session {
             region: s.region.0.clone(),
             tick_hz: u32::from(s.tick_hz),
             player_cap: u32::from(s.player_cap),
-            players: s.players.iter().map(|a| a.0).collect(),
+            players: s.players.iter().map(|a| id128_to_wire(a.0)).collect(),
         }
     }
 }
@@ -449,7 +452,11 @@ impl TryFrom<wire::Session> for Session {
             region: RegionId(w.region),
             tick_hz: u16_from(w.tick_hz, "tick rate")?,
             player_cap: u16_from(w.player_cap, "player cap")?,
-            players: w.players.into_iter().map(AccountId).collect(),
+            players: w
+                .players
+                .iter()
+                .map(|p| Ok(AccountId(id128_from_wire(p, "account")?)))
+                .collect::<Result<_, OnlineError>>()?,
         })
     }
 }
@@ -467,7 +474,7 @@ impl From<SanctionKind> for wire::SanctionKind {
 impl From<&PlayerProfile> for wire::PlayerProfile {
     fn from(p: &PlayerProfile) -> Self {
         Self {
-            account: p.account.0,
+            account: id128_to_wire(p.account.0),
             name: p.name.clone(),
             platforms: p
                 .platforms
@@ -502,7 +509,7 @@ impl TryFrom<wire::PlayerProfile> for PlayerProfile {
     type Error = OnlineError;
     fn try_from(w: wire::PlayerProfile) -> Result<Self, OnlineError> {
         Ok(Self {
-            account: AccountId(w.account),
+            account: AccountId(id128_from_wire(&w.account, "account")?),
             name: w.name,
             platforms: w
                 .platforms
@@ -620,7 +627,7 @@ impl From<&MatchResult> for wire::MatchResult {
                 .placements
                 .iter()
                 .map(|p| wire::Placement {
-                    account: p.account.0,
+                    account: id128_to_wire(p.account.0),
                     team: p.team,
                     place: p.place,
                 })
@@ -639,12 +646,14 @@ impl TryFrom<wire::MatchResult> for MatchResult {
             placements: w
                 .placements
                 .into_iter()
-                .map(|p| Placement {
-                    account: AccountId(p.account),
-                    team: p.team,
-                    place: p.place,
+                .map(|p| {
+                    Ok(Placement {
+                        account: AccountId(id128_from_wire(&p.account, "account")?),
+                        team: p.team,
+                        place: p.place,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, OnlineError>>()?,
             schema_hash: w.schema_hash,
             signature: w.signature,
         })
@@ -654,7 +663,7 @@ impl TryFrom<wire::MatchResult> for MatchResult {
 impl From<&LedgerEntry> for wire::LedgerEntry {
     fn from(e: &LedgerEntry) -> Self {
         Self {
-            account: e.account.0,
+            account: id128_to_wire(e.account.0),
             currency: e.currency,
             delta: e.delta,
             reason: e.reason.clone(),
@@ -671,7 +680,7 @@ impl TryFrom<wire::LedgerEntry> for LedgerEntry {
             return Err(bad("a ledger entry needs an idempotency key"));
         }
         Ok(Self {
-            account: AccountId(w.account),
+            account: AccountId(id128_from_wire(&w.account, "account")?),
             currency: w.currency,
             delta: w.delta,
             reason: w.reason,

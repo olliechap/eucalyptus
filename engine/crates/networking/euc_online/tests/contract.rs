@@ -72,7 +72,7 @@ fn queue_allocate_and_join_end_to_end() {
     client.transport_mut().set_latency_polls(2);
     let profile = run!(client, client_login(&mut client, "player-one")).unwrap();
     assert!(client.is_logged_in());
-    assert_eq!(profile.name, format!("dev-{}", profile.account.0));
+    assert_eq!(profile.name, format!("dev-{:x}", profile.account.0));
     // The same platform token is the same account.
     let again = run!(client, client_login(&mut client, "player-one")).unwrap();
     assert_eq!(again.account, profile.account);
@@ -199,12 +199,18 @@ fn the_fake_refuses_what_a_service_refuses() {
     ));
 }
 
+/// Call deadlines are wall time, as the SDK stamps them.
+#[allow(clippy::disallowed_methods)]
+fn wall_now() -> Instant {
+    Instant::now()
+}
+
 #[test]
 fn replies_are_polled_time_out_and_cancel() {
     let mut client = OnlineClient::with_timeout(fake(), Duration::from_secs(5));
     client.transport_mut().set_latency_polls(3);
     let mut call = client.login(dev("p")).unwrap();
-    let now = Instant::now();
+    let now = wall_now();
     for _ in 0..3 {
         assert!(client.poll_at(&mut call, now).is_pending());
     }
@@ -218,7 +224,7 @@ fn replies_are_polled_time_out_and_cancel() {
     // A call the service never answers times out at its deadline and is cancelled.
     client.transport_mut().hold(Method::CreateParty);
     let mut call = client.create_party().unwrap();
-    assert!(client.poll_at(&mut call, Instant::now()).is_pending());
+    assert!(client.poll_at(&mut call, wall_now()).is_pending());
     let deadline = call.deadline();
     assert_eq!(
         client.poll_at(&mut call, deadline),
@@ -233,13 +239,33 @@ fn replies_are_polled_time_out_and_cancel() {
     client.cancel(call);
     assert_eq!(client.transport().in_flight(), 0);
     assert_eq!(client.transport().cancelled(), 2);
+
+    // A dropped call is abandoned: the transport holds it until its deadline, then forgets it
+    // whether or not anyone polls it.
+    let call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    drop(call);
+    assert_eq!(client.transport().in_flight(), 1);
+    client
+        .transport_mut()
+        .reap(deadline - Duration::from_millis(1));
+    assert_eq!(client.transport().in_flight(), 1);
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 0);
+    assert_eq!(client.transport().cancelled(), 2);
 }
 
 /// A transport that answers every call with fixed bytes.
 struct Canned(Vec<u8>);
 
 impl OnlineTransport for Canned {
-    fn start(&mut self, _: Method, _: Option<&[u8]>, _: Vec<u8>) -> Result<CallId, OnlineError> {
+    fn start(
+        &mut self,
+        _: Method,
+        _: Option<&[u8]>,
+        _: Vec<u8>,
+        _: Instant,
+    ) -> Result<CallId, OnlineError> {
         Ok(CallId(1))
     }
     fn poll(&mut self, _: CallId) -> CallPoll {
@@ -421,7 +447,7 @@ fn every_type_survives_the_wire() {
         region: RegionId("eu-west".into()),
         tick_hz: 60,
         player_cap: 150,
-        players: vec![AccountId(1), AccountId(u64::MAX)],
+        players: vec![AccountId(1), AccountId(u128::MAX)],
     };
     assert_eq!(round_trip::<_, wire::Session>(&session), session);
     let config = MatchConfig {

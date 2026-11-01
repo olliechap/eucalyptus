@@ -54,8 +54,9 @@ pub struct Sanction {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PlayerProfile {
-    #[prost(fixed64, tag = "1")]
-    pub account: u64,
+    /// 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
     #[prost(string, tag = "2")]
     pub name: ::prost::alloc::string::String,
     #[prost(message, repeated, tag = "3")]
@@ -104,8 +105,9 @@ pub mod accounts {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LedgerEntry {
-    #[prost(fixed64, tag = "1")]
-    pub account: u64,
+    /// 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "2")]
     pub currency: u32,
     #[prost(sint64, tag = "3")]
@@ -122,10 +124,11 @@ pub struct AppendResponse {
     #[prost(uint64, tag = "1")]
     pub seq: u64,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct BalanceRequest {
-    #[prost(fixed64, tag = "1")]
-    pub account: u64,
+    /// 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "2")]
     pub currency: u32,
 }
@@ -221,8 +224,9 @@ pub struct Session {
     pub tick_hz: u32,
     #[prost(uint32, tag = "5")]
     pub player_cap: u32,
-    #[prost(fixed64, repeated, tag = "6")]
-    pub players: ::prost::alloc::vec::Vec<u64>,
+    /// Account ids, 16 bytes each.
+    #[prost(bytes = "vec", repeated, tag = "6")]
+    pub players: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
 }
 /// What the fleet gives a dedicated server at allocation.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -235,10 +239,11 @@ pub struct MatchConfig {
     #[prost(bytes = "vec", tag = "3")]
     pub map: ::prost::alloc::vec::Vec<u8>,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Placement {
-    #[prost(fixed64, tag = "1")]
-    pub account: u64,
+    /// 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "2")]
     pub team: u32,
     #[prost(uint32, tag = "3")]

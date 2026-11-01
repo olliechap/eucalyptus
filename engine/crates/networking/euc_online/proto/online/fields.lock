@@ -17,7 +17,7 @@ enum euc.online.v1.VoiceKind 1 VOICE_KIND_PARTY
 enum euc.online.v1.VoiceKind 2 VOICE_KIND_PROXIMITY
 message euc.online.v1.AcceptRequest 1 ticket TYPE_BYTES
 message euc.online.v1.AppendResponse 1 seq TYPE_UINT64
-message euc.online.v1.BalanceRequest 1 account TYPE_FIXED64
+message euc.online.v1.BalanceRequest 1 account TYPE_BYTES
 message euc.online.v1.BalanceRequest 2 currency TYPE_UINT32
 message euc.online.v1.BalanceResponse 1 balance TYPE_SINT64
 message euc.online.v1.ConnectToken 1 protocol_id TYPE_FIXED64
@@ -30,7 +30,7 @@ message euc.online.v1.ConnectToken 7 client_to_server_key TYPE_BYTES
 message euc.online.v1.ConnectToken 8 server_to_client_key TYPE_BYTES
 message euc.online.v1.ConnectToken 9 private_sealed TYPE_BYTES
 message euc.online.v1.CreatePartyResponse 1 party TYPE_BYTES
-message euc.online.v1.LedgerEntry 1 account TYPE_FIXED64
+message euc.online.v1.LedgerEntry 1 account TYPE_BYTES
 message euc.online.v1.LedgerEntry 2 currency TYPE_UINT32
 message euc.online.v1.LedgerEntry 3 delta TYPE_SINT64
 message euc.online.v1.LedgerEntry 4 reason TYPE_STRING
@@ -58,12 +58,12 @@ message euc.online.v1.MatchTicket 4 queued_at_s TYPE_UINT64
 message euc.online.v1.MatchTicket 5 rating euc.online.v1.SkillRating
 message euc.online.v1.ModeRating 1 mode TYPE_UINT32
 message euc.online.v1.ModeRating 2 rating euc.online.v1.SkillRating
-message euc.online.v1.Placement 1 account TYPE_FIXED64
+message euc.online.v1.Placement 1 account TYPE_BYTES
 message euc.online.v1.Placement 2 team TYPE_UINT32
 message euc.online.v1.Placement 3 place TYPE_UINT32
 message euc.online.v1.PlatformLink 1 platform TYPE_STRING
 message euc.online.v1.PlatformLink 2 platform_account TYPE_STRING
-message euc.online.v1.PlayerProfile 1 account TYPE_FIXED64
+message euc.online.v1.PlayerProfile 1 account TYPE_BYTES
 message euc.online.v1.PlayerProfile 2 name TYPE_STRING
 message euc.online.v1.PlayerProfile 3 platforms repeated euc.online.v1.PlatformLink
 message euc.online.v1.PlayerProfile 4 ratings repeated euc.online.v1.ModeRating
@@ -81,7 +81,7 @@ message euc.online.v1.Session 2 mode TYPE_UINT32
 message euc.online.v1.Session 3 region TYPE_STRING
 message euc.online.v1.Session 4 tick_hz TYPE_UINT32
 message euc.online.v1.Session 5 player_cap TYPE_UINT32
-message euc.online.v1.Session 6 players repeated TYPE_FIXED64
+message euc.online.v1.Session 6 players repeated TYPE_BYTES
 message euc.online.v1.SkillRating 1 mu TYPE_DOUBLE
 message euc.online.v1.SkillRating 2 sigma TYPE_DOUBLE
 message euc.online.v1.SkillRating 3 matches TYPE_UINT32

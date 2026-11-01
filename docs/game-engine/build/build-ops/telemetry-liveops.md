@@ -187,6 +187,24 @@ players and 128 Hz for small modes.
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v3.
 
+### TELE-13 Telemetry account id
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ONLN-02 | todo |
+
+**Scope.** Telemetry stops keying on an account id. The account service issues a random
+per-account telemetry id at login (a new `LoginResponse` field in ONLN-02's protos) and destroys
+it when the account is deleted, so deletion cuts telemetry off from the ledger and anti-cheat
+cases. `euc_telemetry::AccountId` is renamed to say what it is (for example
+`TelemetryAccount(u64)`) and is set only from that id, never from `euc_online::AccountId`.
+Rollout and experiment buckets stay stable, since the id lives as long as the account. Ingest maps
+it to consent on the service side. Amend the module spec's "Ingest and privacy" sentence "Account
+id is the join key to online services" to match.
+
+**Spec.** `reviews/onln01-pr282-review.md` (ruling 2, follow-up F1) on the project mount; the
+online services spec's Resolution note on `AccountId`.
+
 ## Module rules for implementers
 
 1. Nothing is sent without consent, and `telemetry.upload` off sends nothing at all.

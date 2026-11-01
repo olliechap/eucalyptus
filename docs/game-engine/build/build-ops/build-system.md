@@ -498,6 +498,21 @@ spec and MCP-17's Built paragraph, the README text and comment in `scaffold.rs`,
 Open question are as Change and Steps say. `euc_agents` is unchanged.
 Provisional on: MCP-17 (review).
 
+### BUILD-18 Async-runtime check per shipping triple
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-13 | todo |
+
+**Scope.** Once the release matrix lists the shipping triples, `check-server` also runs the
+server and async-runtime checks on `cargo metadata --filter-platform <triple>` for each one, as an
+exact second check. The all-but-WebAssembly pass stays: KERNEL-D8 covers every native target,
+including ones not shipped yet. If the engine ever ships a web build, the WebAssembly exemption
+narrows and that target is checked like any other.
+
+**Spec.** `reviews/onln01-pr282-review.md` (ruling 1, follow-up F3) on the project mount;
+`NO_ASYNC_RUNTIME` in `xtask/src/server.rs`.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

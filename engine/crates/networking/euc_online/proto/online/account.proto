@@ -5,8 +5,9 @@ syntax = "proto3";
 
 package euc.online.v1;
 
-// Account ids are 64-bit (the same join key telemetry uses). Session, party and ticket ids are
-// 128-bit, little-endian, in 16 bytes.
+// Account, session, party and ticket ids are 128-bit, little-endian, in 16 bytes. An account id
+// is minted at random by the account service and means nothing: no timestamp, region or
+// sequence (so not a UUIDv7). It never enters telemetry.
 
 service Accounts {
   // Exchanges a platform sign-in token for a profile and a session auth token.
@@ -57,7 +58,8 @@ message Sanction {
 }
 
 message PlayerProfile {
-  fixed64 account = 1;
+  // 16 bytes.
+  bytes account = 1;
   string name = 2;
   repeated PlatformLink platforms = 3;
   repeated ModeRating ratings = 4;

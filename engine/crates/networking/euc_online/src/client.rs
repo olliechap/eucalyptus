@@ -114,11 +114,15 @@ pub enum CallPoll {
 /// implements it in process.
 pub trait OnlineTransport {
     /// Queues a call to `method` with an encoded request and, after a login, the auth token.
+    /// Past `deadline` the transport forgets the call and its reply, whether or not anyone
+    /// polls it, so a dropped [`Call`] holds nothing for long. gRPC-Web sends it as the
+    /// `grpc-timeout` header.
     fn start(
         &mut self,
         method: Method,
         auth: Option<&[u8]>,
         request: Vec<u8>,
+        deadline: Instant,
     ) -> Result<CallId, OnlineError>;
     /// The call's reply, if it has arrived. Does not block.
     fn poll(&mut self, call: CallId) -> CallPoll;
@@ -132,8 +136,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Reads a reply's bytes; may store the auth token a login returned.
 type Decode<R> = fn(&[u8], &mut Option<Vec<u8>>) -> Result<R, OnlineError>;
 
-/// A call in flight. Poll it with [`OnlineClient::poll`] until it is ready; drop it or pass it
-/// to [`OnlineClient::cancel`] to give up.
+/// A call in flight. Poll it with [`OnlineClient::poll`] until it is ready. To give up, pass it
+/// to [`OnlineClient::cancel`], which frees it on the transport at once; dropping it abandons
+/// it, and the transport forgets it at its deadline.
 #[must_use = "a call does nothing unless it is polled"]
 pub struct Call<R> {
     id: CallId,
@@ -275,7 +280,10 @@ impl<T: OnlineTransport> OnlineClient<T> {
 
     /// Polls a call against the clock.
     pub fn poll<R>(&mut self, call: &mut Call<R>) -> Poll<Result<R, OnlineError>> {
-        self.poll_at(call, Instant::now())
+        // The client SDK keeps real time for call deadlines, off the fixed tick.
+        #[allow(clippy::disallowed_methods)]
+        let now = Instant::now();
+        self.poll_at(call, now)
     }
 
     /// Polls a call as of `now`. Ready once, with the reply or the error; after that every
@@ -317,13 +325,16 @@ impl<T: OnlineTransport> OnlineClient<T> {
         } else {
             None
         };
+        // The client SDK keeps real time for call deadlines, off the fixed tick.
+        #[allow(clippy::disallowed_methods)]
+        let deadline = Instant::now() + self.timeout;
         let id = self
             .transport
-            .start(method, auth, request.encode_to_vec())?;
+            .start(method, auth, request.encode_to_vec(), deadline)?;
         Ok(Call {
             id,
             method,
-            deadline: Instant::now() + self.timeout,
+            deadline,
             finished: false,
             decode,
             _reply: PhantomData,

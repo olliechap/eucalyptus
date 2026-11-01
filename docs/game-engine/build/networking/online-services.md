@@ -50,7 +50,7 @@ The contract test is `tests/contract.rs`.
 |---|---|---|---|
 | P3b | M | ONLN-01 | todo |
 
-**Goal.** Accounts with dev platform auth, profile bytes, data export and deletion.
+**Goal.** Accounts with dev platform auth, profile bytes, data export and deletion. `LoginResponse` gains the per-account telemetry id that TELE-13 reads: random, issued at login, destroyed with the account (`reviews/onln01-pr282-review.md`, F1).
 
 **Tests.** Login integration; export and delete round trip.
 

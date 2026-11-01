@@ -222,58 +222,79 @@ struct Current {
 }
 
 fn lock_entries(fds: &prost_types::FileDescriptorSet) -> Current {
-    let mut entries = BTreeMap::new();
-    let mut reserved = BTreeMap::new();
+    let mut current = Current {
+        entries: BTreeMap::new(),
+        reserved: BTreeMap::new(),
+    };
     for file in &fds.file {
         let package = file.package();
         for message in &file.message_type {
-            let name = format!("{package}.{}", message.name());
-            for field in &message.field {
-                let ty = if field.type_name().is_empty() {
-                    field.r#type().as_str_name().to_string()
-                } else {
-                    field.type_name().trim_start_matches('.').to_string()
-                };
-                let label = if field.label() == prost_types::field_descriptor_proto::Label::Repeated
-                {
-                    "repeated "
-                } else {
-                    ""
-                };
-                entries.insert(
-                    ("message".into(), name.clone(), field.number()),
-                    format!("{} {label}{ty}", field.name()),
-                );
-            }
-            reserved.insert(
-                ("message".into(), name),
-                message
-                    .reserved_range
-                    .iter()
-                    // Message ranges are end-exclusive.
-                    .map(|r| (r.start(), r.end() - 1))
-                    .collect(),
-            );
+            lock_message(&mut current, package, message);
         }
         for en in &file.enum_type {
-            let name = format!("{package}.{}", en.name());
-            for value in &en.value {
-                entries.insert(
-                    ("enum".into(), name.clone(), value.number()),
-                    value.name().to_string(),
-                );
-            }
-            reserved.insert(
-                ("enum".into(), name),
-                en.reserved_range
-                    .iter()
-                    // Enum ranges are end-inclusive.
-                    .map(|r| (r.start(), r.end()))
-                    .collect(),
-            );
+            lock_enum(&mut current, package, en);
         }
     }
-    Current { entries, reserved }
+    current
+}
+
+/// Locks a message's fields under its full name (`package.Outer.Inner`), then its nested
+/// messages and enums the same way.
+fn lock_message(current: &mut Current, scope: &str, message: &prost_types::DescriptorProto) {
+    let name = format!("{scope}.{}", message.name());
+    for field in &message.field {
+        let ty = if field.type_name().is_empty() {
+            field.r#type().as_str_name().to_string()
+        } else {
+            field.type_name().trim_start_matches('.').to_string()
+        };
+        let label = if field.label() == prost_types::field_descriptor_proto::Label::Repeated {
+            "repeated "
+        } else {
+            ""
+        };
+        current.entries.insert(
+            ("message".into(), name.clone(), field.number()),
+            format!("{} {label}{ty}", field.name()),
+        );
+    }
+    current.reserved.insert(
+        ("message".into(), name.clone()),
+        message
+            .reserved_range
+            .iter()
+            // Message ranges are end-exclusive.
+            .map(|r| (r.start(), r.end() - 1))
+            .collect(),
+    );
+    for nested in &message.nested_type {
+        // Map fields' entry types are generated, not written, and change with the map's types.
+        if nested.options.as_ref().is_some_and(|o| o.map_entry()) {
+            continue;
+        }
+        lock_message(current, &name, nested);
+    }
+    for en in &message.enum_type {
+        lock_enum(current, &name, en);
+    }
+}
+
+fn lock_enum(current: &mut Current, scope: &str, en: &prost_types::EnumDescriptorProto) {
+    let name = format!("{scope}.{}", en.name());
+    for value in &en.value {
+        current.entries.insert(
+            ("enum".into(), name.clone(), value.number()),
+            value.name().to_string(),
+        );
+    }
+    current.reserved.insert(
+        ("enum".into(), name),
+        en.reserved_range
+            .iter()
+            // Enum ranges are end-inclusive.
+            .map(|r| (r.start(), r.end()))
+            .collect(),
+    );
 }
 
 fn parse_lock(text: &str) -> Result<BTreeMap<LockKey, String>, String> {
@@ -407,6 +428,62 @@ mod tests {
         .unwrap();
         assert!(text.contains("message p.A 3 w TYPE_BOOL\n"));
         assert_eq!(parse_lock(&text).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn nested_types_are_locked() {
+        use prost_types::{
+            DescriptorProto, EnumDescriptorProto, EnumValueDescriptorProto, FieldDescriptorProto,
+            FileDescriptorProto, FileDescriptorSet,
+        };
+        let field = |name: &str, number| FieldDescriptorProto {
+            name: Some(name.into()),
+            number: Some(number),
+            r#type: Some(prost_types::field_descriptor_proto::Type::Uint32 as i32),
+            ..Default::default()
+        };
+        let fds = FileDescriptorSet {
+            file: vec![FileDescriptorProto {
+                package: Some("p".into()),
+                message_type: vec![DescriptorProto {
+                    name: Some("A".into()),
+                    field: vec![field("x", 1)],
+                    nested_type: vec![DescriptorProto {
+                        name: Some("Inner".into()),
+                        field: vec![field("a", 1)],
+                        ..Default::default()
+                    }],
+                    enum_type: vec![EnumDescriptorProto {
+                        name: Some("Kind".into()),
+                        value: vec![EnumValueDescriptorProto {
+                            name: Some("KIND_UNSPECIFIED".into()),
+                            number: Some(0),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let locked = lock_entries(&fds);
+        assert_eq!(
+            locked.entries[&("message".into(), "p.A.Inner".into(), 1)],
+            "a TYPE_UINT32"
+        );
+        assert_eq!(
+            locked.entries[&("enum".into(), "p.A.Kind".into(), 0)],
+            "KIND_UNSPECIFIED"
+        );
+        // Removing the nested field without a reservation is refused like any other.
+        let old: BTreeMap<_, _> = locked.entries.clone();
+        let mut without = lock_entries(&fds);
+        without
+            .entries
+            .remove(&("message".into(), "p.A.Inner".into(), 1));
+        let err = merge_lock(&old, &without).unwrap_err();
+        assert!(err.contains("p.A.Inner field 1"), "{err}");
     }
 
     #[test]

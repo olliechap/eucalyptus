@@ -166,9 +166,10 @@ fn check_deps() {
 /// features, `server::LEAN`) links what it must not (KERN-16).
 fn check_server() {
     match server::check_server(&workspace_root()) {
-        Ok((checked, lean)) => println!(
-            "server check ok: {checked} shared and server crates link no presentation code, and \
-             {lean} lean builds link nothing they must not"
+        Ok((checked, lean, runtime)) => println!(
+            "server check ok: {checked} shared and server crates link no presentation code, \
+             {lean} lean builds link nothing they must not, and {runtime} shared, server and \
+             client crates link no async runtime"
         ),
         Err(err) => {
             eprintln!("{err}");

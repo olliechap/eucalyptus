@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use euc_transport::{ClientId, Key, TokenMinter, USER_DATA_BYTES};
 use prost::Message;
@@ -57,7 +58,7 @@ impl FakeConfig {
 /// against an independent decoder.
 pub struct FakeOnline {
     config: FakeConfig,
-    calls: BTreeMap<CallId, (u32, Result<Vec<u8>, OnlineError>)>,
+    calls: BTreeMap<CallId, FakeCall>,
     next_call: u64,
     latency_polls: u32,
     held: BTreeSet<Method>,
@@ -68,6 +69,14 @@ pub struct FakeOnline {
     parties: BTreeMap<PartyId, AccountId>,
     tickets: BTreeMap<TicketId, (AccountId, MatchTicket)>,
     next_id: u64,
+    next_client: u64,
+}
+
+/// A call in flight: polls left before its reply, the reply, and when the transport forgets it.
+struct FakeCall {
+    polls: u32,
+    reply: Result<Vec<u8>, OnlineError>,
+    deadline: Instant,
 }
 
 impl FakeOnline {
@@ -85,6 +94,7 @@ impl FakeOnline {
             parties: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_id: 1,
+            next_client: 1,
         }
     }
 
@@ -110,6 +120,19 @@ impl FakeOnline {
     /// Calls in flight.
     pub fn in_flight(&self) -> usize {
         self.calls.len()
+    }
+
+    /// Forgets every call whose deadline is at or before `now`, as a real transport does whether
+    /// or not anyone polls it. `start` and `poll` do this against the clock.
+    pub fn reap(&mut self, now: Instant) {
+        self.calls.retain(|_, call| call.deadline > now);
+    }
+
+    fn reap_now(&mut self) {
+        // The fake keeps real time for call deadlines, off the fixed tick.
+        #[allow(clippy::disallowed_methods)]
+        let now = Instant::now();
+        self.reap(now);
     }
 
     /// Calls the client cancelled while they were in flight.
@@ -164,16 +187,19 @@ impl FakeOnline {
                         "the fake signs in only dev tokens",
                     ));
                 }
-                let next = AccountId(self.next_id);
-                let account = *self.accounts.entry(request.token).or_insert(next);
-                if account == next {
-                    self.next_id += 1;
-                }
+                let account = match self.accounts.get(&request.token) {
+                    Some(account) => *account,
+                    None => {
+                        let account = AccountId(self.fresh_id());
+                        self.accounts.insert(request.token, account);
+                        account
+                    }
+                };
                 let auth_token = self.fresh_id().to_le_bytes().to_vec();
                 self.auth.insert(auth_token.clone(), account);
                 let profile = PlayerProfile {
                     account,
-                    name: format!("dev-{}", account.0),
+                    name: format!("dev-{:x}", account.0),
                     platforms: vec![PlatformLink {
                         platform: "dev".into(),
                         platform_account: account.0.to_string(),
@@ -240,15 +266,19 @@ impl FakeOnline {
                     ));
                 }
                 ticket.state = TicketState::Allocated;
+                // The connection id is per allocation, never the account: ONLN-04's join token
+                // is what tells a server which account a connection is.
+                let client = ClientId(self.next_client);
+                self.next_client += 1;
                 let c = &self.config;
                 let token = TokenMinter::new(c.protocol_id, c.token_key)
                     .mint_random(
-                        ClientId(caller.0),
+                        client,
                         &[c.server_addr],
                         c.now_s,
                         c.token_lifetime_s,
                         c.token_timeout_s,
-                        // The join token (ONLN-06) rides here; the fake sends none.
+                        // The join token (ONLN-04) rides here; the fake sends none.
                         [0; USER_DATA_BYTES],
                     )
                     .map_err(|err| status(StatusCode::Internal, err.to_string()))?;
@@ -284,32 +314,41 @@ impl OnlineTransport for FakeOnline {
         method: Method,
         auth: Option<&[u8]>,
         request: Vec<u8>,
+        deadline: Instant,
     ) -> Result<CallId, OnlineError> {
+        self.reap_now();
         let id = CallId(self.next_call);
         self.next_call += 1;
         self.log.push(method);
-        if !self.held.contains(&method) {
-            let reply = self.serve(method, auth, &request);
-            self.calls.insert(id, (self.latency_polls, reply));
+        let (polls, reply) = if self.held.contains(&method) {
+            (u32::MAX, Err(OnlineError::Cancelled))
         } else {
-            self.calls
-                .insert(id, (u32::MAX, Err(OnlineError::Cancelled)));
-        }
+            (self.latency_polls, self.serve(method, auth, &request))
+        };
+        self.calls.insert(
+            id,
+            FakeCall {
+                polls,
+                reply,
+                deadline,
+            },
+        );
         Ok(id)
     }
 
     fn poll(&mut self, call: CallId) -> CallPoll {
-        let Some((polls, _)) = self.calls.get_mut(&call) else {
+        self.reap_now();
+        let Some(fake) = self.calls.get_mut(&call) else {
             return CallPoll::Ready(Err(OnlineError::Cancelled));
         };
-        if *polls > 0 {
-            if *polls != u32::MAX {
-                *polls -= 1;
+        if fake.polls > 0 {
+            if fake.polls != u32::MAX {
+                fake.polls -= 1;
             }
             return CallPoll::Pending;
         }
-        let (_, reply) = self.calls.remove(&call).expect("present");
-        CallPoll::Ready(reply)
+        let fake = self.calls.remove(&call).expect("present");
+        CallPoll::Ready(fake.reply)
     }
 
     fn cancel(&mut self, call: CallId) {
