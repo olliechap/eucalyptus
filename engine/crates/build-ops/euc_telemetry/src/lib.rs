@@ -7,8 +7,9 @@
 //!   [`MemorySink`].
 //! - Consent levels ([`Consent`], `telemetry.consent`): nothing is kept or sent without consent,
 //!   and `telemetry.upload` switches everything off.
-//! - Upload over a [`Transport`] (HTTPS-shaped; [`HttpTransport`] talks plain HTTP to loopback
-//!   only), in batches, with a local disk [`Spool`] for what could not be sent.
+//! - Upload over a [`Transport`] ([`HttpsTransport`] over TLS through `euc_tls` with the `https`
+//!   feature; [`HttpTransport`] talks plain HTTP to loopback only), in batches, with a local disk
+//!   [`Spool`] for what could not be sent.
 //! - Local crash reports, read from the files diagnostics writes ([`find_reports`]), uploaded as
 //!   [`CrashUpload`]s and symbolicated by build id ([`SymbolIndex`]); the crash-free session
 //!   figure ([`CrashFree`]).
@@ -56,6 +57,8 @@ pub use consent::{
 };
 pub use crash::{find_reports, CrashFree, CrashUpload, SymbolIndex, SymbolicatedCrash};
 pub use euc_diagnostics::CrashReport;
+#[cfg(feature = "https")]
+pub use euc_tls::TlsRoots;
 pub use event::{
     looks_personal_name, looks_personal_value, AccountId, BuildId, EventClass, EventId,
     EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
@@ -63,6 +66,8 @@ pub use event::{
 };
 pub use ingest::{IngestServer, IngestStore};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};
+#[cfg(feature = "https")]
+pub use upload::HttpsTransport;
 pub use upload::{
     encode_batch, HttpTransport, Method, Request, Response, Spool, SpoolKind, Transport,
     UploadReport, Uploader, BATCH_BYTES, BATCH_CONTENT_TYPE, CONFIG_PATH, CRASH_PATH, EVENTS_PATH,

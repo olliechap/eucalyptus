@@ -1,10 +1,13 @@
 //! Upload: an HTTPS-shaped transport behind a trait, a local disk spool, and the uploader that
 //! drains the sink in batches.
 //!
-//! [`Transport`] is a request and a response; the shipping transport is HTTPS. This crate ships
-//! [`HttpTransport`], plain HTTP/1.1 that only talks to a loopback address: the local ingest
-//! server ([`crate::IngestServer`]) and tests. A batch that cannot be sent is written to the
-//! spool and sent first next time, so a crash or a lost connection does not lose it.
+//! [`Transport`] is a request and a response. [`HttpsTransport`] (the `https` feature, on by
+//! default) is the shipping transport: HTTP/1.1 over TLS through `euc_tls`, checking the ingest
+//! endpoint's certificate against the OS trust store or a studio's PEM roots (TELE-03).
+//! [`HttpTransport`] is plain HTTP/1.1 that only talks to a loopback address: the local ingest
+//! server ([`crate::IngestServer`]) and tests. Both block, so they run on the upload job, never on
+//! the main thread or the sim tick. A batch that cannot be sent is written to the spool and sent
+//! first next time, so a crash or a lost connection does not lose it.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -120,27 +123,157 @@ impl HttpTransport {
 
 impl Transport for HttpTransport {
     fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
-        let fail = |e: std::io::Error| TelemetryError::Transport(e.to_string());
-        let mut stream = TcpStream::connect_timeout(&self.addr, self.timeout).map_err(fail)?;
-        stream.set_read_timeout(Some(self.timeout)).map_err(fail)?;
-        stream.set_write_timeout(Some(self.timeout)).map_err(fail)?;
-        let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
-            request.method.as_str(),
-            request.path,
-            self.addr,
-            request.body.len()
-        );
-        if !request.content_type.is_empty() {
-            head.push_str(&format!("Content-Type: {}\r\n", request.content_type));
+        let mut stream = connect(self.addr, self.timeout)?;
+        exchange(&mut stream, &self.addr.to_string(), request)
+    }
+}
+
+fn io_fail(e: std::io::Error) -> TelemetryError {
+    TelemetryError::Transport(e.to_string())
+}
+
+/// A TCP connection with the read and write timeouts set.
+fn connect(addr: SocketAddr, timeout: Duration) -> Result<TcpStream, TelemetryError> {
+    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(io_fail)?;
+    stream.set_read_timeout(Some(timeout)).map_err(io_fail)?;
+    stream.set_write_timeout(Some(timeout)).map_err(io_fail)?;
+    Ok(stream)
+}
+
+/// Writes one HTTP/1.1 request with `Connection: close` and reads the response: to the end of
+/// its `Content-Length` body, or to the end of the stream when it has none.
+fn exchange(
+    stream: &mut (impl Read + Write),
+    host: &str,
+    request: &Request,
+) -> Result<Response, TelemetryError> {
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        request.method.as_str(),
+        request.path,
+        host,
+        request.body.len()
+    );
+    if !request.content_type.is_empty() {
+        head.push_str(&format!("Content-Type: {}\r\n", request.content_type));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).map_err(io_fail)?;
+    stream.write_all(&request.body).map_err(io_fail)?;
+    stream.flush().map_err(io_fail)?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        if let Some((head, body)) = split_head(&raw)
+            && let Some(len) = content_length(head)
+            && body.len() >= len
+        {
+            break;
         }
-        head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).map_err(fail)?;
-        stream.write_all(&request.body).map_err(fail)?;
-        stream.flush().map_err(fail)?;
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).map_err(fail)?;
-        parse_response(&raw)
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            // A peer that closes TCP without TLS close_notify: what was read stands, and an
+            // incomplete response fails to parse below.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(io_fail(e)),
+        }
+        if raw.len() > MAX_BATCH_BYTES + 64 * 1024 {
+            return Err(TelemetryError::Transport(
+                "the response is too large".into(),
+            ));
+        }
+    }
+    parse_response(&raw)
+}
+
+/// HTTP/1.1 over TLS to the ingest endpoint, one connection per request (TELE-03). The server's
+/// certificate is checked against [`TlsRoots`]: the OS trust store, or a studio's PEM roots. A
+/// certificate that fails the check fails the send before any request byte is written.
+#[cfg(feature = "https")]
+#[derive(Clone, Debug)]
+pub struct HttpsTransport {
+    target: HttpsTarget,
+    /// The name the certificate must carry, and the `Host` header.
+    server_name: String,
+    tls: euc_tls::TlsClient,
+    timeout: Duration,
+}
+
+#[cfg(feature = "https")]
+#[derive(Clone, Debug)]
+enum HttpsTarget {
+    /// Resolved again on every send.
+    Host(String, u16),
+    Addr(SocketAddr),
+}
+
+#[cfg(feature = "https")]
+impl HttpsTransport {
+    /// A transport to `host:port`, resolved on each send, whose certificate must name `host`.
+    pub fn new(host: &str, port: u16, roots: &euc_tls::TlsRoots) -> Result<Self, TelemetryError> {
+        Ok(Self {
+            target: HttpsTarget::Host(host.to_string(), port),
+            server_name: host.to_string(),
+            tls: tls_client(roots)?,
+            timeout: Duration::from_secs(10),
+        })
+    }
+
+    /// A transport to `addr` whose certificate must name `server_name`.
+    pub fn to_addr(
+        addr: SocketAddr,
+        server_name: &str,
+        roots: &euc_tls::TlsRoots,
+    ) -> Result<Self, TelemetryError> {
+        Ok(Self {
+            target: HttpsTarget::Addr(addr),
+            server_name: server_name.to_string(),
+            tls: tls_client(roots)?,
+            timeout: Duration::from_secs(10),
+        })
+    }
+
+    fn open(&self) -> Result<euc_tls::TlsStream, TelemetryError> {
+        let addrs: Vec<SocketAddr> = match &self.target {
+            HttpsTarget::Addr(addr) => vec![*addr],
+            HttpsTarget::Host(host, port) => {
+                use std::net::ToSocketAddrs;
+                (host.as_str(), *port)
+                    .to_socket_addrs()
+                    .map_err(io_fail)?
+                    .collect()
+            }
+        };
+        let mut last =
+            TelemetryError::Transport(format!("{} resolved to nothing", self.server_name));
+        for addr in addrs {
+            match connect(addr, self.timeout) {
+                Ok(tcp) => {
+                    return self
+                        .tls
+                        .connect(&self.server_name, tcp)
+                        .map_err(|e| TelemetryError::Transport(e.to_string()));
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+}
+
+#[cfg(feature = "https")]
+fn tls_client(roots: &euc_tls::TlsRoots) -> Result<euc_tls::TlsClient, TelemetryError> {
+    euc_tls::TlsClient::new(roots).map_err(|e| TelemetryError::Transport(e.to_string()))
+}
+
+#[cfg(feature = "https")]
+impl Transport for HttpsTransport {
+    fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        let mut stream = self.open()?;
+        let response = exchange(&mut stream, &self.server_name, request)?;
+        let _ = stream.close();
+        Ok(response)
     }
 }
 

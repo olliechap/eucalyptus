@@ -27,6 +27,12 @@ allow = [
 ]
 confidence-threshold = 0.8
 
+# Delegated review 2026-11-01 (reviews/p3b-crates-tran04-decision.md): Mozilla's root store as data,
+# reached only through rustls-platform-verifier on wasm32, a target the engine does not ship.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
@@ -40,6 +46,11 @@ deny = [
     { crate = "rapier3d", wrappers = ["euc_physics"], reason = "PHYS-D9: rapier3d is wrapped by euc_physics only" },
     { crate = "socket2", wrappers = ["euc_platform"], reason = "PLAT-06: socket options only, inside euc_platform's open_udp" },
     { crate = "font8x8", wrappers = ["euc_renderer"], reason = "REND-22: the canvas's built-in debug font" },
+    { crate = "rustls", wrappers = ["euc_tls", "quinn-proto", "rustls-platform-verifier"], reason = "TELE-03: TLS only through euc_tls (delegated review 2026-11-01)" },
+    { crate = "rustls-platform-verifier", wrappers = ["euc_tls"], reason = "TELE-03: certificate checks only in euc_tls" },
+    { crate = "rcgen", wrappers = ["euc_tls"], reason = "TELE-03: self-signed certificates only in euc_tls" },
+    { crate = "aws-lc-rs", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
+    { crate = "aws-lc-sys", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "prost", wrappers = ["euc_online", "euc_online_svc", "tonic-prost", "prost-build", "prost-reflect", "prost-types", "protox"], reason = "ONLN-01: protobuf wire types live in euc_online; the generators are xtask-only" },
 ]
 
@@ -68,3 +79,8 @@ deny = ["parallel", "simd8"]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# TLS (TELE-03 decision): the ring provider only; rustls' default features would pull aws-lc-rs.
+[[bans.features]]
+crate = "rustls"
+deny = ["aws_lc_rs", "aws-lc-rs", "fips", "prefer-post-quantum"]

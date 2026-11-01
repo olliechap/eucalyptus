@@ -30,6 +30,10 @@
         // by the cook, read by the renderer, the client and any simulation code. Depends on no
         // euc_* crate; owned by the asset-pipeline spec (APIPE-21).
         "euc_asset_format": 0,
+        // TLS for every module: rustls with the ring provider, the platform verifier, pinned and
+        // PEM roots, a blocking client stream, server configs and self-signed certificates
+        // (delegated review 2026-11-01). Depends on no euc_* crate; owned by the transport spec.
+        "euc_tls": 0,
         // Collider cooking over parry3d: convex hulls, V-HACD decomposition, triangle meshes and
         // height fields, for the asset pipeline, tools and run-time cooking. Depends on no euc_*
         // crate but euc_physics_format; owned by the physics spec (PHYS-04 decision). The physics

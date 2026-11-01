@@ -45,6 +45,7 @@ members = [
     "crates/networking/euc_transport_macros",
     "crates/networking/euc_transport_attrs",
     "crates/networking/euc_online",
+    "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
@@ -127,6 +128,7 @@ euc_transport = { path = "crates/networking/euc_transport" }
 euc_transport_macros = { path = "crates/networking/euc_transport_macros" }
 euc_transport_attrs = { path = "crates/networking/euc_transport_attrs" }
 euc_online = { path = "crates/networking/euc_online" }
+euc_tls = { path = "crates/networking/euc_tls", default-features = false }
 euc_anticheat = { path = "crates/networking/euc_anticheat" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
@@ -224,6 +226,12 @@ zstd-sys = { version = "=2.1.2", default-features = false }
 # with new goldens and a full audio repatch.
 opus = { version = "=0.4.0" }
 opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-detection"] }
+# TLS (TELE-03; delegated review 2026-11-01). Only euc_tls depends on these (deny.toml enforces it).
+# The ring provider, passed explicitly; aws-lc-rs is banned. Pinned to a minor line: Cargo.lock holds
+# the exact versions, and security patches come in with `cargo update -p`.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Protobuf wire types (ONLN-01; delegated review 2026-11-01). Generated code is checked in;
 # `xtask proto` regenerates it with protox and prost-build, so no protoc. Only euc_online and
 # euc_online_svc depend on prost (deny.toml enforces it); protox and prost-build are xtask's.
