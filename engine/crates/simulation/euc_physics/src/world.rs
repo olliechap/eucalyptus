@@ -19,6 +19,7 @@ use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
+use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
     ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
@@ -301,18 +302,121 @@ struct State {
     moves: BTreeMap<BodyHandle, BodyMove>,
 }
 
-/// A full copy of a world's mutable state, for rollback, replays and tests.
+/// A copy of a world's mutable state, for rollback, replays and tests: either everything
+/// ([`PhysicsWorld::snapshot`]) or the state of chosen bodies
+/// ([`PhysicsWorld::snapshot_filtered`], or read from bytes). See [`crate::snapshot`] for what a
+/// body-state snapshot keeps.
 #[derive(Clone)]
 pub struct PhysicsSnapshot {
     tick: u64,
     layout: u64,
-    state: Box<State>,
+    content: Content,
+}
+
+#[derive(Clone)]
+enum Content {
+    Full(Box<State>),
+    Bodies(BodyStates),
 }
 
 impl PhysicsSnapshot {
     pub fn tick(&self) -> u64 {
         self.tick
     }
+
+    /// Whether this is a full in-memory snapshot (contact cache and all) rather than body states.
+    pub fn is_full(&self) -> bool {
+        matches!(self.content, Content::Full(_))
+    }
+
+    /// The body states this snapshot holds, in handle order. A full snapshot gives every body's.
+    pub fn bodies(&self) -> Vec<BodyState> {
+        self.body_states().bodies
+    }
+
+    fn body_states(&self) -> BodyStates {
+        match &self.content {
+            Content::Full(state) => body_states(state, &BodySelection::All)
+                .expect("selecting every body cannot name an unknown one"),
+            Content::Bodies(states) => states.clone(),
+        }
+    }
+
+    /// The versioned binary format (`MPSN`): the header, then each body field as its own array,
+    /// then the joints among the kept bodies. A full snapshot writes every body's state; the
+    /// contact cache is never written.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        snapshot::write(self.layout, self.tick, &self.body_states())
+    }
+
+    /// Reads [`PhysicsSnapshot::to_bytes`]. Never panics: malformed bytes are
+    /// [`PhysicsError::SnapshotCorrupt`] and another version is
+    /// [`PhysicsError::SnapshotMismatch`].
+    pub fn from_bytes(data: &[u8]) -> Result<Self, PhysicsError> {
+        let (header, states) = snapshot::read(data)?;
+        Ok(Self {
+            tick: header.tick,
+            layout: header.layout,
+            content: Content::Bodies(states),
+        })
+    }
+}
+
+/// The state of the selected bodies, and the joints whose two bodies are both selected.
+fn body_states(state: &State, selection: &BodySelection) -> Result<BodyStates, PhysicsError> {
+    let selected: Vec<BodyHandle> = match selection {
+        BodySelection::All => state.body_meta.keys().copied().collect(),
+        BodySelection::Moving => state
+            .body_meta
+            .iter()
+            .filter(|(_, m)| m.kind != BodyKind::Static)
+            .map(|(h, _)| *h)
+            .collect(),
+        BodySelection::Only(list) => {
+            let mut list = list.clone();
+            list.sort();
+            list.dedup();
+            if let Some(h) = list.iter().find(|h| !state.body_meta.contains_key(h)) {
+                return Err(PhysicsError::StaleHandle(h.to_bits()));
+            }
+            list
+        }
+    };
+    let mut bodies = Vec::with_capacity(selected.len());
+    for handle in &selected {
+        let (Some(meta), Some(rb)) = (
+            state.body_meta.get(handle),
+            state.bodies.get(raw_body(*handle)),
+        ) else {
+            continue;
+        };
+        let next = rb.next_position();
+        bodies.push(BodyState {
+            handle: *handle,
+            kind: meta.kind,
+            translation: m3(rb.translation()),
+            rotation: mquat(*rb.rotation()),
+            linvel: m3(rb.linvel()),
+            angvel: m3(rb.angvel()),
+            sleeping: rb.is_sleeping(),
+            time_since_can_sleep: rb.activation().time_since_can_sleep,
+            next_translation: m3(next.translation),
+            next_rotation: mquat(next.rotation),
+            moved: state.moves.get(handle).copied(),
+        });
+    }
+    let joints = state
+        .joint_meta
+        .keys()
+        .filter(|h| {
+            state.impulse_joints.get(raw_joint(**h)).is_some_and(|j| {
+                let (a, b) = (body_handle(j.body1()), body_handle(j.body2()));
+                selected.binary_search(&a).is_ok() && selected.binary_search(&b).is_ok()
+            })
+        })
+        .copied()
+        .collect();
+    Ok(BodyStates { bodies, joints })
 }
 
 #[derive(Default)]
@@ -1510,23 +1614,99 @@ impl PhysicsWorld {
         h.finish()
     }
 
+    /// Everything, contact cache included: restoring it resimulates bit for bit.
     pub fn snapshot(&self) -> PhysicsSnapshot {
         PhysicsSnapshot {
             tick: self.state.tick,
             layout: self.layout(),
-            state: Box::new(self.state.clone()),
+            content: Content::Full(Box::new(self.state.clone())),
         }
     }
 
+    /// The state of the bodies `filter` selects and the joints among them, for a rollback that
+    /// only resimulates those bodies. Unknown handles in [`BodySelection::Only`] are refused.
+    pub fn snapshot_filtered(
+        &self,
+        filter: &PhysicsSnapshotFilter,
+    ) -> Result<PhysicsSnapshot, PhysicsError> {
+        Ok(PhysicsSnapshot {
+            tick: self.state.tick,
+            layout: self.layout(),
+            content: Content::Bodies(body_states(&self.state, &filter.bodies)?),
+        })
+    }
+
     /// Restores a snapshot from this world (or one built with the same tick rate and substeps).
+    ///
+    /// A full snapshot replaces the whole state. A body-state snapshot sets the tick and each of
+    /// its bodies' state, and leaves every other body as it is; each of its bodies and joints
+    /// must still exist with the same kind, or nothing changes and it is
+    /// [`PhysicsError::SnapshotMismatch`].
     pub fn restore(&mut self, snapshot: &PhysicsSnapshot) -> Result<(), PhysicsError> {
         if snapshot.layout != self.layout() {
             return Err(PhysicsError::SnapshotMismatch);
         }
-        self.state = (*snapshot.state).clone();
-        self.pipeline = rp::PhysicsPipeline::new();
+        match &snapshot.content {
+            Content::Full(state) => {
+                self.state = (**state).clone();
+                self.pipeline = rp::PhysicsPipeline::new();
+            }
+            Content::Bodies(states) => self.restore_bodies(states)?,
+        }
+        self.state.tick = snapshot.tick;
         self.events.clear();
         self.invalidate(true);
+        Ok(())
+    }
+
+    fn restore_bodies(&mut self, states: &BodyStates) -> Result<(), PhysicsError> {
+        for s in &states.bodies {
+            let fits = self
+                .state
+                .body_meta
+                .get(&s.handle)
+                .is_some_and(|m| m.kind == s.kind)
+                && self.state.bodies.get(raw_body(s.handle)).is_some();
+            if !fits {
+                return Err(PhysicsError::SnapshotMismatch);
+            }
+        }
+        if states
+            .joints
+            .iter()
+            .any(|j| self.state.impulse_joints.get(raw_joint(*j)).is_none())
+        {
+            return Err(PhysicsError::SnapshotMismatch);
+        }
+        for s in &states.bodies {
+            let st = &mut self.state;
+            let Some(rb) = st.bodies.get_mut(raw_body(s.handle)) else {
+                continue;
+            };
+            rb.set_position(pose(s.translation, s.rotation), false);
+            if s.kind == BodyKind::Kinematic {
+                rb.set_next_kinematic_position(pose(s.next_translation, s.next_rotation));
+            }
+            if s.kind != BodyKind::Static {
+                rb.reset_forces(false);
+                rb.reset_torques(false);
+                if s.sleeping {
+                    rb.sleep();
+                } else {
+                    rb.wake_up(false);
+                    rb.set_linvel(v3(s.linvel), false);
+                    rb.set_angvel(v3(s.angvel), false);
+                }
+                rb.activation_mut().time_since_can_sleep = s.time_since_can_sleep;
+            }
+            if let Some(meta) = st.body_meta.get_mut(&s.handle) {
+                meta.sleeping = s.sleeping;
+            }
+            match s.moved {
+                Some(m) => st.moves.insert(s.handle, m),
+                None => st.moves.remove(&s.handle),
+            };
+        }
         Ok(())
     }
 

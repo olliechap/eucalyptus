@@ -20,8 +20,11 @@
   `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
   Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
   (PHYS-02, review).
+- Body-state snapshots with a filter (all, moving, or listed bodies) and the versioned binary
+  `MPSN` format, read without panics; filtered restore leaves other bodies alone (PHYS-07,
+  review).
 - **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
-  cooking, the binary snapshot format and filter, D6 joints, island and BVH debug draw, allocation-free
+  cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 16 keys, 8 live.
 
@@ -171,7 +174,7 @@ allocation added to the step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** `PhysicsSnapshot` has a versioned binary format and a filter (only bodies a rollback needs),
 for prediction's rollback budget.

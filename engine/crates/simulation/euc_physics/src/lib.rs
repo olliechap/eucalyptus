@@ -30,6 +30,7 @@ pub mod planar;
 mod query;
 mod ragdoll;
 pub mod serde_math;
+pub mod snapshot;
 mod types;
 mod world;
 
@@ -50,6 +51,10 @@ pub use query::{
     RayHit, SceneQuery, SweepHit,
 };
 pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
+pub use snapshot::{
+    BodySelection, BodyState, PhysicsSnapshotFilter, MAX_SNAPSHOT_BODIES, SNAPSHOT_MAGIC,
+    SNAPSHOT_VERSION,
+};
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
     CollisionMatrix, CombineMode, JointDesc, JointHandle, JointKind, LayerMask, MassProps,
