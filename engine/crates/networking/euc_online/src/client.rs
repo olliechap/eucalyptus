@@ -114,9 +114,11 @@ pub enum CallPoll {
 /// implements it in process.
 pub trait OnlineTransport {
     /// Queues a call to `method` with an encoded request and, after a login, the auth token.
-    /// Past `deadline` the transport forgets the call and its reply, whether or not anyone
-    /// polls it, so a dropped [`Call`] holds nothing for long. gRPC-Web sends it as the
-    /// `grpc-timeout` header.
+    /// A call with no reply by `deadline` is forgotten then, whether or not anyone polls it. A
+    /// reply that arrived by `deadline` is kept until it is polled or cancelled, or until
+    /// [`REPLY_LINGER`] past the deadline, so a late poll still gets it and a dropped [`Call`]
+    /// holds nothing for long. A forgotten call polls as `Ready(Err(Cancelled))`. gRPC-Web
+    /// sends the deadline as the `grpc-timeout` header.
     fn start(
         &mut self,
         method: Method,
@@ -132,6 +134,11 @@ pub trait OnlineTransport {
 
 /// How long a call may wait for its reply before it fails with [`OnlineError::Timeout`].
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long past its deadline a transport keeps a reply that arrived in time but has not been
+/// polled, so an owner that stalls (a loading hitch) still gets a login or an allocation the
+/// service answered.
+pub const REPLY_LINGER: Duration = Duration::from_secs(10);
 
 /// Reads a reply's bytes; may store the auth token a login returned.
 type Decode<R> = fn(&[u8], &mut Option<Vec<u8>>) -> Result<R, OnlineError>;
@@ -287,13 +294,19 @@ impl<T: OnlineTransport> OnlineClient<T> {
     }
 
     /// Polls a call as of `now`. Ready once, with the reply or the error; after that every
-    /// poll is `Ready(Err(Cancelled))`. Past its deadline the call is cancelled on the
-    /// transport and fails with [`OnlineError::Timeout`].
+    /// poll is `Ready(Err(Cancelled))`. A reply that arrived by the deadline is returned even
+    /// when the poll comes later. With no reply by its deadline, the call is cancelled on the
+    /// transport (or the transport has forgotten it) and fails with [`OnlineError::Timeout`].
     pub fn poll_at<R>(&mut self, call: &mut Call<R>, now: Instant) -> Poll<Result<R, OnlineError>> {
         if call.finished {
             return Poll::Ready(Err(OnlineError::Cancelled));
         }
         match self.transport.poll(call.id) {
+            // The transport forgot a call this client never cancelled: no reply came in time.
+            CallPoll::Ready(Err(OnlineError::Cancelled)) if now >= call.deadline => {
+                call.finished = true;
+                Poll::Ready(Err(OnlineError::Timeout))
+            }
             CallPoll::Ready(result) => {
                 call.finished = true;
                 Poll::Ready(result.and_then(|bytes| (call.decode)(&bytes, &mut self.auth)))

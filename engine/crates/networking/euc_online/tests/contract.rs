@@ -240,8 +240,8 @@ fn replies_are_polled_time_out_and_cancel() {
     assert_eq!(client.transport().in_flight(), 0);
     assert_eq!(client.transport().cancelled(), 2);
 
-    // A dropped call is abandoned: the transport holds it until its deadline, then forgets it
-    // whether or not anyone polls it.
+    // A dropped call is abandoned: with no reply, the transport holds it until its deadline,
+    // then forgets it whether or not anyone polls it.
     let call = client.create_party().unwrap();
     let deadline = call.deadline();
     drop(call);
@@ -253,6 +253,62 @@ fn replies_are_polled_time_out_and_cancel() {
     client.transport_mut().reap(deadline);
     assert_eq!(client.transport().in_flight(), 0);
     assert_eq!(client.transport().cancelled(), 2);
+}
+
+#[test]
+fn a_reply_in_time_survives_a_late_poll() {
+    let mut client = OnlineClient::with_timeout(fake(), Duration::from_secs(5));
+
+    // The reply arrives at once; the owner stalls past the deadline, and still gets it.
+    let mut call = client.login(dev("late")).unwrap();
+    let deadline = call.deadline();
+    client
+        .transport_mut()
+        .reap(deadline + Duration::from_secs(1));
+    assert!(matches!(
+        client.poll_at(&mut call, deadline + Duration::from_secs(1)),
+        Poll::Ready(Ok(_))
+    ));
+
+    // A reply that arrives after a few polls, still by the deadline, is kept too.
+    client.transport_mut().set_latency_polls(2);
+    let mut call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    let early = deadline - Duration::from_secs(1);
+    assert!(client.poll_at(&mut call, early).is_pending());
+    assert!(client.poll_at(&mut call, early).is_pending());
+    client.transport_mut().reap(deadline);
+    assert!(matches!(
+        client.poll_at(&mut call, deadline),
+        Poll::Ready(Ok(_))
+    ));
+
+    // No reply by the deadline: the transport forgets the call, and the client says Timeout,
+    // not Cancelled.
+    client.transport_mut().set_latency_polls(5);
+    let mut call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 0);
+    assert_eq!(
+        client.poll_at(&mut call, deadline),
+        Poll::Ready(Err(OnlineError::Timeout))
+    );
+    assert_eq!(client.transport().cancelled(), 0);
+
+    // An abandoned reply is kept for the linger past its deadline, then forgotten.
+    client.transport_mut().set_latency_polls(0);
+    let call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    drop(call);
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 1);
+    client
+        .transport_mut()
+        .reap(deadline + REPLY_LINGER - Duration::from_millis(1));
+    assert_eq!(client.transport().in_flight(), 1);
+    client.transport_mut().reap(deadline + REPLY_LINGER);
+    assert_eq!(client.transport().in_flight(), 0);
 }
 
 /// A transport that answers every call with fixed bytes.
@@ -343,6 +399,29 @@ fn bad_replies_are_errors_not_panics() {
         accept(w.encode_to_vec()),
         Err(OnlineError::BadReply(_))
     ));
+    // Account ids of any length but 16 are refused, in a profile and in a session's players.
+    for len in [0, 8, 15, 17] {
+        let mut w = euc_online::wire::PlayerProfile::from(&profile());
+        w.account = vec![1; len];
+        let mut client = OnlineClient::new(Canned(
+            euc_online::wire::LoginResponse {
+                profile: Some(w),
+                auth_token: vec![1],
+            }
+            .encode_to_vec(),
+        ));
+        assert_eq!(
+            run!(client, client.login(dev("x")).unwrap()).unwrap_err(),
+            OnlineError::BadReply(format!("account is {len} bytes, not 16"))
+        );
+        assert!(!client.is_logged_in());
+        let mut session = euc_online::wire::Session::from(&session());
+        session.players.push(vec![2; len]);
+        assert_eq!(
+            Session::try_from(session).unwrap_err(),
+            OnlineError::BadReply(format!("account is {len} bytes, not 16"))
+        );
+    }
     // A login with no auth token does not log the client in.
     let mut client = OnlineClient::new(Canned(
         euc_online::wire::LoginResponse {
@@ -366,6 +445,17 @@ fn logged_in(bytes: Vec<u8>) -> OnlineClient<Canned> {
     run!(client, client.login(dev("x")).unwrap()).unwrap();
     client.transport_mut().0 = bytes;
     client
+}
+
+fn session() -> Session {
+    Session {
+        id: SessionId(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
+        mode: ModeId(1),
+        region: RegionId("eu-west".into()),
+        tick_hz: 60,
+        player_cap: 150,
+        players: vec![AccountId(1), AccountId(u128::MAX)],
+    }
 }
 
 fn profile() -> PlayerProfile {
@@ -441,14 +531,7 @@ fn every_type_survives_the_wire() {
         allocation()
     );
     assert_eq!(round_trip::<_, wire::PlayerProfile>(&profile()), profile());
-    let session = Session {
-        id: SessionId(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
-        mode: ModeId(1),
-        region: RegionId("eu-west".into()),
-        tick_hz: 60,
-        player_cap: 150,
-        players: vec![AccountId(1), AccountId(u128::MAX)],
-    };
+    let session = session();
     assert_eq!(round_trip::<_, wire::Session>(&session), session);
     let config = MatchConfig {
         session: session.clone(),

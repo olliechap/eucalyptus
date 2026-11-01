@@ -21,7 +21,10 @@ mod types;
 #[doc(hidden)]
 pub mod wire;
 
-pub use client::{Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode};
+pub use client::{
+    Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
+    REPLY_LINGER,
+};
 pub use fake::{FakeConfig, FakeOnline};
 pub use types::{
     AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest, MatchResult,

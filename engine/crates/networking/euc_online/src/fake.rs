@@ -8,7 +8,7 @@ use std::time::Instant;
 use euc_transport::{ClientId, Key, TokenMinter, USER_DATA_BYTES};
 use prost::Message;
 
-use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode};
+use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY_LINGER};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
     wire, AccountId, ImageDigest, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformLink,
@@ -72,11 +72,29 @@ pub struct FakeOnline {
     next_client: u64,
 }
 
-/// A call in flight: polls left before its reply, the reply, and when the transport forgets it.
+/// A call in flight: polls left before its reply arrives (`u32::MAX` never), the reply, and its
+/// deadline.
 struct FakeCall {
     polls: u32,
     reply: Result<Vec<u8>, OnlineError>,
     deadline: Instant,
+}
+
+impl FakeCall {
+    /// Whether the reply has arrived. It can only arrive while the call is kept, so by its
+    /// deadline: `start` and `poll` reap first.
+    fn arrived(&self) -> bool {
+        self.polls == 0
+    }
+
+    /// Whether the transport still keeps the call at `now`.
+    fn kept_at(&self, now: Instant) -> bool {
+        if self.arrived() {
+            now < self.deadline + REPLY_LINGER
+        } else {
+            now < self.deadline
+        }
+    }
 }
 
 impl FakeOnline {
@@ -122,10 +140,11 @@ impl FakeOnline {
         self.calls.len()
     }
 
-    /// Forgets every call whose deadline is at or before `now`, as a real transport does whether
-    /// or not anyone polls it. `start` and `poll` do this against the clock.
+    /// Forgets, as of `now`, every call with no reply by its deadline, and every reply left
+    /// unpolled [`REPLY_LINGER`] past its deadline, as a real transport does whether or not
+    /// anyone polls. `start` and `poll` do this against the clock.
     pub fn reap(&mut self, now: Instant) {
-        self.calls.retain(|_, call| call.deadline > now);
+        self.calls.retain(|_, call| call.kept_at(now));
     }
 
     fn reap_now(&mut self) {
@@ -341,7 +360,7 @@ impl OnlineTransport for FakeOnline {
         let Some(fake) = self.calls.get_mut(&call) else {
             return CallPoll::Ready(Err(OnlineError::Cancelled));
         };
-        if fake.polls > 0 {
+        if !fake.arrived() {
             if fake.polls != u32::MAX {
                 fake.polls -= 1;
             }
