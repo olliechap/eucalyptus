@@ -12,8 +12,15 @@
 //! ```
 //!
 //! Open and Watching are live: new events and scores for the same subject in the same match go to
-//! the live case. Dismissed, RestrictRequested and BanRequested take no new evidence; a later
-//! event opens a new case. A model score opens or updates a case but never restricts or bans.
+//! the live case. A (match, subject) has at most one live case: every move into a live status
+//! (filing, `Watch`, `Reopen`) keeps it. Dismissed, RestrictRequested and BanRequested take no new
+//! evidence; a later event opens a new case. A model score opens or updates a case but never
+//! restricts or bans. Every move a person or a rule makes is kept in the case's decisions, with
+//! who made it.
+//!
+//! A case file is RON ([`ReviewCase::to_ron`], [`ReviewCase::from_ron`]) with a `version`; a
+//! reader refuses a newer file before it reads the body, and fields added later are
+//! `#[serde(default)]`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,6 +32,12 @@ use crate::event::{ModelScore, Severity, SubjectId, ViolationEvent, ViolationKin
 
 /// The most events one case keeps. Later events are counted in `ReviewCase::events_dropped`.
 pub const MAX_CASE_EVENTS: usize = 64;
+
+/// The most decisions one case keeps. Later ones are counted in `ReviewCase::decisions_dropped`.
+pub const MAX_CASE_DECISIONS: usize = 32;
+
+/// The case file version this crate writes. It reads this and older versions.
+pub const CASE_FILE_VERSION: u16 = 1;
 
 /// A match's guid. Online services stores the same value on its `Session`; this crate does not
 /// depend on `euc_online`. Written in RON as 32 hex digits.
@@ -95,8 +108,28 @@ pub enum CaseAction {
     RequestBan,
 }
 
+/// Who moved a case or asked for enforcement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestOrigin {
+    /// A person's decision through [`CaseBook::decide`].
+    Person,
+    /// [`CaseBook::record`]: a `Restrict` event of an auto-restrictable kind with
+    /// `anticheat.auto_restrict` on. `code` is the event's reason code.
+    AutoRule { kind: ViolationKind, code: u16 },
+}
+
+/// One move of a case's status, in the order made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseDecision {
+    pub to: CaseStatus,
+    pub origin: RequestOrigin,
+    pub at_tick: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReviewCase {
+    /// The case file version ([`CASE_FILE_VERSION`]).
+    pub version: u16,
     pub id: CaseId,
     pub subject: SubjectId,
     pub match_id: MatchId,
@@ -107,12 +140,35 @@ pub struct ReviewCase {
     /// The highest model score recorded on the case.
     pub score: Option<ModelScore>,
     pub replay: ReplaySpan,
+    /// The first [`MAX_CASE_DECISIONS`] moves of its status, by a person or a rule.
+    #[serde(default)]
+    pub decisions: Vec<CaseDecision>,
+    #[serde(default)]
+    pub decisions_dropped: u32,
+}
+
+/// What a case file's reader reads first, whatever the version.
+#[derive(Deserialize)]
+struct CaseFileHeader {
+    version: u16,
+}
+
+/// Why a case file was not read or written.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum CaseFileError {
+    #[error("case file version {0} is newer than this reader ({CASE_FILE_VERSION})")]
+    Newer(u16),
+    #[error("case file: {0}")]
+    Ron(String),
+    #[error("case file: {0}")]
+    Invalid(CaseError),
 }
 
 impl ReviewCase {
     /// A new open case with no evidence yet, for a person or a report to fill.
     pub fn new(subject: SubjectId, match_id: MatchId, at_tick: u64) -> Self {
         Self {
+            version: CASE_FILE_VERSION,
             id: CaseId(0),
             subject,
             match_id,
@@ -125,6 +181,61 @@ impl ReviewCase {
                 tick_start: at_tick,
                 tick_end: at_tick,
             },
+            decisions: Vec::new(),
+            decisions_dropped: 0,
+        }
+    }
+
+    /// The case as RON.
+    pub fn to_ron(&self) -> Result<String, CaseFileError> {
+        euc_reflect::to_ron(self).map_err(|err| CaseFileError::Ron(err.to_string()))
+    }
+
+    /// Reads a case file: refuses a newer version before reading the body, then checks the case
+    /// ([`ReviewCase::check`]).
+    pub fn from_ron(text: &str) -> Result<Self, CaseFileError> {
+        let header: CaseFileHeader =
+            euc_reflect::from_ron(text).map_err(|err| CaseFileError::Ron(err.to_string()))?;
+        if header.version > CASE_FILE_VERSION {
+            return Err(CaseFileError::Newer(header.version));
+        }
+        let case: Self =
+            euc_reflect::from_ron(text).map_err(|err| CaseFileError::Ron(err.to_string()))?;
+        case.check().map_err(CaseFileError::Invalid)?;
+        Ok(case)
+    }
+
+    /// Checks what any case must hold: a version this crate reads, at most [`MAX_CASE_EVENTS`]
+    /// events and [`MAX_CASE_DECISIONS`] decisions, every event about the case's subject, and a
+    /// score in 0..=1.
+    pub fn check(&self) -> Result<(), CaseError> {
+        if self.version > CASE_FILE_VERSION {
+            return Err(CaseError::NewerVersion(self.version));
+        }
+        if self.events.len() > MAX_CASE_EVENTS {
+            return Err(CaseError::TooManyEvents(self.events.len()));
+        }
+        if self.decisions.len() > MAX_CASE_DECISIONS {
+            return Err(CaseError::TooManyDecisions(self.decisions.len()));
+        }
+        if let Some(event) = self.events.iter().find(|e| e.subject != self.subject) {
+            return Err(CaseError::OtherSubject(event.subject));
+        }
+        if let Some(score) = self.score.filter(|s| !score_in_range(s.value)) {
+            return Err(CaseError::ScoreOutOfRange(score.value));
+        }
+        Ok(())
+    }
+
+    fn decided(&mut self, to: CaseStatus, origin: RequestOrigin, at_tick: u64) {
+        if self.decisions.len() < MAX_CASE_DECISIONS {
+            self.decisions.push(CaseDecision {
+                to,
+                origin,
+                at_tick,
+            });
+        } else {
+            self.decisions_dropped = self.decisions_dropped.saturating_add(1);
         }
     }
 
@@ -141,10 +252,15 @@ impl ReviewCase {
 /// Online services applies this; this crate does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnforcementRequest {
+    /// The case's match: case ids count per server, so (match, case) names a case anywhere.
+    pub match_id: MatchId,
     pub case_id: CaseId,
     pub subject: SubjectId,
     pub action: EnforcementAction,
-    /// How long a restriction lasts; `None` leaves it to online services' policy.
+    /// A person's decision, or the rule that restricted automatically.
+    pub origin: RequestOrigin,
+    /// How long a restriction lasts; `None` leaves it to online services' policy, which for an
+    /// automatic restriction (`origin` is `AutoRule`) is its automatic-restriction policy.
     pub expires_s: Option<u64>,
 }
 
@@ -154,7 +270,7 @@ pub enum EnforcementAction {
     BanRequest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 pub enum CaseError {
     #[error("no case {0:?}")]
     UnknownCase(CaseId),
@@ -163,6 +279,22 @@ pub enum CaseError {
         from: CaseStatus,
         action: CaseAction,
     },
+    /// The subject already has another live case in the match.
+    #[error("{0:?} is already the live case for the subject")]
+    LiveCaseExists(CaseId),
+    /// A filed case must be `Open`: enforcement states come only from decisions and rules.
+    #[error("a filed case must be Open, not {0:?}")]
+    NotOpen(CaseStatus),
+    #[error("{0} events is more than a case keeps")]
+    TooManyEvents(usize),
+    #[error("{0} decisions is more than a case keeps")]
+    TooManyDecisions(usize),
+    #[error("an event about {0:?} is not the case's subject")]
+    OtherSubject(SubjectId),
+    #[error("model score {0} is outside 0..=1")]
+    ScoreOutOfRange(f32),
+    #[error("case version {0} is newer than this crate's")]
+    NewerVersion(u16),
 }
 
 /// What the case book reads from the settings (`AntiCheatSettings::case_policy`).
@@ -181,7 +313,9 @@ impl Default for CasePolicy {
     }
 }
 
-/// Counters the case book keeps, published to diagnostics by [`CaseBook::publish`].
+/// Counters the case book keeps, published to diagnostics by [`CaseBook::publish`]. They are
+/// cumulative since the book started and published as gauges; rates such as violations per
+/// minute are derived downstream.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CaseCounts {
     /// Events recorded, by [`ViolationKind::ALL`] order.
@@ -238,7 +372,8 @@ impl CaseBook {
     pub fn record(&mut self, match_id: MatchId, event: ViolationEvent) -> Option<CaseId> {
         let kind = event.kind;
         let severity = event.severity;
-        self.counts.violations[kind_index(kind)] += 1;
+        let (code, at_tick) = (event.detail.code, event.at_tick);
+        self.counts.violations[kind.index()] += 1;
         if severity == Severity::Info {
             return None;
         }
@@ -246,15 +381,21 @@ impl CaseBook {
         let case = self.cases.get_mut(&id).expect("live case");
         case.push(event);
         case.status = CaseStatus::Open;
+        // The one gate for restricting without a person.
         if severity == Severity::Restrict && self.policy.auto_restrict && kind.auto_restrictable() {
-            self.request(id, EnforcementAction::RestrictMatchmaking);
+            self.request(
+                id,
+                EnforcementAction::RestrictMatchmaking,
+                RequestOrigin::AutoRule { kind, code },
+                at_tick,
+            );
         }
         Some(id)
     }
 
-    /// Records a model score. A finite score above `anticheat.model_threshold` goes to the
+    /// Records a model score. A score in 0..=1 above `anticheat.model_threshold` goes to the
     /// subject's live case (opening one), keeps the case's highest score, and opens a `Watching`
-    /// case again. A score never restricts or bans.
+    /// case again; any other score is refused. A score never restricts or bans.
     pub fn record_score(
         &mut self,
         match_id: MatchId,
@@ -262,7 +403,7 @@ impl CaseBook {
         at_tick: u64,
         score: ModelScore,
     ) -> Option<CaseId> {
-        if !score.value.is_finite() || score.value <= self.policy.model_threshold {
+        if !score_in_range(score.value) || score.value <= self.policy.model_threshold {
             return None;
         }
         self.counts.scores_over_threshold += 1;
@@ -277,54 +418,87 @@ impl CaseBook {
     }
 
     /// Files a case made outside the book, such as from a player report or an exploit hunter's
-    /// finding, and gives it the next id. If it is live and its subject has no live case in the
-    /// match, it becomes that subject's live case.
-    pub fn open_case(&mut self, mut case: ReviewCase) -> CaseId {
-        let id = self.next_case_id();
-        case.id = id;
-        let key = (case.match_id, case.subject);
-        if case.status.is_live() && !self.live.contains_key(&key) {
-            self.live.insert(key, id);
+    /// finding. It must be `Open`, with no decisions, and pass [`ReviewCase::check`]; its replay
+    /// span is rebuilt from its events. If the subject already has a live case in the match, the
+    /// filed case's events and score merge into it and its id is returned; otherwise the filed
+    /// case gets the next id and becomes the live case.
+    pub fn open_case(&mut self, mut case: ReviewCase) -> Result<CaseId, CaseError> {
+        if case.status != CaseStatus::Open {
+            return Err(CaseError::NotOpen(case.status));
         }
-        self.cases.insert(id, case);
-        self.counts.cases_opened += 1;
-        id
+        if !case.decisions.is_empty() {
+            return Err(CaseError::TooManyDecisions(case.decisions.len()));
+        }
+        case.check()?;
+        if let Some((first, rest)) = case.events.split_first() {
+            let mut span = ReplaySpan {
+                replay_id: case.replay.replay_id,
+                tick_start: first.at_tick,
+                tick_end: first.at_tick,
+            };
+            for event in rest {
+                span.cover(event.at_tick);
+            }
+            case.replay = span;
+        }
+        let key = (case.match_id, case.subject);
+        if let Some(&live) = self.live.get(&key) {
+            let into = self.cases.get_mut(&live).expect("live case");
+            into.replay.cover(case.replay.tick_start);
+            into.replay.cover(case.replay.tick_end);
+            for event in case.events {
+                into.push(event);
+            }
+            into.events_dropped = into.events_dropped.saturating_add(case.events_dropped);
+            if let Some(score) = case.score
+                && into.score.is_none_or(|old| score.value > old.value)
+            {
+                into.score = Some(score);
+            }
+            into.status = CaseStatus::Open;
+            return Ok(live);
+        }
+        Ok(self.file(case))
     }
 
-    /// Applies a person's decision. `RequestRestrict` and `RequestBan` queue an
-    /// [`EnforcementRequest`], which is also returned.
+    /// Applies a person's decision at `at_tick`. `RequestRestrict` and `RequestBan` queue an
+    /// [`EnforcementRequest`], which is also returned. A move into a live status is refused
+    /// while another case is the subject's live case in the match.
     pub fn decide(
         &mut self,
         id: CaseId,
         action: CaseAction,
+        at_tick: u64,
     ) -> Result<Option<EnforcementRequest>, CaseError> {
         let case = self.cases.get(&id).ok_or(CaseError::UnknownCase(id))?;
         let from = case.status;
         let key = (case.match_id, case.subject);
+        let person = RequestOrigin::Person;
         let to = match (from, action) {
             (CaseStatus::Open, CaseAction::Watch) => CaseStatus::Watching,
             (CaseStatus::Open | CaseStatus::Watching, CaseAction::Dismiss) => CaseStatus::Dismissed,
-            (CaseStatus::Dismissed, CaseAction::Reopen) => {
-                // Another case may have become live for the subject since; it keeps that role.
-                if self.live.contains_key(&key) {
-                    return Err(CaseError::Transition { from, action });
-                }
-                CaseStatus::Open
-            }
+            (CaseStatus::Dismissed, CaseAction::Reopen) => CaseStatus::Open,
             (CaseStatus::Open | CaseStatus::Watching, CaseAction::RequestRestrict) => {
-                return Ok(Some(
-                    self.request(id, EnforcementAction::RestrictMatchmaking),
-                ));
+                let action = EnforcementAction::RestrictMatchmaking;
+                return Ok(Some(self.request(id, action, person, at_tick)));
             }
             (
                 CaseStatus::Open | CaseStatus::Watching | CaseStatus::RestrictRequested,
                 CaseAction::RequestBan,
             ) => {
-                return Ok(Some(self.request(id, EnforcementAction::BanRequest)));
+                let action = EnforcementAction::BanRequest;
+                return Ok(Some(self.request(id, action, person, at_tick)));
             }
             _ => return Err(CaseError::Transition { from, action }),
         };
-        self.set_status(id, to);
+        // One live case per (match, subject): a case that took the slot keeps it.
+        if to.is_live()
+            && let Some(&live) = self.live.get(&key)
+            && live != id
+        {
+            return Err(CaseError::LiveCaseExists(live));
+        }
+        self.set_status(id, to, person, at_tick);
         Ok(None)
     }
 
@@ -377,12 +551,24 @@ impl CaseBook {
         if let Some(id) = self.live.get(&(match_id, subject)) {
             return *id;
         }
-        self.open_case(ReviewCase::new(subject, match_id, at_tick))
+        self.file(ReviewCase::new(subject, match_id, at_tick))
     }
 
-    fn set_status(&mut self, id: CaseId, to: CaseStatus) {
+    /// Gives an `Open` case the next id and makes it the live case; the slot must be free.
+    fn file(&mut self, mut case: ReviewCase) -> CaseId {
+        let id = self.next_case_id();
+        case.id = id;
+        self.live.insert((case.match_id, case.subject), id);
+        self.cases.insert(id, case);
+        self.counts.cases_opened += 1;
+        id
+    }
+
+    /// Moves a case; the caller has checked that a move into a live status takes a free slot.
+    fn set_status(&mut self, id: CaseId, to: CaseStatus, origin: RequestOrigin, at_tick: u64) {
         let case = self.cases.get_mut(&id).expect("known case");
         case.status = to;
+        case.decided(to, origin, at_tick);
         let key = (case.match_id, case.subject);
         if to.is_live() {
             self.live.insert(key, id);
@@ -391,7 +577,13 @@ impl CaseBook {
         }
     }
 
-    fn request(&mut self, id: CaseId, action: EnforcementAction) -> EnforcementRequest {
+    fn request(
+        &mut self,
+        id: CaseId,
+        action: EnforcementAction,
+        origin: RequestOrigin,
+        at_tick: u64,
+    ) -> EnforcementRequest {
         let (to, counter) = match action {
             EnforcementAction::RestrictMatchmaking => (
                 CaseStatus::RestrictRequested,
@@ -402,11 +594,14 @@ impl CaseBook {
             }
         };
         *counter += 1;
-        self.set_status(id, to);
+        self.set_status(id, to, origin, at_tick);
+        let case = &self.cases[&id];
         let request = EnforcementRequest {
+            match_id: case.match_id,
             case_id: id,
-            subject: self.cases[&id].subject,
+            subject: case.subject,
             action,
+            origin,
             expires_s: None,
         };
         self.enforcement.push(request);
@@ -414,11 +609,8 @@ impl CaseBook {
     }
 }
 
-fn kind_index(kind: ViolationKind) -> usize {
-    ViolationKind::ALL
-        .iter()
-        .position(|k| *k == kind)
-        .expect("every kind is in ALL")
+fn score_in_range(value: f32) -> bool {
+    (0.0..=1.0).contains(&value)
 }
 
 impl fmt::Display for CaseId {

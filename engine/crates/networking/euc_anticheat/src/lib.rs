@@ -12,8 +12,9 @@ mod event;
 mod settings;
 
 pub use case::{
-    CaseAction, CaseBook, CaseCounts, CaseError, CaseId, CasePolicy, CaseStatus, EnforcementAction,
-    EnforcementRequest, MatchId, ReplaySpan, ReviewCase, MAX_CASE_EVENTS,
+    CaseAction, CaseBook, CaseCounts, CaseDecision, CaseError, CaseFileError, CaseId, CasePolicy,
+    CaseStatus, EnforcementAction, EnforcementRequest, MatchId, ReplaySpan, RequestOrigin,
+    ReviewCase, CASE_FILE_VERSION, MAX_CASE_DECISIONS, MAX_CASE_EVENTS,
 };
 pub use event::{ModelScore, Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
 pub use settings::AntiCheatSettings;

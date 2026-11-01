@@ -1,9 +1,10 @@
 //! The case state machine (ACHT-01).
 
 use euc_anticheat::{
-    AntiCheatSettings, CaseAction, CaseBook, CaseError, CasePolicy, CaseStatus, EnforcementAction,
-    MatchId, ModelScore, ReviewCase, Severity, SubjectId, ViolationDetail, ViolationEvent,
-    ViolationKind, MAX_CASE_EVENTS,
+    AntiCheatSettings, CaseAction, CaseBook, CaseDecision, CaseError, CaseFileError, CaseId,
+    CasePolicy, CaseStatus, EnforcementAction, MatchId, ModelScore, RequestOrigin, ReviewCase,
+    Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind, CASE_FILE_VERSION,
+    MAX_CASE_DECISIONS, MAX_CASE_EVENTS,
 };
 use euc_diagnostics::Metrics;
 use euc_reflect::settings::Values;
@@ -86,14 +87,14 @@ fn new_evidence_reopens_a_watched_case() {
     let id = book
         .record(MATCH, event(1, ALICE, ViolationKind::Rpc, Severity::Review))
         .unwrap();
-    assert_eq!(book.decide(id, CaseAction::Watch), Ok(None));
+    assert_eq!(book.decide(id, CaseAction::Watch, 9), Ok(None));
     assert_eq!(book.case(id).unwrap().status, CaseStatus::Watching);
     assert_eq!(
         book.record(MATCH, event(2, ALICE, ViolationKind::Rpc, Severity::Review)),
         Some(id)
     );
     assert_eq!(book.case(id).unwrap().status, CaseStatus::Open);
-    book.decide(id, CaseAction::Watch).unwrap();
+    book.decide(id, CaseAction::Watch, 9).unwrap();
     assert_eq!(book.record_score(MATCH, ALICE, 3, score(0.99)), Some(id));
     assert_eq!(book.case(id).unwrap().status, CaseStatus::Open);
 }
@@ -184,31 +185,31 @@ fn people_decide_every_transition() {
         )
         .unwrap();
     assert_eq!(
-        book.decide(id, CaseAction::Reopen),
+        book.decide(id, CaseAction::Reopen, 9),
         Err(CaseError::Transition {
             from: CaseStatus::Open,
             action: CaseAction::Reopen
         })
     );
-    book.decide(id, CaseAction::Dismiss).unwrap();
+    book.decide(id, CaseAction::Dismiss, 9).unwrap();
     assert_eq!(book.live_case_of(MATCH, ALICE), None);
-    assert!(book.decide(id, CaseAction::Watch).is_err());
-    book.decide(id, CaseAction::Reopen).unwrap();
+    assert!(book.decide(id, CaseAction::Watch, 9).is_err());
+    book.decide(id, CaseAction::Reopen, 9).unwrap();
     assert_eq!(book.live_case_of(MATCH, ALICE), Some(id));
     let restrict = book
-        .decide(id, CaseAction::RequestRestrict)
+        .decide(id, CaseAction::RequestRestrict, 9)
         .unwrap()
         .unwrap();
     assert_eq!(restrict.action, EnforcementAction::RestrictMatchmaking);
-    assert!(book.decide(id, CaseAction::RequestRestrict).is_err());
-    assert!(book.decide(id, CaseAction::Dismiss).is_err());
-    let ban = book.decide(id, CaseAction::RequestBan).unwrap().unwrap();
+    assert!(book.decide(id, CaseAction::RequestRestrict, 9).is_err());
+    assert!(book.decide(id, CaseAction::Dismiss, 9).is_err());
+    let ban = book.decide(id, CaseAction::RequestBan, 9).unwrap().unwrap();
     assert_eq!(ban.action, EnforcementAction::BanRequest);
     assert_eq!(book.case(id).unwrap().status, CaseStatus::BanRequested);
-    assert!(book.decide(id, CaseAction::RequestBan).is_err());
+    assert!(book.decide(id, CaseAction::RequestBan, 9).is_err());
     assert_eq!(book.take_enforcement(), vec![restrict, ban]);
     assert_eq!(
-        book.decide(euc_anticheat::CaseId(99), CaseAction::Watch),
+        book.decide(euc_anticheat::CaseId(99), CaseAction::Watch, 9),
         Err(CaseError::UnknownCase(euc_anticheat::CaseId(99)))
     );
 }
@@ -219,11 +220,11 @@ fn reopen_refused_while_another_case_is_live() {
     let first = book
         .record(MATCH, event(1, ALICE, ViolationKind::Rpc, Severity::Review))
         .unwrap();
-    book.decide(first, CaseAction::Dismiss).unwrap();
+    book.decide(first, CaseAction::Dismiss, 9).unwrap();
     let second = book
         .record(MATCH, event(2, ALICE, ViolationKind::Rpc, Severity::Review))
         .unwrap();
-    assert!(book.decide(first, CaseAction::Reopen).is_err());
+    assert!(book.decide(first, CaseAction::Reopen, 9).is_err());
     assert_eq!(book.live_case_of(MATCH, ALICE), Some(second));
 }
 
@@ -246,7 +247,7 @@ fn cases_keep_a_bounded_event_list() {
 #[test]
 fn filed_cases_get_ids() {
     let mut book = CaseBook::default();
-    let id = book.open_case(ReviewCase::new(BOB, MATCH, 100));
+    let id = book.open_case(ReviewCase::new(BOB, MATCH, 100)).unwrap();
     assert_eq!(book.live_case_of(MATCH, BOB), Some(id));
     assert_eq!(
         book.record(
@@ -268,9 +269,10 @@ fn case_files_round_trip_through_ron() {
         .unwrap();
     book.record_score(MATCH, ALICE, 9, score(0.995)).unwrap();
     let case = book.case(id).unwrap();
-    let text = ron::to_string(case).unwrap();
+    let text = case.to_ron().unwrap();
     assert!(text.contains("0123456789abcdef0011223344556677"), "{text}");
-    let back: ReviewCase = ron::from_str(&text).unwrap();
+    assert!(text.contains("version: 1"), "{text}");
+    let back = ReviewCase::from_ron(&text).unwrap();
     assert_eq!(&back, case);
     assert!(ron::from_str::<MatchId>("\"12\"").is_err());
 }
@@ -318,4 +320,273 @@ fn settings_read_and_clamp() {
     let policy = s.case_policy();
     assert!(!policy.auto_restrict);
     assert_eq!(policy.model_threshold, 0.9);
+}
+
+/// The auto-restrict list, pinned. Changing it needs a person's review (anti-cheat spec, Human
+/// review required; invariant 2): update this test only with that review.
+#[test]
+fn auto_restrict_list_is_exactly_movement_and_fire_rate() {
+    let listed: Vec<ViolationKind> = ViolationKind::ALL
+        .into_iter()
+        .filter(|k| k.auto_restrictable())
+        .collect();
+    assert_eq!(listed, [ViolationKind::Movement, ViolationKind::FireRate]);
+    for (n, kind) in ViolationKind::ALL.into_iter().enumerate() {
+        assert_eq!(kind.index(), n);
+        let mut book = CaseBook::default();
+        let id = book
+            .record(MATCH, event(5, ALICE, kind, Severity::Restrict))
+            .unwrap();
+        let requests = book.take_enforcement();
+        if kind.auto_restrictable() {
+            assert_eq!(requests.len(), 1, "{kind:?}");
+            assert_eq!(
+                requests[0].origin,
+                RequestOrigin::AutoRule { kind, code: 1 },
+                "{kind:?}"
+            );
+            assert_eq!(requests[0].match_id, MATCH);
+            assert_eq!(
+                book.case(id).unwrap().decisions,
+                [CaseDecision {
+                    to: CaseStatus::RestrictRequested,
+                    origin: RequestOrigin::AutoRule { kind, code: 1 },
+                    at_tick: 5,
+                }]
+            );
+        } else {
+            // Reports and every other kind wait for a person.
+            assert!(requests.is_empty(), "{kind:?}");
+            assert_eq!(book.case(id).unwrap().status, CaseStatus::Open);
+        }
+    }
+}
+
+#[test]
+fn a_person_s_decisions_are_recorded_as_theirs() {
+    let mut book = CaseBook::default();
+    let id = book
+        .record(MATCH, event(1, ALICE, ViolationKind::Rpc, Severity::Review))
+        .unwrap();
+    book.decide(id, CaseAction::Watch, 10).unwrap();
+    let request = book
+        .decide(id, CaseAction::RequestRestrict, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.origin, RequestOrigin::Person);
+    let to: Vec<(CaseStatus, RequestOrigin, u64)> = book
+        .case(id)
+        .unwrap()
+        .decisions
+        .iter()
+        .map(|d| (d.to, d.origin, d.at_tick))
+        .collect();
+    assert_eq!(
+        to,
+        [
+            (CaseStatus::Watching, RequestOrigin::Person, 10),
+            (CaseStatus::RestrictRequested, RequestOrigin::Person, 20),
+        ]
+    );
+}
+
+#[test]
+fn decisions_are_bounded() {
+    let mut book = CaseBook::default();
+    let id = book
+        .record(MATCH, event(1, ALICE, ViolationKind::Rpc, Severity::Review))
+        .unwrap();
+    for tick in 0..(MAX_CASE_DECISIONS as u64 + 5) {
+        book.decide(id, CaseAction::Watch, tick).unwrap();
+        book.record(
+            MATCH,
+            event(tick, ALICE, ViolationKind::Rpc, Severity::Review),
+        );
+    }
+    let case = book.case(id).unwrap();
+    assert_eq!(case.decisions.len(), MAX_CASE_DECISIONS);
+    assert_eq!(case.decisions_dropped, 5);
+}
+
+#[test]
+fn scores_outside_zero_to_one_are_refused() {
+    let mut book = CaseBook::default();
+    for bad in [5.0, 1.0001, -0.5, f32::INFINITY, f32::NAN] {
+        assert_eq!(
+            book.record_score(MATCH, ALICE, 1, score(bad)),
+            None,
+            "{bad}"
+        );
+    }
+    assert_eq!(book.cases().count(), 0);
+    assert_eq!(book.counts().scores_over_threshold, 0);
+    let mut filed = ReviewCase::new(ALICE, MATCH, 1);
+    filed.score = Some(score(2.0));
+    assert_eq!(book.open_case(filed), Err(CaseError::ScoreOutOfRange(2.0)));
+}
+
+/// Every move into a live status keeps one live case per (match, subject).
+#[test]
+fn one_live_case_per_match_and_subject() {
+    let mut book = CaseBook::default();
+    let live = book
+        .record(
+            MATCH,
+            event(10, ALICE, ViolationKind::Rpc, Severity::Review),
+        )
+        .unwrap();
+    // Filing on an occupied slot merges into the live case.
+    let mut filed = ReviewCase::new(ALICE, MATCH, 0);
+    filed.events = vec![
+        event(4, ALICE, ViolationKind::Report, Severity::Review),
+        event(30, ALICE, ViolationKind::Report, Severity::Review),
+    ];
+    filed.score = Some(score(0.999));
+    assert_eq!(book.open_case(filed), Ok(live));
+    let case = book.case(live).unwrap();
+    assert_eq!(case.events.len(), 3);
+    assert_eq!(case.score, Some(score(0.999)));
+    assert_eq!((case.replay.tick_start, case.replay.tick_end), (4, 30));
+    assert_eq!(book.counts().cases_opened, 1);
+    // Watch on the live case keeps the slot; there is no second live case to take it.
+    book.decide(live, CaseAction::Watch, 31).unwrap();
+    let live_cases = |b: &CaseBook| {
+        b.cases()
+            .filter(|c| c.subject == ALICE && c.match_id == MATCH && c.status.is_live())
+            .count()
+    };
+    assert_eq!(live_cases(&book), 1);
+    assert_eq!(book.live_case_of(MATCH, ALICE), Some(live));
+    // A dismissed case cannot come back over the live one.
+    book.decide(live, CaseAction::Dismiss, 32).unwrap();
+    let next = book
+        .record(
+            MATCH,
+            event(33, ALICE, ViolationKind::Rpc, Severity::Review),
+        )
+        .unwrap();
+    assert_eq!(
+        book.decide(live, CaseAction::Reopen, 34),
+        Err(CaseError::LiveCaseExists(next))
+    );
+    assert_eq!(live_cases(&book), 1);
+}
+
+#[test]
+fn filed_cases_are_checked() {
+    let mut book = CaseBook::default();
+    // Enforcement states come only from decisions and rules.
+    for status in [
+        CaseStatus::Watching,
+        CaseStatus::Dismissed,
+        CaseStatus::RestrictRequested,
+        CaseStatus::BanRequested,
+    ] {
+        let mut filed = ReviewCase::new(ALICE, MATCH, 1);
+        filed.status = status;
+        assert_eq!(book.open_case(filed), Err(CaseError::NotOpen(status)));
+    }
+    let mut decided = ReviewCase::new(ALICE, MATCH, 1);
+    decided.decisions.push(CaseDecision {
+        to: CaseStatus::Open,
+        origin: RequestOrigin::Person,
+        at_tick: 1,
+    });
+    assert!(book.open_case(decided).is_err());
+    let mut other = ReviewCase::new(ALICE, MATCH, 1);
+    other.events = vec![event(1, BOB, ViolationKind::Report, Severity::Review)];
+    assert_eq!(book.open_case(other), Err(CaseError::OtherSubject(BOB)));
+    let mut many = ReviewCase::new(ALICE, MATCH, 1);
+    many.events = (0..MAX_CASE_EVENTS as u64 + 1)
+        .map(|t| event(t, ALICE, ViolationKind::Report, Severity::Review))
+        .collect();
+    assert_eq!(
+        book.open_case(many),
+        Err(CaseError::TooManyEvents(MAX_CASE_EVENTS + 1))
+    );
+    assert_eq!(book.cases().count(), 0);
+    assert_eq!(book.take_enforcement(), []);
+    assert_eq!(book.counts().ban_requests, 0);
+    // The span comes from the events, not the filer.
+    let mut filed = ReviewCase::new(ALICE, MATCH, 500);
+    filed.replay.tick_end = 9_000;
+    filed.events = vec![
+        event(70, ALICE, ViolationKind::Report, Severity::Review),
+        event(40, ALICE, ViolationKind::Report, Severity::Review),
+    ];
+    let id = book.open_case(filed).unwrap();
+    let span = book.case(id).unwrap().replay;
+    assert_eq!((span.tick_start, span.tick_end), (40, 70));
+}
+
+#[test]
+fn remaining_transitions_are_refused() {
+    let mut book = CaseBook::default();
+    let refused = |from, action| Err(CaseError::Transition { from, action });
+    let id = book
+        .record(MATCH, event(1, ALICE, ViolationKind::Rpc, Severity::Review))
+        .unwrap();
+    book.decide(id, CaseAction::Watch, 2).unwrap();
+    assert_eq!(
+        book.decide(id, CaseAction::Watch, 3),
+        refused(CaseStatus::Watching, CaseAction::Watch)
+    );
+    book.decide(id, CaseAction::RequestRestrict, 4).unwrap();
+    assert_eq!(
+        book.decide(id, CaseAction::Reopen, 5),
+        refused(CaseStatus::RestrictRequested, CaseAction::Reopen)
+    );
+    book.decide(id, CaseAction::RequestBan, 6).unwrap();
+    assert_eq!(
+        book.decide(id, CaseAction::Reopen, 7),
+        refused(CaseStatus::BanRequested, CaseAction::Reopen)
+    );
+    assert_eq!(
+        book.decide(id, CaseAction::Dismiss, 8),
+        refused(CaseStatus::BanRequested, CaseAction::Dismiss)
+    );
+    assert_eq!(
+        book.decide(id, CaseAction::Watch, 9),
+        refused(CaseStatus::BanRequested, CaseAction::Watch)
+    );
+    assert_eq!(
+        book.decide(CaseId(99), CaseAction::Dismiss, 9),
+        Err(CaseError::UnknownCase(CaseId(99)))
+    );
+}
+
+#[test]
+fn case_files_are_versioned() {
+    let mut case = ReviewCase::new(ALICE, MATCH, 3);
+    case.events
+        .push(event(3, ALICE, ViolationKind::Movement, Severity::Review));
+    let text = case.to_ron().unwrap();
+    // A newer file is refused before its body is read, even with kinds this reader lacks.
+    let newer = text
+        .replace(
+            &format!("version: {CASE_FILE_VERSION}"),
+            &format!("version: {}", CASE_FILE_VERSION + 1),
+        )
+        .replace("Movement", "Aimbot");
+    assert_eq!(
+        ReviewCase::from_ron(&newer),
+        Err(CaseFileError::Newer(CASE_FILE_VERSION + 1))
+    );
+    // A v1 file written before the decision list loads with it empty.
+    assert!(text.contains("decisions"));
+    let start = text.find("    decisions:").unwrap();
+    let end = text[start..].find("    decisions_dropped").unwrap() + start;
+    let mut old = text.clone();
+    old.replace_range(start..end, "");
+    let old = old.replace("    decisions_dropped: 0,\n", "");
+    assert!(!old.contains("decisions"), "{old}");
+    assert_eq!(ReviewCase::from_ron(&old), Ok(case.clone()));
+    // A file that breaks the case rules is refused.
+    let mut bad = case;
+    bad.events
+        .push(event(4, BOB, ViolationKind::Movement, Severity::Review));
+    assert_eq!(
+        ReviewCase::from_ron(&bad.to_ron().unwrap()),
+        Err(CaseFileError::Invalid(CaseError::OtherSubject(BOB)))
+    );
 }

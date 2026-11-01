@@ -154,7 +154,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 38 | Transport | `euc_transport`, `euc_transport_macros`, `euc_transport_attrs` | — | 🟡 | Sans-IO MNP v1: connect tokens, ChaCha20-Poly1305, 16 channels with reliability and fragmentation, congestion control, conditioner, UDP and loopback IO; `#[derive(NetCodec)]` with `net.*` quantisation keys and a runtime plan check (TRAN-01, review) | **P3 (v1):** batched IO, socket options, QUIC control plane, relay. **P6 (v2):** in-house, batched IO, hole punching. **P7:** shard links |
 | 39 | Replication | — | — | ⚪ | Not started | **P3 (v1):** registry, baselines and deltas, RPCs, relevancy, ownership, replay log. **P4:** cells. **P6 (v2):** interest management at 150 players. **P7:** server meshing |
 | 40 | Prediction and lag compensation | — | — | ⚪ | Not started | **P3 (v1):** prediction, reconcile, interpolation, hitscan rewind, rollback mode. **P4:** vehicles. **P6 (v2):** 128 Hz. **P7:** v3 |
-| 41 | Anti-cheat | `euc_anticheat` | — | 🟡 | Violation events and review cases: `ViolationEvent`, a `CaseBook` that opens, updates and closes cases by a state machine where only speed and fire-rate checks restrict without a person and model scores never do, `EnforcementRequest`s for online services, RON case files, the settings and `anticheat.*` counters (ACHT-01, review) | **P3 (v1):** server validation. **P6 (v2):** detection, integrity. **P7:** v3 |
+| 41 | Anti-cheat | `euc_anticheat` | — | 🟡 | Violation events and review cases: `ViolationEvent`, a `CaseBook` that opens, updates and closes cases by a state machine with one live case per match and subject, where only the code-listed `Movement` (speed) and `FireRate` checks restrict without a person and model scores never do, `EnforcementRequest`s for online services that say whether a person or a rule asked, versioned RON case files, the settings and `anticheat.*` counters (ACHT-01, review) | **P3 (v1):** server validation. **P6 (v2):** detection, integrity. **P7:** v3 |
 | 42 | Online services | — | — | ⚪ | Not started | **P3 (v1):** servers, private sessions, accounts. **P4:** race drop-in. **P6 (v2):** fleet scale, voice, parties. **P7:** persistence |
 | **Editor** | | | | | | |
 | 43–46 | Editor shell, world editor, graph tools, collaboration | — | — | — | Moved to the studio's repository (`eucalyptus-studio`) in October 2026 | — |
@@ -1037,7 +1037,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ vehicles · P5 ↑ · P6 v2 128 Hz �
 Roadmap: P1–P2 — · P3 **v1** server validation · P4 ↑ · P5 ↑ · P6 v2 detection, integrity · P7 v3
 
 **Built**
-- Violation events (`ViolationEvent`, kinds, severities, a small detail with no addresses), review cases with their state machine in a `CaseBook` (live cases by match and subject, a bounded event list, the highest model score, a replay tick span), person decisions, `EnforcementRequest`s, RON case files, `AntiCheatSettings` and `anticheat.*` gauges (ACHT-01, review).
+- Violation events (`ViolationEvent`, kinds, severities, a small detail with no addresses), review cases with their state machine in a `CaseBook` (live cases by match and subject, a bounded event list, the highest model score, a replay tick span), person decisions recorded with who made them, `EnforcementRequest`s with their origin, versioned RON case files, `AntiCheatSettings` and `anticheat.*` gauges (ACHT-01, review).
 
 **To do**
 - **P3 (v1):** movement, fire rate, input, visibility and RPC limit checks; optional signed-build digest.

@@ -33,6 +33,20 @@ impl ViolationKind {
         ViolationKind::Report,
     ];
 
+    /// The kind's position in [`ViolationKind::ALL`]. An exhaustive match, so a new kind does
+    /// not compile until it has one.
+    pub fn index(self) -> usize {
+        match self {
+            ViolationKind::Movement => 0,
+            ViolationKind::FireRate => 1,
+            ViolationKind::LineOfSight => 2,
+            ViolationKind::Input => 3,
+            ViolationKind::Rpc => 4,
+            ViolationKind::Integrity => 5,
+            ViolationKind::Report => 6,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             ViolationKind::Movement => "movement",
@@ -46,8 +60,10 @@ impl ViolationKind {
     }
 
     /// The rule checks with a measured false-positive rate under 0.1% on the clean bot set,
-    /// which `anticheat.auto_restrict` may let restrict matchmaking without a person: speed and
-    /// fire rate. Changing this list needs human review (spec, Human review required).
+    /// which `anticheat.auto_restrict` may let restrict matchmaking without a person: `Movement`
+    /// (the speed envelope) and `FireRate`. Changing this list needs a person's review (spec,
+    /// Human review required), and a test pins it. The `anticheat.auto_restrict` setting can
+    /// only turn this list off.
     pub fn auto_restrictable(self) -> bool {
         matches!(self, ViolationKind::Movement | ViolationKind::FireRate)
     }
@@ -86,6 +102,7 @@ pub struct ViolationEvent {
 impl euc_ecs::Event for ViolationEvent {}
 
 /// A detection model's score for one feature row: `value` in 0..=1 and the model's reason code.
+/// A score outside 0..=1, or not finite, is refused wherever it is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelScore {
     pub value: f32,

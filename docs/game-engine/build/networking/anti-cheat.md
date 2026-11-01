@@ -6,7 +6,7 @@
 | Crates | `euc_anticheat` (event and case types); `euc_anticheat_integrity` not built |
 | Level now | started (ACHT-01, review) |
 | Next level | v1 server validation (P3b), v2 models and review (P6), v3 (P7) |
-| Checked against | `main` at `7ae8947` |
+| Checked against | `main` at `cf740420` |
 
 ## Where the code stands
 
