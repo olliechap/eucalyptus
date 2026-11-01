@@ -409,6 +409,23 @@ mod tests {
         SocketAddr::from(([127, 0, 0, 1], port))
     }
 
+    /// The online-services join token carried as `user_data`: 256 distinct bytes.
+    fn join_token() -> [u8; USER_DATA_BYTES] {
+        std::array::from_fn(|i| (i as u8).wrapping_mul(167).wrapping_add(91))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Whether `text` holds any 16 bytes in a row of `secret`, raw or as lower-case hex.
+    fn holds_secret(text: &str, secret: &[u8]) -> bool {
+        let n = secret.len().min(16);
+        secret
+            .windows(n)
+            .any(|w| text.as_bytes().windows(n).any(|x| x == w) || text.contains(&hex(w)))
+    }
+
     fn token(server_key: &Key, now: NetInstant) -> ConnectToken {
         TokenMinter::new(PROTOCOL, *server_key)
             .mint(TokenParams {
@@ -417,7 +434,7 @@ mod tests {
                 created: now.as_secs(),
                 expires: now.as_secs() + 30,
                 timeout_s: 0,
-                user_data: [0; USER_DATA_BYTES],
+                user_data: join_token(),
                 client_to_server_key: Key::derive("c2s", b"surface"),
                 server_to_client_key: Key::derive("s2c", b"surface"),
                 nonce: [3; 24],
@@ -557,6 +574,46 @@ mod tests {
             .iter()
             .any(|m| m["channel"] == "events"));
         assert!(entries.len() < log["entries"].as_array().unwrap().len());
+    }
+
+    #[test]
+    fn tool_output_never_holds_keys_or_token_contents() {
+        let (mut registry, sid) = registry();
+        let key = Key::derive("surface", b"server");
+        let sealed = token(&key, NetInstant::from_secs(1_000)).private_sealed;
+        let secrets: [&[u8]; 5] = [
+            &Key::derive("c2s", b"surface").0,
+            &Key::derive("s2c", b"surface").0,
+            &key.0,
+            &sealed[..],
+            &join_token(),
+        ];
+        let mut outputs = Vec::new();
+        for (tool, args) in [
+            ("net_list_connections", json!({ "endpoint": "server" })),
+            ("net_list_connections", json!({ "endpoint": "client" })),
+            (
+                "net_stats",
+                json!({ "endpoint": "server", "connection": sid.0 }),
+            ),
+            (
+                "net_packet_log",
+                json!({ "endpoint": "server", "connection": sid.0 }),
+            ),
+            (
+                "net_packet_log",
+                json!({ "endpoint": "server", "connection": sid.0, "bytes": true }),
+            ),
+        ] {
+            outputs.push(call(&mut registry, tool, args).unwrap().to_string());
+        }
+        // The scan can fail: the game payload `hello` is in the bytes as hex.
+        assert!(outputs[4].contains(&hex(b"hello")));
+        for out in &outputs {
+            for secret in secrets {
+                assert!(!holds_secret(out, secret), "a tool returned secret bytes");
+            }
+        }
     }
 
     #[test]

@@ -23,9 +23,18 @@
   checked by a golden, and the `net_*` agent surface for connections, stats, the channel layout,
   profiles and packet logs (TRAN-06, review).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
-  control plane, relays and NAT traversal, `xtask net-dump` and the Wireshark dissector, the
-  agent surface's mutating and load-test commands. `net.allow_insecure` and the dev-token setting
+  control plane, relays and NAT traversal. `net.allow_insecure` and the dev-token setting
   wait for session settings. Settings: 19 keys, 12 live.
+- **Deferred from TRAN-06, no WP owns them yet** (a person or a plan change files them):
+  - `xtask net-dump` (the packet log as pcapng) and the Wireshark Lua dissector.
+  - Dumping the packet log out of the process on a desync or disconnect (replication's call);
+    closed connections' logs stay in memory, the last 8 per endpoint.
+  - `net_set_conditioner` and `net_disconnect`, which need a `net.simulate` permission in
+    `euc_agent_surface` (an MCP change).
+  - `net_load_test`, which needs `net.simulate`, `session.manage` and the TRAN-08 harness.
+  - `net_encode_preview` (a read; waits on looking up a `NetCodec` type by name) and
+    `net_invariants` (a read; waits on run-time checks of the eight invariants).
+  - Attaching endpoints to `NetSurface` from headless sessions; `eucalyptus-mcp` attaches none.
 
 ## Work packages
 

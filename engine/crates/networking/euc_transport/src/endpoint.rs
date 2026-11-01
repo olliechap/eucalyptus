@@ -342,7 +342,6 @@ impl Endpoint {
         self.slots.iter_mut().flatten()
     }
 
-    /// Connected connections.
     /// The packet log of `id` over its last `window_us` (at most the ring's 2 s), from the
     /// live connection or, once it has closed, from the dumps kept for the last
     /// [`CLOSED_LOGS_KEPT`] closed connections. `None` when `net.packet_log` keeps no ring for
@@ -371,6 +370,7 @@ impl Endpoint {
         self.closed_logs.iter()
     }
 
+    /// Connected connections.
     pub fn connected_count(&self) -> usize {
         self.connections().filter(|c| c.is_connected()).count()
     }

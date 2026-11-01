@@ -21,7 +21,7 @@ pub const PACKET_LOG_VERSION: u16 = 1;
 pub const PACKET_LOG_WINDOW_US: u64 = 2_000_000;
 /// Payload bytes kept per packet.
 pub const PACKET_LOG_BYTES: usize = 64;
-/// The most entries one ring holds, whatever the packet rate: about 450 KB.
+/// The most entries one ring holds, whatever the packet rate: 4,096 × 120 bytes, about 480 KiB.
 pub const PACKET_LOG_MAX_ENTRIES: usize = 4096;
 /// Dumps of closed connections an endpoint keeps.
 pub const CLOSED_LOGS_KEPT: usize = 8;
@@ -593,6 +593,15 @@ mod tests {
             wire::put_block(&mut body, *c, *id, None, data);
         }
         body
+    }
+
+    #[test]
+    fn a_full_ring_takes_about_480_kib() {
+        assert_eq!(
+            std::mem::size_of::<PacketLogEntry>() * PACKET_LOG_MAX_ENTRIES,
+            491_520,
+            "update the figure in PACKET_LOG_MAX_ENTRIES, the spec and the net.packet_log help"
+        );
     }
 
     #[test]

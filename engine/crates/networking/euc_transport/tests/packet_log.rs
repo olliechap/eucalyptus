@@ -16,6 +16,47 @@ const SNAPSHOT: ChannelId = ChannelId(1);
 const EVENTS: ChannelId = ChannelId(2);
 const BLOBS: ChannelId = ChannelId(3);
 
+/// The online-services join token the session's connect token carries as `user_data`: 256
+/// distinct bytes, so any 16 of them in a row cannot turn up by chance.
+fn join_token_bytes() -> [u8; USER_DATA_BYTES] {
+    std::array::from_fn(|i| (i as u8).wrapping_mul(167).wrapping_add(91))
+}
+
+/// Client 1's token for `server`, carrying [`join_token_bytes`].
+fn join_token(server: std::net::SocketAddr) -> ConnectToken {
+    let created = START.as_secs();
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&1u64.to_le_bytes());
+    nonce[8..16].copy_from_slice(&created.to_le_bytes());
+    TokenMinter::new(PROTOCOL, server_key())
+        .mint(TokenParams {
+            client_id: ClientId(1),
+            server_addrs: vec![server],
+            created,
+            expires: created + 30,
+            timeout_s: 0,
+            user_data: join_token_bytes(),
+            client_to_server_key: Key::derive("c2s", &1u64.to_le_bytes()),
+            server_to_client_key: Key::derive("s2c", &1u64.to_le_bytes()),
+            nonce,
+        })
+        .unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `haystack` holds any 16 bytes in a row of `secret` (all of it when shorter), raw or
+/// as lower-case hex.
+fn holds_secret(haystack: &[u8], secret: &[u8]) -> bool {
+    let n = secret.len().min(16);
+    secret.windows(n).any(|w| {
+        let h = hex(w);
+        haystack.windows(n).any(|x| x == w) || haystack.windows(h.len()).any(|x| x == h.as_bytes())
+    })
+}
+
 /// One server and one client on a clean loopback link, with `net.packet_log` set on both.
 struct Session {
     net: LoopbackNet,
@@ -37,7 +78,7 @@ impl Session {
         let mut cdesc = EndpointDesc::client(PROTOCOL, layout());
         cdesc.config.packet_log = mode;
         let mut client = Endpoint::loopback(cdesc, &net, addr(41_000)).unwrap();
-        let token = token_for(1, addr(40_000), START.as_secs(), 30);
+        let token = join_token(addr(40_000));
         let id = client.connect(START, token.clone()).unwrap();
         Self {
             net,
@@ -233,21 +274,26 @@ fn logs_never_contain_keys_or_token_contents() {
         server_key().0.to_vec(),
         Key::derive("cookie", b"fixed").0.to_vec(),
     ];
-    // Every 16-byte window of the sealed private token.
-    secrets.extend(token.private_sealed.windows(16).map(<[u8]>::to_vec));
-    let dumps: Vec<Vec<u8>> = s
+    // The sealed private token and the join token it carries.
+    secrets.push(token.private_sealed.to_vec());
+    secrets.push(join_token_bytes().to_vec());
+    // The scan can fail: the session's own payload bytes are found in the dumps.
+    let dumps: Vec<&PacketLogDump> = s
         .server
         .closed_packet_logs()
         .chain(s.client.closed_packet_logs())
-        .map(PacketLogDump::to_bytes)
         .collect();
     assert_eq!(dumps.len(), 2);
+    let all_bytes: Vec<u8> = dumps.iter().flat_map(|d| d.to_bytes()).collect();
+    assert!(holds_secret(&all_bytes, &[0x50; 90]));
     for dump in &dumps {
+        let bytes = dump.to_bytes();
+        let text = dissect(dump, &layout());
         for secret in &secrets {
-            let n = secret.len().min(16);
+            assert!(!holds_secret(&bytes, secret), "a dump holds secret bytes");
             assert!(
-                !dump.windows(n).any(|w| secret.windows(n).any(|s| s == w)),
-                "a dump holds secret bytes"
+                !holds_secret(text.as_bytes(), secret),
+                "the dissector printed secret bytes"
             );
         }
     }
