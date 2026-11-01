@@ -293,6 +293,19 @@ impl World {
         }
     }
 
+    /// Adds `T`'s hooks to the table, after those registered before. `T` must be immutable,
+    /// checked when this is built: an in-place write would skip the hooks, and `insert` and
+    /// `remove` look a type up only when it is immutable.
+    pub(crate) fn hook<T: Component>(&mut self, hooks: ComponentHooks) {
+        const { assert!(!T::MUTABLE, "a hooked component must be immutable") };
+        let ty = std::any::TypeId::of::<T>();
+        debug_assert!(
+            self.hook_for(ty).is_none(),
+            "a component type is hooked once"
+        );
+        self.hooks.push((ty, hooks));
+    }
+
     /// The hooks for component type `ty`, if it has any.
     #[inline]
     pub(crate) fn hook_for(&self, ty: std::any::TypeId) -> Option<ComponentHooks> {
@@ -302,18 +315,21 @@ impl World {
             .map(|(_, hook)| *hook)
     }
 
-    /// Whether live `entity` holds a component of type `ty`, in table or sparse storage.
+    /// Whether live `entity` holds a component of type `ty`, in table or sparse storage. The
+    /// table check reads the location despawn has just read; the sparse map is searched only for
+    /// a type stored sparse.
+    #[inline]
     fn holds(&self, entity: Entity, ty: std::any::TypeId) -> bool {
-        if let Some(set) = self.sparse.get(&ty)
-            && set.stamp(entity.index).is_some()
+        if let Some(loc) = self.location.get(entity.index as usize).copied().flatten()
+            && self.archetypes[loc.archetype as usize].contains(ty)
         {
             return true;
         }
-        self.location
-            .get(entity.index as usize)
-            .copied()
-            .flatten()
-            .is_some_and(|loc| self.archetypes[loc.archetype as usize].contains(ty))
+        self.sparse_type_ids().contains(&ty)
+            && self
+                .sparse
+                .get(&ty)
+                .is_some_and(|set| set.stamp(entity.index).is_some())
     }
 
     /// The built-in snapshot column, present only while a live entity holds a guid. Rows use the

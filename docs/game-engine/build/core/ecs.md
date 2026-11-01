@@ -489,7 +489,11 @@ leaves the child in the old parent's `Children`, so despawning the old parent de
 removing `ChildOf` does the same. `despawn` keeps its cascade; restores rebuild links through the
 hooks without duplicating them. Tests: `reparent_moves_child_between_parents`,
 `removing_childof_unlinks_parent`, `despawning_old_parent_after_reparent_keeps_child`,
-`hierarchy_survives_snapshot_round_trip`, and the existing cascade tests unchanged.
+`hierarchy_survives_snapshot_round_trip`, and the existing cascade tests unchanged. Only an
+immutable component can be hooked (ECS-09 review: `insert` and `remove` read the table only when
+`!T::MUTABLE`, so mutable components pay nothing), so `ChildOf` sets `MUTABLE = false` and
+re-parenting goes through `insert`; an in-place write would skip the hooks anyway. Callers that
+take `&mut ChildOf` change with it.
 
 **Spec.** What to build item 13; `reviews/ecs09-design-decision.md` 3.4.
 
@@ -504,7 +508,10 @@ hooks without duplicating them. Tests: `reparent_moves_child_between_parents`,
 compiled into the ECS-09 table so engine and game hooks share one dispatch. Decide and document:
 hooks are infallible (refusal stays an engine-internal `check`), the order between engine and
 game hooks, no re-entrancy, deterministic order, and the cost when unused. Make `MUTABLE` part of
-the derive once `euc_ecs_macros` exists. Observers stay out of scope. A person reviews the public
+the derive once `euc_ecs_macros` exists. ECS-09 hooks only immutable types and skips the table
+for mutable ones at compile time; a game hook on a mutable component needs a per-type flag the
+derive sets (for example a `HOOKED` const) so unhooked types still pay nothing. Observers stay out
+of scope. A person reviews the public
 API. Tests: hook order across replace and despawn cascades; hooks under both executors give the
 same snapshot; a `compile_fail` for structural changes made directly in a hook.
 

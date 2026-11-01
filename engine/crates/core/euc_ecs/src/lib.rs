@@ -526,8 +526,8 @@ pub struct World {
     /// `EntityGuid → Entity` for the guids this world's entities carry (ECS-09), kept by the
     /// `EntityGuid` hooks.
     guids: BTreeMap<u64, Entity>,
-    /// The component hook table, in registration order. A short `Vec`, so an unhooked insert or
-    /// remove pays a scan of a few `TypeId`s and no map lookup.
+    /// The component hook table, in registration order. Only immutable types are hooked, so
+    /// `insert` and `remove` of a mutable component never read it.
     hooks: Vec<(TypeId, ComponentHooks)>,
 }
 
@@ -565,9 +565,7 @@ impl World {
             hooks: Vec::new(),
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
-        world
-            .hooks
-            .push((TypeId::of::<EntityGuid>(), guid::GUID_HOOKS));
+        world.hook::<EntityGuid>(guid::GUID_HOOKS);
         world.archetypes.push(Archetype::empty());
         world.by_sig.insert(Vec::new(), 0);
         world
@@ -763,15 +761,31 @@ impl World {
         let parent = (&component as &dyn Any)
             .downcast_ref::<ChildOf>()
             .map(|child| child.0);
-        let Some(hook) = self.hook_for(TypeId::of::<T>()) else {
-            self.insert_inner(entity, component)?;
-            if let Some(parent) = parent {
-                self.link_child(parent, entity);
-            }
-            return Ok(());
-        };
-        // Hooked: check, then on_remove of the old value, store, on_insert of the new one. The
-        // hook's bookkeeping changes only once the store can no longer fail.
+        // Only an immutable type can be hooked (`World::hook`), so for every mutable component
+        // this branch is gone at compile time and its insert pays nothing for hooks.
+        if !T::MUTABLE
+            && let Some(hook) = self.hook_for(TypeId::of::<T>())
+        {
+            return self.insert_hooked(entity, component, hook, parent);
+        }
+        self.insert_inner(entity, component)?;
+        if let Some(parent) = parent {
+            self.link_child(parent, entity);
+        }
+        Ok(())
+    }
+
+    /// [`Self::insert`] for a hooked type: check, then on_remove of the old value, store, then
+    /// on_insert of the new one. The hook's bookkeeping changes only once the store can no
+    /// longer fail.
+    #[inline(never)]
+    fn insert_hooked<T: Component>(
+        &mut self,
+        entity: Entity,
+        component: T,
+        hook: ComponentHooks,
+        parent: Option<Entity>,
+    ) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         if let Some(check) = hook.check
             && check(self, entity, &component)? == HookVerdict::Skip
@@ -796,7 +810,9 @@ impl World {
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let ty = TypeId::of::<T>();
-        if let Some(on_remove) = self.hook_for(ty).and_then(|hook| hook.on_remove)
+        // As in `insert`: a mutable component is never hooked.
+        if !T::MUTABLE
+            && let Some(on_remove) = self.hook_for(ty).and_then(|hook| hook.on_remove)
             && self.get::<T>(entity).is_some()
         {
             on_remove(self, entity);
