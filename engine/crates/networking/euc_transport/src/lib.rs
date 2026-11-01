@@ -61,6 +61,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod channel;
 mod codec_plan;
 mod config;
@@ -69,6 +71,7 @@ mod crypto;
 mod endpoint;
 mod io;
 pub mod metrics;
+mod packet_log;
 mod plugin;
 mod pmtu;
 mod sim;
@@ -77,6 +80,8 @@ mod time;
 mod token;
 pub mod wire;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::NetSurface;
 pub use channel::{
     Channel, ChannelDesc, ChannelId, ChannelLayout, ChannelLayoutBuilder, MAX_CHANNELS,
     MAX_MESSAGE_BYTES,
@@ -432,6 +437,11 @@ pub mod __derive {
     }
 }
 pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, UdpIo};
+pub use packet_log::{
+    dissect, logged_messages, LoggedMessage, PacketDir, PacketLog, PacketLogDump, PacketLogEntry,
+    PacketLogError, PacketLogMode, CLOSED_LOGS_KEPT, PACKET_LOG_BYTES, PACKET_LOG_MAGIC,
+    PACKET_LOG_MAX_ENTRIES, PACKET_LOG_VERSION, PACKET_LOG_WINDOW_US,
+};
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,

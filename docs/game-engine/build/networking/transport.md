@@ -19,10 +19,13 @@
   (RFC-002; PLAT-01 fixes it).
 - Path MTU discovery from `net.mtu_floor` to `net.mtu_max` per connection, with fallback to the
   floor when larger packets are lost (TRAN-03, review).
+- A 2 s packet log ring per connection behind `net.packet_log`, the `MNPL` dump, a dissector
+  checked by a golden, and the `net_*` agent surface for connections, stats, the channel layout,
+  profiles and packet logs (TRAN-06, review).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
-  control plane, relays and NAT traversal, packet log and dissector, the agent
-  surface. `net.allow_insecure` and the dev-token setting wait for session settings. Settings: 19
-  keys, 11 live.
+  control plane, relays and NAT traversal, `xtask net-dump` and the Wireshark dissector, the
+  agent surface's mutating and load-test commands. `net.allow_insecure` and the dev-token setting
+  wait for session settings. Settings: 19 keys, 12 live.
 
 ## Work packages
 
@@ -131,7 +134,7 @@ server and online services, beside the game datagrams.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** An optional packet log, a dissector that prints packets by channel and message, and
 `net.*` tools for stats and the log.

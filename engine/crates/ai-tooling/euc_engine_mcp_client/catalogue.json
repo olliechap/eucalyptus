@@ -3629,6 +3629,159 @@
       ]
     },
     {
+      "name": "net",
+      "summary": "The transport: connections and their stats, the channel layout, the conditioner profiles and each connection's packet log.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "net_channel_layout",
+          "permission": "world.read",
+          "summary": "An endpoint's channels in order (id, name, kind, priority, largest message) and the layout hash both ends compare at connect.",
+          "title": "Channel layout",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "net_list_connections",
+          "permission": "world.read",
+          "summary": "An endpoint's connections: id, client id, state, smoothed RTT, loss, send and receive rates and path MTU.",
+          "title": "List connections",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "net_list_profiles",
+          "permission": "world.read",
+          "summary": "The named network conditioner profiles net.conditioner accepts, with what each simulates.",
+          "title": "Conditioner profiles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "connection": 16384,
+                "seconds": 0.5
+              },
+              "title": "The last half second, headers only"
+            },
+            {
+              "args": {
+                "bytes": true,
+                "connection": 16384,
+                "endpoint": "server"
+              },
+              "title": "With payload bytes"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bytes": {
+                "type": "boolean"
+              },
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              },
+              "seconds": {
+                "exclusiveMinimum": 0,
+                "maximum": 2,
+                "type": "number"
+              }
+            },
+            "required": [
+              "connection"
+            ],
+            "type": "object"
+          },
+          "name": "net_packet_log",
+          "permission": "capture",
+          "summary": "The last `seconds` (at most 2) of a connection's packet log, live or kept from when it closed: per packet the time, direction, sequence, size, type, flags, acks and messages per channel, plus the dissector's text. Headers only unless `bytes` is true, which adds the first 64 payload bytes and the messages read from them. The log holds no keys or token contents. Needs net.packet_log to keep a ring for that endpoint.",
+          "title": "Packet log",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "connection": 16384
+              },
+              "title": "A server's first connection"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "connection"
+            ],
+            "type": "object"
+          },
+          "name": "net_stats",
+          "permission": "world.read",
+          "summary": "One connection's TransportStats: RTT, variance, jitter, loss, byte rates, available bandwidth, path MTU and probes, malformed and replayed packets, congestion cuts, and counters per channel.",
+          "title": "Connection stats",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "package",
       "summary": "Sideload packs of a built game, signed with a dev key made per server run, and checks of a packed image or archive.",
       "tools": [

@@ -229,7 +229,7 @@
         (
             key: "net.packet_log",
             name: "Packet log",
-            help: "Keeps the last 2 s of packet headers per connection and dumps them on a desync or disconnect. About 400 KB per connection.",
+            help: "Keeps the last 2 s of packets per connection (headers, acks, messages per channel and the first 64 payload bytes) and the logs of the last 8 closed connections, for the dissector and the net tools. Never holds keys or token contents. At most about 450 KB per connection. Applies to endpoints made after a change.",
             section: "Debugging",
             kind: Choice([
                 (value: "off", name: "Off"),
@@ -238,7 +238,9 @@
             ]),
             default: "server",
             scope: Game,
+            restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

@@ -3,7 +3,7 @@
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 
-use crate::TransportError;
+use crate::{PacketLogMode, TransportError};
 
 pub const MTU_FLOOR_KEY: &str = "net.mtu_floor";
 pub const MTU_MAX_KEY: &str = "net.mtu_max";
@@ -18,6 +18,7 @@ pub const CC_QUEUE_DELAY_KEY: &str = "net.cc.queue_delay_ms";
 pub const MAX_CONNECTIONS_KEY: &str = "net.max_connections";
 pub const IO_BACKEND_KEY: &str = "net.io_backend";
 pub const CONDITIONER_KEY: &str = "net.conditioner";
+pub const PACKET_LOG_KEY: &str = "net.packet_log";
 
 /// How datagrams reach the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +74,8 @@ pub struct TransportConfig {
     pub io_backend: IoBackend,
     /// `net.conditioner`: a profile name, or `None` for off.
     pub conditioner: Option<String>,
+    /// `net.packet_log`: which endpoints keep the 2 s packet log ring.
+    pub packet_log: PacketLogMode,
     /// Send budget per connection until replication sets one, in bytes per second.
     pub default_send_budget: u32,
     /// The shortest retransmission timeout, in ms (two 60 Hz ticks).
@@ -97,6 +100,7 @@ impl Default for TransportConfig {
             max_connections: 150,
             io_backend: IoBackend::Auto,
             conditioner: None,
+            packet_log: PacketLogMode::Server,
             default_send_budget: 128 * 1024,
             min_rto_ms: 33,
             handshake_resend_ms: 100,
@@ -160,6 +164,13 @@ impl TransportConfig {
             Some(name) => c.conditioner = Some(name.to_string()),
             None => {}
         }
+        if let Some(mode) = get(PACKET_LOG_KEY)
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .and_then(PacketLogMode::from_name)
+        {
+            c.packet_log = mode;
+        }
         c
     }
 
@@ -188,6 +199,7 @@ mod tests {
             "net.reliable_unacked_cap_kb" => Some(SettingValue::Int(32)),
             "net.io_backend" => Some(SettingValue::Text("rio".into())),
             "net.conditioner" => Some(SettingValue::Text("terrible".into())),
+            "net.packet_log" => Some(SettingValue::Text("all".into())),
             _ => None,
         });
         assert_eq!(c.mtu, 1300);
@@ -196,6 +208,7 @@ mod tests {
         assert!(!c.cc_enabled);
         assert_eq!(c.reliable_unacked_cap, 32 * 1024);
         assert_eq!(c.conditioner.as_deref(), Some("terrible"));
+        assert_eq!(c.packet_log, PacketLogMode::All);
         assert!(c.io_backend.resolve().is_err());
         assert_eq!(IoBackend::Auto.resolve().unwrap(), IoBackend::Portable);
     }
