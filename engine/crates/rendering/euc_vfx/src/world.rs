@@ -201,8 +201,12 @@ pub struct VfxStats {
     pub param_errors: u64,
     /// Occluding spawns refused from events and `Emitter`s since start (VFX-11): an
     /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
-    /// logged and drew nothing.
+    /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
+    /// importance ends its effect and is counted here too.
     pub occluder_errors: u64,
+    /// Occluding effects running with no particles because the heap had no room for them: their
+    /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).
+    pub unpainted_occluders: u32,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -460,7 +464,8 @@ impl VfxWorld {
         &self.settings
     }
 
-    /// Replaces the settings. A new heap size culls every live effect and rebuilds the heap.
+    /// Replaces the settings. A new heap size rebuilds the heap and culls every live effect
+    /// except occluding ones, which keep running and get their particles again if they fit.
     pub fn set_settings(&mut self, settings: VfxSettings) {
         self.settings = settings;
         self.rebuild_heap_if_resized();
@@ -477,11 +482,60 @@ impl VfxWorld {
         if pages == self.pages.capacity() {
             return;
         }
+        // Occluding effects stay and only their particles go (VFX-11 rule 2); every other
+        // effect is culled.
+        let mut occluding = Vec::new();
         for index in 0..self.slots.len() {
-            self.release(index, VfxState::Culled);
+            if self.slots[index]
+                .live
+                .as_ref()
+                .is_some_and(Instance::occluding)
+            {
+                self.drop_runs(index);
+                occluding.push(index);
+            } else {
+                self.release(index, VfxState::Culled);
+            }
         }
         self.pages = RangeAllocator::new(pages);
         self.heap_generation += 1;
+        for index in occluding {
+            let Some(mut instance) = self.slots[index].live.take() else {
+                continue;
+            };
+            if !self.admit(&mut instance) {
+                instance.runs.clear();
+            }
+            self.slots[index].live = Some(instance);
+        }
+    }
+
+    /// Frees a running effect's pages, records and own parameter rows, keeping it running with
+    /// no particles. Its parameter values apply again to whatever runs it gets next.
+    fn drop_runs(&mut self, index: usize) {
+        self.release_own_params(index);
+        let Some(mut instance) = self.slots[index].live.take() else {
+            return;
+        };
+        if instance.occluding() {
+            self.occluding_use -= instance.charge;
+        } else {
+            let category = self.systems[instance.spawn.system.0 as usize]
+                .category
+                .index();
+            self.category_use[category] -= instance.charge;
+        }
+        instance.charge = 0;
+        for run in &instance.runs {
+            self.pages.free(run.page_first, run.pages);
+            self.free_records.push(run.record);
+        }
+        let runs = &instance.runs;
+        self.last_jobs
+            .retain(|j| !runs.iter().any(|r| r.record == j.record));
+        instance.runs.clear();
+        instance.values_dirty = !instance.values.is_empty();
+        self.slots[index].live = Some(instance);
     }
 
     /// Bumped each time the heap is rebuilt, so the GPU side reallocates.
@@ -725,6 +779,11 @@ impl VfxWorld {
         };
         if self.admit(&mut instance) {
             self.slots[index as usize].live = Some(instance);
+        } else if instance.occluding() {
+            // Opacity never depends on the heap (VFX-11 rule 2): with no pages the effect runs
+            // with no particles, and its volume draws in its flat colour.
+            instance.runs.clear();
+            self.slots[index as usize].live = Some(instance);
         } else {
             self.culled += 1;
             let slot = &mut self.slots[index as usize];
@@ -768,17 +827,22 @@ impl VfxWorld {
         self.slots.len()
     }
 
+    /// Ends an effect. An occluding effect ends at once whatever `mode` says: its volume stops
+    /// blocking sight in the same frame gameplay removes it, and leftover paint would draw nothing
+    /// (VFX-11).
     pub fn stop(&mut self, id: VfxInstanceId, mode: StopMode) {
-        let Some(index) = self.live_index(id) else {
+        if let Some(index) = self.live_index(id) {
+            self.stop_index(index, mode);
+        }
+    }
+
+    pub(crate) fn stop_index(&mut self, index: usize, mode: StopMode) {
+        let Some(instance) = self.slots[index].live.as_mut() else {
             return;
         };
         match mode {
-            StopMode::Immediate => self.release(index, VfxState::Finished),
-            StopMode::StopSpawning => {
-                if let Some(instance) = self.slots[index].live.as_mut() {
-                    instance.stopped = true;
-                }
-            }
+            StopMode::StopSpawning if !instance.occluding() => instance.stopped = true,
+            _ => self.release(index, VfxState::Finished),
         }
     }
 
@@ -854,6 +918,12 @@ impl VfxWorld {
             param_rows: self.param_rows(),
             param_errors: self.param_errors,
             occluder_errors: self.occluder_errors,
+            unpainted_occluders: self
+                .slots
+                .iter()
+                .filter_map(|s| s.live.as_ref())
+                .filter(|i| i.occluding() && i.runs.is_empty())
+                .count() as u32,
         }
     }
 
@@ -1003,7 +1073,8 @@ impl VfxWorld {
                 run.fresh = false;
                 run.serial = run.serial.wrapping_add(spawn);
             }
-            if done {
+            // An occluding effect lasts from spawn to stop, whatever its particles do.
+            if done && !occluding {
                 ended.push(index);
             }
         }

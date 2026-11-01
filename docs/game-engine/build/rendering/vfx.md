@@ -496,8 +496,16 @@ Still open:
   gameplay volume's, and particles only paint colour inside it.
 - Person check: Ollie confirms rule 4's lighting: occluding smoke takes no shadows and no
   tier-dependent lighting.
-- Person check: time the composite with four screen-filling occluders on one real GPU against
-  the competitive firefight budget (≤ 0.8 ms for all VFX).
+- Person check: time `vfx.smoke_paint` and `vfx.smoke_composite` with four screen-filling
+  occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms
+  for all VFX).
+
+**Built.** `SightVolume` and `optical_depth` in `euc_math`; `Occluding` effects drawing an analytic
+volume through the smoke paint and composite passes, on every tier and whatever the budgets, from
+spawn to stop and whether or not the heap has room for their particles. Deviations: no serde on
+`SightVolume`, lit occluding paint draws unlit, the lavapipe composite is the CPU twin, and
+`StepJob::occluding` and `DrawKey::occluding` are public. Provisional on: VFX-10 (review), VFX-18
+(review).
 
 ### VFX-12 Weather particles and physics collision
 

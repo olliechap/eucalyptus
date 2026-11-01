@@ -123,7 +123,8 @@ impl SpawnVfx {
 /// by the next [`VfxWorld::sync_ecs`] and ends, with `on_end`, when the component or the entity
 /// goes. Changing the component restarts the effect, except a change to `params` or `occluder`
 /// alone: new values apply on the running effect from the next fixed step, and a new occluder
-/// from the next frame;
+/// from the next frame. An occluder that no longer matches `importance` ends the effect. An
+/// occluding effect ends in the frame its component or entity goes, whatever `on_end` says.
 /// [`VfxWorld::emitter_instance`] gives its id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Emitter {
@@ -355,11 +356,22 @@ impl VfxWorld {
                     {
                         self.param_event_error(emitter.system, &e);
                     }
+                    // A volume that no longer matches the importance ends the effect, as a new
+                    // `Emitter` of that shape is refused (VFX-11 rule 1).
                     if emitter.occluder != old.occluder
-                        && let Some(occluder) = emitter.occluder
-                        && self.set_occluder(instance, occluder).is_err()
+                        && emitter
+                            .occluder
+                            .is_none_or(|occluder| self.set_occluder(instance, occluder).is_err())
                     {
+                        tracing::warn!(
+                            "vfx: emitter effect {} ended: {}",
+                            emitter.system.0,
+                            VfxError::OccluderMismatch
+                        );
                         self.occluder_errors += 1;
+                        if let Some(index) = self.live_index(instance) {
+                            self.release(index, crate::world::VfxState::Finished);
+                        }
                     }
                     self.emitters.insert(
                         key,
@@ -491,9 +503,6 @@ impl VfxWorld {
         let mode = instance.attachment.on_end;
         instance.attachment.follow = None;
         instance.attachment.owner = None;
-        match mode {
-            StopMode::Immediate => self.release(index, crate::world::VfxState::Finished),
-            StopMode::StopSpawning => instance.stopped = true,
-        }
+        self.stop_index(index, mode);
     }
 }

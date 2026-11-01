@@ -14,7 +14,7 @@ mod common;
 use std::sync::OnceLock;
 
 use euc_ecs::{ScheduleLabel, World, WorldDesc};
-use euc_math::{DVec3, SightShape, SightVolume, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, SightShape, SightVolume, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{InstanceDesc, InstanceId, MaterialId, MaterialParams, MeshData, View, ViewId};
@@ -75,6 +75,36 @@ fn sphere(centre: WorldPos, radius: f32, opacity: f32) -> Occluder {
         colour: [0.5, 0.5, 0.55],
     }
 }
+
+/// A box of `half_extents` turned by `rotation` at `centre` whose core is `opacity` opaque.
+fn cuboid(centre: WorldPos, half_extents: Vec3, rotation: Quat, opacity: f32) -> Occluder {
+    Occluder {
+        volume: SightVolume {
+            centre,
+            shape: SightShape::Box {
+                half_extents,
+                rotation,
+            },
+            core_depth: -(1.0 - opacity).ln(),
+        },
+        colour: [0.45, 0.5, 0.5],
+    }
+}
+
+/// Puffs for 1 s that live 0.5 s: its particles are gone after about 1.5 s.
+const SHORT: &str = r#"(
+    version: 2,
+    name: "short",
+    category: Ambient,
+    bounds_m: 3.0,
+    emitters: [
+        (name: "puffs", max_particles: 256, nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(60.0))}),
+            (module: "SpawnDuration", stage: Spawn, inputs: {"seconds": Value(Float(1.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(0.5)), "max_s": Value(Float(0.5))}),
+        ]),
+    ],
+)"#;
 
 /// The 9 × 9 grid of sight lines: pixel indices.
 fn grid() -> Vec<usize> {
@@ -436,6 +466,45 @@ fn competitive_floor_setting_is_read() {
 }
 
 #[test]
+fn box_and_overlapping_volumes_match_the_twin() {
+    let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
+        return;
+    };
+    let axis = Vec3::new(1.0, 2.0, 0.5).normalize_or_zero();
+    let boxed = cuboid(
+        at(-0.5, 0.2, 0.0),
+        Vec3::new(1.0, 0.5, 0.7),
+        Quat::from_axis_angle(axis, 0.7),
+        0.8,
+    );
+    let ball = sphere(at(0.7, -0.3, 0.3), 1.0, 0.7);
+    s.spawn(boxed, at(-0.5, 0.2, 0.0));
+    s.spawn(ball, at(0.7, -0.3, 0.3));
+    s.run_to(0, 60);
+    let (alphas, frame) = s.opacity(60, 1.0);
+    let view = s.rig.view.clone();
+    let volumes = [boxed.volume, ball.volume];
+    let (mut box_only, mut both) = (0, 0);
+    for (i, &alpha) in alphas.iter().enumerate() {
+        let expected = twin(&view, &frame, i, &volumes, 1.0);
+        assert!(
+            (alpha - expected).abs() <= TOL,
+            "pixel {i}: {alpha} against {expected}"
+        );
+        let (from, to) = twin_ray(&view, &frame, i);
+        let (a, b) = (
+            boxed.volume.optical_depth(from, to),
+            ball.volume.optical_depth(from, to),
+        );
+        box_only += (a > 0.1 && b == 0.0) as u32;
+        both += (a > 0.1 && b > 0.1) as u32;
+    }
+    // The grid holds lines through the turned box alone and through both volumes.
+    assert!(box_only > 50, "{box_only} lines through the box alone");
+    assert!(both > 50, "{both} lines through both");
+}
+
+#[test]
 fn occluder_updates_apply_without_restart() {
     let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
         return;
@@ -547,6 +616,157 @@ fn occluder_mismatch_refused() {
     assert!(vfx.emitter_instance(entity).is_none());
     assert_eq!(vfx.stats().occluder_errors, 1);
     assert!(vfx.occluders().is_empty());
+
+    // Clearing a running occluding `Emitter`'s occluder ends its effect, logged and counted.
+    world.get_mut::<Emitter>(entity).unwrap().occluder = Some(sphere(WorldPos::ORIGIN, 1.0, 0.9));
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.sync_ecs(&world).spawned, 1);
+    let id = vfx.emitter_instance(entity).unwrap();
+    assert_eq!(vfx.occluders().len(), 1);
+    world.get_mut::<Emitter>(entity).unwrap().occluder = None;
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.sync_ecs(&world).spawned, 0);
+    assert!(vfx.occluders().is_empty());
+    assert_eq!(vfx.instance(id).unwrap().state, VfxState::Finished);
+    assert_eq!(vfx.stats().occluder_errors, 2);
+    // Counted once, not again at every sync.
+    vfx.sync_ecs(&world);
+    assert_eq!(vfx.stats().occluder_errors, 2);
+}
+
+/// An occluding spawn of `system` at the origin.
+fn occluding(system: VfxSystemId, seed: u64) -> SpawnVfx {
+    SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(seed)).occluding(sphere(
+        WorldPos::ORIGIN,
+        1.5,
+        0.95,
+    ))
+}
+
+#[test]
+fn occluder_ends_when_stopped() {
+    let (mut vfx, system) = world_with(SMOKE);
+    // Stopped by id: either mode ends the volume at once, though particles are alive.
+    for mode in [StopMode::StopSpawning, StopMode::Immediate] {
+        let id = vfx.spawn(occluding(system, 1)).unwrap();
+        for _ in 0..30 {
+            vfx.plan_step();
+        }
+        vfx.stop(id, mode);
+        assert!(vfx.occluders().is_empty(), "{mode:?}");
+        assert_eq!(vfx.instance(id).unwrap().state, VfxState::Finished);
+    }
+
+    // Ended by its `Emitter`: the component removed, then the entity despawned.
+    let mut world = World::new(WorldDesc::default());
+    for despawn in [false, true] {
+        let entity = world.spawn();
+        world
+            .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+            .unwrap();
+        let mut emitter = Emitter::new(system, VfxSeed(4));
+        assert_eq!(emitter.on_end, StopMode::StopSpawning);
+        emitter.importance = VfxImportance::Occluding;
+        emitter.occluder = Some(sphere(WorldPos::ORIGIN, 1.0, 0.9));
+        world.insert(entity, emitter).unwrap();
+        vfx.sync_ecs(&world);
+        let id = vfx.emitter_instance(entity).unwrap();
+        for _ in 0..30 {
+            vfx.plan_step();
+        }
+        assert_eq!(vfx.occluders().len(), 1);
+        if despawn {
+            world.despawn(entity).unwrap();
+        } else {
+            world.remove::<Emitter>(entity).unwrap();
+        }
+        world.run_label(ScheduleLabel::Frame);
+        vfx.sync_ecs(&world);
+        assert!(vfx.occluders().is_empty(), "despawn {despawn}");
+        assert_eq!(vfx.instance(id).unwrap().state, VfxState::Finished);
+    }
+}
+
+#[test]
+fn occluder_outlives_its_particles() {
+    let (mut vfx, system) = world_with(SHORT);
+    let id = vfx.spawn(occluding(system, 2)).unwrap();
+    // 5 s: the emitter ended after 1 s and its last particle after 1.5 s.
+    for _ in 0..300 {
+        vfx.plan_step();
+    }
+    assert_eq!(vfx.instance(id).unwrap().state, VfxState::Running);
+    assert_eq!(vfx.occluders().len(), 1);
+    assert!(vfx.last_jobs().iter().all(|j| j.spawn == 0));
+    vfx.set_occluder(id, sphere(WorldPos::ORIGIN, 2.0, 0.95))
+        .unwrap();
+    // The same effect without its occluder ends on its own.
+    let plain = vfx
+        .spawn(SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(3)))
+        .unwrap();
+    for _ in 0..300 {
+        vfx.plan_step();
+    }
+    assert_eq!(vfx.instance(plain).unwrap().state, VfxState::Finished);
+    assert_eq!(vfx.instance(id).unwrap().state, VfxState::Running);
+    vfx.stop(id, StopMode::StopSpawning);
+    assert!(vfx.occluders().is_empty());
+}
+
+#[test]
+fn occluder_survives_a_full_heap() {
+    let (mut vfx, system) = world_with(SMOKE);
+    vfx.set_page_limit(4);
+    // Critical effects fill the heap, a page each, and cannot be evicted.
+    for seed in 0..8 {
+        let mut critical = SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(seed));
+        critical.importance = VfxImportance::Critical;
+        vfx.spawn(critical).unwrap();
+    }
+    assert_eq!(vfx.stats().pages_used, 4);
+    let id = vfx.spawn(occluding(system, 9)).unwrap();
+    assert_eq!(vfx.instance(id).unwrap().state, VfxState::Running);
+    assert_eq!(vfx.occluders().len(), 1);
+    assert_eq!(vfx.stats().unpainted_occluders, 1);
+    for _ in 0..10 {
+        vfx.plan_step();
+        assert!(vfx.last_jobs().iter().all(|j| !j.occluding), "no paint");
+    }
+    assert_eq!(vfx.occluders().len(), 1, "the volume still blocks sight");
+    vfx.stop(id, StopMode::StopSpawning);
+    assert!(vfx.occluders().is_empty());
+    assert_eq!(vfx.stats().unpainted_occluders, 0);
+}
+
+#[test]
+fn occluder_survives_a_heap_rebuild() {
+    let (mut vfx, system) = world_with(SMOKE);
+    vfx.set_page_limit(8);
+    let smoke = vfx.spawn(occluding(system, 1)).unwrap();
+    let other = vfx
+        .spawn(SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(2)))
+        .unwrap();
+    for _ in 0..30 {
+        vfx.plan_step();
+    }
+    // A preset change resizes the heap: the other effect is culled, the smoke stays.
+    let generation = vfx.heap_generation();
+    vfx.set_page_limit(6);
+    assert_eq!(vfx.heap_generation(), generation + 1);
+    assert_eq!(vfx.instance(other).unwrap().state, VfxState::Culled);
+    assert_eq!(vfx.instance(smoke).unwrap().state, VfxState::Running);
+    assert_eq!(vfx.occluders().len(), 1);
+    assert_eq!(vfx.stats().unpainted_occluders, 0);
+    assert_eq!(vfx.budgets().occluding_particles, 2048);
+    // It paints again in the new heap from fresh slots.
+    vfx.plan_step();
+    let job = vfx
+        .last_jobs()
+        .iter()
+        .find(|j| j.occluding)
+        .copied()
+        .expect("the smoke steps");
+    assert!(job.fresh && job.spawn > 0);
 }
 
 #[test]

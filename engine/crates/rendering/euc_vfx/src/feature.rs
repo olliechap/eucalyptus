@@ -781,6 +781,8 @@ struct Shared {
     smoke_draws: HashMap<ViewId, SmokeDraw>,
     /// Each view's smoke composite buffer and its size in bytes.
     smoke_buffers: HashMap<ViewId, (Buffer, u64)>,
+    /// Occluding effects already warned that their lit paint falls back to unlit.
+    smoke_lit_logged: std::collections::BTreeSet<u32>,
 }
 
 /// How effects simulated: on their fused kernels or the shared one.
@@ -1092,6 +1094,7 @@ impl VfxFeature {
                 dirty_user: Vec::new(),
                 smoke_draws: HashMap::new(),
                 smoke_buffers: HashMap::new(),
+                smoke_lit_logged: Default::default(),
             })),
             runtime,
             stages: [None; 4],
@@ -2569,9 +2572,11 @@ struct ViewDraw {
 
 /// The view's runs over this frame's drawn jobs: each job is drawn when its emitter has a draw
 /// and its bounds meet the view's frustum.
-fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw::RunPlan {
+fn plan_view(state: &mut Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw::RunPlan {
     let mut keyed = Vec::new();
     let mut inputs = Vec::new();
+    // Occluding effects whose lit paint fell back, and whether it found an unlit draw.
+    let mut fallbacks: Vec<(u32, bool)> = Vec::new();
     for (j, job) in state.drawn.iter().enumerate() {
         let index = job.params as usize;
         let Some(mut key) = state.emitter_draws.get(index).copied().flatten() else {
@@ -2584,7 +2589,11 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
         if job.occluding {
             // Occluding paint lights the same way on every tier: unlit (VFX-11 rule 4).
             if key.inputs == ParticleInputs::ForwardLit {
-                match state.emitter_unlit_draws.get(index).copied().flatten() {
+                let unlit = state.emitter_unlit_draws.get(index).copied().flatten();
+                if !state.smoke_lit_logged.contains(&job.system) {
+                    fallbacks.push((job.system, unlit.is_some()));
+                }
+                match unlit {
                     Some(unlit) => {
                         key = DrawKey {
                             chain: key.chain,
@@ -2613,6 +2622,20 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
             // Occluding smoke is never culled by its particles' bounds (VFX-11 rule 4).
             visible: job.occluding || frustum.sees_box(lo, hi),
         });
+    }
+    for (system, unlit) in fallbacks {
+        if state.smoke_lit_logged.insert(system) {
+            if unlit {
+                tracing::warn!(
+                    "vfx: occluding effect {system} has a lit material; its smoke paint draws unlit"
+                );
+            } else {
+                tracing::warn!(
+                    "vfx: occluding effect {system} has a lit material and no default unlit one; \
+                     its smoke paint is not drawn"
+                );
+            }
+        }
     }
     let plan = plan_runs(&inputs, camera, MAX_DRAW_RUNS);
     let mut job_slots = vec![NO_SLOT; state.drawn.len()];
