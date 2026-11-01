@@ -116,6 +116,9 @@ pub enum RequestOrigin {
     /// [`CaseBook::record`]: a `Restrict` event of an auto-restrictable kind with
     /// `anticheat.auto_restrict` on. `code` is the event's reason code.
     AutoRule { kind: ViolationKind, code: u16 },
+    /// [`CaseBook::open_case`]: a case filed from outside the book (a report, an exploit
+    /// hunter's finding), whether it became a case of its own or merged into the live one.
+    Filed,
 }
 
 /// One move of a case's status, in the order made.
@@ -282,6 +285,9 @@ pub enum CaseError {
     /// The subject already has another live case in the match.
     #[error("{0:?} is already the live case for the subject")]
     LiveCaseExists(CaseId),
+    /// A filed case has no events and no score, so nothing to review.
+    #[error("a filed case needs at least one event or a score")]
+    NoEvidence,
     /// A filed case must be `Open`: enforcement states come only from decisions and rules.
     #[error("a filed case must be Open, not {0:?}")]
     NotOpen(CaseStatus),
@@ -418,8 +424,9 @@ impl CaseBook {
     }
 
     /// Files a case made outside the book, such as from a player report or an exploit hunter's
-    /// finding. It must be `Open`, with no decisions, and pass [`ReviewCase::check`]; its replay
-    /// span is rebuilt from its events. If the subject already has a live case in the match, the
+    /// finding. It must be `Open`, with no decisions, at least one event or a score, and pass
+    /// [`ReviewCase::check`]; its replay span is rebuilt from its events, and the case records a
+    /// `Filed` decision, on a merge too. If the subject already has a live case in the match, the
     /// filed case's events and score merge into it and its id is returned; otherwise the filed
     /// case gets the next id and becomes the live case.
     pub fn open_case(&mut self, mut case: ReviewCase) -> Result<CaseId, CaseError> {
@@ -430,6 +437,16 @@ impl CaseBook {
             return Err(CaseError::TooManyDecisions(case.decisions.len()));
         }
         case.check()?;
+        if case.events.is_empty() && case.score.is_none() {
+            return Err(CaseError::NoEvidence);
+        }
+        // The filing's tick: its last event's, or for a score alone the tick it was made with.
+        let at_tick = case
+            .events
+            .iter()
+            .map(|e| e.at_tick)
+            .max()
+            .unwrap_or(case.replay.tick_end);
         if let Some((first, rest)) = case.events.split_first() {
             let mut span = ReplaySpan {
                 replay_id: case.replay.replay_id,
@@ -444,8 +461,7 @@ impl CaseBook {
         let key = (case.match_id, case.subject);
         if let Some(&live) = self.live.get(&key) {
             let into = self.cases.get_mut(&live).expect("live case");
-            into.replay.cover(case.replay.tick_start);
-            into.replay.cover(case.replay.tick_end);
+            // Each event widens the span to its own tick; a score alone does not.
             for event in case.events {
                 into.push(event);
             }
@@ -456,12 +472,19 @@ impl CaseBook {
                 into.score = Some(score);
             }
             into.status = CaseStatus::Open;
+            into.decided(CaseStatus::Open, RequestOrigin::Filed, at_tick);
             return Ok(live);
         }
-        Ok(self.file(case))
+        let id = self.file(case);
+        let case = self.cases.get_mut(&id).expect("filed case");
+        case.decided(CaseStatus::Open, RequestOrigin::Filed, at_tick);
+        Ok(id)
     }
 
-    /// Applies a person's decision at `at_tick`. `RequestRestrict` and `RequestBan` queue an
+    /// Applies a person's decision at `at_tick`, the match tick the decision is recorded at: the
+    /// current tick while the match runs, or for a decision made after it ends (an analyst
+    /// reviewing a case file) its last tick. It only orders and dates the case's decisions;
+    /// nothing reads it as a clock. `RequestRestrict` and `RequestBan` queue an
     /// [`EnforcementRequest`], which is also returned. A move into a live status is refused
     /// while another case is the subject's live case in the match.
     pub fn decide(

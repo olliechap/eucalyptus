@@ -247,7 +247,11 @@ fn cases_keep_a_bounded_event_list() {
 #[test]
 fn filed_cases_get_ids() {
     let mut book = CaseBook::default();
-    let id = book.open_case(ReviewCase::new(BOB, MATCH, 100)).unwrap();
+    let mut filed = ReviewCase::new(BOB, MATCH, 100);
+    filed
+        .events
+        .push(event(100, BOB, ViolationKind::Report, Severity::Review));
+    let id = book.open_case(filed).unwrap();
     assert_eq!(book.live_case_of(MATCH, BOB), Some(id));
     assert_eq!(
         book.record(
@@ -445,6 +449,15 @@ fn one_live_case_per_match_and_subject() {
     assert_eq!(book.open_case(filed), Ok(live));
     let case = book.case(live).unwrap();
     assert_eq!(case.events.len(), 3);
+    // The merge leaves a trace.
+    assert_eq!(
+        case.decisions,
+        [CaseDecision {
+            to: CaseStatus::Open,
+            origin: RequestOrigin::Filed,
+            at_tick: 30,
+        }]
+    );
     assert_eq!(case.score, Some(score(0.999)));
     assert_eq!((case.replay.tick_start, case.replay.tick_end), (4, 30));
     assert_eq!(book.counts().cases_opened, 1);
@@ -589,4 +602,48 @@ fn case_files_are_versioned() {
         ReviewCase::from_ron(&bad.to_ron().unwrap()),
         Err(CaseFileError::Invalid(CaseError::OtherSubject(BOB)))
     );
+}
+
+#[test]
+fn filings_need_evidence_and_keep_the_span_to_it() {
+    let mut book = CaseBook::default();
+    let live = book
+        .record(
+            MATCH,
+            event(10, ALICE, ViolationKind::Rpc, Severity::Review),
+        )
+        .unwrap();
+    book.decide(live, CaseAction::Watch, 11).unwrap();
+    // An empty filing is refused and leaves the person's Watch alone.
+    assert_eq!(
+        book.open_case(ReviewCase::new(ALICE, MATCH, 900)),
+        Err(CaseError::NoEvidence)
+    );
+    let case = book.case(live).unwrap();
+    assert_eq!(case.status, CaseStatus::Watching);
+    // A score alone merges but does not widen the span to a tick with no event.
+    let mut scored = ReviewCase::new(ALICE, MATCH, 900);
+    scored.score = Some(score(0.999));
+    assert_eq!(book.open_case(scored), Ok(live));
+    let case = book.case(live).unwrap();
+    assert_eq!((case.replay.tick_start, case.replay.tick_end), (10, 10));
+    assert_eq!(case.score, Some(score(0.999)));
+    assert_eq!(
+        case.decisions.last().map(|d| (d.origin, d.at_tick)),
+        Some((RequestOrigin::Filed, 900))
+    );
+    // A new filing records a Filed decision too.
+    let mut report = ReviewCase::new(BOB, MATCH, 0);
+    report.events = vec![event(50, BOB, ViolationKind::Report, Severity::Review)];
+    let id = book.open_case(report).unwrap();
+    let case = book.case(id).unwrap();
+    assert_eq!(
+        case.decisions,
+        [CaseDecision {
+            to: CaseStatus::Open,
+            origin: RequestOrigin::Filed,
+            at_tick: 50,
+        }]
+    );
+    assert_eq!((case.replay.tick_start, case.replay.tick_end), (50, 50));
 }
