@@ -675,6 +675,25 @@ section stores the minter state. Bump the save version, with a migration that ma
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
 
+### GAME-32 Sight-blocking volumes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | VFX-11 | todo |
+
+**Scope.** The gameplay authority VFX-11 draws (VFX-D6). A `SightBlocker` component holds an
+`euc_math::SightVolume` computed from replicated spawn data and the tick by one function the
+server and clients share, so a client's volume at a tick equals the server's without replicating
+its size. Server line of sight and bots' perception treat a segment as blocked when
+`optical_depth` reaches a threshold (`euc_behavior` takes the volumes as plain data, since it
+sits below gameplay). In client builds the blocker entity carries an `Occluding` `Emitter` whose
+`occluder` follows the volume each frame. Tests: a bot behind smoke does not see its target and
+does see it once the volume thins; the server's and a client's volume are bit-equal at a tick;
+the threshold line matches the opacity VFX draws at floor 1.
+
+**Spec.** This module's spec (sight and perception); [vfx](../../modules/rendering/vfx.md), Smoke
+grenades and competitive fairness; [behavior](../../modules/game-ai/behavior.md), perception.
+
 ### GAME-33 Top-down movement crate
 
 | Milestone | Size | Depends on | Status |
