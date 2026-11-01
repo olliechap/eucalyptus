@@ -24,7 +24,7 @@
         (
             key: "net.mtu_max",
             name: "Largest probed datagram",
-            help: "The largest datagram path MTU probing tries. Keep it at or above the minimum datagram size.",
+            help: "The largest datagram path MTU probing tries. Keep it at or above the minimum datagram size. 1452 is safe over IPv6; 1472 suits IPv4 only.",
             section: "Path MTU",
             kind: Int(min: 1200, max: 1472),
             default: 1452,

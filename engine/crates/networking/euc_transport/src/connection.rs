@@ -390,8 +390,9 @@ impl Connection {
         self.remote
     }
 
-    /// The largest datagram this connection sends now: `net.mtu_floor`, raised by path MTU
-    /// discovery up to `net.mtu_max`.
+    /// The largest datagram this endpoint sends on the connection now: `net.mtu_floor`, raised
+    /// by path MTU discovery up to `net.mtu_max`. This is the send direction only; the peer
+    /// searches its own and may differ.
     pub fn mtu(&self) -> u16 {
         self.pmtu.current()
     }
@@ -915,7 +916,7 @@ impl Connection {
         rec.acked = true;
         let sent_at = rec.sent_at;
         let (size, probe) = (rec.size, rec.probe);
-        self.pmtu.on_ack(seq, size);
+        self.pmtu.on_ack(now, seq, size);
         if probe {
             return;
         }
@@ -981,7 +982,7 @@ impl Connection {
             self.scan_from += 1;
             rec.live = false;
             let (size, probe) = (rec.size, rec.probe);
-            self.pmtu.on_lost(now, seq, size);
+            self.pmtu.on_lost(seq, size, self.next_seq);
             if probe {
                 continue;
             }
@@ -1015,7 +1016,7 @@ impl Connection {
         let rate = f64::from(self.cc.available());
         let dt = self.last_bucket.map_or(0.05, |t| now.since(t) as f64 / 1e6);
         self.last_bucket = Some(now);
-        let cap = (rate * 0.1).max(f64::from(self.config.mtu) * MAX_PACKETS_PER_FLUSH as f64);
+        let cap = (rate * 0.1).max(f64::from(self.pmtu.current()) * MAX_PACKETS_PER_FLUSH as f64);
         self.bucket = (self.bucket + rate * dt).min(cap);
         let min_rto = u64::from(self.config.min_rto_ms) * 1000;
         let rto = self.rtt.rto_us(min_rto);
@@ -1083,15 +1084,19 @@ impl Connection {
         body.extend_from_slice(&delay.to_le_bytes());
     }
 
-    /// Sends a path MTU probe of `size` bytes if the search wants one and the send budget has
-    /// room: a keep-alive padded to `size`, flagged so the receiver skips the padding.
+    /// Sends a path MTU probe of `size` bytes if the search wants one and the whole probe fits
+    /// in what the send budget has spare: a keep-alive padded to `size`, flagged so the receiver
+    /// skips the padding. A saturated connection sends no probes; its search waits.
     fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>) {
-        if self.state != ConnectionState::Connected || self.bucket <= 0.0 {
+        if self.state != ConnectionState::Connected {
             return;
         }
         let Some(size) = self.pmtu.next_probe(now) else {
             return;
         };
+        if self.bucket < f64::from(size) {
+            return;
+        }
         let seq = self.next_seq;
         let slot = (seq % SENT_RING as u64) as usize;
         if self.sent[slot].live && !self.sent[slot].acked {
@@ -1123,8 +1128,8 @@ impl Connection {
         rec.units.clear();
         rec.msgs.clear();
         self.pmtu.on_probe_sent(seq, size);
+        // The probe carries acks, but it is not the keep-alive: the path may drop it.
         self.ack_dirty = false;
-        self.last_send = Some(now);
         self.bucket -= datagram.len() as f64;
         self.stats.bytes_sent += datagram.len() as u64;
         self.stats.wire_bytes_sent += datagram.len() as u64 + 28;
@@ -1142,7 +1147,7 @@ impl Connection {
             // The ring wrapped before this packet was acked or timed out.
             self.sent[slot].live = false;
             let (old_seq, size) = (self.sent[slot].seq, self.sent[slot].size);
-            self.pmtu.on_lost(now, old_seq, size);
+            self.pmtu.on_lost(old_seq, size, seq);
             if !self.sent[slot].probe {
                 self.stats.packets_lost += 1;
                 self.loss.add(now, 0, 1);

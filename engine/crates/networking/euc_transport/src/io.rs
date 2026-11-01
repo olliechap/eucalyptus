@@ -25,12 +25,12 @@ pub trait DatagramIo: Send {
     fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
         Ok(())
     }
-    /// The conditioner's counters, when one is in the path.
     /// Switches a conditioner's profile at runtime; false when this IO has none.
     fn set_conditioner(&mut self, _conditioner: &crate::NetConditioner) -> bool {
         false
     }
 
+    /// The conditioner's counters, when one is in the path.
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         None
     }

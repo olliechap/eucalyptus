@@ -830,10 +830,11 @@ fn path_mtu_discovery_reaches_the_ceiling_on_a_clean_path() {
     w.run(3_000, 10);
     let id = w.ids[0];
     for mtu in [w.client_conn(0).mtu(), w.server_conn_of(1).mtu()] {
-        assert!((1445..=1452).contains(&mtu), "mtu {mtu}");
+        assert_eq!(mtu, 1452, "a clean path reaches net.mtu_max");
     }
     let stats = w.client_conn(0).stats().clone();
     assert_eq!(stats.mtu, w.clients[0].connection(id).unwrap().mtu());
+    assert_eq!(stats.pmtu_probes_sent, 1, "the ceiling is probed first");
     assert_eq!(stats.pmtu_probes_lost, 0);
     assert_eq!(stats.packets_lost, 0, "probes are not packet loss");
     delivers_everything(&mut w, 1, 200);
@@ -897,4 +898,130 @@ fn path_mtu_falls_back_when_the_path_shrinks() {
     let server_mtu = w.server_conn_of(1).mtu();
     assert!(server_mtu <= 1250, "server mtu {server_mtu}");
     assert!(w.server_conn_of(1).stats().pmtu_fallbacks >= 1);
+}
+
+/// Records every datagram an endpoint sends.
+struct Tap {
+    inner: LoopbackIo,
+    sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+impl DatagramIo for Tap {
+    fn send(
+        &mut self,
+        now: NetInstant,
+        to: std::net::SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        self.sent.lock().unwrap().push(data.to_vec());
+        self.inner.send(now, to, data)
+    }
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, std::net::SocketAddr)>, TransportError> {
+        self.inner.recv(now, buf)
+    }
+    fn local_addr(&self) -> std::net::SocketAddr {
+        self.inner.local_addr()
+    }
+}
+
+#[test]
+fn a_path_probe_is_a_flagged_keep_alive_padded_to_its_size() {
+    // Pins the wire encoding (TRAN-03 review R3): type KeepAlive, header flag 2, the datagram
+    // exactly the size under test, and nothing delivered from the padding.
+    assert_eq!(wire::FLAG_PROBE, 2);
+    let net = LoopbackNet::new();
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let mut server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tap = Tap {
+        inner: net.socket(addr(41_000)).unwrap(),
+        sent: sent.clone(),
+    };
+    let mut client =
+        Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(tap)).unwrap();
+    let mut now = START;
+    client
+        .connect(now, token_for(1, addr(40_000), START.as_secs(), 30))
+        .unwrap();
+    let mut events = TransportEvents::default();
+    for _ in 0..200 {
+        now = now.add_millis(10);
+        client.flush(now).unwrap();
+        server.poll(now, &mut events).unwrap();
+        server.flush(now).unwrap();
+        client.poll(now, &mut events).unwrap();
+    }
+    let probes: Vec<(wire::Header, usize)> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|d| wire::Header::read(d).map(|h| (h, d.len())))
+        .filter(|(h, _)| h.flags & wire::FLAG_PROBE != 0)
+        .collect();
+    assert_eq!(probes.len(), 1, "one probe, at the ceiling");
+    let (header, len) = probes[0];
+    assert_eq!(header.kind, wire::PacketType::KeepAlive);
+    assert_eq!(len, 1452);
+    assert!(events.messages.is_empty(), "the padding delivers nothing");
+    let server_stats = server.connections().next().unwrap().stats().clone();
+    assert_eq!(server_stats.malformed_packets, 0);
+    assert_eq!(server_stats.per_channel[0].messages_received, 0);
+}
+
+#[test]
+fn a_saturated_sender_never_probes_and_an_idle_one_does() {
+    let mut w = World::new(1, Some(capped(None, 0.0, 6)));
+    // The budget is set before the first flush, so the bucket never holds a whole probe while
+    // the client sends more than the budget.
+    w.client_conn(0).set_send_budget(16_000);
+    let id = w.ids[0];
+    for tick in 0..300u32 {
+        if let Some(c) = w.clients[0].connection_mut(id).filter(|c| c.is_connected()) {
+            let _ = c.send(INPUT, &[tick as u8; 300]);
+        }
+        w.run(16, 16);
+    }
+    assert!(w.all_connected());
+    let stats = w.client_conn(0).stats().clone();
+    assert!(stats.send_bytes_per_sec > 12_000, "{stats:?}");
+    assert_eq!(stats.pmtu_probes_sent, 0, "{stats:?}");
+    assert_eq!(w.client_conn(0).mtu(), 1200);
+    // With room to spare the search runs.
+    w.run(3_000, 16);
+    assert!(w.client_conn(0).stats().pmtu_probes_sent > 0);
+    assert_eq!(w.client_conn(0).mtu(), 1452);
+}
+
+#[test]
+fn an_outage_does_not_pin_the_path_mtu_low() {
+    for outage_ms in [3_000, 5_000] {
+        let mut w = connected(1, Some(capped(None, 0.0, 7)));
+        w.run(2_000, 10);
+        assert_eq!(w.client_conn(0).mtu(), 1452);
+        assert_eq!(w.server_conn_of(1).mtu(), 1452);
+        // Big packets in flight both ways as the path dies.
+        for i in 0..3u8 {
+            w.client_conn(0).send(EVENTS, &[i; 450]).unwrap();
+            w.server_conn_of(1).send(EVENTS, &[i; 450]).unwrap();
+        }
+        let dead = capped(None, 1.0, 7);
+        assert!(w.clients[0].set_conditioner(&dead));
+        w.run(outage_ms, 10);
+        assert!(w.clients[0].set_conditioner(&capped(None, 0.0, 7)));
+        w.run(5_000, 10);
+        assert!(w.all_connected(), "outage {outage_ms} ms");
+        let (client, server) = (w.client_conn(0).mtu(), w.server_conn_of(1).mtu());
+        assert_eq!((client, server), (1452, 1452), "outage {outage_ms} ms");
+        // The outage did hit the search: the client fell back or lost probes in it.
+        let stats = w.client_conn(0).stats().clone();
+        assert!(
+            stats.pmtu_fallbacks + stats.pmtu_probes_lost > 0,
+            "{stats:?}"
+        );
+    }
 }
