@@ -3,14 +3,18 @@
 | | |
 |---|---|
 | Module spec | [networking/anti-cheat.md](../../modules/networking/anti-cheat.md) |
-| Crates | `euc_anticheat`, `euc_anticheat_integrity`; not built |
-| Level now | not started |
+| Crates | `euc_anticheat` (event and case types); `euc_anticheat_integrity` not built |
+| Level now | started (ACHT-01, review) |
 | Next level | v1 server validation (P3b), v2 models and review (P6), v3 (P7) |
-| Checked against | `main` at `7ae8947` |
+| Checked against | `main` at `cf740420` |
 
 ## Where the code stands
 
-Nothing is built. Settings: 7 keys, none live.
+- `euc_anticheat`: violation events, review cases and their state machine in a `CaseBook`,
+  enforcement requests, RON case files, the settings read by key and `anticheat.*` gauges
+  (ACHT-01, review).
+- **Missing:** validators, the visibility policy, line of sight, integrity, detection, the agent
+  surface. Settings: 7 keys, none live.
 
 ## Work packages
 
@@ -18,7 +22,7 @@ Nothing is built. Settings: 7 keys, none live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Goal.** `euc_anticheat` (L4) with violation events, the case state machine, metrics and settings.
 

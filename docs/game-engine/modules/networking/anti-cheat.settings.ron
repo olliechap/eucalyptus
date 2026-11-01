@@ -78,7 +78,7 @@
         (
             key: "anticheat.auto_restrict",
             name: "Automatic restriction",
-            help: "Lets rule checks with under 0.1% false positives on the clean bot set, such as speed and fire rate, restrict matchmaking without a person. Model scores never restrict.",
+            help: "Lets the rule checks listed in code (speed and fire rate, each under 0.1% false positives on the clean bot set) restrict matchmaking without a person. Off, every restriction waits for a person. This only turns the list off; it never adds checks. Model scores never restrict.",
             section: "Enforcement",
             kind: Toggle,
             default: true,

@@ -96,6 +96,8 @@
         "euc_gameplay_weapons": 4,
         "euc_script": 4,
         "euc_narrative": 4,
+        // Server validation, detection and review cases (anti-cheat spec, Crate(s); ACHT-01).
+        "euc_anticheat": 4,
         "euc_telemetry": 5,
         "euc_build": 5,
         "euc_package": 5,

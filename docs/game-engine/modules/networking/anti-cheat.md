@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Event and case types (ACHT-01, review). `euc_anticheat` (L4, shared, so a dedicated server links it; it links no presentation crate) holds the types the validators, the detection model and online services share. A `ViolationEvent` (also an ECS event) names its tick, its subject (`SubjectId::Connection` or `Account`, never an address), its `ViolationKind`, its `Severity` and a `ViolationDetail` of a reason code with the observed and allowed values. A `CaseBook` keeps the review cases: an `Info` event is counted only; a `Review` or `Restrict` event goes to the subject's live case in the match, opening one if there is none; a model score above `anticheat.model_threshold` does the same and keeps the case's highest score. New evidence opens a `Watching` case again, and `Dismissed`, `RestrictRequested` and `BanRequested` cases take none, so a later event opens a new case. A (match, subject) has at most one live case: `open_case` files only `Open` cases with at least one event or a score that pass `ReviewCase::check` (at most 64 events, all about the case's subject, a score in 0..=1), rebuilds their replay span from their events, merges them into the subject's live case when there is one and records a `Filed` decision either way, and `Watch` and `Reopen` are refused while another case holds the slot. A `Restrict` event requests a matchmaking restriction without a person only for the kinds listed in code (`ViolationKind::auto_restrictable`: `Movement`, the speed envelope, and `FireRate`) with `anticheat.auto_restrict` on, which can only switch the list off; a score never restricts or bans, and scores outside 0..=1 are refused. A person's `CaseAction` (watch, dismiss, reopen, request a restriction or a ban, each at a tick) moves a case through the same state machine, and requests queue `EnforcementRequest`s for online services (`take_enforcement`) carrying the match, the case and their `RequestOrigin` (`Person`, or `AutoRule` with the kind and reason code; a filing's decision is `Filed`). A case keeps its first `MAX_CASE_EVENTS` (64) events and its first `MAX_CASE_DECISIONS` (32) decisions (each move's status, origin and tick) and counts the rest, and covers its events' ticks with a `ReplaySpan` (its `replay_id` stays 0 until replication binds a replay). A case file is versioned RON (`CASE_FILE_VERSION` 1; `ReviewCase::to_ron` and `from_ron`, which refuses a newer file before reading its body and checks the case), with `MatchId(u128)` as 32 hex digits. `AntiCheatSettings::from_values` reads all seven `anticheat.*` keys with their declared ranges; none is live, since nothing runs validators yet. `CaseBook::publish` writes `anticheat.*` gauges to diagnostics. Tests: `tests/cases.rs` (22).
 
-**Still to do.** This module, as specified below.
+**Still to do.** The validators, the visibility policy, input and RPC validators, the line-of-sight sampler, integrity, feature rows and the model, the agent surface, `AntiCheatServer` and the `ServerValidator` trait, and the case log on disk.
 
 ## Purpose and scope
 
@@ -269,7 +269,7 @@ in this crate. They share rate-limit state with `AntiCheatServer`.
 - **Build manifest**: `{build_id, executable ContentHash, modules: [(name, ContentHash)]}`. Published next to the dedicated-server image. Clients send the same hashes at attest.
 - **`ReviewCase` file**: RON for analyst tools, plus a `ReplaySpan { replay_id, tick_start, tick_end }` into replication's `ReplayLog`. The case does not embed the replay.
 - **Match id**: `MatchId(u128)` defined in this crate. Online services stores the same guid on `Session`. This crate does not depend on `euc_online` (that would be an upward edge).
-- **CVars owned**: `anticheat.movement_slack` (1.05), `anticheat.los_sample_n` (1 = every hit at ≤ 40 shots, 4 = one in four above that), `anticheat.visibility_hysteresis_ms` (150), `anticheat.model_threshold` (0.97), `anticheat.heartbeat_s` (30), `anticheat.integrity_required` (true in competitive), `anticheat.auto_restrict` (true for rule checks only).
+- **CVars owned**: `anticheat.movement_slack` (1.05), `anticheat.los_sample_n` (1 = every hit at ≤ 40 shots, 4 = one in four above that), `anticheat.visibility_hysteresis_ms` (150), `anticheat.model_threshold` (0.97), `anticheat.heartbeat_s` (30), `anticheat.integrity_required` (true in competitive), `anticheat.auto_restrict` (true; a toggle over the code list `ViolationKind::auto_restrictable`, never a list).
 
 ## Integration points
 
@@ -374,12 +374,14 @@ Rule checks, the visibility policy and the case file are in-house. There is no p
 ### Invariants
 
 1. Validators do not change health, position, inventory or hit verdicts.
-2. Model output never auto-bans. Auto-restrict is only for rule kinds listed in the cvar.
+2. Model output never auto-bans or auto-restricts. Auto-restrict is only for the rule checks listed in code (`ViolationKind::auto_restrictable`: movement speed and fire rate), and only while `anticheat.auto_restrict` is on. The setting can turn the list off; it never adds to it. Changing the list needs a person's review.
 3. Logs and cases store account or connection ids, not IP addresses.
 4. Visibility policy is pure and cadence-bounded.
 5. Server builds do not link `VendorPlugin`.
 6. A missing movement envelope refuses match start.
 7. P6 does not claim a 150-player 128 Hz budget.
+
+Resolution (delegated review, 2026-11-01): invariant 2 described the setting as a list; it is a toggle over a list held in code, so that widening automatic sanctions always goes through a reviewed change.
 
 ### Known traps
 

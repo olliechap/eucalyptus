@@ -44,6 +44,7 @@ members = [
     "crates/networking/euc_transport",
     "crates/networking/euc_transport_macros",
     "crates/networking/euc_transport_attrs",
+    "crates/networking/euc_anticheat",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
     "crates/gameplay/euc_settings",
@@ -124,6 +125,7 @@ euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_transport_macros = { path = "crates/networking/euc_transport_macros" }
 euc_transport_attrs = { path = "crates/networking/euc_transport_attrs" }
+euc_anticheat = { path = "crates/networking/euc_anticheat" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
