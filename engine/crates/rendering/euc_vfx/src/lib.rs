@@ -24,6 +24,7 @@ pub mod decal;
 pub mod draw;
 mod feature;
 pub mod impact;
+mod occluder;
 mod params;
 pub mod renderers;
 mod settings;
@@ -45,6 +46,7 @@ pub use draw::{
 pub use euc_vfx_graph::{
     system_from_mvfx, ParamId, VfxGraph, VfxGraphError, VfxParamValue, MAX_USER_PARAMS,
 };
+pub use occluder::Occluder;
 pub use params::{ParamInfo, VfxParams, MAX_SPAWN_PARAMS};
 
 /// A neutral example impact effect (`impact.example`, `.mvfx` version 2): its size and particle
@@ -61,7 +63,7 @@ pub use euc_vfx_graph::{
 };
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, VfxKernelStats,
-    MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME,
+    MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME, SMOKE_SKY_M,
 };
 pub use impact::{
     physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,
@@ -124,6 +126,11 @@ pub enum VfxError {
     ParamIdCollision { first: String, second: String },
     #[error("the effect's kernel reads {found} user parameters; at most {max} are allowed")]
     TooManyUserParams { found: usize, max: usize },
+    /// `Occluding` with no `occluder`, or an occluder on another importance (VFX-11).
+    #[error("an occluding effect needs an occluder, and only an occluding effect takes one")]
+    OccluderMismatch,
+    #[error("effect instance {0:?} is not an occluding effect")]
+    NotOccluding(VfxInstanceId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

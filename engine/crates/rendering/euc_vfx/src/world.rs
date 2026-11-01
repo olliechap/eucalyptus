@@ -74,8 +74,8 @@ pub struct VfxSystemId(pub u32);
 /// A spawned effect. Stale ids are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VfxInstanceId {
-    index: u32,
-    generation: u32,
+    pub(crate) index: u32,
+    pub(crate) generation: u32,
 }
 
 impl VfxInstanceId {
@@ -121,8 +121,11 @@ pub enum VfxImportance {
     #[default]
     Normal,
     LocalPlayer,
-    /// Made cheaper over budget but never culled, such as gameplay smoke.
+    /// Made cheaper over budget but never culled.
     Critical,
+    /// Draws a gameplay sight-blocking volume under the competitive smoke rules (VFX-11): never
+    /// culled, lowered, scaled by tier or put to sleep, and not charged to its category.
+    Occluding,
 }
 
 impl VfxImportance {
@@ -130,7 +133,7 @@ impl VfxImportance {
         match self {
             VfxImportance::Normal => 1.0,
             VfxImportance::LocalPlayer => 4.0,
-            VfxImportance::Critical => 16.0,
+            VfxImportance::Critical | VfxImportance::Occluding => 16.0,
         }
     }
 }
@@ -196,6 +199,15 @@ pub struct VfxStats {
     /// Spawn parameters refused since start where no caller could be told: drained events,
     /// and values an effect's lowering refused at the step boundary. Each was logged.
     pub param_errors: u64,
+    /// Occluding spawns refused from events and `Emitter`s since start (VFX-11): an
+    /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
+    /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
+    /// importance ends its effect and is counted here too, as is an occluding event at a world
+    /// position with no owner, which nothing could stop.
+    pub occluder_errors: u64,
+    /// Occluding effects running with no particles because the heap had no room for them: their
+    /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).
+    pub unpainted_occluders: u32,
 }
 
 /// Where one running emitter's particles can be: a box in world axes around its effect.
@@ -218,6 +230,10 @@ pub struct VfxBudgets {
     pub heap_pages: u32,
     pub category_particles: [Option<u32>; 7],
     pub tier_scale: f64,
+    /// Occluding effects running, which no category budget counts (VFX-11).
+    pub occluding_effects: u32,
+    /// Their particle capacity.
+    pub occluding_particles: u32,
 }
 
 /// One emitter instance's work for one fixed step.
@@ -245,8 +261,11 @@ pub struct StepJob {
     pub key: [u32; 2],
     /// Particles spawned before this step, which numbers this step's particles.
     pub serial: u32,
-    /// Whether the effect is inside a view, so its particles are drawn.
+    /// Whether the effect is inside a view, so its particles are drawn. Always for an occluding
+    /// effect, which is never culled.
     pub drawn: bool,
+    /// The effect is `Occluding` (VFX-11): its particles paint the smoke target, not the scene.
+    pub occluding: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -291,6 +310,18 @@ pub(crate) struct Instance {
 impl Instance {
     pub(crate) fn system(&self) -> VfxSystemId {
         self.spawn.system
+    }
+
+    pub(crate) fn occluding(&self) -> bool {
+        self.spawn.importance == VfxImportance::Occluding
+    }
+
+    pub(crate) fn occluder(&self) -> Option<crate::Occluder> {
+        self.spawn.occluder
+    }
+
+    pub(crate) fn set_occluder(&mut self, occluder: crate::Occluder) {
+        self.spawn.occluder = Some(occluder);
     }
 
     pub(crate) fn run_count(&self) -> usize {
@@ -357,6 +388,8 @@ pub struct VfxWorld {
     /// Each loaded effect's user-block entry.
     pub(crate) user_entry: Vec<u32>,
     pub(crate) param_errors: u64,
+    /// Occluding spawns refused where no caller could be told (VFX-11).
+    pub(crate) occluder_errors: u64,
     /// `(effect, parameter)` pairs already logged by `param_event_error`.
     pub(crate) param_logged: std::collections::BTreeSet<(u32, u32)>,
     pub(crate) slots: Vec<Slot>,
@@ -364,6 +397,8 @@ pub struct VfxWorld {
     pages: RangeAllocator,
     free_records: Vec<u32>,
     category_use: [u64; 7],
+    /// Particle capacity of the occluding effects, which no category counts.
+    occluding_use: u64,
     /// Scratch for the significance pass: score and slot index.
     ranked: Vec<(f64, usize)>,
     ranked_low: Vec<(f64, usize)>,
@@ -403,12 +438,14 @@ impl VfxWorld {
             dirty_user: Vec::new(),
             user_entry: Vec::new(),
             param_errors: 0,
+            occluder_errors: 0,
             param_logged: Default::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
             pages,
             free_records: (0..MAX_RECORDS).rev().collect(),
             category_use: [0; 7],
+            occluding_use: 0,
             ranked: Vec::new(),
             ranked_low: Vec::new(),
             camera: WorldPos::ORIGIN,
@@ -428,7 +465,8 @@ impl VfxWorld {
         &self.settings
     }
 
-    /// Replaces the settings. A new heap size culls every live effect and rebuilds the heap.
+    /// Replaces the settings. A new heap size rebuilds the heap and culls every live effect
+    /// except occluding ones, which keep running and get their particles again if they fit.
     pub fn set_settings(&mut self, settings: VfxSettings) {
         self.settings = settings;
         self.rebuild_heap_if_resized();
@@ -445,11 +483,60 @@ impl VfxWorld {
         if pages == self.pages.capacity() {
             return;
         }
+        // Occluding effects stay and only their particles go (VFX-11 rule 2); every other
+        // effect is culled.
+        let mut occluding = Vec::new();
         for index in 0..self.slots.len() {
-            self.release(index, VfxState::Culled);
+            if self.slots[index]
+                .live
+                .as_ref()
+                .is_some_and(Instance::occluding)
+            {
+                self.drop_runs(index);
+                occluding.push(index);
+            } else {
+                self.release(index, VfxState::Culled);
+            }
         }
         self.pages = RangeAllocator::new(pages);
         self.heap_generation += 1;
+        for index in occluding {
+            let Some(mut instance) = self.slots[index].live.take() else {
+                continue;
+            };
+            if !self.admit(&mut instance) {
+                instance.runs.clear();
+            }
+            self.slots[index].live = Some(instance);
+        }
+    }
+
+    /// Frees a running effect's pages, records and own parameter rows, keeping it running with
+    /// no particles. Its parameter values apply again to whatever runs it gets next.
+    fn drop_runs(&mut self, index: usize) {
+        self.release_own_params(index);
+        let Some(mut instance) = self.slots[index].live.take() else {
+            return;
+        };
+        if instance.occluding() {
+            self.occluding_use -= instance.charge;
+        } else {
+            let category = self.systems[instance.spawn.system.0 as usize]
+                .category
+                .index();
+            self.category_use[category] -= instance.charge;
+        }
+        instance.charge = 0;
+        for run in &instance.runs {
+            self.pages.free(run.page_first, run.pages);
+            self.free_records.push(run.record);
+        }
+        let runs = &instance.runs;
+        self.last_jobs
+            .retain(|j| !runs.iter().any(|r| r.record == j.record));
+        instance.runs.clear();
+        instance.values_dirty = !instance.values.is_empty();
+        self.slots[index].live = Some(instance);
     }
 
     /// Bumped each time the heap is rebuilt, so the GPU side reallocates.
@@ -649,6 +736,9 @@ impl VfxWorld {
             return Err(VfxError::UnknownSystem(spawn.system));
         }
         self.check_params(spawn.system, &spawn.params)?;
+        if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
+            return Err(VfxError::OccluderMismatch);
+        }
         let index = match self.free_slots.pop() {
             Some(index) => {
                 let slot = &mut self.slots[index as usize];
@@ -689,6 +779,11 @@ impl VfxWorld {
             generation: slot.generation,
         };
         if self.admit(&mut instance) {
+            self.slots[index as usize].live = Some(instance);
+        } else if instance.occluding() {
+            // Opacity never depends on the heap (VFX-11 rule 2): with no pages the effect runs
+            // with no particles, and its volume draws in its flat colour.
+            instance.runs.clear();
             self.slots[index as usize].live = Some(instance);
         } else {
             self.culled += 1;
@@ -733,17 +828,22 @@ impl VfxWorld {
         self.slots.len()
     }
 
+    /// Ends an effect. An occluding effect ends at once whatever `mode` says: its volume stops
+    /// blocking sight in the same frame gameplay removes it, and leftover paint would draw nothing
+    /// (VFX-11).
     pub fn stop(&mut self, id: VfxInstanceId, mode: StopMode) {
-        let Some(index) = self.live_index(id) else {
+        if let Some(index) = self.live_index(id) {
+            self.stop_index(index, mode);
+        }
+    }
+
+    pub(crate) fn stop_index(&mut self, index: usize, mode: StopMode) {
+        let Some(instance) = self.slots[index].live.as_mut() else {
             return;
         };
         match mode {
-            StopMode::Immediate => self.release(index, VfxState::Finished),
-            StopMode::StopSpawning => {
-                if let Some(instance) = self.slots[index].live.as_mut() {
-                    instance.stopped = true;
-                }
-            }
+            StopMode::StopSpawning if !instance.occluding() => instance.stopped = true,
+            _ => self.release(index, VfxState::Finished),
         }
     }
 
@@ -800,7 +900,7 @@ impl VfxWorld {
             attached += instance.attachment.is_attached() as u32;
             lod1 += (instance.lod == 1) as u32;
             offscreen += (instance.unseen > 0) as u32;
-            asleep += (instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
+            asleep += (!instance.occluding() && instance.unseen > OFFSCREEN_GRACE_STEPS) as u32;
         }
         VfxStats {
             running,
@@ -818,6 +918,13 @@ impl VfxWorld {
             material_missing: 0,
             param_rows: self.param_rows(),
             param_errors: self.param_errors,
+            occluder_errors: self.occluder_errors,
+            unpainted_occluders: self
+                .slots
+                .iter()
+                .filter_map(|s| s.live.as_ref())
+                .filter(|i| i.occluding() && i.runs.is_empty())
+                .count() as u32,
         }
     }
 
@@ -857,6 +964,13 @@ impl VfxWorld {
             heap_pages: self.pages.capacity(),
             category_particles: self.settings.budgets,
             tier_scale: self.settings.tier.scale(),
+            occluding_effects: self
+                .slots
+                .iter()
+                .filter_map(|s| s.live.as_ref())
+                .filter(|i| i.occluding())
+                .count() as u32,
+            occluding_particles: self.occluding_use.min(u32::MAX as u64) as u32,
         }
     }
 
@@ -903,7 +1017,9 @@ impl VfxWorld {
             } else {
                 instance.unseen.saturating_add(1)
             };
-            let asleep = instance.unseen > OFFSCREEN_GRACE_STEPS;
+            // Occluding smoke never sleeps and ignores tier and LOD (VFX-11 rule 4).
+            let occluding = instance.occluding();
+            let asleep = !occluding && instance.unseen > OFFSCREEN_GRACE_STEPS;
             let params = self.param_base[instance.spawn.system.0 as usize];
             let user = instance
                 .user_entry
@@ -911,7 +1027,11 @@ impl VfxWorld {
                 * MAX_USER_PARAMS as u32;
             let start = *instance.start.get_or_insert(self.step);
             let step = (self.step - start).min(u32::MAX as u64) as u32;
-            let scale = scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 };
+            let scale = if occluding {
+                1.0
+            } else {
+                scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 }
+            };
             let mut done = true;
             for (k, run) in instance.runs.iter_mut().enumerate() {
                 let emitter = emitter_of(rows, system, run.row, k);
@@ -948,12 +1068,14 @@ impl VfxWorld {
                     rotation: instance.rotation,
                     key: run.key,
                     serial: run.serial,
-                    drawn: seen,
+                    drawn: seen || occluding,
+                    occluding,
                 });
                 run.fresh = false;
                 run.serial = run.serial.wrapping_add(spawn);
             }
-            if done {
+            // An occluding effect lasts from spawn to stop, whatever its particles do.
+            if done && !occluding {
                 ended.push(index);
             }
         }
@@ -989,7 +1111,11 @@ impl VfxWorld {
         let category = self.systems[instance.spawn.system.0 as usize]
             .category
             .index();
-        self.category_use[category] -= instance.charge;
+        if instance.occluding() {
+            self.occluding_use -= instance.charge;
+        } else {
+            self.category_use[category] -= instance.charge;
+        }
         for run in &instance.runs {
             self.pages.free(run.page_first, run.pages);
             self.free_records.push(run.record);
@@ -1005,7 +1131,13 @@ impl VfxWorld {
     }
 
     fn capacities(&self, system: &CompiledSystem, lod: u8) -> Vec<u32> {
-        let scale = self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 };
+        self.capacities_at(
+            system,
+            self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 },
+        )
+    }
+
+    fn capacities_at(&self, system: &CompiledSystem, scale: f64) -> Vec<u32> {
         system
             .emitters
             .iter()
@@ -1094,6 +1226,7 @@ impl VfxWorld {
                 out.extend(slots.iter().enumerate().filter_map(|(index, slot)| {
                     let instance = slot.live.as_ref()?;
                     (systems[instance.spawn.system.0 as usize].category == category
+                        && !instance.occluding()
                         && keep(instance))
                     .then_some((instance.score, index))
                 }));
@@ -1197,18 +1330,30 @@ impl VfxWorld {
     fn admit(&mut self, instance: &mut Instance) -> bool {
         let system_index = instance.spawn.system.0 as usize;
         let category = self.systems[system_index].category;
-        let critical = instance.spawn.importance == VfxImportance::Critical;
+        // Occluding smoke starts at full detail whatever the tier, is charged to no category,
+        // and may only be refused by a full heap (VFX-11 rule 4).
+        let occluding = instance.occluding();
+        let critical = occluding || instance.spawn.importance == VfxImportance::Critical;
+        let lods: &[u8] = if occluding { &[0] } else { &[0, 1] };
         loop {
-            for lod in [0u8, 1] {
-                let capacities = self.capacities(&self.systems[system_index], lod);
+            for &lod in lods {
+                let capacities = if occluding {
+                    self.capacities_at(&self.systems[system_index], 1.0)
+                } else {
+                    self.capacities(&self.systems[system_index], lod)
+                };
                 let total: u64 = capacities.iter().map(|c| *c as u64).sum();
                 // Critical effects ignore the category budget at LOD 1 but never at LOD 0.
-                let exempt = critical && lod == 1;
+                let exempt = occluding || (critical && lod == 1);
                 if !exempt && self.over_budget(category, total) {
                     continue;
                 }
                 if let Some(got) = self.try_allocate(&capacities) {
-                    self.category_use[category.index()] += total;
+                    if occluding {
+                        self.occluding_use += total;
+                    } else {
+                        self.category_use[category.index()] += total;
+                    }
                     instance.lod = lod;
                     instance.charge = total;
                     instance.lod_since = self.step;
@@ -1232,17 +1377,21 @@ impl VfxWorld {
                     return true;
                 }
             }
-            let capacities = self.capacities(&self.systems[system_index], 1);
+            let capacities = if occluding {
+                self.capacities_at(&self.systems[system_index], 1.0)
+            } else {
+                self.capacities(&self.systems[system_index], 1)
+            };
             let total: u64 = capacities.iter().map(|c| *c as u64).sum();
             // Make room in the budget: first lower the lowest-scoring running effect of the
             // category that is still at LOD 0.
-            if self.over_budget(category, total) {
+            if !occluding && self.over_budget(category, total) {
                 let lower = self
                     .slots
                     .iter()
                     .enumerate()
                     .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
-                    .filter(|(_, other)| other.lod == 0)
+                    .filter(|(_, other)| other.lod == 0 && !other.occluding())
                     .filter(|(_, other)| critical || other.score < instance.score)
                     .filter(|(_, other)| {
                         self.systems[other.spawn.system.0 as usize].category == category
@@ -1262,7 +1411,12 @@ impl VfxWorld {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
-                .filter(|(_, other)| other.spawn.importance != VfxImportance::Critical)
+                .filter(|(_, other)| {
+                    !matches!(
+                        other.spawn.importance,
+                        VfxImportance::Critical | VfxImportance::Occluding
+                    )
+                })
                 .filter(|(_, other)| critical || other.score < instance.score)
                 .filter(|(_, other)| {
                     !same_category

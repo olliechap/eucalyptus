@@ -33,6 +33,9 @@ pub struct DrawKey {
     /// A ribbon's job record plus one, so each running ribbon is a run of its own (its
     /// segments join neighbouring entries); 0 for every other renderer.
     pub chain: u32,
+    /// The run paints an occluding effect's smoke target (VFX-11), so it never merges with a
+    /// run that draws into the scene.
+    pub occluding: bool,
 }
 
 /// One drawn emitter job of this frame. `K` is what a run binds, [`DrawKey`] outside tests.

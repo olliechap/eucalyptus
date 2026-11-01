@@ -15,6 +15,7 @@ pub mod glyph_grid;
 pub mod matrix;
 pub mod noise;
 pub mod quant;
+pub mod sight;
 pub mod spline;
 
 pub use bits::{BitError, BitReader, BitWriter};
@@ -23,6 +24,7 @@ pub use glyph_grid::{GlyphGrid, GridGlyph};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
 pub use noise::Noise;
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
+pub use sight::{SightShape, SightVolume};
 pub use spline::{MathError, Spline, SplineKind};
 
 use std::ops::{Add, Mul, Range, Sub};

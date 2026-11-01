@@ -24,6 +24,7 @@ use euc_math::{Quat, Transform, WorldPos};
 use euc_physics::WorldTransform;
 
 use crate::feature::Vfx;
+use crate::occluder::Occluder;
 use crate::params::VfxParams;
 use crate::world::{StopMode, VfxImportance, VfxInstanceId, VfxSeed, VfxSystemId, VfxWorld};
 use crate::VfxError;
@@ -57,6 +58,9 @@ pub struct SpawnVfx {
     pub tick: u64,
     /// Values for the effect's user parameters (VFX-18); the rest keep their defaults.
     pub params: VfxParams,
+    /// The gameplay volume an `Occluding` effect draws (VFX-11); `None` for every other
+    /// importance.
+    pub occluder: Option<Occluder>,
 }
 
 impl Event for SpawnVfx {}
@@ -97,7 +101,15 @@ impl SpawnVfx {
             owner: None,
             tick: 0,
             params: VfxParams::default(),
+            occluder: None,
         }
+    }
+
+    /// The spawn as an occluding effect drawing `occluder` (VFX-11).
+    pub fn occluding(mut self, occluder: Occluder) -> Self {
+        self.importance = VfxImportance::Occluding;
+        self.occluder = Some(occluder);
+        self
     }
 
     /// The spawn with a value for one of the effect's user parameters.
@@ -109,8 +121,10 @@ impl SpawnVfx {
 
 /// A long-lived effect on the entity that carries it, which is its owner. The effect is spawned
 /// by the next [`VfxWorld::sync_ecs`] and ends, with `on_end`, when the component or the entity
-/// goes. Changing the component restarts the effect, except a change to `params` alone, which
-/// sets the new values on the running effect from the next fixed step;
+/// goes. Changing the component restarts the effect, except a change to `params` or `occluder`
+/// alone: new values apply on the running effect from the next fixed step, and a new occluder
+/// from the next frame. An occluder that no longer matches `importance` ends the effect. An
+/// occluding effect ends in the frame its component or entity goes, whatever `on_end` says.
 /// [`VfxWorld::emitter_instance`] gives its id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Emitter {
@@ -123,6 +137,8 @@ pub struct Emitter {
     pub on_end: StopMode,
     /// Values for the effect's user parameters (VFX-18).
     pub params: VfxParams,
+    /// The gameplay volume an `Occluding` effect draws (VFX-11).
+    pub occluder: Option<Occluder>,
 }
 
 impl Component for Emitter {}
@@ -138,6 +154,7 @@ impl Emitter {
             // Live particles finish on their own.
             on_end: StopMode::StopSpawning,
             params: VfxParams::default(),
+            occluder: None,
         }
     }
 }
@@ -247,7 +264,8 @@ fn quat_mul(a: Quat, b: Quat) -> Quat {
 impl VfxWorld {
     /// Spawns the [`SpawnVfx`] events of the previous schedule run. An entity effect starts at
     /// the entity's pose; one whose owner or entity is gone, or whose entity has no
-    /// `WorldTransform`, is not started.
+    /// `WorldTransform`, is not started. An occluding event at a world position with no owner
+    /// is refused, logged and counted in `occluder_errors`: nothing could stop it.
     pub fn drain(&mut self, world: &World) -> Result<u32, VfxError> {
         let mut spawned = 0;
         for spawn in world.read_events::<SpawnVfx>() {
@@ -273,6 +291,29 @@ impl VfxWorld {
                 // it, and spawn at the defaults.
                 self.param_event_error(spawn.system, &e);
                 spawn.params = VfxParams::default();
+            }
+            if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
+                // Refused and drawn nowhere (VFX-11 rule 1); an event has no caller to tell.
+                tracing::warn!(
+                    "vfx: effect {} refused: {}",
+                    spawn.system.0,
+                    VfxError::OccluderMismatch
+                );
+                self.occluder_errors += 1;
+                continue;
+            }
+            if spawn.occluder.is_some()
+                && spawn.owner.is_none()
+                && matches!(spawn.at, VfxAttach::World { .. })
+            {
+                // An event returns no id, so with no owner or entity to end it nothing could
+                // ever stop this volume (VFX-11 rule 1): refused.
+                tracing::warn!(
+                    "vfx: occluding effect {} refused: an event at a world position needs an owner",
+                    spawn.system.0
+                );
+                self.occluder_errors += 1;
+                continue;
             }
             self.spawn_posed(spawn, position, rotation, None)?;
             spawned += 1;
@@ -322,9 +363,29 @@ impl VfxWorld {
                 // Only the values changed: set them on the running effect.
                 let mut same = emitter.clone();
                 same.params = old.params;
+                same.occluder = old.occluder;
                 if same == old && self.live_index(instance).is_some() {
-                    if let Err(e) = self.replace_params(instance, emitter.params) {
+                    if emitter.params != old.params
+                        && let Err(e) = self.replace_params(instance, emitter.params)
+                    {
                         self.param_event_error(emitter.system, &e);
+                    }
+                    // A volume that no longer matches the importance ends the effect, as a new
+                    // `Emitter` of that shape is refused (VFX-11 rule 1).
+                    if emitter.occluder != old.occluder
+                        && emitter
+                            .occluder
+                            .is_none_or(|occluder| self.set_occluder(instance, occluder).is_err())
+                    {
+                        tracing::warn!(
+                            "vfx: emitter effect {} ended: {}",
+                            emitter.system.0,
+                            VfxError::OccluderMismatch
+                        );
+                        self.occluder_errors += 1;
+                        if let Some(index) = self.live_index(instance) {
+                            self.release(index, crate::world::VfxState::Finished);
+                        }
                     }
                     self.emitters.insert(
                         key,
@@ -364,9 +425,18 @@ impl VfxWorld {
                 owner: Some(entity),
                 tick,
                 params,
+                occluder: emitter.occluder,
             };
-            if let Ok(instance) = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end))
-            {
+            let spawned = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end));
+            if let Err(VfxError::OccluderMismatch) = spawned {
+                tracing::warn!(
+                    "vfx: emitter effect {} refused: {}",
+                    emitter.system.0,
+                    VfxError::OccluderMismatch
+                );
+                self.occluder_errors += 1;
+            }
+            if let Ok(instance) = spawned {
                 self.emitters.insert(
                     key,
                     EmitterLink {
@@ -447,9 +517,6 @@ impl VfxWorld {
         let mode = instance.attachment.on_end;
         instance.attachment.follow = None;
         instance.attachment.owner = None;
-        match mode {
-            StopMode::Immediate => self.release(index, crate::world::VfxState::Finished),
-            StopMode::StopSpawning => instance.stopped = true,
-        }
+        self.stop_index(index, mode);
     }
 }

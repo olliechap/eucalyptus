@@ -771,6 +771,7 @@ impl Impacts {
                 owner: None,
                 tick: event.tick,
                 params,
+                occluder: None,
             };
             match vfx.spawn(spawn) {
                 Ok(_) => {
