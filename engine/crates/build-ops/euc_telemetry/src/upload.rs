@@ -12,7 +12,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::consent::Consent;
 use crate::crash::{CrashUpload, SymbolicatedCrash};
@@ -123,9 +123,24 @@ impl HttpTransport {
 
 impl Transport for HttpTransport {
     fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        let deadline = request_deadline();
         let mut stream = connect(self.addr, self.timeout)?;
-        exchange(&mut stream, &self.addr.to_string(), request)
+        exchange(&mut stream, &self.addr.to_string(), request, deadline)
     }
+}
+
+/// How long one request may take in all, however slowly the peer trickles bytes: the socket
+/// timeouts bound each read and write, this bounds their sum.
+pub const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The upload job keeps real time for request deadlines, off the fixed tick.
+#[allow(clippy::disallowed_methods)]
+fn wall_now() -> Instant {
+    Instant::now()
+}
+
+fn request_deadline() -> Instant {
+    wall_now() + REQUEST_DEADLINE
 }
 
 fn io_fail(e: std::io::Error) -> TelemetryError {
@@ -140,12 +155,14 @@ fn connect(addr: SocketAddr, timeout: Duration) -> Result<TcpStream, TelemetryEr
     Ok(stream)
 }
 
-/// Writes one HTTP/1.1 request with `Connection: close` and reads the response: to the end of
-/// its `Content-Length` body, or to the end of the stream when it has none.
+/// Writes one HTTP/1.1 request with `Connection: close` and reads the response to the end of its
+/// `Content-Length` body. A response that ends early, has no `Content-Length`, uses
+/// `Transfer-Encoding`, grows past the cap or outlasts `deadline` is an error.
 fn exchange(
     stream: &mut (impl Read + Write),
     host: &str,
     request: &Request,
+    deadline: Instant,
 ) -> Result<Response, TelemetryError> {
     let mut head = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -170,12 +187,18 @@ fn exchange(
         {
             break;
         }
+        if wall_now() >= deadline {
+            return Err(TelemetryError::Transport(format!(
+                "no full response within {} s",
+                REQUEST_DEADLINE.as_secs()
+            )));
+        }
         match stream.read(&mut buf) {
+            // The stream ended before the body did; parse_response says why. A TLS peer that
+            // closes TCP without close_notify (UnexpectedEof) is an error here too: only a body
+            // read in full, which ends the loop above, counts.
             Ok(0) => break,
             Ok(n) => raw.extend_from_slice(&buf[..n]),
-            // A peer that closes TCP without TLS close_notify: what was read stands, and an
-            // incomplete response fails to parse below.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(io_fail(e)),
         }
         if raw.len() > MAX_BATCH_BYTES + 64 * 1024 {
@@ -194,8 +217,10 @@ fn exchange(
 #[derive(Clone, Debug)]
 pub struct HttpsTransport {
     target: HttpsTarget,
-    /// The name the certificate must carry, and the `Host` header.
+    /// The name the certificate must carry.
     server_name: String,
+    /// The `Host` header: the name, with the port unless it is 443.
+    host_header: String,
     tls: euc_tls::TlsClient,
     timeout: Duration,
 }
@@ -215,6 +240,7 @@ impl HttpsTransport {
         Ok(Self {
             target: HttpsTarget::Host(host.to_string(), port),
             server_name: host.to_string(),
+            host_header: host_header(host, port),
             tls: tls_client(roots)?,
             timeout: Duration::from_secs(10),
         })
@@ -229,6 +255,7 @@ impl HttpsTransport {
         Ok(Self {
             target: HttpsTarget::Addr(addr),
             server_name: server_name.to_string(),
+            host_header: host_header(server_name, addr.port()),
             tls: tls_client(roots)?,
             timeout: Duration::from_secs(10),
         })
@@ -262,6 +289,22 @@ impl HttpsTransport {
     }
 }
 
+/// A `Host` header value (RFC 9110 §7.2): the name, an IPv6 literal in brackets, and the port
+/// unless it is HTTPS's 443.
+#[cfg(feature = "https")]
+fn host_header(name: &str, port: u16) -> String {
+    let name = if name.contains(':') && !name.starts_with('[') {
+        format!("[{name}]")
+    } else {
+        name.to_string()
+    };
+    if port == 443 {
+        name
+    } else {
+        format!("{name}:{port}")
+    }
+}
+
 #[cfg(feature = "https")]
 fn tls_client(roots: &euc_tls::TlsRoots) -> Result<euc_tls::TlsClient, TelemetryError> {
     euc_tls::TlsClient::new(roots).map_err(|e| TelemetryError::Transport(e.to_string()))
@@ -270,8 +313,9 @@ fn tls_client(roots: &euc_tls::TlsRoots) -> Result<euc_tls::TlsClient, Telemetry
 #[cfg(feature = "https")]
 impl Transport for HttpsTransport {
     fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        let deadline = request_deadline();
         let mut stream = self.open()?;
-        let response = exchange(&mut stream, &self.server_name, request)?;
+        let response = exchange(&mut stream, &self.host_header, request, deadline)?;
         let _ = stream.close();
         Ok(response)
     }
@@ -302,7 +346,22 @@ fn parse_response(raw: &[u8]) -> Result<Response, TelemetryError> {
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse().ok())
         .ok_or_else(bad)?;
-    let len = content_length(head).unwrap_or(body.len()).min(body.len());
+    if head.lines().any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("transfer-encoding"))
+    }) {
+        return Err(TelemetryError::Transport(
+            "the response uses Transfer-Encoding; only Content-Length is read".into(),
+        ));
+    }
+    let len = content_length(head)
+        .ok_or_else(|| TelemetryError::Transport("the response has no Content-Length".into()))?;
+    if body.len() < len {
+        return Err(TelemetryError::Transport(format!(
+            "the response ended after {} of {len} body bytes",
+            body.len()
+        )));
+    }
     Ok(Response {
         status,
         body: body[..len].to_vec(),
@@ -645,4 +704,131 @@ pub fn encode_batch(sink: &BatchingSink, target: usize) -> (Vec<u8>, usize) {
     let n = items.len();
     let body = serde_json::to_vec(&serde_json::json!({ "events": items })).unwrap_or_default();
     (body, n)
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+
+    /// A peer that answers with fixed bytes, then ends the stream or fails as asked.
+    struct Peer {
+        reply: std::io::Cursor<Vec<u8>>,
+        end: Option<std::io::ErrorKind>,
+    }
+
+    impl Read for Peer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.reply.read(buf)?;
+            match (n, self.end) {
+                (0, Some(kind)) => Err(kind.into()),
+                _ => Ok(n),
+            }
+        }
+    }
+
+    impl Write for Peer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn send(reply: &[u8], end: Option<std::io::ErrorKind>) -> Result<Response, TelemetryError> {
+        let mut peer = Peer {
+            reply: std::io::Cursor::new(reply.to_vec()),
+            end,
+        };
+        let request = Request {
+            method: Method::Post,
+            path: EVENTS_PATH.into(),
+            content_type: String::new(),
+            body: b"{}".to_vec(),
+        };
+        exchange(&mut peer, "ingest", &request, request_deadline())
+    }
+
+    fn refused(result: Result<Response, TelemetryError>, why: &str) {
+        match result {
+            Err(TelemetryError::Transport(msg)) => assert!(msg.contains(why), "{msg}"),
+            other => panic!("expected a refusal ({why}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_full_response_reads() {
+        let ok = send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", None).unwrap();
+        assert_eq!((ok.status, ok.body.as_slice()), (200, &b"ok"[..]));
+        // A peer that drops TCP without close_notify after a whole body is fine: the body ended
+        // the read.
+        let ok = send(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            Some(std::io::ErrorKind::UnexpectedEof),
+        )
+        .unwrap();
+        assert_eq!(ok.body, b"ok");
+    }
+
+    #[test]
+    fn a_truncated_response_is_refused() {
+        let short = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly-part";
+        refused(send(short, None), "ended after 9 of 100");
+        // The same, with TLS's missing close_notify.
+        refused(
+            send(short, Some(std::io::ErrorKind::UnexpectedEof)),
+            "unexpected end of file",
+        );
+        // Cut inside the head.
+        refused(
+            send(b"HTTP/1.1 200 OK\r\nContent-Le", None),
+            "does not read as HTTP",
+        );
+    }
+
+    #[test]
+    fn a_response_without_content_length_is_refused() {
+        refused(
+            send(b"HTTP/1.1 200 OK\r\n\r\nanything at all", None),
+            "no Content-Length",
+        );
+    }
+
+    #[test]
+    fn transfer_encoding_is_refused() {
+        refused(
+            send(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\nok",
+                None,
+            ),
+            "Transfer-Encoding",
+        );
+    }
+
+    #[test]
+    fn a_request_past_its_deadline_stops() {
+        let mut peer = Peer {
+            reply: std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            end: None,
+        };
+        let request = Request {
+            method: Method::Post,
+            path: EVENTS_PATH.into(),
+            content_type: String::new(),
+            body: Vec::new(),
+        };
+        refused(
+            exchange(&mut peer, "ingest", &request, wall_now()),
+            "no full response within 30 s",
+        );
+    }
+
+    #[cfg(feature = "https")]
+    #[test]
+    fn the_host_header_carries_the_port() {
+        assert_eq!(host_header("ingest.example", 443), "ingest.example");
+        assert_eq!(host_header("ingest.example", 8443), "ingest.example:8443");
+        assert_eq!(host_header("::1", 8443), "[::1]:8443");
+        assert_eq!(host_header("127.0.0.1", 443), "127.0.0.1");
+    }
 }

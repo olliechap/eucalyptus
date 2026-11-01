@@ -2,6 +2,8 @@
 //! committed) terminates TLS and forwards each request to the plain local ingest server, the way
 //! an ingress does.
 
+#![cfg(feature = "https")]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};

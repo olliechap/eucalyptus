@@ -87,11 +87,10 @@ impl TlsClient {
             .map_err(config_error)?;
         let config = match roots {
             TlsRoots::Platform => {
-                let verifier =
-                    rustls_platform_verifier::Verifier::new(provider()).map_err(config_error)?;
+                use rustls_platform_verifier::BuilderVerifierExt;
                 builder
-                    .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(verifier))
+                    .with_platform_verifier()
+                    .map_err(config_error)?
                     .with_no_client_auth()
             }
             TlsRoots::Pem(pem) => {
