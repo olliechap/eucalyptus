@@ -12,8 +12,9 @@ ships = true
 
 [features]
 default = []
-# Dev and test builds: accept insecure dev connect tokens when `net.allow_insecure` is on, and
-# the `net_*` agent surface (TRAN-06), which `euc_engine_mcp` registers.
+# Dev and test builds: the `CryptoConfig::insecure_dev` endpoint parameter that accepts insecure
+# dev connect tokens (TRAN-04; never read from settings), and the `net_*` agent surface (TRAN-06),
+# which `euc_engine_mcp` registers.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
 
 [dependencies]

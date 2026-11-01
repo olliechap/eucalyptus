@@ -42,8 +42,10 @@ pub enum EndpointRole {
     Server,
 }
 
-/// Keys an endpoint uses.
+/// Keys an endpoint uses. Non-exhaustive, so a struct literal in another crate cannot break when
+/// the `tools` feature adds `insecure_dev`: start from `CryptoConfig::default()` and set fields.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct CryptoConfig {
     /// Server: the key shared with online services that opens connect tokens.
     pub token_key: Option<Key>,

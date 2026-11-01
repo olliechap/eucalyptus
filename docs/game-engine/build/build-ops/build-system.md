@@ -386,7 +386,10 @@ features` or `cargo metadata`), not only the profile's own feature list, and ref
 turned it on. Today a game crate passed with `-p` that depends on `euc_diagnostics` with `tools`, or
 on `euc_memory` with `leak-sampling`, would compile the leak sampler into a shipping build. Also
 build `euc_memory` without `leak-sampling` in `xtask ci`, since `cargo test -p euc_memory` turns the
-feature on through its dev-dependency on itself and never compiles the stub.
+feature on through its dev-dependency on itself and never compiles the stub. `euc_transport/tools`
+(insecure dev tokens, TRAN-04) is among the features a shipping or game crate must not turn on, and
+`xtask ci` gains a step that tests `euc_transport` with no default features: the workspace build
+turns `tools` on through `euc_engine_mcp`, so today CI never builds transport without it.
 
 **Spec.** Module spec Profiles that matter; `euc_build::profile`;
 `reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
