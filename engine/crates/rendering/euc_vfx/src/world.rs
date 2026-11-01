@@ -256,8 +256,11 @@ pub struct StepJob {
     pub key: [u32; 2],
     /// Particles spawned before this step, which numbers this step's particles.
     pub serial: u32,
-    /// Whether the effect is inside a view, so its particles are drawn.
+    /// Whether the effect is inside a view, so its particles are drawn. Always for an occluding
+    /// effect, which is never culled.
     pub drawn: bool,
+    /// The effect is `Occluding` (VFX-11): its particles paint the smoke target, not the scene.
+    pub occluding: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -994,7 +997,8 @@ impl VfxWorld {
                     rotation: instance.rotation,
                     key: run.key,
                     serial: run.serial,
-                    drawn: seen,
+                    drawn: seen || occluding,
+                    occluding,
                 });
                 run.fresh = false;
                 run.serial = run.serial.wrapping_add(spawn);
@@ -1055,7 +1059,10 @@ impl VfxWorld {
     }
 
     fn capacities(&self, system: &CompiledSystem, lod: u8) -> Vec<u32> {
-        self.capacities_at(system, self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 })
+        self.capacities_at(
+            system,
+            self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 },
+        )
     }
 
     fn capacities_at(&self, system: &CompiledSystem, scale: f64) -> Vec<u32> {

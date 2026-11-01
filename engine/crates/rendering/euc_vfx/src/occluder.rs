@@ -18,9 +18,7 @@ pub struct Occluder {
 impl VfxWorld {
     /// Replaces a running occluding effect's volume; drawn from the next frame.
     pub fn set_occluder(&mut self, id: VfxInstanceId, occluder: Occluder) -> Result<(), VfxError> {
-        let index = self
-            .live_index(id)
-            .ok_or(VfxError::UnknownInstance(id))?;
+        let index = self.live_index(id).ok_or(VfxError::UnknownInstance(id))?;
         let instance = self.slots[index].live.as_mut().expect("live");
         if !instance.occluding() {
             return Err(VfxError::NotOccluding(id));

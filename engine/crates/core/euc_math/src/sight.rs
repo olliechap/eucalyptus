@@ -152,9 +152,18 @@ mod tests {
         let through = s.optical_depth(at(90.0, 2.0, -50.0), at(110.0, 2.0, -50.0));
         assert!(close(through, 3.0), "{through}");
         // Tangent and missing segments.
-        assert_eq!(s.optical_depth(at(90.0, 6.0, -50.0), at(110.0, 6.0, -50.0)), 0.0);
-        assert_eq!(s.optical_depth(at(90.0, 9.0, -50.0), at(110.0, 9.0, -50.0)), 0.0);
-        assert_eq!(s.optical_depth(at(90.0, 2.0, -50.0), at(95.0, 2.0, -50.0)), 0.0);
+        assert_eq!(
+            s.optical_depth(at(90.0, 6.0, -50.0), at(110.0, 6.0, -50.0)),
+            0.0
+        );
+        assert_eq!(
+            s.optical_depth(at(90.0, 9.0, -50.0), at(110.0, 9.0, -50.0)),
+            0.0
+        );
+        assert_eq!(
+            s.optical_depth(at(90.0, 2.0, -50.0), at(95.0, 2.0, -50.0)),
+            0.0
+        );
         // Ending at the centre: half.
         let half = s.optical_depth(at(90.0, 2.0, -50.0), at(100.0, 2.0, -50.0));
         assert!(close(half, 1.5), "{half}");
@@ -163,8 +172,14 @@ mod tests {
         assert!(close(out, 1.5), "{out}");
         // Reversed endpoints and repeated calls give the same bits.
         let (p, q) = (at(91.3, 0.7, -52.1), at(108.2, 3.9, -47.4));
-        assert_eq!(s.optical_depth(p, q).to_bits(), s.optical_depth(q, p).to_bits());
-        assert_eq!(s.optical_depth(p, q).to_bits(), s.optical_depth(p, q).to_bits());
+        assert_eq!(
+            s.optical_depth(p, q).to_bits(),
+            s.optical_depth(q, p).to_bits()
+        );
+        assert_eq!(
+            s.optical_depth(p, q).to_bits(),
+            s.optical_depth(p, q).to_bits()
+        );
 
         // A box: its shortest axis through the centre gives the core depth.
         let flat = SightVolume {
@@ -201,12 +216,18 @@ mod tests {
             assert!(close(local, world), "{local} vs {world}");
         }
         // A segment parallel to a face and outside it misses.
-        assert_eq!(flat.optical_depth(at(-9.0, 2.0, 0.0), at(9.0, 2.0, 0.0)), 0.0);
+        assert_eq!(
+            flat.optical_depth(at(-9.0, 2.0, 0.0), at(9.0, 2.0, 0.0)),
+            0.0
+        );
         // An empty volume blocks nothing.
         let empty = SightVolume {
             core_depth: 0.0,
             ..sphere()
         };
-        assert_eq!(empty.optical_depth(at(90.0, 2.0, -50.0), at(110.0, 2.0, -50.0)), 0.0);
+        assert_eq!(
+            empty.optical_depth(at(90.0, 2.0, -50.0), at(110.0, 2.0, -50.0)),
+            0.0
+        );
     }
 }

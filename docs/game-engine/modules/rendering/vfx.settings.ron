@@ -182,12 +182,13 @@
         (
             key: "vfx.competitive_smoke_floor",
             name: "Competitive smoke floor",
-            help: "Least opacity at the core of gameplay smoke in competitive modes, as a fraction of the gameplay volume's opacity. 1 matches the volume exactly.",
+            help: "Opacity of gameplay smoke as a fraction of the gameplay volume's, along every sight line. 1 draws exactly the volume.",
             section: "Fairness",
             kind: Float(min: 0, max: 1),
             default: 1.0,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

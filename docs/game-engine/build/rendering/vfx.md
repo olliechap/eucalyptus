@@ -15,7 +15,7 @@
   (same particles at 60 and 144 fps); page heap sized against binding limits; tiers and category
   budgets. `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools
   (VFX-02, review); the debug view is read by key but not marked live, since it is a session
-  setting and the settings check refuses a live session setting. 8 of 15 settings live.
+  setting and the settings check refuses a live session setting. 10 of 15 settings live.
   Sprites draw interpolated toward the next step, and effects outside every view are not drawn
   and sleep after a one-second grace time (VFX-01, review).
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
@@ -31,9 +31,13 @@
 - Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
   instances through per-instance rows and a user block the fused kernel reads; the impact
   energy scale reaches effects (VFX-18, review).
+- Occluding smoke: `VfxImportance::Occluding` effects carry their gameplay `SightVolume`, are
+  exempt from tier, LOD, sleep, culling and category budgets, and paint a target of their own
+  that a composite lays over the scene at exactly `vfx.competitive_smoke_floor` × the volume's
+  opacity along every sight line (VFX-11, review).
 - **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
-  VFX lights, physics collision, smoke rules, async compute, a page-use view, the
+  VFX lights, physics collision, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
 ## Work packages
@@ -287,7 +291,7 @@ LOD of running effects, so a spawn storm stays in budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | VFX-10, VFX-18 | todo |
+| P3b | L | VFX-10, VFX-18 | review |
 
 **Goal.** Smoke that blocks sight draws, on every client and whatever the player's tier or
 settings, exactly `vfx.competitive_smoke_floor` × the gameplay volume's opacity along every sight

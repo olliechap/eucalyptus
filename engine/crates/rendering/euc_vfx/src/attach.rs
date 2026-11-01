@@ -292,7 +292,11 @@ impl VfxWorld {
             }
             if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
                 // Refused and drawn nowhere (VFX-11 rule 1); an event has no caller to tell.
-                tracing::warn!("vfx: effect {} refused: {}", spawn.system.0, VfxError::OccluderMismatch);
+                tracing::warn!(
+                    "vfx: effect {} refused: {}",
+                    spawn.system.0,
+                    VfxError::OccluderMismatch
+                );
                 self.occluder_errors += 1;
                 continue;
             }

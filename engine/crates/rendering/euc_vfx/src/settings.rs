@@ -47,6 +47,7 @@ pub const SETTING_KEYS: &[&str] = &[
     "vfx.budget.ambient.particles",
     "vfx.budget.weather.particles",
     "vfx.budget.cinematic.particles",
+    "vfx.competitive_smoke_floor",
 ];
 
 /// The settings the runtime uses, with the High preset's values by default.
@@ -59,6 +60,9 @@ pub struct VfxSettings {
     pub budgets: [Option<u32>; 7],
     /// Most impact decals alive at once ([`crate::DecalPool`]).
     pub decal_pool: u32,
+    /// `vfx.competitive_smoke_floor`: occluding smoke's opacity as a fraction of its gameplay
+    /// volume's, from 0 to 1 (VFX-11).
+    pub smoke_floor: f32,
 }
 
 impl Default for VfxSettings {
@@ -76,6 +80,7 @@ impl Default for VfxSettings {
                 None,
             ],
             decal_pool: crate::DEFAULT_DECAL_POOL,
+            smoke_floor: 1.0,
         }
     }
 }
@@ -95,6 +100,10 @@ impl VfxSettings {
         let Some(number) = value.as_f64().filter(|v| v.is_finite() && *v >= 0.0) else {
             return false;
         };
+        if key == "vfx.competitive_smoke_floor" {
+            self.smoke_floor = number.min(1.0) as f32;
+            return true;
+        }
         let number = number.min(u32::MAX as f64) as u32;
         if key == "vfx.decal_pool" {
             self.decal_pool = number.clamp(1024, 16384);
@@ -138,6 +147,11 @@ mod tests {
         assert_eq!(s.decal_pool, 1024, "clamped to the setting's range");
         assert!(s.apply("vfx.decal_pool", &SettingValue::Int(4096)));
         assert_eq!(s.decal_pool, 4096);
+        assert!(s.apply("vfx.competitive_smoke_floor", &SettingValue::Float(0.5)));
+        assert_eq!(s.smoke_floor, 0.5);
+        assert!(s.apply("vfx.competitive_smoke_floor", &SettingValue::Float(3.0)));
+        assert_eq!(s.smoke_floor, 1.0, "clamped to the setting's range");
+        assert!(!s.apply("vfx.competitive_smoke_floor", &SettingValue::Float(-1.0)));
         // The default heap holds the spec's High budget of about 2M live particles twice over.
         assert!(VfxSettings::default().heap_pages() * PAGE_PARTICLES > 4_000_000);
     }

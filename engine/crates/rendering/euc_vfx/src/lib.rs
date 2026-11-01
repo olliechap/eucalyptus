@@ -35,7 +35,6 @@ mod world;
 #[cfg(feature = "tools")]
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
-pub use occluder::Occluder;
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use decal::{
     DecalPool, DecalPoolStats, DecalSet, DecalVariant, DECAL_FADE_S, DEFAULT_DECAL_POOL,
@@ -47,6 +46,7 @@ pub use draw::{
 pub use euc_vfx_graph::{
     system_from_mvfx, ParamId, VfxGraph, VfxGraphError, VfxParamValue, MAX_USER_PARAMS,
 };
+pub use occluder::Occluder;
 pub use params::{ParamInfo, VfxParams, MAX_SPAWN_PARAMS};
 
 /// A neutral example impact effect (`impact.example`, `.mvfx` version 2): its size and particle
@@ -63,7 +63,7 @@ pub use euc_vfx_graph::{
 };
 pub use feature::{
     heap_page_limit, interpolated_position, ParticleSample, Vfx, VfxFeature, VfxKernelStats,
-    MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME,
+    MAX_SIM_GROUPS, MAX_STEPS_PER_FRAME, SMOKE_SKY_M,
 };
 pub use impact::{
     physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,

@@ -42,9 +42,9 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, ForwardLightReads, InsertionPoint, Mat4Ext, PassKind, PrepareContext,
-    QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View,
-    ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
+    BuildContext, ForwardLightReads, GraphTextureDesc, InsertionPoint, Mat4Ext, PassKind,
+    PrepareContext, QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -91,11 +91,18 @@ const FEATURE_SETTINGS: &[&str] = &[
     "vfx.budget.ambient.particles",
     "vfx.budget.weather.particles",
     "vfx.budget.cinematic.particles",
+    "vfx.competitive_smoke_floor",
     DEBUG_VIEW,
 ];
 
 const SIM_PASS: &str = "vfx.simulate";
 const DRAW_PASS: &str = "vfx.draw";
+/// Occluding effects' particles paint their own target (VFX-11 rule 3).
+const SMOKE_PAINT_PASS: &str = "vfx.smoke_paint";
+/// The smoke composite over the scene, after every other VFX draw (VFX-11 rules 2 and 3).
+const SMOKE_COMPOSITE_PASS: &str = "vfx.smoke_composite";
+/// The transient target occluding effects' particles paint.
+const SMOKE_PAINT: &str = "vfx.smoke_paint";
 const JOB_STRIDE: u64 = 80;
 const JOB_REGION: u64 = MAX_RECORDS as u64 * JOB_STRIDE;
 const UNIFORM_REGION: u64 = 256;
@@ -527,6 +534,186 @@ pub fn interpolated_position(
     position + next * since
 }
 
+/// One occluder in the composite's storage buffer: 4 `vec4`s.
+const SMOKE_OCCLUDER_BYTES: u64 = 64;
+/// The composite buffer's header: count and floor.
+const SMOKE_HEADER_BYTES: u64 = 16;
+/// How far a sight line that meets no opaque surface reaches, in metres.
+pub const SMOKE_SKY_M: f32 = 100_000.0;
+
+/// The smoke composite (VFX-11). τ is `euc_math::SightVolume::optical_depth` term for term,
+/// over the view ray from the near plane to scene depth; the opacity is floor × (1 − exp(−τ))
+/// and nothing else. The particles' paint gives the colour where it covers, the occluders'
+/// colours (weighted by their τ) elsewhere.
+pub(crate) const SMOKE_WGSL: &str = r#"
+struct SmokeOccluder {
+    // xyz: centre relative to the scene origin; w: 0 a sphere, 1 a box.
+    centre: vec4<f32>,
+    // A sphere's radius in x, or a box's half extents; w: extinction (core_depth / core length).
+    shape: vec4<f32>,
+    // A box's inverse rotation, (x, y, z, w).
+    rotation: vec4<f32>,
+    colour: vec4<f32>,
+};
+struct Smoke {
+    // x: occluders, y: the floor.
+    header: vec4<f32>,
+    items: array<SmokeOccluder>,
+};
+@group(1) @binding(0) var<storage, read> smoke: Smoke;
+@group(1) @binding(1) var smoke_paint: texture_2d<f32>;
+@group(1) @binding(2) var smoke_depth: texture_depth_2d;
+
+const SMOKE_SKY_M: f32 = 100000.0;
+
+fn smoke_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// The length of a → b (relative to the centre) inside the shape: as euc_math's inside_length.
+fn smoke_inside_length(o: SmokeOccluder, a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let d = b - a;
+    let len2 = dot(d, d);
+    if len2 == 0.0 {
+        return 0.0;
+    }
+    var t0: f32;
+    var t1: f32;
+    if o.centre.w < 0.5 {
+        let r = o.shape.x;
+        let half_b = dot(a, d);
+        let c = dot(a, a) - r * r;
+        let disc = half_b * half_b - len2 * c;
+        if disc <= 0.0 {
+            return 0.0;
+        }
+        let root = sqrt(disc);
+        t0 = (-half_b - root) / len2;
+        t1 = (-half_b + root) / len2;
+    } else {
+        let la = smoke_rotate(o.rotation, a);
+        let ld = smoke_rotate(o.rotation, d);
+        t0 = -3.4e38;
+        t1 = 3.4e38;
+        for (var i = 0; i < 3; i++) {
+            let p = la[i];
+            let v = ld[i];
+            let h = o.shape[i];
+            if v == 0.0 {
+                if p < -h || p > h {
+                    return 0.0;
+                }
+                continue;
+            }
+            let lo = (-h - p) / v;
+            let hi = (h - p) / v;
+            t0 = max(t0, min(lo, hi));
+            t1 = min(t1, max(lo, hi));
+        }
+    }
+    t0 = max(t0, 0.0);
+    t1 = min(t1, 1.0);
+    if t1 <= t0 {
+        return 0.0;
+    }
+    return (t1 - t0) * sqrt(len2);
+}
+
+fn smoke_optical_depth(o: SmokeOccluder, p: vec3<f32>, q: vec3<f32>) -> f32 {
+    return o.shape.w * smoke_inside_length(o, p - o.centre.xyz, q - o.centre.xyz);
+}
+
+fn smoke_unproject(ndc: vec2<f32>, z: f32) -> vec3<f32> {
+    let h = u_view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+    return h.xyz / h.w;
+}
+
+@vertex
+fn vs_smoke(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_smoke(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(frag.xy);
+    let size = vec2<f32>(textureDimensions(smoke_depth));
+    let ndc = vec2<f32>(frag.x / size.x * 2.0 - 1.0, 1.0 - frag.y / size.y * 2.0);
+    // Reverse-Z: the near plane is 1; 0 is the far plane or no surface.
+    let near = smoke_unproject(ndc, 1.0);
+    let depth = textureLoad(smoke_depth, px, 0);
+    var far: vec3<f32>;
+    if depth > 0.0 {
+        far = smoke_unproject(ndc, depth);
+    } else {
+        far = near + normalize(smoke_unproject(ndc, 0.5) - near) * SMOKE_SKY_M;
+    }
+    var tau = 0.0;
+    var tinted = vec3<f32>(0.0);
+    let count = u32(smoke.header.x);
+    for (var i = 0u; i < count; i++) {
+        let o = smoke.items[i];
+        let t = smoke_optical_depth(o, near, far);
+        tau += t;
+        tinted += t * o.colour.rgb;
+    }
+    if tau <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let alpha = smoke.header.y * (1.0 - exp(-tau));
+    let paint = textureLoad(smoke_paint, px, 0);
+    let cover = clamp(paint.a, 0.0, 1.0);
+    let colour = paint.rgb / max(paint.a, 1.0) + (1.0 - cover) * (tinted / tau);
+    return vec4<f32>(colour * alpha, alpha);
+}
+"#;
+
+/// The bytes of the composite's buffer: the header, then each occluder relative to `origin`.
+pub(crate) fn smoke_bytes(occluders: &[crate::Occluder], floor: f32, origin: WorldPos) -> Vec<u8> {
+    use euc_math::SightShape;
+    let mut floats = vec![occluders.len() as f32, floor, 0.0, 0.0];
+    for o in occluders {
+        let c = o.volume.centre.relative_to(origin);
+        let extinction = o.volume.extinction();
+        let (kind, shape, rotation) = match o.volume.shape {
+            SightShape::Sphere { radius } => (0.0, [radius, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            SightShape::Box {
+                half_extents: h,
+                rotation,
+            } => {
+                let q = rotation.inverse();
+                (1.0, [h.x, h.y, h.z], [q.x, q.y, q.z, q.w])
+            }
+        };
+        floats.extend([c.x, c.y, c.z, kind]);
+        floats.extend([shape[0], shape[1], shape[2], extinction]);
+        floats.extend(rotation);
+        floats.extend([o.colour[0], o.colour[1], o.colour[2], 0.0]);
+    }
+    float_bytes(&floats)
+}
+
+/// A conservative box around a sight volume, for culling it against a view.
+pub(crate) fn sight_bounds(volume: &euc_math::SightVolume) -> (WorldPos, WorldPos) {
+    let r = match volume.shape {
+        euc_math::SightShape::Sphere { radius } => radius,
+        euc_math::SightShape::Box { half_extents, .. } => half_extents.length(),
+    };
+    let r = Vec3::new(r, r, r);
+    (volume.centre.offset(r * -1.0), volume.centre.offset(r))
+}
+
+/// What a view's smoke paint pass draws this frame: the occluding runs the draw pass sorted.
+struct SmokeDraw {
+    frame: u64,
+    entries: Buffer,
+    args: Buffer,
+    uniforms: Buffer,
+    /// Each occluding run's index in the view's runs, pipeline, group 2 and group 3.
+    runs: Vec<(u32, PipelineHandle, BindGroup, BindGroup)>,
+}
+
 struct Heap {
     particles: Buffer,
     dead: Buffer,
@@ -578,6 +765,9 @@ struct Shared {
     drawn: Vec<StepJob>,
     /// Each parameter block's draw this frame; `None` is not drawn.
     emitter_draws: Vec<Option<DrawKey>>,
+    /// Each lit parameter block's unlit default draw in its blend, which occluding effects use
+    /// so their paint takes no tier-dependent lighting (VFX-11 rule 4).
+    emitter_unlit_draws: Vec<Option<DrawKey>>,
     /// Each parameter block's bounds around its effect, `(min, max)`.
     emitter_local_bounds: Vec<([f32; 3], [f32; 3])>,
     /// Whether any drawn emitter is lit this frame, so the views read the forward lighting.
@@ -587,6 +777,10 @@ struct Shared {
     /// Whether effects run their fused kernels (VFX-04); off runs every effect on the shared one.
     fused_kernels: bool,
     kernel_stats: VfxKernelStats,
+    /// Each view's occluding runs this frame, from its draw pass for its smoke paint pass.
+    smoke_draws: HashMap<ViewId, SmokeDraw>,
+    /// Each view's smoke composite buffer and its size in bytes.
+    smoke_buffers: HashMap<ViewId, (Buffer, u64)>,
 }
 
 /// How effects simulated: on their fused kernels or the shared one.
@@ -828,6 +1022,9 @@ struct Gpu {
     debug_layout: BindGroupLayout,
     debug_lines: PipelineHandle,
     debug_quads: PipelineHandle,
+    /// The smoke composite's group 1 and pipeline (VFX-11).
+    smoke_layout: BindGroupLayout,
+    smoke_composite: PipelineHandle,
     jobs: Buffer,
     steps: Buffer,
     draw_jobs: Buffer,
@@ -884,6 +1081,7 @@ impl VfxFeature {
                 debug_vertices: None,
                 drawn: Vec::new(),
                 emitter_draws: Vec::new(),
+                emitter_unlit_draws: Vec::new(),
                 emitter_local_bounds: Vec::new(),
                 lit_live: false,
                 material_missing: 0,
@@ -892,6 +1090,8 @@ impl VfxFeature {
                 kernel_stats: VfxKernelStats::default(),
                 dirty_rows: Vec::new(),
                 dirty_user: Vec::new(),
+                smoke_draws: HashMap::new(),
+                smoke_buffers: HashMap::new(),
             })),
             runtime,
             stages: [None; 4],
@@ -997,6 +1197,134 @@ impl VfxFeature {
 
     /// Each live emitter's draw for this frame, from the material runtime. Takes the `Shared`
     /// lock and the runtime lock in turn, never both.
+    /// The smoke paint and composite passes (VFX-11), after `vfx.draw` in the translucent slot:
+    /// occluding runs paint a transient target at render resolution, then the composite writes
+    /// the smoke's analytic opacity over the scene. `smoke` is the composite buffer's bytes.
+    fn build_smoke(
+        &self,
+        graph: &mut RenderGraph,
+        smoke: Vec<u8>,
+        view_id: ViewId,
+        frame: u64,
+        [params, particles, page_params]: [Buffer; 3],
+    ) {
+        let Some(gpu) = &self.gpu else { return };
+        let Some(hdr) = graph.texture(SCENE_HDR) else {
+            return;
+        };
+        let Some(size) = graph.texture_desc(hdr) else {
+            return;
+        };
+        let (view_layout, sprite_layout) = (gpu.view_layout, gpu.sprite_layout);
+        let (smoke_layout, composite, dummy_depth) =
+            (gpu.smoke_layout, gpu.smoke_composite, gpu.dummy_depth);
+        let paint = graph.create_texture(
+            SMOKE_PAINT,
+            GraphTextureDesc::new(size.width, size.height, Format::Rgba16Float),
+        );
+        let shared = self.shared.clone();
+        graph.add_pass(
+            SMOKE_PAINT_PASS,
+            InsertionPoint::Translucency,
+            PassKind::Raster,
+            move |pass| {
+                pass.color_target(0, paint, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                if let Some(t) = pass.texture(GBUFFER_DEPTH) {
+                    pass.read_texture(t, TextureRead::Sampled);
+                }
+                Box::new(move |ctx| {
+                    let draw = {
+                        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        state.smoke_draws.remove(&view_id)
+                    };
+                    let draw = draw.filter(|d| d.frame == frame);
+                    let Some(view_buffer) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    if let Some(d) = draw {
+                        ctx.encoder
+                            .bind_transient(0, &view_group(view_layout, view_buffer));
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "vfx.sprite",
+                                sprite_layout,
+                                vec![
+                                    BindingResource::buffer(params),
+                                    BindingResource::buffer(particles),
+                                    BindingResource::buffer(d.entries),
+                                    BindingResource::buffer(page_params),
+                                    range(d.uniforms, DRAW_REGION, UNIFORM_REGION),
+                                ],
+                            ),
+                        );
+                        for (i, pipeline, group2, group3) in d.runs {
+                            ctx.encoder.set_pipeline(pipeline);
+                            ctx.encoder.set_bind_group(2, group2);
+                            ctx.encoder.set_bind_group(3, group3);
+                            ctx.encoder.draw_indirect(d.args, 16 + 16 * i as u64);
+                        }
+                    }
+                    ctx.end_render_pass();
+                })
+            },
+        );
+        let shared = self.shared.clone();
+        graph.add_pass(
+            SMOKE_COMPOSITE_PASS,
+            InsertionPoint::Translucency,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                let paint = pass.read_texture(paint, TextureRead::Sampled);
+                let depth = pass.texture(GBUFFER_DEPTH);
+                if let Some(t) = depth {
+                    pass.read_texture(t, TextureRead::Sampled);
+                }
+                Box::new(move |ctx| {
+                    let Some(view_buffer) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    let Some(paint) = ctx.texture(paint) else {
+                        return;
+                    };
+                    let depth = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
+                    let device = ctx.device;
+                    let buffer = {
+                        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        smoke_buffer(device, &mut state.smoke_buffers, view_id, &smoke)
+                    };
+                    let Some(buffer) = buffer else { return };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(composite);
+                    ctx.encoder
+                        .bind_transient(0, &view_group(view_layout, view_buffer));
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "vfx.smoke",
+                            smoke_layout,
+                            vec![
+                                BindingResource::buffer(buffer),
+                                BindingResource::Texture(paint),
+                                BindingResource::Texture(depth),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.draw(3, 1, 0, 0);
+                    ctx.end_render_pass();
+                })
+            },
+        );
+    }
+
     fn resolve_draws(&mut self) {
         type Live = (u32, Option<String>, SpriteBlend, VfxRenderer);
         let emitters: Vec<Live> = {
@@ -1018,6 +1346,7 @@ impl VfxFeature {
             live.into_iter().map(|(draw, _)| draw).collect()
         };
         let mut draws = vec![None; emitters.last().map_or(0, |(i, ..)| *i as usize + 1)];
+        let mut unlit_draws = draws.clone();
         let mut missing = 0;
         {
             let mut runtime = self.runtime();
@@ -1035,15 +1364,22 @@ impl VfxFeature {
                 }
                 let id = named
                     .or_else(|| runtime.material_id(&default_instance_name(*renderer, *blend)));
-                draws[*index as usize] =
-                    id.and_then(|id| runtime.particle_draw(id, stage))
-                        .map(|d| DrawKey {
-                            pipeline: d.pipeline,
-                            group: d.bind_group,
-                            inputs: d.inputs,
-                            renderer: *renderer,
-                            chain: 0,
-                        });
+                let key = |d: euc_materials::ParticleDraw| DrawKey {
+                    pipeline: d.pipeline,
+                    group: d.bind_group,
+                    inputs: d.inputs,
+                    renderer: *renderer,
+                    chain: 0,
+                    occluding: false,
+                };
+                let draw = id.and_then(|id| runtime.particle_draw(id, stage)).map(key);
+                if draw.is_some_and(|d| d.inputs == ParticleInputs::ForwardLit) {
+                    unlit_draws[*index as usize] = runtime
+                        .material_id(&default_instance_name(*renderer, *blend))
+                        .and_then(|id| runtime.particle_draw(id, stage))
+                        .map(key);
+                }
+                draws[*index as usize] = draw;
             }
         }
         let mut state = self.lock();
@@ -1052,6 +1388,7 @@ impl VfxFeature {
             .flatten()
             .any(|k| k.inputs == ParticleInputs::ForwardLit);
         state.emitter_draws = draws;
+        state.emitter_unlit_draws = unlit_draws;
         state.material_missing = missing;
         state.counters = DrawCounters::default();
     }
@@ -1337,6 +1674,32 @@ impl RenderFeature for VfxFeature {
         };
         let debug_lines = debug_pipeline("vfx.debug_lines", PrimitiveTopology::LineList)?;
         let debug_quads = debug_pipeline("vfx.debug_panel", PrimitiveTopology::TriangleList)?;
+        let fragment = ShaderStages::FRAGMENT;
+        let smoke_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "vfx.smoke",
+            vec![
+                entry(0, fragment, BindingType::STORAGE_READ),
+                entry(1, fragment, BindingType::TEXTURE_2D_UNFILTERED),
+                entry(2, fragment, BindingType::DEPTH_2D),
+            ],
+        ))?;
+        let smoke_source = format!("{VIEW_WGSL}{SMOKE_WGSL}");
+        let smoke_composite = {
+            let mut desc = GraphicsPipelineDesc::new(
+                "vfx.smoke_composite",
+                ctx.shaders.stage(&smoke_source, "vs_smoke"),
+            );
+            desc.fragment = Some(ctx.shaders.stage(&smoke_source, "fs_smoke"));
+            desc.layouts = vec![view_layout, smoke_layout];
+            let mut target = ColorTarget::new(Format::Rgba16Float);
+            target.blend = Some(BlendMode::Premultiplied);
+            desc.color_targets = vec![target];
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
+        };
         let upload = BufferUsage::STORAGE | BufferUsage::COPY_DST;
         let jobs = device.create_buffer(&BufferDesc::new(
             "vfx.jobs",
@@ -1388,6 +1751,8 @@ impl RenderFeature for VfxFeature {
             debug_layout,
             debug_lines,
             debug_quads,
+            smoke_layout,
+            smoke_composite,
             jobs,
             steps,
             draw_jobs,
@@ -1819,6 +2184,24 @@ impl RenderFeature for VfxFeature {
             origin,
             planes: view.view_proj(origin).frustum_planes(),
         };
+        // The occluders whose volume meets the view (VFX-11): never culled by particle bounds.
+        let smoke = {
+            let state = self.lock();
+            let floor = state.world.settings().smoke_floor;
+            let seen: Vec<crate::Occluder> = state
+                .world
+                .occluders()
+                .into_iter()
+                .map(|(_, o)| o)
+                .filter(|o| {
+                    let (lo, hi) = sight_bounds(&o.volume);
+                    frustum.sees_box(lo, hi)
+                })
+                .collect();
+            // A floor of 0 draws nothing, so the frame is the one without the smoke.
+            (floor > 0.0 && !seen.is_empty()).then(|| smoke_bytes(&seen, floor, origin))
+        };
+        let frame = ctx.frame;
         graph.add_pass(
             DRAW_PASS,
             InsertionPoint::Translucency,
@@ -1996,6 +2379,7 @@ impl RenderFeature for VfxFeature {
                         );
                         let over = debug == VfxDebugView::Overdraw;
                         let (mut pipeline, mut group2, mut group3) = (None, None, None);
+                        let mut smoke_runs = Vec::new();
                         for (i, key) in plan.runs.iter().enumerate() {
                             let (p, g2) = if over {
                                 (overdraw[key.renderer.index()], d.depth_group)
@@ -2008,6 +2392,11 @@ impl RenderFeature for VfxFeature {
                                 };
                                 (key.pipeline, g2)
                             };
+                            // Occluding smoke paints its own target (VFX-11 rule 3).
+                            if key.occluding && !over {
+                                smoke_runs.push((i as u32, p, g2, key.group));
+                                continue;
+                            }
                             if pipeline != Some(p) {
                                 ctx.encoder.set_pipeline(p);
                                 pipeline = Some(p);
@@ -2021,6 +2410,19 @@ impl RenderFeature for VfxFeature {
                                 group3 = Some(key.group);
                             }
                             ctx.encoder.draw_indirect(d.args, 16 + 16 * i as u64);
+                        }
+                        if !smoke_runs.is_empty() {
+                            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            state.smoke_draws.insert(
+                                view_id,
+                                SmokeDraw {
+                                    frame,
+                                    entries: d.entries,
+                                    args: d.args,
+                                    uniforms: d.uniforms,
+                                    runs: smoke_runs,
+                                },
+                            );
                         }
                     }
                     if let Some((buffer, vertices)) = overlay {
@@ -2050,6 +2452,15 @@ impl RenderFeature for VfxFeature {
                 })
             },
         );
+        if let Some(smoke) = smoke {
+            self.build_smoke(
+                graph,
+                smoke,
+                view_id,
+                frame,
+                [params, particles, page_params],
+            );
+        }
     }
 
     fn settings(&self) -> &'static [&'static str] {
@@ -2170,6 +2581,21 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
             // A ribbon joins its own particles only: a run of its own.
             key.chain = job.record + 1;
         }
+        if job.occluding {
+            // Occluding paint lights the same way on every tier: unlit (VFX-11 rule 4).
+            if key.inputs == ParticleInputs::ForwardLit {
+                match state.emitter_unlit_draws.get(index).copied().flatten() {
+                    Some(unlit) => {
+                        key = DrawKey {
+                            chain: key.chain,
+                            ..unlit
+                        }
+                    }
+                    None => continue,
+                }
+            }
+            key.occluding = true;
+        }
         let (min, max) = state
             .emitter_local_bounds
             .get(index)
@@ -2184,7 +2610,8 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
             record: job.record,
             centre: centre.relative_to(frustum.origin),
             key,
-            visible: frustum.sees_box(lo, hi),
+            // Occluding smoke is never culled by its particles' bounds (VFX-11 rule 4).
+            visible: job.occluding || frustum.sees_box(lo, hi),
         });
     }
     let plan = plan_runs(&inputs, camera, MAX_DRAW_RUNS);
@@ -2193,6 +2620,34 @@ fn plan_view(state: &Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw:
         job_slots[j] = plan.job_slots[k];
     }
     crate::draw::RunPlan { job_slots, ..plan }
+}
+
+/// The view's smoke composite buffer holding `bytes`, grown to fit them.
+fn smoke_buffer(
+    device: &Device,
+    buffers: &mut HashMap<ViewId, (Buffer, u64)>,
+    view: ViewId,
+    bytes: &[u8],
+) -> Option<Buffer> {
+    let size = bytes.len() as u64;
+    if buffers.get(&view).is_none_or(|(_, cap)| *cap < size) {
+        let cap = size
+            .next_power_of_two()
+            .max(SMOKE_HEADER_BYTES + 4 * SMOKE_OCCLUDER_BYTES);
+        let buffer = device
+            .create_buffer(&BufferDesc::new(
+                "vfx.smoke",
+                cap,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        if let Some((old, _)) = buffers.insert(view, (buffer, cap)) {
+            device.destroy_buffer(old);
+        }
+    }
+    let (buffer, _) = buffers.get(&view).copied()?;
+    device.write_buffer(buffer, 0, bytes).ok()?;
+    Some(buffer)
 }
 
 /// The view's gather and sort buffers, grown to hold `n` entries.
@@ -2272,6 +2727,30 @@ mod tests {
         assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Text("lens".into())));
         assert!(!feature.apply_setting(DEBUG_VIEW, &SettingValue::Int(1)));
         assert_eq!(vfx.debug_view(), VfxDebugView::Overdraw);
+    }
+
+    #[test]
+    fn the_smoke_composite_matches_its_cpu_side() {
+        // The sky distance and the buffer layout the WGSL reads.
+        assert!(SMOKE_WGSL.contains(&format!("SMOKE_SKY_M: f32 = {SMOKE_SKY_M:.1};")));
+        let occluder = crate::Occluder {
+            volume: euc_math::SightVolume {
+                centre: WorldPos::ORIGIN.offset(Vec3::new(1.0, 2.0, 3.0)),
+                shape: euc_math::SightShape::Sphere { radius: 2.0 },
+                core_depth: 4.0,
+            },
+            colour: [0.1, 0.2, 0.3],
+        };
+        let bytes = smoke_bytes(&[occluder, occluder], 0.5, WorldPos::ORIGIN);
+        assert_eq!(
+            bytes.len() as u64,
+            SMOKE_HEADER_BYTES + 2 * SMOKE_OCCLUDER_BYTES
+        );
+        let f = |i: usize| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+        assert_eq!([f(0), f(1)], [2.0, 0.5]);
+        assert_eq!([f(4), f(5), f(6), f(7)], [1.0, 2.0, 3.0, 0.0]);
+        // Extinction: core depth over the diameter.
+        assert_eq!([f(8), f(11)], [2.0, 1.0]);
     }
 
     #[test]
