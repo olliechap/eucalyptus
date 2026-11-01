@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `euc_online` (L5, shared), the client SDK (ONLN-01, review). The wire contract is `proto/online/{account,party,match,voice,ledger}.proto` (package `euc.online.v1`, services `Accounts`, `Parties`, `Matchmaker`, `Voice` and `Ledger`). `cargo run -p xtask -- proto` compiles them with `protox` and writes the Rust with `prost-build` (no `protoc`, no build script) to `src/wire/online.rs`, checked in and `#[doc(hidden)]`, with a path constant per service method; `xtask ci` runs `proto --check`. `proto/online/fields.lock` lists every message field and enum value by number, and the check fails when a locked number is removed without `reserved` or names something else. The spec's types (`MatchRequest`, `MatchTicket`, `ServerAllocation` with transport's `ConnectToken`, `Session`, `PlayerProfile`, `PartyId`, `VoiceChannel`, `MatchConfig`, `MatchResult`, `LedgerEntry`, the ids) are the API and convert to and from the wire; reading checks every id length, enum, address and required field. Every id (account, session, party, ticket) is 128-bit, 16 little-endian bytes on the wire; an account id is opaque and random and is not the transport `ClientId`. `OnlineClient` has `login`, `create_party`, `queue` and `accept`: each returns a `Call` handle at once, polled until ready or past its deadline (then cancelled, `OnlineError::Timeout`), over an `OnlineTransport` trait that queues encoded requests with their deadline and never blocks: a call with no reply by its deadline is forgotten (the client reports `Timeout`), and a reply that arrived in time is kept for `REPLY_LINGER` past it, so a late poll still gets it and a dropped `Call` holds nothing for long. No async runtime: `xtask check-server` refuses `tokio`, `async-std`, `smol` and `async-executor` in the normal closure of every shared, server and client crate, skipping edges only WebAssembly targets ask for: `target_arch` wasm32/wasm64, `target_family = "wasm"` or `target_os = "emscripten"`, alone or as a direct term of `all`. `FakeOnline` is the services in process, with no sockets or threads: dev login, parties, a queue the test proposes by hand, and allocations whose connect tokens a loopback `euc_transport` server accepts. Tests: the contract test (`tests/contract.rs`): queue, accept and join end to end; the refusals a service makes; polling, timeouts and cancelling, and a reply that arrived in time surviving a late poll; every type through the wire; truncated and flipped replies are errors, never panics.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything else in this module: the services (`euc_online_svc`, ONLN-02 on), gRPC-Web over HTTPS on `euc_tls` as the real `OnlineTransport`, `voice_frames`, the join token in the connect token's user data (ONLN-04), and the agent surface.
 
 ## Purpose and scope
 
@@ -308,7 +308,17 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | `openskill` (MIT) or a small in-house Weng–Lin port | latest stable | 1 | Skill updates | Crate may lag the paper | Wrap `SkillRating`. Replace with an in-house port if the crate's API churns. Paper: Weng & Lin, "A Bayesian Approximation Method for Online Ranking" |
 | Agones (Apache-2.0) | 1.4x; verify | 1 | Fleet `Ready` / `Allocated` on Kubernetes | Go controller, ops surface | Use it. Do not write a second orchestrator. Replace only if a platform cannot run Kubernetes |
 | libopus through `euc_audio_codec` (APIPE-08 decision; the `encode` feature for the microphone path) | 1.4+ | 0 | Encode and decode voice | BSD-3; flag in `cargo-deny` | Keep. BSD-3 is acceptable |
+| `protox` (MIT OR Apache-2.0), `prost-build` | 0.10, 0.14 | 0 | `xtask proto`: compile the protos and write the Rust without `protoc` | None | xtask only; the generated code is checked in |
 | Platform identity SDKs (Steamworks, platform kits) | current | 0 behind a trait | Session tickets | Proprietary, per platform | `PlatformAuth` trait. Dev impl for CI. No SDK in the dedicated-server sim crate |
+
+> **Resolution (delegated review, 2026-11-01).** `prost` 0.14 is approved for the wire types,
+> used only by `euc_online` and `euc_online_svc`. `tonic` is refused for `euc_online` permanently:
+> its client pulls tokio, hyper, h2 and tower into every game client and dedicated server
+> (KERNEL-D8). Services stay tonic gRPC and also serve gRPC-Web through `tonic-web` on the same
+> port; game clients and dedicated servers call them with gRPC-Web over HTTPS/1.1 on
+> `TcpStream` + `euc_tls`. The spec's `async fn` means "does not block and times out", not
+> tokio. tonic, tonic-web, axum and tokio are pre-approved for `euc_online_svc` from ONLN-02
+> (reviews/p3b-crates-tran04-decision.md).
 
 ## Everything needed to be fully operational
 
@@ -414,6 +424,12 @@ No agent command grants currency. That stays a signed server result or a human l
 - **Open question**: whether proximity voice is recorded for review. Default is no. A yes requires a privacy decision, not a code default.
 - **Decided: account deletion and the append-only ledger.** Ledger entries are keyed by an opaque account id that holds nothing personal. Deletion removes the profile, inventory snapshots and voice metadata, destroys the link from every identity to that id, and appends a `Deleted` entry. The ledger stays append-only and its anonymised fold stays for audit and fraud checks. Check retention rules for each store region before launch.
 - **Proposed:** no new module. The SFU stays in `euc_online_svc`.
+
+> **Resolution (delegated review, 2026-11-01; reviews/onln01-pr282-review.md).** `AccountId`
+> is an opaque random 128-bit id, encoded like every other id. It never enters telemetry:
+> telemetry joins on a per-account telemetry id the account service issues at login and
+> destroys when the account is deleted. Game servers learn accounts from `MatchConfig` and
+> the join token; the transport `ClientId` is per connection, not the account.
 
 ## Design decisions
 

@@ -40,6 +40,7 @@ deny = [
     { crate = "rapier3d", wrappers = ["euc_physics"], reason = "PHYS-D9: rapier3d is wrapped by euc_physics only" },
     { crate = "socket2", wrappers = ["euc_platform"], reason = "PLAT-06: socket options only, inside euc_platform's open_udp" },
     { crate = "font8x8", wrappers = ["euc_renderer"], reason = "REND-22: the canvas's built-in debug font" },
+    { crate = "prost", wrappers = ["euc_online", "euc_online_svc", "tonic-prost", "prost-build", "prost-reflect", "prost-types", "protox"], reason = "ONLN-01: protobuf wire types live in euc_online; the generators are xtask-only" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,

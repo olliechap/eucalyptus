@@ -1,0 +1,632 @@
+//! The contract test (ONLN-01): the SDK and an independent reader of the same wire messages, the
+//! in-process fake, agree on every call; every type survives the wire; replies are polled,
+//! time out and are cancelled without a runtime; bad replies are errors, never panics.
+
+use std::net::SocketAddr;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use euc_online::*;
+use euc_transport::{
+    Channel, ChannelLayout, ClientId, Endpoint, EndpointDesc, Key, LoopbackNet, NetInstant,
+    TokenMinter, TransportEvents, USER_DATA_BYTES,
+};
+use prost::Message;
+
+const PROTOCOL: u64 = 0x4555_435f_4f4e_4c4e;
+const NOW_S: u64 = 1_000;
+
+fn server_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 40_000))
+}
+
+fn token_key() -> Key {
+    Key::derive("euc online contract test", b"server")
+}
+
+fn fake() -> FakeOnline {
+    let mut config = FakeConfig::new(PROTOCOL, token_key(), server_addr());
+    config.now_s = NOW_S;
+    config.image = ImageDigest([7; 32]);
+    FakeOnline::new(config)
+}
+
+fn dev(token: &str) -> PlatformToken {
+    PlatformToken {
+        platform: "dev".into(),
+        token: token.as_bytes().to_vec(),
+    }
+}
+
+/// Starts a call on a client and waits for it.
+macro_rules! run {
+    ($client:ident, $call:expr) => {{
+        let call = $call;
+        wait(&mut $client, call)
+    }};
+}
+
+/// Polls until ready, at most 100 times.
+fn wait<T: OnlineTransport, R>(
+    client: &mut OnlineClient<T>,
+    mut call: Call<R>,
+) -> Result<R, OnlineError> {
+    for _ in 0..100 {
+        if let Poll::Ready(result) = client.poll(&mut call) {
+            return result;
+        }
+    }
+    panic!("{:?} never finished", call.method());
+}
+
+fn layout() -> ChannelLayout {
+    ChannelLayout::builder()
+        .channel("events", Channel::Reliable { ordered: true }, 6)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn queue_allocate_and_join_end_to_end() {
+    let mut client = OnlineClient::new(fake());
+    client.transport_mut().set_latency_polls(2);
+    let profile = run!(client, client_login(&mut client, "player-one")).unwrap();
+    assert!(client.is_logged_in());
+    assert_eq!(profile.name, format!("dev-{:x}", profile.account.0));
+    // The same platform token is the same account.
+    let again = run!(client, client_login(&mut client, "player-one")).unwrap();
+    assert_eq!(again.account, profile.account);
+
+    let party = run!(client, client.create_party().unwrap()).unwrap();
+    let request = MatchRequest {
+        party,
+        mode: ModeId(3),
+        regions: vec![RegionId("local".into())],
+        crossplay: true,
+    };
+    let ticket = run!(client, client.queue(&request).unwrap()).unwrap();
+    assert_eq!(ticket.request, request);
+    assert_eq!(ticket.state, TicketState::Queued);
+    assert_eq!(ticket.queued_at_s, NOW_S);
+    assert_eq!(ticket.rating, SkillRating::default());
+
+    // Nothing proposed yet: accepting fails the way a service does.
+    let err = run!(client, client.accept(ticket.id).unwrap()).unwrap_err();
+    assert!(matches!(
+        err,
+        OnlineError::Status {
+            code: StatusCode::FailedPrecondition,
+            ..
+        }
+    ));
+    assert_eq!(client.transport_mut().propose_all(), 1);
+    let allocation = run!(client, client.accept(ticket.id).unwrap()).unwrap();
+    assert_eq!(allocation.endpoint, server_addr());
+    assert_eq!(allocation.image, ImageDigest([7; 32]));
+    assert_eq!(
+        client.transport().ticket(ticket.id).unwrap().state,
+        TicketState::Allocated
+    );
+    assert_eq!(
+        client.transport().log(),
+        [
+            Method::Login,
+            Method::Login,
+            Method::CreateParty,
+            Method::Queue,
+            Method::Accept,
+            Method::Accept
+        ]
+    );
+
+    // The allocation's connect token, carried over the wire, opens a real server.
+    let net = LoopbackNet::new();
+    let mut server = Endpoint::loopback(
+        EndpointDesc::server(PROTOCOL, layout(), token_key()),
+        &net,
+        server_addr(),
+    )
+    .unwrap();
+    let mut player = Endpoint::loopback(
+        EndpointDesc::client(PROTOCOL, layout()),
+        &net,
+        SocketAddr::from(([127, 0, 0, 1], 41_000)),
+    )
+    .unwrap();
+    let start = NetInstant::from_secs(NOW_S);
+    let id = player.connect(start, allocation.token).unwrap();
+    let mut events = TransportEvents::default();
+    for ms in 0..100 {
+        let now = start.add_millis(ms * 10);
+        player.flush(now).unwrap();
+        server.poll(now, &mut events).unwrap();
+        server.flush(now).unwrap();
+        player.poll(now, &mut events).unwrap();
+    }
+    assert!(player.connection(id).is_some_and(|c| c.is_connected()));
+    assert_eq!(server.connected_count(), 1);
+}
+
+fn client_login(client: &mut OnlineClient<FakeOnline>, token: &str) -> Call<PlayerProfile> {
+    client.login(dev(token)).unwrap()
+}
+
+#[test]
+fn the_fake_refuses_what_a_service_refuses() {
+    let mut client = OnlineClient::new(fake());
+    // Calls that need a login start nothing before one.
+    assert_eq!(client.create_party().unwrap_err(), OnlineError::NotLoggedIn);
+    assert!(client.transport().log().is_empty());
+    let steam = PlatformToken {
+        platform: "steam".into(),
+        token: b"ticket".to_vec(),
+    };
+    let err = run!(client, client.login(steam).unwrap()).unwrap_err();
+    assert!(matches!(
+        err,
+        OnlineError::Status {
+            code: StatusCode::Unauthenticated,
+            ..
+        }
+    ));
+    assert!(!client.is_logged_in());
+
+    // Another player's party cannot be queued, and another player's ticket not accepted.
+    let mut a = OnlineClient::new(fake());
+    run!(a, a.login(dev("a")).unwrap()).unwrap();
+    let party = run!(a, a.create_party().unwrap()).unwrap();
+    let request = MatchRequest {
+        party: PartyId(party.0 ^ 1),
+        mode: ModeId(1),
+        regions: Vec::new(),
+        crossplay: false,
+    };
+    let err = run!(a, a.queue(&request).unwrap()).unwrap_err();
+    assert!(matches!(
+        err,
+        OnlineError::Status {
+            code: StatusCode::PermissionDenied,
+            ..
+        }
+    ));
+    let err = run!(a, a.accept(TicketId(42)).unwrap()).unwrap_err();
+    assert!(matches!(
+        err,
+        OnlineError::Status {
+            code: StatusCode::NotFound,
+            ..
+        }
+    ));
+}
+
+/// Call deadlines are wall time, as the SDK stamps them.
+#[allow(clippy::disallowed_methods)]
+fn wall_now() -> Instant {
+    Instant::now()
+}
+
+#[test]
+fn replies_are_polled_time_out_and_cancel() {
+    let mut client = OnlineClient::with_timeout(fake(), Duration::from_secs(5));
+    client.transport_mut().set_latency_polls(3);
+    let mut call = client.login(dev("p")).unwrap();
+    let now = wall_now();
+    for _ in 0..3 {
+        assert!(client.poll_at(&mut call, now).is_pending());
+    }
+    assert!(matches!(client.poll_at(&mut call, now), Poll::Ready(Ok(_))));
+    // Polled again after it finished.
+    assert_eq!(
+        client.poll_at(&mut call, now),
+        Poll::Ready(Err(OnlineError::Cancelled))
+    );
+
+    // A call the service never answers times out at its deadline and is cancelled.
+    client.transport_mut().hold(Method::CreateParty);
+    let mut call = client.create_party().unwrap();
+    assert!(client.poll_at(&mut call, wall_now()).is_pending());
+    let deadline = call.deadline();
+    assert_eq!(
+        client.poll_at(&mut call, deadline),
+        Poll::Ready(Err(OnlineError::Timeout))
+    );
+    assert_eq!(client.transport().cancelled(), 1);
+    assert_eq!(client.transport().in_flight(), 0);
+
+    // Giving up on a call cancels it on the transport.
+    let call = client.create_party().unwrap();
+    assert_eq!(client.transport().in_flight(), 1);
+    client.cancel(call);
+    assert_eq!(client.transport().in_flight(), 0);
+    assert_eq!(client.transport().cancelled(), 2);
+
+    // A dropped call is abandoned: with no reply, the transport holds it until its deadline,
+    // then forgets it whether or not anyone polls it.
+    let call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    drop(call);
+    assert_eq!(client.transport().in_flight(), 1);
+    client
+        .transport_mut()
+        .reap(deadline - Duration::from_millis(1));
+    assert_eq!(client.transport().in_flight(), 1);
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 0);
+    assert_eq!(client.transport().cancelled(), 2);
+}
+
+#[test]
+fn a_reply_in_time_survives_a_late_poll() {
+    let mut client = OnlineClient::with_timeout(fake(), Duration::from_secs(5));
+
+    // The reply arrives at once; the owner stalls past the deadline, and still gets it.
+    let mut call = client.login(dev("late")).unwrap();
+    let deadline = call.deadline();
+    client
+        .transport_mut()
+        .reap(deadline + Duration::from_secs(1));
+    assert!(matches!(
+        client.poll_at(&mut call, deadline + Duration::from_secs(1)),
+        Poll::Ready(Ok(_))
+    ));
+
+    // A reply that arrives after a few polls, still by the deadline, is kept too.
+    client.transport_mut().set_latency_polls(2);
+    let mut call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    let early = deadline - Duration::from_secs(1);
+    assert!(client.poll_at(&mut call, early).is_pending());
+    assert!(client.poll_at(&mut call, early).is_pending());
+    client.transport_mut().reap(deadline);
+    assert!(matches!(
+        client.poll_at(&mut call, deadline),
+        Poll::Ready(Ok(_))
+    ));
+
+    // No reply by the deadline: the transport forgets the call, and the client says Timeout,
+    // not Cancelled.
+    client.transport_mut().set_latency_polls(5);
+    let mut call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 0);
+    assert_eq!(
+        client.poll_at(&mut call, deadline),
+        Poll::Ready(Err(OnlineError::Timeout))
+    );
+    assert_eq!(client.transport().cancelled(), 0);
+
+    // An abandoned reply is kept for the linger past its deadline, then forgotten.
+    client.transport_mut().set_latency_polls(0);
+    let call = client.create_party().unwrap();
+    let deadline = call.deadline();
+    drop(call);
+    client.transport_mut().reap(deadline);
+    assert_eq!(client.transport().in_flight(), 1);
+    client
+        .transport_mut()
+        .reap(deadline + REPLY_LINGER - Duration::from_millis(1));
+    assert_eq!(client.transport().in_flight(), 1);
+    client.transport_mut().reap(deadline + REPLY_LINGER);
+    assert_eq!(client.transport().in_flight(), 0);
+}
+
+/// A transport that answers every call with fixed bytes.
+struct Canned(Vec<u8>);
+
+impl OnlineTransport for Canned {
+    fn start(
+        &mut self,
+        _: Method,
+        _: Option<&[u8]>,
+        _: Vec<u8>,
+        _: Instant,
+    ) -> Result<CallId, OnlineError> {
+        Ok(CallId(1))
+    }
+    fn poll(&mut self, _: CallId) -> CallPoll {
+        CallPoll::Ready(Ok(self.0.clone()))
+    }
+    fn cancel(&mut self, _: CallId) {}
+}
+
+/// One allocation, minted once (minting draws fresh keys).
+fn allocation() -> ServerAllocation {
+    static ALLOCATION: std::sync::OnceLock<ServerAllocation> = std::sync::OnceLock::new();
+    ALLOCATION.get_or_init(mint_allocation).clone()
+}
+
+fn mint_allocation() -> ServerAllocation {
+    ServerAllocation {
+        region: RegionId("eu-west".into()),
+        endpoint: server_addr(),
+        token: TokenMinter::new(PROTOCOL, token_key())
+            .mint_random(
+                ClientId(5),
+                &[server_addr()],
+                NOW_S,
+                30,
+                10,
+                [3; USER_DATA_BYTES],
+            )
+            .unwrap(),
+        resource_class: ResourceClass("standard-150".into()),
+        image: ImageDigest([9; 32]),
+    }
+}
+
+#[test]
+fn bad_replies_are_errors_not_panics() {
+    let good = euc_online::wire::ServerAllocation::from(&allocation()).encode_to_vec();
+    let accept = |bytes: Vec<u8>| {
+        let mut client = logged_in(bytes);
+        run!(client, client.accept(TicketId(1)).unwrap())
+    };
+    assert_eq!(accept(good.clone()).unwrap(), allocation());
+    // Every truncation either reads (a shorter message can still be valid protobuf) or is an
+    // error; none panics, and none reads back as the full allocation.
+    for len in 0..good.len() {
+        match accept(good[..len].to_vec()) {
+            Ok(a) => assert_ne!(a, allocation()),
+            Err(OnlineError::BadReply(_)) => {}
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    // Byte flips at every offset.
+    for at in 0..good.len() {
+        for value in [0x00, 0xff, 0x80] {
+            let mut bytes = good.clone();
+            bytes[at] = value;
+            let _ = accept(bytes);
+        }
+    }
+    // Wrong lengths and missing fields are named.
+    let mut w = euc_online::wire::ServerAllocation::from(&allocation());
+    w.image.pop();
+    assert_eq!(
+        accept(w.encode_to_vec()).unwrap_err(),
+        OnlineError::BadReply("image digest is 31 bytes, not 32".into())
+    );
+    let mut w = euc_online::wire::ServerAllocation::from(&allocation());
+    w.token = None;
+    assert_eq!(
+        accept(w.encode_to_vec()).unwrap_err(),
+        OnlineError::BadReply("allocation token is missing".into())
+    );
+    let mut w = euc_online::wire::ServerAllocation::from(&allocation());
+    w.endpoint = "not an address".into();
+    assert!(matches!(
+        accept(w.encode_to_vec()),
+        Err(OnlineError::BadReply(_))
+    ));
+    // Account ids of any length but 16 are refused, in a profile and in a session's players.
+    for len in [0, 8, 15, 17] {
+        let mut w = euc_online::wire::PlayerProfile::from(&profile());
+        w.account = vec![1; len];
+        let mut client = OnlineClient::new(Canned(
+            euc_online::wire::LoginResponse {
+                profile: Some(w),
+                auth_token: vec![1],
+            }
+            .encode_to_vec(),
+        ));
+        assert_eq!(
+            run!(client, client.login(dev("x")).unwrap()).unwrap_err(),
+            OnlineError::BadReply(format!("account is {len} bytes, not 16"))
+        );
+        assert!(!client.is_logged_in());
+        let mut session = euc_online::wire::Session::from(&session());
+        session.players.push(vec![2; len]);
+        assert_eq!(
+            Session::try_from(session).unwrap_err(),
+            OnlineError::BadReply(format!("account is {len} bytes, not 16"))
+        );
+    }
+    // A login with no auth token does not log the client in.
+    let mut client = OnlineClient::new(Canned(
+        euc_online::wire::LoginResponse {
+            profile: Some((&profile()).into()),
+            auth_token: Vec::new(),
+        }
+        .encode_to_vec(),
+    ));
+    assert!(run!(client, client.login(dev("x")).unwrap()).is_err());
+    assert!(!client.is_logged_in());
+}
+
+/// A client logged in over a canned transport that then answers every call with `bytes`.
+fn logged_in(bytes: Vec<u8>) -> OnlineClient<Canned> {
+    let login = euc_online::wire::LoginResponse {
+        profile: Some((&profile()).into()),
+        auth_token: vec![1],
+    }
+    .encode_to_vec();
+    let mut client = OnlineClient::new(Canned(login));
+    run!(client, client.login(dev("x")).unwrap()).unwrap();
+    client.transport_mut().0 = bytes;
+    client
+}
+
+fn session() -> Session {
+    Session {
+        id: SessionId(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
+        mode: ModeId(1),
+        region: RegionId("eu-west".into()),
+        tick_hz: 60,
+        player_cap: 150,
+        players: vec![AccountId(1), AccountId(u128::MAX)],
+    }
+}
+
+fn profile() -> PlayerProfile {
+    PlayerProfile {
+        account: AccountId(77),
+        name: "Ash".into(),
+        platforms: vec![PlatformLink {
+            platform: "steam".into(),
+            platform_account: "7656".into(),
+        }],
+        ratings: vec![(
+            ModeId(2),
+            SkillRating {
+                mu: 31.5,
+                sigma: 2.25,
+                matches: 40,
+            },
+        )],
+        sanctions: vec![
+            Sanction {
+                kind: SanctionKind::RankedBan,
+                until_s: Some(2_000_000_000),
+                reason: "smurfing".into(),
+            },
+            Sanction {
+                kind: SanctionKind::VoiceMute,
+                until_s: None,
+                reason: String::new(),
+            },
+        ],
+    }
+}
+
+/// Encodes through the wire type and back.
+fn round_trip<T, W>(value: &T) -> T
+where
+    W: Message + Default + for<'a> From<&'a T>,
+    T: TryFrom<W, Error = OnlineError>,
+{
+    let bytes = W::from(value).encode_to_vec();
+    T::try_from(W::decode(bytes.as_slice()).unwrap()).unwrap()
+}
+
+#[test]
+fn every_type_survives_the_wire() {
+    use euc_online::wire;
+    let request = MatchRequest {
+        party: PartyId(u128::MAX - 5),
+        mode: ModeId(9),
+        regions: vec![RegionId("eu-west".into()), RegionId("us-east".into())],
+        crossplay: true,
+    };
+    assert_eq!(round_trip::<_, wire::MatchRequest>(&request), request);
+    for state in [
+        TicketState::Queued,
+        TicketState::Proposed,
+        TicketState::Accepted,
+        TicketState::Allocated,
+        TicketState::Failed,
+        TicketState::Cancelled,
+    ] {
+        let ticket = MatchTicket {
+            id: TicketId(1 << 100),
+            request: request.clone(),
+            state,
+            queued_at_s: 123,
+            rating: SkillRating::default(),
+        };
+        assert_eq!(round_trip::<_, wire::MatchTicket>(&ticket), ticket);
+    }
+    assert_eq!(
+        round_trip::<_, wire::ServerAllocation>(&allocation()),
+        allocation()
+    );
+    assert_eq!(round_trip::<_, wire::PlayerProfile>(&profile()), profile());
+    let session = session();
+    assert_eq!(round_trip::<_, wire::Session>(&session), session);
+    let config = MatchConfig {
+        session: session.clone(),
+        tick_hz: 60,
+        map: AssetId(99),
+    };
+    assert_eq!(round_trip::<_, wire::MatchConfig>(&config), config);
+    let result = MatchResult {
+        session: session.id,
+        placements: vec![Placement {
+            account: AccountId(1),
+            team: 2,
+            place: 1,
+        }],
+        schema_hash: 0xdead_beef,
+        signature: vec![5; 64],
+    };
+    assert_eq!(round_trip::<_, wire::MatchResult>(&result), result);
+    let entry = LedgerEntry {
+        account: AccountId(8),
+        currency: 1,
+        delta: -250,
+        reason: "store".into(),
+        idempotency_key: vec![1, 2, 3],
+        schema_hash: 4,
+    };
+    assert_eq!(round_trip::<_, wire::LedgerEntry>(&entry), entry);
+    let channel = VoiceChannel {
+        id: VoiceChannelId(3),
+        kind: VoiceKind::Proximity,
+        speakers_cap: 8,
+    };
+    assert_eq!(
+        VoiceChannel::try_from(wire::VoiceChannel::from(channel)).unwrap(),
+        channel
+    );
+    let frame = VoiceFrame {
+        speaker: 4,
+        seq: 9,
+        opus: vec![0xfc; 60],
+    };
+    assert_eq!(VoiceFrame::from(wire::VoiceFrame::from(&frame)), frame);
+    // An unset enum or a missing idempotency key is refused, not defaulted.
+    let mut w = wire::MatchTicket::from(&MatchTicket {
+        id: TicketId(1),
+        request,
+        state: TicketState::Queued,
+        queued_at_s: 0,
+        rating: SkillRating::default(),
+    });
+    w.state = 0;
+    assert!(MatchTicket::try_from(w).is_err());
+    let mut w = wire::LedgerEntry::from(&entry);
+    w.idempotency_key.clear();
+    assert!(LedgerEntry::try_from(w).is_err());
+}
+
+#[test]
+fn method_paths_come_from_the_protos() {
+    let paths: Vec<&str> = Method::ALL.iter().map(|m| m.path()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/euc.online.v1.Accounts/Login",
+            "/euc.online.v1.Parties/CreateParty",
+            "/euc.online.v1.Matchmaker/Queue",
+            "/euc.online.v1.Matchmaker/Accept",
+        ]
+    );
+}
+
+#[test]
+fn the_sdk_has_no_service_dependencies() {
+    // `xtask check-server` refuses an async runtime anywhere in the closure; this names the
+    // service stack the review line means, in the SDK's own manifest.
+    let manifest =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    let deps = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .unwrap()
+        .split("\n[")
+        .next()
+        .unwrap();
+    for name in [
+        "tonic", "hyper", "http", "h2", "tower", "axum", "tokio", "reqwest",
+    ] {
+        assert!(
+            !deps
+                .lines()
+                .any(|l| l.split([' ', '=']).next() == Some(name)),
+            "{name}"
+        );
+    }
+    // Debug output never shows a platform token or an auth token.
+    let token = dev("secret-platform-token");
+    assert!(!format!("{token:?}").contains("secret"));
+}

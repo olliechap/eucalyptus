@@ -120,7 +120,7 @@ with a person's review.
 |---|---|---|---|
 | P6 | M | ACHT-07 | todo |
 
-**Scope.** Review cases, player reports, `anticheat.*` tools, enforcement events for online services.
+**Scope.** Review cases, player reports, `anticheat.*` tools, enforcement events for online services. `SubjectId::Account` widens to `u128`, the online services' opaque random `AccountId`, with a `CASE_FILE_VERSION` bump; only reviewed builds exist, so no migration is needed. Do it earlier if ACHT-01 is reopened (`reviews/onln01-pr282-review.md`, follow-up F2).
 
 **Spec.** Task slicing steps 8 and 9.
 

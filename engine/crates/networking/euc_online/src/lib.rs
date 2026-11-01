@@ -1,0 +1,57 @@
+//! The online client SDK (ONLN-01): the types games and dedicated servers use to talk to the
+//! online services, the protobuf wire contract under them, and an in-process fake of the
+//! services for tests.
+//!
+//! - **Types.** [`MatchRequest`], [`MatchTicket`], [`ServerAllocation`], [`Session`],
+//!   [`PlayerProfile`], [`PartyId`], [`VoiceChannel`] and the rest are the API. They convert to
+//!   and from the wire types in [`wire`], which `cargo run -p xtask -- proto` generates from
+//!   `proto/online/*.proto` and which only the services and tests use.
+//! - **Calls without a runtime.** [`OnlineClient`] never blocks and never needs an async
+//!   runtime (KERNEL-D8). Each call returns a [`Call`] handle at once; whoever owns the client
+//!   (an IO job or a kernel phase, never the sim tick) polls it until it is ready or its
+//!   deadline passes. The bytes travel through an [`OnlineTransport`]: gRPC-Web over HTTPS on
+//!   `euc_tls` from ONLN-02, or [`FakeOnline`] in tests.
+//! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
+//!   no threads, by decoding and encoding the same wire messages a service does.
+
+mod client;
+mod fake;
+mod types;
+
+#[doc(hidden)]
+pub mod wire;
+
+pub use client::{
+    Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
+    REPLY_LINGER,
+};
+pub use fake::{FakeConfig, FakeOnline};
+pub use types::{
+    AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest, MatchResult,
+    MatchTicket, ModeId, PartyId, Placement, PlatformLink, PlatformToken, PlayerProfile, RegionId,
+    ResourceClass, Sanction, SanctionKind, ServerAllocation, Session, SessionId, SkillRating,
+    TicketId, TicketState, VoiceChannel, VoiceChannelId, VoiceFrame, VoiceKind,
+};
+
+/// Why an online call failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OnlineError {
+    /// No reply before the call's deadline. The call is cancelled.
+    #[error("the call timed out")]
+    Timeout,
+    /// The service answered with a gRPC status other than OK.
+    #[error("{code:?}: {message}")]
+    Status { code: StatusCode, message: String },
+    /// The transport could not carry the call: no connection, TLS, an HTTP error.
+    #[error("transport: {0}")]
+    Transport(String),
+    /// The reply could not be read: bad protobuf, a missing field, an id of the wrong length.
+    #[error("bad reply: {0}")]
+    BadReply(String),
+    /// A call that needs a login was made before one succeeded.
+    #[error("not logged in")]
+    NotLoggedIn,
+    /// The call was cancelled, or polled again after it finished.
+    #[error("the call was cancelled or already finished")]
+    Cancelled,
+}

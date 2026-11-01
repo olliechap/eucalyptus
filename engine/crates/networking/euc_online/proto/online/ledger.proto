@@ -1,0 +1,35 @@
+// Persistence: the append-only ledger (online services spec, Data formats). Field numbers are
+// never reused (see account.proto).
+syntax = "proto3";
+
+package euc.online.v1;
+
+service Ledger {
+  // Appends one entry. The same idempotency key appends once.
+  rpc Append(LedgerEntry) returns (AppendResponse);
+  rpc Balance(BalanceRequest) returns (BalanceResponse);
+}
+
+message LedgerEntry {
+  // 16 bytes.
+  bytes account = 1;
+  uint32 currency = 2;
+  sint64 delta = 3;
+  string reason = 4;
+  bytes idempotency_key = 5;
+  fixed64 schema_hash = 6;
+}
+
+message AppendResponse {
+  uint64 seq = 1;
+}
+
+message BalanceRequest {
+  // 16 bytes.
+  bytes account = 1;
+  uint32 currency = 2;
+}
+
+message BalanceResponse {
+  sint64 balance = 1;
+}

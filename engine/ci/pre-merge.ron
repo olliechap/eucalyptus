@@ -26,6 +26,8 @@
         (name: "determinism", step: Xtask(["determinism"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),
+        // The checked-in protobuf code and field lock match the protos (ONLN-01).
+        (name: "proto check", step: Xtask(["proto", "--check"])),
         (name: "settings check", step: Xtask(["check-settings"])),
         (name: "build plan check", step: Xtask(["check-plan"])),
         (name: "cargo deny", step: Cargo(["deny", "check", "licenses", "sources", "bans"]), requires: Some("deny")),

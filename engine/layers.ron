@@ -99,6 +99,10 @@
         // Server validation, detection and review cases (anti-cheat spec, Crate(s); ACHT-01).
         "euc_anticheat": 4,
         "euc_telemetry": 5,
+        // The online client SDK and the proto wire types; no async runtime (KERNEL-D8); reaches
+        // services over gRPC-Web on euc_tls (online services spec, Crate(s); ONLN-01, delegated
+        // review 2026-11-01).
+        "euc_online": 5,
         "euc_build": 5,
         "euc_package": 5,
         // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's

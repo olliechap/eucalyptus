@@ -1,0 +1,28 @@
+[package]
+name = "euc_online"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The online client SDK and the proto wire types (ONLN-01). Shared: the dedicated server uses
+# join tokens and `MatchConfig`. No async runtime (KERNEL-D8; `xtask check-server` enforces it).
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_asset_db = { workspace = true }
+euc_transport = { workspace = true }
+prost = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared: the determinism lints in clippy.toml apply. The two clock reads for call deadlines (and
+# the fake's) carry local allows.
+disallowed_methods = "deny"
+disallowed_types = "deny"
