@@ -202,7 +202,8 @@ pub struct VfxStats {
     /// Occluding spawns refused from events and `Emitter`s since start (VFX-11): an
     /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
     /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
-    /// importance ends its effect and is counted here too.
+    /// importance ends its effect and is counted here too, as is an occluding event at a world
+    /// position with no owner, which nothing could stop.
     pub occluder_errors: u64,
     /// Occluding effects running with no particles because the heap had no room for them: their
     /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).

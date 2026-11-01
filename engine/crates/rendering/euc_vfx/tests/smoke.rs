@@ -688,6 +688,33 @@ fn occluder_ends_when_stopped() {
 }
 
 #[test]
+fn unstoppable_occluding_events_are_refused() {
+    let (mut vfx, system) = world_with(SMOKE);
+    let mut world = World::new(WorldDesc::default());
+    let owner = world.spawn();
+    world
+        .insert(owner, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    // At a world position with no owner: no id comes back and nothing could end it.
+    world.send_event(occluding(system, 1));
+    // With an owner, or on an entity, its despawn ends it.
+    let mut owned = occluding(system, 2);
+    owned.owner = Some(owner);
+    world.send_event(owned);
+    let mut attached = SpawnVfx::attached(system, owner, VfxSeed(3));
+    attached = attached.occluding(sphere(WorldPos::ORIGIN, 1.0, 0.9));
+    world.send_event(attached);
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.drain(&world).unwrap(), 2);
+    assert_eq!(vfx.stats().occluder_errors, 1);
+    assert_eq!(vfx.occluders().len(), 2);
+    world.despawn(owner).unwrap();
+    world.run_label(ScheduleLabel::Frame);
+    vfx.sync_ecs(&world);
+    assert!(vfx.occluders().is_empty(), "the owner's despawn ended both");
+}
+
+#[test]
 fn occluder_outlives_its_particles() {
     let (mut vfx, system) = world_with(SHORT);
     let id = vfx.spawn(occluding(system, 2)).unwrap();

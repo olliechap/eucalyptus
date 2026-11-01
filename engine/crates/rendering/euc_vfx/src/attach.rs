@@ -264,7 +264,8 @@ fn quat_mul(a: Quat, b: Quat) -> Quat {
 impl VfxWorld {
     /// Spawns the [`SpawnVfx`] events of the previous schedule run. An entity effect starts at
     /// the entity's pose; one whose owner or entity is gone, or whose entity has no
-    /// `WorldTransform`, is not started.
+    /// `WorldTransform`, is not started. An occluding event at a world position with no owner
+    /// is refused, logged and counted in `occluder_errors`: nothing could stop it.
     pub fn drain(&mut self, world: &World) -> Result<u32, VfxError> {
         let mut spawned = 0;
         for spawn in world.read_events::<SpawnVfx>() {
@@ -297,6 +298,19 @@ impl VfxWorld {
                     "vfx: effect {} refused: {}",
                     spawn.system.0,
                     VfxError::OccluderMismatch
+                );
+                self.occluder_errors += 1;
+                continue;
+            }
+            if spawn.occluder.is_some()
+                && spawn.owner.is_none()
+                && matches!(spawn.at, VfxAttach::World { .. })
+            {
+                // An event returns no id, so with no owner or entity to end it nothing could
+                // ever stop this volume (VFX-11 rule 1): refused.
+                tracing::warn!(
+                    "vfx: occluding effect {} refused: an event at a world position needs an owner",
+                    spawn.system.0
                 );
                 self.occluder_errors += 1;
                 continue;
