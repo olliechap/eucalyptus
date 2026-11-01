@@ -82,6 +82,11 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 
     **Resolution (delegated review, 2026-10-29):** `#[derive(NetCodec)]` lives in `euc_transport_macros` and is re-exported by `euc_transport`. The `net` keys are `bits`, `range` and `precision`. Their table, the parser for the reflection spec's canonical value text and the codec plan types live in `euc_transport_attrs`. That crate depends on nothing and is used both by the derive (compile time, errors spanned on the key or value) and by `euc_transport::net_field_codec` (runtime, over `FieldInfo::attrs`), so the two cannot disagree. A field that carries keys must have its type written as a primitive (`u8`..`u64`, `i8`..`i64`, `f32`), because `FieldInfo::type_name` records the type as written. Keys on an alias, a path, `bool` or a nested type are an error. `delta` is reserved and refused (see Bit packing). Collections (`max_len`) are not supported yet, and no `NetCodec` impl exists for `Vec`, `String` or maps.
 14. **QUIC control plane** (`euc_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin); never used for per-tick gameplay traffic. Backend control is online-services' gRPC.
+
+    **Resolution (delegated review, 2026-11-01):** item 14 is built in P4 with its first consumer
+    (TRAN-05), not in v1/P3. MNP keeps its first byte in `0x80`–`0xBF` (TRAN-10), so QUIC can share
+    the MNP socket. Ruling: reviews/tran05-phase-decision.md.
+
 15. **Loopback transport**: in-process `Endpoint` pair with the same API and the conditioner in the path; used by PIE, listen servers and tests.
 16. **Network conditioner** (`NetConditioner`, crate `euc_net_sim`): configurable latency, jitter (normal or Pareto), random and Gilbert-Elliott burst loss, duplication, reordering, bandwidth cap, link outages, scripted timelines; named profiles (`lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`).
 17. **NAT traversal and relays**: ICE-lite candidate exchange via online-services signalling, UDP hole punching for listen-server/co-op sessions, Eucalyptus relay server (stateless forwarding by connection id), and a `RelayProvider` plugin interface for platform relays (Steam Datagram Relay-class, console relays).
@@ -700,7 +705,7 @@ write ourselves.
 
 ### Definition of done (v1, P3)
 
-- [ ] All "What to build" items 1–9, 11–16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 17, NAT traversal, may be relay-only in v1).
+- [ ] All "What to build" items 1–9, 11–13, 15, 16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 14, the QUIC control plane, is built in P4 with its first consumer (TRAN-05); 17, NAT traversal, may be relay-only in v1).
 - [ ] 16 clients at 60 Hz in the P3b mission over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
 - [ ] Loopback PIE behaves identically to sockets for replication tests (same message order under the same conditioner seed).
 - [ ] Zero allocations on the hot path (counting allocator test).
@@ -806,8 +811,8 @@ Invariants exposed via `net.transport.invariants`: the eight invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, QUIC control plane, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
-| v2 | P4–P6 | In-house everything except crypto/QUIC; batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
+| v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
+| v2 | P4–P6 | In-house everything except crypto/QUIC; QUIC control plane (P4, TRAN-05); batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
 | v3 | P7 | Shard-to-shard links (low-latency reliable lanes between servers in one region), multi-path failover (Wi-Fi + 5G), kernel-bypass option (AF_XDP) for relay hosts, post-quantum hybrid handshake, hardware crypto offload where NICs support it | — (10-year target) |
 
 10-year notes: expect ubiquitous low-latency 5G/6G and edge compute; the transport should allow
@@ -828,7 +833,7 @@ exceptional.
 - **Bootstrap crate drift.** If we adopt a Tier 1 bootstrap in P3 its semantics may leak.
   Mitigation: property tests are written against our API, not the crate.
 - **Note (delegated review, 2026-10-29):** two follow-ups the `NetCodec` derive leaves open. (1) If reflection records each field's resolved scalar kind, the rule that keyed fields are spelled as primitives can be lifted in the derive and the runtime parser together. (2) An editor range (`#[reflect(hint(range(..)))]`) wider than a field's `net.range` lets the inspector set a value the wire refuses (integers) or clamps (floats). A lint could compare the two. `net.delta` is reserved for replication's integer delta coding and is refused until it has a meaning.
-- **Note (TRAN-03 review, 2026-11-01), before any external build:** the engine has no MNP wire revision of its own; the protocol id comes from the game. A wire change such as the TRAN-03 path probe would make builds with different engines misparse each other instead of failing authentication. A follow-up should fold an engine-owned MNP wire revision into the associated data next to the game's protocol id. A second follow-up: back off the fallback restart (1, 2, 4 … 60 s) so a flapping path or a peer withholding acks cannot keep a connection re-searching, which would also trim the roughly 25 probes sent from spare budget during a 5 s outage in mid-search.
+- **Note (TRAN-03 review, 2026-11-01), before any external build:** the engine has no MNP wire revision of its own; the protocol id comes from the game. A wire change such as the TRAN-03 path probe would make builds with different engines misparse each other instead of failing authentication. A follow-up should fold an engine-owned MNP wire revision into the associated data next to the game's protocol id. A second follow-up: back off the fallback restart (1, 2, 4 … 60 s) so a flapping path or a peer withholding acks cannot keep a connection re-searching, which would also trim the roughly 25 probes sent from spare budget during a 5 s outage in mid-search. Filed as TRAN-10, together with the first-byte reservation.
 - **Note (TRAN-03 review, 2026-11-01):** a larger path MTU does not speed up large reliable messages yet. Fragments are sized for `net.mtu_floor` (1,158 bytes of payload), so a 1,452-byte datagram still carries one fragment; only small messages coalescing beside it benefit. A follow-up could size fragments so that k fit a floor datagram and k + 1 a 1,452-byte one, or size them at send time and re-split on a fallback.
 - **Open question**: do we need browser clients (WebTransport) for spectating or cloud streaming
   front-ends? Current lean: no for runtime; spectators get server-side encoded video.
