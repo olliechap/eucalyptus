@@ -563,6 +563,8 @@ impl<T: Component> QueryData for &mut T {
     type Fetch<'w> = MutFetch<'w, T>;
 
     fn access(access: &mut Access) {
+        // Every query and `Query<&mut T>` system parameter builds its access here.
+        let () = crate::AssertMutable::<T>::OK;
         access.write::<T>();
     }
 

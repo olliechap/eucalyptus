@@ -22,7 +22,7 @@
 - Iteration is `World::entities_with::<T>()` and `entities_with_both::<A, B>()`, which allocate a
   `Vec<Entity>` per call, then `get`/`get_mut` per entity.
 - Chunks are not 64-byte aligned (needs an aligned allocator from `euc_memory`).
-- No `EntityGuid`, no `Relation<R>`, no per-job command buffers, no lock-free id reservation.
+- No `Relation<R>`, no per-job command buffers, no lock-free id reservation.
 - Snapshots: RON and an uncompressed `MSNP` binary (compression comes through `euc_compress` in its own WP).
 - Settings: `ecs.settings.ron` has 3 keys, none live.
 
@@ -332,7 +332,7 @@ run under `euc-verify`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-07 | todo |
+| P3b | M | ECS-07 | review |
 
 **Goal.** Entities that are placed or saved carry a stable `EntityGuid(u64)`, and each world maps
 guids to live entities, for saves, the world editor and replication.
@@ -357,6 +357,13 @@ impl World {
 **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** Index maintained by component hooks, not by callers.
+
+**Built.** `EntityGuid` (immutable through `Component::MUTABLE = false`, hand-written `Reflect` as
+16 lowercase hex digits, `Display`, `FromStr`), `World::guid_entity`, `World::assign_guid`,
+`EcsError::{DuplicateGuid, GuidAlreadySet, ReservedGuid}`, the crate-private hook table that keeps
+the index, and the built-in snapshot column, as `reviews/ecs09-design-decision.md` rules.
+`tests/guid.rs` holds the decision's tests and `src/guid.rs` its `compile_fail` doctests.
+Provisional on: ECS-07 (review), REFL-02 (review).
 
 ### ECS-10 Rollback-grade snapshots
 
@@ -387,6 +394,8 @@ test over random edits; a budget row for 10k entities × 8 components.
 **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** No compression (compression comes through `euc_compress` in its own WP). Restore never leaves a half-applied world on error.
+
+**Resolution (delegated review, 2026-10-29).** `EntityGuid` never goes in a `RollbackSet` (it is immutable). Restoring columns that spawns or despawns entities must leave the guid index equal to a scan of live holders, either by running the hooks or by running the hook table's `reset` and rebuilding. Add the test `rollback_keeps_guid_index`.
 
 ### ECS-11 Change iteration for replication
 
@@ -436,6 +445,8 @@ queue) when expanded.
 **Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
 and cascading despawn rules per relation.
 
+**Resolution (delegated review, 2026-10-29).** Typed relations keep their reverse indices on the component hook table. ECS-13 should depend on ECS-17 as well as ECS-12. A person updates the dependency row.
+
 **Spec.** [What to build](../../modules/core/ecs.md#what-to-build) item 13, [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
 
 ### ECS-14 v3: GPU-mirrored columns and shard handoff
@@ -464,6 +475,64 @@ its tests passing unchanged. The tools reach a session through the session acces
 module's spec.
 
 **Notes (implementer).** The protected-file review approved the peer edge `("euc_ecs", "euc_agent_surface")` in `engine/layers.ron` on 2026-10-25 (PR #174). The surface is `euc_ecs/src/agent_surface.rs`: `EcsSurface::new(Arc<dyn SessionAccess>, Arc<[ComponentType]>)`, with the entity cap a constructor setting (`max_entities`, default 10,000; the host sets its own beside `MAX_SESSIONS`). `euc_engine_mcp::EcsSurface(SharedSessions)` stays a thin wrapper that hands it the sessions' component types; replacing it with a re-export and a host helper, as KERN-14 did, is a later tidy-up. Tool names, schemas and versions are unchanged.
+
+### ECS-16 `ChildOf` on the hook table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ECS-09 | todo |
+
+**Scope.** Move `ChildOf`/`Children` upkeep out of the special cases in `World::insert` and
+`World::despawn` onto the ECS-09 hook table: `on_insert` links the new parent and `on_remove`
+unlinks the old one, on replace, remove and despawn. This fixes two bugs on `main`: re-parenting
+leaves the child in the old parent's `Children`, so despawning the old parent despawns it, and
+removing `ChildOf` does the same. `despawn` keeps its cascade; restores rebuild links through the
+hooks without duplicating them. Tests: `reparent_moves_child_between_parents`,
+`removing_childof_unlinks_parent`, `despawning_old_parent_after_reparent_keeps_child`,
+`hierarchy_survives_snapshot_round_trip`, and the existing cascade tests unchanged. Only an
+immutable component can be hooked (ECS-09 review: `insert` and `remove` read the table only when
+`!T::MUTABLE`, so mutable components pay nothing), so `ChildOf` sets `MUTABLE = false` and
+re-parenting goes through `insert`; an in-place write would skip the hooks anyway. Callers that
+take `&mut ChildOf` change with it.
+
+**Spec.** What to build item 13; `reviews/ecs09-design-decision.md` 3.4.
+
+### ECS-17 Public component hooks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-16 | todo |
+
+**Scope.** The sketch's public hooks (`on_add`, `on_insert`, `on_replace`, `on_remove` with a
+`HookContext`: entity, component id, a world view, a `Commands` for deferred structural changes),
+compiled into the ECS-09 table so engine and game hooks share one dispatch. Decide and document:
+hooks are infallible (refusal stays an engine-internal `check`), the order between engine and
+game hooks, no re-entrancy, deterministic order, and the cost when unused. Make `MUTABLE` part of
+the derive once `euc_ecs_macros` exists. ECS-09 hooks only immutable types and skips the table
+for mutable ones at compile time; a game hook on a mutable component needs a per-type flag the
+derive sets (for example a `HOOKED` const) so unhooked types still pay nothing. Observers stay out
+of scope. A person reviews the public
+API. Tests: hook order across replace and despawn cascades; hooks under both executors give the
+same snapshot; a `compile_fail` for structural changes made directly in a hook.
+
+**Spec.** Public API sketch (`Component`); `reviews/ecs09-design-decision.md` 3.
+
+### ECS-18 Guid minting and derivation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ECS-09 | todo |
+
+**Scope.** `EntityGuid::RUNTIME_BIT` and `is_runtime()`. `EntityGuid::derive(instance, local)`: a
+documented, versioned 64-bit derivation (for example the first 8 bytes of a keyed `blake3` of a
+domain tag and both guids, with bit 63 cleared and 0 remapped), with golden vectors so it never
+changes silently. A `GuidMinter` resource (`minter_id`, `next`; `mint()`, `state()`,
+`from_state()`) that mints runtime guids deterministically and refuses to wrap. Authored minting
+from OS entropy stays in tools. Tests: `derive_golden_vectors`,
+`derive_never_sets_runtime_bit_or_zero`, `minter_is_deterministic_and_resumes_from_state`,
+`minted_guids_never_collide_with_authored`.
+
+**Spec.** What to build item 20; `reviews/ecs09-design-decision.md` 7.1.
 
 ## Module rules for implementers
 
