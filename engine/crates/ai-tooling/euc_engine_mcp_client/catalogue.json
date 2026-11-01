@@ -5805,7 +5805,7 @@
           },
           "name": "vfx_list_effects",
           "permission": "asset.read",
-          "summary": "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
+          "summary": "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds, user parameters (type, default, and whether vfx_spawn can set it) and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
           "title": "List effects",
           "version": 1
         },
@@ -5817,6 +5817,20 @@
                 "session": "s1"
               },
               "title": "A spark burst"
+            },
+            {
+              "args": {
+                "effect": "volume.example",
+                "params": {
+                  "volume_extent": [
+                    2.0,
+                    1.0,
+                    3.0
+                  ]
+                },
+                "session": "s1"
+              },
+              "title": "An effect fitted to a box"
             }
           ],
           "input": {
@@ -5832,6 +5846,27 @@
                   "local_player",
                   "critical"
                 ]
+              },
+              "params": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 4,
+                      "minItems": 3,
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object"
               },
               "position": {
                 "items": {
@@ -5858,7 +5893,7 @@
           },
           "name": "vfx_spawn",
           "permission": "world.write",
-          "summary": "Admits an effect into the session's effect world at a position (default the origin) with a seed and importance: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
+          "summary": "Admits an effect into the session's effect world at a position (default the origin) with a seed, importance and values for its settable user parameters: it starts at LOD 0, at LOD 1 over budget, or is culled. The world does not simulate particles, so the effect holds its budget until vfx_stop.",
           "title": "Spawn an effect in a session",
           "version": 1
         },
