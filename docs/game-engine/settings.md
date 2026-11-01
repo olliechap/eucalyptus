@@ -164,6 +164,10 @@ stays greyed out until its option says `live: true`. To make a setting work:
 2. Set `live: true` in the module's settings file.
 3. Run the checks. The check fails if no source file of the module's crates names the key.
 
+Until session values exist (REFL-10), the check refuses a live `Session` setting: nothing in the
+engine can set one yet, so a live one would pretend to work. A crate may already read a `Session`
+key; it goes live once REFL-10 and MCP-22 have landed.
+
 ## 7. Checks
 
 From `engine/`:

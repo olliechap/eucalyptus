@@ -77,11 +77,12 @@
         (
             key: "net.allow_insecure",
             name: "Accept dev tokens",
-            help: "Accepts dev connect tokens signed with a fixed key. Only builds with the tools feature have this path.",
+            help: "Accepts dev connect tokens signed with a fixed key for the whole session. Only builds with the tools feature have this path; it is set when a session starts and never saved.",
             section: "Security",
             kind: Toggle,
             default: false,
             scope: Session,
+            restart: true,
             phase: 3,
             spec: "Data formats and schemas",
         ),

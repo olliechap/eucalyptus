@@ -99,7 +99,7 @@ impl TokenMinter {
     }
 
     /// The well-known key insecure dev tokens are sealed with. Servers accept it only with the
-    /// `tools` feature and `net.allow_insecure` on.
+    /// `tools` feature, when the endpoint was built with [`crate::CryptoConfig::insecure_dev`].
     #[cfg(feature = "tools")]
     pub fn insecure_dev(protocol_id: u64) -> Self {
         Self::new(protocol_id, insecure_dev_key())

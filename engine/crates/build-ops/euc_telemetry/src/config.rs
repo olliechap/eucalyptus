@@ -19,10 +19,12 @@ use crate::upload::{Request, Transport, CONFIG_PATH};
 use crate::TelemetryError;
 
 /// Cvars a remote config document may never set.
-pub const LOCKED_CVARS: [&str; 3] = [
+pub const LOCKED_CVARS: [&str; 4] = [
     "netcode.max_rewind_ms",
     "gameplay.competitive",
     "telemetry.consent",
+    // Accepting dev connect tokens is never a remote-config change (TRAN-04).
+    "net.allow_insecure",
 ];
 
 /// One override.
