@@ -288,14 +288,370 @@ OS has it; crash dumps the platform SDKs accept.
 |---|---|---|---|
 | P3b | L | PLAT-05, INPUT-06 | todo |
 
-**Scope.** A backend that pushes `RawInputKind::PadMotion` for DualSense/DS4, Switch Pro/Joy-Con
-and Steam Deck, through SDL3 (zlib) or hidapi, decided in the WP under the licence rules, with
-gilrs kept for buttons and sticks or replaced. Per-sample device timestamps mapped to `now_ns`. On
-ring overflow, the device's oldest `PadMotion` goes before any press (PLAT-D9). Handheld detection
-for `GyroLook::handheld`. Turns the five motion rows (`input.gyro.mode`, `sensitivity`,
-`aim_only`, `space`, `auto_calibrate`) live.
+**Goal.** Desktop gamepads come from SDL3. One `euc_platform` backend owns each pad end to end:
+buttons, sticks, triggers, rumble and motion. DualSense/DS4, Switch Pro/Joy-Con and Steam Deck
+pads push `RawInputKind::PadMotion` with per-sample device times mapped onto `now_ns`, and a
+handheld's built-in pad says so, which turns on `input.gyro.mode` automatic. gilrs stays only as a
+fallback feature until Ollie's manual pad check passes.
 
-**Spec.** Platform "What to build" item 6 (gamepads), and input "Gyro".
+**Read first.**
+- Platform spec: "What to build" item 6 (gamepads), "Raw input thread" (ring, thread, gamepads),
+  "Threads owned by platform", PLAT-D4 and PLAT-D9, and the starting-points table.
+- Input spec: "Gyro", and INPUT-06's Done paragraph (`PadMotion`'s units, axes and timestamps).
+- `reviews/p3b-crates-tran04-decision.md`, "PLAT-10" (SDL3 approved, its conditions, the
+  `Cargo.toml` entry, the `deny.toml` rules, and the PLAT-D4 Resolution note).
+- `reviews/p3b-review-deps-decision.md` §5 and §6 (provisional chain, one producer per ring,
+  person checks), and `reviews/plat10-expansion-review.md` (this expansion's review).
+- Code: `euc_platform/src/input.rs` (`RawInput`, `push`, `make_room`, `pump`, `send_haptics`,
+  `DeviceDesc`/`DeviceInfo`, `GamepadBackend`), `raw_mouse.rs` (`event_ring`, `RawSink`,
+  `RawMouseThread`: the pattern to follow), `gamepad.rs` and `gamepad_off.rs` (the gilrs backend
+  and its stub), `euc_client/src/input.rs` (which backend the client asks for),
+  `euc_input/src/gyro.rs` (`GyroLook::handheld`), `euc_input/src/runtime.rs` (device events),
+  `euc_input/src/record.rs` (`.mrec` device records).
+- `sdl3-sys` 0.7.2 (SDL 3.4.18): `SDL_gamepad.h`, `SDL_sensor.h`, `SDL_events.h`
+  (`SDL_GamepadSensorEvent.sensor_timestamp`), `SDL_hints.h` (`SDL_HINT_JOYSTICK_THREAD`).
+
+**Decisions made in this expansion.**
+1. **One producer per ring: pads get a thread and a ring of their own.** This is option 2 of the
+   ruling's two. A new thread, `euc-pad-input`, owns SDL, and hands events to the game through
+   its own ring and a `RawSink`-style backlog. `event_ring` becomes generic,
+   `event_ring::<T: Copy>(capacity)`, used for the mouse ring, the pad ring (`PadMsg`) and the
+   haptics ring. Its existing tests, including the Miri run, cover all three. `RawInput::pump`
+   drains the pad ring into the main ring after the mouse thread's ring.
+
+   The pad ring carries a crate-private `Copy` message, `PadMsg { Event { pad: u32, t_ns: u64,
+   kind: RawInputKind }, Connected { pad: u32 }, Disconnected { pad: u32 } }`, where `pad` is the
+   SDL instance id. A connecting pad's `DeviceDesc` is sent on a `std::sync::mpsc` channel (pad
+   thread to main) before its `Connected` is pushed, and `pump` receives it when it pops that
+   `Connected`. `pump` calls `RawInput::connect` (so `DeviceId`s, and the same id for a
+   reconnecting serial, stay allocated in one place) and keeps an instance-to-`DeviceId` map. It
+   applies `Disconnected` after the device's last events, so the releases SDL sends on unplug
+   arrive before `Removed`. Messages for an instance `pump` does not know are dropped and counted.
+   No `Mutex` is shared with the main thread (module rule 2): the channel is std's lock-free one,
+   and it is used only on connect.
+
+   The reasons for a thread of its own:
+   - PLAT-05's Windows thread has never run (its 1 kHz check is open). Putting pads on it would
+     make that unverified path carry every pad on Windows (deps ruling §5, "Load").
+   - The mouse thread exists only while `plat.mouse_raw` is on and its backend opens. Pads must
+     work either way.
+   - SDL must make every call on one thread, and needs a steady poll (below). The mouse thread
+     blocks in `poll`/`GetMessage` on its own sources.
+   - The platform spec's thread table changes: the "Raw input" row becomes two rows of the same
+     class, `euc-raw-input` (mouse, later keyboard) and `euc-pad-input` (pads, haptics output),
+     both "High / MMCSS Games": the pad thread joins MMCSS like `euc-raw-input`.
+     PLAT-05's "gamepads on the thread" item is closed by this decision, not by merging threads.
+     Merging them later is possible once both are verified.
+2. **Threads per OS.** SDL is initialised and called on exactly one thread, and the main thread
+   never calls SDL. SDL treats the thread that initialises its events subsystem as the thread that
+   pumps them (`SDL_EventsThreadID` in `SDL.c`), so `euc-pad-input` is SDL's main thread in this
+   process. At most one SDL pad backend runs per process: a process-wide `AtomicBool` is taken
+   before `SDL_Init` and released after `SDL_Quit`, both on `euc-pad-input`. A second `RawInput`
+   asking for `Native` while it is held gets `backend_error` "SDL gamepads are already open in
+   this process" and runs headless. `SDL_Init` takes exactly `SDL_INIT_GAMEPAD | SDL_INIT_SENSOR`.
+   `SDL_HINT_JOYSTICK_RAWINPUT` stays at its default (off).
+   - **Linux:** `euc-pad-input`. The crates review's probe showed `SDL_Init(GAMEPAD | SENSOR)` and
+     `SDL_UpdateGamepads` working on a spawned thread.
+   - **Windows:** `euc-pad-input`, with `SDL_HINT_JOYSTICK_THREAD = "1"` set before `SDL_Init`:
+     SDL 3.4's default, set explicitly: device detection and raw-input messages run on SDL's own
+     helper thread, which our thread never calls into. HIDAPI and XInput pads are read when our
+     thread pumps. Compile-checked only (below).
+   - **macOS:** not in this WP. `sdl3-sys` is a dependency only for
+     `cfg(any(target_os = "linux", windows))`. On macOS, `GamepadBackend::Native` reports "the SDL
+     backend is not built on macOS (PLAT-13)", and `euc_client` falls back to `Gilrs` there
+     (decision 9). SDL on macOS, including where it must be pumped, is PLAT-13.
+3. **Poll.** The pad thread pumps SDL and drains its events every 1 ms while at least one pad is
+   open, sleeping with `std::thread::sleep` until the next millisecond. Rust's sleep uses a
+   high-resolution timer on Windows 10 1803 and later, and the thread never calls
+   `timeBeginPeriod`. With no pad open, it wakes every 50 ms for hot-plug and the stop flag. Each
+   poll drains every SDL event in the queue (`SDL_PeepEvents` over `SDL_EVENT_FIRST..=SDL_EVENT_LAST`
+   into a fixed stack buffer, repeated until empty), keeps the gamepad and gamepad-sensor events,
+   and discards the rest, so SDL's queue never fills with joystick events nobody reads. No setting:
+   the rate is the spec's.
+4. **Motion samples.** On connect, `SDL_SetGamepadSensorEnabled` turns on `SDL_SENSOR_GYRO` and
+   `SDL_SENSOR_ACCEL` where the pad has them. SDL reports them as separate events with the same
+   `sensor_timestamp`; a `PadMotion` is pushed for each gyro sample, carrying the accelerometer
+   sample of equal `sensor_timestamp` in the same poll, whichever SDL queued first, and only
+   otherwise the latest earlier one. SDL3's units and axes are `PadMotion`'s already (rad/s,
+   m/s², +X right, +Y up out of the face, +Z towards the player), so values pass through.
+   Joy-Con pairs report as one pad, as SDL combines them.
+5. **Timestamps.** `PadMotion.t_ns` maps the device clock onto `now_ns`:
+   - SDL times (`timestamp`, from `SDL_GetTicksNS`) map onto `now_ns` by age: each poll reads
+     `SDL_GetTicksNS()` and `now_ns()` back to back, and an SDL time `t` becomes
+     `read_ns − (sdl_now − t)`, saturating. SDL's ticks are `CLOCK_MONOTONIC_RAW` on Linux while
+     `now_ns` is `CLOCK_MONOTONIC`, which NTP slews, so no fixed offset is kept.
+   - Per pad connection, the offset from `sensor_timestamp` to SDL time is the smallest
+     `timestamp − sensor_timestamp` over the last 2 s, kept as the minima of two 1 s buckets
+     (`min(previous, current)`, rotated each second), so it follows drift, allocates nothing, and
+     favours the sample with the least delivery delay. The estimate restarts from the current
+     sample when `sensor_timestamp` does not increase or the sample's offset exceeds the estimate
+     by more than 100 ms (a device reset or clock jump), and a new connection starts a new
+     estimate.
+   - `MotionClock` takes the poll's `(sdl_now, read_ns)` pair as an argument, so the tests use
+     fake clocks.
+   - Each sample's time is then clamped to at most its read time and to strictly after the
+     device's previous sample, as `PadMotion` requires.
+   - A pad whose `sensor_timestamp` is 0 uses the event `timestamp`.
+   - Buttons, sticks and triggers use the event `timestamp`.
+6. **Overflow (PLAT-D9).** `make_room` gains a step between merging motion and losing a press:
+   the oldest `PadMotion` of the incoming event's device goes, else the oldest `PadMotion` in the
+   ring. If there is none and the incoming event is itself a `PadMotion`, the incoming sample is
+   dropped. A press is never lost to make room for a `PadMotion`. Each loss counts in
+   `RingStats::motion_dropped`. `PadMotion` still never coalesces. The ring and the pad thread's
+   backlog choose what to lose through one crate-private function over a
+   `VecDeque<RawInputEvent>`, so the order cannot differ between them. The pad sink does not use
+   the mouse's ownership gate: pads deliver whatever has focus, as gilrs does today.
+   `RawInput::stats()` adds the pad backlog's counters, as it does the mouse's.
+7. **Handheld.** A pad is a handheld's built-in controls when its USB vendor and product are in a
+   table in the backend. The table starts with the Steam Deck (Valve `0x28DE:0x1205`); others are
+   added when a person verifies one. The table is a crate-private function
+   `pad_kind(vendor: u16, product: u16)`, which answers both questions below.
+   `DeviceInfo::handheld` carries it. In automatic mode a `PadMotion` sample turns the view only
+   when its own device is a handheld: `GyroLook` keeps the flag per pad from device events, and
+   `GyroLook::handheld` stays as an override the game may set
+   (`gyro_on(self.handheld || pad.handheld)`). A docked handheld's built-in controls therefore do
+   not turn gyro on for an external pad. Steam Input's virtual pad (`0x28DE:0x11FF`) is
+   `virtual_device` and not a handheld. It sends no motion; Steam Input must be off for the game
+   for the built-in gyro to reach it.
+8. **Haptics.** `send_haptics` queues the command to the pad thread through a second SPSC ring
+   (main → pad thread), so the main thread never calls SDL. The pad thread runs `Rumble`
+   (`SDL_RumbleGamepad`), `TriggerRumble` (`SDL_RumbleGamepadTriggers`) and `Stop`.
+   `TriggerEffect` (DualSense adaptive triggers through `SDL_SendGamepadEffect`) needs the
+   DualSense effect report and is left to a follow-up WP, PLAT-12. It is accepted and logged as
+   today, and `sent_haptics` still records it. `HapticsCommand` gains `Copy`. The command ring
+   holds 64 commands (a constant, not a setting) of `(pad: u32, HapticsCommand)`. `send_haptics`
+   maps the `DeviceId` to its SDL instance on the main thread. A simulated device sends nothing and
+   is still logged, as today. When the ring is full, `send_haptics` returns
+   `PlatformError::Gamepad("haptics queue full")` and the command is not added to
+   `sent_haptics`. The pad thread drains the ring on every poll, including idle wakes. On
+   disconnect and at shutdown it sends `Stop` to every open pad before closing it and calling
+   `SDL_Quit`.
+9. **Backends and features.**
+   - `gamepads` becomes the SDL backend (`GamepadBackend::Native`).
+   - gilrs moves to a new `gamepads-gilrs` feature with `GamepadBackend::Gilrs`. Only one backend
+     runs at a time: `RawInput::new` opens the one `RawInputDesc::gamepads` names.
+   - `euc_client` turns on `gamepads` and, until PLAT-11, `gamepads-gilrs`, and asks for
+     `Native`. It falls back to `Gilrs` when SDL fails to start or is not built for the OS (macOS);
+     `RawInput::gamepad_backend` and `backend_error` say which runs and why, and the client prints
+     it at start.
+   - Follow-up WP PLAT-11 (P3b, S, depends on PLAT-10) runs after the manual pad check passes on
+     Windows and Linux: it removes gilrs and `gamepads-gilrs` from Windows and Linux builds and
+     `libudev-dev` from CONTRIBUTING, keeps gilrs as a macOS-only dependency until PLAT-13, and
+     sets `live: true` on the five gyro rows.
+   - PLAT-12 (P4, S, depends on PLAT-10 and INPUT-07) adds DualSense adaptive trigger effects.
+     PLAT-13 (P4, M, depends on PLAT-10) is SDL on macOS.
+
+**Change.**
+- `engine/Cargo.toml`: the ruling's `sdl3-sys` entry, word for word.
+- `engine/deny.toml`: the ruling's two wrapper rules and the `sdl3-sys` `bans.features` rule.
+- `engine/xtask/src/server.rs`: add `"sdl3-sys"` to `FORBIDDEN`.
+- `euc_platform/Cargo.toml`: `gamepads = ["dep:sdl3-sys"]` with `sdl3-sys` declared under
+  `[target.'cfg(any(target_os = "linux", windows))'.dependencies]`, and
+  `gamepads-gilrs = ["dep:gilrs"]`; the default stays `["window", "gamepads"]`.
+- New `euc_platform/src/pad_sdl.rs`: the SDL backend and the `euc-pad-input` thread. All of the
+  crate's new `unsafe` is here, each FFI call with a `// SAFETY:` comment.
+- New `euc_platform/src/pad_map.rs`: the pure-Rust part, with no SDL types. `SdlPadEvent` (what
+  the backend reads, as plain Rust values), the translator to `RawInputKind`, the gyro and accel
+  pairing, `MotionClock` (decision 5), `pad_kind`, and haptics commands to SDL calls.
+- `raw_mouse.rs`: `event_ring` generic over `T: Copy`; the shared eviction function.
+- `gamepad.rs` becomes the `gamepads-gilrs` backend; `gamepad_off.rs` covers neither feature.
+- `input.rs`: `GamepadBackend::Gilrs`, the pad ring and `PadMsg` handling in `pump`,
+  `make_room`'s new step, `RingStats::motion_dropped`, `DeviceDesc`/`DeviceInfo` `motion` and
+  `handheld`, `gamepad_backend()`, `HapticsCommand: Copy`, haptics through the command ring.
+- `euc_client/src/input.rs`: the fallback in decision 9.
+- `euc_input`: `GyroLook` keeps a handheld flag per pad from device events (decision 7);
+  `record.rs` writes the two new device flags under `.mrec` version 3 (2 is the frame recording
+  version). `MREC_VERSION` becomes 3, and a version 3 device record replaces the `virtual_device`
+  and `rumble` bytes with one flags byte (bit 0 virtual, bit 1 rumble, bit 2 motion, bit 3
+  handheld; other bits are refused as malformed). Versions 1 and 2 still read with the old record
+  and both new flags false.
+- Docs: the platform spec (Implementation status, the thread table, the PLAT-D4 Resolution note
+  under Design decisions, the SDL3 starting-points row and the gilrs row's last column, both as
+  the ruling gives them, and the "Gamepads" bullet under "Input path and timestamps" changed from
+  "on the same thread" to "on their own thread, `euc-pad-input` (PLAT-10)"), the input spec's
+  gyro paragraph and its `.mrec` lines ("Raw `.mrec` version 1 recordings still read" and the
+  data-formats line), this WP's `Built`, PLAT-11, PLAT-12 and PLAT-13 as outline WPs, AGENTS.md's SDL3 sentence and README rule 6's SDL3 words (the ruling's
+  text), `CONTRIBUTING.md` (gilrs is the fallback; `libudev-dev` stays until PLAT-11), and
+  `progress.md`.
+
+**API.**
+
+```rust
+// euc_platform
+pub enum GamepadBackend {
+    Headless,
+    /// SDL3: joystick, HIDAPI and sensor subsystems (the `gamepads` feature).
+    Native,
+    /// gilrs, buttons and sticks only, no motion (the `gamepads-gilrs` feature). Removed by PLAT-11.
+    Gilrs,
+}
+
+pub struct DeviceDesc {
+    // ... existing fields ...
+    /// The pad reports `PadMotion`.
+    pub motion: bool,
+    /// A handheld's built-in controls (Steam Deck), for `input.gyro.mode` automatic.
+    pub handheld: bool,
+}
+pub struct DeviceInfo {
+    // ... existing fields ...
+    pub motion: bool,
+    pub handheld: bool,
+}
+
+pub struct RingStats {
+    pub coalesced: u64,
+    pub dropped: u64,
+    /// `PadMotion` samples dropped to make room for presses (PLAT-D9).
+    pub motion_dropped: u64,
+}
+
+impl RawInput {
+    /// The gamepad backend that is running, `Headless` when none started.
+    pub fn gamepad_backend(&self) -> GamepadBackend;
+}
+```
+
+Everything SDL-specific (`pad_sdl`, `pad_map`, `MotionClock`, the thread type) is private to the
+crate.
+
+**Steps.**
+1. Dependencies, `deny.toml` and `FORBIDDEN` first. Confirm `cargo deny check` passes and that
+   `check-server` refuses a fixture that adds `sdl3-sys` to a shared crate.
+2. `pad_map.rs` with its tests, driven by plain `SdlPadEvent` values and fake clocks: no SDL, no
+   device.
+3. The ring step for PLAT-D9 in `make_room` and the pad backlog, with the injected-burst tests.
+4. `pad_sdl.rs`: init with the hints, the 1 ms loop, connect and disconnect with stable serials
+   (`SDL_GetGamepadSerial`, else the path and vendor/product), sensors on connect, the haptics
+   command ring, and a clean `SDL_Quit` on the thread when `RawInput` drops. Linux first.
+5. Move gilrs behind `gamepads-gilrs`, then `GamepadBackend::Gilrs` and the client fallback.
+6. `euc_input`: the per-pad handheld flag, and `.mrec` version 3.
+7. Windows: run `cargo check -p euc_platform --target x86_64-pc-windows-msvc`. If `sdl3-src`'s
+   cmake build cannot run from Linux, say so in the PR and `Built`; the Windows path is then
+   reviewed by reading only, as the deps ruling allows. Do not install an MSVC toolchain or
+   Windows SDK by any route that accepts Microsoft's licence terms (such as `cargo-xwin`); that
+   acceptance is a person's.
+8. Docs and settings last.
+
+**Tests.** No test needs a device, SDL or the Windows message-only window.
+- `pad_events_translate`: buttons, sticks, triggers and D-pad from `SdlPadEvent`s become the right
+  `RawInputKind`s with their event times.
+- `gyro_and_accel_pair_into_one_sample`: one `PadMotion` per gyro sample, with the latest accel at
+  or before it; accel alone pushes nothing.
+- `gyro_and_accel_pair_in_either_order`: a report whose gyro is queued before its accel still
+  pairs with that report's accel.
+- `device_times_map_onto_now_ns`: a fake device clock with a fixed delivery delay plus jitter maps
+  to strictly increasing `t_ns` no later than read time, and the offset follows a 100 ppm drift;
+  after a backwards jump of `sensor_timestamp`, times stay within 2 ms of the true time, with no
+  run of 1 ns steps; under a 500 ppm slew between the fake SDL clock and `now_ns` over an hour,
+  the error stays under 1 ms.
+- `a_zero_sensor_timestamp_uses_the_event_time`.
+- `oldest_pad_motion_goes_before_any_press`: a ring full of one device's `PadMotion` and presses;
+  a new press removes that device's oldest `PadMotion`, never a press; with no `PadMotion` left, a
+  press is lost as before. `motion_dropped` counts it.
+- `pad_motion_never_coalesces`: a full ring of `PadMotion` and an incoming `PadMotion` keeps every
+  sample's rate intact (the oldest goes).
+- `an_incoming_pad_motion_never_costs_a_press`: a ring of presses only plus an incoming
+  `PadMotion`: every press stays, `motion_dropped` is 1.
+- `unplug_releases_reach_the_game_before_removed`: scripted `PadMsg`s (press, unplug, the
+  releases, then `Removed`) arrive in that order.
+- `the_pad_backlog_keeps_presses`: the pad thread's backlog under an injected burst while the ring
+  is full; property test like PLAT-05's `ring_never_coalesces_buttons`.
+- `the_handheld_table_names_the_deck`: `pad_kind` says `0x28DE:0x1205` is a handheld, Steam's
+  virtual pad `0x28DE:0x11FF` is virtual and not a handheld, and an Xbox pad is neither.
+- `a_full_haptics_ring_refuses_and_does_not_log`: the 65th queued command returns
+  `PlatformError::Gamepad("haptics queue full")` and is not in `sent_haptics`.
+- `haptics_reach_the_pad_thread`: `send_haptics` puts each command on the command ring in order,
+  and the mapping gives `SDL_RumbleGamepad` and `SDL_RumbleGamepadTriggers` arguments (strength
+  0–1 to 0–0xFFFF, duration in ms).
+- `one_backend_runs`: with both features built, `Native` never starts gilrs and `Gilrs` never
+  starts SDL (checked through the backend each reports, headless CI having no pads).
+- `sdl_starts_headless_on_linux`: SDL initialises on `euc-pad-input` in CI with no pads and no
+  display, reports no devices, and shuts down cleanly.
+- `a_second_native_backend_is_refused`: a second `Native` `RawInput` while one is open runs
+  headless with "SDL gamepads are already open in this process".
+- Tests that start SDL (`sdl_starts_headless_on_linux`, `native_backend_starts_or_reports_why_not`,
+  `one_backend_runs`, `a_second_native_backend_is_refused`) hold one test-wide lock.
+- `euc_input`: `automatic_gyro_follows_the_pad_that_moves` (a Deck pad and a desk pad both
+  connected: the Deck's motion turns the view and the desk pad's does not, and the Deck's
+  `Removed` clears its flag), `version_3_round_trips_the_device_flags`, and
+  `old_recordings_read_without_the_flags` (decodes a version 1 file and a version 2 raw-flag file,
+  built byte by byte in the test).
+- `xtask`: `a_shared_crate_with_sdl3_is_refused` in the server check.
+
+**Settings.** None added. The five motion rows in `input.settings.ron` (`input.gyro.mode`,
+`sensitivity`, `aim_only`, `space`, `auto_calibrate`) stay without `live: true`. The engine now
+reads them on a backend that reports motion, but no motion backend is verified until the person
+check below passes (deps ruling §6). The `//` comment above each of the five rows and the input
+spec's gyro paragraph say so. Player-facing `help` is unchanged. PLAT-11 turns them live with the
+check.
+
+**Done when.**
+- `cargo test -p euc_platform`, `cargo test -p euc_platform --no-default-features`,
+  `cargo test -p euc_platform --no-default-features --features gamepads-gilrs`,
+  `cargo test -p euc_platform --features gamepads,gamepads-gilrs` (the `one_backend_runs` build),
+  `cargo test -p euc_input`;
+- `cargo deny check` (installed, not skipped), `cargo run -p xtask -- check-server`,
+  `cargo run -p xtask -- check-deps`;
+- `cargo run -p xtask -- ci`;
+- the PR and `Built` carry `Provisional on: PLAT-05 (review), INPUT-06 (review)` and these
+  Still open bullets:
+  - Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
+    buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check
+    so both run in one sitting;
+  - Person check: Steam Deck built-in controls report motion and `handheld`, recording whether
+    Steam Input was off for the game or the game ran outside Steam;
+  - Person check: unplugging a pad while a button is held sends the release (Linux and Windows),
+    in the same sitting;
+  - macOS stays on gilrs (PLAT-13);
+  - adaptive trigger effects (PLAT-12).
+
+**Review.**
+- One producer per ring: the pad thread writes only its own ring, and the main thread only the
+  haptics command ring.
+- No SDL call outside `pad_sdl.rs`, and none outside the pad thread.
+- `pad_sdl.rs` has no `cfg(windows)` code except setting the hint and joining MMCSS "Games"
+  through PLAT-05's existing helper, so the Linux build compiles every other line the Windows
+  build runs.
+- Every `unsafe` block is in `pad_sdl.rs` with a `// SAFETY:` comment.
+- The `sdl3-sys` features are exactly the ruling's, and no system SDL can be linked.
+- PLAT-D9 holds: presses and releases are never lost while any `PadMotion` remains.
+- The PR claims nothing about Windows or macOS beyond what was built.
+
+### PLAT-11 Remove gilrs on Windows and Linux
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PLAT-10 | todo |
+
+**Scope.** Runs after PLAT-10's manual pad check passes on Windows and Linux. Removes gilrs and
+`gamepads-gilrs` from Windows and Linux builds and `libudev-dev` from CONTRIBUTING, keeps gilrs as a
+macOS-only dependency until PLAT-13, and sets `live: true` on the five gyro rows
+(`input.gyro.mode`, `sensitivity`, `aim_only`, `space`, `auto_calibrate`).
+
+**Spec.** `reviews/plat10-expansion-review.md` ruling 6.
+
+### PLAT-12 DualSense adaptive trigger effects
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-10, INPUT-07 | todo |
+
+**Scope.** `HapticsCommand::TriggerEffect` through `SDL_SendGamepadEffect`, which takes the
+DualSense's own effect report: its byte layout, with tests of its own. Until then the command is
+accepted and logged, as today.
+
+**Spec.** `reviews/plat10-expansion-review.md` ruling 6.
+
+### PLAT-13 SDL gamepads on macOS
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PLAT-10 | todo |
+
+**Scope.** The SDL backend on macOS: which thread pumps it (a spawned thread if IOKit and GameController hot-plug work there, otherwise inside `pump_events` within `plat.pump_budget_ms` keeping SDL's sample times), built and run on a Mac, then gilrs removed from macOS. Person check: a DualSense or Switch Pro gyro on macOS.
+
+**Spec.** Platform "Threads owned by platform", PLAT-D2; `reviews/plat10-expansion-review.md` ruling 2.
 
 ## Module rules for implementers
 
