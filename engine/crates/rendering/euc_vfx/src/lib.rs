@@ -24,6 +24,7 @@ pub mod decal;
 pub mod draw;
 mod feature;
 pub mod impact;
+mod params;
 pub mod renderers;
 mod settings;
 pub mod sprite;
@@ -41,7 +42,17 @@ pub use draw::{
     plan_runs, ribbon_key, sort_key, DrawKey, RunInput, RunPlan, MAX_DRAW_RUNS, NO_SLOT,
     RIBBON_SLOT,
 };
-pub use euc_vfx_graph::{system_from_mvfx, VfxGraph, VfxGraphError};
+pub use euc_vfx_graph::{
+    system_from_mvfx, ParamId, VfxGraph, VfxGraphError, VfxParamValue, MAX_USER_PARAMS,
+};
+pub use params::{ParamInfo, VfxParams, MAX_SPAWN_PARAMS};
+
+/// A neutral example impact effect (`impact.example`, `.mvfx` version 2): its size and particle
+/// count follow the `energy_scale` user parameter the impact table sets (VFX-18).
+pub const EXAMPLE_IMPACT_EFFECT: &str = include_str!("../assets/impact_example.mvfx");
+/// A neutral example effect (`volume.example`, `.mvfx` version 2) whose particles start in a
+/// box of half-extents `volume_extent` (VFX-18).
+pub const EXAMPLE_VOLUME_EFFECT: &str = include_str!("../assets/volume_example.mvfx");
 pub use euc_vfx_graph::{
     CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, Flipbook, FlipbookEnd,
     FlipbookFrame, FlipbookMode, MeshShape, SpriteBlend, VfxAssetError, VfxCategory,
@@ -55,8 +66,8 @@ pub use feature::{
 pub use impact::{
     physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,
     ImpactOutcome, ImpactPlugin, ImpactResult, ImpactSound, ImpactStats, ImpactTable,
-    ImpactTableError, ImpactTableIssue, ImpactTableSource, Impacts, EXAMPLE_IMPACT_TABLE,
-    IMPACT_TABLE_VERSION,
+    ImpactTableError, ImpactTableIssue, ImpactTableSource, Impacts, ENERGY_SCALE,
+    EXAMPLE_IMPACT_TABLE, IMPACT_TABLE_VERSION,
 };
 pub use renderers::{
     beam_stage, mesh_stage, particle_stages, renderer_stage, ribbon_stage, BEAM_STAGE, MESH_STAGE,
@@ -91,6 +102,28 @@ pub enum VfxError {
     Render(#[from] euc_renderer::RenderError),
     #[error(transparent)]
     Rhi(#[from] euc_rhi::RhiError),
+    /// An effect graph that does not load (VFX-18).
+    #[error(transparent)]
+    Graph(Box<VfxGraphError>),
+    #[error("effect {system:?} has no user parameter {param:?}")]
+    UnknownParam { system: VfxSystemId, param: ParamId },
+    #[error("user parameter {param:?} takes a {expected:?}")]
+    ParamType {
+        param: ParamId,
+        expected: euc_vfx_graph::ParamType,
+    },
+    /// A curve, choice or material, or a parameter a module folds (named).
+    #[error("user parameter {param:?} cannot be set on a running effect: {reason}")]
+    ParamNotSettable { param: ParamId, reason: String },
+    /// A value its parameter cannot take, such as one that is not finite.
+    #[error("user parameter {param:?}: {reason}")]
+    BadParamValue { param: ParamId, reason: String },
+    #[error("a spawn carries at most {} parameter values", MAX_SPAWN_PARAMS)]
+    TooManyParams,
+    #[error("user parameters {first} and {second} have one id")]
+    ParamIdCollision { first: String, second: String },
+    #[error("the effect's kernel reads {found} user parameters; at most {max} are allowed")]
+    TooManyUserParams { found: usize, max: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -28,10 +28,12 @@
 - The impact table: cooked (kind, surface) lookups with fallbacks, refused on any uncovered
   physics surface, and an `ImpactEvent` drain that spawns the effect and decal in the hit's
   frame and hands back the sound cue (VFX-09, review).
-- **Missing:** module output links and per-effect layouts, CPU target, user parameters on
-  running effects, local-space emitters, volume renderers and meshes from the geometry module,
+- Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
+  instances through per-instance rows and a user block the fused kernel reads; the impact
+  energy scale reaches effects (VFX-18, review).
+- **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
-  VFX lights, spawn parameters (VFX-18), physics collision, smoke rules, async compute, a page-use view, the
+  VFX lights, physics collision, smoke rules, async compute, a page-use view, the
   rest of the `vfx.*` surface.
 
 ## Work packages
@@ -261,7 +263,7 @@ energy curve. Tests: `impact_table_covers_every_surface`, `impact_table_covers_e
 frame's first step at the hit with +Z along the normal, its decal is placed and its cue heard)
 and `a_failed_part_does_not_stop_the_burst`. Only `EXAMPLE_IMPACT_TABLE`'s neutral entries
 ship; muzzle flashes and tracers are game content built on `SpawnVfx` and the beam and ribbon
-renderers. Not built: the energy scale on effects (VFX-18),
+renderers. The energy scale reaches effects through `energy_scale` (VFX-18). Not built:
 a `bench_impact_lookup` budget, the `vfx.*` impact validation tool and lookup log, and cooking
 tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: the stale
 `stages` comment, and a failed renderer registration is retried on the next prepare.
@@ -575,7 +577,7 @@ fallback: it lights the same on every tier (rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | VFX-04 | todo |
+| P3b | L | VFX-04 | review |
 
 **Goal.** An effect's settable user parameters (`ParamDecl` in `.mvfx` v2) take values per spawn
 (`SpawnVfx`), per `Emitter` and on a running instance, on the fused and the shared kernel alike,

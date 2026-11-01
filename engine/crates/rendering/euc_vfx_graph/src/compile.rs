@@ -20,20 +20,26 @@
 //! shortest decimal that parses back to the same `f32`, so a fused kernel computes with the same
 //! values as the shared kernel's parameter block.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::graph::{GraphEmitter, Input, ParamValue, SimTarget, Stage, VfxGraph, VfxGraphError};
+use crate::graph::{
+    GraphEmitter, Input, ParamType, ParamValue, SimTarget, Stage, VfxGraph, VfxGraphError,
+};
 use crate::modules::ModuleRegistry;
 
 /// What the runtime's simulation code provides before a kernel, and what the kernel defines.
 ///
 /// Provided: `struct Job` (`c.w` is the emitter index), `struct VfxInit { pos: vec3<f32>, vel:
 /// vec3<f32>, life: f32, size: f32 }`, `rand(key, serial, channel) -> f32`, `unit(key, serial,
-/// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)` and the `sim_step` uniform
-/// (`counts.w` is non-zero when the view has depth to collide with).
+/// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)`, the `sim_step` uniform
+/// (`counts.w` is non-zero when the view has depth to collide with), and the instance's user
+/// block (VFX-18): `vfx_user_base(job) -> u32` and `vfx_user(base, slot) -> vec4<f32>`, the
+/// value of run-time user parameter `slot` ([`FusedKernel::user_params`]).
 ///
 /// Defined: `vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit` and
 /// `vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32)`.
+/// Emitter functions take the user base as `ub`.
 pub const KERNEL_CONTRACT: &str =
     "vfx_init(job, key, serial) -> VfxInit; vfx_update(job, x, v, dt)";
 
@@ -134,12 +140,24 @@ struct EmitterCode {
     constraints: Vec<String>,
 }
 
+/// Which user parameters an effect's kernel reads at run time, and which a module folded.
+#[derive(Clone, Debug, Default)]
+struct UserUse {
+    /// Run-time parameters by slot.
+    slots: Vec<String>,
+    /// Folded parameters, each with the first module that folded it.
+    folded: BTreeMap<String, String>,
+}
+
 /// What a module sees while it emits: its resolved inputs, and where its code goes.
 pub struct GpuEmitContext<'a> {
     emitter: &'a str,
     module: &'a str,
     stage: Stage,
     inputs: &'a BTreeMap<String, ParamValue>,
+    /// Inputs bound to a user parameter, with the parameter's name.
+    bound: &'a BTreeMap<String, String>,
+    user: &'a RefCell<UserUse>,
     code: &'a mut EmitterCode,
 }
 
@@ -156,11 +174,82 @@ impl GpuEmitContext<'_> {
         self.stage
     }
 
-    /// An input's resolved value.
+    /// An input's resolved value: a user-bound input gives its parameter's default, and the
+    /// parameter is marked folded for this effect (it can no longer be set on a running
+    /// instance). The expression accessors keep a user-bound input live.
     pub fn input(&self, name: &str) -> Result<&ParamValue, VfxCompileError> {
-        self.inputs
+        let value = self
+            .inputs
             .get(name)
-            .ok_or_else(|| self.bad_input(name, "is not an input of this module"))
+            .ok_or_else(|| self.bad_input(name, "is not an input of this module"))?;
+        if let Some(param) = self.bound.get(name) {
+            self.user
+                .borrow_mut()
+                .folded
+                .entry(param.clone())
+                .or_insert_with(|| self.module.to_string());
+        }
+        Ok(value)
+    }
+
+    /// A WGSL `f32` expression for a float input: a literal when it is a constant, a read of
+    /// the instance's user block when it is bound to a user parameter.
+    pub fn float_expr(&self, name: &str) -> Result<String, VfxCompileError> {
+        match self.user_slot(name, ParamType::Float)? {
+            Some(slot) => Ok(format!("vfx_user(ub, {slot}u).x")),
+            None => Ok(lit(self.float(name)?)),
+        }
+    }
+
+    /// A WGSL `vec3<f32>` expression for a vec3 input, as [`Self::float_expr`].
+    pub fn vec3_expr(&self, name: &str) -> Result<String, VfxCompileError> {
+        match self.user_slot(name, ParamType::Vec3)? {
+            Some(slot) => Ok(format!("vfx_user(ub, {slot}u).xyz")),
+            None => Ok(lit3(self.vec3(name)?)),
+        }
+    }
+
+    /// A WGSL `vec4<f32>` expression for a colour input, as [`Self::float_expr`].
+    pub fn color_expr(&self, name: &str) -> Result<String, VfxCompileError> {
+        match self.user_slot(name, ParamType::Color)? {
+            Some(slot) => Ok(format!("vfx_user(ub, {slot}u)")),
+            None => match self.input(name)? {
+                ParamValue::Color((r, g, b, a)) if [r, g, b, a].iter().all(|v| v.is_finite()) => {
+                    Ok(format!(
+                        "vec4<f32>({}, {}, {}, {})",
+                        lit(*r),
+                        lit(*g),
+                        lit(*b),
+                        lit(*a)
+                    ))
+                }
+                ParamValue::Color(_) => Err(self.bad_input(name, "is not a finite colour")),
+                _ => Err(self.bad_input(name, "is not a colour")),
+            },
+        }
+    }
+
+    /// The user-block slot of a user-bound input of type `ty`, given one on first use; `None`
+    /// for a constant input.
+    fn user_slot(&self, name: &str, ty: ParamType) -> Result<Option<usize>, VfxCompileError> {
+        let value = self
+            .inputs
+            .get(name)
+            .ok_or_else(|| self.bad_input(name, "is not an input of this module"))?;
+        if value.ty() != ty {
+            return Err(self.bad_input(name, &format!("is not a {ty:?}")));
+        }
+        let Some(param) = self.bound.get(name) else {
+            return Ok(None);
+        };
+        let mut user = self.user.borrow_mut();
+        Ok(Some(match user.slots.iter().position(|p| p == param) {
+            Some(slot) => slot,
+            None => {
+                user.slots.push(param.clone());
+                user.slots.len() - 1
+            }
+        }))
     }
 
     /// A float input, refused unless finite.
@@ -255,6 +344,11 @@ pub struct FusedKernel {
     pub name: String,
     pub wgsl: String,
     pub emitters: Vec<FusedEmitter>,
+    /// The user parameters the kernel reads at run time, by user-block slot.
+    pub user_params: Vec<String>,
+    /// User parameters a module folded in as constants, each with the first module that did:
+    /// they cannot be set on a running instance.
+    pub folded: Vec<(String, String)>,
 }
 
 /// Compiles `graph` into one kernel. The graph is checked as [`VfxGraph::lower`] checks it
@@ -275,13 +369,14 @@ pub fn compile_kernel(
         graph.name.replace(['\n', '\r'], " ")
     );
     let mut emitters = Vec::with_capacity(graph.emitters.len());
+    let user = RefCell::new(UserUse::default());
     for (k, e) in graph.emitters.iter().enumerate() {
         if e.sim == SimTarget::Cpu {
             return Err(VfxCompileError::CpuTarget {
                 emitter: e.name.clone(),
             });
         }
-        let code = emit_emitter(e, registry, &params)?;
+        let code = emit_emitter(e, registry, &params, &user)?;
         wgsl.push_str(&emitter_wgsl(k, &code));
         emitters.push(FusedEmitter {
             name: e.name.clone(),
@@ -291,10 +386,13 @@ pub fn compile_kernel(
     }
     wgsl.push_str(&dispatch_wgsl(graph.emitters.len()));
     check_builtin_values(graph, registry)?;
+    let user = user.into_inner();
     Ok(FusedKernel {
         name: graph.name.clone(),
         wgsl,
         emitters,
+        user_params: user.slots,
+        folded: user.folded.into_iter().collect(),
     })
 }
 
@@ -322,10 +420,19 @@ fn emit_emitter(
     e: &GraphEmitter,
     registry: &ModuleRegistry,
     params: &BTreeMap<&str, &ParamValue>,
+    user: &RefCell<UserUse>,
 ) -> Result<EmitterCode, VfxCompileError> {
     let mut code = EmitterCode::default();
     for n in &e.nodes {
         let desc = registry.get(&n.module).expect("validated");
+        let bound: BTreeMap<String, String> = n
+            .inputs
+            .iter()
+            .filter_map(|(input, value)| match value {
+                Input::User(p) => Some((input.clone(), p.clone())),
+                Input::Value(_) => None,
+            })
+            .collect();
         let inputs: BTreeMap<String, ParamValue> = desc
             .inputs
             .iter()
@@ -343,6 +450,8 @@ fn emit_emitter(
             module: &n.module,
             stage: n.stage,
             inputs: &inputs,
+            bound: &bound,
+            user,
             code: &mut code,
         };
         match registry.module(&n.module) {
@@ -357,7 +466,7 @@ fn emit_emitter(
 
 fn emitter_wgsl(k: usize, code: &EmitterCode) -> String {
     let mut out = format!(
-        "fn vfx_init_e{k}(key: vec2<u32>, serial: u32) -> VfxInit {{\n    var pos: vec3<f32>;\n    var vel: vec3<f32>;\n    var life: f32;\n    var size: f32;\n"
+        "fn vfx_init_e{k}(key: vec2<u32>, serial: u32, ub: u32) -> VfxInit {{\n    var pos: vec3<f32>;\n    var vel: vec3<f32>;\n    var life: f32;\n    var size: f32;\n"
     );
     for slot in InitSlot::ALL {
         let body = code
@@ -368,7 +477,7 @@ fn emitter_wgsl(k: usize, code: &EmitterCode) -> String {
     }
     out.push_str("    return VfxInit(pos, vel, life, size);\n}\n");
     out.push_str(&format!(
-        "fn vfx_update_e{k}(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32) {{\n"
+        "fn vfx_update_e{k}(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32, ub: u32) {{\n"
     ));
     for (_, force) in &code.forces {
         out.push_str(&indent(force));
@@ -387,7 +496,7 @@ fn indent(code: &str) -> String {
 
 fn dispatch_wgsl(emitters: usize) -> String {
     let cases = |call: &str| -> String {
-        let mut out = String::from("    switch job.c.w {\n");
+        let mut out = String::from("    let ub = vfx_user_base(job);\n    switch job.c.w {\n");
         for k in 1..emitters {
             out.push_str(&format!(
                 "        case {k}u: {{ {} }}\n",
@@ -403,8 +512,8 @@ fn dispatch_wgsl(emitters: usize) -> String {
     format!(
         "fn vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit {{\n{}}}\n\
          fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32) {{\n{}}}\n",
-        cases("return vfx_init_e{k}(key, serial);"),
-        cases("vfx_update_e{k}(x, v, dt);"),
+        cases("return vfx_init_e{k}(key, serial, ub);"),
+        cases("vfx_update_e{k}(x, v, dt, ub);"),
     )
 }
 
@@ -419,51 +528,42 @@ pub(crate) fn emit_builtin(
         "SpawnRate" | "SpawnBurst" | "SpawnDuration" | "ColorOverLife" | "SizeOverLife"
         | "Sprite" | "Ribbon" | "Beam" | "Mesh" | "Flipbook" => Ok(()),
         "Lifetime" => {
-            let (min, max) = (ctx.float("min_s")?, ctx.float("max_s")?);
+            let (min, max) = (ctx.float_expr("min_s")?, ctx.float_expr("max_s")?);
             ctx.set_init(
                 InitSlot::Life,
-                format!(
-                    "life = max(mix({}, {}, rand(key, serial, 8u)), 0.001);",
-                    lit(min),
-                    lit(max)
-                ),
+                format!("life = max(mix({min}, {max}, rand(key, serial, 8u)), 0.001);"),
             )
         }
         "InitSize" => {
-            let (min, max) = (ctx.float("min_m")?, ctx.float("max_m")?);
+            let (min, max) = (ctx.float_expr("min_m")?, ctx.float_expr("max_m")?);
             ctx.set_init(
                 InitSlot::Size,
-                format!(
-                    "size = mix({}, {}, rand(key, serial, 9u));",
-                    lit(min),
-                    lit(max)
-                ),
+                format!("size = mix({min}, {max}, rand(key, serial, 9u));"),
             )
         }
         "ShapeSphere" => {
-            let radius = ctx.float("radius_m")?;
+            let radius = ctx.float_expr("radius_m")?;
             ctx.set_init(
                 InitSlot::Position,
                 format!(
-                    "pos = unit(key, serial, 0u) * {} * pow(rand(key, serial, 2u), 1.0 / 3.0);",
-                    lit(radius)
+                    "pos = unit(key, serial, 0u) * {radius} * pow(rand(key, serial, 2u), 1.0 / 3.0);"
                 ),
             )
         }
         "ShapeBox" => {
-            let h = ctx.vec3("half_extents_m")?;
+            let h = ctx.vec3_expr("half_extents_m")?;
             ctx.set_init(
                 InitSlot::Position,
                 format!(
-                    "{{\n    let u = vec3<f32>(rand(key, serial, 0u), rand(key, serial, 1u), rand(key, serial, 2u));\n    pos = (u * 2.0 - 1.0) * {};\n}}",
-                    lit3(h)
+                    "{{\n    let u = vec3<f32>(rand(key, serial, 0u), rand(key, serial, 1u), rand(key, serial, 2u));\n    pos = (u * 2.0 - 1.0) * {h};\n}}"
                 ),
             )
         }
         "VelocityCone" => {
+            // The direction and angle are packed on the CPU (normalised, cosine), so they fold.
             let d = ctx.vec3("direction")?;
             let angle = ctx.float("angle_deg")?;
-            let (min, max) = (ctx.float("min_mps")?, ctx.float("max_mps")?);
+            let (min, max) = (ctx.float_expr("min_mps")?, ctx.float_expr("max_mps")?);
             // As version 1 packs them, so the values match the shared kernel's bit for bit.
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             if len < 1e-6 {
@@ -475,37 +575,30 @@ pub(crate) fn emit_builtin(
                 InitSlot::Velocity,
                 format!(
                     "{{\n    let speed = mix({min}, {max}, rand(key, serial, 3u));\n    let d = {dir};\n    let cos_t = mix({cos}, 1.0, rand(key, serial, 4u));\n    let sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));\n    let phi = rand(key, serial, 5u) * 6.2831853;\n    let a = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(d.y) > 0.9);\n    let t = normalize(cross(a, d));\n    let b = cross(d, t);\n    vel = (t * cos(phi) * sin_t + b * sin(phi) * sin_t + d * cos_t) * speed;\n}}",
-                    min = lit(min),
-                    max = lit(max),
                     dir = lit3(dir),
                     cos = lit(cos),
                 ),
             )
         }
         "VelocityRadial" => {
-            let (min, max) = (ctx.float("min_mps")?, ctx.float("max_mps")?);
+            let (min, max) = (ctx.float_expr("min_mps")?, ctx.float_expr("max_mps")?);
             ctx.set_init(
                 InitSlot::Velocity,
                 format!(
-                    "{{\n    let speed = mix({}, {}, rand(key, serial, 3u));\n    let l = length(pos);\n    let d = select(unit(key, serial, 6u), pos / max(l, 1e-6), l > 1e-5);\n    vel = d * speed;\n}}",
-                    lit(min),
-                    lit(max)
+                    "{{\n    let speed = mix({min}, {max}, rand(key, serial, 3u));\n    let l = length(pos);\n    let d = select(unit(key, serial, 6u), pos / max(l, 1e-6), l > 1e-5);\n    vel = d * speed;\n}}"
                 ),
             )
         }
         "Gravity" => {
-            let a = ctx.vec3("acceleration")?;
-            ctx.force(
-                force_order::ACCELERATION,
-                format!("*v = *v + {} * dt;", lit3(a)),
-            );
+            let a = ctx.vec3_expr("acceleration")?;
+            ctx.force(force_order::ACCELERATION, format!("*v = *v + {a} * dt;"));
             Ok(())
         }
         "Drag" => {
-            let k = ctx.float("per_second")?;
+            let k = ctx.float_expr("per_second")?;
             ctx.force(
                 force_order::DAMPING,
-                format!("*v = *v * max(0.0, 1.0 - {} * dt);", lit(k)),
+                format!("*v = *v * max(0.0, 1.0 - {k} * dt);"),
             );
             Ok(())
         }

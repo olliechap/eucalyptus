@@ -24,8 +24,10 @@ use euc_math::{Quat, Transform, WorldPos};
 use euc_physics::WorldTransform;
 
 use crate::feature::Vfx;
+use crate::params::VfxParams;
 use crate::world::{StopMode, VfxImportance, VfxInstanceId, VfxSeed, VfxSystemId, VfxWorld};
 use crate::VfxError;
+use euc_vfx_graph::{ParamId, VfxParamValue};
 
 /// Where an effect is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +55,8 @@ pub struct SpawnVfx {
     pub owner: Option<Entity>,
     /// The gameplay tick of the event, kept for seeding and logs.
     pub tick: u64,
+    /// Values for the effect's user parameters (VFX-18); the rest keep their defaults.
+    pub params: VfxParams,
 }
 
 impl Event for SpawnVfx {}
@@ -92,13 +96,22 @@ impl SpawnVfx {
             importance: VfxImportance::Normal,
             owner: None,
             tick: 0,
+            params: VfxParams::default(),
         }
+    }
+
+    /// The spawn with a value for one of the effect's user parameters.
+    pub fn with_param(mut self, id: ParamId, value: VfxParamValue) -> Self {
+        self.params = self.params.with(id, value);
+        self
     }
 }
 
 /// A long-lived effect on the entity that carries it, which is its owner. The effect is spawned
 /// by the next [`VfxWorld::sync_ecs`] and ends, with `on_end`, when the component or the entity
-/// goes. Changing the component restarts the effect; [`VfxWorld::emitter_instance`] gives its id.
+/// goes. Changing the component restarts the effect, except a change to `params` alone, which
+/// sets the new values on the running effect from the next fixed step;
+/// [`VfxWorld::emitter_instance`] gives its id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Emitter {
     pub system: VfxSystemId,
@@ -108,6 +121,8 @@ pub struct Emitter {
     pub target: Option<Entity>,
     pub offset: Transform,
     pub on_end: StopMode,
+    /// Values for the effect's user parameters (VFX-18).
+    pub params: VfxParams,
 }
 
 impl Component for Emitter {}
@@ -122,6 +137,7 @@ impl Emitter {
             offset: Transform::IDENTITY,
             // Live particles finish on their own.
             on_end: StopMode::StopSpawning,
+            params: VfxParams::default(),
         }
     }
 }
@@ -200,11 +216,14 @@ impl Attachment {
 }
 
 /// The effect of one `Emitter` entity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EmitterLink {
     instance: VfxInstanceId,
-    /// The change tick it was spawned at: the effect restarts when the component changes after.
+    /// The change tick it was spawned or last updated at: the effect restarts when the
+    /// component changes after, unless only its `params` did.
     tick: u64,
+    /// The component as it was then.
+    emitter: Emitter,
 }
 
 /// `transform` composed with `offset`.
@@ -248,6 +267,13 @@ impl VfxWorld {
                     compose(transform, &offset)
                 }
             };
+            let mut spawn = spawn.clone();
+            if let Err(e) = self.check_params(spawn.system, &spawn.params) {
+                // An event has no caller to tell: log it once per effect and parameter, count
+                // it, and spawn at the defaults.
+                self.param_event_error(spawn.system, &e);
+                spawn.params = VfxParams::default();
+            }
             self.spawn_posed(spawn, position, rotation, None)?;
             spawned += 1;
         }
@@ -288,11 +314,29 @@ impl VfxWorld {
         // New and changed emitters.
         for (entity, emitter) in found {
             let key = entity.to_bits();
-            if let Some(link) = self.emitters.get(&key).copied() {
+            if let Some(link) = self.emitters.get(&key) {
                 if !world.changed::<Emitter>(entity, link.tick) {
                     continue;
                 }
-                self.detach(link.instance);
+                let (instance, old) = (link.instance, link.emitter.clone());
+                // Only the values changed: set them on the running effect.
+                let mut same = emitter.clone();
+                same.params = old.params;
+                if same == old && self.live_index(instance).is_some() {
+                    if let Err(e) = self.replace_params(instance, emitter.params) {
+                        self.param_event_error(emitter.system, &e);
+                    }
+                    self.emitters.insert(
+                        key,
+                        EmitterLink {
+                            instance,
+                            tick,
+                            emitter,
+                        },
+                    );
+                    continue;
+                }
+                self.detach(instance);
                 self.emitters.remove(&key);
             }
             let target = emitter.target.unwrap_or(entity);
@@ -304,6 +348,11 @@ impl VfxWorld {
                 continue;
             };
             let (position, rotation) = compose(transform, &emitter.offset);
+            let mut params = emitter.params;
+            if let Err(e) = self.check_params(emitter.system, &params) {
+                self.param_event_error(emitter.system, &e);
+                params = VfxParams::default();
+            }
             let spawn = SpawnVfx {
                 system: emitter.system,
                 at: VfxAttach::Entity {
@@ -314,10 +363,18 @@ impl VfxWorld {
                 importance: emitter.importance,
                 owner: Some(entity),
                 tick,
+                params,
             };
             if let Ok(instance) = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end))
             {
-                self.emitters.insert(key, EmitterLink { instance, tick });
+                self.emitters.insert(
+                    key,
+                    EmitterLink {
+                        instance,
+                        tick,
+                        emitter,
+                    },
+                );
                 report.spawned += 1;
             }
         }

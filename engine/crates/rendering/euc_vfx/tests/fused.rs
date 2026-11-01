@@ -5,7 +5,10 @@ mod common;
 
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{FrameInput, InstanceDesc, MaterialParams, MeshData, View, ViewId};
-use euc_vfx::{ParticleSample, SpawnVfx, Vfx, VfxKernelStats, VfxSeed, VfxSystem, EXAMPLE_EFFECT};
+use euc_vfx::{
+    ParticleSample, SpawnVfx, Vfx, VfxGraph, VfxKernelStats, VfxParamValue, VfxSeed, VfxSystem,
+    ENERGY_SCALE, EXAMPLE_EFFECT, EXAMPLE_IMPACT_EFFECT,
+};
 
 const SIZE: u32 = 64;
 
@@ -13,8 +16,9 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
 }
 
-/// The effects compared: the example fountain (it collides with the floor) and module sets that
-/// cover every Init and Update module, one with two emitters.
+/// The effects compared: the example fountain (it collides with the floor), module sets that
+/// cover every Init and Update module, one with two emitters, and the example impact graph with
+/// its `energy_scale` set, which its fused kernel reads from the user block (VFX-18).
 fn effects() -> Vec<String> {
     let one = |modules: &str| {
         format!(
@@ -39,6 +43,7 @@ fn effects() -> Vec<String> {
           Lifetime(min_s: 1.0, max_s: 1.0), ShapeBox(half_extents_m: (0.5, 0.0, 0.5)), \
           Gravity(acceleration: (0.0, -9.81, 0.0)), CollideDepth(bounce: 0.2, friction: 0.6)])])"
             .to_string(),
+        EXAMPLE_IMPACT_EFFECT.to_string(),
     ]
 }
 
@@ -59,10 +64,17 @@ fn run(effect: &str, fused: bool, seconds: f64) -> Option<(Vec<ParticleSample>, 
     desc.material = material;
     scene.spawn(desc).unwrap();
 
-    let system = vfx.load(&VfxSystem::from_ron(effect).unwrap()).unwrap();
-    let id = vfx
-        .spawn(SpawnVfx::new(system, at(0.0, -0.6, 0.0), VfxSeed(21)))
-        .unwrap();
+    let spawn_at = |system| SpawnVfx::new(system, at(0.0, -0.6, 0.0), VfxSeed(21));
+    let spawn = if effect.contains("version: 2") {
+        // A graph with a user parameter, set away from its default.
+        let system = vfx
+            .load_graph(&VfxGraph::from_ron(effect).unwrap())
+            .unwrap();
+        spawn_at(system).with_param(ENERGY_SCALE, VfxParamValue::Float(1.4))
+    } else {
+        spawn_at(vfx.load(&VfxSystem::from_ron(effect).unwrap()).unwrap())
+    };
+    let id = vfx.spawn(spawn).unwrap();
     let view = View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE)
         .looking_at(WorldPos::ORIGIN);
     let frames = (seconds * 60.0).round() as u32;

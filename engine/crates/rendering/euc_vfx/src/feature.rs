@@ -113,6 +113,8 @@ const DRAW_REGION: u64 = (MAX_SORT_STAGES + 1) * UNIFORM_REGION;
 /// `vfx.run_args`: a header (the gathered total), then one indirect draw per run.
 const RUN_ARGS_BYTES: u64 = (1 + MAX_DRAW_RUNS as u64) * 16;
 const WORKGROUP: u32 = 64;
+/// One instance's user block (VFX-18): `MAX_USER_PARAMS` `vec4<f32>`.
+const USER_ENTRY_BYTES: u64 = crate::MAX_USER_PARAMS as u64 * 16;
 const MAX_GROUPS: u32 = 65_535;
 
 const COMMON_WGSL: &str = r#"
@@ -166,6 +168,17 @@ struct Step {
 @group(1) @binding(5) var<uniform> sim_step: Step;
 @group(1) @binding(6) var depth_tex: texture_depth_2d;
 @group(1) @binding(7) var normal_tex: texture_2d<f32>;
+// Instances' user blocks (VFX-18): `MAX_USER_PARAMS` vec4s per entry. A job's entry starts at
+// the bits of its `origin.w`.
+@group(1) @binding(8) var<storage, read> user_block: array<vec4<f32>>;
+
+fn vfx_user_base(job: Job) -> u32 {
+    return bitcast<u32>(job.origin.w);
+}
+
+fn vfx_user(base: u32, slot: u32) -> vec4<f32> {
+    return user_block[base + slot];
+}
 
 const TAU: f32 = 6.2831853;
 
@@ -545,6 +558,9 @@ struct DrawCounters {
 
 struct Shared {
     world: VfxWorld,
+    /// Scratch for the rows and user entries rewritten since the last prepare (VFX-18).
+    dirty_rows: Vec<u32>,
+    dirty_user: Vec<u32>,
     origin: WorldPos,
     sim_origin: Option<WorldPos>,
     heap: Option<Heap>,
@@ -618,9 +634,29 @@ impl Vfx {
         Ok(self.lock().world.load(system)?)
     }
 
+    /// Loads an effect graph and keeps its user parameters (VFX-18).
+    pub fn load_graph(&self, graph: &euc_vfx_graph::VfxGraph) -> Result<VfxSystemId, VfxError> {
+        self.lock().world.load_graph(graph)
+    }
+
     /// Spawns an effect. It starts on the next fixed step the renderer simulates.
     pub fn spawn(&self, spawn: SpawnVfx) -> Result<VfxInstanceId, VfxError> {
         self.lock().world.spawn(spawn)
+    }
+
+    /// Sets a running effect's parameter, from the next fixed step.
+    pub fn set_param(
+        &self,
+        id: VfxInstanceId,
+        param: euc_vfx_graph::ParamId,
+        value: euc_vfx_graph::VfxParamValue,
+    ) -> Result<(), VfxError> {
+        self.lock().world.set_param(id, param, value)
+    }
+
+    /// A loaded effect's user parameters.
+    pub fn params_of(&self, system: VfxSystemId) -> Vec<crate::ParamInfo> {
+        self.lock().world.params_of(system)
     }
 
     pub fn stop(&self, id: VfxInstanceId, mode: StopMode) {
@@ -782,6 +818,8 @@ struct Gpu {
     steps: Buffer,
     draw_jobs: Buffer,
     params: Option<(Buffer, usize)>,
+    /// The user blocks (VFX-18) and how many entries the buffer holds.
+    user: Option<(Buffer, usize)>,
     dummy_depth: Texture,
     dummy_normal: Texture,
     /// Each effect's fused kernel pipelines, by effect id, once built.
@@ -838,6 +876,8 @@ impl VfxFeature {
                 counters: DrawCounters::default(),
                 fused_kernels: true,
                 kernel_stats: VfxKernelStats::default(),
+                dirty_rows: Vec::new(),
+                dirty_user: Vec::new(),
             })),
             runtime,
             stages: [None; 4],
@@ -1038,7 +1078,8 @@ fn encode_jobs(jobs: &[StepJob], origin: WorldPos) -> (Vec<u8>, u32, u32) {
         let q = job.rotation;
         out.extend(bytes_of(&[job.record, job.base, job.capacity, job.params]));
         out.extend(bytes_of(&[start, spawn_start, job.spawn, job.fresh as u32]));
-        out.extend(float_bytes(&[p.x, p.y, p.z, 0.0]));
+        // `w` carries the job's user-block base as bits (VFX-18).
+        out.extend(float_bytes(&[p.x, p.y, p.z, f32::from_bits(job.user)]));
         out.extend(float_bytes(&[q.x, q.y, q.z, q.w]));
         out.extend(bytes_of(&[job.key[0], job.key[1], job.serial, job.emitter]));
         start += job.capacity;
@@ -1185,6 +1226,7 @@ impl RenderFeature for VfxFeature {
                 entry(5, compute, BindingType::UniformBuffer),
                 entry(6, compute, BindingType::DEPTH_2D),
                 entry(7, compute, BindingType::TEXTURE_2D_UNFILTERED),
+                entry(8, compute, BindingType::STORAGE_READ),
             ],
         ))?;
         let gather_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -1336,6 +1378,7 @@ impl RenderFeature for VfxFeature {
             steps,
             draw_jobs,
             params: None,
+            user: None,
             dummy_depth,
             dummy_normal,
             fused: BTreeMap::new(),
@@ -1401,8 +1444,18 @@ impl RenderFeature for VfxFeature {
                 generation,
             });
         }
-        let params = state.world.emitter_params();
-        if !params.is_empty() && gpu.params.is_none_or(|(_, n)| n != params.len()) {
+        // Parameter blocks and user blocks: the whole buffer when the table grew, else only the
+        // rows and entries rewritten since the last frame (VFX-18), in place. Instances with
+        // values waiting get their rows here, at their effect's defaults, so every row a step
+        // reads is in the buffer it binds; the step writes the values (the sim pass uploads
+        // them), so a frame without a step draws as before.
+        state.world.reserve_params();
+        let rows = state.world.param_row_count();
+        let entries = state.world.user_block().len();
+        let grown_rows = rows > 0 && gpu.params.is_none_or(|(_, n)| n != rows);
+        let grown_user = gpu.user.is_none_or(|(_, n)| n != entries);
+        if grown_rows {
+            let params = state.world.emitter_params();
             let bytes: Vec<u8> = params.iter().flat_map(|p| float_bytes(p)).collect();
             let size = (params.len() * EMITTER_PARAMS_BYTES) as u64;
             let buffer = device.create_buffer(&BufferDesc::new(
@@ -1415,6 +1468,49 @@ impl RenderFeature for VfxFeature {
                 device.destroy_buffer(old);
             }
         }
+        if grown_user {
+            let bytes: Vec<u8> = state
+                .world
+                .user_block()
+                .iter()
+                .flat_map(|entry| entry.iter().flat_map(|v| float_bytes(v)))
+                .collect();
+            let buffer = device.create_buffer(&BufferDesc::new(
+                "vfx.user",
+                bytes.len() as u64,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            device.write_buffer(buffer, 0, &bytes)?;
+            if let Some((old, _)) = gpu.user.replace((buffer, entries)) {
+                device.destroy_buffer(old);
+            }
+        }
+        let (params_buffer, user_buffer) = (gpu.params.map(|p| p.0), gpu.user.map(|u| u.0));
+        let world = &mut state.world;
+        let mut dirty_rows = std::mem::take(&mut state.dirty_rows);
+        let mut dirty_user = std::mem::take(&mut state.dirty_user);
+        world.take_param_updates(|row| dirty_rows.push(row), |e| dirty_user.push(e));
+        if !grown_rows && let Some(buffer) = params_buffer {
+            for &row in &dirty_rows {
+                let bytes = float_bytes(&world.param_row(row));
+                device.write_buffer(
+                    buffer,
+                    u64::from(row) * EMITTER_PARAMS_BYTES as u64,
+                    &bytes,
+                )?;
+            }
+        }
+        if !grown_user && let Some(buffer) = user_buffer {
+            for &e in &dirty_user {
+                let entry = &world.user_block()[e as usize];
+                let bytes: Vec<u8> = entry.iter().flat_map(|v| float_bytes(v)).collect();
+                device.write_buffer(buffer, u64::from(e) * USER_ENTRY_BYTES, &bytes)?;
+            }
+        }
+        dirty_rows.clear();
+        dirty_user.clear();
+        state.dirty_rows = dirty_rows;
+        state.dirty_user = dirty_user;
         if state.fused_kernels {
             for system in 0..state.world.system_count() {
                 if gpu.fused.contains_key(&system) || gpu.fused_failed.contains(&system) {
@@ -1462,7 +1558,10 @@ impl RenderFeature for VfxFeature {
         if view.kind == ViewKind::Shadow {
             return;
         }
-        let Some((params, _)) = self.gpu.as_ref().and_then(|g| g.params) else {
+        let Some((params, param_rows)) = self.gpu.as_ref().and_then(|g| g.params) else {
+            return;
+        };
+        let Some((user_block, user_entries)) = self.gpu.as_ref().and_then(|g| g.user) else {
             return;
         };
         let new_frame = self.culled_frame != Some(ctx.frame);
@@ -1590,6 +1689,28 @@ impl RenderFeature for VfxFeature {
                             }
                             plans.push(groups);
                         }
+                        // Values applied at these steps (VFX-18): rows and entries the prepare
+                        // reserved, rewritten in place before the dispatches read them.
+                        let world = &mut state.world;
+                        let (mut rows, mut entries) = (Vec::new(), Vec::new());
+                        world.take_param_updates(|r| rows.push(r), |e| entries.push(e));
+                        for row in rows {
+                            if (row as usize) < param_rows {
+                                let bytes = float_bytes(&world.param_row(row));
+                                let at = u64::from(row) * EMITTER_PARAMS_BYTES as u64;
+                                let _ = device.write_buffer(params, at, &bytes);
+                            }
+                        }
+                        for e in entries {
+                            if (e as usize) < user_entries {
+                                let bytes: Vec<u8> = world.user_block()[e as usize]
+                                    .iter()
+                                    .flat_map(|v| float_bytes(v))
+                                    .collect();
+                                let at = u64::from(e) * USER_ENTRY_BYTES;
+                                let _ = device.write_buffer(user_block, at, &bytes);
+                            }
+                        }
                         // What the views draw: the last step's emitters, and each heap page's
                         // parameter block.
                         let drawn: Vec<StepJob> = state
@@ -1644,6 +1765,7 @@ impl RenderFeature for VfxFeature {
                                         BindingResource::Texture(
                                             normal_tex.unwrap_or(dummy_normal),
                                         ),
+                                        BindingResource::buffer(user_block),
                                     ],
                                 ),
                             );

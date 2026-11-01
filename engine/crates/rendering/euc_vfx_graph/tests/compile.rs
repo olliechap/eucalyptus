@@ -176,16 +176,23 @@ fn a_kernel_fuses_every_emitter_and_switches_on_its_index() {
 }
 
 #[test]
-fn user_parameters_compile_at_their_defaults() {
+fn user_parameters_read_the_user_block() {
     let text = r#"(
     version: 2,
     name: "param",
     category: Ambient,
     bounds_m: 2.0,
-    user_params: [(name: "pull", default: Vec3((0.0, -2.0, 0.0)))],
+    user_params: [
+        (name: "pull", default: Vec3((0.0, -2.0, 0.0))),
+        (name: "speed", default: Float(3.0)),
+        (name: "cone", default: Float(10.0)),
+    ],
     emitters: [(name: "e", max_particles: 64, nodes: [
         (module: "SpawnBurst", stage: Spawn, inputs: {"count": Value(Int(8))}),
         (module: "Lifetime", stage: Init),
+        (module: "VelocityCone", stage: Init, inputs: {
+            "angle_deg": User("cone"), "min_mps": User("speed"), "max_mps": User("speed"),
+        }),
         (module: "Gravity", stage: Update, inputs: {"acceleration": User("pull")}),
     ])],
 )"#;
@@ -194,7 +201,87 @@ fn user_parameters_compile_at_their_defaults() {
         &ModuleRegistry::builtin(),
     )
     .unwrap();
-    assert!(kernel.wgsl.contains("vec3<f32>(0.0f, -2.0f, 0.0f) * dt"));
+    // Slots in order of first use; one parameter read twice takes one slot.
+    assert_eq!(kernel.user_params, ["speed", "pull"]);
+    assert!(
+        kernel.wgsl.contains("vfx_user(ub, 1u).xyz * dt"),
+        "{}",
+        kernel.wgsl
+    );
+    assert!(kernel
+        .wgsl
+        .contains("mix(vfx_user(ub, 0u).x, vfx_user(ub, 0u).x"));
+    // The cone's angle is packed as a cosine on the CPU, so the module folds it.
+    assert_eq!(
+        kernel.folded,
+        [("cone".to_string(), "VelocityCone".to_string())]
+    );
+    assert!(kernel.wgsl.contains("let ub = vfx_user_base(job);"));
+}
+
+#[test]
+fn accessors_give_literals_reads_and_folds() {
+    struct Probe;
+    impl VfxModule for Probe {
+        fn desc(&self) -> ModuleDesc {
+            let input = |name, default| InputDesc {
+                name,
+                default,
+                choices: &[],
+            };
+            ModuleDesc {
+                name: "Probe",
+                stage: Stage::Update,
+                inputs: vec![
+                    input("a", ParamValue::Float(1.0)),
+                    input("b", ParamValue::Float(2.0)),
+                    input("c", ParamValue::Float(3.0)),
+                    input("tint", ParamValue::Color((1.0, 0.5, 0.25, 1.0))),
+                ],
+            }
+        }
+        fn emit_gpu(&self, ctx: &mut GpuEmitContext<'_>) -> Result<(), VfxCompileError> {
+            let a = ctx.float_expr("a")?;
+            let b = ctx.float_expr("b")?;
+            let c = ctx.float("c")?;
+            let tint = ctx.color_expr("tint")?;
+            assert!(ctx.vec3_expr("a").is_err(), "a float is not a vec3");
+            ctx.force(
+                force_order::ACCELERATION,
+                format!("// a={a} b={b} c={} tint={tint}", lit(c)),
+            );
+            Ok(())
+        }
+    }
+    let mut registry = ModuleRegistry::builtin();
+    registry.register_module(Arc::new(Probe));
+    let mut g = graph(
+        r#"(module: "Probe", stage: Update, inputs: {
+            "b": User("bee"), "c": User("sea"), "tint": User("tint"),
+        })"#,
+    );
+    for (name, default) in [
+        ("bee", ParamValue::Float(5.0)),
+        ("sea", ParamValue::Float(6.0)),
+        ("tint", ParamValue::Color((0.0, 1.0, 0.0, 1.0))),
+    ] {
+        g.user_params.push(ParamDecl {
+            name: name.into(),
+            default,
+        });
+    }
+    let kernel = compile_kernel(&g, &registry).unwrap();
+    // A constant gives a literal; a user-bound input gives a read of the user block.
+    assert!(
+        kernel
+            .wgsl
+            .contains("// a=1.0f b=vfx_user(ub, 0u).x c=6.0f tint=vfx_user(ub, 1u)"),
+        "{}",
+        kernel.wgsl
+    );
+    assert_eq!(kernel.user_params, ["bee", "tint"]);
+    // `float` on a user-bound input folds the default and marks the parameter.
+    assert_eq!(kernel.folded, [("sea".to_string(), "Probe".to_string())]);
 }
 
 struct Wobble;
