@@ -466,6 +466,7 @@ mod tests {
                 "determinism",
                 "layer check",
                 "server check",
+                "proto check",
                 "settings check",
                 "build plan check",
                 "cargo deny"
