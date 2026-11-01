@@ -15,6 +15,7 @@ pub mod glyph_grid;
 pub mod matrix;
 pub mod noise;
 pub mod quant;
+pub mod sight;
 pub mod spline;
 
 pub use bits::{BitError, BitReader, BitWriter};
@@ -22,6 +23,7 @@ pub use fp::{apply_settings, assert_fp_environment, fp_environment, FpProblem};
 pub use glyph_grid::{GlyphGrid, GridGlyph};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
 pub use noise::Noise;
+pub use sight::{SightShape, SightVolume};
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
 pub use spline::{MathError, Spline, SplineKind};
 
