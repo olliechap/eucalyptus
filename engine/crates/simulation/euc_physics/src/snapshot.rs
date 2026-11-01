@@ -4,11 +4,14 @@
 //! A body-state snapshot holds, per body, its pose, velocities, sleep state and sleep timer, its
 //! kinematic target, and how a kinematic body moved in the last step; and the joints between the
 //! bodies it keeps. It restores onto a world that still has those bodies and joints. The
-//! solver's contact cache (warm-start impulses) is not part of it: bodies resting on or pushing
-//! others re-warm their contacts after a restore, so their resimulation can differ from the first
-//! run in the last bits. Bodies out of contact, and kinematic bodies, resimulate bit for bit. The
-//! full in-memory snapshot ([`PhysicsWorld::snapshot`](crate::PhysicsWorld::snapshot)) keeps
-//! everything, contacts included.
+//! solver's contact cache (warm-start impulses) is not part of it, and a restore leaves the
+//! world's current contacts in place. Kinematic bodies, and bodies with no contact in the
+//! resimulated ticks, resimulate bit for bit. Awake bodies in contact do not: they can differ
+//! from the first run by about a millimetre over 16 ticks, and by how much depends on the world's
+//! state when the snapshot is restored. The full in-memory snapshot
+//! ([`PhysicsWorld::snapshot`](crate::PhysicsWorld::snapshot)) keeps everything, contacts
+//! included, and is the bit-exact rollback. A later format version may add the contact cache as
+//! an optional section; a reader of that version will still read version 1.
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 
@@ -381,4 +384,62 @@ pub(crate) fn read(data: &[u8]) -> Result<(Header, BodyStates), PhysicsError> {
             joints: joint_handles,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use euc_math::{DVec3, Vec3, WorldPos};
+
+    use crate::*;
+
+    #[test]
+    fn a_body_state_restore_keeps_the_static_query_tree() {
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+        for i in 0..50 {
+            let wall = world
+                .create_body(&BodyDesc::fixed(WorldPos(DVec3::new(
+                    f64::from(i) * 3.0,
+                    0.0,
+                    0.0,
+                ))))
+                .unwrap();
+            world
+                .attach_collider(
+                    wall,
+                    &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(1.0, 1.0, 1.0))),
+                )
+                .unwrap();
+        }
+        let ball = world
+            .create_body(&BodyDesc::dynamic(WorldPos(DVec3::new(0.0, 5.0, 0.0))))
+            .unwrap();
+        world
+            .attach_collider(ball, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+            .unwrap();
+        let moving = world
+            .snapshot_filtered(&PhysicsSnapshotFilter::moving())
+            .unwrap();
+        let only = world
+            .snapshot_filtered(&PhysicsSnapshotFilter::only([ball]))
+            .unwrap();
+        let before = world.query();
+        for snapshot in [&moving, &only] {
+            world.restore(snapshot).unwrap();
+            let after = world.query();
+            assert!(!Arc::ptr_eq(&before, &after), "the dynamic tree is rebuilt");
+            assert!(Arc::ptr_eq(&before.statics, &after.statics));
+        }
+        // Restoring a static body, or a full snapshot, rebuilds it.
+        let all = world
+            .snapshot_filtered(&PhysicsSnapshotFilter::all())
+            .unwrap();
+        world.restore(&all).unwrap();
+        assert!(!Arc::ptr_eq(&before.statics, &world.query().statics));
+        let before = world.query();
+        let full = world.snapshot();
+        world.restore(&full).unwrap();
+        assert!(!Arc::ptr_eq(&before.statics, &world.query().statics));
+    }
 }

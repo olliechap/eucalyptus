@@ -1614,7 +1614,8 @@ impl PhysicsWorld {
         h.finish()
     }
 
-    /// Everything, contact cache included: restoring it resimulates bit for bit.
+    /// Everything, contact cache included: restoring it resimulates bit for bit, in contact too.
+    /// This is the snapshot for rollback that peers must agree on bit for bit.
     pub fn snapshot(&self) -> PhysicsSnapshot {
         PhysicsSnapshot {
             tick: self.state.tick,
@@ -1625,6 +1626,11 @@ impl PhysicsWorld {
 
     /// The state of the bodies `filter` selects and the joints among them, for a rollback that
     /// only resimulates those bodies. Unknown handles in [`BodySelection::Only`] are refused.
+    ///
+    /// It keeps no contact cache. After a restore, kinematic bodies and bodies with no contact
+    /// in the resimulated ticks resimulate bit for bit. Awake bodies in contact do not: they can
+    /// differ by about a millimetre over 16 ticks, and by how much depends on the world's
+    /// state when it is restored. Use [`PhysicsWorld::snapshot`] for a bit-exact rollback.
     pub fn snapshot_filtered(
         &self,
         filter: &PhysicsSnapshotFilter,
@@ -1641,7 +1647,9 @@ impl PhysicsWorld {
     /// A full snapshot replaces the whole state. A body-state snapshot sets the tick and each of
     /// its bodies' state, and leaves every other body as it is; each of its bodies and joints
     /// must still exist with the same kind, or nothing changes and it is
-    /// [`PhysicsError::SnapshotMismatch`].
+    /// [`PhysicsError::SnapshotMismatch`]; a position beyond `WorldPos::MAX_LOCAL_RANGE` of the
+    /// origin changes nothing and is [`PhysicsError::OutOfRegion`]. See
+    /// [`PhysicsWorld::snapshot_filtered`] for what a body-state restore resimulates exactly.
     pub fn restore(&mut self, snapshot: &PhysicsSnapshot) -> Result<(), PhysicsError> {
         if snapshot.layout != self.layout() {
             return Err(PhysicsError::SnapshotMismatch);
@@ -1655,7 +1663,12 @@ impl PhysicsWorld {
         }
         self.state.tick = snapshot.tick;
         self.events.clear();
-        self.invalidate(true);
+        // The static query tree is rebuilt only when a restore moves a static body.
+        let statics = match &snapshot.content {
+            Content::Full(_) => true,
+            Content::Bodies(states) => states.bodies.iter().any(|b| b.kind == BodyKind::Static),
+        };
+        self.invalidate(statics);
         Ok(())
     }
 
@@ -1677,6 +1690,17 @@ impl PhysicsWorld {
             .any(|j| self.state.impulse_joints.get(raw_joint(*j)).is_none())
         {
             return Err(PhysicsError::SnapshotMismatch);
+        }
+        // The same range `create_body` and `set_kinematic_target` keep to.
+        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+        for s in &states.bodies {
+            let target = (s.kind == BodyKind::Kinematic).then_some(s.next_translation);
+            for t in std::iter::once(s.translation).chain(target) {
+                let distance = f64::from(t.length());
+                if distance > limit {
+                    return Err(PhysicsError::OutOfRegion { distance, limit });
+                }
+            }
         }
         for s in &states.bodies {
             let st = &mut self.state;

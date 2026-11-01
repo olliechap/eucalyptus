@@ -213,6 +213,31 @@ fn filtered_restore_resimulates_the_filtered_bodies_bit_identically() {
     assert_eq!(first, third, "the same snapshot read from bytes");
 }
 
+/// The limit of a body-state restore: an awake pile in contact keeps the world's current
+/// contacts, so its resimulation is close to the first run but not bit-identical. The full
+/// snapshot is, as `rollback_resimulates_bit_identically` (tests/world.rs) shows for an awake pile.
+#[test]
+fn an_awake_pile_in_contact_resimulates_within_a_bound() {
+    let jobs = JobSystem::new(0);
+    let mut s = scene();
+    run(&mut s, &jobs, 0, 20, &PhysicsSnapshotFilter::all());
+    let filter = PhysicsSnapshotFilter::only(s.pile.clone());
+    let snapshot = s.world.snapshot_filtered(&filter).unwrap();
+    assert!(
+        snapshot.bodies().iter().any(|b| !b.sleeping),
+        "the pile is awake"
+    );
+    let first = run(&mut s, &jobs, 20, 16, &filter);
+    s.world.restore(&snapshot).unwrap();
+    let second = run(&mut s, &jobs, 20, 16, &filter);
+    let mut worst = 0.0f32;
+    for (a, b) in first.iter().flatten().zip(second.iter().flatten()) {
+        worst = worst.max((a.translation - b.translation).length());
+    }
+    // Measured: about 0.37 mm on x86-64. The bound is 5 mm.
+    assert!(worst < 0.005, "{worst} m");
+}
+
 #[test]
 fn a_restore_onto_a_different_world_changes_nothing() {
     let jobs = JobSystem::new(0);
@@ -282,22 +307,34 @@ fn hostile_bytes_never_panic() {
         PhysicsSnapshot::from_bytes(&nan),
         Err(PhysicsError::SnapshotCorrupt(_))
     ));
-    // Every byte flip either reads or is refused; what reads restores or is refused.
+    // A position beyond the world's range reads, but changes nothing on restore.
+    let far = translations_at + 12;
+    let mut out = bytes.clone();
+    out[far..far + 4].copy_from_slice(&3.0e38f32.to_le_bytes());
+    let snapshot = PhysicsSnapshot::from_bytes(&out).unwrap();
+    let before = s.world.state_hash();
+    assert!(matches!(
+        s.world.restore(&snapshot),
+        Err(PhysicsError::OutOfRegion { .. })
+    ));
+    assert_eq!(s.world.state_hash(), before);
+    // Every byte flip either reads or is refused; what reads restores or is refused, and a
+    // world it restored onto steps.
     for i in 0..bytes.len() {
         for v in [0u8, 1, 0x7f, 0x80, 0xff] {
             let mut b = bytes.clone();
             b[i] = v;
-            if let Ok(snapshot) = PhysicsSnapshot::from_bytes(&b) {
-                let _ = s.world.restore(&snapshot);
+            if let Ok(snapshot) = PhysicsSnapshot::from_bytes(&b)
+                && s.world.restore(&snapshot).is_ok()
+            {
+                s.world.step(&jobs, 1.0 / 60.0);
             }
         }
     }
 }
 
-/// The spec's rollback row: snapshot and restore 2,000 bodies through the binary format.
-#[test]
-#[ignore = "a benchmark"]
-fn bench_snapshot_restore() {
+/// 2,000 resting spheres, apart.
+fn bench_world() -> PhysicsWorld {
     let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
     for i in 0..2_000u32 {
         let body = world
@@ -312,11 +349,44 @@ fn bench_snapshot_restore() {
             .unwrap();
     }
     world.step(&JobSystem::new(0), 1.0 / 60.0);
+    world
+}
+
+/// The spec's rollback row: take and restore 2,000 bodies' states in memory, as a rollback does.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_snapshot_restore() {
+    let mut world = bench_world();
     let filter = PhysicsSnapshotFilter::moving();
     measure("euc_physics::bench_snapshot_restore", || {
+        let snapshot = world.snapshot_filtered(&filter).unwrap();
+        world.restore(&snapshot).unwrap();
+        snapshot.tick()
+    });
+}
+
+/// The same through the binary format, as a replay or repro bundle would.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_snapshot_restore_bytes() {
+    let mut world = bench_world();
+    let filter = PhysicsSnapshotFilter::moving();
+    measure("euc_physics::bench_snapshot_restore_bytes", || {
         let bytes = world.snapshot_filtered(&filter).unwrap().to_bytes();
         let snapshot = PhysicsSnapshot::from_bytes(&bytes).unwrap();
         world.restore(&snapshot).unwrap();
         bytes.len()
+    });
+}
+
+/// The bit-exact path: the full in-memory snapshot, taken and restored.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_full_snapshot_restore() {
+    let mut world = bench_world();
+    measure("euc_physics::bench_full_snapshot_restore", || {
+        let snapshot = world.snapshot();
+        world.restore(&snapshot).unwrap();
+        snapshot.tick()
     });
 }

@@ -209,6 +209,11 @@ and calls `step_vehicle` for each re-simulated tick. Requirements this module gu
 - All state needed to continue simulation is in `VehicleNetState` + the chassis body state
   (no hidden caches; the tyre relaxation state and drivetrain speeds are included).
 - `step_vehicle` is a pure function of (state, input, query snapshot, dt).
+
+> **Note (2026-11-01, PHYS-07 review).** A body-state `PhysicsSnapshot` does not keep the contact
+> cache, so a chassis restored while its body touches something resimulates within about a
+> millimetre of the first run, not bit for bit. Server corrections and prediction's tolerances
+> cover it; a lockstep `RollbackSession` uses the full snapshot.
 - Quantised state round-trips: simulating from a decoded state and from the original state
   diverge by < 5 cm after 1 s (fits the README misprediction target).
 

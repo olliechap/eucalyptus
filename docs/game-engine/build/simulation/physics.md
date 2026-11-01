@@ -21,8 +21,10 @@
   Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
   (PHYS-02, review).
 - Body-state snapshots with a filter (all, moving, or listed bodies) and the versioned binary
-  `MPSN` format, read without panics; filtered restore leaves other bodies alone (PHYS-07,
-  review).
+  `MPSN` format, read without panics; filtered restore leaves other bodies alone. Bit-exact for
+  kinematic bodies and bodies out of contact; awake bodies in contact drift about a millimetre,
+  and the full `snapshot()` is the bit-exact path. Take and restore in memory is about 0.32 ms
+  for 2,000 bodies on a cloud VM, over the 0.1 ms row (PHYS-07, review).
 - **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
@@ -186,6 +188,10 @@ budget row.
 
 **Review.** Hostile bytes never panic.
 
+Still open: person check — `bench_snapshot_restore` (in-memory) on the reference machine against
+0.1 ms / 0.2 ms; a miss is the v1→v2 trigger in the spec's evolution path, or a budget change
+Ollie approves.
+
 ### PHYS-08 Rewind buffer
 
 | Milestone | Size | Depends on | Status |
@@ -202,6 +208,24 @@ so the server checks hit claims where targets were (lag compensation).
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** Rewind never mutates the live world.
+
+### PHYS-17 Snapshot and restore cost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PHYS-07 | todo |
+
+**Goal.** Body-state snapshots meet the rollback row (2,000 bodies in 0.1 ms, 0.2 ms hard): read
+`MPSN` in one pass, write without cloning `BodyStates`, `_into` variants that reuse the caller's
+buffers, take states by walking the backend's body arena instead of `BTreeMap` lookups, and restore
+with as few backend setters as possible.
+
+**Tests.** The existing snapshot tests stay green; `bench_snapshot_restore` on the reference machine,
+reported with `bench_full_snapshot_restore` (the bit-exact path `RollbackSession` uses).
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
+
+**Review.** No change to the `MPSN` bytes; no allocation per body on the in-memory path.
 
 ### PHYS-06 Regions, seams and origin moves
 
@@ -222,6 +246,9 @@ insert budget.
 | P4 | XL | PHYS-06 | todo |
 
 **Scope.** GJK, EPA, SAT, specialised pairs and manifolds. Gate: shape-matrix tests against `parry3d`.
+Manifold warm-start state exportable into an optional `MPSN` section (format version 2), so a
+body-state restore is bit-exact in contact and independent of the world's state at restore; a
+version 2 reader still reads version 1.
 
 **Spec.** Task slicing step 11.
 
