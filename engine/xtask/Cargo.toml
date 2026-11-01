@@ -15,6 +15,11 @@ euc_agents = { workspace = true }
 euc_build = { workspace = true }
 euc_knowledge = { workspace = true }
 serde_json = { workspace = true }
+# `xtask proto` (ONLN-01): protobuf code generation without protoc. xtask is a tool crate, so
+# none of these reach a game.
+protox = { workspace = true }
+prost-build = { workspace = true }
+prost-types = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

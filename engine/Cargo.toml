@@ -44,6 +44,7 @@ members = [
     "crates/networking/euc_transport",
     "crates/networking/euc_transport_macros",
     "crates/networking/euc_transport_attrs",
+    "crates/networking/euc_online",
     "crates/networking/euc_anticheat",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
@@ -125,6 +126,7 @@ euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_transport_macros = { path = "crates/networking/euc_transport_macros" }
 euc_transport_attrs = { path = "crates/networking/euc_transport_attrs" }
+euc_online = { path = "crates/networking/euc_online" }
 euc_anticheat = { path = "crates/networking/euc_anticheat" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
@@ -210,16 +212,26 @@ proc-macro2 = "1"
 uuid = { version = "1.28", default-features = false, features = ["std", "v7"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # zstd (BSD-3-Clause; IO-05 decision). Only euc_compress depends on these. Exact pins keep cooked
-# bytes reproducible, since no Cargo.lock is committed: a bump is a reviewed change with new goldens.
+# bytes reproducible (Cargo.lock is committed too, but a `cargo update` must never move these): a bump
+# is a reviewed change with new goldens.
 zstd = { version = "=0.14.3", default-features = false }
 zstd-safe = { version = "=8.2.0", default-features = false, features = ["std"] }
 zstd-sys = { version = "=2.1.2", default-features = false }
 # Opus (BSD-3-Clause; APIPE-08 decision). Only euc_audio_codec depends on these (deny.toml enforces
 # it). Scalar float libopus 1.6.1 built by cmake: the SIMD paths change encoded bytes. Exact pins
-# keep cooked audio reproducible, since no Cargo.lock is committed; a bump is a reviewed change
+# keep cooked audio reproducible (Cargo.lock is committed too, but a `cargo update` must never move
+# these); a bump is a reviewed change
 # with new goldens and a full audio repatch.
 opus = { version = "=0.4.0" }
 opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-detection"] }
+# Protobuf wire types (ONLN-01; delegated review 2026-11-01). Generated code is checked in;
+# `xtask proto` regenerates it with protox and prost-build, so no protoc. Only euc_online and
+# euc_online_svc depend on prost (deny.toml enforces it); protox and prost-build are xtask's.
+prost = { version = "0.14.4", default-features = false, features = ["derive", "std"] }
+protox = "0.10.0"
+prost-build = "0.14.4"
+# The descriptor types xtask proto reads for the field lock (xtask only).
+prost-types = "0.14.4"
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"

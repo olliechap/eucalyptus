@@ -1,0 +1,33 @@
+// Voice channels and frames (online services spec, Voice). Field numbers are never reused (see
+// account.proto).
+syntax = "proto3";
+
+package euc.online.v1;
+
+service Voice {
+  // The frames the SFU forwards to the caller on one channel.
+  rpc Subscribe(VoiceSubscribeRequest) returns (stream VoiceFrame);
+}
+
+enum VoiceKind {
+  VOICE_KIND_UNSPECIFIED = 0;
+  VOICE_KIND_PARTY = 1;
+  VOICE_KIND_PROXIMITY = 2;
+}
+
+message VoiceChannel {
+  fixed64 id = 1;
+  VoiceKind kind = 2;
+  uint32 speakers_cap = 3;
+}
+
+message VoiceSubscribeRequest {
+  fixed64 channel = 1;
+}
+
+// One 20 ms Opus packet. No position: the listener uses replicated positions.
+message VoiceFrame {
+  fixed64 speaker = 1;
+  uint32 seq = 2;
+  bytes opus = 3;
+}

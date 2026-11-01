@@ -1,6 +1,7 @@
 //! `xtask check-server`: no `shared` or `server` crate may pull window, GPU, audio-device,
 //! gamepad or editor-UI code, or a `client` or `tool` workspace crate, into its normal
-//! dependency closure.
+//! dependency closure. No `shared`, `server` or `client` crate may pull an async runtime
+//! ([`NO_ASYNC_RUNTIME`]; KERNEL-D8).
 //!
 //! It reads `cargo metadata` once and resolves features itself. A `shared` crate is checked as a
 //! server links it: with no features of its own, so a default feature that exists for clients
@@ -19,6 +20,14 @@ use serde_json::Value;
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
 /// GPU, audio device, gamepad or editor UI code).
 pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
+
+/// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
+/// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
+/// with the kernel's workers (KERNEL-D8; ONLN-01 in reviews/p3b-crates-tran04-decision.md). Only
+/// `tool` crates, and the services from ONLN-02, may. A dependency that only a
+/// `cfg(target_arch = "wasm32")` target pulls is not counted: the engine ships no wasm32 build,
+/// and wgpu's web backend would otherwise trip it.
+pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-executor"];
 
 /// Lean builds: a workspace crate built with no default features, and the packages that build
 /// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
@@ -137,9 +146,10 @@ pub fn check_server(root: &Path) -> Result<(usize, usize), String> {
     let json = metadata(root)?;
     let servers = check_metadata(&json);
     let lean = check_lean(&json, LEAN);
-    match (servers, lean) {
-        (Ok(servers), Ok(lean)) => Ok((servers, lean)),
-        (servers, lean) => Err([servers.err(), lean.err()]
+    let runtime = check_async_runtime(&json, NO_ASYNC_RUNTIME);
+    match (servers, lean, runtime) {
+        (Ok(servers), Ok(lean), Ok(_)) => Ok((servers, lean)),
+        (servers, lean, runtime) => Err([servers.err(), lean.err(), runtime.err()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -174,7 +184,7 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
         }
         let (parents, enabled) = meta.closure_with_dev(root);
         for (id, package) in parents.keys().map(|id| (id, &meta.packages[id])) {
-            let edges = meta.active_edges(id, package, &enabled[id], id == root);
+            let edges = meta.active_edges(id, package, &enabled[id], id == root, false);
             for (target, features) in edges {
                 // A feature that turns on nothing (`test-scene = []`) cannot widen the build, so
                 // only features that enable a dependency or another feature count (APIPE-21).
@@ -266,6 +276,44 @@ pub fn closure_sides(
         .collect())
 }
 
+/// Checks that no `shared`, `server` or `client` workspace crate links a package in `runtimes`
+/// in its normal closure, edges only a wasm32 target asks for left out. `shared` crates are
+/// built with no features of their own, and `server` and `client` crates with their defaults.
+/// `Ok` carries the number of crates checked; `Err` lists one line per crate and runtime, with
+/// the path.
+pub fn check_async_runtime(json: &Value, runtimes: &[&str]) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    let mut checked = 0;
+    for id in &meta.members {
+        let package = &meta.packages[id];
+        let roots = match package.side.as_deref() {
+            Some("shared") => BTreeSet::new(),
+            Some("server" | "client") => BTreeSet::from(["default".to_string()]),
+            _ => continue,
+        };
+        checked += 1;
+        let parents = meta.walk(id, roots, false, true).0;
+        for found in parents.keys() {
+            let target = &meta.packages[found];
+            if runtimes.contains(&target.name.as_str()) {
+                errors.push(format!(
+                    "{} ({}) links {}, an async runtime (KERNEL-D8): {}",
+                    package.name,
+                    package.side.as_deref().unwrap_or_default(),
+                    target.name,
+                    meta.path(&parents, found).join(" -> ")
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(checked)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 /// Checks a parsed `cargo metadata` document. `Ok` carries the number of crates checked; `Err`
 /// lists one line per crate and forbidden package, with the path from the crate to it.
 pub fn check_metadata(json: &Value) -> Result<usize, String> {
@@ -331,6 +379,8 @@ struct DepDecl {
     optional: bool,
     default_features: bool,
     features: Vec<String>,
+    /// Only a `cfg(target_arch = "wasm32")` target asks for it.
+    wasm_only: bool,
 }
 
 /// Package id to the package that first pulled it in (`None` for the root).
@@ -398,6 +448,10 @@ impl Metadata {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    wasm_only: dep
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .is_some_and(wasm_only_target),
                 });
             }
             packages.insert(
@@ -447,14 +501,14 @@ impl Metadata {
     /// Every package a build of `root` with `features` links, each with the package that first
     /// pulled it in.
     fn closure(&self, root: &str, features: BTreeSet<String>) -> Parents {
-        self.walk(root, features, false).0
+        self.walk(root, features, false, false).0
     }
 
     /// Every package a build of `root`'s own tests links with no features asked for: its
     /// dev-dependencies join, though theirs do not. Also gives the features each package ends
     /// up with.
     fn closure_with_dev(&self, root: &str) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
-        self.walk(root, BTreeSet::new(), true)
+        self.walk(root, BTreeSet::new(), true, false)
     }
 
     fn walk(
@@ -462,6 +516,7 @@ impl Metadata {
         root: &str,
         features: BTreeSet<String>,
         root_dev: bool,
+        skip_wasm: bool,
     ) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
         let mut parents = BTreeMap::from([(root.to_string(), None)]);
         let mut enabled: BTreeMap<String, BTreeSet<String>> =
@@ -472,7 +527,8 @@ impl Metadata {
                 continue;
             };
             let dev = root_dev && id == root;
-            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev) {
+            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev, skip_wasm)
+            {
                 let first = !parents.contains_key(&target);
                 if first {
                     parents.insert(target.clone(), Some(id.clone()));
@@ -497,6 +553,7 @@ impl Metadata {
         package: &Package,
         requested: &BTreeSet<String>,
         dev: bool,
+        skip_wasm: bool,
     ) -> Vec<(String, BTreeSet<String>)> {
         let optional: BTreeSet<&str> = package
             .deps
@@ -551,7 +608,10 @@ impl Metadata {
         let edges = self.resolved.get(id);
         let mut out = Vec::new();
         for dep in &package.deps {
-            if (dep.dev && !dev) || (dep.optional && !on_deps.contains(&dep.key)) {
+            if (dep.dev && !dev)
+                || (dep.optional && !on_deps.contains(&dep.key))
+                || (skip_wasm && dep.wasm_only)
+            {
                 continue;
             }
             let extern_name = dep.key.replace('-', "_");
@@ -586,6 +646,62 @@ impl Metadata {
         path.reverse();
         path
     }
+}
+
+/// Whether a dependency's `target` holds only on WebAssembly: a `wasm32-*` triple, or a cfg
+/// that is one of [`WASM_TERMS`] or `all(...)` with one of them as its own term. winit reaches
+/// `wasm-bindgen-futures` under `target_family = "wasm"`, and that reaches tokio under
+/// `target_os = "emscripten"`. Anything else (`any`, `not`, other nesting) counts as every
+/// target, so the check errs toward following the edge.
+fn wasm_only_target(target: &str) -> bool {
+    let compact: String = target.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.starts_with("wasm32-") {
+        return true;
+    }
+    let Some(expr) = compact
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    if is_wasm_term(expr) {
+        return true;
+    }
+    let Some(terms) = expr
+        .strip_prefix("all(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, c) in terms.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                if is_wasm_term(&terms[start..i]) {
+                    return true;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    is_wasm_term(&terms[start..])
+}
+
+/// cfg terms, without spaces, that hold only on WebAssembly targets.
+const WASM_TERMS: &[&str] = &[
+    "target_arch=\"wasm32\"",
+    "target_arch=\"wasm64\"",
+    "target_family=\"wasm\"",
+    // Emscripten's other target, asmjs, left Rust in 1.73.
+    "target_os=\"emscripten\"",
+];
+
+fn is_wasm_term(term: &str) -> bool {
+    WASM_TERMS.contains(&term)
 }
 
 fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
@@ -872,6 +988,94 @@ mod tests {
                     .into()
             )
         );
+    }
+
+    /// A shared SDK, a client and a tool, each able to reach tokio.
+    fn runtime_workspace(sdk_to_tokio: bool, client_feature: bool) -> Fixture {
+        let mut fixture = Fixture::new();
+        let sdk_deps: &[Dep] = if sdk_to_tokio {
+            &[("tokio", false, true, &[])]
+        } else {
+            &[]
+        };
+        fixture
+            .add("euc_online", Some("shared"), json!({}), sdk_deps, &[])
+            .add(
+                "euc_game",
+                Some("client"),
+                json!({"default": [], "services": ["dep:tokio"]}),
+                &[("euc_online", false, true, &[]), ("tokio", true, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_tool",
+                Some("tool"),
+                json!({}),
+                &[("tokio", false, true, &[])],
+                &[],
+            )
+            .add("tokio", None, json!({}), &[], &[]);
+        if client_feature {
+            let game = fixture
+                .packages
+                .iter_mut()
+                .find(|p| p["name"] == "euc_game")
+                .unwrap();
+            game["features"]["default"] = json!(["services"]);
+        }
+        fixture
+    }
+
+    #[test]
+    fn a_fixture_crate_that_adds_tokio_is_refused() {
+        // A tool may link tokio; nothing else here does.
+        assert_eq!(
+            check_async_runtime(&runtime_workspace(false, false).json(), NO_ASYNC_RUNTIME),
+            Ok(2)
+        );
+        // The shared SDK adding tokio is reported for it and for the client above it.
+        let err = check_async_runtime(&runtime_workspace(true, false).json(), NO_ASYNC_RUNTIME)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "euc_online (shared) links tokio, an async runtime (KERNEL-D8): euc_online -> tokio\n\
+             euc_game (client) links tokio, an async runtime (KERNEL-D8): euc_game -> euc_online -> tokio"
+        );
+        // A client's default feature that turns tokio on counts.
+        let err = check_async_runtime(&runtime_workspace(false, true).json(), NO_ASYNC_RUNTIME)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "euc_game (client) links tokio, an async runtime (KERNEL-D8): euc_game -> tokio"
+        );
+    }
+
+    #[test]
+    fn a_wasm32_only_edge_is_not_counted() {
+        let mut fixture = runtime_workspace(true, false);
+        let sdk = fixture
+            .packages
+            .iter_mut()
+            .find(|p| p["name"] == "euc_online")
+            .unwrap();
+        sdk["dependencies"][0]["target"] =
+            json!("cfg(all(target_arch = \"wasm32\", not(target_os = \"emscripten\")))");
+        assert_eq!(
+            check_async_runtime(&fixture.json(), NO_ASYNC_RUNTIME),
+            Ok(2)
+        );
+        // The other checks still follow it: it is skipped only here.
+        assert!(wasm_only_target("cfg(target_arch = \"wasm32\")"));
+        assert!(wasm_only_target("wasm32-unknown-unknown"));
+        assert!(!wasm_only_target("cfg(not(target_arch = \"wasm32\"))"));
+        assert!(!wasm_only_target(
+            "cfg(any(target_arch = \"wasm32\", target_os = \"linux\"))"
+        ));
+        assert!(!wasm_only_target("cfg(unix)"));
+        assert!(wasm_only_target("cfg(target_family = \"wasm\")"));
+        assert!(wasm_only_target(
+            "cfg(all(target_os = \"emscripten\", wasm_bindgen_unstable_tokio))"
+        ));
     }
 
     #[test]

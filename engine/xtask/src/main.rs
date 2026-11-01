@@ -7,6 +7,7 @@ mod hot;
 mod layers;
 mod lockfile;
 mod plan;
+mod proto;
 mod provenance;
 mod server;
 mod sides;
@@ -29,6 +30,7 @@ fn main() {
         Some("schema") => codegen(true),
         Some("plan") => show_plan(args.collect()),
         Some("package") => package(args.collect()),
+        Some("proto") => proto(args.collect()),
         Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
@@ -53,6 +55,7 @@ fn main() {
             eprintln!(
                 "       cargo run -p xtask -- plan [--ready | --json | --accept-order | --file <ID>] [--allow-review [--ref <ref>]]"
             );
+            eprintln!("       cargo run -p xtask -- proto [--check]");
             eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
@@ -170,6 +173,45 @@ fn check_server() {
         Err(err) => {
             eprintln!("{err}");
             eprintln!("server check failed: shared and server crates must build without presentation code, and lean builds without what they leave out");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Regenerates `euc_online`'s protobuf wire code and field lock from its protos, or with
+/// `--check` fails when the checked-in files are not what the protos give, or a released field
+/// number was removed without `reserved` (ONLN-01).
+fn proto(args: Vec<String>) {
+    let check = match args.as_slice() {
+        [] => false,
+        [flag] if flag == "--check" => true,
+        _ => {
+            eprintln!("Usage: cargo run -p xtask -- proto [--check]");
+            std::process::exit(2);
+        }
+    };
+    match proto::run(&workspace_root(), check) {
+        Ok(outcome) if check && !outcome.changed.is_empty() => {
+            for path in &outcome.changed {
+                eprintln!("{} is not what the protos give", path.display());
+            }
+            eprintln!("proto check failed: run `cargo run -p xtask -- proto`");
+            std::process::exit(1);
+        }
+        Ok(outcome) => println!(
+            "proto {}: {} files, {} locked fields{}",
+            if check { "check ok" } else { "ok" },
+            outcome.files,
+            outcome.lock_entries,
+            if check || outcome.changed.is_empty() {
+                String::new()
+            } else {
+                format!(", wrote {}", outcome.changed.len())
+            }
+        ),
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("proto failed");
             std::process::exit(1);
         }
     }

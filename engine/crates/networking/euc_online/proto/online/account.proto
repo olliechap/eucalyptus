@@ -1,0 +1,65 @@
+// Accounts: login and the player profile (online services spec, Public API sketch).
+// Field numbers are never reused: a removed field is listed under `reserved`, and
+// `xtask proto --check` fails on one that is not (proto/online/fields.lock).
+syntax = "proto3";
+
+package euc.online.v1;
+
+// Account ids are 64-bit (the same join key telemetry uses). Session, party and ticket ids are
+// 128-bit, little-endian, in 16 bytes.
+
+service Accounts {
+  // Exchanges a platform sign-in token for a profile and a session auth token.
+  rpc Login(LoginRequest) returns (LoginResponse);
+}
+
+message LoginRequest {
+  // The platform the token comes from: "dev", "steam", ...
+  string platform = 1;
+  // The platform's sign-in token. Never logged.
+  bytes token = 2;
+}
+
+message LoginResponse {
+  PlayerProfile profile = 1;
+  // Sent with every later call. Opaque to the client.
+  bytes auth_token = 2;
+}
+
+message PlatformLink {
+  string platform = 1;
+  string platform_account = 2;
+}
+
+message SkillRating {
+  double mu = 1;
+  double sigma = 2;
+  uint32 matches = 3;
+}
+
+message ModeRating {
+  uint32 mode = 1;
+  SkillRating rating = 2;
+}
+
+enum SanctionKind {
+  SANCTION_KIND_UNSPECIFIED = 0;
+  SANCTION_KIND_RANKED_BAN = 1;
+  SANCTION_KIND_BAN = 2;
+  SANCTION_KIND_VOICE_MUTE = 3;
+}
+
+message Sanction {
+  SanctionKind kind = 1;
+  // Unix seconds; 0 means permanent.
+  uint64 until_s = 2;
+  string reason = 3;
+}
+
+message PlayerProfile {
+  fixed64 account = 1;
+  string name = 2;
+  repeated PlatformLink platforms = 3;
+  repeated ModeRating ratings = 4;
+  repeated Sanction sanctions = 5;
+}

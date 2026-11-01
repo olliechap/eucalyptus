@@ -1,0 +1,99 @@
+// Matchmaking, allocation, sessions and match results (online services spec).
+// Field numbers are never reused (see account.proto).
+syntax = "proto3";
+
+package euc.online.v1;
+
+import "online/account.proto";
+
+service Matchmaker {
+  // Puts the caller's party in the queue.
+  rpc Queue(MatchRequest) returns (MatchTicket);
+  // Accepts a proposed match; returns where to connect.
+  rpc Accept(AcceptRequest) returns (ServerAllocation);
+}
+
+message MatchRequest {
+  bytes party = 1;
+  uint32 mode = 2;
+  // Preference order; empty means every region under the RTT cap.
+  repeated string regions = 3;
+  bool crossplay = 4;
+}
+
+enum TicketState {
+  TICKET_STATE_UNSPECIFIED = 0;
+  TICKET_STATE_QUEUED = 1;
+  TICKET_STATE_PROPOSED = 2;
+  TICKET_STATE_ACCEPTED = 3;
+  TICKET_STATE_ALLOCATED = 4;
+  TICKET_STATE_FAILED = 5;
+  TICKET_STATE_CANCELLED = 6;
+}
+
+message MatchTicket {
+  bytes id = 1;
+  MatchRequest request = 2;
+  TicketState state = 3;
+  uint64 queued_at_s = 4;
+  SkillRating rating = 5;
+}
+
+message AcceptRequest {
+  bytes ticket = 1;
+}
+
+// Transport's connect token, field by field (euc_transport::ConnectToken).
+message ConnectToken {
+  fixed64 protocol_id = 1;
+  uint64 created = 2;
+  uint64 expires = 3;
+  bytes nonce = 4;
+  // "ip:port", in the order the client tries them.
+  repeated string server_addrs = 5;
+  uint32 timeout_s = 6;
+  bytes client_to_server_key = 7;
+  bytes server_to_client_key = 8;
+  bytes private_sealed = 9;
+}
+
+message ServerAllocation {
+  string region = 1;
+  // "ip:port".
+  string endpoint = 2;
+  ConnectToken token = 3;
+  string resource_class = 4;
+  // SHA-256 of the server image packaging published.
+  bytes image = 5;
+}
+
+message Session {
+  bytes id = 1;
+  uint32 mode = 2;
+  string region = 3;
+  uint32 tick_hz = 4;
+  uint32 player_cap = 5;
+  repeated fixed64 players = 6;
+}
+
+// What the fleet gives a dedicated server at allocation.
+message MatchConfig {
+  Session session = 1;
+  uint32 tick_hz = 2;
+  // The map's asset id, 16 bytes.
+  bytes map = 3;
+}
+
+message Placement {
+  fixed64 account = 1;
+  uint32 team = 2;
+  uint32 place = 3;
+}
+
+// Signed by the dedicated server's key for its build; the client never submits one.
+message MatchResult {
+  bytes session = 1;
+  repeated Placement placements = 2;
+  fixed64 schema_hash = 3;
+  bytes signature = 4;
+}

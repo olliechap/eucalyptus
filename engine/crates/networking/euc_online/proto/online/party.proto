@@ -1,0 +1,15 @@
+// Parties (online services spec). Field numbers are never reused (see account.proto).
+syntax = "proto3";
+
+package euc.online.v1;
+
+service Parties {
+  // Creates a party with the caller as its only member and leader.
+  rpc CreateParty(CreatePartyRequest) returns (CreatePartyResponse);
+}
+
+message CreatePartyRequest {}
+
+message CreatePartyResponse {
+  bytes party = 1;
+}

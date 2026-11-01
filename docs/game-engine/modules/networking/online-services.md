@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done (ONLN-01, review).** `euc_online` (L5, shared), the client SDK. The wire contract is `proto/online/{account,party,match,voice,ledger}.proto` (package `euc.online.v1`, services `Accounts`, `Parties`, `Matchmaker`, `Voice` and `Ledger`). `cargo run -p xtask -- proto` compiles them with `protox` and writes the Rust with `prost-build` (no `protoc`, no build script) to `src/wire/online.rs`, checked in and `#[doc(hidden)]`, with a path constant per service method; `xtask ci` runs `proto --check`. `proto/online/fields.lock` lists every message field and enum value by number, and the check fails when a locked number is removed without `reserved` or names something else. The spec's types (`MatchRequest`, `MatchTicket`, `ServerAllocation` with transport's `ConnectToken`, `Session`, `PlayerProfile`, `PartyId`, `VoiceChannel`, `MatchConfig`, `MatchResult`, `LedgerEntry`, the ids) are the API and convert to and from the wire; reading checks every id length, enum, address and required field. Account ids are 64-bit, the join key telemetry uses; session, party and ticket ids are 128-bit. `OnlineClient` has `login`, `create_party`, `queue` and `accept`: each returns a `Call` handle at once, polled until ready or past its deadline (then cancelled, `OnlineError::Timeout`), over an `OnlineTransport` trait that queues encoded requests and never blocks. No async runtime: `xtask check-server` refuses `tokio`, `async-std`, `smol` and `async-executor` in the normal closure of every shared, server and client crate (wasm32-only edges skipped). `FakeOnline` is the services in process, with no sockets or threads: dev login, parties, a queue the test proposes by hand, and allocations whose connect tokens a loopback `euc_transport` server accepts. Tests: the contract test (`tests/contract.rs`): queue, accept and join end to end; the refusals a service makes; polling, timeouts and cancelling; every type through the wire; truncated and flipped replies are errors, never panics.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything else in this module: the services (`euc_online_svc`, ONLN-02 on), gRPC-Web over HTTPS on `euc_tls` as the real `OnlineTransport`, `voice_frames`, the join token in the connect token's user data (ONLN-06), and the agent surface.
 
 ## Purpose and scope
 
@@ -308,7 +308,17 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | `openskill` (MIT) or a small in-house Weng–Lin port | latest stable | 1 | Skill updates | Crate may lag the paper | Wrap `SkillRating`. Replace with an in-house port if the crate's API churns. Paper: Weng & Lin, "A Bayesian Approximation Method for Online Ranking" |
 | Agones (Apache-2.0) | 1.4x; verify | 1 | Fleet `Ready` / `Allocated` on Kubernetes | Go controller, ops surface | Use it. Do not write a second orchestrator. Replace only if a platform cannot run Kubernetes |
 | libopus through `euc_audio_codec` (APIPE-08 decision; the `encode` feature for the microphone path) | 1.4+ | 0 | Encode and decode voice | BSD-3; flag in `cargo-deny` | Keep. BSD-3 is acceptable |
+| `protox` (MIT OR Apache-2.0), `prost-build` | 0.10, 0.14 | 0 | `xtask proto`: compile the protos and write the Rust without `protoc` | None | xtask only; the generated code is checked in |
 | Platform identity SDKs (Steamworks, platform kits) | current | 0 behind a trait | Session tickets | Proprietary, per platform | `PlatformAuth` trait. Dev impl for CI. No SDK in the dedicated-server sim crate |
+
+> **Resolution (delegated review, 2026-11-01).** `prost` 0.14 is approved for the wire types,
+> used only by `euc_online` and `euc_online_svc`. `tonic` is refused for `euc_online` permanently:
+> its client pulls tokio, hyper, h2 and tower into every game client and dedicated server
+> (KERNEL-D8). Services stay tonic gRPC and also serve gRPC-Web through `tonic-web` on the same
+> port; game clients and dedicated servers call them with gRPC-Web over HTTPS/1.1 on
+> `TcpStream` + `euc_tls`. The spec's `async fn` means "does not block and times out", not
+> tokio. tonic, tonic-web, axum and tokio are pre-approved for `euc_online_svc` from ONLN-02
+> (reviews/p3b-crates-tran04-decision.md).
 
 ## Everything needed to be fully operational
 

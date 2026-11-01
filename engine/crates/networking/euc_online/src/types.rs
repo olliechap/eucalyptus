@@ -1,0 +1,682 @@
+//! The SDK's types (the online services spec's Public API sketch) and their conversions to and
+//! from the wire. Converting to the wire never fails; converting from it checks every id
+//! length, enum value, address and required field, and returns [`OnlineError::BadReply`].
+
+use std::net::SocketAddr;
+
+use euc_transport::{ConnectToken, ConnectTokenPublic, Key};
+
+use crate::{wire, OnlineError};
+
+pub use euc_asset_db::AssetId;
+
+/// An account: opaque, holding nothing personal. The same 64-bit join key telemetry uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AccountId(pub u64);
+
+/// A party.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartyId(pub u128);
+
+/// A matchmaking ticket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TicketId(pub u128);
+
+/// A session: the same guid as anti-cheat's `MatchId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(pub u128);
+
+/// A game mode, as the game numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModeId(pub u32);
+
+/// A fleet region, by the name `online.fleet_regions` lists ("eu-west").
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegionId(pub String);
+
+/// A fleet resource class ("standard-150").
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ResourceClass(pub String);
+
+/// The SHA-256 of the server image packaging published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImageDigest(pub [u8; 32]);
+
+/// A voice channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VoiceChannelId(pub u64);
+
+/// A platform sign-in token for [`crate::OnlineClient::login`]. Its bytes are never logged:
+/// `Debug` shows only the platform.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlatformToken {
+    /// "dev", "steam", ...
+    pub platform: String,
+    pub token: Vec<u8>,
+}
+
+impl std::fmt::Debug for PlatformToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformToken")
+            .field("platform", &self.platform)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a party asks the matchmaker for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchRequest {
+    pub party: PartyId,
+    pub mode: ModeId,
+    /// Preference order; empty means every region under the RTT cap.
+    pub regions: Vec<RegionId>,
+    pub crossplay: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TicketState {
+    Queued,
+    Proposed,
+    Accepted,
+    Allocated,
+    Failed,
+    Cancelled,
+}
+
+/// OpenSkill's μ and σ for one mode, and how many matches made them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkillRating {
+    pub mu: f64,
+    pub sigma: f64,
+    pub matches: u32,
+}
+
+impl Default for SkillRating {
+    /// OpenSkill's starting rating: μ 25, σ 25/3.
+    fn default() -> Self {
+        Self {
+            mu: 25.0,
+            sigma: 25.0 / 3.0,
+            matches: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchTicket {
+    pub id: TicketId,
+    pub request: MatchRequest,
+    pub state: TicketState,
+    /// Unix seconds.
+    pub queued_at_s: u64,
+    pub rating: SkillRating,
+}
+
+/// Where to connect for an accepted match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerAllocation {
+    pub region: RegionId,
+    pub endpoint: SocketAddr,
+    pub token: ConnectToken,
+    pub resource_class: ResourceClass,
+    /// The server image packaging published.
+    pub image: ImageDigest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub id: SessionId,
+    pub mode: ModeId,
+    pub region: RegionId,
+    /// 60, or 128 only when `player_cap` ≤ 48 until P7.
+    pub tick_hz: u16,
+    pub player_cap: u16,
+    pub players: Vec<AccountId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformLink {
+    pub platform: String,
+    pub platform_account: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SanctionKind {
+    RankedBan,
+    Ban,
+    VoiceMute,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sanction {
+    pub kind: SanctionKind,
+    /// Unix seconds; `None` is permanent.
+    pub until_s: Option<u64>,
+    pub reason: String,
+}
+
+/// A player's profile. Profile settings are opaque versioned bytes beside it, owned by
+/// player-settings; machine settings are not stored here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerProfile {
+    pub account: AccountId,
+    pub name: String,
+    pub platforms: Vec<PlatformLink>,
+    pub ratings: Vec<(ModeId, SkillRating)>,
+    pub sanctions: Vec<Sanction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VoiceKind {
+    Party,
+    Proximity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VoiceChannel {
+    pub id: VoiceChannelId,
+    pub kind: VoiceKind,
+    /// 8.
+    pub speakers_cap: u8,
+}
+
+/// One 20 ms Opus packet from one speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceFrame {
+    pub speaker: u64,
+    pub seq: u32,
+    pub opus: Vec<u8>,
+}
+
+/// What the fleet gives a dedicated server at allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchConfig {
+    pub session: Session,
+    pub tick_hz: u16,
+    pub map: AssetId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Placement {
+    pub account: AccountId,
+    pub team: u32,
+    pub place: u32,
+}
+
+/// A match result, signed by the dedicated server's key for its build. The client never
+/// submits one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchResult {
+    pub session: SessionId,
+    pub placements: Vec<Placement>,
+    pub schema_hash: u64,
+    pub signature: Vec<u8>,
+}
+
+/// One append-only ledger entry. The same idempotency key appends once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub account: AccountId,
+    pub currency: u32,
+    pub delta: i64,
+    pub reason: String,
+    pub idempotency_key: Vec<u8>,
+    pub schema_hash: u64,
+}
+
+// ---- conversions ----
+
+fn bad(what: impl Into<String>) -> OnlineError {
+    OnlineError::BadReply(what.into())
+}
+
+pub(crate) fn id128_to_wire(id: u128) -> Vec<u8> {
+    id.to_le_bytes().to_vec()
+}
+
+pub(crate) fn id128_from_wire(bytes: &[u8], what: &str) -> Result<u128, OnlineError> {
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| bad(format!("{what} is {} bytes, not 16", bytes.len())))?;
+    Ok(u128::from_le_bytes(bytes))
+}
+
+fn array<const N: usize>(bytes: &[u8], what: &str) -> Result<[u8; N], OnlineError> {
+    bytes
+        .try_into()
+        .map_err(|_| bad(format!("{what} is {} bytes, not {N}", bytes.len())))
+}
+
+fn u16_from(value: u32, what: &str) -> Result<u16, OnlineError> {
+    u16::try_from(value).map_err(|_| bad(format!("{what} {value} is over 65535")))
+}
+
+fn required<T>(value: Option<T>, what: &str) -> Result<T, OnlineError> {
+    value.ok_or_else(|| bad(format!("{what} is missing")))
+}
+
+impl From<&MatchRequest> for wire::MatchRequest {
+    fn from(r: &MatchRequest) -> Self {
+        Self {
+            party: id128_to_wire(r.party.0),
+            mode: r.mode.0,
+            regions: r.regions.iter().map(|r| r.0.clone()).collect(),
+            crossplay: r.crossplay,
+        }
+    }
+}
+
+impl TryFrom<wire::MatchRequest> for MatchRequest {
+    type Error = OnlineError;
+    fn try_from(w: wire::MatchRequest) -> Result<Self, OnlineError> {
+        Ok(Self {
+            party: PartyId(id128_from_wire(&w.party, "party")?),
+            mode: ModeId(w.mode),
+            regions: w.regions.into_iter().map(RegionId).collect(),
+            crossplay: w.crossplay,
+        })
+    }
+}
+
+impl From<TicketState> for wire::TicketState {
+    fn from(s: TicketState) -> Self {
+        match s {
+            TicketState::Queued => Self::Queued,
+            TicketState::Proposed => Self::Proposed,
+            TicketState::Accepted => Self::Accepted,
+            TicketState::Allocated => Self::Allocated,
+            TicketState::Failed => Self::Failed,
+            TicketState::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+fn ticket_state(value: i32) -> Result<TicketState, OnlineError> {
+    Ok(
+        match wire::TicketState::try_from(value).map_err(|_| bad("unknown ticket state"))? {
+            wire::TicketState::Queued => TicketState::Queued,
+            wire::TicketState::Proposed => TicketState::Proposed,
+            wire::TicketState::Accepted => TicketState::Accepted,
+            wire::TicketState::Allocated => TicketState::Allocated,
+            wire::TicketState::Failed => TicketState::Failed,
+            wire::TicketState::Cancelled => TicketState::Cancelled,
+            wire::TicketState::Unspecified => return Err(bad("ticket state is unset")),
+        },
+    )
+}
+
+impl From<SkillRating> for wire::SkillRating {
+    fn from(r: SkillRating) -> Self {
+        Self {
+            mu: r.mu,
+            sigma: r.sigma,
+            matches: r.matches,
+        }
+    }
+}
+
+impl TryFrom<wire::SkillRating> for SkillRating {
+    type Error = OnlineError;
+    fn try_from(w: wire::SkillRating) -> Result<Self, OnlineError> {
+        if !w.mu.is_finite() || !w.sigma.is_finite() || w.sigma < 0.0 {
+            return Err(bad("rating is not finite, or σ is negative"));
+        }
+        Ok(Self {
+            mu: w.mu,
+            sigma: w.sigma,
+            matches: w.matches,
+        })
+    }
+}
+
+impl From<&MatchTicket> for wire::MatchTicket {
+    fn from(t: &MatchTicket) -> Self {
+        Self {
+            id: id128_to_wire(t.id.0),
+            request: Some((&t.request).into()),
+            state: wire::TicketState::from(t.state) as i32,
+            queued_at_s: t.queued_at_s,
+            rating: Some(t.rating.into()),
+        }
+    }
+}
+
+impl TryFrom<wire::MatchTicket> for MatchTicket {
+    type Error = OnlineError;
+    fn try_from(w: wire::MatchTicket) -> Result<Self, OnlineError> {
+        Ok(Self {
+            id: TicketId(id128_from_wire(&w.id, "ticket id")?),
+            request: required(w.request, "ticket request")?.try_into()?,
+            state: ticket_state(w.state)?,
+            queued_at_s: w.queued_at_s,
+            rating: required(w.rating, "ticket rating")?.try_into()?,
+        })
+    }
+}
+
+impl From<&ConnectToken> for wire::ConnectToken {
+    fn from(t: &ConnectToken) -> Self {
+        let p = &t.public;
+        Self {
+            protocol_id: p.protocol_id,
+            created: p.created,
+            expires: p.expires,
+            nonce: p.nonce.to_vec(),
+            server_addrs: p.server_addrs.iter().map(|a| a.to_string()).collect(),
+            timeout_s: u32::from(p.timeout_s),
+            client_to_server_key: p.client_to_server_key.0.to_vec(),
+            server_to_client_key: p.server_to_client_key.0.to_vec(),
+            private_sealed: t.private_sealed.to_vec(),
+        }
+    }
+}
+
+fn addr(text: &str, what: &str) -> Result<SocketAddr, OnlineError> {
+    text.parse()
+        .map_err(|_| bad(format!("{what} `{text}` is not ip:port")))
+}
+
+impl TryFrom<wire::ConnectToken> for ConnectToken {
+    type Error = OnlineError;
+    fn try_from(w: wire::ConnectToken) -> Result<Self, OnlineError> {
+        if w.server_addrs.is_empty() || w.server_addrs.len() > 32 {
+            return Err(bad("a connect token names 1 to 32 server addresses"));
+        }
+        Ok(Self {
+            public: ConnectTokenPublic {
+                protocol_id: w.protocol_id,
+                created: w.created,
+                expires: w.expires,
+                nonce: array(&w.nonce, "token nonce")?,
+                server_addrs: w
+                    .server_addrs
+                    .iter()
+                    .map(|a| addr(a, "token server address"))
+                    .collect::<Result<_, _>>()?,
+                timeout_s: u16_from(w.timeout_s, "token timeout")?,
+                client_to_server_key: Key(array(&w.client_to_server_key, "token key")?),
+                server_to_client_key: Key(array(&w.server_to_client_key, "token key")?),
+            },
+            private_sealed: Box::new(array(&w.private_sealed, "sealed token")?),
+        })
+    }
+}
+
+impl From<&ServerAllocation> for wire::ServerAllocation {
+    fn from(a: &ServerAllocation) -> Self {
+        Self {
+            region: a.region.0.clone(),
+            endpoint: a.endpoint.to_string(),
+            token: Some((&a.token).into()),
+            resource_class: a.resource_class.0.clone(),
+            image: a.image.0.to_vec(),
+        }
+    }
+}
+
+impl TryFrom<wire::ServerAllocation> for ServerAllocation {
+    type Error = OnlineError;
+    fn try_from(w: wire::ServerAllocation) -> Result<Self, OnlineError> {
+        Ok(Self {
+            region: RegionId(w.region),
+            endpoint: addr(&w.endpoint, "allocation endpoint")?,
+            token: required(w.token, "allocation token")?.try_into()?,
+            resource_class: ResourceClass(w.resource_class),
+            image: ImageDigest(array(&w.image, "image digest")?),
+        })
+    }
+}
+
+impl From<&Session> for wire::Session {
+    fn from(s: &Session) -> Self {
+        Self {
+            id: id128_to_wire(s.id.0),
+            mode: s.mode.0,
+            region: s.region.0.clone(),
+            tick_hz: u32::from(s.tick_hz),
+            player_cap: u32::from(s.player_cap),
+            players: s.players.iter().map(|a| a.0).collect(),
+        }
+    }
+}
+
+impl TryFrom<wire::Session> for Session {
+    type Error = OnlineError;
+    fn try_from(w: wire::Session) -> Result<Self, OnlineError> {
+        Ok(Self {
+            id: SessionId(id128_from_wire(&w.id, "session id")?),
+            mode: ModeId(w.mode),
+            region: RegionId(w.region),
+            tick_hz: u16_from(w.tick_hz, "tick rate")?,
+            player_cap: u16_from(w.player_cap, "player cap")?,
+            players: w.players.into_iter().map(AccountId).collect(),
+        })
+    }
+}
+
+impl From<SanctionKind> for wire::SanctionKind {
+    fn from(k: SanctionKind) -> Self {
+        match k {
+            SanctionKind::RankedBan => Self::RankedBan,
+            SanctionKind::Ban => Self::Ban,
+            SanctionKind::VoiceMute => Self::VoiceMute,
+        }
+    }
+}
+
+impl From<&PlayerProfile> for wire::PlayerProfile {
+    fn from(p: &PlayerProfile) -> Self {
+        Self {
+            account: p.account.0,
+            name: p.name.clone(),
+            platforms: p
+                .platforms
+                .iter()
+                .map(|l| wire::PlatformLink {
+                    platform: l.platform.clone(),
+                    platform_account: l.platform_account.clone(),
+                })
+                .collect(),
+            ratings: p
+                .ratings
+                .iter()
+                .map(|(mode, rating)| wire::ModeRating {
+                    mode: mode.0,
+                    rating: Some((*rating).into()),
+                })
+                .collect(),
+            sanctions: p
+                .sanctions
+                .iter()
+                .map(|s| wire::Sanction {
+                    kind: wire::SanctionKind::from(s.kind) as i32,
+                    until_s: s.until_s.unwrap_or(0),
+                    reason: s.reason.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<wire::PlayerProfile> for PlayerProfile {
+    type Error = OnlineError;
+    fn try_from(w: wire::PlayerProfile) -> Result<Self, OnlineError> {
+        Ok(Self {
+            account: AccountId(w.account),
+            name: w.name,
+            platforms: w
+                .platforms
+                .into_iter()
+                .map(|l| PlatformLink {
+                    platform: l.platform,
+                    platform_account: l.platform_account,
+                })
+                .collect(),
+            ratings: w
+                .ratings
+                .into_iter()
+                .map(|r| Ok((ModeId(r.mode), required(r.rating, "rating")?.try_into()?)))
+                .collect::<Result<_, OnlineError>>()?,
+            sanctions: w
+                .sanctions
+                .into_iter()
+                .map(|s| {
+                    let kind = match wire::SanctionKind::try_from(s.kind)
+                        .map_err(|_| bad("unknown sanction kind"))?
+                    {
+                        wire::SanctionKind::RankedBan => SanctionKind::RankedBan,
+                        wire::SanctionKind::Ban => SanctionKind::Ban,
+                        wire::SanctionKind::VoiceMute => SanctionKind::VoiceMute,
+                        wire::SanctionKind::Unspecified => {
+                            return Err(bad("sanction kind is unset"));
+                        }
+                    };
+                    Ok(Sanction {
+                        kind,
+                        until_s: (s.until_s != 0).then_some(s.until_s),
+                        reason: s.reason,
+                    })
+                })
+                .collect::<Result<_, OnlineError>>()?,
+        })
+    }
+}
+
+impl From<VoiceChannel> for wire::VoiceChannel {
+    fn from(c: VoiceChannel) -> Self {
+        Self {
+            id: c.id.0,
+            kind: match c.kind {
+                VoiceKind::Party => wire::VoiceKind::Party,
+                VoiceKind::Proximity => wire::VoiceKind::Proximity,
+            } as i32,
+            speakers_cap: u32::from(c.speakers_cap),
+        }
+    }
+}
+
+impl TryFrom<wire::VoiceChannel> for VoiceChannel {
+    type Error = OnlineError;
+    fn try_from(w: wire::VoiceChannel) -> Result<Self, OnlineError> {
+        Ok(Self {
+            id: VoiceChannelId(w.id),
+            kind: match wire::VoiceKind::try_from(w.kind).map_err(|_| bad("unknown voice kind"))? {
+                wire::VoiceKind::Party => VoiceKind::Party,
+                wire::VoiceKind::Proximity => VoiceKind::Proximity,
+                wire::VoiceKind::Unspecified => return Err(bad("voice kind is unset")),
+            },
+            speakers_cap: u8::try_from(w.speakers_cap)
+                .map_err(|_| bad("speaker cap is over 255"))?,
+        })
+    }
+}
+
+impl From<&VoiceFrame> for wire::VoiceFrame {
+    fn from(f: &VoiceFrame) -> Self {
+        Self {
+            speaker: f.speaker,
+            seq: f.seq,
+            opus: f.opus.clone(),
+        }
+    }
+}
+
+impl From<wire::VoiceFrame> for VoiceFrame {
+    fn from(w: wire::VoiceFrame) -> Self {
+        Self {
+            speaker: w.speaker,
+            seq: w.seq,
+            opus: w.opus,
+        }
+    }
+}
+
+impl From<&MatchConfig> for wire::MatchConfig {
+    fn from(c: &MatchConfig) -> Self {
+        Self {
+            session: Some((&c.session).into()),
+            tick_hz: u32::from(c.tick_hz),
+            map: id128_to_wire(c.map.0),
+        }
+    }
+}
+
+impl TryFrom<wire::MatchConfig> for MatchConfig {
+    type Error = OnlineError;
+    fn try_from(w: wire::MatchConfig) -> Result<Self, OnlineError> {
+        Ok(Self {
+            session: required(w.session, "match session")?.try_into()?,
+            tick_hz: u16_from(w.tick_hz, "tick rate")?,
+            map: AssetId(id128_from_wire(&w.map, "map")?),
+        })
+    }
+}
+
+impl From<&MatchResult> for wire::MatchResult {
+    fn from(r: &MatchResult) -> Self {
+        Self {
+            session: id128_to_wire(r.session.0),
+            placements: r
+                .placements
+                .iter()
+                .map(|p| wire::Placement {
+                    account: p.account.0,
+                    team: p.team,
+                    place: p.place,
+                })
+                .collect(),
+            schema_hash: r.schema_hash,
+            signature: r.signature.clone(),
+        }
+    }
+}
+
+impl TryFrom<wire::MatchResult> for MatchResult {
+    type Error = OnlineError;
+    fn try_from(w: wire::MatchResult) -> Result<Self, OnlineError> {
+        Ok(Self {
+            session: SessionId(id128_from_wire(&w.session, "session id")?),
+            placements: w
+                .placements
+                .into_iter()
+                .map(|p| Placement {
+                    account: AccountId(p.account),
+                    team: p.team,
+                    place: p.place,
+                })
+                .collect(),
+            schema_hash: w.schema_hash,
+            signature: w.signature,
+        })
+    }
+}
+
+impl From<&LedgerEntry> for wire::LedgerEntry {
+    fn from(e: &LedgerEntry) -> Self {
+        Self {
+            account: e.account.0,
+            currency: e.currency,
+            delta: e.delta,
+            reason: e.reason.clone(),
+            idempotency_key: e.idempotency_key.clone(),
+            schema_hash: e.schema_hash,
+        }
+    }
+}
+
+impl TryFrom<wire::LedgerEntry> for LedgerEntry {
+    type Error = OnlineError;
+    fn try_from(w: wire::LedgerEntry) -> Result<Self, OnlineError> {
+        if w.idempotency_key.is_empty() {
+            return Err(bad("a ledger entry needs an idempotency key"));
+        }
+        Ok(Self {
+            account: AccountId(w.account),
+            currency: w.currency,
+            delta: w.delta,
+            reason: w.reason,
+            idempotency_key: w.idempotency_key,
+            schema_hash: w.schema_hash,
+        })
+    }
+}
