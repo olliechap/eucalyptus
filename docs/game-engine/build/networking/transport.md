@@ -23,8 +23,11 @@
   checked by a golden, and the `net_*` agent surface for connections, stats, the channel layout,
   profiles and packet logs (TRAN-06, review).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
-  control plane, relays and NAT traversal. `net.allow_insecure` and the dev-token setting
-  wait for session settings. Settings: 19 keys, 12 live.
+  control plane, relays and NAT traversal. Settings: 19 keys, 12 live.
+- Insecure dev tokens are a `tools`-only parameter of the server endpoint
+  (`CryptoConfig::insecure_dev`), never read from settings; `net.allow_insecure` stays a `Session`
+  setting with `restart` and without `live` until session values exist (REFL-10, MCP-22)
+  (TRAN-04, review).
 - **Deferred from TRAN-06, no WP owns them yet** (a person or a plan change files them):
   - `xtask net-dump` (the packet log as pcapng) and the Wireshark Lua dissector.
   - Dumping the packet log out of the process on a desync or disconnect (replication's call);
@@ -109,20 +112,31 @@ with socket buffer sizes and DSCP where the platform allows.
 
 **Review.** Probes use spare budget only.
 
-### TRAN-04 Session settings with Play
+### TRAN-04 Insecure dev tokens as a tools-only endpoint parameter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
-**Goal.** `net.allow_insecure` and the dev-token setting become live as session settings set by
-multi-client Play (the studio's SHELL-05, in the studio's repository).
+**Goal.** Accepting insecure dev tokens becomes a parameter that the code building a server
+endpoint passes (`CryptoConfig::insecure_dev`, which exists only with the `tools` feature), and
+`TransportConfig::from_settings` stops reading `net.allow_insecure`, so no saved value, remote
+config, player or agent can turn it on. `net.allow_insecure` stays a `Session` setting with
+`restart: true` and stays without `live` until session values exist (REFL-10, MCP-22); the session
+builder then maps it to the parameter. The client keeps `TokenMinter::insecure_dev` (tools only); it
+is not a setting. Ruling: reviews/p3b-crates-tran04-decision.md.
 
-**Tests.** Settings tests; insecure tokens refused outside `tools` builds.
+**Tests.** `insecure_dev_token_refused_without_tools` (default features: a token sealed with the dev
+key is refused), `insecure_dev_token_needs_the_parameter` (`tools`: refused unless the endpoint was
+built with it), `settings_cannot_enable_insecure_tokens` (resolved values holding
+`net.allow_insecure = true` change nothing).
 
-**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_transport`; `cargo test -p euc_transport --features tools`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
-**Review.** Shipping builds cannot enable insecure tokens.
+**Review.** Shipping builds cannot enable insecure tokens: the field and the dev key do not exist
+without `tools`, and no settings path reaches them. `net.allow_insecure` is in telemetry's
+`LOCKED_CVARS`.
 
 ### TRAN-05 QUIC control plane
 

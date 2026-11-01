@@ -10,6 +10,10 @@ pub const MTU_MAX_KEY: &str = "net.mtu_max";
 pub const TIMEOUT_KEY: &str = "net.timeout_s";
 pub const KEEPALIVE_KEY: &str = "net.keepalive_ms";
 pub const TOKEN_EXPIRY_KEY: &str = "net.token_expiry_s";
+/// The `Session` setting that will turn on [`crate::CryptoConfig::insecure_dev`] once session
+/// values exist (REFL-10, MCP-22). Transport never reads it from resolved settings, so no saved
+/// value, remote config, player or agent can accept dev tokens.
+#[cfg(feature = "tools")]
 pub const ALLOW_INSECURE_KEY: &str = "net.allow_insecure";
 pub const UNACKED_CAP_KEY: &str = "net.reliable_unacked_cap_kb";
 pub const ARENA_KEY: &str = "net.reliable_arena_kb";
@@ -58,8 +62,6 @@ pub struct TransportConfig {
     pub keepalive_ms: u32,
     /// `net.token_expiry_s`: servers refuse tokens that live longer than this.
     pub token_expiry_s: u32,
-    /// `net.allow_insecure`: accept dev tokens (only with the `tools` feature).
-    pub allow_insecure: bool,
     /// `net.reliable_unacked_cap_kb` in bytes: past this, reliable sends return `WouldBlock`.
     pub reliable_unacked_cap: usize,
     /// `net.reliable_arena_kb` in bytes: the most reliable data one connection holds.
@@ -92,7 +94,6 @@ impl Default for TransportConfig {
             timeout_s: 10,
             keepalive_ms: 250,
             token_expiry_s: 30,
-            allow_insecure: false,
             reliable_unacked_cap: 64 * 1024,
             reliable_arena: 256 * 1024,
             cc_enabled: true,
@@ -133,9 +134,6 @@ impl TransportConfig {
         }
         if let Some(v) = int(TOKEN_EXPIRY_KEY, 5.0, 300.0) {
             c.token_expiry_s = v as u32;
-        }
-        if let Some(v) = flag(ALLOW_INSECURE_KEY) {
-            c.allow_insecure = v;
         }
         if let Some(v) = int(UNACKED_CAP_KEY, 8.0, 1024.0) {
             c.reliable_unacked_cap = v as usize * 1024;

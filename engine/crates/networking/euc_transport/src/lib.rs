@@ -90,6 +90,8 @@ pub use codec_plan::{
     check_net_plan, net_field_codec, net_plan, CodecError, FieldCodec, KeyError, NetPlan,
     OwnedNetPlan, ScalarKind,
 };
+#[cfg(feature = "tools")]
+pub use config::ALLOW_INSECURE_KEY;
 pub use config::{IoBackend, TransportConfig};
 pub use connection::{
     AckState, Connection, ConnectionId, ConnectionState, DisconnectReason, MessageId, Packet,

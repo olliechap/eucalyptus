@@ -49,6 +49,12 @@ pub struct CryptoConfig {
     pub token_key: Option<Key>,
     /// Server: the key that seals challenge cookies. `None` draws a random one.
     pub cookie_key: Option<Key>,
+    /// Server: also accept insecure dev tokens, sealed with the well-known dev key
+    /// ([`crate::TokenMinter::insecure_dev`]). Only builds with the `tools` feature have this
+    /// field, and only the code that builds the endpoint sets it: transport never reads it from
+    /// settings, so no saved value, remote config, player or agent can turn it on.
+    #[cfg(feature = "tools")]
+    pub insecure_dev: bool,
 }
 
 /// How to make an endpoint.
@@ -89,7 +95,7 @@ impl EndpointDesc {
             role: EndpointRole::Server,
             crypto: CryptoConfig {
                 token_key: Some(token_key),
-                cookie_key: None,
+                ..CryptoConfig::default()
             },
             ..Self::client(protocol_id, channels)
         }
@@ -162,6 +168,9 @@ pub struct Endpoint {
     layout: Arc<ChannelLayout>,
     config: Arc<TransportConfig>,
     token_key: Option<Key>,
+    /// [`CryptoConfig::insecure_dev`].
+    #[cfg(feature = "tools")]
+    insecure_dev: bool,
     cookie_key: Key,
     cookie_prefix: [u8; 16],
     cookie_counter: u64,
@@ -243,6 +252,8 @@ impl Endpoint {
             layout: Arc::new(desc.channels),
             config: Arc::new(desc.config),
             token_key: desc.crypto.token_key,
+            #[cfg(feature = "tools")]
+            insecure_dev: desc.crypto.insecure_dev,
             cookie_key,
             cookie_prefix,
             cookie_counter: 0,
@@ -655,7 +666,7 @@ impl Endpoint {
             return Some(t);
         }
         #[cfg(feature = "tools")]
-        if self.config.allow_insecure {
+        if self.insecure_dev {
             return open_private(
                 &crate::token::insecure_dev_key(),
                 self.protocol_id,

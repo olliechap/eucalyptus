@@ -703,41 +703,95 @@ fn per_packet_cost_is_small() {
     assert!(per_packet < 2_000.0, "{per_packet} us");
 }
 
+/// The well-known dev key, derived the way `TokenMinter::insecure_dev` derives it, so a build
+/// without `tools` can still seal a token with it.
+fn dev_key() -> Key {
+    Key::derive("euc.transport insecure dev connect token key v1", b"public")
+}
+
+/// Whether a client presenting a token sealed with `minter` connects to a server built from
+/// `sdesc` on loopback.
+fn dev_token_connects(sdesc: EndpointDesc, minter: &TokenMinter) -> bool {
+    let net = LoopbackNet::new();
+    let mut server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
+    let mut client =
+        Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(41_000)).unwrap();
+    let token = minter
+        .mint_random(
+            ClientId(9),
+            &[addr(40_000)],
+            START.as_secs(),
+            30,
+            5,
+            [0; USER_DATA_BYTES],
+        )
+        .unwrap();
+    let id = client.connect(START, token).unwrap();
+    let mut ev = TransportEvents::default();
+    for ms in 0..100 {
+        let now = START.add_millis(ms * 10);
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+    }
+    client.connection(id).is_some_and(|c| c.is_connected())
+}
+
+#[test]
+fn insecure_dev_token_refused_without_tools() {
+    // Without `tools` there is no `CryptoConfig::insecure_dev` and no dev key in the server, so a
+    // token sealed with the well-known key never opens. With `tools`, the same server, built
+    // without the parameter, refuses it too.
+    let minter = TokenMinter::new(PROTOCOL, dev_key());
+    assert!(!dev_token_connects(
+        EndpointDesc::server(PROTOCOL, layout(), server_key()),
+        &minter
+    ));
+    // The same path with the real key connects, so the refusal is the key's.
+    assert!(dev_token_connects(
+        EndpointDesc::server(PROTOCOL, layout(), server_key()),
+        &TokenMinter::new(PROTOCOL, server_key())
+    ));
+}
+
 #[cfg(feature = "tools")]
 #[test]
-fn insecure_dev_tokens_need_the_setting() {
-    for allow in [false, true] {
-        let net = LoopbackNet::new();
+fn insecure_dev_token_needs_the_parameter() {
+    // The test's copy of the key is the one the tools minter uses.
+    for insecure_dev in [false, true] {
         let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
-        sdesc.config.allow_insecure = allow;
-        let mut server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
-        let mut client =
-            Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(41_000))
-                .unwrap();
-        let token = TokenMinter::insecure_dev(PROTOCOL)
-            .mint_random(
-                ClientId(9),
-                &[addr(40_000)],
-                START.as_secs(),
-                30,
-                5,
-                [0; USER_DATA_BYTES],
-            )
-            .unwrap();
-        let id = client.connect(START, token).unwrap();
-        let mut ev = TransportEvents::default();
-        for ms in 0..100 {
-            let now = START.add_millis(ms * 10);
-            client.flush(now).unwrap();
-            server.poll(now, &mut ev).unwrap();
-            server.flush(now).unwrap();
-            client.poll(now, &mut ev).unwrap();
-        }
+        sdesc.crypto.insecure_dev = insecure_dev;
         assert_eq!(
-            client.connection(id).is_some_and(|c| c.is_connected()),
-            allow
+            dev_token_connects(sdesc, &TokenMinter::insecure_dev(PROTOCOL)),
+            insecure_dev
         );
     }
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.crypto.insecure_dev = true;
+    assert!(dev_token_connects(
+        sdesc,
+        &TokenMinter::new(PROTOCOL, dev_key())
+    ));
+}
+
+#[test]
+fn settings_cannot_enable_insecure_tokens() {
+    use euc_reflect::settings::SettingValue;
+    // Resolved values (a saved file, a project, remote config or an agent) holding
+    // `net.allow_insecure = true` give the same config as none at all.
+    let config = TransportConfig::from_settings(|key| {
+        (key == "net.allow_insecure").then_some(SettingValue::Bool(true))
+    });
+    assert_eq!(config, TransportConfig::default());
+    #[cfg(feature = "tools")]
+    assert_eq!(ALLOW_INSECURE_KEY, "net.allow_insecure");
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.config = config;
+    assert!(!dev_token_connects(
+        sdesc,
+        &TokenMinter::new(PROTOCOL, dev_key())
+    ));
 }
 
 #[test]

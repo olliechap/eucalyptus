@@ -225,6 +225,27 @@ stays in `euc_knowledge`.
 **Spec.** [Reflection](../../modules/core/reflection.md), Interface requests;
 [settings](../../settings.md).
 
+### REFL-10 Session values
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REFL-09 | todo |
+
+**Goal.** `SessionValues`: a map of `Session` setting values checked against the catalogue (the key
+exists, its scope is `Session`, the value fits its kind), layered last over a game's resolved values.
+A `Session` setting with `restart` is fixed when the session opens; changing it later is refused.
+The catalogue check drops its blanket refusal of live `Session` settings and applies the usual rule
+(a live setting needs a crate that reads it); a value file holding a `Session` key stays an error.
+settings.md §3 and §6 take the text in reviews/p3b-crates-tran04-decision.md.
+
+**Tests.** Session values override resolved values; a key of another scope, an unknown key and a
+bad value are refused; a `restart` setting refuses a change after open; a live `Session` setting no
+crate reads is reported, and one a crate reads passes.
+
+**Done when.** `cargo test -p euc_reflect`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No `Session` value is ever written to a file; `settings_set` still refuses `Session` keys.
+
 ## Module rules for implementers
 
 1. Decoding untrusted bytes never panics and never allocates without a bound.

@@ -604,6 +604,22 @@ the real run against the working tree passed in about two minutes. Deviation: th
 run on a `file://` fixture in a test, since a build of the engine inside a test would take
 minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
 
+### MCP-22 Session values in headless sessions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REFL-10 | todo |
+
+**Goal.** `session_open` takes `settings` (`Session` keys only, checked as REFL-10 does) and process
+sessions pass them to the child; `session_set` changes a live `Session` setting without `restart` in
+an open session (`session.manage`); `session_get` returns a session's values. The studio's Play
+(SHELL-05) passes the same map.
+
+**Tests.** Open with values and read them back; refused keys; `restart` refused after open; process
+sessions receive them.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
