@@ -1,0 +1,40 @@
+[package]
+name = "euc_tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# TLS for every module (TELE-03; delegated review 2026-11-01): rustls with the ring provider,
+# passed explicitly. Telemetry's HTTPS upload, the QUIC control plane (TRAN-05) and the online
+# client (ONLN-02) use it; no other crate names a rustls type.
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[features]
+default = ["client"]
+# `TlsClient`: a blocking client stream over a `TcpStream`, checked by the OS trust store or by
+# PEM roots.
+client = ["dep:rustls-platform-verifier"]
+# `TlsServer` from a PEM certificate and key, and `self_signed` certificates through rcgen.
+server = ["dep:rcgen"]
+
+[dependencies]
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+euc_tls = { path = ".", features = ["client", "server"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared: the determinism lints in clippy.toml apply. It reads no clock (timeouts are the
+# caller's, on the TcpStream) and keeps no hash maps.
+disallowed_methods = "deny"
+disallowed_types = "deny"

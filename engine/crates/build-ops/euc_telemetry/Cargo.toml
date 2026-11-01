@@ -10,7 +10,14 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+default = ["https"]
+# HttpsTransport: upload over TLS through euc_tls (TELE-03). Off, a lean client has only the
+# loopback HttpTransport and links no TLS.
+https = ["dep:euc_tls"]
+
 [dependencies]
+euc_tls = { workspace = true, features = ["client"], optional = true }
 ed25519-dalek = { workspace = true }
 # Diagnostics owns the crash report format and its reader (TELE-01).
 euc_diagnostics = { workspace = true }
@@ -19,6 +26,10 @@ ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# A TLS ingest made at test time (tests/tls.rs).
+euc_tls = { workspace = true, features = ["client", "server"] }
 
 [lints.rust]
 unsafe_code = "forbid"

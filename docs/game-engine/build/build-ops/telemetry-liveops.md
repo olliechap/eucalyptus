@@ -17,7 +17,9 @@
   files, `CrashUpload`, `SymbolIndex` stub, `CrashFree`), `config.rs` (`SignedConfig`, `ConfigCache`,
   `LOCKED_CVARS`, rollout buckets). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
   the game client opens telemetry and forwards each settings commit as `settings.applied`.
-- **Missing:** TLS (no TLS crate is a dependency; plain HTTP off loopback is refused), zstd batches
+- HTTPS upload: `HttpsTransport` over `euc_tls` behind the `https` feature, checking certificates
+  against the OS trust store or PEM roots (TELE-03, review).
+- **Missing:** zstd batches
   (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, consent and
   region checks at ingest, network and session events,
   `telemetry.trace_export`, experiments, heatmaps, alerts, regression
@@ -68,7 +70,7 @@ client's current mapping.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** `HttpsTransport` uploads to a real ingest endpoint over TLS with certificate checks, so a
 playtest build can report from outside the studio.
@@ -85,6 +87,13 @@ MIT, ISC) in the PR; a person approves the dependency before merge. Keep plain H
 `cargo run -p xtask -- ci`.
 
 **Review.** No certificate or key committed; consent still checked before anything is sent.
+
+**Built.** The delegated review approved rustls with ring, rustls-platform-verifier and rcgen
+through a new L0 crate `euc_tls` (reviews/p3b-crates-tran04-decision.md, TELE-03), which this WP
+creates: `TlsRoots::{Platform, Pem}`, a blocking `TlsClient::connect` that finishes the handshake,
+and under `server` `TlsServer::from_pem` and `self_signed`. `HttpsTransport` (feature `https`, on
+by default) is the existing HTTP/1.1 code over `euc_tls::TlsStream`. The two tests are in
+`tests/tls.rs`, with a third: consent off opens no TLS connection.
 
 ### TELE-04 Network and session events
 

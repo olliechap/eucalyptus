@@ -15,7 +15,7 @@
 | Group | build-ops |
 | Layer | L5 Product and services |
 | Crate(s) | `euc_telemetry` (client and server SDK), `euc_telemetry_svc` (ingest, config, experiments) |
-| Depends on | [diagnostics](../core/diagnostics.md), [transport](../networking/transport.md) or HTTPS, [online-services](../networking/online-services.md), [world-partition](../world/world-partition.md) (`CellId`), [player-settings](../gameplay/player-settings.md) (consumes its `SettingsApplied` event); downward extra: [anti-cheat](../networking/anti-cheat.md) for case export |
+| Depends on | [diagnostics](../core/diagnostics.md), [transport](../networking/transport.md) (`euc_tls` for HTTPS), [online-services](../networking/online-services.md), [world-partition](../world/world-partition.md) (`CellId`), [player-settings](../gameplay/player-settings.md) (consumes its `SettingsApplied` event); downward extra: [anti-cheat](../networking/anti-cheat.md) for case export |
 | Used by | Game client, dedicated server, [agent-orchestration](../ai-tooling/agent-orchestration.md) (regression task requests over HTTP; no crate edge), live-ops staff |
 | Phase first needed | P1 (stub: reads local crash reports); v1 at P3; v2 at P6; v3 at P7 |
 | Status | Design |
@@ -26,7 +26,9 @@
 
 **Done (settings events and the cooked registry, TELE-02).** `EventRegistry::from_cooked` loads the engine's events and then a game's from its content's `telemetry/events.ron` (`EVENTS_ASSET`), so a game adds events without code; an engine event the file repeats must equal the engine's declaration, so `settings.applied` keeps its seven props and every engine id. The game client (`euc_client`) opens a `TelemetryClient` with that registry on the player's `telemetry.*` settings, and each frame forwards a settings commit (`PlayerSettings::take_applied`) as `settings.applied` (`forward_settings`), so no game maps it. Player settings publishes the commit from its store, not as an ECS event; the client forwards it from there. Nothing uploads until a game sets an uploader.
 
-**Still to do.** A TLS transport for real HTTPS (no TLS crate is a dependency; plain HTTP is refused off loopback), zstd batch compression (not a dependency yet: batches are JSON), platform minidumps in `CrashUpload` (diagnostics' text report is read instead), the debuginfod-style symbol server and the publish step in packaging, consent and region checks at ingest, a per-region crash policy document, the network and session events from transport and online services, `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
+**Done (HTTPS upload, TELE-03, review).** `HttpsTransport` sends the same HTTP/1.1 requests over TLS through `euc_tls` (rustls with the ring provider), one connection per request, checking the ingest endpoint's certificate against the OS trust store (`TlsRoots::Platform`) or a studio's PEM roots before any request byte is written. It is behind the `https` feature, on by default, so a lean client can leave TLS out. A host name is resolved on each send, and `Host` carries the port unless it is 443. Both transports read a response only to the end of its `Content-Length` body and refuse one that ends early (a TLS peer closing without close_notify included), has no `Content-Length`, uses `Transfer-Encoding`, passes the batch cap plus 64 KB or takes more than 30 s in all (`REQUEST_DEADLINE`). Plain HTTP stays loopback only, consent is still checked before anything is sent, and both transports block, so they run on the upload job. Tests (`tests/tls.rs`), against a local TLS ingest whose certificate the test makes: `upload_over_tls`, `bad_certificate_refused` (an untrusted certificate, another name and the OS store each fail in the handshake, nothing is forwarded and the batches are spooled), and consent off opening no TLS connection.
+
+**Still to do.** zstd batch compression (not a dependency yet: batches are JSON), platform minidumps in `CrashUpload` (diagnostics' text report is read instead), the debuginfod-style symbol server and the publish step in packaging, consent and region checks at ingest, a per-region crash policy document, the network and session events from transport and online services, `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
 
 ## Purpose and scope
 
@@ -269,6 +271,7 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
+| `rustls` with `ring`, `rustls-platform-verifier`, `rcgen` (MIT OR Apache-2.0; ring Apache-2.0 AND ISC) through `euc_tls` | 0.23, 0.7, 0.14 | 0 | HTTPS upload (TELE-03) | None for batch upload | Keep; the provider is one line in `euc_tls` if post-quantum or FIPS is ever needed |
 | `tracing-opentelemetry` export (MIT / Apache-2.0) | latest stable; verify at implementation time | 1 | Optional trace export from diagnostics into the same ingest | Volume at 150-participant scale if unsampled | Sample. Default path is our event batches, not full traces |
 | ClickHouse or DuckDB (Apache-2.0 / MIT) | current stable | 0 | Column store for events and heatmap buckets | Ops burden | Use one. Do not build a database. ClickHouse if we already run it; DuckDB is enough for P3 |
 | Grafana (AGPL-3.0) | current | 0, flag the licence | Dashboards | AGPL: do not link it into the game; run it as a separate service | Allowed as an external tool. Do not vendor the code into a game crate |
@@ -276,6 +279,13 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 | `zstd` (BSD-3) | latest stable | 0 | Batch compression | BSD-3; flag in `cargo-deny` | Keep |
 | `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `euc_telemetry` client. A human vet audit is still needed when they are added |
 | Remote-config SaaS | — | Rejected for v1 | — | Data residency and lock-in | In-house signed documents over our ingest |
+
+> **Resolution (delegated review, 2026-11-01).** TLS is `rustls` 0.23 with the `ring` provider,
+> `rustls-platform-verifier` 0.7 for certificate checks and `rcgen` 0.14 for self-signed server
+> and test certificates, all through a new L0 crate `euc_tls` owned by the transport spec, which
+> telemetry, the QUIC control plane (TRAN-05) and the online client (ONLN-02) share. `aws-lc-rs`
+> is banned; switching provider is a reviewed one-line change in `euc_tls`. The platform verifier
+> uses the OS trust store rather than a baked-in snapshot (reviews/p3b-crates-tran04-decision.md).
 
 ## Everything needed to be fully operational
 
