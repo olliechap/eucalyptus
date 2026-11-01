@@ -14,6 +14,7 @@ use euc_math::BitWriter;
 use crate::channel::{Channel, ChannelId, ChannelLayout, MAX_MESSAGE_BYTES};
 use crate::config::TransportConfig;
 use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
+use crate::packet_log::{PacketDir, PacketLog, PacketLogDump, PacketLogEntry};
 use crate::pmtu::Pmtu;
 use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
 use crate::token::{ClientId, USER_DATA_BYTES};
@@ -238,6 +239,7 @@ pub struct Connection {
     order: Vec<usize>,
     scan_from: u64,
     pmtu: Pmtu,
+    log: Option<PacketLog>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -265,6 +267,8 @@ pub(crate) struct ConnectionInit {
     pub config: Arc<TransportConfig>,
     pub timeout_s: u16,
     pub now: NetInstant,
+    /// Keep the packet log ring (`net.packet_log`).
+    pub packet_log: bool,
 }
 
 impl Connection {
@@ -355,6 +359,7 @@ impl Connection {
             order: Vec::with_capacity(16),
             scan_from: 0,
             pmtu: Pmtu::new(config_mtu, config_mtu_max),
+            log: init.packet_log.then(PacketLog::new),
         }
     }
 
@@ -591,6 +596,7 @@ impl Connection {
     /// Seals `body` into a datagram of `kind` with this connection's next sequence.
     pub(crate) fn seal(
         &mut self,
+        now: NetInstant,
         kind: PacketType,
         flags: u8,
         body: &[u8],
@@ -620,13 +626,56 @@ impl Connection {
             return false;
         };
         out.extend_from_slice(&tag);
+        self.log(now, PacketDir::Sent, kind, flags, seq, out.len(), body);
         self.next_seq += 1;
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn log(
+        &mut self,
+        now: NetInstant,
+        dir: PacketDir,
+        kind: PacketType,
+        flags: u8,
+        seq: u64,
+        size: usize,
+        body: &[u8],
+    ) {
+        if let Some(log) = self.log.as_mut() {
+            log.push(PacketLogEntry::new(
+                now,
+                dir,
+                kind,
+                flags,
+                seq,
+                size,
+                body,
+                &self.layout,
+            ));
+        }
+    }
+
+    /// This connection's packet log, when `net.packet_log` keeps one for its endpoint.
+    pub fn packet_log(&self) -> Option<&PacketLog> {
+        self.log.as_ref()
+    }
+
+    /// The last `window_us` of the packet log as a dump.
+    pub fn packet_log_dump(&self, window_us: u64) -> Option<PacketLogDump> {
+        self.log
+            .as_ref()
+            .map(|log| log.dump(self.id, self.layout.layout_hash(), window_us))
+    }
+
     /// Opens a datagram addressed to this connection in place; returns the full sequence and
     /// the plaintext body range.
-    pub(crate) fn open(&mut self, header: &Header, data: &mut [u8]) -> Option<(u64, usize)> {
+    pub(crate) fn open(
+        &mut self,
+        now: NetInstant,
+        header: &Header,
+        data: &mut [u8],
+    ) -> Option<(u64, usize)> {
         if data.len() < HEADER_BYTES + TAG_BYTES {
             return None;
         }
@@ -650,6 +699,16 @@ impl Connection {
             return None;
         }
         self.replay.mark(seq);
+        let size = data.len();
+        self.log(
+            now,
+            PacketDir::Received,
+            header.kind,
+            header.flags,
+            seq,
+            size,
+            &data[HEADER_BYTES..tag_at],
+        );
         Some((seq, tag_at))
     }
 
@@ -1113,7 +1172,7 @@ impl Connection {
                 0
             };
         let mut datagram = Vec::with_capacity(usize::from(size));
-        let ok = self.seal(PacketType::KeepAlive, flags, &body, &mut datagram);
+        let ok = self.seal(now, PacketType::KeepAlive, flags, &body, &mut datagram);
         self.body = body;
         if !ok {
             return;
@@ -1243,7 +1302,7 @@ impl Connection {
         } else {
             0
         };
-        let ok = self.seal(kind, flags, &body, out);
+        let ok = self.seal(now, kind, flags, &body, out);
         self.body = body;
         if !ok {
             return false;
@@ -1290,10 +1349,11 @@ impl Connection {
     /// The disconnect packet body.
     pub(crate) fn disconnect_datagram(
         &mut self,
+        now: NetInstant,
         reason: DisconnectReason,
         out: &mut Vec<u8>,
     ) -> bool {
-        self.seal(PacketType::Disconnect, 0, &[reason.code()], out)
+        self.seal(now, PacketType::Disconnect, 0, &[reason.code()], out)
     }
 }
 

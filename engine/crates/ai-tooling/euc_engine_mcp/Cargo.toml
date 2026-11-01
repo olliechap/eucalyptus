@@ -56,6 +56,7 @@ euc_lighting = { workspace = true, features = ["tools"] }
 euc_post = { workspace = true, features = ["tools"] }
 euc_materials = { workspace = true, features = ["tools"] }
 euc_vfx = { workspace = true, features = ["tools"] }
+euc_transport = { workspace = true, features = ["tools"] }
 euc_rhi = { workspace = true }
 euc_math = { workspace = true }
 ron = { workspace = true }

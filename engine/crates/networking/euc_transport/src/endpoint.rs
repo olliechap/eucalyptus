@@ -26,6 +26,7 @@ use crate::connection::{
 use crate::crypto::{keyed_hash64, xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
 use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, UdpIo};
 use crate::metrics::{self, TRANSPORT_METRICS};
+use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
 use crate::sim::NetConditioner;
 use crate::token::{
     open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
@@ -184,6 +185,7 @@ pub struct Endpoint {
     out_buf: Vec<u8>,
     datagrams: Vec<Vec<u8>>,
     published: [u64; 9],
+    closed_logs: VecDeque<PacketLogDump>,
 }
 
 impl std::fmt::Debug for Endpoint {
@@ -264,6 +266,7 @@ impl Endpoint {
             out_buf: Vec::with_capacity(MAX_DATAGRAM),
             datagrams: Vec::new(),
             published: [0; 9],
+            closed_logs: VecDeque::new(),
         })
     }
 
@@ -339,6 +342,34 @@ impl Endpoint {
         self.slots.iter_mut().flatten()
     }
 
+    /// The packet log of `id` over its last `window_us` (at most the ring's 2 s), from the
+    /// live connection or, once it has closed, from the dumps kept for the last
+    /// [`CLOSED_LOGS_KEPT`] closed connections. `None` when `net.packet_log` keeps no ring for
+    /// this endpoint or the connection is unknown.
+    pub fn packet_log(&self, id: ConnectionId, window_us: u64) -> Option<PacketLogDump> {
+        if let Some(conn) = self.connection(id) {
+            return conn.packet_log_dump(window_us);
+        }
+        let dump = self.closed_logs.iter().rev().find(|d| d.connection == id)?;
+        let newest = dump.entries.last().map_or(0, |e| e.t_us);
+        let from = newest.saturating_sub(window_us);
+        Some(PacketLogDump {
+            connection: dump.connection,
+            layout_hash: dump.layout_hash,
+            entries: dump
+                .entries
+                .iter()
+                .filter(|e| e.t_us >= from)
+                .copied()
+                .collect(),
+        })
+    }
+
+    /// The packet logs dumped when connections closed, oldest first.
+    pub fn closed_packet_logs(&self) -> impl Iterator<Item = &PacketLogDump> {
+        self.closed_logs.iter()
+    }
+
     /// Connected connections.
     pub fn connected_count(&self) -> usize {
         self.connections().filter(|c| c.is_connected()).count()
@@ -358,6 +389,17 @@ impl Endpoint {
         if let Some(Some(c)) = self.slots.get(slot)
             && c.id == id
         {
+            if let Some(dump) = c.packet_log_dump(PACKET_LOG_WINDOW_US) {
+                tracing::debug!(
+                    connection = id.0,
+                    packets = dump.entries.len(),
+                    "packet log kept for a closed connection"
+                );
+                if self.closed_logs.len() >= CLOSED_LOGS_KEPT {
+                    self.closed_logs.pop_front();
+                }
+                self.closed_logs.push_back(dump);
+            }
             self.slots[slot] = None;
             self.free.push(slot);
             self.active -= 1;
@@ -410,6 +452,7 @@ impl Endpoint {
             config: Arc::clone(&self.config),
             timeout_s: p.timeout_s,
             now,
+            packet_log: self.config.packet_log.logs(false),
         });
         self.slots[slot] = Some(conn);
         self.client = Some(ClientHandshake {
@@ -911,6 +954,7 @@ impl Endpoint {
             config: Arc::clone(&self.config),
             timeout_s,
             now,
+            packet_log: self.config.packet_log.logs(true),
         });
         // The response's sequence is spent; the client's payloads continue after it.
         conn.replay.mark(seq);
@@ -937,7 +981,7 @@ impl Endpoint {
         body[14..22].copy_from_slice(&layout_hash.to_le_bytes());
         body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
         let remote = conn.remote;
-        if conn.seal(PacketType::Connected, 0, &body, &mut out) {
+        if conn.seal(now, PacketType::Connected, 0, &body, &mut out) {
             self.send_raw(now, remote, &out);
         }
         self.out_buf = out;
@@ -998,7 +1042,7 @@ impl Endpoint {
         if conn.state != ConnectionState::Challenged {
             return true;
         }
-        let Some((_, tag_at)) = conn.open(header, data) else {
+        let Some((_, tag_at)) = conn.open(now, header, data) else {
             return false;
         };
         let body = &data[HEADER_BYTES..tag_at];
@@ -1088,7 +1132,7 @@ impl Endpoint {
         ) {
             return true;
         }
-        let Some((seq, tag_at)) = conn.open(header, data) else {
+        let Some((seq, tag_at)) = conn.open(now, header, data) else {
             conn.stats.malformed_packets += 1;
             return false;
         };
@@ -1142,7 +1186,7 @@ impl Endpoint {
                     // Three copies, as netcode.io does: there is no ack for a goodbye.
                     for _ in 0..3 {
                         let mut d = Vec::new();
-                        if conn.disconnect_datagram(reason, &mut d) {
+                        if conn.disconnect_datagram(now, reason, &mut d) {
                             datagrams.push(d);
                         }
                     }

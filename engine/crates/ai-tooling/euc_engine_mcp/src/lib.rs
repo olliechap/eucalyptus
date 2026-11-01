@@ -24,6 +24,7 @@
 //! | `audio` | a headless audio engine: load banks, post events, buses and voices, stats, record the mix to WAV | `world.read`, `world.write`, `capture` |
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
+//! | `net` | the transport's conditioner profiles; with endpoints a host attaches, their connections, stats, channel layout and packet logs | `world.read`, `capture` |
 //! | `resource` | list results too large to return inline and read them in pages by their `euc://` URIs | `catalogue.read` |
 //! | `tasks` | list, get (with a task's review links), create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
@@ -78,6 +79,7 @@ pub use euc_post::PostSurface;
 pub use euc_renderer::RenderSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
+pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
@@ -205,6 +207,7 @@ fn with_surfaces(
     registry.register(ScriptSurface::new(root))?;
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
+    registry.register(NetSurface::new())?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;
