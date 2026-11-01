@@ -31,7 +31,7 @@ use crate::token::{
     open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
     USER_DATA_BYTES,
 };
-use crate::wire::{Header, PacketType, HEADER_BYTES, MAX_DATAGRAM, REQUEST_BYTES};
+use crate::wire::{Header, PacketType, FLAG_PROBE, HEADER_BYTES, MAX_DATAGRAM, REQUEST_BYTES};
 use crate::{NetInstant, TransportError};
 
 /// Which side of connections an endpoint is.
@@ -300,6 +300,12 @@ impl Endpoint {
 
     pub fn counters(&self) -> EndpointCounters {
         self.counters
+    }
+
+    /// Switches the conditioner in this endpoint's path to `conditioner`; datagrams in flight
+    /// keep their schedule. False when the endpoint has no conditioner.
+    pub fn set_conditioner(&mut self, conditioner: &crate::NetConditioner) -> bool {
+        self.io.set_conditioner(conditioner)
     }
 
     /// The conditioner's counters (upstream, downstream), when one is in the path.
@@ -1098,6 +1104,11 @@ impl Endpoint {
                 conn.state = ConnectionState::Disconnected(reason);
                 self.release(id, reason);
                 true
+            }
+            // Only a keep-alive may be a path MTU probe; the flag would hide a payload's blocks.
+            PacketType::Payload if header.flags & FLAG_PROBE != 0 => {
+                conn.stats.malformed_packets += 1;
+                false
             }
             _ => {
                 if conn

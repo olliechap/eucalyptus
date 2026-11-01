@@ -25,6 +25,11 @@ pub trait DatagramIo: Send {
     fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
         Ok(())
     }
+    /// Switches a conditioner's profile at runtime; false when this IO has none.
+    fn set_conditioner(&mut self, _conditioner: &crate::NetConditioner) -> bool {
+        false
+    }
+
     /// The conditioner's counters, when one is in the path.
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         None
@@ -47,6 +52,9 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     }
     fn pump(&mut self, now: NetInstant) -> Result<(), TransportError> {
         (**self).pump(now)
+    }
+    fn set_conditioner(&mut self, conditioner: &crate::NetConditioner) -> bool {
+        (**self).set_conditioner(conditioner)
     }
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         (**self).link_stats()
@@ -249,6 +257,11 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
             self.inner.send(now, to, &data)?;
         }
         self.inner.pump(now)
+    }
+
+    fn set_conditioner(&mut self, conditioner: &crate::NetConditioner) -> bool {
+        ConditionedIo::set_conditioner(self, conditioner);
+        true
     }
 
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {

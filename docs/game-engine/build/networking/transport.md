@@ -17,10 +17,12 @@
   `NetCodec` trait, metrics, `TransportPlugin`.
 - `euc_transport` depends on `euc_platform` with default features, so it builds winit and gilrs
   (RFC-002; PLAT-01 fixes it).
-- **Missing:** batched server IO and IO threads, socket buffers and DSCP, PMTU discovery, the QUIC
+- Path MTU discovery from `net.mtu_floor` to `net.mtu_max` per connection, with fallback to the
+  floor when larger packets are lost (TRAN-03, review).
+- **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
   control plane, relays and NAT traversal, packet log and dissector, the agent
   surface. `net.allow_insecure` and the dev-token setting wait for session settings. Settings: 19
-  keys, 10 live.
+  keys, 11 live.
 
 ## Work packages
 
@@ -85,7 +87,7 @@ with socket buffer sizes and DSCP where the platform allows.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** Probe for a larger MTU above `net.mtu_floor` and fall back on loss.
 

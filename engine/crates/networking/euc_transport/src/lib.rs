@@ -70,6 +70,7 @@ mod endpoint;
 mod io;
 pub mod metrics;
 mod plugin;
+mod pmtu;
 mod sim;
 mod stats;
 mod time;

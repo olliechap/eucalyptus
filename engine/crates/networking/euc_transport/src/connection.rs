@@ -14,11 +14,12 @@ use euc_math::BitWriter;
 use crate::channel::{Channel, ChannelId, ChannelLayout, MAX_MESSAGE_BYTES};
 use crate::config::TransportConfig;
 use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
+use crate::pmtu::Pmtu;
 use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
 use crate::token::{ClientId, USER_DATA_BYTES};
 use crate::wire::{
-    self, block_len, put_block, Header, PacketType, ACK_HEADER_BYTES, FLAG_ACK_VALID, HEADER_BYTES,
-    MAX_BLOCK_HEADER, PACKET_OVERHEAD,
+    self, block_len, put_block, Header, PacketType, ACK_HEADER_BYTES, FLAG_ACK_VALID, FLAG_PROBE,
+    HEADER_BYTES, MAX_BLOCK_HEADER, PACKET_OVERHEAD,
 };
 use crate::{BitError, NetInstant, SendError};
 
@@ -167,6 +168,10 @@ struct SentPacket {
     live: bool,
     sent_at: NetInstant,
     acked: bool,
+    /// Datagram bytes, for path MTU discovery.
+    size: u16,
+    /// A path MTU probe: its loss is not packet loss.
+    probe: bool,
     units: Vec<(u8, u16)>,
     msgs: Vec<MessageId>,
 }
@@ -232,6 +237,7 @@ pub struct Connection {
     body: Vec<u8>,
     order: Vec<usize>,
     scan_from: u64,
+    pmtu: Pmtu,
 }
 
 impl std::fmt::Debug for Connection {
@@ -264,6 +270,7 @@ pub(crate) struct ConnectionInit {
 impl Connection {
     pub(crate) fn new(init: ConnectionInit) -> Self {
         let config = init.config;
+        let (config_mtu, config_mtu_max) = (config.mtu, config.mtu_max);
         let budget = config.default_send_budget;
         let timeout_s = if init.timeout_s == 0 {
             config.timeout_s
@@ -347,6 +354,7 @@ impl Connection {
             body: Vec::with_capacity(1500),
             order: Vec::with_capacity(16),
             scan_from: 0,
+            pmtu: Pmtu::new(config_mtu, config_mtu_max),
         }
     }
 
@@ -382,15 +390,19 @@ impl Connection {
         self.remote
     }
 
+    /// The largest datagram this endpoint sends on the connection now: `net.mtu_floor`, raised
+    /// by path MTU discovery up to `net.mtu_max`. This is the send direction only; the peer
+    /// searches its own and may differ.
     pub fn mtu(&self) -> u16 {
-        self.config.mtu
+        self.pmtu.current()
     }
 
     pub fn layout(&self) -> &ChannelLayout {
         &self.layout
     }
 
-    /// Payload bytes one unreliable or sequenced message may carry.
+    /// Payload bytes one unreliable or sequenced message may carry. Sized for `net.mtu_floor`,
+    /// so a path that shrinks never strands a queued message.
     pub fn max_unreliable_bytes(&self) -> usize {
         usize::from(self.config.mtu) - PACKET_OVERHEAD - MAX_BLOCK_HEADER
     }
@@ -652,7 +664,11 @@ impl Connection {
         out: &mut Vec<ReceivedMessage>,
     ) -> Result<(), ()> {
         let ack_header = body.get(..ACK_HEADER_BYTES).ok_or(())?;
-        let blocks = &body[ACK_HEADER_BYTES..];
+        let blocks = if flags & FLAG_PROBE != 0 {
+            &[][..]
+        } else {
+            &body[ACK_HEADER_BYTES..]
+        };
         // Check the blocks before acting on anything in the packet.
         let layout = Arc::clone(&self.layout);
         let has_id = |c: u8| {
@@ -899,6 +915,11 @@ impl Connection {
         }
         rec.acked = true;
         let sent_at = rec.sent_at;
+        let (size, probe) = (rec.size, rec.probe);
+        self.pmtu.on_ack(now, seq, size);
+        if probe {
+            return;
+        }
         let units = std::mem::take(&mut rec.units);
         let msgs = std::mem::take(&mut rec.msgs);
         self.stats.packets_acked += 1;
@@ -960,6 +981,11 @@ impl Connection {
             }
             self.scan_from += 1;
             rec.live = false;
+            let (size, probe) = (rec.size, rec.probe);
+            self.pmtu.on_lost(seq, size, self.next_seq);
+            if probe {
+                continue;
+            }
             let msgs = std::mem::take(&mut rec.msgs);
             rec.units.clear();
             self.stats.packets_lost += 1;
@@ -990,7 +1016,7 @@ impl Connection {
         let rate = f64::from(self.cc.available());
         let dt = self.last_bucket.map_or(0.05, |t| now.since(t) as f64 / 1e6);
         self.last_bucket = Some(now);
-        let cap = (rate * 0.1).max(f64::from(self.config.mtu) * MAX_PACKETS_PER_FLUSH as f64);
+        let cap = (rate * 0.1).max(f64::from(self.pmtu.current()) * MAX_PACKETS_PER_FLUSH as f64);
         self.bucket = (self.bucket + rate * dt).min(cap);
         let min_rto = u64::from(self.config.min_rto_ms) * 1000;
         let rto = self.rtt.rto_us(min_rto);
@@ -1014,13 +1040,14 @@ impl Connection {
             if !sendable && !(p == 0 && (self.ack_dirty || idle)) {
                 break;
             }
-            let mut datagram = Vec::with_capacity(usize::from(self.config.mtu));
+            let mut datagram = Vec::with_capacity(usize::from(self.pmtu.current()));
             if !self.build_packet(now, rto, sendable, &mut datagram) {
                 break;
             }
             self.bucket -= datagram.len() as f64;
             out.push(datagram);
         }
+        self.send_probe(now, out);
         // Unreliable and sequenced messages get one more flush, then are dropped.
         let mut expired: Vec<MessageId> = Vec::new();
         for (ch, sc) in self.send.iter_mut().enumerate() {
@@ -1046,8 +1073,8 @@ impl Connection {
         self.refresh_stats(now);
     }
 
-    fn build_packet(&mut self, now: NetInstant, rto: u64, data: bool, out: &mut Vec<u8>) -> bool {
-        let mut body = std::mem::take(&mut self.body);
+    /// Writes the encrypted ack header that starts every payload and keep-alive body.
+    fn ack_header(&self, now: NetInstant, body: &mut Vec<u8>) {
         body.clear();
         let ack16 = self.recv_highest.unwrap_or(0) as u16;
         body.extend_from_slice(&ack16.to_le_bytes());
@@ -1055,14 +1082,76 @@ impl Connection {
         body.extend_from_slice(&now.quarter_ms_u16().to_le_bytes());
         let delay = (now.since(self.recv_highest_at) / 250).min(u64::from(u16::MAX)) as u16;
         body.extend_from_slice(&delay.to_le_bytes());
-        let max_body = usize::from(self.config.mtu) - HEADER_BYTES - TAG_BYTES;
+    }
+
+    /// Sends a path MTU probe of `size` bytes if the search wants one and the whole probe fits
+    /// in what the send budget has spare: a keep-alive padded to `size`, flagged so the receiver
+    /// skips the padding. A saturated connection sends no probes; its search waits.
+    fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>) {
+        if self.state != ConnectionState::Connected {
+            return;
+        }
+        let Some(size) = self.pmtu.next_probe(now) else {
+            return;
+        };
+        if self.bucket < f64::from(size) {
+            return;
+        }
+        let seq = self.next_seq;
+        let slot = (seq % SENT_RING as u64) as usize;
+        if self.sent[slot].live && !self.sent[slot].acked {
+            // Leave the ring's oldest packet to its own ack or timeout.
+            return;
+        }
+        let mut body = std::mem::take(&mut self.body);
+        self.ack_header(now, &mut body);
+        body.resize(usize::from(size) - HEADER_BYTES - TAG_BYTES, 0);
+        let flags = FLAG_PROBE
+            | if self.recv_highest.is_some() {
+                FLAG_ACK_VALID
+            } else {
+                0
+            };
+        let mut datagram = Vec::with_capacity(usize::from(size));
+        let ok = self.seal(PacketType::KeepAlive, flags, &body, &mut datagram);
+        self.body = body;
+        if !ok {
+            return;
+        }
+        let rec = &mut self.sent[slot];
+        rec.seq = seq;
+        rec.live = true;
+        rec.acked = false;
+        rec.sent_at = now;
+        rec.size = datagram.len() as u16;
+        rec.probe = true;
+        rec.units.clear();
+        rec.msgs.clear();
+        self.pmtu.on_probe_sent(seq, size);
+        // The probe carries acks, but it is not the keep-alive: the path may drop it.
+        self.ack_dirty = false;
+        self.bucket -= datagram.len() as f64;
+        self.stats.bytes_sent += datagram.len() as u64;
+        self.stats.wire_bytes_sent += datagram.len() as u64 + 28;
+        self.send_rate.add(now, datagram.len() as u64, 0);
+        out.push(datagram);
+    }
+
+    fn build_packet(&mut self, now: NetInstant, rto: u64, data: bool, out: &mut Vec<u8>) -> bool {
+        let mut body = std::mem::take(&mut self.body);
+        self.ack_header(now, &mut body);
+        let max_body = usize::from(self.pmtu.current()) - HEADER_BYTES - TAG_BYTES;
         let seq = self.next_seq;
         let slot = (seq % SENT_RING as u64) as usize;
         if self.sent[slot].live && !self.sent[slot].acked {
             // The ring wrapped before this packet was acked or timed out.
             self.sent[slot].live = false;
-            self.stats.packets_lost += 1;
-            self.loss.add(now, 0, 1);
+            let (old_seq, size) = (self.sent[slot].seq, self.sent[slot].size);
+            self.pmtu.on_lost(old_seq, size, seq);
+            if !self.sent[slot].probe {
+                self.stats.packets_lost += 1;
+                self.loss.add(now, 0, 1);
+            }
             let msgs = std::mem::take(&mut self.sent[slot].msgs);
             for m in &msgs {
                 self.mark_lost(*m);
@@ -1164,6 +1253,8 @@ impl Connection {
         rec.live = true;
         rec.acked = false;
         rec.sent_at = now;
+        rec.size = out.len() as u16;
+        rec.probe = false;
         rec.units = units;
         rec.msgs = msgs;
         self.ack_dirty = false;
@@ -1177,6 +1268,10 @@ impl Connection {
     }
 
     fn refresh_stats(&mut self, now: NetInstant) {
+        self.stats.mtu = self.pmtu.current();
+        self.stats.pmtu_probes_sent = self.pmtu.probes_sent;
+        self.stats.pmtu_probes_lost = self.pmtu.probes_lost;
+        self.stats.pmtu_fallbacks = self.pmtu.fallbacks;
         self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
         self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
         self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);

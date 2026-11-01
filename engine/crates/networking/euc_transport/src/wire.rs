@@ -24,6 +24,9 @@ pub const MAX_DATAGRAM: usize = 1500;
 
 /// Header flag: the ack fields are valid (the sender has received a packet).
 pub const FLAG_ACK_VALID: u8 = 1;
+/// Header flag: a path MTU probe. Only on a `KeepAlive`, whose body after the ack header is then
+/// zero padding to the size under test; on any other type the packet is malformed.
+pub const FLAG_PROBE: u8 = 2;
 /// Block flag: the block is one fragment of a reliable message.
 pub const BLOCK_FRAGMENT: u8 = 0x10;
 

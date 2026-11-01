@@ -69,6 +69,9 @@ pub struct LinkModel {
     /// The longest a datagram may queue behind the bandwidth cap before it is dropped.
     pub queue_ms: f32,
     pub outages: Vec<Outage>,
+    /// The largest datagram (UDP payload, bytes) the path carries; larger ones are dropped, as
+    /// a router does with a don't-fragment packet. `None` for no limit.
+    pub max_datagram: Option<u16>,
 }
 
 impl Default for LinkModel {
@@ -83,6 +86,7 @@ impl Default for LinkModel {
             bandwidth_bps: None,
             queue_ms: 250.0,
             outages: Vec::new(),
+            max_datagram: None,
         }
     }
 }
@@ -138,6 +142,7 @@ impl NetConditioner {
             bandwidth_bps,
             queue_ms: 250.0,
             outages: Vec::new(),
+            max_datagram: None,
         };
         let (up, down) = match name {
             "lan" => (
@@ -223,6 +228,8 @@ pub struct LinkStats {
     pub lost: u64,
     pub outage_drops: u64,
     pub queue_drops: u64,
+    /// Datagrams larger than `max_datagram`.
+    pub too_big: u64,
     pub duplicated: u64,
     pub reordered: u64,
     pub bytes_delivered: u64,
@@ -346,6 +353,14 @@ impl LinkSim {
         self.stats.offered += 1;
         if self.in_outage(now) {
             self.stats.outage_drops += 1;
+            return;
+        }
+        if self
+            .model
+            .max_datagram
+            .is_some_and(|max| data.len() > usize::from(max))
+        {
+            self.stats.too_big += 1;
             return;
         }
         if self.lost() {

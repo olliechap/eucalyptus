@@ -6,6 +6,7 @@ use euc_reflect::CVarRegistry;
 use crate::TransportError;
 
 pub const MTU_FLOOR_KEY: &str = "net.mtu_floor";
+pub const MTU_MAX_KEY: &str = "net.mtu_max";
 pub const TIMEOUT_KEY: &str = "net.timeout_s";
 pub const KEEPALIVE_KEY: &str = "net.keepalive_ms";
 pub const TOKEN_EXPIRY_KEY: &str = "net.token_expiry_s";
@@ -44,8 +45,12 @@ impl IoBackend {
 /// Every tunable the transport reads. Defaults are the settings file's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransportConfig {
-    /// Largest datagram (UDP payload) in bytes: `net.mtu_floor`. Path MTU probing is phase 6.
+    /// The datagram size (UDP payload) every connection starts at and never goes below, in
+    /// bytes: `net.mtu_floor`. Fragments and unreliable messages are sized for it.
     pub mtu: u16,
+    /// The largest datagram path MTU discovery probes: `net.mtu_max`. At or below `mtu`, no
+    /// probing.
+    pub mtu_max: u16,
     /// `net.timeout_s`, used when a token does not set its own timeout.
     pub timeout_s: u16,
     /// `net.keepalive_ms`.
@@ -80,6 +85,7 @@ impl Default for TransportConfig {
     fn default() -> Self {
         Self {
             mtu: 1200,
+            mtu_max: 1452,
             timeout_s: 10,
             keepalive_ms: 250,
             token_expiry_s: 30,
@@ -111,6 +117,9 @@ impl TransportConfig {
         let flag = |key: &str| get(key).and_then(|v| v.as_bool());
         if let Some(v) = int(MTU_FLOOR_KEY, 1000.0, 1452.0) {
             c.mtu = v as u16;
+        }
+        if let Some(v) = int(MTU_MAX_KEY, 1200.0, 1472.0) {
+            c.mtu_max = v as u16;
         }
         if let Some(v) = int(TIMEOUT_KEY, 2.0, 120.0) {
             c.timeout_s = v as u16;
@@ -173,6 +182,7 @@ mod tests {
     fn settings_are_read_by_key_and_bad_values_ignored() {
         let c = TransportConfig::from_settings(|key| match key {
             "net.mtu_floor" => Some(SettingValue::Int(1300)),
+            "net.mtu_max" => Some(SettingValue::Int(1600)),
             "net.timeout_s" => Some(SettingValue::Int(500)),
             "net.cc.enabled" => Some(SettingValue::Bool(false)),
             "net.reliable_unacked_cap_kb" => Some(SettingValue::Int(32)),
@@ -181,6 +191,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(c.mtu, 1300);
+        assert_eq!(c.mtu_max, 1452, "out of range keeps the default");
         assert_eq!(c.timeout_s, 10);
         assert!(!c.cc_enabled);
         assert_eq!(c.reliable_unacked_cap, 32 * 1024);
