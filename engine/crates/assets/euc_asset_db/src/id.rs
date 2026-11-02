@@ -91,18 +91,25 @@ impl euc_reflect::Reflect for AssetId {
         "AssetId"
     }
 
+    fn type_info() -> &'static euc_reflect::TypeInfo {
+        static INFO: euc_reflect::TypeInfo =
+            euc_reflect::TypeInfo::leaf("AssetId", euc_reflect::TypeKind::Primitive);
+        &INFO
+    }
+
     fn to_value(&self) -> euc_reflect::Value {
         euc_reflect::Value::Str(self.to_string())
     }
 
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
+        let bad = || euc_reflect::ReflectError::Type {
+            name: "AssetId".to_string(),
+            expected: "an asset id as UUID text".to_string(),
+            found: format!("{value:?}"),
+        };
         match value {
-            euc_reflect::Value::Str(text) => AssetId::parse(text).ok_or_else(|| {
-                euc_reflect::ReflectError::Binary(format!("`{text}` is not an asset id"))
-            }),
-            _ => Err(euc_reflect::ReflectError::Binary(
-                "expected an asset id as text".into(),
-            )),
+            euc_reflect::Value::Str(text) => AssetId::parse(text).ok_or_else(bad),
+            _ => Err(bad()),
         }
     }
 }
@@ -253,6 +260,9 @@ mod tests {
         assert_eq!(AssetId::from_value(&value).unwrap(), id);
         assert!(AssetId::from_value(&Value::Str("box".into())).is_err());
         assert!(AssetId::from_value(&Value::I64(1)).is_err());
+        let info = <AssetId as Reflect>::type_info();
+        assert_eq!(info.name, "AssetId");
+        assert_eq!(info.kind, euc_reflect::TypeKind::Primitive);
         assert_eq!(
             Some(id).to_value(),
             Value::Enum {

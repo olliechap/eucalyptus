@@ -14,9 +14,34 @@ pub enum StreamKind {
 }
 
 /// A custom per-client condition. Custom conditions arrive with REPL-17, which decides what
-/// this holds; nothing outside this crate can make one until then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+/// this holds; nothing outside this crate can make one until then, reflection included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConditionId(u16);
+
+impl Reflect for ConditionId {
+    fn type_name(&self) -> &'static str {
+        "ConditionId"
+    }
+
+    fn type_info() -> &'static euc_reflect::TypeInfo {
+        static INFO: euc_reflect::TypeInfo =
+            euc_reflect::TypeInfo::leaf("ConditionId", euc_reflect::TypeKind::Opaque);
+        &INFO
+    }
+
+    fn to_value(&self) -> euc_reflect::Value {
+        euc_reflect::Value::I64(i64::from(self.0))
+    }
+
+    /// Always refused until REPL-17.
+    fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
+        Err(euc_reflect::ReflectError::Type {
+            name: "ConditionId".to_string(),
+            expected: "a built-in condition; custom conditions arrive with REPL-17".to_string(),
+            found: value.kind_name().to_string(),
+        })
+    }
+}
 
 /// Which clients receive a replicated component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -166,6 +191,26 @@ mod tests {
             assert_eq!(format!("{condition:?}"), format!("{ours:?}"));
         }
         assert_eq!(ReplicationCondition::Custom(ConditionId(3)).builtin(), None);
+    }
+
+    #[test]
+    fn reflection_never_builds_a_condition_id() {
+        assert!(ConditionId::from_value(&ConditionId(3).to_value()).is_err());
+        let custom = ReplicationCondition::Custom(ConditionId(3));
+        assert!(ReplicationCondition::from_value(&custom.to_value()).is_err());
+        for builtin in [
+            ReplicationCondition::All,
+            ReplicationCondition::OwnerOnly,
+            ReplicationCondition::SkipOwner,
+            ReplicationCondition::TeamOnly,
+        ] {
+            assert_eq!(
+                ReplicationCondition::from_value(&builtin.to_value()).unwrap(),
+                builtin
+            );
+        }
+        let info = <ConditionId as Reflect>::type_info();
+        assert_eq!(info.name, "ConditionId");
     }
 
     #[test]

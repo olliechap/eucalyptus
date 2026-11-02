@@ -107,6 +107,10 @@ fn desc_equals_the_runtime_parse() {
     assert_same(Everything::DESC, runtime_desc::<Everything>());
     assert_same(WholeAndHex::DESC, runtime_desc::<WholeAndHex>());
     assert_same(Underscored::DESC, runtime_desc::<Underscored>());
+    assert_same(Decimal::DESC, runtime_desc::<Decimal>());
+    assert_same(Suffixed::DESC, runtime_desc::<Suffixed>());
+    assert_same(DerivedFirst::DESC, runtime_desc::<DerivedFirst>());
+    assert_same(InOrder::DESC, runtime_desc::<InOrder>());
 }
 
 #[test]

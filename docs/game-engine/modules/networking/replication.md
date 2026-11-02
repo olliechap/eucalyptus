@@ -409,7 +409,7 @@ pub struct NetClassDesc {
 }
 
 // ---------- Network identity ----------
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect, NetCodec)]
 pub struct NetEntity(u32); // 22-bit index + 10-bit generation
 
 impl NetEntity {
@@ -574,15 +574,20 @@ impl EnginePlugin for ReplicationPlugin { /* registers schedules, systems, regis
 pub enum NetRole { DedicatedServer, ListenServer, Client, Gateway, Shard, ReplayPlayback }
 
 #[derive(Clone, Debug, Default, Reflect)]
+#[non_exhaustive]
 pub struct ClientReplicationStats {
     pub relevant_entities: u32,
     pub sent_entities_per_s: f32,
     pub bytes_per_s: u32,
-    pub bytes_by_class: Vec<(String, u32)>,
-    pub bytes_by_component: Vec<(String, u32)>,
+    pub bytes_by_class: Vec<ByteCount>,
+    pub bytes_by_component: Vec<ByteCount>,
     pub mean_staleness_ms: f32,
     pub budget_saturation: f32,      // fraction of sends that hit the byte budget
 }
+
+/// Bytes sent for one class or component, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Reflect)]
+pub struct ByteCount { pub name: String, pub bytes: u32 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum ReplicationError {
@@ -598,6 +603,13 @@ pub enum ReplicationError {
     ReplayIo(String),
 }
 ```
+
+> **Resolution (delegated review, 2026-11-02).** As built by REPL-01: `NetEntity` derives
+> `NetCodec` (its 32 bits), so an RPC can carry one; REPL-03 may give snapshots their own entity
+> encoding. `ClientReplicationStats` lists bytes as `Vec<ByteCount>`, because reflection has no
+> tuple impl and named fields read better in tool output. `AssetId` reflects as its UUID text, the
+> form the reflection spec's item 15 allows for opaque handles, implemented in `euc_asset_db`;
+> reflection does not gain a `u128`. `ConditionId`'s reflection refuses to build one until REPL-17.
 
 Example: declaring a replicated component and an RPC in gameplay code.
 
